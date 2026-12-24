@@ -21,8 +21,9 @@ class VkDeviceLimits {
 	i32 workgroupY;
 	i32 workgroupZ;
 	f32 maxAnisotropy;
+	bool depthBiasClamp;
 
-	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan13Properties props13, bool anisotropy) {
+	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan13Properties props13, bool anisotropy, bool depthBiasClamp) {
 		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize());
 		self.maxUniformRange = i64(props.maxUniformBufferRange());
 		self.maxStorageRange = i64(props.maxStorageBufferRange());
@@ -37,6 +38,7 @@ class VkDeviceLimits {
 		self.workgroupY = clampVkLimit(props.maxComputeWorkGroupSizeY());
 		self.workgroupZ = clampVkLimit(props.maxComputeWorkGroupSizeZ());
 		self.maxAnisotropy = anisotropy ? props.maxSamplerAnisotropy() : 1.0;
+		self.depthBiasClamp = depthBiasClamp;
 	}
 }
 
@@ -224,7 +226,7 @@ VkInstance createVkInstance(Vector<string> extensions) {
 /// The instance enables every window-system surface extension the loader has, so a window toolkit can
 /// create a `VkSurfaceKHR` from it. Without one, the device still renders offscreen.
 VkOpenDevice openVkDevice() {
-	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface"]);
+	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface", "VK_EXT_swapchain_colorspace"]);
 	VkInstance inst = createVkInstance(surfaces);
 	VkDevice? dev = null;
 	try {
@@ -287,7 +289,7 @@ VkOpenDevice openVkDevice() {
 		dci.setPNext(enabled.core);
 		dci.setQueueCreateInfoCount(1);
 		dci.setPQueueCreateInfos(qci);
-		bool canPresent = surfaces.length > 1 && hasVkDeviceExtension(chosen, "VK_KHR_swapchain");
+		bool canPresent = surfaces.contains("VK_KHR_surface") && hasVkDeviceExtension(chosen, "VK_KHR_swapchain");
 		if (canPresent) {
 			Vector<string> deviceExtensions = ["VK_KHR_swapchain"];
 			dci.setPpEnabledExtensionNames(deviceExtensions);
@@ -300,7 +302,7 @@ VkOpenDevice openVkDevice() {
 		if (queue == null) {
 			throw StateError("vkGetDeviceQueue returned null");
 		}
-		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, enabled.core.samplerAnisotropy() != 0);
+		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, enabled.core.samplerAnisotropy() != 0, enabled.core.depthBiasClamp() != 0);
 		bool unified = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), memory, limits, chosenProps.deviceName(), vkVendorName(chosenProps.vendorID()), unified, canPresent);
 	} catch (IError err) {

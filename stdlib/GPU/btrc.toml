@@ -59,7 +59,7 @@ modules = ["WebGpuRender.btrc", "WebGpuSwapchain.btrc", "WebGpuBackend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android", "windows"]
-modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanResources.btrc", "VulkanDevice.btrc", "VulkanPipelines.btrc", "VulkanFrames.btrc", "VulkanRender.btrc", "VulkanSwapchain.btrc", "VulkanBackend.btrc"]
+modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanResources.btrc", "VulkanDevice.btrc", "VulkanPipelines.btrc", "VulkanFrames.btrc", "VulkanCopies.btrc", "VulkanRender.btrc", "VulkanSwapchain.btrc", "VulkanBackend.btrc"]
 
 [[platform.modules]]
 os = ["windows"]

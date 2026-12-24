@@ -1,5 +1,5 @@
-//! VulkanRender: Vulkan 1.3 dynamic rendering passes, image barriers, `vkCmdBlitImage`
-//! mipmap downsampling, buffer/texture region copies, and full 32-op command buffer encoding.
+//! VulkanRender: records a `GpuCommandBuffer` with Vulkan 1.3 dynamic rendering. It allocates
+//! nothing per command: every Vulkan record is built once and filled in again for each use.
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -8,582 +8,790 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.VulkanCopies;
+import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
-import Library.GPU.VulkanPipelines;
+import Library.GPU.VulkanResources;
+import Library.GPU.VulkanSync;
 
-/// Emits a single `VkImageMemoryBarrier` transitioning `(baseMip..+mipCount, baseLayer..+layerCount)`.
-void emitVkImageBarrier(VkCommandBuffer cb, VkImage img, u32 aspect, u32 oldLayout, u32 newLayout, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage, u32 baseMip, u32 mipCount, u32 baseLayer, u32 layerCount) {
-	VkImageMemoryBarrier bar = VkImageMemoryBarrier();
-	bar.setSType(VK_STYPE_IMAGE_MEMORY_BARRIER);
-	bar.setSrcAccessMask(srcAccess);
-	bar.setDstAccessMask(dstAccess);
-	bar.setOldLayout(oldLayout);
-	bar.setNewLayout(newLayout);
-	bar.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-	bar.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-	bar.setImage(img);
-	bar.setAspectMask(aspect);
-	bar.setBaseMipLevel(baseMip);
-	bar.setLevelCount(mipCount);
-	bar.setBaseArrayLayer(baseLayer);
-	bar.setLayerCount(layerCount);
-	vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, null, 0, null, 1, bar);
+/// What one shader stage has bound to each slot, by portable resource ID.
+class VkStageBinds {
+	MemoryRange<i64> buffers;
+	MemoryRange<i64> offsets;
+	MemoryRange<i64> textures;
+	MemoryRange<i64> samplers;
+	// Push constant payload of a slot by index in the command buffer, or `-1`. It hides the slot's buffer.
+	MemoryRange<i32> payloads;
+	Vector<VkBufferEntry?> pushBuffers;
+	MemoryRange<i64> pushOffsets;
+	MemoryRange<i64> pushLengths;
+	// Whether something changed since `set` was written.
+	bool dirty = true;
+	VkDescriptorSet? set = null;
+	VkStageLayout? setLayout = null;
+
+	VkStageBinds() {
+		i64 slots = i64(VK_MAX_BIND_SLOTS);
+		self.buffers = MemoryRange.allocate<i64>(slots);
+		self.offsets = MemoryRange.allocate<i64>(slots);
+		self.textures = MemoryRange.allocate<i64>(slots);
+		self.samplers = MemoryRange.allocate<i64>(slots);
+		self.payloads = MemoryRange.allocate<i32>(slots);
+		self.pushOffsets = MemoryRange.allocate<i64>(slots);
+		self.pushLengths = MemoryRange.allocate<i64>(slots);
+		Vector<VkBufferEntry?> pushes = Vector<VkBufferEntry?>();
+		pushes.resize(slots, null);
+		self.pushBuffers = pushes;
+		self.reset();
+	}
+
+	void reset() {
+		self.buffers.fill(0);
+		self.offsets.fill(0);
+		self.textures.fill(0);
+		self.samplers.fill(0);
+		self.payloads.fill(-1);
+		self.dirty = true;
+		self.set = null;
+		self.setLayout = null;
+	}
+
+	void bindBuffer(i64 slot, i64 id, i64 offset) {
+		self.buffers[slot] = id;
+		self.offsets[slot] = offset;
+		self.payloads[slot] = -1;
+		self.dirty = true;
+	}
+
+	void bindPayload(i64 slot, i32 payload, VkPushPlace? place) {
+		self.payloads[slot] = payload;
+		if (place != null) {
+			self.pushBuffers[slot] = place.buffer;
+			self.pushOffsets[slot] = place.offset;
+			self.pushLengths[slot] = place.byteLength;
+		}
+		self.dirty = true;
+	}
 }
 
-/// Generates mip levels `1 .. mipLevels - 1` using hardware `vkCmdBlitImage` with linear filtering.
-void encodeVkGenerateMipmaps(VkCommandBuffer cb, VkTextureEntry tex) {
-	if (tex.mipLevels <= 1) {
-		return;
+/// Commands recorded so far.
+struct VkCounts {
+	i64 draws;
+	i64 dispatches;
+	i64 copies;
+	i64 barriers;
+
+	@inline @noThrow VkCounts(i64 draws, i64 dispatches, i64 copies, i64 barriers) {
+		self.draws = draws;
+		self.dispatches = dispatches;
+		self.copies = copies;
+		self.barriers = barriers;
 	}
-	if (isDepth(tex.format) || isInteger(tex.format) || tex.sampleCount > 1) {
-		throw InvalidArgumentError("Vulkan generateMipmaps requires a single-sampled filterable color texture");
+}
+
+/// Records command buffers one at a time.
+///
+/// A barrier can't be recorded inside dynamic rendering, so each render pass runs twice through the
+/// same code: first `scanning`, which only collects the barriers its draws need, then for real.
+class VkEncoder {
+	VkOpenDevice gpu;
+	VkResourceTable table;
+	VkSyncRecorder sync;
+	VkCopyEncoder copy;
+	// Vertex or compute stage, and pixel stage.
+	VkStageBinds first;
+	VkStageBinds pixel;
+	bool scanning = false;
+	bool inRender = false;
+	VkRenderPipelineEntry? renderPipeline = null;
+	VkComputePipelineEntry? computePipeline = null;
+	// The pipeline layout that the bound descriptor sets were bound with.
+	VkLayoutEntry? boundLayout = null;
+	bool indexBound = false;
+	bool passBias = false;
+	u32 vertexBound = 0;
+	i32 passWidth = 0;
+	i32 passHeight = 0;
+	i32 passSamples = 0;
+	i64 colorCount = 0;
+	MemoryRange<i32> colorFormats;
+	GpuFormat? depthFormat = null;
+	i32 maxBindSlots = 0;
+	i32 maxVertexBuffers = 0;
+	VkCounts counts;
+	VkRenderingInfo rendering;
+	VkRenderingAttachmentInfoArray colors;
+	VkRenderingAttachmentInfo depth;
+	VkRenderingAttachmentInfo stencil;
+	VkViewport viewport;
+	VkRect2D scissor;
+	MemoryRange<f32> blend;
+	VkBufferArray vertexBuffer;
+	MemoryRange<u64> vertexOffset;
+	VkDescriptorSetArray bindSet;
+	VkWriteDescriptorSetArray writes;
+	Vector<VkDescriptorBufferInfo> bufferInfos;
+	Vector<VkDescriptorImageInfo> imageInfos;
+
+	VkEncoder(VkOpenDevice gpu, VkResourceTable table, VkSyncRecorder sync) {
+		self.gpu = gpu;
+		self.table = table;
+		self.sync = sync;
+		self.copy = VkCopyEncoder(table, sync);
+		self.first = VkStageBinds();
+		self.pixel = VkStageBinds();
+		self.counts = VkCounts(0, 0, 0, 0);
+		self.colorFormats = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
+		VkRenderingAttachmentInfoArray colorArray = VkRenderingAttachmentInfoArray(i64(MAX_COLOR_ATTACHMENTS));
+		for (i64 i = 0; i < i64(MAX_COLOR_ATTACHMENTS); i += 1) {
+			colorArray.at(i).setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
+		}
+		self.colors = colorArray;
+		VkRenderingAttachmentInfo d = VkRenderingAttachmentInfo();
+		d.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
+		self.depth = d;
+		VkRenderingAttachmentInfo s = VkRenderingAttachmentInfo();
+		s.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
+		self.stencil = s;
+		VkRenderingInfo ri = VkRenderingInfo();
+		ri.setSType(VK_STYPE_RENDERING_INFO);
+		ri.setLayerCount(1);
+		ri.setPColorAttachments(colorArray);
+		self.rendering = ri;
+		self.viewport = VkViewport();
+		self.scissor = VkRect2D();
+		self.blend = MemoryRange.allocate<f32>(4);
+		self.vertexBuffer = VkBufferArray(1);
+		self.vertexOffset = MemoryRange.allocate<u64>(1);
+		self.bindSet = VkDescriptorSetArray(1);
+		VkWriteDescriptorSetArray writeArray = VkWriteDescriptorSetArray(VK_BINDING_COUNT);
+		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(VK_BINDING_COUNT);
+		Vector<VkDescriptorImageInfo> imgInfos = Vector<VkDescriptorImageInfo>(VK_BINDING_COUNT);
+		for (i64 i = 0; i < VK_BINDING_COUNT; i += 1) {
+			VkDescriptorBufferInfo bufInfo = VkDescriptorBufferInfo();
+			VkDescriptorImageInfo imgInfo = VkDescriptorImageInfo();
+			VkWriteDescriptorSet w = writeArray.at(i);
+			w.setSType(VK_STYPE_WRITE_DESCRIPTOR_SET);
+			w.setDescriptorCount(1);
+			// Vulkan reads the one that the descriptor type calls for.
+			w.setPBufferInfo(bufInfo);
+			w.setPImageInfo(imgInfo);
+			bufInfos.push(bufInfo);
+			imgInfos.push(imgInfo);
+		}
+		self.writes = writeArray;
+		self.bufferInfos = bufInfos;
+		self.imageInfos = imgInfos;
 	}
-	VkImage img = tex.requireImage("generateMipmaps");
-	u32 aspect = toVkAspectMask(tex.format);
-	i32 layerCntI = tex.subresourceLayers();
-	u32 layerCnt = u32(layerCntI);
-	for (i32 m = 0; m < tex.mipLevels; m += 1) {
-		for (i32 l = 0; l < layerCntI; l += 1) {
-			u32 curLay = tex.layoutAt(m, l);
-			if (curLay != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-				emitVkImageBarrier(cb, img, aspect, curLay, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_TRANSFER_BIT, u32(m), 1, u32(l), 1);
-				tex.setLayoutAt(m, l, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+	/// Records all of `cmdBuf` into `slot` and returns what it recorded.
+	VkCounts encode(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers) {
+		self.maxBindSlots = Math.min(maxBindGroups, VK_MAX_BIND_SLOTS);
+		self.maxVertexBuffers = maxVertexBuffers;
+		self.counts = VkCounts(0, 0, 0, 0);
+		self.scanning = false;
+		self.inRender = false;
+		self.run(slot, cmdBuf, 0);
+		return self.counts;
+	}
+
+	/// Records commands from index `from` to the end or, while scanning, to the end of the render pass.
+	private void run(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, i64 from) {
+		VkCommandBuffer cb = slot.commands;
+		for (i64 i = from; i < cmdBuf.length; i += 1) {
+			GpuCommand cmd = cmdBuf[i];
+			switch (cmd) {
+				case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, r, g, b, a):
+					self.startPass();
+					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
+					self.beginPass(slot, cmdBuf, i);
+				case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, r, g, b, a, depthId, depthLoad, depthStore, clearDepth):
+					self.startPass();
+					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
+					self.addDepth(cb, DepthStencilAttachmentDesc(depthId, depthLoad, depthStore, clearDepth, depthLoad, depthStore));
+					self.beginPass(slot, cmdBuf, i);
+				case GpuCommand.BeginRenderPassDesc(descIndex):
+					RenderPassDesc desc = cmdBuf.passDescAt(descIndex);
+					self.startPass();
+					for c in desc.colorAttachments {
+						self.addColor(cb, c);
+					}
+					DepthStencilAttachmentDesc? ds = desc.depthStencilAttachment;
+					if (ds != null) {
+						self.addDepth(cb, ds);
+					}
+					self.beginPass(slot, cmdBuf, i);
+				case GpuCommand.EndRenderPass:
+					if (self.scanning) {
+						return;
+					}
+					vkCmdEndRendering(cb);
+					self.inRender = false;
+				case GpuCommand.SetRenderPipeline(pipelineId):
+					self.setRenderPipeline(cb, pipelineId);
+				case GpuCommand.SetBindGroup(group, resourceId):
+					self.bindResource(group, resourceId);
+				case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
+					i64 at = self.requireSlot(slotIndex);
+					self.first.bindBuffer(at, bufferId, offset);
+					self.pixel.bindBuffer(at, bufferId, offset);
+				case GpuCommand.BindTexture(slotIndex, textureId):
+					self.bindTexture(self.requireSlot(slotIndex), textureId);
+				case GpuCommand.BindSampler(slotIndex, samplerId):
+					self.bindSampler(self.requireSlot(slotIndex), samplerId);
+				case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
+					self.setPushConstants(slot, self.requireSlot(slotIndex), stageMask, payloadIndex, cmdBuf);
+				case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
+					self.setViewport(cb, x, y, width, height, minDepth, maxDepth);
+				case GpuCommand.SetScissor(x, y, width, height):
+					self.setScissor(cb, x, y, width, height);
+				case GpuCommand.SetBlendColor(r, g, b, a):
+					self.setBlend(cb, r, g, b, a);
+				case GpuCommand.SetStencilReference(frontRef, backRef):
+					self.setStencil(cb, frontRef, backRef);
+				case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
+					self.passBias = true;
+					self.setBias(cb, bias, slopeScale, clamp);
+				case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
+					self.setVertexBuffer(cb, slotIndex, bufferId, offset);
+				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
+					self.setIndexBuffer(cb, bufferId, offset, index32);
+				case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
+					self.prepareDraw(slot, cmdBuf, false);
+					if (!self.scanning) {
+						vkCmdDraw(cb, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
+						self.counts.draws += 1;
+					}
+				case GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance):
+					self.prepareDraw(slot, cmdBuf, true);
+					if (!self.scanning) {
+						vkCmdDrawIndexed(cb, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
+						self.counts.draws += 1;
+					}
+				case GpuCommand.BeginComputePass:
+					self.resetBindings();
+					self.computePipeline = null;
+				case GpuCommand.SetComputePipeline(pipelineId):
+					VkComputePipelineEntry? found = self.table.computePipelines[pipelineId];
+					if (found == null) {
+						throw StateError("Vulkan setComputePipeline references unknown or closed pipeline");
+					}
+					self.computePipeline = found;
+					vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, found.pipeline);
+				case GpuCommand.Dispatch(groupsX, groupsY, groupsZ):
+					self.prepareDispatch(slot, cmdBuf);
+					vkCmdDispatch(cb, u32(groupsX), u32(groupsY), u32(groupsZ));
+					self.counts.dispatches += 1;
+				case GpuCommand.EndComputePass:
+					self.computePipeline = null;
+				case GpuCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
+					self.copy.bufferToBuffer(cb, srcId, srcOffset, dstId, dstOffset, count);
+					self.counts.copies += 1;
+				case GpuCommand.CopyBufferToTexture(bufId, offset, rowPitch, texId, mip, x, y, width, height):
+					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, VkRegion(mip, 0, x, y), width, height);
+					self.counts.copies += 1;
+				case GpuCommand.CopyBufferToTextureLayer(bufId, offset, rowPitch, texId, mip, layer, x, y, width, height):
+					self.copy.bufferToTexture(cb, bufId, offset, rowPitch, texId, VkRegion(mip, layer, x, y), width, height);
+					self.counts.copies += 1;
+				case GpuCommand.CopyTextureToBuffer(texId, mip, x, y, width, height, bufId, offset, rowPitch):
+					self.copy.textureToBuffer(cb, texId, VkRegion(mip, 0, x, y), width, height, bufId, offset, rowPitch);
+					self.counts.copies += 1;
+				case GpuCommand.CopyTextureToBufferLayer(texId, mip, layer, x, y, width, height, bufId, offset, rowPitch):
+					self.copy.textureToBuffer(cb, texId, VkRegion(mip, layer, x, y), width, height, bufId, offset, rowPitch);
+					self.counts.copies += 1;
+				case GpuCommand.CopyTextureToTexture(srcId, srcMip, srcLayer, srcX, srcY, dstId, dstMip, dstLayer, dstX, dstY, width, height):
+					self.copy.textureToTexture(cb, srcId, VkRegion(srcMip, srcLayer, srcX, srcY), dstId, VkRegion(dstMip, dstLayer, dstX, dstY), width, height);
+					self.counts.copies += 1;
+				case GpuCommand.GenerateMipmaps(textureId):
+					self.copy.generateMipmaps(cb, textureId);
+					self.counts.copies += 1;
+				case GpuCommand.BufferBarrier(bufferId, _, toState):
+					// The tracked accesses decide what to wait for, whatever state the caller names.
+					self.sync.useBuffer(self.table.buffer(bufferId, "bufferBarrier").sync, VkUse.forState(toState, GpuFormat.RGBA8Unorm), toState);
+					self.counts.barriers += 1;
+				case GpuCommand.TextureBarrier(textureId, _, toState):
+					self.textureBarrier(cb, textureId, toState);
+					self.counts.barriers += 1;
 			}
 		}
 	}
-	for (i32 m = 1; m < tex.mipLevels; m += 1) {
-		emitVkImageBarrier(cb, img, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_TRANSFER_BIT, VK_STAGE_TRANSFER_BIT, u32(m - 1), 1, 0, layerCnt);
-		i32 sw = textureMipExtent(tex.width, m - 1);
-		i32 sh = textureMipExtent(tex.height, m - 1);
-		i32 dw = textureMipExtent(tex.width, m);
-		i32 dh = textureMipExtent(tex.height, m);
-		VkImageBlit blit = VkImageBlit();
-		blit.setSrcAspect(aspect);
-		blit.setSrcMip(u32(m - 1));
-		blit.setSrcBaseLayer(0);
-		blit.setSrcLayerCount(layerCnt);
-		blit.setSrcMaxX(sw);
-		blit.setSrcMaxY(sh);
-		blit.setSrcMaxZ(tex.dimension == GpuTextureDimension.D3 ? textureMipExtent(tex.arrayLayers, m - 1) : 1);
-		blit.setDstAspect(aspect);
-		blit.setDstMip(u32(m));
-		blit.setDstBaseLayer(0);
-		blit.setDstLayerCount(layerCnt);
-		blit.setDstMaxX(dw);
-		blit.setDstMaxY(dh);
-		blit.setDstMaxZ(tex.dimension == GpuTextureDimension.D3 ? textureMipExtent(tex.arrayLayers, m) : 1);
-		vkCmdBlitImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, blit, VK_FILTER_LINEAR);
-	}
-	emitVkImageBarrier(cb, img, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_STAGE_TRANSFER_BIT, VK_STAGE_FRAGMENT_SHADER_BIT | VK_STAGE_COMPUTE_SHADER_BIT, u32(tex.mipLevels - 1), 1, 0, layerCnt);
-	emitVkImageBarrier(cb, img, aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_STAGE_TRANSFER_BIT, VK_STAGE_FRAGMENT_SHADER_BIT | VK_STAGE_COMPUTE_SHADER_BIT, 0, u32(tex.mipLevels - 1), 0, layerCnt);
-	tex.setAllLayouts(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-	tex.state = GpuResourceState.ShaderRead;
-}
 
-/// Creates a transient single-mip/single-layer `VkImageView` for a dynamic rendering attachment.
-VkImageView createVkAttachmentView(VkDevice dev, VkTextureEntry tex, i32 mipLevel, i32 arrayLayer, Vector<VkImageView> tempViews) {
-	if (mipLevel == 0 && arrayLayer == 0 && tex.mipLevels == 1 && tex.arrayLayers == 1 && tex.defaultView != null) {
-		return tex.requireDefaultView("beginRenderPass");
+	private void textureBarrier(VkCommandBuffer cb, i64 textureId, GpuResourceState toState) {
+		VkTextureEntry tex = self.table.texture(textureId, "textureBarrier");
+		if (toState == GpuResourceState.Present && !tex.presentable) {
+			// Only a swapchain image has a present layout.
+			tex.sync.state = toState;
+			return;
+		}
+		tex.useWhole(self.sync, cb, VkUse.forState(toState, tex.format), toState);
 	}
-	VkImageViewCreateInfo iv = VkImageViewCreateInfo();
-	iv.setSType(VK_STYPE_IMAGE_VIEW_CREATE_INFO);
-	iv.setImage(tex.requireImage("beginRenderPass"));
-	iv.setViewType(vulkanTextureDimension(GpuTextureDimension.D2));
-	iv.setFormat(u32(vulkanFormat(tex.format)));
-	iv.setAspectMask(toVkAspectMask(tex.format));
-	iv.setBaseMipLevel(u32(mipLevel));
-	iv.setLevelCount(1);
-	iv.setBaseArrayLayer(u32(arrayLayer));
-	iv.setLayerCount(1);
-	VkImageView? created = vkCreateImageView(dev, iv, null);
-	if (created == null) {
-		throw StateError("vkCreateImageView failed for dynamic rendering attachment");
+
+	private void resetBindings() {
+		self.first.reset();
+		self.pixel.reset();
+		self.boundLayout = null;
 	}
-	tempViews.push(created);
-	return created;
-}
 
-void encodeVkBufToTex(VkCommandBuffer cb, Map<i64, VkBufferEntry> buffers, Map<i64, VkTextureEntry> textures, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 arrayLayer, i32 texX, i32 texY, i32 width, i32 height) {
-	VkBufferEntry? sb = buffers[bufId];
-	VkTextureEntry? dt = textures[texId];
-	if (sb == null || dt == null) {
-		throw StateError("Vulkan copyBufferToTexture references unknown or closed resource");
+	private i64 requireSlot(i32 slot) {
+		if (slot < 0 || slot >= self.maxBindSlots) {
+			throw IndexError(i64(slot), i64(self.maxBindSlots));
+		}
+		return i64(slot);
 	}
-	u32 aspect = toVkAspectMask(dt.format);
-	u32 baseLay = u32(dt.dimension == GpuTextureDimension.D3 ? 0 : arrayLayer);
-	emitVkImageBarrier(cb, dt.requireImage("copyBufferToTexture"), aspect, dt.layoutAt(mipLevel, arrayLayer), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_TRANSFER_BIT, u32(mipLevel), 1, baseLay, 1);
-	dt.setLayoutAt(mipLevel, arrayLayer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-	dt.state = GpuResourceState.CopyDst;
-	sb.state = GpuResourceState.CopySrc;
-	VkBufferImageCopy reg = VkBufferImageCopy();
-	reg.setBufferOffset(u64(bufOff));
-	reg.setBufferRowLength(u32(bufRowPitch / bytesPerPixel(dt.format)));
-	reg.setBufferImageHeight(u32(height));
-	reg.setAspectMask(aspect);
-	reg.setMipLevel(u32(mipLevel));
-	reg.setBaseArrayLayer(u32(dt.dimension == GpuTextureDimension.D3 ? 0 : arrayLayer));
-	reg.setLayerCount(1);
-	reg.setOffX(texX);
-	reg.setOffY(texY);
-	reg.setOffZ(dt.dimension == GpuTextureDimension.D3 ? arrayLayer : 0);
-	reg.setExtW(u32(width));
-	reg.setExtH(u32(height));
-	reg.setExtD(1);
-	vkCmdCopyBufferToImage(cb, sb.buffer, dt.requireImage("copyBufferToTexture"), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, reg);
-}
 
-void encodeVkTexToBuf(VkCommandBuffer cb, Map<i64, VkBufferEntry> buffers, Map<i64, VkTextureEntry> textures, i64 texId, i32 mipLevel, i32 arrayLayer, i32 texX, i32 texY, i32 width, i32 height, i64 bufId, i64 bufOff, i64 bufRowPitch) {
-	VkTextureEntry? st = textures[texId];
-	VkBufferEntry? db = buffers[bufId];
-	if (st == null || db == null) {
-		throw StateError("Vulkan copyTextureToBuffer references unknown or closed resource");
+	private void bindTexture(i64 slot, i64 id) {
+		self.first.textures[slot] = id;
+		self.pixel.textures[slot] = id;
+		self.first.dirty = true;
+		self.pixel.dirty = true;
 	}
-	u32 aspect = toVkAspectMask(st.format);
-	u32 baseLay = u32(st.dimension == GpuTextureDimension.D3 ? 0 : arrayLayer);
-	emitVkImageBarrier(cb, st.requireImage("copyTextureToBuffer"), aspect, st.layoutAt(mipLevel, arrayLayer), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_TRANSFER_BIT, u32(mipLevel), 1, baseLay, 1);
-	st.setLayoutAt(mipLevel, arrayLayer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-	st.state = GpuResourceState.CopySrc;
-	db.state = GpuResourceState.CopyDst;
-	VkBufferImageCopy reg = VkBufferImageCopy();
-	reg.setBufferOffset(u64(bufOff));
-	reg.setBufferRowLength(u32(bufRowPitch / bytesPerPixel(st.format)));
-	reg.setBufferImageHeight(u32(height));
-	reg.setAspectMask(aspect);
-	reg.setMipLevel(u32(mipLevel));
-	reg.setBaseArrayLayer(u32(st.dimension == GpuTextureDimension.D3 ? 0 : arrayLayer));
-	reg.setLayerCount(1);
-	reg.setOffX(texX);
-	reg.setOffY(texY);
-	reg.setOffZ(st.dimension == GpuTextureDimension.D3 ? arrayLayer : 0);
-	reg.setExtW(u32(width));
-	reg.setExtH(u32(height));
-	reg.setExtD(1);
-	vkCmdCopyImageToBuffer(cb, st.requireImage("copyTextureToBuffer"), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, db.buffer, 1, reg);
-}
 
-/// Records a complete `GpuCommandBuffer` into `cb` using Vulkan 1.3 dynamic rendering.
-(i64, i64, i64, i64) encodeVkCommandBuffer(VkDevice dev, VkCommandBuffer cb, VkDescriptorSetLayout dsl, VkPipelineLayout layout, GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, VkBindSlots slots, Map<i64, VkBufferEntry> buffers, Map<i64, VkTextureEntry> textures, Map<i64, VkSamplerEntry> samplers, Map<i64, VkRenderPipelineEntry> renderPipelines, Map<i64, VkComputePipelineEntry> computePipelines, Vector<VkImageView> tempViews, Vector<VkDescriptorPool> tempPools) {
-	bool inRender = false;
-	bool inCompute = false;
-	bool renderPipeBound = false;
-	bool computePipeBound = false;
-	bool indexBound = false;
-	i64 draws = 0;
-	i64 dispatches = 0;
-	i64 copies = 0;
-	i64 barriers = 0;
-	slots.reset();
-	MemoryRange<u64> oneOff = MemoryRange.allocate<u64>(1);
-	MemoryRange<f32> blend4 = MemoryRange.allocate<f32>(4);
-	VkBufferArray oneVbArr = VkBufferArray(1);
+	private void bindSampler(i64 slot, i64 id) {
+		self.first.samplers[slot] = id;
+		self.pixel.samplers[slot] = id;
+		self.first.dirty = true;
+		self.pixel.dirty = true;
+	}
 
-	for (i64 i = 0; i < cmdBuf.length; i += 1) {
-		GpuCommand cmd = cmdBuf[i];
-		switch (cmd) {
-			case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, cr, cg, cbC, ca):
-				VkTextureEntry? ct = textures[targetId];
-				if (ct == null) {
-					throw StateError("Vulkan beginRenderPass references unknown or closed color texture");
-				}
-				emitVkImageBarrier(cb, ct.requireImage("beginRenderPass"), toVkAspectMask(ct.format), ct.layoutAt(0, 0), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, 0, 1);
-				ct.setLayoutAt(0, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-				ct.state = GpuResourceState.RenderTarget;
-				VkRenderingAttachmentInfoArray colArr = VkRenderingAttachmentInfoArray(1);
-				VkRenderingAttachmentInfo att = colArr.at(0);
-				att.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-				att.setImageView(createVkAttachmentView(dev, ct, 0, 0, tempViews));
-				att.setImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-				att.setLoadOp(vulkanLoadOp(loadOp));
-				att.setStoreOp(vulkanStoreOp(storeOp));
-				att.setClearR(cr);
-				att.setClearG(cg);
-				att.setClearB(cbC);
-				att.setClearA(ca);
-				VkRenderingInfo ri = VkRenderingInfo();
-				ri.setSType(VK_STYPE_RENDERING_INFO);
-				ri.setAreaWidth(u32(ct.width));
-				ri.setAreaHeight(u32(ct.height));
-				ri.setLayerCount(1);
-				ri.setColorAttachmentCount(1);
-				ri.setPColorAttachments(colArr);
-				vkCmdBeginRendering(cb, ri);
-				inRender = true;
-				renderPipeBound = false;
-				indexBound = false;
-				slots.reset();
-			case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, cr, cg, cbC, ca, depthId, dLoadOp, dStoreOp, cDepth):
-				VkTextureEntry? ct = textures[targetId];
-				VkTextureEntry? dt = textures[depthId];
-				if (ct == null || dt == null) {
-					throw StateError("Vulkan beginRenderPassWithDepth references unknown or closed texture");
-				}
-				emitVkImageBarrier(cb, ct.requireImage("beginRenderPass"), toVkAspectMask(ct.format), ct.layoutAt(0, 0), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, 0, 1);
-				ct.setLayoutAt(0, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-				ct.state = GpuResourceState.RenderTarget;
-				emitVkImageBarrier(cb, dt.requireImage("beginRenderPass"), toVkAspectMask(dt.format), dt.layoutAt(0, 0), VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0, 1, 0, 1);
-				dt.setLayoutAt(0, 0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-				dt.state = GpuResourceState.RenderTarget;
-				VkRenderingAttachmentInfoArray colArr = VkRenderingAttachmentInfoArray(1);
-				VkRenderingAttachmentInfo cAtt = colArr.at(0);
-				cAtt.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-				cAtt.setImageView(createVkAttachmentView(dev, ct, 0, 0, tempViews));
-				cAtt.setImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-				cAtt.setLoadOp(vulkanLoadOp(loadOp));
-				cAtt.setStoreOp(vulkanStoreOp(storeOp));
-				cAtt.setClearR(cr);
-				cAtt.setClearG(cg);
-				cAtt.setClearB(cbC);
-				cAtt.setClearA(ca);
-				VkRenderingAttachmentInfo dAtt = VkRenderingAttachmentInfo();
-				dAtt.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-				dAtt.setImageView(createVkAttachmentView(dev, dt, 0, 0, tempViews));
-				dAtt.setImageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-				dAtt.setLoadOp(vulkanLoadOp(dLoadOp));
-				dAtt.setStoreOp(vulkanStoreOp(dStoreOp));
-				dAtt.setClearDepth(f32(cDepth));
-				VkRenderingInfo ri = VkRenderingInfo();
-				ri.setSType(VK_STYPE_RENDERING_INFO);
-				ri.setAreaWidth(u32(ct.width));
-				ri.setAreaHeight(u32(ct.height));
-				ri.setLayerCount(1);
-				ri.setColorAttachmentCount(1);
-				ri.setPColorAttachments(colArr);
-				ri.setPDepthAttachment(dAtt);
-				if (hasStencil(dt.format)) {
-					ri.setPStencilAttachment(dAtt);
-				}
-				vkCmdBeginRendering(cb, ri);
-				inRender = true;
-				renderPipeBound = false;
-				indexBound = false;
-				slots.reset();
-			case GpuCommand.BeginRenderPassDesc(descIdx):
-				RenderPassDesc pd = cmdBuf.passDescAt(descIdx);
-				i32 passW = 0;
-				i32 passH = 0;
-				VkRenderingInfo ri = VkRenderingInfo();
-				ri.setSType(VK_STYPE_RENDERING_INFO);
-				ri.setLayerCount(1);
-				if (!pd.colorAttachments.isEmpty) {
-					VkRenderingAttachmentInfoArray colArr = VkRenderingAttachmentInfoArray(pd.colorAttachments.length);
-					for (i64 ci = 0; ci < pd.colorAttachments.length; ci += 1) {
-						ColorAttachmentDesc ca = pd.colorAttachments[ci];
-						VkTextureEntry? ct = textures[ca.textureId];
-						if (ct == null) {
-							throw StateError("Vulkan RenderPassDesc color attachment references unknown texture");
-						}
-						if (passW == 0) {
-							passW = textureMipExtent(ct.width, ca.mipLevel);
-							passH = textureMipExtent(ct.height, ca.mipLevel);
-						}
-						emitVkImageBarrier(cb, ct.requireImage("beginRenderPass"), toVkAspectMask(ct.format), ct.layoutAt(ca.mipLevel, ca.arrayLayer), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, u32(ca.mipLevel), 1, u32(ca.arrayLayer), 1);
-						ct.setLayoutAt(ca.mipLevel, ca.arrayLayer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-						ct.state = GpuResourceState.RenderTarget;
-						VkRenderingAttachmentInfo att = colArr.at(ci);
-						att.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-						att.setImageView(createVkAttachmentView(dev, ct, ca.mipLevel, ca.arrayLayer, tempViews));
-						att.setImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-						att.setLoadOp(vulkanLoadOp(ca.loadOp));
-						att.setStoreOp(vulkanStoreOp(ca.storeOp));
-						att.setClearR(ca.clearR);
-						att.setClearG(ca.clearG);
-						att.setClearB(ca.clearB);
-						att.setClearA(ca.clearA);
-						if (ca.resolveTargetId > 0) {
-							VkTextureEntry? rt = textures[ca.resolveTargetId];
-							if (rt == null) {
-								throw StateError("Vulkan resolveTargetId references unknown texture");
-							}
-							emitVkImageBarrier(cb, rt.requireImage("beginRenderPass"), toVkAspectMask(rt.format), rt.layoutAt(ca.resolveMipLevel, ca.resolveArrayLayer), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, u32(ca.resolveMipLevel), 1, u32(ca.resolveArrayLayer), 1);
-							rt.setLayoutAt(ca.resolveMipLevel, ca.resolveArrayLayer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-							rt.state = GpuResourceState.RenderTarget;
-							att.setResolveMode(VK_RESOLVE_MODE_AVERAGE_BIT);
-							att.setResolveImageView(createVkAttachmentView(dev, rt, ca.resolveMipLevel, ca.resolveArrayLayer, tempViews));
-							att.setResolveImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-						}
-					}
-					ri.setColorAttachmentCount(u32(pd.colorAttachments.length));
-					ri.setPColorAttachments(colArr);
-				}
-				DepthStencilAttachmentDesc? da = pd.depthStencilAttachment;
-				if (da != null) {
-					VkTextureEntry? dt = textures[da.textureId];
-					if (dt == null) {
-						throw StateError("Vulkan RenderPassDesc depth attachment references unknown texture");
-					}
-					if (passW == 0) {
-						passW = textureMipExtent(dt.width, da.mipLevel);
-						passH = textureMipExtent(dt.height, da.mipLevel);
-					}
-					emitVkImageBarrier(cb, dt.requireImage("beginRenderPass"), toVkAspectMask(dt.format), dt.layoutAt(da.mipLevel, da.arrayLayer), VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_EARLY_FRAGMENT_TESTS_BIT, u32(da.mipLevel), 1, u32(da.arrayLayer), 1);
-					dt.setLayoutAt(da.mipLevel, da.arrayLayer, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-					dt.state = GpuResourceState.RenderTarget;
-					VkRenderingAttachmentInfo dAtt = VkRenderingAttachmentInfo();
-					dAtt.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-					dAtt.setImageView(createVkAttachmentView(dev, dt, da.mipLevel, da.arrayLayer, tempViews));
-					dAtt.setImageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-					dAtt.setLoadOp(vulkanLoadOp(da.depthLoadOp));
-					dAtt.setStoreOp(vulkanStoreOp(da.depthStoreOp));
-					dAtt.setClearDepth(da.clearDepth);
-					dAtt.setClearStencil(da.clearStencil);
-					ri.setPDepthAttachment(dAtt);
-					if (hasStencil(dt.format)) {
-						VkRenderingAttachmentInfo sAtt = VkRenderingAttachmentInfo();
-						sAtt.setSType(VK_STYPE_RENDERING_ATTACHMENT_INFO);
-						sAtt.setImageView(createVkAttachmentView(dev, dt, da.mipLevel, da.arrayLayer, tempViews));
-						sAtt.setImageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-						sAtt.setLoadOp(vulkanLoadOp(da.stencilLoadOp));
-						sAtt.setStoreOp(vulkanStoreOp(da.stencilStoreOp));
-						sAtt.setClearDepth(da.clearDepth);
-						sAtt.setClearStencil(da.clearStencil);
-						ri.setPStencilAttachment(sAtt);
-					}
-				}
-				ri.setAreaWidth(u32(passW > 0 ? passW : 1));
-				ri.setAreaHeight(u32(passH > 0 ? passH : 1));
-				vkCmdBeginRendering(cb, ri);
-				inRender = true;
-				renderPipeBound = false;
-				indexBound = false;
-				slots.reset();
-			case GpuCommand.SetRenderPipeline(pipelineId):
-				VkRenderPipelineEntry? pe = renderPipelines[pipelineId];
-				if (pe == null) {
-					throw StateError("Vulkan setRenderPipeline references unknown or closed pipeline");
-				}
-				vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pe.pipeline);
-				renderPipeBound = true;
-			case GpuCommand.SetBindGroup(groupIdx, resId):
-				if (groupIdx < 0 || groupIdx >= maxBindGroups || groupIdx >= VK_MAX_BIND_SLOTS) {
-					throw IndexError(i64(groupIdx), i64(maxBindGroups));
-				}
-				if (buffers[resId] != null) {
-					slots.bufIds[i64(groupIdx)] = resId;
-					slots.bufOffsets[i64(groupIdx)] = 0;
-				} else if (textures[resId] != null) {
-					slots.texIds[i64(groupIdx)] = resId;
-				} else if (samplers[resId] != null) {
-					slots.sampIds[i64(groupIdx)] = resId;
-				} else {
-					throw StateError("Vulkan setBindGroup references unknown or closed resource");
-				}
-				slots.dirty = true;
-			case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
-				VkViewport vp = VkViewport();
-				vp.setX(f32(x));
-				vp.setY(f32(y));
-				vp.setWidth(f32(width));
-				vp.setHeight(f32(height));
-				vp.setMinDepth(f32(minDepth));
-				vp.setMaxDepth(f32(maxDepth));
-				vkCmdSetViewport(cb, 0, 1, vp);
-			case GpuCommand.SetScissor(x, y, width, height):
-				VkRect2D sc = VkRect2D();
-				sc.setOffX(x);
-				sc.setOffY(y);
-				sc.setExtW(u32(width));
-				sc.setExtH(u32(height));
-				vkCmdSetScissor(cb, 0, 1, sc);
-			case GpuCommand.SetBlendColor(r, g, b, a):
-				blend4[0] = r;
-				blend4[1] = g;
-				blend4[2] = b;
-				blend4[3] = a;
-				vkCmdSetBlendConstants(cb, blend4);
-			case GpuCommand.SetStencilReference(frontRef, backRef):
-				vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_BIT, frontRef);
-				vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, backRef);
-			case GpuCommand.SetDepthBias(bias, slopeScale, clampVal):
-				vkCmdSetDepthBias(cb, bias, clampVal, slopeScale);
-			case GpuCommand.SetVertexBuffer(slot, bufferId, byteOffset):
-				if (slot < 0 || slot >= maxVertexBuffers) {
-					throw IndexError(i64(slot), i64(maxVertexBuffers));
-				}
-				VkBufferEntry? be = buffers[bufferId];
-				if (be == null) {
-					throw StateError("Vulkan setVertexBuffer references unknown or closed buffer");
-				}
-				oneVbArr.set(0, be.buffer);
-				oneOff[0] = u64(byteOffset);
-				vkCmdBindVertexBuffers(cb, u32(slot), 1, oneVbArr, oneOff);
-			case GpuCommand.SetIndexBuffer(bufferId, byteOffset, isU32):
-				VkBufferEntry? be = buffers[bufferId];
-				if (be == null) {
-					throw StateError("Vulkan setIndexBuffer references unknown or closed buffer");
-				}
-				vkCmdBindIndexBuffer(cb, be.buffer, u64(byteOffset), isU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-				indexBound = true;
-			case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
-				if (!inRender || !renderPipeBound) {
-					throw StateError("Vulkan draw requires an active render pass and bound render pipeline");
-				}
-				slots.flush(dev, cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dsl, layout, buffers, textures, samplers, tempPools);
-				vkCmdDraw(cb, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
-				draws += 1;
-			case GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance):
-				if (!inRender || !renderPipeBound || !indexBound) {
-					throw StateError("Vulkan drawIndexed requires active render pass, pipeline, and index buffer");
-				}
-				slots.flush(dev, cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dsl, layout, buffers, textures, samplers, tempPools);
-				vkCmdDrawIndexed(cb, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
-				draws += 1;
-			case GpuCommand.EndRenderPass:
-				if (!inRender) {
-					throw StateError("Vulkan endRenderPass called outside render pass");
-				}
-				vkCmdEndRendering(cb);
-				inRender = false;
-			case GpuCommand.BeginComputePass:
-				inCompute = true;
-				computePipeBound = false;
-				slots.reset();
-			case GpuCommand.SetComputePipeline(pipelineId):
-				VkComputePipelineEntry? ce = computePipelines[pipelineId];
-				if (ce == null) {
-					throw StateError("Vulkan setComputePipeline references unknown or closed pipeline");
-				}
-				vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ce.pipeline);
-				computePipeBound = true;
-			case GpuCommand.BindBuffer(slot, bufferId, byteOffset):
-				if (slot < 0 || slot >= maxBindGroups || slot >= VK_MAX_BIND_SLOTS) {
-					throw IndexError(i64(slot), i64(maxBindGroups));
-				}
-				slots.bufIds[i64(slot)] = bufferId;
-				slots.bufOffsets[i64(slot)] = byteOffset;
-				slots.dirty = true;
-			case GpuCommand.BindTexture(slot, textureId):
-				if (slot < 0 || slot >= maxBindGroups || slot >= VK_MAX_BIND_SLOTS) {
-					throw IndexError(i64(slot), i64(maxBindGroups));
-				}
-				slots.texIds[i64(slot)] = textureId;
-				slots.dirty = true;
-			case GpuCommand.BindSampler(slot, samplerId):
-				if (slot < 0 || slot >= maxBindGroups || slot >= VK_MAX_BIND_SLOTS) {
-					throw IndexError(i64(slot), i64(maxBindGroups));
-				}
-				slots.sampIds[i64(slot)] = samplerId;
-				slots.dirty = true;
-			case GpuCommand.SetPushConstants(slot, stageMask, payloadIdx):
-				if (slot < 0) {
-					throw InvalidArgumentError("Vulkan push constant slot must be non-negative");
-				}
-				MemoryRange<u8> payload = cmdBuf.pushPayloadAt(payloadIdx);
-				i64 byteOff = i64(slot) * 4;
-				if (byteOff + payload.length > i64(VK_PUSH_CONSTANT_RANGE_BYTES)) {
-					throw InvalidArgumentError("Vulkan push constants exceed 128-byte guaranteed pipeline layout range");
-				}
-				vkCmdPushConstants(cb, layout, toVkShaderStages(stageMask), u32(byteOff), payload);
-			case GpuCommand.Dispatch(groupsX, groupsY, groupsZ):
-				if (!inCompute || !computePipeBound) {
-					throw StateError("Vulkan dispatch requires active compute pass and bound compute pipeline");
-				}
-				slots.flush(dev, cb, VK_PIPELINE_BIND_POINT_COMPUTE, dsl, layout, buffers, textures, samplers, tempPools);
-				vkCmdDispatch(cb, u32(groupsX), u32(groupsY), u32(groupsZ));
-				dispatches += 1;
-			case GpuCommand.EndComputePass:
-				inCompute = false;
-			case GpuCommand.CopyBufferToBuffer(srcId, srcOff, dstId, dstOff, count):
-				VkBufferEntry? sb = buffers[srcId];
-				VkBufferEntry? db = buffers[dstId];
-				if (sb == null || db == null) {
-					throw StateError("Vulkan copyBufferToBuffer references unknown or closed buffer");
-				}
-				VkBufferCopy region = VkBufferCopy();
-				region.setSrcOffset(u64(srcOff));
-				region.setDstOffset(u64(dstOff));
-				region.setSize(u64(count));
-				vkCmdCopyBuffer(cb, sb.buffer, db.buffer, 1, region);
-				copies += 1;
-			case GpuCommand.CopyBufferToTexture(bufId, bufOff, bufRowPitch, texId, mipLevel, texX, texY, width, height):
-				encodeVkBufToTex(cb, buffers, textures, bufId, bufOff, bufRowPitch, texId, mipLevel, 0, texX, texY, width, height);
-				copies += 1;
-			case GpuCommand.CopyBufferToTextureLayer(bufId, bufOff, bufRowPitch, texId, mipLevel, arrayLayer, texX, texY, width, height):
-				encodeVkBufToTex(cb, buffers, textures, bufId, bufOff, bufRowPitch, texId, mipLevel, arrayLayer, texX, texY, width, height);
-				copies += 1;
-			case GpuCommand.CopyTextureToBuffer(texId, mipLevel, texX, texY, width, height, bufId, bufOff, bufRowPitch):
-				encodeVkTexToBuf(cb, buffers, textures, texId, mipLevel, 0, texX, texY, width, height, bufId, bufOff, bufRowPitch);
-				copies += 1;
-			case GpuCommand.CopyTextureToBufferLayer(texId, mipLevel, arrayLayer, texX, texY, width, height, bufId, bufOff, bufRowPitch):
-				encodeVkTexToBuf(cb, buffers, textures, texId, mipLevel, arrayLayer, texX, texY, width, height, bufId, bufOff, bufRowPitch);
-				copies += 1;
-			case GpuCommand.CopyTextureToTexture(srcTexId, srcMip, srcLayer, srcX, srcY, dstTexId, dstMip, dstLayer, dstX, dstY, width, height):
-				VkTextureEntry? st = textures[srcTexId];
-				VkTextureEntry? dt = textures[dstTexId];
-				if (st == null || dt == null) {
-					throw StateError("Vulkan copyTextureToTexture references unknown or closed texture");
-				}
-				u32 sAsp = toVkAspectMask(st.format);
-				u32 dAsp = toVkAspectMask(dt.format);
-				emitVkImageBarrier(cb, st.requireImage("copyTextureToTexture"), sAsp, st.layoutAt(srcMip, srcLayer), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_TRANSFER_BIT, u32(srcMip), 1, u32(st.dimension == GpuTextureDimension.D3 ? 0 : srcLayer), 1);
-				st.setLayoutAt(srcMip, srcLayer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-				emitVkImageBarrier(cb, dt.requireImage("copyTextureToTexture"), dAsp, dt.layoutAt(dstMip, dstLayer), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_TRANSFER_BIT, u32(dstMip), 1, u32(dt.dimension == GpuTextureDimension.D3 ? 0 : dstLayer), 1);
-				dt.setLayoutAt(dstMip, dstLayer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-				VkImageCopy reg = VkImageCopy();
-				reg.setSrcAspect(sAsp);
-				reg.setSrcMip(u32(srcMip));
-				reg.setSrcBaseLayer(u32(st.dimension == GpuTextureDimension.D3 ? 0 : srcLayer));
-				reg.setSrcLayerCount(1);
-				reg.setSrcOffX(srcX);
-				reg.setSrcOffY(srcY);
-				reg.setSrcOffZ(st.dimension == GpuTextureDimension.D3 ? srcLayer : 0);
-				reg.setDstAspect(dAsp);
-				reg.setDstMip(u32(dstMip));
-				reg.setDstBaseLayer(u32(dt.dimension == GpuTextureDimension.D3 ? 0 : dstLayer));
-				reg.setDstLayerCount(1);
-				reg.setDstOffX(dstX);
-				reg.setDstOffY(dstY);
-				reg.setDstOffZ(dt.dimension == GpuTextureDimension.D3 ? dstLayer : 0);
-				reg.setExtW(u32(width));
-				reg.setExtH(u32(height));
-				reg.setExtD(1);
-				vkCmdCopyImage(cb, st.requireImage("copyTextureToTexture"), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dt.requireImage("copyTextureToTexture"), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, reg);
-				copies += 1;
-			case GpuCommand.GenerateMipmaps(textureId):
-				VkTextureEntry? tex = textures[textureId];
-				if (tex == null) {
-					throw StateError("Vulkan generateMipmaps references unknown or closed texture");
-				}
-				encodeVkGenerateMipmaps(cb, tex);
-				copies += 1;
-			case GpuCommand.BufferBarrier(bufferId, fromState, toState):
-				VkBufferEntry? be = buffers[bufferId];
-				if (be == null) {
-					throw StateError("Vulkan bufferBarrier references unknown or closed buffer");
-				}
-				var (_, srcAcc, srcStg) = toVkSyncState(fromState, GpuFormat.RGBA8Unorm);
-				var (_, dstAcc, dstStg) = toVkSyncState(toState, GpuFormat.RGBA8Unorm);
-				VkBufferMemoryBarrier bb = VkBufferMemoryBarrier();
-				bb.setSType(VK_STYPE_BUFFER_MEMORY_BARRIER);
-				bb.setSrcAccessMask(srcAcc);
-				bb.setDstAccessMask(dstAcc);
-				bb.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-				bb.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-				bb.setBuffer(be.buffer);
-				bb.setOffset(0);
-				bb.setSize(VK_WHOLE_SIZE);
-				vkCmdPipelineBarrier(cb, srcStg, dstStg, 0, 0, null, 1, bb, 0, null);
-				be.state = toState;
-				barriers += 1;
-			case GpuCommand.TextureBarrier(textureId, fromState, toState):
-				VkTextureEntry? te = textures[textureId];
-				if (te == null) {
-					throw StateError("Vulkan textureBarrier references unknown or closed texture");
-				}
-				var (_, srcAcc, srcStg) = toVkSyncState(fromState, te.format);
-				var (newLay, dstAcc, dstStg) = toVkSyncState(toState, te.format);
-				u32 asp = toVkAspectMask(te.format);
-				VkImage tImg = te.requireImage("textureBarrier");
-				i32 layCnt = te.subresourceLayers();
-				for (i32 m = 0; m < te.mipLevels; m += 1) {
-					for (i32 l = 0; l < layCnt; l += 1) {
-						u32 oldLay = te.layoutAt(m, l);
-						emitVkImageBarrier(cb, tImg, asp, oldLay, newLay, srcAcc, dstAcc, srcStg, dstStg, u32(m), 1, u32(l), 1);
-					}
-				}
-				te.setAllLayouts(newLay);
-				te.state = toState;
-				barriers += 1;
+	private void bindResource(i32 group, i64 id) {
+		i64 slot = self.requireSlot(group);
+		if (self.table.buffers[id] != null) {
+			self.first.bindBuffer(slot, id, 0);
+			self.pixel.bindBuffer(slot, id, 0);
+		} else if (self.table.textures[id] != null) {
+			self.bindTexture(slot, id);
+		} else if (self.table.samplers[id] != null) {
+			self.bindSampler(slot, id);
+		} else {
+			throw StateError("Vulkan setBindGroup references unknown or closed resource");
 		}
 	}
-	return (draws, dispatches, copies, barriers);
+
+	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GpuCommandBuffer cmdBuf) {
+		VkPushPlace? place = null;
+		if (!self.scanning) {
+			place = slot.pushes.place(self.gpu, cmdBuf.pushPayloadAt(payloadIndex));
+		}
+		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
+			self.first.bindPayload(at, payloadIndex, place);
+		}
+		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
+			self.pixel.bindPayload(at, payloadIndex, place);
+		}
+	}
+
+	/// Starts collecting the attachments and barriers of a render pass.
+	private void startPass() {
+		if (self.inRender) {
+			throw StateError("Vulkan render passes can't be nested");
+		}
+		// Barriers from before the pass must not wait for ones that depend on its layouts.
+		self.sync.beginPass();
+		self.passWidth = 0;
+		self.passHeight = 0;
+		self.passSamples = 0;
+		self.colorCount = 0;
+		self.depthFormat = null;
+		self.rendering.setPDepthAttachment(null);
+		self.rendering.setPStencilAttachment(null);
+	}
+
+	/// Adds an attachment's size to the pass. The render area is what all of them share.
+	private void fitPass(VkTextureEntry tex, i32 mipLevel) {
+		i32 w = textureMipExtent(tex.width, mipLevel);
+		i32 h = textureMipExtent(tex.height, mipLevel);
+		self.passWidth = self.passWidth == 0 ? w : Math.min(self.passWidth, w);
+		self.passHeight = self.passHeight == 0 ? h : Math.min(self.passHeight, h);
+		if (self.passSamples != 0 && self.passSamples != tex.sampleCount) {
+			throw InvalidArgumentError("Vulkan render pass attachments need the same sample count");
+		}
+		self.passSamples = tex.sampleCount;
+	}
+
+	private void addColor(VkCommandBuffer cb, ColorAttachmentDesc c) {
+		VkTextureEntry tex = self.table.texture(c.textureId, "beginRenderPass");
+		if (isDepth(tex.format)) {
+			throw InvalidArgumentError("Vulkan color attachment has a depth format");
+		}
+		self.fitPass(tex, c.mipLevel);
+		tex.useSlice(self.sync, cb, c.mipLevel, c.arrayLayer, VkUse.attachment(tex.format), GpuResourceState.RenderTarget);
+		VkRenderingAttachmentInfo att = self.colors.at(self.colorCount);
+		att.setImageView(tex.attachmentView(self.gpu.device, c.mipLevel, c.arrayLayer));
+		att.setImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		att.setLoadOp(vulkanLoadOp(c.loadOp));
+		att.setStoreOp(vulkanStoreOp(c.storeOp));
+		bool whole = isInteger(tex.format);
+		att.setClearR(whole ? vkIntegerClear(c.clearR, tex.format) : c.clearR);
+		att.setClearG(whole ? vkIntegerClear(c.clearG, tex.format) : c.clearG);
+		att.setClearB(whole ? vkIntegerClear(c.clearB, tex.format) : c.clearB);
+		att.setClearA(whole ? vkIntegerClear(c.clearA, tex.format) : c.clearA);
+		if (c.resolveTargetId > 0) {
+			VkTextureEntry target = self.table.texture(c.resolveTargetId, "render pass resolve");
+			if (target.format != tex.format || target.sampleCount != 1 || tex.sampleCount == 1) {
+				throw InvalidArgumentError("Vulkan resolve needs a multisampled attachment and a single-sampled target of the same format");
+			}
+			target.useSlice(self.sync, cb, c.resolveMipLevel, c.resolveArrayLayer, VkUse.attachment(target.format), GpuResourceState.RenderTarget);
+			att.setResolveMode(whole ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT);
+			att.setResolveImageView(target.attachmentView(self.gpu.device, c.resolveMipLevel, c.resolveArrayLayer));
+			att.setResolveImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		} else {
+			att.setResolveMode(VK_RESOLVE_MODE_NONE);
+			att.setResolveImageView(null);
+		}
+		self.colorFormats[self.colorCount] = vulkanFormat(tex.format);
+		self.colorCount += 1;
+	}
+
+	private void addDepth(VkCommandBuffer cb, DepthStencilAttachmentDesc d) {
+		VkTextureEntry tex = self.table.texture(d.textureId, "beginRenderPass");
+		if (!isDepth(tex.format)) {
+			throw InvalidArgumentError("Vulkan depth attachment has a color format");
+		}
+		self.fitPass(tex, d.mipLevel);
+		tex.useSlice(self.sync, cb, d.mipLevel, d.arrayLayer, VkUse.attachment(tex.format), GpuResourceState.RenderTarget);
+		VkImageView view = tex.attachmentView(self.gpu.device, d.mipLevel, d.arrayLayer);
+		self.depthFormat = tex.format;
+		self.depth.setImageView(view);
+		self.depth.setImageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+		self.depth.setLoadOp(vulkanLoadOp(d.depthLoadOp));
+		self.depth.setStoreOp(vulkanStoreOp(d.depthStoreOp));
+		self.depth.setClearDepth(d.clearDepth);
+		self.rendering.setPDepthAttachment(self.depth);
+		if (hasStencil(tex.format)) {
+			self.stencil.setImageView(view);
+			self.stencil.setImageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+			self.stencil.setLoadOp(vulkanLoadOp(d.stencilLoadOp));
+			self.stencil.setStoreOp(vulkanStoreOp(d.stencilStoreOp));
+			self.stencil.setClearStencil(d.clearStencil);
+			self.rendering.setPStencilAttachment(self.stencil);
+		}
+	}
+
+	private void resetPassState() {
+		self.resetBindings();
+		self.renderPipeline = null;
+		self.indexBound = false;
+		self.vertexBound = 0;
+		self.passBias = false;
+	}
+
+	/// Collects the barriers of the commands after index `at`, emits them, and begins rendering.
+	private void beginPass(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, i64 at) {
+		VkCommandBuffer cb = slot.commands;
+		self.resetPassState();
+		self.inRender = true;
+		self.scanning = true;
+		self.run(slot, cmdBuf, at + 1);
+		self.scanning = false;
+		self.resetPassState();
+		self.sync.endPass();
+		self.sync.flush(cb);
+		self.rendering.setAreaWidth(u32(self.passWidth));
+		self.rendering.setAreaHeight(u32(self.passHeight));
+		self.rendering.setColorAttachmentCount(u32(self.colorCount));
+		vkCmdBeginRendering(cb, self.rendering);
+		self.setViewport(cb, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0);
+		self.setScissor(cb, 0, 0, self.passWidth, self.passHeight);
+		self.setBlend(cb, 0.0, 0.0, 0.0, 0.0);
+		self.setStencil(cb, 0, 0);
+		self.setBias(cb, 0.0, 0.0, 0.0);
+	}
+
+	private void setViewport(VkCommandBuffer cb, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
+		if (self.scanning) {
+			return;
+		}
+		// A negative height makes clip space point up, as on every other backend.
+		self.viewport.setX(x);
+		self.viewport.setY(y + height);
+		self.viewport.setWidth(width);
+		self.viewport.setHeight(-height);
+		self.viewport.setMinDepth(minDepth);
+		self.viewport.setMaxDepth(maxDepth);
+		vkCmdSetViewport(cb, 0, 1, self.viewport);
+	}
+
+	private void setScissor(VkCommandBuffer cb, i32 x, i32 y, i32 width, i32 height) {
+		if (self.scanning) {
+			return;
+		}
+		self.scissor.setOffX(x);
+		self.scissor.setOffY(y);
+		self.scissor.setExtW(u32(width));
+		self.scissor.setExtH(u32(height));
+		vkCmdSetScissor(cb, 0, 1, self.scissor);
+	}
+
+	private void setBlend(VkCommandBuffer cb, f32 r, f32 g, f32 b, f32 a) {
+		if (self.scanning) {
+			return;
+		}
+		self.blend[0] = r;
+		self.blend[1] = g;
+		self.blend[2] = b;
+		self.blend[3] = a;
+		vkCmdSetBlendConstants(cb, self.blend);
+	}
+
+	private void setStencil(VkCommandBuffer cb, u32 frontRef, u32 backRef) {
+		if (self.scanning) {
+			return;
+		}
+		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_BIT, frontRef);
+		vkCmdSetStencilReference(cb, VK_STENCIL_FACE_BACK_BIT, backRef);
+	}
+
+	private void setBias(VkCommandBuffer cb, f32 bias, f32 slopeScale, f32 clamp) {
+		if (self.scanning) {
+			return;
+		}
+		if (clamp != 0.0 && !self.gpu.limits.depthBiasClamp) {
+			throw StateError("this Vulkan device can't clamp the depth bias");
+		}
+		vkCmdSetDepthBias(cb, bias, clamp, slopeScale);
+	}
+
+	private void setRenderPipeline(VkCommandBuffer cb, i64 pipelineId) {
+		VkRenderPipelineEntry? found = self.table.renderPipelines[pipelineId];
+		if (found == null) {
+			throw StateError("Vulkan setRenderPipeline references unknown or closed pipeline");
+		}
+		self.renderPipeline = found;
+		if (self.scanning) {
+			self.requireMatchingPass(found);
+			return;
+		}
+		vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
+		if (!self.passBias) {
+			self.setBias(cb, found.desc.depthBias, found.desc.depthBiasSlopeScale, found.desc.depthBiasClamp);
+		}
+	}
+
+	/// Checks that the pipeline was built for the attachments of the current pass.
+	private void requireMatchingPass(VkRenderPipelineEntry entry) {
+		bool same = entry.desc.colorTargets.length == self.colorCount && entry.desc.depthFormat == self.depthFormat && entry.desc.sampleCount == self.passSamples;
+		for (i64 i = 0; same && i < self.colorCount; i += 1) {
+			same = vulkanFormat(entry.desc.colorTargets[i].format) == self.colorFormats[i];
+		}
+		if (!same) {
+			throw InvalidArgumentError(f"Vulkan render pipeline '{entry.desc.label}' was built for other attachment formats or another sample count than this render pass has");
+		}
+	}
+
+	private void setVertexBuffer(VkCommandBuffer cb, i32 slot, i64 bufferId, i64 offset) {
+		if (slot < 0 || slot >= self.maxVertexBuffers) {
+			throw IndexError(i64(slot), i64(self.maxVertexBuffers));
+		}
+		VkBufferEntry buf = self.table.buffer(bufferId, "setVertexBuffer");
+		if (offset >= buf.byteLength) {
+			throw IndexError(offset, buf.byteLength);
+		}
+		self.vertexBound |= u32(1) << u32(slot);
+		if (self.scanning) {
+			requireUsage(buf, GPU_BUFFER_USAGE_VERTEX, "VERTEX");
+			self.sync.useBuffer(buf.sync, VkUse.vertexRead(), GpuResourceState.ShaderRead);
+			return;
+		}
+		self.vertexBuffer.set(0, buf.buffer);
+		self.vertexOffset[0] = u64(offset);
+		vkCmdBindVertexBuffers(cb, u32(slot), 1, self.vertexBuffer, self.vertexOffset);
+	}
+
+	private void setIndexBuffer(VkCommandBuffer cb, i64 bufferId, i64 offset, bool index32) {
+		VkBufferEntry buf = self.table.buffer(bufferId, "setIndexBuffer");
+		if (offset >= buf.byteLength || offset % (index32 ? 4 : 2) != 0) {
+			throw InvalidArgumentError("Vulkan index buffer offset must be inside the buffer and a multiple of the index size");
+		}
+		self.indexBound = true;
+		if (self.scanning) {
+			requireUsage(buf, GPU_BUFFER_USAGE_INDEX, "INDEX");
+			self.sync.useBuffer(buf.sync, VkUse.indexRead(), GpuResourceState.ShaderRead);
+			return;
+		}
+		vkCmdBindIndexBuffer(cb, buf.buffer, u64(offset), index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+	}
+
+	private void prepareDraw(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, bool indexed) {
+		VkRenderPipelineEntry? bound = self.renderPipeline;
+		if (bound == null) {
+			throw StateError("Vulkan draw requires a bound render pipeline");
+		}
+		if (indexed && !self.indexBound) {
+			throw StateError("Vulkan drawIndexed requires an index buffer");
+		}
+		if ((bound.vertexSlots & self.vertexBound) != bound.vertexSlots) {
+			throw StateError("Vulkan draw requires a vertex buffer in every slot the pipeline reads");
+		}
+		VkLayoutEntry layout = bound.layout;
+		if (self.scanning) {
+			self.useStage(slot.commands, self.first, layout.first, VK_STAGE_VERTEX_SHADER_BIT);
+			self.useStage(slot.commands, self.pixel, layout.pixel, VK_STAGE_FRAGMENT_SHADER_BIT);
+			return;
+		}
+		self.bindLayout(slot, cmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS, layout);
+	}
+
+	private void prepareDispatch(VkSubmitSlot slot, GpuCommandBuffer cmdBuf) {
+		VkComputePipelineEntry? bound = self.computePipeline;
+		if (bound == null) {
+			throw StateError("Vulkan dispatch requires a bound compute pipeline");
+		}
+		// Every dispatch needs its barriers, even with the bindings of the last one.
+		self.useStage(slot.commands, self.first, bound.layout.first, VK_STAGE_COMPUTE_SHADER_BIT);
+		self.sync.flush(slot.commands);
+		self.bindLayout(slot, cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, bound.layout);
+	}
+
+	/// Records how a shader stage uses everything its layout binds.
+	private void useStage(VkCommandBuffer cb, VkStageBinds binds, VkStageLayout layout, u32 stages) {
+		for b in layout.bindings {
+			bool readOnly = layout.readOnly[b] != 0;
+			if (b < VK_BIND_TEXTURES) {
+				if (binds.payloads[b] >= 0) {
+					continue;
+				}
+				VkBufferEntry buf = self.boundBuffer(binds, b);
+				bool uniform = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+				VkUse use = uniform ? VkUse.uniformRead(stages) : (readOnly ? VkUse.shaderRead(stages) : VkUse.shaderReadWrite(stages));
+				self.sync.useBuffer(buf.sync, use, uniform || readOnly ? GpuResourceState.ShaderRead : GpuResourceState.ShaderWrite);
+			} else if (b < VK_BIND_SAMPLERS) {
+				VkTextureEntry tex = self.boundTexture(binds, b - VK_BIND_TEXTURES);
+				bool storage = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+				tex.useWhole(self.sync, cb, storage ? VkUse.shaderReadWrite(stages) : VkUse.shaderRead(stages), storage ? GpuResourceState.ShaderWrite : GpuResourceState.ShaderRead);
+			}
+		}
+	}
+
+	private VkBufferEntry boundBuffer(VkStageBinds binds, i64 slot) {
+		i64 id = binds.buffers[slot];
+		if (id == 0) {
+			throw StateError(f"the Vulkan shader reads buffer slot {slot}, which has nothing bound");
+		}
+		return self.table.buffer(id, "bindBuffer");
+	}
+
+	private VkTextureEntry boundTexture(VkStageBinds binds, i64 slot) {
+		i64 id = binds.textures[slot];
+		if (id == 0) {
+			throw StateError(f"the Vulkan shader reads texture slot {slot}, which has nothing bound");
+		}
+		return self.table.texture(id, "bindTexture");
+	}
+
+	/// Binds the descriptor sets and push constants of both stages.
+	private void bindLayout(VkSubmitSlot slot, GpuCommandBuffer cmdBuf, u32 bindPoint, VkLayoutEntry layout) {
+		if (layout.pushConstants && (self.first.dirty || self.pixel.dirty || self.boundLayout !== layout)) {
+			self.pushBlock(slot.commands, cmdBuf, self.first, layout.first, layout);
+			self.pushBlock(slot.commands, cmdBuf, self.pixel, layout.pixel, layout);
+		}
+		bool sameLayout = self.boundLayout === layout;
+		self.bindStage(slot, bindPoint, layout, 0, self.first, layout.first, sameLayout);
+		self.bindStage(slot, bindPoint, layout, 1, self.pixel, layout.pixel, sameLayout);
+		self.boundLayout = layout;
+	}
+
+	/// Sends the payloads that no buffer binding of the stage takes to the shader's push constant block.
+	private void pushBlock(VkCommandBuffer cb, GpuCommandBuffer cmdBuf, VkStageBinds binds, VkStageLayout stage, VkLayoutEntry layout) {
+		for (i64 slot = 0; slot < i64(VK_MAX_BIND_SLOTS); slot += 1) {
+			i32 payload = binds.payloads[slot];
+			if (payload < 0 || stage.types[slot] >= 0) {
+				continue;
+			}
+			MemoryRange<u8> bytes = cmdBuf.pushPayloadAt(payload);
+			i64 at = slot * 4;
+			if (at + bytes.length > i64(VK_PUSH_CONSTANT_RANGE_BYTES) || (bytes.length & 3) != 0) {
+				throw InvalidArgumentError(f"Vulkan push constants must be a multiple of 4 bytes and end within {VK_PUSH_CONSTANT_RANGE_BYTES}");
+			}
+			vkCmdPushConstants(cb, layout.handle, VK_SHADER_STAGES_USED, u32(at), bytes);
+		}
+	}
+
+	private void bindStage(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageBinds binds, VkStageLayout stage, bool sameLayout) {
+		if (stage.bindings.isEmpty) {
+			return;
+		}
+		bool written = !binds.dirty && binds.setLayout === stage;
+		if (!written) {
+			VkDescriptorSet fresh = slot.nextSet(self.gpu.device, stage);
+			self.writeSet(fresh, binds, stage);
+			binds.set = fresh;
+			binds.setLayout = stage;
+			binds.dirty = false;
+		}
+		if (written && sameLayout) {
+			return;
+		}
+		VkDescriptorSet? set = binds.set;
+		if (set != null) {
+			self.bindSet.set(0, set);
+			vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, 1, self.bindSet, 0, null);
+		}
+	}
+
+	private void writeSet(VkDescriptorSet set, VkStageBinds binds, VkStageLayout stage) {
+		i64 n = 0;
+		for b in stage.bindings {
+			u32 type = u32(stage.types[b]);
+			VkWriteDescriptorSet w = self.writes.at(n);
+			w.setDstSet(set);
+			w.setDstBinding(u32(b));
+			w.setDescriptorType(type);
+			if (b < VK_BIND_TEXTURES) {
+				self.describeBuffer(self.bufferInfos[n], binds, b, type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+			} else if (b < VK_BIND_SAMPLERS) {
+				VkTextureEntry tex = self.boundTexture(binds, b - VK_BIND_TEXTURES);
+				VkImageView? view = tex.sampledView;
+				if (view == null) {
+					throw InvalidArgumentError("Vulkan texture bound to a shader needs SAMPLED or STORAGE usage");
+				}
+				self.imageInfos[n].setImageView(view);
+				self.imageInfos[n].setImageLayout(type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			} else {
+				VkSampler? sampler = self.table.samplers[binds.samplers[b - VK_BIND_SAMPLERS]];
+				if (sampler == null) {
+					throw StateError(f"the Vulkan shader uses sampler slot {b - VK_BIND_SAMPLERS}, which has no open sampler bound");
+				}
+				self.imageInfos[n].setSampler(sampler);
+			}
+			n += 1;
+		}
+		vkUpdateDescriptorSets(self.gpu.device, u32(n), self.writes, 0, null);
+	}
+
+	private void describeBuffer(VkDescriptorBufferInfo info, VkStageBinds binds, i64 slot, bool uniform) {
+		if (binds.payloads[slot] >= 0) {
+			VkBufferEntry? pushed = binds.pushBuffers[slot];
+			if (pushed != null) {
+				info.setBuffer(pushed.buffer);
+				info.setOffset(u64(binds.pushOffsets[slot]));
+				info.setRange(u64(binds.pushLengths[slot]));
+			}
+			return;
+		}
+		VkBufferEntry buf = self.boundBuffer(binds, slot);
+		i64 offset = binds.offsets[slot];
+		i64 alignment = uniform ? self.gpu.limits.uniformAlignment : self.gpu.limits.storageAlignment;
+		if (offset >= buf.byteLength || offset % alignment != 0) {
+			throw InvalidArgumentError(f"Vulkan buffer slot {slot} has offset {offset}: this device needs a multiple of {alignment} inside the buffer's {buf.byteLength} bytes");
+		}
+		requireUsage(buf, uniform ? GPU_BUFFER_USAGE_UNIFORM : GPU_BUFFER_USAGE_STORAGE, uniform ? "UNIFORM" : "STORAGE");
+		// A uniform block may be padded past the last member. A storage range tells the shader the length.
+		i64 available = (uniform ? buf.alignedByteLength : buf.byteLength) - offset;
+		info.setBuffer(buf.buffer);
+		info.setOffset(u64(offset));
+		info.setRange(u64(Math.min(available, uniform ? self.gpu.limits.maxUniformRange : self.gpu.limits.maxStorageRange)));
+	}
+}
+
+/// Checks that `buf` was created for a use, which Vulkan fixes when it creates the buffer.
+void requireUsage(VkBufferEntry buf, u32 usage, string name) {
+	if ((buf.usage & usage) == 0) {
+		throw InvalidArgumentError(f"Vulkan buffer was not created with BUFFER_USAGE_{name}, which this use needs");
+	}
+}
+
+/// The bits of a whole-number clear value as Vulkan's clear color union stores them.
+@realtime f32 vkIntegerClear(f32 value, GpuFormat format) {
+	return Math.f32FromBits(format == GpuFormat.R32Sint ? u32(i32(value)) : u32(value));
 }
