@@ -42,18 +42,18 @@ CopyTextureToBuffer(Handle<GpuTexture> srcTextureId, i32 mipLevel, i32 srcX, i32
 TextureBarrier(Handle<GpuTexture> textureId, GpuResourceState beforeState, GpuResourceState afterState),
 /// Says that a buffer is used for something else from here on.
 BufferBarrier(Handle<GpuBuffer> bufferId, GpuResourceState beforeState, GpuResourceState afterState),
-/// Gives the shaders this texture at `slot`.
-BindTexture(i32 slot, Handle<GpuTexture> textureId),
-/// Gives the shaders this sampler at `slot`.
-BindSampler(i32 slot, Handle<GpuSampler> samplerId),
+/// Gives the shaders of `stages` this texture at `slot`.
+BindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages),
+/// Gives the shaders of `stages` this sampler at `slot`.
+BindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages),
 /// Starts drawing into a texture with a depth texture.
 BeginRenderPassWithDepth(Handle<GpuTexture> colorTargetId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 clearR, f32 clearG, f32 clearB, f32 clearA, Handle<GpuTexture> depthTargetId, GpuLoadOp depthLoadOp, GpuStoreOp depthStoreOp, f32 clearDepth),
 /// Starts the pass that the command buffer has at `passDescIndex` in its list of descriptions.
 BeginRenderPassDesc(i32 passDescIndex),
-/// Gives the shaders this buffer at `slot`, from `offset` on.
-BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset),
-/// Gives the shaders of `stageMask` the bytes that the command buffer has at `dataIndex`.
-SetPushConstants(i32 slot, u32 stageMask, i32 dataIndex),
+/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
+BindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset, u32 stages),
+/// Gives the shaders of `stages` the bytes that the command buffer has at `dataIndex`.
+SetPushConstants(i32 slot, u32 stages, i32 dataIndex),
 /// The color of `GpuBlendFactor.ConstantColor`.
 SetBlendColor(f32 r, f32 g, f32 b, f32 a),
 /// What the stencil test compares with, for triangles seen from the front and from the back.
@@ -117,15 +117,15 @@ struct CommandFacts {
 			return CommandFacts(18, "TEXTURE_BARRIER", CommandPlace.OutsidePasses);
 		case GpuCommand.BufferBarrier(_, _, _):
 			return CommandFacts(19, "BUFFER_BARRIER", CommandPlace.OutsidePasses);
-		case GpuCommand.BindTexture(_, _):
+		case GpuCommand.BindTexture(_, _, _):
 			return CommandFacts(20, "BIND_TEXTURE", CommandPlace.EitherPass);
-		case GpuCommand.BindSampler(_, _):
+		case GpuCommand.BindSampler(_, _, _):
 			return CommandFacts(21, "BIND_SAMPLER", CommandPlace.EitherPass);
 		case GpuCommand.BeginRenderPassWithDepth(_, _, _, _, _, _, _, _, _, _, _):
 			return CommandFacts(22, "BEGIN_RENDER_PASS_WITH_DEPTH", CommandPlace.OutsidePasses);
 		case GpuCommand.BeginRenderPassDesc(_):
 			return CommandFacts(23, "BEGIN_RENDER_PASS_DESC", CommandPlace.OutsidePasses);
-		case GpuCommand.BindBuffer(_, _, _):
+		case GpuCommand.BindBuffer(_, _, _, _):
 			return CommandFacts(24, "BIND_BUFFER", CommandPlace.EitherPass);
 		case GpuCommand.SetPushConstants(_, _, _):
 			return CommandFacts(25, "SET_PUSH_CONSTANTS", CommandPlace.EitherPass);

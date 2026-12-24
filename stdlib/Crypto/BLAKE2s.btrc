@@ -1,6 +1,6 @@
 //! BLAKE2s: RFC 7693 constant-time cryptographic digest supporting 1..32 byte output and optional keying.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.BLAKE2b;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
@@ -134,7 +134,7 @@ public class BLAKE2s implements IDigest {
 			}
 			if (self.blockLen == 0 && pos <= data.length - BLAKE2S_BLOCK_BYTES) {
 				for (i64 i = 0; i < BLAKE2S_WORK_WORDS; i += 1) {
-					self.m[i] = CodecOps.readU32LE(data, pos + i * BLAKE2S_WORD_BYTES);
+					self.m[i] = Bytes.readU32LE(data, pos + i * BLAKE2S_WORD_BYTES);
 				}
 				self.blockLen = BLAKE2S_BLOCK_BYTES;
 				pos += BLAKE2S_BLOCK_BYTES;

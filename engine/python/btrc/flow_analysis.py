@@ -249,6 +249,8 @@ class Flow(Members):
         found = []
         for each in child[1]:
             made = self.node(each, expansion)
+            if isinstance(made, Core):
+                made.raw = each, expansion  # as it is written, for a @lazy parameter
             found += made if isinstance(made, list) else [made]
         return found
 

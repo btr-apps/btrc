@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "others", "closure", "checked")
+                 "loose", "converted", "use", "narrowed", "others", "closure", "checked", "raw")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word

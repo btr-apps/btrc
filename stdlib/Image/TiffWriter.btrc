@@ -1,8 +1,8 @@
 //! TiffWriter: writes a TIFF from rows that arrive a few at a time.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
-import Library.Image.{Color, ColorProfile, ColorTables, Image, PixelTables, TiffTables};
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TiffTables};
 
 /// About how many bytes of pixels go into one strip, which a reader unpacks as a whole.
 const i64 TIFF_STRIP_BYTES = 262144;
@@ -34,7 +34,7 @@ public class TiffWriter {
 	MemoryRange<u8> strip = MemoryRange.allocate<u8>(0);
 	i64 stripRows = 0;
 	/// What was written and not yet returned, and the position in the file after it.
-	ByteBuffer out = ByteBuffer();
+	ByteWriter out = ByteWriter();
 	i64 position = 0;
 	i64 directoryAt = 0;
 	Vector<i64> offsets = Vector<i64>();
@@ -61,7 +61,7 @@ public class TiffWriter {
 	/// The first 8 bytes of the file. They are right once it is finished.
 	public MemoryRange<u8> header { get {
 		// Low byte first, version 42, and the directory's position.
-		ByteBuffer out = ByteBuffer(8);
+		ByteWriter out = ByteWriter(8);
 		out.writeString("II");
 		out.writeU16LE(42);
 		out.writeU32LE(u32(self.directoryAt));
@@ -82,8 +82,8 @@ public class TiffWriter {
 		if (rows.format == PixelFormat.BGRA8) {
 			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
 		}
-		Image img = Color.forFile(rows);
-		MemoryRange<u8>? icc = Color.profileFor(img, "TIFF", pixelFormatChannels(img.format) == 1);
+		Image img = rows.forFile();
+		MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
 		if (self.rowsTaken == 0) {
 			self.format = img.format;
 			self.profileBytes = icc;
@@ -127,9 +127,9 @@ public class TiffWriter {
 
 	/// Each sample less the one before it in its row, which compresses better. Floats are split into high to low bytes first.
 	private MemoryRange<u8> differences(MemoryRange<u8> pixels) {
-		i64 channels = pixelFormatChannels(self.format);
-		i64 size = pixelFormatBitDepth(self.format) / 8;
-		bool isFloat = pixelFormatIsFloat(self.format);
+		i64 channels = self.format.channels;
+		i64 size = self.format.bitDepth / 8;
+		bool isFloat = self.format.isFloat;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(pixels.length);
 		for (i64 start = 0; start < pixels.length; start += self.rowBytes) {
 			if (isFloat) {
@@ -144,8 +144,8 @@ public class TiffWriter {
 				}
 			} else if (size == 2) {
 				for (i64 i = 0; i < self.rowBytes; i += 2) {
-					i32 before = i >= channels * 2 ? i32(CodecOps.readU16LE(pixels, start + i - channels * 2)) : 0;
-					CodecOps.writeU16LE(out, start + i, u16((i32(CodecOps.readU16LE(pixels, start + i)) - before) & 0xFFFF));
+					i32 before = i >= channels * 2 ? i32(Bytes.readU16LE(pixels, start + i - channels * 2)) : 0;
+					Bytes.writeU16LE(out, start + i, u16((i32(Bytes.readU16LE(pixels, start + i)) - before) & 0xFFFF));
 				}
 			} else {
 				for (i64 i = 0; i < self.rowBytes; i += 1) {
@@ -166,13 +166,13 @@ public class TiffWriter {
 			return self.out.take();
 		}
 		self.isFinished = true;
-		i64 channels = pixelFormatChannels(self.format);
-		bool isFloat = pixelFormatIsFloat(self.format);
+		i64 channels = self.format.channels;
+		bool isFloat = self.format.isFloat;
 		bool packed = self.compression != TiffCompression.None;
 		TiffDirectory directory = TiffDirectory();
 		directory.add(TiffTag.ImageWidth, 4, [self.width]);
 		directory.add(TiffTag.ImageLength, 4, [self.height]);
-		directory.add(TiffTag.BitsPerSample, 3, TiffDirectory.forEach(channels, pixelFormatBitDepth(self.format)));
+		directory.add(TiffTag.BitsPerSample, 3, TiffDirectory.forEach(channels, self.format.bitDepth));
 		directory.add(TiffTag.Compression, 3, [i64(u16(self.compression))]);
 		directory.add(TiffTag.Photometric, 3, [channels == 1 ? TIFF_BLACK_IS_ZERO : TIFF_RGB]);
 		directory.add(TiffTag.StripOffsets, 4, self.offsets);
@@ -206,8 +206,8 @@ public class TiffWriter {
 
 /// A TIFF's directory being built: tags in rising order, and after them the values that are longer than 4 bytes.
 class TiffDirectory {
-	ByteBuffer entries = ByteBuffer();
-	ByteBuffer data = ByteBuffer();
+	ByteWriter entries = ByteWriter();
+	ByteWriter data = ByteWriter();
 	Vector<i64> pointers = Vector<i64>();
 	i64 count = 0;
 
@@ -223,7 +223,7 @@ class TiffDirectory {
 
 	/// Adds numbers as type 3 (16 bits), 4 (32 bits) or 5 (pairs of 32 bits).
 	void add(TiffTag tag, u16 type, Vector<i64> values) {
-		ByteBuffer content = ByteBuffer();
+		ByteWriter content = ByteWriter();
 		for v in values {
 			if (type == 3) {
 				content.writeU16LE(u16(v));
@@ -263,9 +263,9 @@ class TiffDirectory {
 		MemoryRange<u8> entries = self.entries.toMemoryRange();
 		i64 dataStart = at + 2 + entries.length + 4;
 		for pointer in self.pointers {
-			CodecOps.writeU32LE(entries, pointer, u32(dataStart + i64(CodecOps.readU32LE(entries, pointer))));
+			Bytes.writeU32LE(entries, pointer, u32(dataStart + i64(Bytes.readU32LE(entries, pointer))));
 		}
-		ByteBuffer out = ByteBuffer(6 + entries.length + self.data.length);
+		ByteWriter out = ByteWriter(6 + entries.length + self.data.length);
 		out.writeU16LE(u16(self.count));
 		out.writeBytes(entries);
 		out.writeU32LE(0);

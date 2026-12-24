@@ -1,6 +1,7 @@
 //! ZipRecords: the fixed records of a ZIP archive, as section 4.3 of PKWARE's APPNOTE gives them.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Bytes.ByteWriter;
 
 const u32 ZIP_LOCAL_FILE = 0x04034B50;
 const u32 ZIP_DIRECTORY_ENTRY = 0x02014B50;
@@ -19,7 +20,7 @@ struct ZipFileInfo {
 	public u16 nameLength = 0;
 	public u16 extraLength = 0;
 
-	static ZipFileInfo read(BinaryReader bytes) {
+	static ZipFileInfo read(ByteReader bytes) {
 		ZipFileInfo info = ZipFileInfo();
 		bytes.skip(2); // the version that a reader needs
 		info.flags = bytes.readU16LE();
@@ -33,7 +34,7 @@ struct ZipFileInfo {
 		return info;
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU16LE(ZIP_VERSION);
 		out.writeU16LE(self.flags);
 		out.writeU16LE(self.method);
@@ -52,7 +53,7 @@ struct ZipDirectoryEntry {
 	public u16 commentLength = 0;
 	public u32 localFileOffset = 0;
 
-	static ZipDirectoryEntry read(BinaryReader bytes) {
+	static ZipDirectoryEntry read(ByteReader bytes) {
 		ZipDirectoryEntry entry = ZipDirectoryEntry();
 		bytes.expectU32LE(ZIP_DIRECTORY_ENTRY, "this is no entry of a ZIP directory");
 		bytes.skip(2); // the version that wrote the file
@@ -63,7 +64,7 @@ struct ZipDirectoryEntry {
 		return entry;
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU32LE(ZIP_DIRECTORY_ENTRY);
 		out.writeU16LE(ZIP_VERSION);
 		self.file.write(out);
@@ -83,7 +84,7 @@ struct ZipDirectoryEnd {
 	public u32 directoryOffset = 0;
 	public u16 commentLength = 0;
 
-	static ZipDirectoryEnd read(BinaryReader bytes) {
+	static ZipDirectoryEnd read(ByteReader bytes) {
 		ZipDirectoryEnd end = ZipDirectoryEnd();
 		bytes.expectU32LE(ZIP_DIRECTORY_END, "this is no end of a ZIP archive");
 		end.disk = bytes.readU16LE();
@@ -96,7 +97,7 @@ struct ZipDirectoryEnd {
 		return end;
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU32LE(ZIP_DIRECTORY_END);
 		out.writeU16LE(self.disk);
 		out.writeU16LE(self.directoryDisk);

@@ -164,17 +164,14 @@ class VkEncoder {
 					vkCmdEndRendering(cb);
 				case GpuCommand.SetRenderPipeline(pipelineId):
 					self.setRenderPipeline(cb, pipelineId);
-				case GpuCommand.BindBuffer(slotIndex, bufferId, offset):
-					self.first.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
-					self.pixel.binds.bindBuffer(i64(slotIndex), bufferId.bits, offset);
+				case GpuCommand.BindBuffer(slotIndex, bufferId, offset, stages):
+					bindBufferIn(stages, self.first.binds, self.pixel.binds, i64(slotIndex), bufferId, offset);
 					self.touched = true;
-				case GpuCommand.BindTexture(slotIndex, textureId):
-					self.first.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
-					self.pixel.binds.bind(GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+				case GpuCommand.BindTexture(slotIndex, textureId, stages):
+					bindIn(stages, self.first.binds, self.pixel.binds, GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
 					self.touched = true;
-				case GpuCommand.BindSampler(slotIndex, samplerId):
-					self.first.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
-					self.pixel.binds.bind(GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+				case GpuCommand.BindSampler(slotIndex, samplerId, stages):
+					bindIn(stages, self.first.binds, self.pixel.binds, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 					self.touched = true;
 				case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 					self.setPushConstants(slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf);
@@ -265,10 +262,10 @@ class VkEncoder {
 
 	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GpuCommandBuffer cmdBuf) {
 		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushPayloadAt(payloadIndex));
-		if ((stageMask & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
+		if (hasFirstStage(stageMask)) {
 			self.first.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
-		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
+		if (hasPixelStage(stageMask)) {
 			self.pixel.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}
 	}

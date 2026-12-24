@@ -1,7 +1,7 @@
 //! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
-import Library.Core.Bytes.Bytes;
-import Library.Image.{Color, ColorProfile, ColorTables, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
+import Library.Core.Bytes.ByteWriter;
+import Library.Image.{Color, ColorProfile, ColorSpace, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelFormat};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
 const u8 JPEG_SAMP_2X2 = 0x22;
@@ -39,7 +39,7 @@ public class JpegWriter {
 	MemoryRange<u8> band = MemoryRange.allocate<u8>(0);
 	i64 bandRows = 0;
 	i64 mcuDim = JPEG_BLOCK_DIM;
-	ByteBuffer out;
+	ByteWriter out;
 	JpegBitWriter bits;
 	Vector<JpegBlockWriter> components;
 	MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
@@ -54,7 +54,7 @@ public class JpegWriter {
 		if (width <= 0 || height <= 0 || width > JPEG_MAX_DIM || height > JPEG_MAX_DIM) {
 			throw InvalidArgumentError("JPEG: dimensions must be in 1..65535");
 		}
-		ByteBuffer out = ByteBuffer(JPEG_INITIAL_HEADER_BYTES);
+		ByteWriter out = ByteWriter(JPEG_INITIAL_HEADER_BYTES);
 		self.width = width;
 		self.height = height;
 		self.isSubsampled = subsample420;
@@ -65,17 +65,17 @@ public class JpegWriter {
 		self.bits = JpegBitWriter(out);
 	}
 
-	private static void writeMarker(ByteBuffer out, u8 code) {
+	private static void writeMarker(ByteWriter out, u8 code) {
 		out.writeU8(JPEG_MARKER_PREFIX);
 		out.writeU8(code);
 	}
 
-	private static void writeApp0Jfif(ByteBuffer out) {
+	private static void writeApp0Jfif(ByteWriter out) {
 		JpegJfifApp0Header app0 = JpegJfifApp0Header(JPEG_JFIF_MARKER, 16, JPEG_JFIF_MAGIC, 0, 1, 1, 0, 1, 1, 0, 0);
 		out.writeBytes(app0.encode());
 	}
 
-	private static void writeApp1Exif(ByteBuffer out, MemoryRange<u8> exifPayload) {
+	private static void writeApp1Exif(ByteWriter out, MemoryRange<u8> exifPayload) {
 		if (exifPayload.isEmpty) {
 			return;
 		}
@@ -97,7 +97,7 @@ public class JpegWriter {
 		out.writeBytes(exifPayload);
 	}
 
-	private static void writeApp2Icc(ByteBuffer out, MemoryRange<u8> iccProfile) {
+	private static void writeApp2Icc(ByteWriter out, MemoryRange<u8> iccProfile) {
 		if (iccProfile.isEmpty) {
 			return;
 		}
@@ -119,7 +119,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDqt(ByteBuffer out, u8 tableId, MemoryRange<i32> quantNat) {
+	private static void writeDqt(ByteWriter out, u8 tableId, MemoryRange<i32> quantNat) {
 		JpegWriter.writeMarker(out, JPEG_DQT);
 		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
 		out.writeU8(tableId);
@@ -128,7 +128,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDht(ByteBuffer out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
+	private static void writeDht(ByteWriter out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
 		JpegWriter.writeMarker(out, JPEG_DHT);
 		out.writeU16BE(u16(2 + 1 + JPEG_MAX_HUFF_BITS + vals.length));
 		out.writeU8(u8((tableClass << 4) | tableId));
@@ -151,12 +151,12 @@ public class JpegWriter {
 
 	/// The profile of `img`. A JPEG without one is sRGB.
 	private static MemoryRange<u8>? profileOf(Image img, bool isGray) {
-		return img.colorSpace == ColorSpace.SRGB ? null : Color.profileFor(img, "JPEG", isGray);
+		return img.colorSpace == ColorSpace.SRGB ? null : img.profileFor("JPEG", isGray);
 	}
 
 	private void writeHeader() {
 		bool gray = self.isGray;
-		ByteBuffer out = self.out;
+		ByteWriter out = self.out;
 		JpegWriter.writeMarker(out, JPEG_SOI);
 		JpegWriter.writeApp0Jfif(out);
 		MemoryRange<u8>? exif = self.exifPayload;
@@ -299,7 +299,7 @@ public class JpegWriter {
 		}
 		bool gray = rows.format == PixelFormat.Gray8;
 		MemoryRange<u8>? given = self.givenProfile;
-		Image img = given == null ? Color.forFile(rows) : rows;
+		Image img = given == null ? rows.forFile() : rows;
 		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
 		if (self.rowsTaken == 0) {
 			self.isGray = gray;
@@ -320,16 +320,18 @@ public class JpegWriter {
 			}
 		}
 		i64 stride = self.width * (gray ? 1 : 4);
+		MemoryRange<f32x4> pixels = MemoryRange.allocate<f32x4>(self.width);
 		for (i64 y = 0; y < img.height; y += 1) {
 			i64 to = self.bandRows * stride;
 			if (gray || img.format == PixelFormat.RGBA8) {
 				self.band.copyRange(to, img.bytes, y * stride, stride);
 			} else {
+				img.readRow(y, pixels);
 				for (i64 x = 0; x < self.width; x += 1) {
-					var (r, g, b, _) = img.getPixelRGBA8(x, y);
-					self.band[to + x * 4] = r;
-					self.band[to + x * 4 + 1] = g;
-					self.band[to + x * 4 + 2] = b;
+					Color color = Color.of(pixels[x]);
+					self.band[to + x * 4] = color.r;
+					self.band[to + x * 4 + 1] = color.g;
+					self.band[to + x * 4 + 2] = color.b;
 				}
 			}
 			self.bandRows += 1;

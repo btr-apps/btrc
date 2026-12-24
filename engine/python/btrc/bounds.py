@@ -167,15 +167,16 @@ def check(checker, declaration: Core) -> None:
 
     def walk_operands(values: list, cur: Env) -> None:
         """The target can run the operands in any order, so what one of them changes isn't known for the others."""
-        moved = [(assigned_locals([each], checker.types), changes(checker.types, [each])) for each in values]
+        moved = [(place, change) for place, each in enumerate(values) if (change := (
+            assigned_locals([each], checker.types), changes(checker.types, [each]))) != (set(), set())]
         for index, each in enumerate(values):
-            others = [change for place, change in enumerate(moved) if place != index and change != (set(), set())]
+            others = [change for place, change in moved if place != index]
             own = cur.copy() if others else cur
             for local, fields in others:
                 own.drop(rooted(*local))
                 forget(own, fields)
             walk_expr(each, own)
-        for local, fields in moved:
+        for _, (local, fields) in moved:
             cur.drop(rooted(*local))
             forget(cur, fields)
 

@@ -1,6 +1,6 @@
 //! Field25519: constant-time arithmetic modulo 2^255 - 19, on five limbs of 51 bits.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.Limbs;
 import Library.Crypto.Errors;
 
@@ -28,10 +28,10 @@ struct Field25519 {
 		if (s.length != FIELD25519_BYTES) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
-		u64 w0 = CodecOps.readU64LE(s, 0);
-		u64 w1 = CodecOps.readU64LE(s, 8);
-		u64 w2 = CodecOps.readU64LE(s, 16);
-		u64 w3 = CodecOps.readU64LE(s, 24);
+		u64 w0 = Bytes.readU64LE(s, 0);
+		u64 w1 = Bytes.readU64LE(s, 8);
+		u64 w2 = Bytes.readU64LE(s, 16);
+		u64 w3 = Bytes.readU64LE(s, 24);
 		return Field25519([
 			w0 & FIELD25519_MASK, ((w0 >> 51) | (w1 << 13)) & FIELD25519_MASK, ((w1 >> 38) | (w2 << 26)) & FIELD25519_MASK,
 			((w2 >> 25) | (w3 << 39)) & FIELD25519_MASK, (w3 >> 12) & FIELD25519_MASK
@@ -191,10 +191,10 @@ struct Field25519 {
 	MemoryRange<u8> toBytes() {
 		u64[FIELD25519_LIMBS] h = self.canonical().limbs;
 		MemoryRange<u8> s = MemoryRange.allocate<u8>(FIELD25519_BYTES);
-		CodecOps.writeU64LE(s, 0, h[0] | (h[1] << 51));
-		CodecOps.writeU64LE(s, 8, (h[1] >> 13) | (h[2] << 38));
-		CodecOps.writeU64LE(s, 16, (h[2] >> 26) | (h[3] << 25));
-		CodecOps.writeU64LE(s, 24, (h[3] >> 39) | (h[4] << 12));
+		Bytes.writeU64LE(s, 0, h[0] | (h[1] << 51));
+		Bytes.writeU64LE(s, 8, (h[1] >> 13) | (h[2] << 38));
+		Bytes.writeU64LE(s, 16, (h[2] >> 26) | (h[3] << 25));
+		Bytes.writeU64LE(s, 24, (h[3] >> 39) | (h[4] << 12));
 		return s;
 	}
 
