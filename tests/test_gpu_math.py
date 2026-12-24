@@ -13,8 +13,8 @@ from pathlib import Path
 
 import gpu_devices
 from test_gpu import ROOT, build, find_oracle, in_sandbox, verify_spirv
+from manifests import manifest
 
-CORE = f'@path("{ROOT}/stdlib/Core")\ndependency Library.Core;\n'
 COUNT = 8192  # inputs of each case
 
 # A number between 1/2 and 4 with a random fraction and sign: products of them fuse visibly.
@@ -176,7 +176,7 @@ class GpuCase(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         package = Path(folder.name) / name
         package.mkdir()
-        (package / "package.btrd").write_text(f"package {name};\n{CORE}")
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core"))
         for file, text in files.items():
             (package / file).write_text(text)
         return package

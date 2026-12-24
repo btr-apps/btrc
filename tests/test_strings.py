@@ -77,7 +77,7 @@ class Strings(Case):
         self.reports("Program.btrc:2:13: error E0001: a string is in double quotes on one line",
                      'string s = "unclosed;', before="", corpus="Gallery")
         # `@bytes` returns Address<u8>, which only a @native package can use directly.
-        self.reports("Program.btrc:2:10: error E0123: only a package that says @native can name 'Address'",
+        self.reports("Program.btrc:2:10: error E0123: only a package with `native = true` can name 'Address'",
                      'var p = @bytes("hi");', before="", corpus="Gallery")
         # Type mismatches report the string type cleanly.
         self.reports("Program.btrc:2:10: error E0103: expected i64, found string",

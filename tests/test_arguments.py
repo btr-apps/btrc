@@ -7,6 +7,7 @@ From the repository root:
 import unittest
 
 from test_language import Case
+from manifests import manifest
 
 NOTE = (
     "class Note {\n"
@@ -161,7 +162,7 @@ class Arguments(Case):
 
     def test_native_declaration_cannot_have_default_values(self):
         workspace = self.workspace("Hello")
-        workspace.write("package.btrd", "@native\npackage Hello;\n")
+        workspace.write("btrc.toml", manifest("Hello", native=True))
         workspace.main("Console.print(true);", before="@native i64 f(i64 x = 5);\n\n")
         result = workspace.build()
         self.assertEqual(result.diagnostics,

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
 
@@ -80,8 +81,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
 

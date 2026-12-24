@@ -21,6 +21,7 @@ from test_stdlib_gpu_faults import find_lavapipe
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, find_zig_bin, make_gpu_app
+from manifests import tables
 
 # Vulkan. A lost device gives -4, and anything else that goes wrong is a lack of memory. A failing present still waits
 # for the frame's semaphore, as the real one does.
@@ -194,7 +195,7 @@ class D3d12FailureTests(unittest.TestCase):
             source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
-            (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
+            tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
             (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
             with cross_target_sdkroot("windows", tmp) as inc:
                 built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
