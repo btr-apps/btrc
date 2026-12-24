@@ -12,7 +12,7 @@
 
 import Library.Core.Time.Duration;
 import Library.GPU.FrameStream;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const f64 MIN_FIXED_HZ = 1.0;
 const f64 MAX_FIXED_HZ = 1000.0;

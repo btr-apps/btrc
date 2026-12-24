@@ -661,7 +661,7 @@ import Library.Audio.Devices.AudioHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudio;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Leaves every block silent. Some blocks take `rounds` of work.
 class Silence implements IAudioCallback {

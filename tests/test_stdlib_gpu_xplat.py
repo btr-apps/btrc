@@ -565,7 +565,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 """ + FRAME_COUNT_SRC + """
 i64 onSoftware() {
 \tSoftwareGpuBackend sw = SoftwareGpuBackend();

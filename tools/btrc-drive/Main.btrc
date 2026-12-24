@@ -8,7 +8,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
 import Library.System.CLI;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -298,7 +298,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 		try {
 			child.kill(Signal.SIGTERM);
 		} catch (IError ignored) {}
-		Deadline grace = Clock.deadlineAfter(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
+		Deadline grace = Deadline.after(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
 		i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 		while (child.tryWait() == null) {
 			if (grace.isExpired) {
@@ -315,7 +315,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 }
 
 DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPath, i32 timeoutMs) {
-	Deadline waitSocket = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
+	Deadline waitSocket = Deadline.after(Duration.fromMillis(i64(timeoutMs)));
 	string lastErr = "";
 	i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 	while (true) {
@@ -410,7 +410,7 @@ i32 runManagedAppCommand(string appBin, Vector<string> appArgs, CujScript? scrip
 			} finally {
 				client.close();
 			}
-			Deadline waitExit = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
+			Deadline waitExit = Deadline.after(Duration.fromMillis(i64(timeoutMs)));
 			i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 			while (child.tryWait() == null) {
 				if (waitExit.isExpired) {

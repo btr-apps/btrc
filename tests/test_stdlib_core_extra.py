@@ -523,13 +523,13 @@ void main() {
 
 	// Duration + Timer
 	ManualClock clk = ManualClock(0);
-	Stopwatch sw = Stopwatch.startNew(clk.source());
-	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk.source());
-	Deadline dl = Deadline.after(Duration.fromMillis(10), clk.source());
+	Stopwatch sw = Stopwatch.startNew(clk);
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk);
+	Deadline dl = Deadline.after(Duration.fromMillis(10), clk);
 	clk.advance(Duration.fromMillis(8));
 	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	Deadline dl2 = Deadline(dl.deadlineNanos, ManualClock(999).source());
+	Deadline dl2 = Deadline(dl.nanos, ManualClock(999));
 	Map<Deadline, i64> dlMap = Map<Deadline, i64>();
 	dlMap[dl] = 11;
 	bool dlHit = dlMap[dl2] == 11;

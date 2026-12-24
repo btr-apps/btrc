@@ -602,7 +602,7 @@ void main() {
         lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Sync;
 
 void main() {

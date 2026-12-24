@@ -1,6 +1,6 @@
 //! SocketDeadline: when a socket operation gives up, as a time of `Clock.monotonicNanos()`; null means never.
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 SOCKET_NANOS_PER_MS = 1000000;
 
