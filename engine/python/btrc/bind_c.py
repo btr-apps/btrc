@@ -175,7 +175,7 @@ class CReader:
                     if real is not None:
                         self.hdr_children.setdefault(real, set()).add(kid)
                         self.hdr_parents.setdefault(kid, set()).add(real)
-                    nxt = min(depth - 1, 1) if c_sdk and not is_sdk else depth - 1
+                    nxt = min(depth - 1, bind_scan.sdk_depth(self.conv) - 1) if c_sdk and not is_sdk else depth - 1
                     has_objc = self.read_header(payload[0], inc_path, nxt, c_sdk, False) or has_objc
             elif kind == "undef":
                 self._drop_macro(payload, True)
@@ -438,5 +438,5 @@ def read_c_headers(conv: Convention, headers: list[tuple[str, bool]], search_dir
     for logical, is_sdk in headers:
         if (resolved := bind_scan.resolve_header(logical, is_sdk, reader.search_dirs, None, conv)) is None:
             raise FileNotFoundError(f"cannot locate header '{logical}'")
-        reader.read_header(logical, resolved, 2 if is_sdk else 8, is_sdk)
+        reader.read_header(logical, resolved, bind_scan.sdk_depth(conv) if is_sdk else 8, is_sdk)
     return reader.unit

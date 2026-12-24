@@ -42,6 +42,14 @@ def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
     return cands + [base / name for base in search_dirs]
 
 
+def sdk_depth(conv: Convention) -> int:
+    """Declarative transitive `#include` depth for SDK headers (child rules override parent)."""
+    for r in conv.rules_of("sdk_depth"):
+        if (d := r.get("depth", "")).isdigit():
+            return max(1, min(8, int(d)))
+    return 2
+
+
 def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
     sdk, out = os.environ.get("SDKROOT", ""), []
     for r in (conv.rules_of("sdk_path") if conv else ()):

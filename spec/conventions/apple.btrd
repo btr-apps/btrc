@@ -4,6 +4,9 @@
 @extends(posix) @reader(c)
 convention apple;
 
+@map(kind = "sdk_depth", depth = "2")
+rule apple_sdk_depth;
+
 // Objective-C, Darwin & CoreFoundation syntax roles.
 @syntax("import")
 syntax pp_include;

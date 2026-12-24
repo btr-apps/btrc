@@ -7,7 +7,7 @@ convention posix;
 // LP64 and Darwin UNIX03 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
 @syntax("__LP64__", "_LP64", "__DARWIN_UNIX03")
 syntax pp_true;
-@syntax("__LLP64__", "_WIN32", "_WIN64")
+@syntax("__LLP64__", "_WIN32", "_WIN64", "__USE_GNU", "__fortify_function", "__BIONIC_FORTIFY")
 syntax pp_false;
 
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
@@ -24,10 +24,12 @@ syntax bare_avail;
 	"__API_UNAVAILABLE", "API_AVAILABLE", "API_DEPRECATED", "API_DEPRECATED_WITH_REPLACEMENT", "API_UNAVAILABLE",
 	"__SPI_AVAILABLE", "__SWIFT_NAME", "__NTH", "__PTHREAD_SWIFT_UNAVAILABLE_FROM_ASYNC",
 	"_LIBC_COUNT", "_LIBC_COUNT_OR_NULL", "_LIBC_SIZE", "_LIBC_SIZE_OR_NULL", "_LIBC_ENDED_BY",
-	"_LIBC_FLEX_COUNT", "_LIBC_SINGLE_BY_DEFAULT", "_LIBC_PTRCHECK_REPLACED")
+	"_LIBC_FLEX_COUNT", "_LIBC_SINGLE_BY_DEFAULT", "_LIBC_PTRCHECK_REPLACED",
+	"__INTRODUCED_IN", "__attr_access")
 syntax ignored;
 @syntax("__IOS_PROHIBITED", "__TVOS_PROHIBITED", "__WATCHOS_PROHIBITED", "__WATCHOS_UNAVAILABLE",
 	"__TVOS_UNAVAILABLE", "__SWIFT_UNAVAILABLE", "__THROW", "__wur", "__CLOCK_AVAILABILITY",
+	"__nodiscard", "__BIONIC_COMPLICATED_NULLNESS",
 	"_LIBC_SINGLE", "_LIBC_UNSAFE_INDEXABLE", "_LIBC_CSTR", "_LIBC_NULL_TERMINATED",
 	"_LIBC_COUNT__PATH_MAX", "_LIBC_COUNT__L_CTERMID", "_LIBC_COUNT__MB_LEN_MAX",
 	"AVAILABLE_MAC_OS_X_VERSION_10_0_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_1_AND_LATER",
@@ -45,17 +47,17 @@ typeMap p_uid_t;
 typeMap p_gid_t;
 @map(foreign = "off_t", to = "i64")
 typeMap p_off_t;
-@map(foreign = "mode_t", to = "u32")
+@map(foreign = "mode_t", to = "u32", compat = "sameSign")
 typeMap p_mode_t;
 @map(foreign = "time_t", to = "i64")
 typeMap p_time_t;
 @map(foreign = "socklen_t", to = "u32")
 typeMap p_socklen_t;
-@map(foreign = "nfds_t", to = "u32")
+@map(foreign = "nfds_t", to = "u32", compat = "sameSign")
 typeMap p_nfds_t;
 @map(foreign = "useconds_t", to = "u32")
 typeMap p_useconds_t;
-@map(foreign = "suseconds_t", to = "i32")
+@map(foreign = "suseconds_t", to = "i32", compat = "sameSign")
 typeMap p_suseconds_t;
 @map(kind = "enum_scalar", foreign = "clockid_t", to = "i32")
 rule posix_clockid_enum;

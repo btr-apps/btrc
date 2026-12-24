@@ -106,6 +106,8 @@ def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tu
     g_span = type_ranges[got][1] - type_ranges[got][0]
     if exp == raw_bool:
         return g_span == 255
+    if tm_entry.get("compat") == "sameSign" and exp in type_ranges:
+        return (type_ranges[got][0] < 0) == (type_ranges[exp][0] < 0)
     return (tm_entry.get("check") == "nonNegative" and exp in type_ranges
             and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span)
 

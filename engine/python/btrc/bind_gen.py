@@ -114,16 +114,16 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
 
 def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Convention, search_dirs: list[Path],
                      quote_dirs: list[Path] = (), local_depth: int = 8,
-                     sdk_depth: int = 2) -> tuple[list[Path], list[Path], list]:
+                     sdk_depth: int | None = None) -> tuple[list[Path], list[Path], list]:
     """Collects transitive `#include` targets, missing/shadowed local candidates, and graph edges."""
-    s_inc = conv.syntax_set("pp_include")
+    s_inc, sd = conv.syntax_set("pp_include"), bind_scan.sdk_depth(conv) if sdk_depth is None else sdk_depth
     visited: dict[tuple[Path, bool], int] = {}
     idx_of: dict[Path, int] = {}
     for i, (_, p) in enumerate(roots):
         idx_of.setdefault(p.resolve(), i)
     extras, missing, miss_seen, edges = [], [], set(), []
     stack: list[tuple[Path, bool, int]] = [
-        (p.resolve(), is_sdk, sdk_depth if is_sdk else local_depth) for is_sdk, p in reversed(roots)
+        (p.resolve(), is_sdk, sd if is_sdk else local_depth) for is_sdk, p in reversed(roots)
     ]
     while stack:
         cur, cur_sdk, depth = stack.pop()
@@ -150,7 +150,7 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
                     extras.append(target)
                 child_sdk = hit_sdk or cur_sdk
                 edges.append([pidx, idx_of[target], im.group(1), child_sdk])
-                nxt_depth = min(depth - 1, sdk_depth - 1) if child_sdk and not cur_sdk else depth - 1
+                nxt_depth = min(depth - 1, sd - 1) if child_sdk and not cur_sdk else depth - 1
                 if visited.get((target, child_sdk), -1) < nxt_depth:
                     found.append((target, child_sdk, nxt_depth))
         stack.extend(reversed(found))
@@ -262,7 +262,7 @@ def run_bind_job(job: dict) -> bytes:
             c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges,
                                       [Path(d) for d in job.get("quote_dirs", ())], surf.part("module", "rawBool"))
             for name, is_sdk, real in files:
-                c_reader.read_header(name, real, 2 if is_sdk else 8, is_sdk)
+                c_reader.read_header(name, real, bind_scan.sdk_depth(conv) if is_sdk else 8, is_sdk)
             unit = c_reader.unit
         elif conv.reader == "java":
             unit = bind_foreign.read_java_files(conv, [real for _, _, real in files])

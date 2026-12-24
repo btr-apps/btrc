@@ -180,3 +180,5 @@ rule c_sdk_usr_include;
 rule c_sdk_include;
 @map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
 rule c_abs_usr_include;
+@map(kind = "sdk_depth", depth = "6")
+rule c_sdk_depth;

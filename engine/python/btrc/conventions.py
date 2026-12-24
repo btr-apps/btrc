@@ -360,8 +360,10 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 rk = entry.get("kind", "")
                 if not rk:
                     raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
-                if rk in ("runtime_prelude", "sdk_path") and id(item) in local_ids:
+                if rk in ("runtime_prelude", "sdk_path", "sdk_depth") and id(item) in local_ids:
                     raise LanguageError(f"{item.where}: local convention cannot declare `{rk}`")
+                if rk == "sdk_depth" and not (entry.get("depth", "").isdigit() and 1 <= int(entry["depth"]) <= 8):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_depth`")
                 if rk == "runtime_prelude" and any(
                         not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
                     raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
