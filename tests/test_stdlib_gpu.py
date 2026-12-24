@@ -244,7 +244,7 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 
 void main() {
-	GpuBufferId b1 = GpuBufferId.of(1);
+	GpuBufferId b1 = GpuBufferId();
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
 	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
 		&& !requiresComputePass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
@@ -261,8 +261,8 @@ void main() {
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	bad.beginRenderPass(GpuTextureId.of(1));
-	try { bad.beginRenderPass(GpuTextureId.of(1)); encErrs = false; } catch (StateError e) {}
+	bad.beginRenderPass(GpuTextureId());
+	try { bad.beginRenderPass(GpuTextureId()); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
 	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}

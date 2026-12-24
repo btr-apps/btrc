@@ -194,13 +194,14 @@ public class ShaderModule {
 		return ShaderModule(ShaderFormat.Wgsl, r, wgslSource, null, label);
 	}
 
-	/// Creates a CUDA (`ShaderFormat.Cuda`) shader module from source text.
-	public static ShaderModule fromCuda(string entryPoint, string cudaSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
-		if (cudaSource.isEmpty) {
-			throw InvalidArgumentError("CUDA shader source must not be empty");
+	/// Creates a CUDA (`ShaderFormat.Cuda`) shader module from PTX, the text that NVIDIA's driver compiles. It doesn't
+	/// compile CUDA C. For a cubin, use `fromEmbedded`.
+	public static ShaderModule fromCuda(string entryPoint, string ptx, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+		if (ptx.isEmpty) {
+			throw InvalidArgumentError("PTX must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Cuda, r, cudaSource, null, label);
+		return ShaderModule(ShaderFormat.Cuda, r, ptx, null, label);
 	}
 
 	/// Creates a SPIR-V (`ShaderFormat.Spirv`) shader module from embedded binary words.

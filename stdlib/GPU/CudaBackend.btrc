@@ -1,14 +1,16 @@
 //! CudaBackend: compute on NVIDIA GPUs through the CUDA driver, on Linux and Windows.
 //!
 //! Slot `n` of a dispatch is parameter `n` of the kernel: a buffer's address, or the bytes of
-//! `setPushConstants` by value, as many as the parameter has. Kernels are PTX or a cubin; `Library.GPU.CudaCompiler` makes PTX from CUDA C
-//! while the program runs. CUDA has no textures, render passes or swapchains, and asking for one is an error.
+//! `setPushConstants` by value, as many as the parameter has. Kernels are PTX, which the driver compiles, or a cubin.
+//! CUDA has no textures, render passes or swapchains, and asking for one is an error.
 
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.CudaMemory;
 import Library.GPU.Device;
+import Library.GPU.FormatSupport;
+import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -322,6 +324,11 @@ public class CudaGpuBackend implements IGpuBackend {
 
 	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {}
 
+	/// Nothing, since CUDA has no textures.
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return GpuFormatSupport(0, 0, false, false, false);
+	}
+
 	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		throw StateError("a CUDA pipeline needs a shader: use createComputePipelineFromShader");
 	}
@@ -334,9 +341,9 @@ public class CudaGpuBackend implements IGpuBackend {
 		if (specializationConstants != null && !specializationConstants.isEmpty) {
 			throw InvalidArgumentError("CUDA kernels have no specialization constants: compile a variant of the kernel or pass a value");
 		}
-		MemoryRange<u8>? code = shader.binaryBytes;
+		MemoryRange<u8>? code = shader.binaryBytes || shader.sourceText?.toBytes();
 		if (code == null || code.isEmpty) {
-			throw InvalidArgumentError("CUDA loads PTX or a cubin: compile CUDA C with compileCudaKernel from Library.GPU.CudaCompiler");
+			throw InvalidArgumentError("a CUDA pipeline needs PTX or a cubin");
 		}
 		// PTX is text and has to end in a zero.
 		MemoryRange<u8> image = MemoryRange.allocate<u8>(code.length + 1);

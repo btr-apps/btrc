@@ -13,6 +13,7 @@ import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Swapchain;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
 import Library.GPU.Handles;
@@ -75,6 +76,9 @@ public class D3d12GpuBackend implements IGpuBackend {
 	@inline @realtime public bool hasUnifiedMemory { get => self.unified; }
 	@inline public GpuLimits limits { get => self.deviceLimits; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return self.live().gpu.formatSupport(format);
+	}
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.D3D12; }
 	@inline @realtime public bool isClosed { get => self.objects == null; }
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }

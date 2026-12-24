@@ -5,6 +5,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -69,6 +70,10 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	@inline public GpuLimits limits { get => self.gpu.promised; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		self.requireOpen();
+		return vkFormatSupport(self.gpu.physical, format);
+	}
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Vulkan; }
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
