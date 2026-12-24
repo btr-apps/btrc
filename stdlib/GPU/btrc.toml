@@ -49,7 +49,7 @@ modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanResources.btrc", "Vul
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["D3d12Helpers.btrc", "D3d12Pipelines.btrc", "D3d12Render.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
+modules = ["D3d12Helpers.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Device.btrc", "D3d12Resources.btrc", "D3d12Frames.btrc", "D3d12Pipelines.btrc", "D3d12Copies.btrc", "D3d12Render.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "windows"]
