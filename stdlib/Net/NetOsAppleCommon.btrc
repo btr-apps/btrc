@@ -47,8 +47,8 @@ void appleDrainAutoreleasePool(PoolRef? pool) {
 	}
 }
 
-/// The longest text of an error that is worth showing, in bytes.
-const i64 APPLE_ERROR_TEXT_BYTES = 1024;
+/// The longest text of the system that is read, in bytes.
+const i64 APPLE_TEXT_BYTES = 1024;
 
 /// What the code of a `CFErrorRef` from `SecTrustEvaluateWithError` says about the chain. Whatever isn't listed is a chain that the system
 /// doesn't trust: no known root, one that the user set to "Never Trust", or a rule of Apple's own.
@@ -89,18 +89,20 @@ X509VerifyStatus appleTrustStatus(i64 code) {
 	return code == APPLE_UNSUPPORTED_KEY_SIZE ? X509VerifyStatus.UnsupportedAlgorithm : X509VerifyStatus.UntrustedRoot;
 }
 
-/// What the system says about `error` in words, or nothing if it can't be read.
-string appleErrorText(SecRef error) {
-	SecRef? description = CFErrorCopyDescription(error);
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(APPLE_ERROR_TEXT_BYTES);
-	if (description == null || !CFStringGetCString(description, bytes, kCFStringEncodingUTF8())) {
-		return "";
-	}
+/// The text in `bytes` up to its NUL.
+string appleTextIn(MemoryRange<u8> bytes) {
 	i64 length = 0;
 	while (length < bytes.length && bytes[length] != 0) {
 		length += 1;
 	}
 	return UTF8.decodeLossy(bytes.slice(0, length));
+}
+
+/// What the system says about `error` in words, or nothing if it can't be read.
+string appleErrorText(SecRef error) {
+	SecRef? description = CFErrorCopyDescription(error);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(APPLE_TEXT_BYTES);
+	return description != null && CFStringGetCString(description, bytes, kCFStringEncodingUTF8()) ? appleTextIn(bytes) : "";
 }
 
 /// Verifies chains as the system does (`SecTrustEvaluateWithError`), against the roots of Apple, of an administrator and of the user. What

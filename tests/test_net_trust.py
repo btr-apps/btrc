@@ -9,6 +9,7 @@ import base64
 import contextlib
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -92,6 +93,86 @@ void main() {
 """
 CA = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
 LEAF = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n"
+
+
+# In the package `Library.Net` itself, since what a setting means is its own business.
+SETTINGS = """import Library.Net.TrustSetting;
+
+/// Reads "nothing", or entries as "policy/limited/result" with a comma between them, where "-" is an entry that doesn't say.
+Vector<TrustSetting>? read(string text) {
+	if (text == "nothing") {
+		return null;
+	}
+	Vector<TrustSetting> out = Vector<TrustSetting>();
+	for entry in text.split(",") {
+		if (!entry.isEmpty) {
+			Vector<string> parts = entry.split("/");
+			out.push(TrustSetting(parts[0] == "-" ? null : parts[0], parts[1] == "limited", parts[2].parseI64()));
+		}
+	}
+	return out;
+}
+
+public class Probe {
+	public static bool isNeverTrusted(string ofUser, string ofAdministrator) {
+		return isNeverTrusted(read(ofUser), read(ofAdministrator));
+	}
+}
+"""
+SETTINGS_MAIN = """import Library.Net.Probe;
+
+void main() {
+	for (i64 i = 1; i + 1 < Runtime.args().length; i += 2) {
+		Console.print(Probe.isNeverTrusted(Runtime.arg(i), Runtime.arg(i + 1)) ? "never" : "not denied");
+	}
+}
+"""
+
+# Settings as `SecTrustSettingsCopyTrustSettings` gives them, but made here: nothing on the Mac is changed.
+READ_SETTINGS = """import Library.Net.NetOsMac;
+import Library.Net.RawMacTrust;
+
+public class Probe {
+	private static SecRef some(SecRef? made) {
+		if (made == null) {
+			throw StateError("macOS made nothing");
+		}
+		return made;
+	}
+
+	private static SecRef text(string value) {
+		return Probe.some(CFStringCreateWithCString(null, value, kCFStringEncodingUTF8()));
+	}
+
+	private static SecRef entry(string key, SecRef? policy, u32? result) {
+		SecRef made = Probe.some(NSMutableDictionary_dictionaryWithCapacity(3));
+		if (policy != null) {
+			NSMutableDictionary_setObject_forKey(made, policy, Probe.text("kSecTrustSettingsPolicy"));
+		}
+		if (result != null) {
+			NSMutableDictionary_setObject_forKey(made, Probe.some(NSNumber_numberWithUnsignedInt(result)), Probe.text("kSecTrustSettingsResult"));
+		}
+		if (!key.isEmpty) {
+			NSMutableDictionary_setObject_forKey(made, Probe.text("example.com"), Probe.text(key));
+		}
+		return made;
+	}
+
+	public static void show() {
+		SecRef entries = Probe.some(NSMutableArray_arrayWithCapacity(5));
+		NSMutableArray_addObject(entries, Probe.entry("", SecPolicyCreateSSL(true, null), 3));
+		NSMutableArray_addObject(entries, Probe.entry("kSecTrustSettingsPolicyString", SecPolicyCreateBasicX509(), 2));
+		NSMutableArray_addObject(entries, Probe.entry("kSecTrustSettingsApplication", null, 4));
+		NSMutableArray_addObject(entries, Probe.entry("kSecTrustSettingsKeyUsage", null, null));
+		NSMutableArray_addObject(entries, Probe.entry("", null, null));
+		for setting in macReadSettings(entries) {
+			string policy = setting.policy || "every policy";
+			i64 result = setting.result || -1;
+			Console.print(f"{policy} {setting.limited ? "limited" : "all"} {result}");
+		}
+	}
+}
+"""
 
 
 class Certificates:
@@ -281,6 +362,69 @@ class TestTrust(LimitsTestCase):
         self.assertGreater(int(loaded.split()[0]), 100)
         # Apple has a root on P-521, which this library doesn't have.
         self.assertEqual([line for line in skipped if "unsupported EC curve" not in line], [])
+
+    def net_with(self, name: str, probe: str) -> Path:
+        """A copy of `Library.Net` in the folder `name`, with a module `Probe` that can use what other packages can't."""
+        made = shutil.copytree(ROOT / "stdlib/Net", self.tmp / name, ignore=shutil.ignore_patterns("build"))
+        (made / "Probe.btrc").write_text(probe)
+        return made
+
+    def test_what_the_settings_of_macos_mean(self) -> None:
+        ssl_policy, mail, basic = "1.2.840.113635.100.1.3", "1.2.840.113635.100.1.8", "1.2.840.113635.100.1.2"
+        trust_root, as_root, deny, unspecified = 1, 2, 3, 4
+        cases = (  # the user's settings, the administrator's, and whether the certificate is never trusted
+            ("nothing", "nothing", False),
+            (f"-/all/{deny}", "nothing", True),
+            ("nothing", f"-/all/{deny}", True),
+            (f"{ssl_policy}/all/{deny}", "nothing", True),
+            (f"{basic}/all/{deny}", "nothing", True),
+            (f"/all/{deny}", "nothing", True),  # for a policy that can't be read
+            (f"-/all/{trust_root}", "nothing", False),
+            (f"-/all/{as_root}", "nothing", False),
+            ("-/all/-", "nothing", False),
+            (f"-/all/{unspecified}", "nothing", False),
+            ("-/all/0", "nothing", True),
+            ("-/all/77", "nothing", True),
+            # Only for mail, or only for one host.
+            (f"{mail}/all/{deny}", "nothing", False),
+            (f"{mail}/all/{deny},{ssl_policy}/all/{trust_root}", "nothing", False),
+            (f"{mail}/all/{trust_root},{ssl_policy}/all/{deny}", "nothing", True),
+            (f"{ssl_policy}/limited/{deny}", "nothing", True),
+            (f"{ssl_policy}/all/{trust_root},{ssl_policy}/limited/{deny}", "nothing", True),
+            # An empty list trusts the certificate, and the user counts before an administrator.
+            ("", "nothing", False),
+            ("", f"-/all/{deny}", False),
+            (f"-/all/{trust_root}", f"-/all/{deny}", False),
+            (f"-/all/{deny}", f"-/all/{trust_root}", True),
+            (f"-/all/{deny}", "", True),
+            # What the user said is about something else, so the administrator's word counts.
+            (f"{mail}/all/{trust_root}", f"-/all/{deny}", True),
+            (f"{ssl_policy}/limited/{trust_root}", f"-/all/{deny}", True),
+            (f"-/all/{unspecified}", f"-/all/{deny}", True),
+        )
+        executable = self.build("Settings", SETTINGS_MAIN, self.net_with("Net", SETTINGS))
+        arguments = [text for user, administrator, _ in cases for text in (user, administrator)]
+        done = subprocess.run([executable, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
+        self.assertEqual([(*case[:2], line) for case, line in zip(cases, done.stdout.splitlines(), strict=True)],
+                         [(*case[:2], "never" if case[2] else "not denied") for case in cases])
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+    def test_settings_of_macos_are_read(self) -> None:
+        net = self.net_with("NetMac", READ_SETTINGS)
+        for name, old, new in (
+            ("btrc.toml", '\t"kSecPolicyOid",\n', """\t"kSecPolicyOid", "SecPolicyCreateSSL", "SecPolicyCreateBasicX509", "NSNumber.numberWithUnsignedInt:",
+	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:", "NSMutableArray.arrayWithCapacity:",
+	"NSMutableArray.addObject:",\n"""),
+            ("apple_sec.btrd", "NSDictionary|NSNumber", "NSDictionary|NSMutableDictionary|NSNumber"),
+            ("apple_sec.btrd", "KeyType|id)", r"KeyType|id|id\\s*<\\s*NSCopying\\s*>)"),
+        ):
+            text = (net / name).read_text()
+            self.assertEqual(text.count(old), 1, old)
+            (net / name).write_text(text.replace(old, new))
+        executable = self.build("ReadSettings", "import Library.Net.Probe;\nvoid main() { Probe.show(); }\n", net)
+        done = subprocess.run([executable], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
+        self.assertEqual(done.stdout.splitlines(), ["1.2.840.113635.100.1.3 all 3", "1.2.840.113635.100.1.2 limited 2",
+                                                    "every policy limited 4", "every policy limited -1", "every policy all -1"])
 
     @unittest.skipUnless(sys.platform == "darwin", "asks macOS")
     def test_macos_says_what_is_wrong(self) -> None:

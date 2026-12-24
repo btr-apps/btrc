@@ -109,11 +109,13 @@ class LimitsTestCase(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
 
     @classmethod
-    def build(cls, name: str, main: str) -> Path:
+    def build(cls, name: str, main: str, net: Path | None = None) -> Path:
+        """Builds a program from `main`; `net` is a copy of the package `Library.Net` to use in place of the original."""
         package = cls.tmp / name
         package.mkdir()
+        other = f'@path("{net}") ' if net else ""
         (package / "package.btrd").write_text(
-            f"package {name};\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\ndependency Library.Net;\n")
+            f"package {name};\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\n{other}dependency Library.Net;\n")
         (package / "Main.btrc").write_text(main)
         result = build(package, cls.tmp / "store", jobs=4)
         if result.diagnostics:

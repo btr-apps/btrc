@@ -48,6 +48,10 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 ///
 /// Windows takes an issuer for expired only if it is so both at the time asked about and by the system's own clock.
 ///
+/// The verdict is `dwErrorStatus` of `CertGetCertificateChain`, asked for the usage of a server or a client. The system's own policy for TLS
+/// (`CertVerifyCertificateChainPolicy` with `CERT_CHAIN_POLICY_SSL`) isn't asked. According to Microsoft's documentation it judges that chain
+/// for revocation, an unknown root, the wrong usage and expiry, and compares the server's name, which `checkedPeerLeaf` does here.
+///
 /// The system may go to the network for a root or a missing certificate, which can take longer than a handshake is allowed to.
 public class WindowsChainVerifier implements ICertificateVerifier {
 	public WindowsChainVerifier() {}

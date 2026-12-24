@@ -439,11 +439,13 @@ sdk-header = [
 	"Foundation/NSDictionary.h",
 	"Foundation/NSValue.h",
 	"Security/SecCertificate.h",
+	"Security/SecPolicy.h",
 	"Security/SecTrust.h",
 	"Security/SecTrustSettings.h",
 ]
 symbols = [
 	"CFStringCreateWithCString",
+	"CFStringGetCString",
 	"kCFStringEncodingUTF8",
 	"NSDictionary.objectForKey:",
 	"NSNumber.unsignedIntValue",
@@ -451,7 +453,8 @@ symbols = [
 	"SecTrustSettingsCopyTrustSettings",
 	"kSecTrustSettingsDomainUser",
 	"kSecTrustSettingsDomainAdmin",
-	"kSecTrustSettingsResultDeny",
+	"SecPolicyCopyProperties",
+	"kSecPolicyOid",
 	"SecTrustCopyAnchorCertificates",
 	"SecCertificateCopyData",
 	"NSArray.count",
@@ -459,6 +462,9 @@ symbols = [
 	"NSData.length",
 	"NSData.getBytes:length:",
 ]
+
+[native.bindings.overrides.CFStringGetCString.parameters]
+arg1 = "buffer:arg2"
 
 [native.bindings.overrides.SecTrustCopyAnchorCertificates.parameters]
 arg0 = "out"

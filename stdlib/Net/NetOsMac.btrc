@@ -4,11 +4,14 @@ import Library.Net.NetOsAppleCommon;
 import Library.Net.RawApplePool;
 import Library.Net.RawMacTrust;
 import Library.Net.TlsKeySchedule;
+import Library.Net.TrustSetting;
 import Library.System.Error;
 import Library.System.ErrorTable;
 
 /// `errSecNoTrustSettings`: nobody set anything in that domain.
 const i32 APPLE_NO_TRUST_SETTINGS = -25263;
+/// `errSecItemNotFound`: nobody set anything for that certificate.
+const i32 APPLE_ITEM_NOT_FOUND = -25300;
 
 SystemError macTrustError(PlatformError e) {
 	return SystemError(SystemErrorKind.Other, e.code, e.operation, "", f"macOS doesn't tell which certificates it trusts (code {e.code})");
@@ -21,14 +24,14 @@ MemoryRange<u8> macCertificateDer(SecRef certificate) {
 	return der;
 }
 
-/// The certificates in the array `certificates`.
-Vector<SecRef> macCertificates(SecRef? certificates) {
+/// The items of `array`.
+Vector<SecRef> macItems(SecRef? array) {
 	Vector<SecRef> out = Vector<SecRef>();
-	u64 count = certificates == null ? 0 : NSArray_count(certificates);
+	u64 count = array == null ? 0 : NSArray_count(array);
 	for (u64 i = 0; i < count; i += 1) {
-		SecRef? certificate = certificates == null ? null : NSArray_objectAtIndex(certificates, i);
-		if (certificate != null) {
-			out.push(certificate);
+		SecRef? item = array == null ? null : NSArray_objectAtIndex(array, i);
+		if (item != null) {
+			out.push(item);
 		}
 	}
 	return out;
@@ -39,7 +42,7 @@ Vector<MemoryRange<u8>> macSystemAnchorDers() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
 	try {
-		for certificate in macCertificates(SecTrustCopyAnchorCertificates()) {
+		for certificate in macItems(SecTrustCopyAnchorCertificates()) {
 			out.push(macCertificateDer(certificate));
 		}
 	} catch (PlatformError e) {
@@ -50,29 +53,60 @@ Vector<MemoryRange<u8>> macSystemAnchorDers() {
 	return out;
 }
 
-/// Whether the trust settings `settings` of a certificate say "Never Trust" for any use. Which use it is for doesn't matter here: to be
-/// careful, one is enough.
-bool macDeniesTrust(SecRef? settings) {
-	SecRef? key = CFStringCreateWithCString(null, "kSecTrustSettingsResult", kCFStringEncodingUTF8());
-	u64 count = settings == null ? 0 : NSArray_count(settings);
-	for (u64 i = 0; i < count; i += 1) {
-		SecRef? setting = settings == null ? null : NSArray_objectAtIndex(settings, i);
-		SecRef? result = setting == null || key == null ? null : NSDictionary_objectForKey(setting, key);
-		if (result != null && i64(NSNumber_unsignedIntValue(result)) == kSecTrustSettingsResultDeny()) {
-			return true;
-		}
+/// The value of `key`, a constant of `SecTrustSettings.h` that names itself, in one entry of a certificate's trust settings.
+SecRef? macSettingValue(SecRef setting, string key) {
+	SecRef? name = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
+	if (name == null) {
+		throw macTrustError(PlatformError("CFStringCreateWithCString", 0));
 	}
-	return false;
+	return NSDictionary_objectForKey(setting, name);
 }
 
-/// The certificates that the user or an administrator marked "Never Trust", in DER. Throws a `SystemError` if macOS doesn't tell.
+/// The object identifier of a policy, or nothing if macOS doesn't tell it.
+string macPolicyName(SecRef policy) {
+	SecRef? properties = SecPolicyCopyProperties(policy);
+	SecRef? name = properties == null ? null : NSDictionary_objectForKey(properties, kSecPolicyOid());
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(APPLE_TEXT_BYTES);
+	return name != null && CFStringGetCString(name, bytes, kCFStringEncodingUTF8()) ? appleTextIn(bytes) : "";
+}
+
+/// Reads the entries of a certificate's trust settings.
+Vector<TrustSetting> macReadSettings(SecRef? entries) {
+	Vector<TrustSetting> out = Vector<TrustSetting>();
+	for entry in macItems(entries) {
+		SecRef? policy = macSettingValue(entry, "kSecTrustSettingsPolicy");
+		SecRef? result = macSettingValue(entry, "kSecTrustSettingsResult");
+		bool limited = false;
+		for key in ["kSecTrustSettingsPolicyString", "kSecTrustSettingsApplication", "kSecTrustSettingsKeyUsage"] {
+			limited = limited || macSettingValue(entry, key) != null;
+		}
+		out.push(TrustSetting(policy == null ? null : macPolicyName(policy), limited, result == null ? null : i64(NSNumber_unsignedIntValue(result))));
+	}
+	return out;
+}
+
+/// The settings of `certificate` in `domain`, or null if it has none there.
+Vector<TrustSetting>? macTrustSettings(SecRef certificate, u32 domain) {
+	try {
+		return macReadSettings(SecTrustSettingsCopyTrustSettings(certificate, domain));
+	} catch (PlatformError e) {
+		if (e.code == APPLE_ITEM_NOT_FOUND || e.code == APPLE_NO_TRUST_SETTINGS) {
+			return null;
+		}
+		throw macTrustError(e);
+	}
+}
+
+/// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `SystemError` if macOS doesn't tell.
 Vector<MemoryRange<u8>> macDistrustedDers() {
+	u32 user = u32(kSecTrustSettingsDomainUser());
+	u32 administrator = u32(kSecTrustSettingsDomainAdmin());
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
-	for domain in [u32(kSecTrustSettingsDomainUser()), u32(kSecTrustSettingsDomainAdmin())] {
+	for domain in [user, administrator] {
 		PoolRef? pool = applePushAutoreleasePool();
 		try {
-			for certificate in macCertificates(SecTrustSettingsCopyCertificates(domain)) {
-				if (macDeniesTrust(SecTrustSettingsCopyTrustSettings(certificate, domain))) {
+			for certificate in macItems(SecTrustSettingsCopyCertificates(domain)) {
+				if (isNeverTrusted(macTrustSettings(certificate, user), macTrustSettings(certificate, administrator))) {
 					out.push(macCertificateDer(certificate));
 				}
 			}
