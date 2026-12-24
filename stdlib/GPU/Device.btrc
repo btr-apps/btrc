@@ -97,7 +97,23 @@ public struct GpuLimits {
 
 	/// These limits, lowered to what `device` can do: the smaller sizes and counts, and the larger alignments.
 	GpuLimits within(GpuLimits device) {
-		return GpuLimits(Math.min(self.maxBufferBytes, device.maxBufferBytes), Math.min(self.maxTextureDimension2D, device.maxTextureDimension2D), Math.min(self.maxTextureArrayLayers, device.maxTextureArrayLayers), Math.max(self.minUniformBufferOffsetAlignment, device.minUniformBufferOffsetAlignment), Math.max(self.minStorageBufferOffsetAlignment, device.minStorageBufferOffsetAlignment), Math.max(self.textureRowPitchAlignment, device.textureRowPitchAlignment), Math.min(self.maxBindGroups, device.maxBindGroups), Math.min(self.maxVertexBuffers, device.maxVertexBuffers), Math.min(self.maxComputeWorkgroupSizeX, device.maxComputeWorkgroupSizeX), Math.min(self.maxComputeWorkgroupSizeY, device.maxComputeWorkgroupSizeY), Math.min(self.maxComputeWorkgroupSizeZ, device.maxComputeWorkgroupSizeZ), Math.min(self.maxComputeInvocationsPerWorkgroup, device.maxComputeInvocationsPerWorkgroup), Math.min(self.maxComputeWorkgroupsPerDimension, device.maxComputeWorkgroupsPerDimension), Math.min(self.maxColorAttachments, device.maxColorAttachments), Math.min(self.maxTextureDimension3D, device.maxTextureDimension3D));
+		GpuLimits both = device;
+		both.maxBufBytes = Math.min(self.maxBufBytes, device.maxBufBytes);
+		both.maxTexDim2D = Math.min(self.maxTexDim2D, device.maxTexDim2D);
+		both.maxTexDim3D = Math.min(self.maxTexDim3D, device.maxTexDim3D);
+		both.maxTexLayers = Math.min(self.maxTexLayers, device.maxTexLayers);
+		both.bindGroupsMax = Math.min(self.bindGroupsMax, device.bindGroupsMax);
+		both.vertexBuffersMax = Math.min(self.vertexBuffersMax, device.vertexBuffersMax);
+		both.colorMax = Math.min(self.colorMax, device.colorMax);
+		both.wgSizeX = Math.min(self.wgSizeX, device.wgSizeX);
+		both.wgSizeY = Math.min(self.wgSizeY, device.wgSizeY);
+		both.wgSizeZ = Math.min(self.wgSizeZ, device.wgSizeZ);
+		both.wgInvocations = Math.min(self.wgInvocations, device.wgInvocations);
+		both.wgCount = Math.min(self.wgCount, device.wgCount);
+		both.minUniformAlign = Math.max(self.minUniformAlign, device.minUniformAlign);
+		both.minStorageAlign = Math.max(self.minStorageAlign, device.minStorageAlign);
+		both.texRowPitchAlign = Math.max(self.texRowPitchAlign, device.texRowPitchAlign);
+		return both;
 	}
 }
 
