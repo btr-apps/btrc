@@ -253,17 +253,13 @@ class NodeStorage {
 		return to;
 	}
 
-	/// Makes room for twice as many nodes as `capacity`, and returns whether it did. Each array is an object, and making
-	/// one can run a destructor that uses the tree. So all of them are made before the first one is stored, and when the
-	/// storage has another capacity by then, it stays as it is.
-	bool grow(i64 capacity) {
-		if (capacity > MAX_NODE_STORAGE_CAP / 2) {
-			throw OutOfMemory(capacity * 2);
+	/// Makes room for twice as many nodes. All arrays are made before the first one is stored, so when there is no memory
+	/// for one, the storage stays as it is.
+	void grow() {
+		if (self.cap > MAX_NODE_STORAGE_CAP / 2) {
+			throw OutOfMemory(self.cap * 2);
 		}
-		NodeStorage larger = NodeStorage(capacity * 2);
-		if (self.cap != capacity) {
-			return false;
-		}
+		NodeStorage larger = NodeStorage(self.cap * 2);
 		self.slotHandles = NodeStorage.moved(self.slotHandles, larger.slotHandles);
 		self.kinds = NodeStorage.movedList(self.kinds, larger.kinds);
 		self.dirtyMasks = NodeStorage.moved(self.dirtyMasks, larger.dirtyMasks);
@@ -328,7 +324,6 @@ class NodeStorage {
 		self.optionLists = NodeStorage.movedList(self.optionLists, larger.optionLists);
 		self.bindings = NodeStorage.movedList(self.bindings, larger.bindings);
 		self.cap = larger.cap;
-		return true;
 	}
 
 	/// Resets a newly allocated or recycled slot `s` to canonical defaults (preserves `inDirty` queue invariant).

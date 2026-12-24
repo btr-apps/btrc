@@ -83,20 +83,23 @@ public class ControlHost {
 	public f64 viewportHeight { get; private set; } = 0.0;
 	f64 scaleFactor = 1.0;
 	State<ThemeMode> activeTheme;
-	i64 quietLevel = 0;
+	/// How many calls of `withQuiet` are running. While there is one, no handler is called.
+	public i64 quietDepth { get; private set; } = 0;
 	public Handle<View> focusedHandle { get; private set; } = Handle();
 	Handle<View> capturedNode = Handle();
-	i64 rebuildCount = 0;
+	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
+	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
+	public i64 viewRebuilds { get; private set; } = 0;
 	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
 	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
-	i64 arrangeTxCount = 0;
-	i64 arrangedNodeCount = 0;
+	public i64 batchArrangeTransactions { get; private set; } = 0;
+	public i64 totalArrangedNodes { get; private set; } = 0;
 	/// How many frames were solved.
 	i64 frames = 0;
 	/// How many of the nodes that the last frame moved have their new place in the backend, and how many it moved.
 	i64 arranged = 0;
 	i64 toArrange = 0;
-	i64 reconciledPropCount = 0;
+	public i64 totalReconciledNodes { get; private set; } = 0;
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The first error of a size handler, or of a binding after one, in the frame that is being made.
 	IError? failedInFrame = null;
@@ -143,10 +146,6 @@ public class ControlHost {
 		self.scrollHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, f64)>>();
 	}
 
-	@inline @realtime @range(min = 0) private static i64 countOf(i64 value) {
-		return value >= 0 ? value : 0;
-	}
-
 	@get @inline @realtime public Handle<View> root() {
 		return self.rootNode;
 	}
@@ -172,9 +171,7 @@ public class ControlHost {
 		self.activeTheme.value = value;
 	} }
 
-	@inline @realtime @range(min = 0) public i64 quietDepth { get => ControlHost.countOf(self.quietLevel); }
-
-	@inline @realtime public bool isQuiet { get => self.quietLevel > 0; }
+	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
 	@get @inline @realtime public Handle<View> capturedHandle() {
 		return self.capturedNode;
 	}
@@ -184,16 +181,6 @@ public class ControlHost {
 		}
 		self.capturedNode = handle;
 	}
-
-	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
-	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
-	@inline @realtime @range(min = 0) public i64 viewRebuilds { get => ControlHost.countOf(self.rebuildCount); }
-
-	@inline @realtime @range(min = 0) public i64 batchArrangeTransactions { get => ControlHost.countOf(self.arrangeTxCount); }
-
-	@inline @realtime @range(min = 0) public i64 totalArrangedNodes { get => ControlHost.countOf(self.arrangedNodeCount); }
-
-	@inline @realtime @range(min = 0) public i64 totalReconciledNodes { get => ControlHost.countOf(self.reconciledPropCount); }
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
 	public void withQuiet(Function<void()> action) {
@@ -207,11 +194,11 @@ public class ControlHost {
 
 	/// Does what `withQuiet` does without a closure, for code that runs on every frame. `endQuiet` belongs in a `finally`.
 	@inline @realtime void beginQuiet() {
-		self.quietLevel += 1;
+		self.quietDepth += 1;
 	}
 
 	@inline @realtime void endQuiet() {
-		self.quietLevel -= 1;
+		self.quietDepth -= 1;
 	}
 
 	/// Creates a node under `parent`, if there is one, and lets `fill` set it up. After an error there is no new node.
@@ -268,7 +255,7 @@ public class ControlHost {
 		u64 place = self.placeOf(parent, built);
 		i64 gone = self.destroyedViews[place] || 0;
 		if (gone > 0) {
-			self.rebuildCount += 1;
+			self.viewRebuilds += 1;
 			self.destroyedViews[place] = gone - 1;
 		}
 	}
@@ -532,7 +519,7 @@ public class ControlHost {
 		i64 changed = 0;
 		for (i64 pass = 0; pass < MOST_LAYOUT_PASSES; pass += 1) {
 			i64 flushed = self.tree.reconcile(self.sink);
-			self.reconciledPropCount += flushed;
+			self.totalReconciledNodes += flushed;
 			// What an older frame or pass has solved but not arranged, because it failed or is around this one, counts as moved
 			// again.
 			for (i64 i = self.arranged; i < self.toArrange; i += 1) {
@@ -597,8 +584,8 @@ public class ControlHost {
 			} finally {
 				self.backend.endBatchArrange();
 			}
-			self.arrangeTxCount += 1;
-			self.arrangedNodeCount += changed;
+			self.batchArrangeTransactions += 1;
+			self.totalArrangedNodes += changed;
 		}
 		return changed;
 	}
@@ -729,7 +716,7 @@ public class ControlHost {
 	private bool callClickHandler(Map<Handle<View>, Function<void(Handle<View>)>> handlers, Handle<View> target) {
 		Handle<View> node = self.handledBy(handlers, target);
 		Function<void(Handle<View>)>? handler = !node.isNone ? handlers[node] : null;
-		if (!node.isNone && handler != null && self.quietLevel == 0) {
+		if (!node.isNone && handler != null && self.quietDepth == 0) {
 			handler(node);
 		}
 		return !node.isNone;
@@ -774,7 +761,7 @@ public class ControlHost {
 		if (index < opts.length) {
 			self.tree.setTitle(target, opts[index]);
 		}
-		if (self.quietLevel > 0) {
+		if (self.quietDepth > 0) {
 			return true;
 		}
 		Function<void(Handle<View>, i64)>? cb = self.selectHandlers[target];
@@ -789,7 +776,7 @@ public class ControlHost {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
-		if (self.quietLevel > 0) {
+		if (self.quietDepth > 0) {
 			return true;
 		}
 		Function<void(Handle<View>, f64, f64)>? cb = self.scrollHandlers[target];
@@ -808,7 +795,7 @@ public class ControlHost {
 		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && !self.textHandlers.has(target)) {
 			return false;
 		}
-		if (self.quietLevel > 0) {
+		if (self.quietDepth > 0) {
 			self.tree.setText(target, text);
 			return true;
 		}
@@ -857,7 +844,7 @@ public class ControlHost {
 	/// Sends `target` a drag, and returns whether it takes one.
 	public bool dispatchDrag(Handle<View> target, Drag drag) {
 		Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.dragHandlers[target] : null;
-		if (handler != null && self.quietLevel == 0) {
+		if (handler != null && self.quietDepth == 0) {
 			handler(target, drag);
 		}
 		return handler != null;
@@ -870,7 +857,7 @@ public class ControlHost {
 		}
 		bool next = !self.tree.isChecked(target);
 		self.tree.setChecked(target, next);
-		if (self.quietLevel > 0) {
+		if (self.quietDepth > 0) {
 			return true;
 		}
 		Function<void(Handle<View>, bool)>? cb = self.toggleHandlers[target];
@@ -909,7 +896,7 @@ public class ControlHost {
 		if (commit) {
 			self.endSliderGesture();
 		}
-		if (self.quietLevel > 0) {
+		if (self.quietDepth > 0) {
 			return true;
 		}
 		Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
@@ -943,7 +930,7 @@ public class ControlHost {
 		}
 		self.tree.setValue(target, initial);
 		f64 restored = self.tree.valueOf(target);
-		if (self.quietLevel == 0) {
+		if (self.quietDepth == 0) {
 			Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
 			if (cb != null) {
 				cb(target, restored, DragPhase.Cancel);

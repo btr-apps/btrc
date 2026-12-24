@@ -461,7 +461,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		cap.captureFrame(into);
 	}
 
-	@range(min = 0) public i64 viewRebuildCount { get {
+	public i64 viewRebuildCount { get {
 		self.ensureOpen();
 		return self.host.viewRebuilds;
 	} }

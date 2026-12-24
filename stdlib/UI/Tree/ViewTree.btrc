@@ -60,10 +60,8 @@ public class ViewTree {
 		self.tagIndex = Map<string, Handle<View>>(c);
 	}
 
-	@inline @realtime @range(min = 1) public i64 slotCapacity { get {
-		i64 v = self.store.cap;
-		return v >= 1 ? v : 1;
-	} }
+	/// How many nodes it can hold before its storage grows.
+	@inline @realtime public i64 slotCapacity { get => self.store.cap; }
 
 	/// Underlying package-internal SoA storage (used directly by `LayoutEngine` for zero-alloc passes).
 	@inline @realtime NodeStorage storage { get => self.store; }
@@ -139,7 +137,6 @@ public class ViewTree {
 	/// Lets `binding` end with `node`. When this throws, the binding is closed.
 	public void attachBinding(Handle<View> node, Binding binding) {
 		try {
-			// Making the entry can run a destructor that uses this tree, so the node is looked up after that.
 			NodeBinding entry = NodeBinding(binding);
 			i64 slot = self.requireSlot(node);
 			NodeBinding? next = self.store.bindings[slot];
@@ -188,12 +185,11 @@ public class ViewTree {
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
 	public Handle<View> createNode(ControlKind kind, string tag = "") {
-		// Making room can run a destructor that uses this tree. The slot is taken by then, and its node isn't live yet.
 		Handle<View> handle = self.handles.allocate();
 		i64 slot = handle.slot;
 		try {
 			while (slot >= self.store.cap) {
-				self.store.grow(self.store.cap);
+				self.store.grow();
 			}
 			if (!tag.isEmpty) {
 				self.tagIndex[tag] = handle;
@@ -734,7 +730,7 @@ public class ViewTree {
 
 	/// Replaces the selectable string options for a `Picker` or `SegmentedControl` node.
 	public void setOptions(Handle<View> handle, Vector<string> options) {
-		// Making the copy can run a destructor that uses this tree, so the node is looked up after that.
+		// Made first, so without memory for it the node stays as it is.
 		Vector<string> own = options.clone();
 		i64 s = self.requireSlot(handle);
 		self.store.optionLists[s] = own;
@@ -824,17 +820,13 @@ public class ViewTree {
 		}
 	}
 
-	/// The slot and the track configuration of a node. Making one can run a destructor that uses this tree, so what the
-	/// configuration gets is made before this call, and nothing after it.
+	/// The slot and the track configuration of a node, which gets one if it has none. A node with one is laid out as a
+	/// grid, so its callers copy what they put into it before, and without memory for that the node stays as it is.
 	private (i64, GridTrackConfig) gridConfigOf(Handle<View> handle) {
-		GridTrackConfig? config = self.store.gridConfigs[self.requireSlot(handle)];
-		if (config == null) {
-			GridTrackConfig made = GridTrackConfig();
-			i64 slot = self.requireSlot(handle);
-			config = self.store.gridConfigs[slot] || made;
-			self.store.gridConfigs[slot] = config;
-		}
-		return (self.requireSlot(handle), config);
+		i64 slot = self.requireSlot(handle);
+		GridTrackConfig config = self.store.gridConfigs[slot] || GridTrackConfig();
+		self.store.gridConfigs[slot] = config;
+		return (slot, config);
 	}
 
 	/// Configures explicit column tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
