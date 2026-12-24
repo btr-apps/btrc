@@ -581,6 +581,15 @@ void main() {
 }
 """
 
+LIVE_ADAPTER_SRC = """import Library.GPU.Device;
+
+void main() {
+\tGpuDevice gpu = GpuDevice.createNative(); try {
+\t\tConsole.print(f"{gpu.adapterInfo.name} runs on the CPU: {gpu.adapterInfo.isSoftware}, in its memory: {gpu.adapterInfo.unifiedMemory}");
+\t} finally { gpu.close(); }
+}
+"""
+
 HLSL_TOML = """[[native.bindings]]
 module = "LiveD3d12.RawHlsl"
 conventions = "hlsl"
@@ -780,6 +789,27 @@ class GpuLinuxLiveTests(unittest.TestCase):
         device, *lines = proc.stdout.splitlines()
         print(device, file=sys.stderr)
         self.assertEqual(lines, LIVE_RESULT)
+
+
+    @unittest.expectedFailure  # it says that llvmpipe is a GPU with memory of its own
+    def test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu(self):
+        """Mesa's lavapipe is a Vulkan driver that computes on the CPU."""
+        loader = find_vulkan_loader()
+        drivers = ["/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json", *glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")]
+        driver = next(filter(os.path.isfile, drivers), None)
+        if loader is None or driver is None:
+            self.skipTest("found no Vulkan loader or no lavapipe")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app = make_gpu_app(tmp, "LiveAdapter", LIVE_ADAPTER_SRC)
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            if res.diagnostics:
+                raise RuntimeError("\n".join(map(str, res.diagnostics)))
+            proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader)})
+        if proc.returncode:
+            raise RuntimeError(proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"^llvmpipe .* runs on the CPU: true, in its memory: true\n$")
 
 
 def find_wine() -> Path | None:
