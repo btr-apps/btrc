@@ -335,6 +335,44 @@ class Threads(Programs):
                     "\tspot.move();", "\tsum.add(spot.x);", "\treturn p;", "});", "Point p = task.join();",
                     'Console.print(f"{p.x} {p.list[0]} {sum.get()}");', before=given)
 
+    @unittest.expectedFailure  # today it only has to be @noThrow or @realtime, so both threads write to `counter`
+    def test_a_callback_on_another_thread_changes_nothing_that_it_was_given(self):
+        for thread in ('thread = "worker"', "realtime = true"):
+            with self.subTest(thread):
+                workspace = self.workspace("Gallery")
+                workspace.write("ping.h", """#include <stdint.h>
+                typedef void (*ping_t)(void *ctx, int32_t x);
+                static inline void ping_later(ping_t fn, void *ctx) { fn(ctx, 3); }
+                """)
+                workspace.write("btrc.toml", f"""
+                [[native.bindings]]
+                module = "Gallery.Raw"
+                conventions = "c"
+                header = ["ping.h"]
+                symbols = []
+
+                [[native.bindings.callbacks]]
+                name = "Ping"
+                sig-type = "ping_t"
+                {thread}
+                calls = [{{ name = "pingLater", symbol = "ping_later", fn = "fn", ctx = "ctx", fn-c-type = "ping_t" }}]
+                """)
+                for made, given in (("Counter", "counter.n += x;"), ("Atomic<i64>", "i64 old = counter.add(x);")):
+                    workspace.write("Program.btrc", COUNTER + f"""import Gallery.Raw;
+                    void main() {{
+                        {made} counter = {made}({"0" if "<" in made else ""});
+                        Ping ping = Ping((i32 x) => {{ {given} }});
+                        try {{ pingLater(ping); }} finally {{ ping.close(); }}
+                        Console.print("called");
+                    }}
+                    """)
+                    result = workspace.build()
+                    if "<" in made:
+                        self.assertEqual([], result.diagnostics)
+                        self.assertEqual(["called"], workspace.output(result))
+                    else:
+                        self.assertIn("E0136", " ".join(result.diagnostics))
+
 
 if __name__ == "__main__":
     unittest.main()
