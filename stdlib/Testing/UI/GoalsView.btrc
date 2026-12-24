@@ -1,0 +1,82 @@
+//! GoalsView: a panel for who works on an app: its goals, and which of them it has reached.
+
+import Library.Core.Reactive.{State, StateList};
+import Library.Testing.Goals;
+import Library.Testing.UI.TelemetryView;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// How high each line of the list is.
+const f64 LINE_HEIGHT = 36.0;
+
+/// A line of the list: a goal, or the heading of a milestone, which has no bar.
+struct GoalLine {
+	string text;
+	Ink ink;
+	bool isGoal;
+	bool isReached;
+}
+
+GoalLine lineOf(GoalEvaluation goal) {
+	Ink ink = Ink.TextSecondary;
+	switch (goal.status) {
+		case GoalStatus.Passed:
+			ink = Ink.Success;
+		case GoalStatus.Failed:
+			ink = Ink.Danger;
+		case GoalStatus.Pending:
+			ink = Ink.TextSecondary;
+	}
+	f64? observed = goal.observed;
+	string wanted = f"({goalComparatorName(goal.spec.comparator)} {goal.spec.target})";
+	string measured = observed != null ? f": {observed}" : "";
+	return GoalLine(f"[{goalStatusName(goal.status)}] {goal.spec.title}{measured} {wanted}", ink, true, goal.passed);
+}
+
+/// The goals of each milestone under its heading, and then those without one.
+Vector<GoalLine> linesOf(GoalReport? report, Vector<MilestoneSpec> milestones) {
+	Vector<GoalLine> lines = [];
+	if (report == null) {
+		return lines;
+	}
+	Set<string> placed = Set<string>();
+	for milestone in milestones {
+		lines.push(GoalLine(milestone.title, Ink.TextPrimary, false, false));
+		for goal in report.evaluations {
+			if (goal.spec.milestone == milestone.id) {
+				lines.push(lineOf(goal));
+				placed.add(goal.spec.id);
+			}
+		}
+	}
+	for goal in report.evaluations {
+		if (!placed.has(goal.spec.id)) {
+			lines.push(lineOf(goal));
+		}
+	}
+	return lines;
+}
+
+View goalCell(Item<GoalLine> line) {
+	return UI.column([
+		UI.label(line.value.text).font(Font.Caption).color(line.value.ink), UI.progress(line.value.isReached ? 1.0 : 0.0).visible(line.value.isGoal),
+	], gap = 0.0);
+}
+
+string summaryText(GoalReport? report) {
+	return report != null ? f"{report.passedGoals}/{report.totalGoals} passed ({tenths(report.progressPercent)}%)" : "No report";
+}
+
+/// Shows the goals of `report` with those of a milestone under its heading, and how far the app has come. It takes the room that
+/// it gets: `goalsView(report.value, goals.milestones).size(360, 280)`.
+public View goalsView(@lazy Function<GoalReport?()> report, @lazy Function<Vector<MilestoneSpec>()> milestones = () => []) {
+	Computed<StateList<GoalLine>> lines = Computed(() => StateList<GoalLine>(linesOf(report(), milestones())));
+	return UI.surface(UI.column([
+		UI.label("Goals").font(Font.Headline), UI.label(summaryText(report())).font(Font.Caption).color(Ink.TextSecondary).id("goals.summary"),
+		UI.progress((report().progressPercent || 0.0) / 100.0).id("goals.progress"),
+		UI.items<GoalLine>(lines.value, goalCell, ItemLayout.Rows(LINE_HEIGHT)).id("goals.lines"),
+	]).pad(spacingPx(SpacingToken.Md)), MaterialKind.Popover).corner(Corner.Medium);
+}

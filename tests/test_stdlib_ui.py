@@ -5,8 +5,8 @@ hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, 
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
 `State` and `Computed`, `GpuSdfBackend` frames + `UiInspectNode` S2A<->S2B
-contract, live macOS `AppKitBackend` (zero Auto Layout), all thin composed scaffolds with
-distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
+contract, live macOS `AppKitBackend` (zero Auto Layout), a screen of all that `UI` puts
+together, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 """
 
 from __future__ import annotations
@@ -615,135 +615,145 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_all_composed_scaffolds_with_distinct_tag_prefixes(self):
-        """Mounts all Layouts/Widgets with distinct tagPrefixes proving zero tag collisions and real child primitive mounts."""
-        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
+        """A screen of all that `UI` puts together from other views: two cards made by one function of the app, columns, a form,
+        a bar, a popover, a dialog and a curve. A person uses each."""
+        lines = self._run_ui_prog("""import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
-import Library.Core.Data.JSON;
-import Library.Image.Color;
-import Library.UI.Backends.GpuSdfBackend;
-import Library.UI.ControlCatalog;
+import Library.Core.Math.Curve;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
-import Library.UI.IconCatalog;
-import Library.UI.Layouts.AlertDialog;
-import Library.UI.Layouts.ColumnGrid;
-import Library.UI.Layouts.TrayPopover;
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.GridTrack;
+import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.Knob;
 
-Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
-	Handle<View> made = host.createNode(ControlKind.Grid, tag);
-	host.tree.setFlexGrow(made, 1.0);
-	host.appendChild(parent, made);
-	return made;
+/// A card of the app: a title, a state in the color of its tone, and what was measured.
+View card(string name, string title, @lazy Function<string()> state, Ink tone, Vector<View> metrics) {
+	View heading = UI.row([UI.label(title).font(Font.Headline).grow(), UI.label(state()).color(tone).id(f"{name}.state")]);
+	return UI.surface(UI.column([heading, UI.form(metrics).id(f"{name}.metrics")]), MaterialKind.Sidebar).id(name);
+}
+
+f64 widthOf(UiSession session, View view) {
+	Rect? frame = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return frame != null ? frame.width : 0.0;
+}
+
+/// Drags in `view` from one place to another, both as parts of its width and height, and lets go.
+void drag(UiSession session, View view, (f64, f64) from, (f64, f64) to) {
+	Rect? frame = session.host.layout.frame.rectOf(session.tree, view.handle);
+	if (frame != null) {
+		var (x0, y0) = from;
+		var (x1, y1) = to;
+		session.dispatchEvent(UiSyntheticEvent.Drag(view.handle, frame.x + x0 * frame.width, frame.y + y0 * frame.height, frame.x + x1 * frame.width, frame.y + y1 * frame.height, false, true));
+		session.sync();
+	}
 }
 
 void main() {
-	GpuSdfBackend be = GpuSdfBackend(1280, 800, ThemeMode.Light);
-	ControlHost host = ControlHost(be, 256);
-	Commands cmds = Commands();
-	i64 cmdRuns = 0;
-	cmds.action("app.export", "Export project", () => { cmdRuns += 1; });
-	cmds.register(Command("app.gain", "Update gain", parameters = [
-		CommandParameter("v", ParameterKind.Number, required = false), CommandParameter("b", ParameterKind.Flag, required = false)
-	]), (_args) => {
-		cmdRuns += 1;
-		return JSONValue.Int(cmdRuns);
-	});
+	UiSession session = UiSession.headless(1200, 800, 120.0, ThemeMode.Light, initialCapacity = 256);
+	try {
+		ControlHost host = session.host;
+		Commands commands = session.commands;
+		i64 runs = 0;
+		commands.action("app.export", "Export project", () => { runs += 1; });
+		Parameter gain = commands.number("app.gain", "Gain", 0.5, unit = Unit.Percent);
+		Parameter pitch = commands.number("app.pitch", "Pitch", 1000.0, 20.0, 20000.0, Unit.Hertz, Taper.Logarithmic);
+		Flag bypass = commands.flag("app.bypass", "Bypass");
+		Choice mode = commands.choice("app.mode", "Mode", ["Fast", "Fine"]);
+		Text name = commands.text("app.name", "Name", "Track 1");
+		State<string> status = State("Ready");
+		State<bool> isOpen = State(true);
+		State<bool> asks = State(false);
+		State<Curve> tones = State(Curve.through([(0.0, 0.0), (1.0, 1.0)]));
 
-	Handle<View> root = host.createNode(ControlKind.Window, "app");
+		// Splits, zoomed views, pictures and the command palette are in test_ui_screens.py, and items in test_ui_items.py.
+		Vector<View> cards = [
+			card("engine", "Engine", "OK", Ink.Success, [UI.label("1.2 ms").labeled("Latency")]),
+			card("network", "Network", "Slow", Ink.Warning, [])
+		];
+		View flowing = UI.columns([GridBreakpoint(0.0, 4, 0.0), GridBreakpoint(640.0, 8, 0.0), GridBreakpoint(1024.0, 12, 0.0)], cards);
+		View curve = UI.curveEditor(tones).size(200.0, 200.0);
+		View dial = UI.slider(pitch);
+		View level = UI.slider(gain);
+		View settings = UI.form([
+			UI.section("Parameters", [level, UI.toggle(bypass), UI.picker(mode), UI.textField(name)]),
+			UI.section("Pitch", [UI.column([dial, UI.label(pitch.text).font(Font.Caption).id("pitch.text")])])
+		]);
+		View bar = UI.surface(UI.row([UI.label(status.value).font(Font.Caption).id("status").grow()]), MaterialKind.Toolbar).height(26.0);
+		View tray = UI.popover(UI.column([UI.label("Sync"), UI.label(status.value)]), isOpen).size(280.0, 120.0);
+		View sheet = UI.dialog(UI.column([UI.label("Export").color(Ink.TextPrimary).id("sheet.title"), UI.toggle(bypass)]).size(300.0, 100.0), asks);
+		UI.window("App", 1200, 800).body(UI.layers([UI.column([flowing, curve, settings, bar]), tray.align(LayoutAlign.End), sheet])).mount(host);
+		session.sync();
 
-	// Layouts. Splits, layers, zoomed views, pictures and the command palette are in test_ui_screens.py, and items in
-	// test_ui_items.py.
-	Handle<View> sidebar = part(host, root, "sidebar");
-	Handle<View> stage = part(host, root, "stage");
-	Handle<View> facts = part(host, root, "facts");
-	ColumnGrid colGrid = ColumnGrid(host, stage, "cg12");
-	TrayPopover tray = TrayPopover(host, root, "tray", "Sync", "Idle", 280.0, 260.0, ThemeMode.Light);
-	AlertDialog dlgLight = AlertDialog(host, root, "dlgL", "Delete?", "Confirm action", "Delete", "Cancel", true, ThemeMode.Light);
-	Color lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
-	dlgLight.setThemeMode(host, ThemeMode.Dark);
-	Color darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
-	bool layoutsOk = lightSheetBg != darkSheetBg && colGrid.maxColumns == 12 && !tray.rootHandle.isNone;
+		// Columns: four, eight and twelve of them, each a hundred wide.
+		bool columnsOk = true;
+		Vector<f64> widths = [400.0, 800.0, 1200.0];
+		for width in widths {
+			session.dispatchEvent(UiSyntheticEvent.Resize(width, 800.0));
+			columnsOk = columnsOk && Math.absFloat(widthOf(session, cards[0]) - 100.0) < 0.6;
+		}
 
-	// CurveEditor.
-	CurveEditor ce = CurveEditor(host, facts, "curve");
-	ce.addPoint(host, 0.5, 0.8);
-	MemoryRange<f64> lut = MemoryRange.allocate<f64>(17);
-	ce.bakeLut(lut);
-	bool monotonic = true;
-	for (i64 i = 1; i < lut.length; i += 1) {
-		if (lut[i] + 1e-9 < lut[i - 1]) { monotonic = false; }
+		// A dialog and a popover are there while their state says so, and both follow the theme.
+		bool wasHidden = !session.tree.isVisible(sheet.handle);
+		asks.value = true;
+		isOpen.value = false;
+		session.sync();
+		Handle<View> title = session.tree.findByTag("sheet.title");
+		Color light = session.tree.foregroundOf(title) || Color.transparent;
+		session.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
+		session.sync();
+		Color dark = session.tree.foregroundOf(title) || Color.transparent;
+		bool overlaysOk = wasHidden && session.tree.isVisible(sheet.handle) && !session.tree.isVisible(tray.handle) && light != dark;
+		asks.value = false;
+		session.sync();
+
+		// A drag on the line makes a point, and one on a point moves it. Its neighbors stay on their sides.
+		drag(session, curve, (0.5, 0.5), (0.5, 0.2));
+		MemoryRange<f64> table = MemoryRange.allocate<f64>(17);
+		tones.value.fill<f64>(0.0, 1.0 / 16.0, table);
+		bool rises = true;
+		for (i64 i = 1; i < table.length; i += 1) {
+			rises = rises && table[i] + 1e-9 >= table[i - 1];
+		}
+		bool curveOk = tones.value.length == 3 && rises && Math.absFloat(tones.value.at(0.5) - 0.8) < 0.02;
+		drag(session, curve, (0.5, 0.21), (0.97, 0.5));
+		Vector<CurvePoint> points = tones.value.points;
+		curveOk = curveOk && points.length == 3 && points[0].x < points[1].x && points[1].x < points[2].x;
+		drag(session, curve, (0.97, 0.5), (0.5, 3.0));
+		curveOk = curveOk && tones.value.length == 2;
+		drag(session, curve, (0.3, 0.7), (0.3, 0.1));
+		session.dispatchEvent(UiSyntheticEvent.DoubleClick(curve.handle));
+		curveOk = curveOk && tones.value.length == 2 && Math.absFloat(tones.value.at(0.3) - 0.3) < 1e-9;
+
+		// A slow drag of a slider goes up a little, and a double click takes it back.
+		session.dispatchEvent(UiSyntheticEvent.Drag(dial.handle, 0.0, 0.0, 0.0, -18.0, true, true));
+		f64 fine = pitch.value;
+		session.dispatchEvent(UiSyntheticEvent.DoubleClick(dial.handle));
+		session.sync();
+		bool sliderOk = fine > 1000.0 && fine < 1100.0 && Math.absFloat(pitch.value - 1000.0) < 1e-3 && session.tree.textOf(session.tree.findByTag("pitch.text")) == "1 kHz";
+		commands.execute("app.export");
+		status.value = "Running";
+		session.sync();
+
+		Handle<View> good = session.tree.findByTag("engine.state");
+		Handle<View> slow = session.tree.findByTag("network.state");
+		bool cardsOk = good != slow && session.tree.foregroundOf(good) != session.tree.foregroundOf(slow) && session.tree.childCountOf(session.tree.findByTag("engine.metrics")) == 2;
+		bool settingsOk = sliderOk && runs == 1 && session.tree.textOf(session.tree.findByTag("status")) == "Running" && session.tree.nodeCount >= 40;
+		Console.print(f"{columnsOk}:{overlaysOk}:{curveOk}:{cardsOk}:{settingsOk}");
+	} finally {
+		session.close();
 	}
-	bool curveOk = ce.pointCount == 3 && monotonic && Math.absFloat(ce.evaluate(0.5) - 0.8) < 1e-6;
-
-	// Knob, LabeledSlider, Inspector, StatusBar, StatusCard.
-	Inspector insp = Inspector(host, facts, "insp", cmds);
-	insp.addSectionHeader(host, "Parameters");
-	LabeledSlider ls = insp.addSlider(host, "Gain", 0.0, 100.0, 50.0, "app.gain", "v", "%");
-	Knob kb = insp.addKnob(host, "Freq", 20.0, 20000.0, 1000.0, ValueTaper.Logarithmic, "app.gain", "v", "Hz");
-	f64 k0 = kb.value;
-	kb.applyDragDelta(host, -18.0, true, false);
-	f64 kFine = kb.value;
-	kb.resetToDefault(host);
-	bool knobOk = kFine > k0 && Math.absFloat(kb.value - 1000.0) < 1e-3 && !ls.sliderHandle.isNone;
-	insp.addSwitch(host, "Bypass", false, "app.gain", "b");
-	insp.addPicker(host, "Mode", "Fast", 0);
-	insp.addTextField(host, "Name", "Track 1", "Enter name");
-
-	cmds.execute("app.export");
-
-	StatusBar sb = StatusBar(host, root, "sb", 26.0, ThemeMode.Light);
-	sb.addSegment(host, "state", "Ready", 1.0);
-	sb.setSegmentText(host, "state", "Running");
-
-	StatusCard cardA = StatusCard(host, facts, "cardA", "Engine", "OK", StatusTone.Success, ThemeMode.Light);
-	Handle<View> partA = host.tree.findByTag("cardA.grid");
-	StatusCard cardB = StatusCard(host, facts, "cardB", "Network", "Warn", StatusTone.Warning, ThemeMode.Dark);
-	cardA.addMetric(host, "lat", "Latency", "1.2ms");
-	Color cardALight = host.tree.backgroundOf(cardA.rootHandle) || Color.transparent;
-	Color cardBDark = host.tree.backgroundOf(cardB.rootHandle) || Color.transparent;
-	Handle<View> partB = host.tree.findByTag("cardB.grid");
-	bool tagsApart = !partA.isNone && !partB.isNone && partA != partB && host.tree.findByTag("cardA.grid") == partA;
-	bool chromeOk = tagsApart && knobOk && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
-
-	// Audit behavioral proofs: ColumnGrid 4->8->12 breakpoints, CurveEditor compact Reset + positioned handles.
-	ControlHost lh = ControlHost(GpuSdfBackend(1200, 600, ThemeMode.Dark), 128);
-	ColumnGrid cgTest = ColumnGrid(lh, Handle(), "cgT", 0.0, 12, 0.0);
-	Handle<View> cgItem = lh.createNode(ControlKind.Surface, "cgItem");
-	cgTest.place(lh, cgItem, 0, 0, 1, 1);
-	lh.root = cgTest.rootHandle;
-	lh.syncFrame(400.0, 200.0);
-	f64 cgW4 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
-	lh.syncFrame(800.0, 200.0);
-	f64 cgW8 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
-	lh.syncFrame(1200.0, 200.0);
-	f64 cgW12 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
-	bool cgBpOk = Math.absFloat(cgW4 - 100.0) < 0.6 && Math.absFloat(cgW8 - 100.0) < 0.6 && Math.absFloat(cgW12 - 100.0) < 0.6;
-
-	CurveEditor ceTest = CurveEditor(lh, Handle(), "ceT", 8, 200.0, 200.0);
-	ceTest.addPoint(lh, 0.5, 0.75);
-	lh.root = ceTest.rootHandle;
-	lh.syncFrame(200.0, 200.0);
-	Rect? rstR = lh.layout.frame.rectOf(lh.tree, ceTest.resetButtonHandle);
-	Rect? p0R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(0));
-	Rect? p1R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(1));
-	bool ceLayoutOk = rstR != null && p0R != null && p1R != null && rstR.width <= 60.0 && p1R.x > p0R.x + 50.0 && p1R.y < p0R.y - 50.0;
-
-	i64 dupPt = ceTest.addPoint(lh, 0.501, 0.4);
-	ceTest.movePoint(lh, 1, 0.9999, 0.5);
-	var (cx0, _cy0) = ceTest.pointAt(0); var (cx1, _cy1) = ceTest.pointAt(1); var (cx2, _cy2) = ceTest.pointAt(2);
-	bool curveGuardOk = dupPt == -1 && cx0 < cx1 && cx1 < cx2;
-	bool auditOk = cgBpOk && ceLayoutOk && curveGuardOk;
-	Console.print(f"{layoutsOk}:{curveOk}:{chromeOk}:{auditOk}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true"])
 
     @live_macos
     def test_macos_live_appkit_backend(self):

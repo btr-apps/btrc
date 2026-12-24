@@ -3,6 +3,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Commands.Field;
 import Library.Commands.Parameter;
+import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
 import Library.Core.Text.TextBuffer;
@@ -18,6 +19,8 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
+import Library.UI.View.CurveEditor;
+import Library.UI.View.Dialog;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Scroll;
@@ -103,6 +106,17 @@ public class UI {
 			UI.place(children[i], i % columns.length, i / columns.length, 1);
 		}
 		return UI.tracks(columns, children, (children.length + columns.length - 1) / columns.length, gap);
+	}
+
+	/// Places `children` in lines of equal columns, as many as the width allows:
+	/// `UI.columns([GridBreakpoint(0, 1), GridBreakpoint(640, 2)], cards)` has one column, and two from 640 points on. `gap` is
+	/// the room between the lines.
+	public static View columns(Vector<GridBreakpoint> widths, Vector<View> children, f64? gap = null) {
+		f64 room = UI.spacing(gap);
+		return View(ControlKind.Grid, children).with((host, node) => {
+			host.tree.setGap(node, room);
+			host.tree.setGridBreakpoints(node, widths);
+		});
 	}
 
 	/// Places each of `children` on a line of its own, with its label before it. All labels share one column. A child
@@ -191,8 +205,8 @@ public class UI {
 		});
 	}
 
-	/// A slider for `value`. A parameter brings its range and its label, and a drag of it is one undo step. For another
-	/// value, `min` and `max` are the ends.
+	/// A slider for `value`. A parameter brings its range and its label, a drag of it is one undo step, and a double click takes
+	/// it back to the value that it starts with. For another value, `min` and `max` are the ends.
 	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0) {
 		Parameter? parameter = value as Parameter?;
 		ParameterRange range = parameter != null ? parameter.range : ParameterRange(min, max, min);
@@ -200,16 +214,22 @@ public class UI {
 		View slider = View(ControlKind.Slider).with((host, node) => {
 			host.tree.setRange(node, 0.0, 1.0);
 			host.onSliderChanged(node, (_node, position, phase) => {
-				UI.edit<f64>(value, parameter, range.valueAt(position), phase);
+				UI.edit<f64>(value, range.valueAt(position), phase);
 			});
+			if (parameter != null) {
+				host.onDoubleClick(node, (_node) => {
+					parameter.set(parameter.initial);
+				});
+			}
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
 			host.tree.setValue(node, now);
 		});
 		return parameter != null ? UI.named(slider, parameter.label) : slider;
 	}
 
-	/// Shows a step of an edit in `value`. The whole edit is one undo step of `field`, if `value` is one.
-	private static void edit<T>(IValue<T> value, Field<T>? field, T next, DragPhase phase) {
+	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step.
+	static void edit<T>(IValue<T> value, T next, DragPhase phase) {
+		Field<T>? field = value as Field<T>?;
 		if (field == null) {
 			value.value = next;
 			return;
@@ -240,10 +260,10 @@ public class UI {
 		View typed = View(kind).with((host, node) => {
 			host.tree.setPlaceholder(node, placeholder);
 			host.onTextChanged(node, (_node, text) => {
-				UI.edit<string>(value, field, text, DragPhase.Move);
+				UI.edit<string>(value, text, DragPhase.Move);
 			});
 			host.onTextEnded(node, (_node, text, isKept) => {
-				UI.edit<string>(value, field, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
 			});
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);
@@ -256,16 +276,19 @@ public class UI {
 		Field<bool>? field = value as Field<bool>?;
 		View toggle = View(ControlKind.Switch).with((host, node) => {
 			host.onToggled(node, (_node, isOn) => {
-				if (field != null) {
-					field.set(isOn);
-				} else {
-					value.value = isOn;
-				}
+				UI.edit<bool>(value, isOn, DragPhase.End);
 			});
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
 		});
 		return field != null ? UI.named(toggle, field.label) : toggle;
+	}
+
+	/// How much of something is done, from 0 to 1.
+	public static View progress(@lazy Function<f64()> share) {
+		return View(ControlKind.ProgressIndicator).bind<f64>(share, (host, node, now) => {
+			host.tree.setProgress(node, Math.clamp(now, 0.0, 1.0));
+		});
 	}
 
 	/// Lets a person pick one of the options of `value`, as one undo step.
@@ -335,6 +358,19 @@ public class UI {
 		});
 	}
 
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens.
+	public static View popover(View content, State<bool> isOpen) {
+		return raised(ControlKind.Popover, MaterialKind.Popover, content).visible(isOpen.value);
+	}
+
+	/// Shows `content` in a dialog while `isOpen` is true, in the middle of the layers that it is one of. The others take no input
+	/// meanwhile: `UI.layers([photos, UI.dialog(exportForm, isExporting)])`.
+	///
+	/// A command that needs a confirmation asks by itself.
+	public static View dialog(View content, State<bool> isOpen) {
+		return dialogView(content).visible(isOpen.value);
+	}
+
 	/// All that the program can do, found by a part of its name. It's shown while `isOpen` is true, over what is there. A click
 	/// on a command closes it and runs the command.
 	public static View commandPalette(Commands commands, State<bool> isOpen) {
@@ -366,9 +402,7 @@ public class UI {
 				});
 			});
 		}, ItemLayout.Rows(PALETTE_ROW)).grow();
-		return View(ControlKind.Popover, [UI.column([field, list]).pad(spacingPx(SpacingToken.Md)).grow()]).size(PALETTE_WIDTH, PALETTE_HEIGHT).corner(Corner.Large).visible(isOpen.value).with((host, node) => {
-			host.tree.setMaterial(node, MaterialKind.Popover);
-		});
+		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
 
 	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
@@ -419,6 +453,12 @@ public class UI {
 				live.tree.setDrawing(node, canvas);
 			});
 		});
+	}
+
+	/// A curve from (0, 0) to (1, 1) that a person changes: a drag moves a point or makes one, a point that is dragged out of the
+	/// view goes, and a double click takes the curve back to the one that `value` had at first.
+	public static View curveEditor(IValue<Curve> value) {
+		return curveEditorView(value);
 	}
 
 	/// Room that takes what its row or column has left.

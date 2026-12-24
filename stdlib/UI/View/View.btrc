@@ -156,19 +156,19 @@ public class View {
 	}
 
 	/// The color of the view's text.
-	public View color(Ink ink) {
+	public View color(@lazy Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setForeground(node, themeColor(live.themeMode, ink));
+				live.tree.setForeground(node, themeColor(live.themeMode, ink()));
 			});
 		});
 	}
 
 	/// The color behind the view.
-	public View background(Ink ink) {
+	public View background(@lazy Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setBackground(node, themeColor(live.themeMode, ink));
+				live.tree.setBackground(node, themeColor(live.themeMode, ink()));
 			});
 		});
 	}

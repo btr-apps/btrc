@@ -12,24 +12,21 @@ from test_testing_tools import UI, Programs
 class Widgets(Programs):
     def test_an_error_while_a_widget_is_made_leaves_no_nodes(self):
         """Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on."""
-        self.assertEqual(self.lines("""import Library.Commands.Commands;
+        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
 import Library.Core.Reactive.State;
 import Library.Testing.Goals;
-import Library.Testing.UI.DevOverlays;
+import Library.Testing.UI.GoalsView;
+import Library.Testing.UI.TelemetryView;
 import Library.UI.ControlCatalog;
-import Library.UI.Layouts.AlertDialog;
-import Library.UI.Layouts.ColumnGrid;
-import Library.UI.Layouts.TrayPopover;
+import Library.UI.Layout.GridTrack;
+import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.Knob;
 
 /// Has one object for each node, and fails at its call number `at`.
 class Failing implements IUiBackend {
@@ -82,72 +79,47 @@ void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> p
 }
 
 void main() {
-	tryAll("StatusBar", (host, root) => () => { StatusBar(host, root, "a"); });
-	tryAll("segment", (host, root) => {
-		StatusBar bar = StatusBar(host, root, "a");
-		return () => { bar.addSegment(host, "k", "text", 1.0); };
-	});
-	tryAll("StatusCard", (host, root) => () => { StatusCard(host, root, "a", "title", "state"); });
-	tryAll("metric", (host, root) => {
-		StatusCard card = StatusCard(host, root, "a", "title", "state");
-		return () => { card.addMetric(host, "k", "label", "1"); };
+	tryAll("bar", (host, root) => () => {
+		UI.surface(UI.row([UI.label("text").font(Font.Caption).grow()]), MaterialKind.Toolbar).height(26.0).mount(host, root);
 	});
 	tryAll("CommandPalette", (host, root) => () => { UI.commandPalette(Commands(), State(false)).mount(host, root); });
-	tryAll("CurveEditor", (host, root) => () => { CurveEditor(host, root, "a", 4); });
-	tryAll("Inspector", (host, root) => () => { Inspector(host, root, "a"); });
-	tryAll("header", (host, root) => {
-		Inspector inspector = Inspector(host, root, "a");
-		return () => { inspector.addSectionHeader(host, "title"); };
+	tryAll("curve", (host, root) => () => { UI.curveEditor(State(Curve.flat(0.5))).mount(host, root); });
+	tryAll("form", (host, root) => {
+		Commands commands = Commands();
+		return () => {
+			UI.form([
+				UI.section("title", [UI.slider(commands.number("a", "label", 0.5)), UI.toggle(commands.flag("b", "label"))]),
+				UI.picker(commands.choice("c", "label", ["one"])), UI.textField(commands.text("d", "label", "text"))
+			]).mount(host, root);
+		};
 	});
-	tryAll("switch", (host, root) => {
-		Inspector inspector = Inspector(host, root, "a");
-		return () => { inspector.addSwitch(host, "label", true); };
-	});
-	tryAll("picker", (host, root) => {
-		Inspector inspector = Inspector(host, root, "a");
-		return () => { inspector.addPicker(host, "label", "one"); };
-	});
-	tryAll("text", (host, root) => {
-		Inspector inspector = Inspector(host, root, "a");
-		return () => { inspector.addTextField(host, "label", "text"); };
-	});
-	tryAll("Knob", (host, root) => () => { Knob(host, root, "a", "label"); });
-	tryAll("LabeledSlider", (host, root) => () => { LabeledSlider(host, root, "a", "label"); });
-	tryAll("AlertDialog", (host, root) => () => { AlertDialog(host, root, "a", "title", "message"); });
-	tryAll("ColumnGrid", (host, root) => () => { ColumnGrid(host, root, "a"); });
-	tryAll("TrayPopover", (host, root) => () => { TrayPopover(host, root, "a", "title"); });
-	tryAll("action", (host, root) => {
-		TrayPopover tray = TrayPopover(host, root, "a", "title");
-		return () => { tray.addAction(host, "label", (_node) => {}); };
-	});
-	tryAll("TelemetryOverlay", (host, root) => () => { TelemetryOverlay(host, root, "a"); });
-	tryAll("GoalsDrawer", (host, root) => () => { GoalsDrawer(host, root, "a"); });
+	tryAll("dialog", (host, root) => () => { UI.dialog(UI.label("text"), State(true)).mount(host, root); });
+	tryAll("popover", (host, root) => () => { UI.popover(UI.label("text"), State(true)).mount(host, root); });
+	tryAll("columns", (host, root) => () => { UI.columns([GridBreakpoint(0.0, 2)], [UI.label("a"), UI.label("b")]).mount(host, root); });
+	tryAll("telemetry", (host, root) => () => { telemetryView(null).mount(host, root); });
 	GoalRegistry goals = GoalRegistry()
 		.addMilestone(MilestoneSpec("m1", "Core", 1))
 		.addGoal(GoalSpec("one", "One", "perf", "metric", GoalComparator.Equal, 0.0, "count", "test", "m1"))
 		.addGoal(GoalSpec("two", "Two", "perf", "other", GoalComparator.Equal, 0.0, "count", "test", ""));
-	tryAll("goals", (host, root) => {
-		GoalsDrawer drawer = GoalsDrawer(host, root, "a");
-		return () => { drawer.applyReport(host, goals.evaluate({"metric": 0.0}), goals.milestones); };
-	});
+	tryAll("goals", (host, root) => () => { goalsView(goals.evaluate({"metric": 0.0}), goals.milestones).mount(host, root); });
 }
 """, UI), [
-            f"{name}: true 0" for name in ("StatusBar", "segment", "StatusCard", "metric", "CommandPalette", "CurveEditor", "Inspector", "header",
-                                           "switch", "picker", "text", "Knob", "LabeledSlider", "AlertDialog", "ColumnGrid", "TrayPopover", "action",
-                                           "TelemetryOverlay", "GoalsDrawer", "goals")])
+            f"{name}: true 0" for name in ("bar", "CommandPalette", "curve", "form", "dialog", "popover", "columns",
+                                           "telemetry", "goals")])
 
     def test_nothing_is_left_of_a_window_that_has_ended(self):
         """Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left."""
         self.assertEqual(self.lines("""import Library.Commands.{Command, Commands, Parameter};
+import Library.Commands.Field;
 import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
-import Library.Geometry.{PanZoom, Rect};
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.Layouts.AlertDialog;
-import Library.UI.Layouts.ColumnGrid;
-import Library.UI.Layouts.TrayPopover;
+import Library.UI.Layout.GridTrack;
 import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -160,10 +132,6 @@ import Library.UI.View.Window;
 import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
-import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.Knob;
 
 interface IWatched {
 	string left { get; }
@@ -261,6 +229,10 @@ void useSession(Vector<IWatched> all) {
 		host.bind(root, (shown) => shown.tree.setPreferredSize(root, width.value, 100.0));
 		animator.animateSpring(root, 0, 0.0, 1.0, Spring());
 		host.onClick(root, (_node) => { commands.execute("window.size"); });
+		commands.register(Command("window.reset", "Reset", needsConfirmation = true), (_args) => JSONValue.Null);
+		View reset = UI.button(commands.all()[1]);
+		reset.mount(host, root);
+		host.dispatchClick(reset.handle);
 		for (i64 i = 0; i < 5; i += 1) { session.frame(0.008, () => {}); }
 		all.push(Watched<ControlHost>("host", host));
 		all.push(Watched<ViewTree>("tree", host.tree));
@@ -363,16 +335,6 @@ void main() {
 		PoolSlot? slot = pool.slotForItem(0);
 		if (slot != null) { all.push(Watched<PoolSlot>("slot", slot)); }
 	});
-	ends("bar", (host, root, all) => {
-		StatusBar bar = StatusBar(host, root, "bar");
-		bar.addSegment(host, "k", "text");
-		all.push(Watched<StatusBar>("bar", bar));
-	});
-	ends("card", (host, root, all) => {
-		StatusCard card = StatusCard(host, root, "card", "title", "state");
-		card.addMetric(host, "k", "label", "1");
-		all.push(Watched<StatusCard>("card", card));
-	});
 	ends("palette", (host, root, all) => {
 		Commands commands = Commands();
 		commands.action("a.b", "Text", () => {});
@@ -383,26 +345,29 @@ void main() {
 		all.push(Watched<State<bool>>("isOpen", isOpen));
 		all.push(Watched<Commands>("listed", commands));
 	});
-	ends("curve", (host, root, all) => all.push(Watched<CurveEditor>("curve", CurveEditor(host, root, "curve"))));
-	ends("inspector", (host, root, all) => {
-		Inspector inspector = Inspector(host, root, "ins", Commands());
-		inspector.addSwitch(host, "label", true);
-		inspector.addPicker(host, "label", "one");
-		inspector.addTextField(host, "label", "text");
-		all.push(Watched<Inspector>("inspector", inspector));
+	ends("curve", (host, root, all) => {
+		State<Curve> tones = State(Curve.through([(0.0, 0.0), (1.0, 1.0)]));
+		View curve = UI.curveEditor(tones);
+		curve.mount(host, root);
+		host.dispatchDrag(curve.handle, Drag(DragPhase.End, Point(10.0, 10.0), Point(20.0, 20.0)));
+		all.push(Watched<View>("curve", curve));
+		all.push(Watched<State<Curve>>("tones", tones));
 	});
-	ends("knob", (host, root, all) => all.push(Watched<Knob>("knob", Knob(host, root, "knob", "label"))));
-	ends("slider", (host, root, all) => all.push(Watched<LabeledSlider>("slider", LabeledSlider(host, root, "slider", "label"))));
-	ends("alert", (host, root, all) => {
-		AlertDialog alert = AlertDialog(host, root, "alert", "title", "message");
-		alert.bindActions(host, (_node) => {}, (_node) => {});
-		all.push(Watched<AlertDialog>("alert", alert));
+	ends("form", (host, root, all) => {
+		Commands commands = Commands();
+		Flag mute = commands.flag("mute", "label");
+		View form = UI.form([UI.section("title", [UI.toggle(mute)]), UI.picker(commands.choice("input", "label", ["one"])), UI.textField(commands.text("name", "label", "text"))]);
+		form.mount(host, root);
+		all.push(Watched<View>("form", form));
+		all.push(Watched<Flag>("mute", mute));
+		all.push(Watched<Commands>("changed", commands));
 	});
-	ends("columns", (host, root, all) => all.push(Watched<ColumnGrid>("columns", ColumnGrid(host, root, "columns"))));
-	ends("tray", (host, root, all) => {
-		TrayPopover tray = TrayPopover(host, root, "tray", "title");
-		tray.addAction(host, "label", (_node) => {});
-		all.push(Watched<TrayPopover>("tray", tray));
+	ends("columns", (host, root, all) => {
+		State<bool> isOpen = State(true);
+		View columns = UI.columns([GridBreakpoint(0.0, 2)], [UI.label("a"), UI.dialog(UI.label("b"), isOpen), UI.popover(UI.label("c"), isOpen)]);
+		columns.mount(host, root);
+		all.push(Watched<View>("columns", columns));
+		all.push(Watched<State<bool>>("isOpen", isOpen));
 	});
 }
 """, (*UI, "Library.Commands")), ["loop closed: loop", "loop dropped: loop"])

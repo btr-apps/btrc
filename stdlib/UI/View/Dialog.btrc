@@ -1,0 +1,64 @@
+//! Dialog: what lies over the content of a window: a popover, a dialog, and the question before a command.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// How wide a question is.
+const f64 QUESTION_WIDTH = 380.0;
+
+/// Above all that an app places over each other.
+const i64 QUESTION_LEVEL = 1000;
+
+/// `content` on a surface of its own, which the system draws as `material`.
+View raised(ControlKind kind, MaterialKind material, View content) {
+	return View(kind, [content.pad(spacingPx(SpacingToken.Md)).grow()]).corner(Corner.Large).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setMaterial(node, material);
+	});
+}
+
+/// A dialog with `content`, in the middle of a layer that keeps all input from what is below.
+View dialogView(View content) {
+	return UI.layers([raised(ControlKind.Dialog, MaterialKind.Sheet, content).align(LayoutAlign.Center)]);
+}
+
+View answerButton(string label, Ink background, Ink ink, Function<void()> choose) {
+	return View(ControlKind.Button).background(background).color(ink).grow().with((host, node) => {
+		host.tree.setTitle(node, label);
+		host.onClick(node, (_node) => {
+			choose();
+		});
+	});
+}
+
+/// Asks in a dialog over the window whether `command` should run, and returns the dialog's node. The button with the command's
+/// label calls `run`. Both buttons take the dialog away.
+Handle<View> askBefore(ControlHost host, Command command, Function<void()> run) {
+	Handle<View> question = Handle();
+	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, () => {
+		@weak(host)?.destroySubtree(question);
+	});
+	View yes = answerButton(command.label, command.destructive ? Ink.Danger : Ink.Accent, Ink.AccentForeground, () => {
+		@weak(host)?.destroySubtree(question);
+		run();
+	});
+	Vector<View> parts = [UI.label(f"{command.label}?").font(Font.Title)];
+	if (!command.description.isEmpty) {
+		parts.push(UI.label(command.description).color(Ink.TextSecondary));
+	}
+	parts.push(UI.row([no, yes]));
+	question = dialogView(UI.column(parts).width(QUESTION_WIDTH)).with((_host, node) => {
+		host.tree.setGridPlacement(node, 0, 0);
+		host.tree.setZIndex(node, QUESTION_LEVEL);
+	}).mount(host, host.root);
+	// Return gives the answer that does no harm.
+	host.setFocus(command.destructive ? no.handle : yes.handle);
+	return question;
+}
