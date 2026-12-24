@@ -210,8 +210,8 @@ class Optionals(Case):
                 self.reports(f"Program.btrc:{expected}", *lines, before=self.PICK)
 
     def test_an_optional_object_or_another(self):
-        # The counter that `find` returns lives until its statement ends, unless a variable keeps it. A
-        # field is read once, since a call could change it between the test and the read.
+        # The counter that `find` returns moves to the variable that the test reads, and lives until its statement ends,
+        # unless another variable keeps it. A field is read once, since a call could change it between the test and the read.
         find = "Counter? find(bool some) {\n\tif (some) {\n\t\treturn Counter(7);\n\t}\n\treturn null;\n}\n\n"
         workspace = self.prints(["7", "7", "1", "1", "3", "3", "7", "1"], "Counter spare = Counter(1);",
                                 "Counter kept = find(true) || spare;", "Console.print((find(true) || spare).value());",
@@ -221,10 +221,9 @@ class Optionals(Case):
                                 corpus="Objects")
         c = workspace.c("Objects.Program")
         self.assertIn("\tObjects__Counters__Counter * call__2 = Objects__Program__find(true);\n", c)
-        self.assertIn("\tObjects__Counters__Counter * value__1 = Objects__Counters__Counter__retain__(call__2);\n"
+        self.assertIn("\tObjects__Counters__Counter * value__1 = call__2;\n"
                       "\tObjects__Counters__Counter * kept = value__1 != NULL ? "
                       "Objects__Counters__Counter__retain__(value__1) : Objects__Counters__Counter__retain__(spare);\n"
-                      "\tObjects__Counters__Counter__release__(call__2);\n"
                       "\tObjects__Counters__Counter__store__(&value__1, NULL);\n", c)
 
     def test_a_field_read_through_an_optional_is_an_optional(self):
