@@ -51,15 +51,6 @@ def is_unit_step(loc: Local, loop_node: Core, delta: int, checker, nodes: list[C
     return count == 1
 
 
-def cond_bounds_upper(node: Core, loc: Local) -> bool:
-    if isinstance(node, Core) and node.values is not None and node.feature.logic == "conjunction":
-        return cond_bounds_upper(node.values[0], loc) or cond_bounds_upper(node.values[1], loc)
-    if isinstance(node, Core) and node.values is not None and (op := node.feature.bounds) in ("lt", "gt"):
-        side = node.values[0 if op == "lt" else 1]
-        return side.type == loc.type and variable(unwrap_expr(side)) is loc
-    return False
-
-
 def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, checker) -> dict:
     """Replaces a virtual interface call with its unconstrained `@inline` concrete method when known."""
     if not fn.get("virtual") or (rl := recv_local(recv)) is None or rl not in env.concrete:
@@ -330,12 +321,13 @@ def check(checker, declaration: Core) -> None:
                 old_lt = {(a, b) for a, b in loop_env.lt if a is loc}
                 t_iv = type_iv(checker, loc.type)
                 drop_local(loop_env, loc)
-                if (t_iv and old_iv and old_iv[0] >= 0 and cond is not None
-                        and is_unit_step(loc, code, 1, checker, all_n) and cond_bounds_upper(cond, loc)):
+                if t_iv is None or cond is None:
+                    continue
+                inside = refine(Env(), cond, True, checker).iv.get(loc, t_iv)
+                if (old_iv and old_iv[0] >= 0 and inside[1] < t_iv[1]  # adding 1 doesn't pass its type's highest
+                        and is_unit_step(loc, code, 1, checker, all_n)):
                     loop_env.iv[loc] = (old_iv[0], t_iv[1])
-                if (t_iv and t_iv[0] < 0 and old_lt and cond is not None
-                        and is_unit_step(loc, code, -1, checker, all_n)
-                        and refine(Env(), cond, True, checker).iv.get(loc, t_iv)[0] >= 0):
+                if t_iv[0] < 0 and old_lt and inside[0] >= 0 and is_unit_step(loc, code, -1, checker, all_n):
                     loop_env.lt |= old_lt
             if cond is not None:
                 walk_expr(cond, loop_env)

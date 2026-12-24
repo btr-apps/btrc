@@ -352,6 +352,46 @@ void main() {}
         self.reports("""void main() { for each in [3, 4] { } }
 """, ["Main.btrc:1:27: E0104: can't infer which type this is"])
 
+    def test_a_loop_up_to_a_length_needs_no_check(self):
+        """A counter that is compared with a constant can't wrap, whatever its type is. One that is compared with
+        a Vector's length can, if it is narrower."""
+        self.prints("""const i32[8] REVERSED = [0, 4, 2, 6, 1, 5, 3, 7];
+struct Frame { public f32[8] samples; }
+
+@realtime Frame reordered(Frame frame) {
+	Frame made = frame;
+	for (i32 i = 0; i < REVERSED.length; i += 1) { made.samples[i] = frame.samples[REVERSED[i] & 7]; }
+	return made;
+}
+
+@realtime f32 sum(f32[8] values) {
+	f32 total = 0;
+	for (u8 i = 0; i <= 7; i += 1) { total += values[i]; }
+	for (i64 i = 0; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+void main() {
+	Frame made = reordered(Frame([0, 1, 2, 3, 4, 5, 6, 7]));
+	Console.print(f"{made.samples[1]} {made.samples[6]} {sum(made.samples)}");
+}
+""", ["4 3 56"])
+        self.reports("""@realtime f32 past(f32[8] values) {
+	f32 total = 0;
+	for (i32 i = 0; i <= values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+@realtime i32 all(Vector<i32> values) {
+	i32 total = 0;
+	for (i32 i = 0; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+void main() {}
+""", ["Main.btrc:3:63: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of '@checkedIndex'",
+      "Main.btrc:9:62: E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator []",
+      "Main.btrc:9:62: E0136: 'all' forbids 'allocates', reached 'allocates' via all > Vector.operator []"])
+
     def test_a_loop_over_a_constant_copies_nothing(self):
         name = self.prints("""struct Span { public i32 first; public i32 last; public i32 value; }
 const Span[3] SPANS = [Span(1, 5, 10), Span(7, 9, 20), Span(12, 30, 40)];
