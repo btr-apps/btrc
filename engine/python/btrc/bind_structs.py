@@ -35,7 +35,7 @@ class Structs:
             if all(fields):
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": safe_ident(ref.base, self.cls.reserved), "c-type": c_type,
-                                     "by-value": True, "fields": fields}
+                                     "by-value": True, "whole": True, "fields": fields}
         return self.made[c_type]
 
     def _field(self, name: str, declared: RawTypeRef) -> dict | None:
