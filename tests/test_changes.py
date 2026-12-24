@@ -426,6 +426,50 @@ void main() {
 }
 """))
 
+    def test_a_method_that_changes_a_private_field_of_another_file(self):
+        """The file that calls it doesn't see the field."""
+        self.assertEqual(["2", "caught", "caught", "caught"], self.whole("""
+import Inside.At;
+class Keeper { public At place = At(3); public Vector<i64> list = [1, 2, 3, 4]; }
+i64 which(Keeper k) {
+    i64 n = 0;
+    if (k.place.pos < 5) { k.place.add(50); if (k.place.pos < 5) { n = 1; } else { n = 2; } }
+    return n;
+}
+i64 read(Keeper k, Keeper same) {
+    if (k.place.pos < 0 || k.place.pos >= k.list.length) { return -1; }
+    same.place.add(50);
+    return k.list[k.place.pos];
+}
+i64 local(Keeper k) {
+    At at = k.place;
+    if (at.pos < 0 || at.pos >= k.list.length) { return -1; }
+    at.add(50);
+    return k.list[at.pos];
+}
+i64 divided(Keeper k) {
+    if (k.place.pos == 0) { return -1; }
+    k.place.add(0 - k.place.pos);
+    return 10 / k.place.pos;
+}
+void tell(Function<i64()> code) {
+    try { Console.print(code()); } catch (IError e) { Console.print("caught"); }
+}
+void main() {
+    tell(() => which(Keeper()));
+    tell(() => { Keeper k = Keeper(); return read(k, k); });
+    tell(() => local(Keeper()));
+    tell(() => divided(Keeper()));
+}
+""", **{"At.btrc": """
+public struct At {
+    private i64 at;
+    public At(i64 at) { self.at = at; }
+    public i64 pos { get => self.at; }
+    @mut public void add(i64 a) { self.at += a; }
+}
+"""}))
+
     def test_a_call_that_throws_and_is_caught(self):
         self.between("try { fail(h); } catch (StateError e) { h.made = 1; }",
                      before='void fail(Holder h) { h.shorten(); throw StateError("x"); }')

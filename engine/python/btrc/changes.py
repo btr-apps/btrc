@@ -160,9 +160,10 @@ def ends_objects(types: Types, code) -> bool:
 def assigned_fields(types: Types, node: Core) -> set[str] | None:
     """The names of the fields that a node assigns, or None where that may change more: what a getter of a
     @native package gives, a structure, which a method can have by another name, or all that the
-    destructor of an object changes. A @mut method that is alone changes those of its structure, by any name."""
+    destructor of an object changes. A @mut method that is alone changes those of its structure, by any name, and
+    what its getters give, since a file doesn't see another one's private fields."""
     _, fn, own, _ = call_parts(node) or (0, {}, None, ())
-    names = {*types[own.type].fields} if fn.get("mutating") and isinstance(own, (Core, Local)) else set()
+    names = {"", *types[own.type].fields} if fn.get("mutating") and isinstance(own, (Core, Local)) else set()
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
             root = variable(place, True) or layout.root_value_local(types, place)
