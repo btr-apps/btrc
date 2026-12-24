@@ -158,7 +158,7 @@ class Rig {
 	}
 
 	private void draw(GpuCommandEncoder enc) {
-		enc.beginRenderPass(self.target.id);
+		enc.beginRenderPass(ColorAttachmentDesc(self.target.id));
 		enc.setRenderPipeline(self.pipe.id);
 		enc.bindTexture(1, self.picture.id);
 		for (i64 i = 0; i < self.calls; i += 1) {
