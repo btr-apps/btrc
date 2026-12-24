@@ -7,7 +7,7 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 from __future__ import annotations
 
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
-from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
+from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi, valid_fnptr
 from .bind_report import check_bind
 from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
@@ -320,7 +320,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
         is_vp = (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None and not ref.c_tag
                  and not ref.sal_count and cls.conv.type_maps.get(ref.base, {}).get("to") == raw_void)
-        if cbn not in cls.cb_names or not is_vp:
+        cb = next((c for c in cls.callbacks if c["name"] == cbn and brep.takes_context(c)), None)
+        own = [q["c-type"] for q in (cb or {}).get("params", ()) if isinstance(q, dict) and q.get("role") == "context"]
+        if cb is None or not (is_vp or cls._c_abi(ref) in own):
             raise cls._err(f"callback_ctx override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
@@ -355,14 +357,29 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                       elem_type=elem, count=ref.array_len, orig_idx=idx)
 
 
-def classify_view_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
-    """Validates and classifies a `result = "view:<ViewName>"` override."""
-    vn = ov_res[5:]
-    if (vn not in cls.valid_views or rref.pointers != 1 or rref.array_len is not None
-            or (cls.valid_views[vn] == "rw" and rref.is_const)):
+def classify_callback_fn(cls, pname: str, c_type: str, cbn: str, sym_key: str, idx: int) -> BoundParam:
+    """Classifies the function pointer or block through which a C function takes the declared callback `cbn`."""
+    if next(c for c in cls.callbacks if c["name"] == cbn).get("mode", "c") != "c":
+        return BoundParam(pname, "callback_fn", cbn, cls._mp("rawPtr"), cls.surf.part("cb", "cVoidPtr"), c_type,
+                          "manifest", handle=cbn, orig_idx=idx)
+    if not valid_fnptr(c_type):
+        raise cls._err(f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
+    return BoundParam(pname, "callback_fn", cbn, cls.surf.part("cb", "foreignFn"), " ".join(c_type.split()), c_type,
+                      "manifest", handle=cbn, orig_idx=idx)
+
+
+def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
+    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts."""
+    vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
+    if rref.pointers != 1 + texts or rref.array_len is not None or (
+            cls._buf_elem(rref) not in cls.byte_types if not vn or texts
+            else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)):
         raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    if texts or not vn:
+        return ov_res, "", raw_ptr, (cls._mp("vecType").format(elem=cls._mp("textType")) if texts else
+                                     cls._mp("rangeType").format(elem=cls._mp("rawByte"))), "manifest"
     cls.used_views.add(vn)
-    return "view", vn, cls._mp("rawPtr"), vn, "manifest"
+    return "view", vn, raw_ptr, vn, "manifest"
 
 
 def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, blocking: str,

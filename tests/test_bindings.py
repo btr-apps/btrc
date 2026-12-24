@@ -329,7 +329,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "void bad_cf_scalar(CFBadScalarRef x);\n"
             "void bad_cf_struct(CFBadStructRef x);\n"
             "void bad_cf_val(CFValRef v);\nvoid bad_cf_intptr(CFIntPtrRef p);\nvoid bad_cf_strpp(CFStrPPRef p);\n"
-            "void bad_fwd_enum(NSKind *p);\nvoid bad_cf_enum(CFKindRef k);\nvoid bad_s_fn(CFRangeFnRef cb);\n"
+            "void bad_fwd_enum(NSKind *p);\nvoid take_cf_enum(CFKindRef k);\nvoid bad_s_fn(CFRangeFnRef cb);\n"
             "void bad_ns_sfn(NSBoxFn *cb);\nvoid bad_s_arr(NSBoxArr *p);\nvoid bad_mat(CFMatrixRef m);\n"
             "void bad_eptr(CFMyEPtrRef p);\nvoid bad_retfn(NSRetFn *p);\n"
             "int open_file_out(const char *p, FILE **out);\n"
@@ -350,7 +350,8 @@ class BindingGeneratorTests(unittest.TestCase):
              "NSString.initCache", "NSString.initCFName", "NSString.initAssertion", "NSString.saveLead:",
              "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
              "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF",
-             "scan_enc", "get_note_name", "NSScanner.scanInteger:", "open_file_out", "bad_cf_scalar"],
+             "scan_enc", "get_note_name", "NSScanner.scanInteger:", "open_file_out", "bad_cf_scalar",
+             "take_cf_enum"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -381,6 +382,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (bool, i64) NSScanner_scanInteger(NSScanner target)", s_a)
         self.assertIn("public CFile? open_file_out(string p)", s_a)
         self.assertIn("public void bad_cf_scalar(i32 x)", s_a)
+        self.assertIn("public void take_cf_enum(i32 k)", s_a)
+        self.assertNotIn("class CFKindRef", s_a)
         self.assertNotIn("class CFBadScalar", s_a)
         self.assertNotIn("class UInt8", s_a)
         self.assertNotIn("class NSInteger", s_a)
@@ -389,7 +392,7 @@ class BindingGeneratorTests(unittest.TestCase):
                       "NSSetUncaughtExceptionHandler", "bad_blk_ptr", "bad_fnpp", "bad_cf_blk",
                       "bad_inline_blk", "bad_arr_ptr", "bad_multi_struct", "bad_multi_int",
                       "bad_cf_struct", "bad_cf_val", "bad_cf_intptr", "bad_cf_strpp", "bad_fwd_enum",
-                      "bad_cf_enum", "bad_s_fn", "bad_ns_sfn", "bad_s_arr", "bad_mat", "bad_eptr", "bad_retfn"):
+                      "bad_s_fn", "bad_ns_sfn", "bad_s_arr", "bad_mat", "bad_eptr", "bad_retfn"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
         with self.assertRaises(bind_classify.BindingError):

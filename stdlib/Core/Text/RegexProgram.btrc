@@ -3,7 +3,6 @@
 import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.String;
-import Library.Core.Text.SyntaxTables;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
@@ -522,4 +521,51 @@ class RegexCompiler {
 		self.pos = end + 1;
 		return true;
 	}
+}
+
+/// Whether the ASCII character `c` is in the POSIX class `name`. `word` is no POSIX class, but common.
+@noThrow bool posixClassContains(string name, u8 c) {
+	bool digit = Ascii.isDigit(c);
+	bool letter = Ascii.isAlpha(c);
+	bool visible = c > ' ' && c < 0x7F;
+	if (name == "alnum") {
+		return letter || digit;
+	}
+	if (name == "alpha") {
+		return letter;
+	}
+	if (name == "ascii") {
+		return c < 0x80;
+	}
+	if (name == "blank") {
+		return c == ' ' || c == '\t';
+	}
+	if (name == "cntrl") {
+		return c < ' ' || c == 0x7F;
+	}
+	if (name == "digit") {
+		return digit;
+	}
+	if (name == "graph") {
+		return visible;
+	}
+	if (name == "lower") {
+		return letter && c >= 'a';
+	}
+	if (name == "print") {
+		return visible || c == ' ';
+	}
+	if (name == "punct") {
+		return visible && !letter && !digit;
+	}
+	if (name == "space") {
+		return c == ' ' || (c >= '\t' && c <= '\r');
+	}
+	if (name == "upper") {
+		return letter && c <= 'Z';
+	}
+	if (name == "word") {
+		return letter || digit || c == '_';
+	}
+	return name == "xdigit" && Ascii.isHexDigit(c);
 }

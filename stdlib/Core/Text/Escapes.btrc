@@ -1,0 +1,51 @@
+//! Escapes: the letters that stand for a byte after a backslash in JSON and TOML strings.
+
+/// The letter that JSON and TOML write after a backslash for `b`, or 0 if `b` has none.
+@inline @realtime u8 jsonEscapeChar(u8 b) {
+	switch (b) {
+		case '"':
+			return '"';
+		case '\\':
+			return '\\';
+		case '\n':
+			return 'n';
+		case '\r':
+			return 'r';
+		case '\t':
+			return 't';
+		case 0x08:
+			return 'b';
+		case 0x0C:
+			return 'f';
+		default:
+			return 0;
+	}
+}
+
+/// The byte that `letter` stands for after a backslash in a TOML string, or -1 if it is no escape.
+@inline @realtime i32 tomlUnescapeByte(u8 letter) {
+	switch (letter) {
+		case '"':
+			return '"';
+		case '\\':
+			return '\\';
+		case 'n':
+			return '\n';
+		case 'r':
+			return '\r';
+		case 't':
+			return '\t';
+		case 'b':
+			return 0x08;
+		case 'f':
+			return 0x0C;
+		default:
+			return -1;
+	}
+}
+
+/// The byte that `letter` stands for after a backslash in a JSON string, or -1 if it is no escape. JSON has
+/// the escapes of TOML, and `\/`.
+@inline @realtime i32 jsonUnescapeByte(u8 letter) {
+	return letter == '/' ? i32(letter) : tomlUnescapeByte(letter);
+}

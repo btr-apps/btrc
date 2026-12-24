@@ -15,7 +15,7 @@ import Library.Core.MemoryRange;
 import Library.Core.Pools.Arena;
 import Library.Core.String;
 import Library.Core.StringBuilder;
-import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.Escapes;
 import Library.Core.Vector;
 
 const i64 JSON_TAPE_DEFAULT_MAX_DEPTH = 64;

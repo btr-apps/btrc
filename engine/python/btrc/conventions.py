@@ -8,7 +8,7 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
@@ -32,6 +32,7 @@ class HandleSpec:
     sig: tuple[str, str, str] = ("", "", "")
     is_synthetic: bool = False
     send: bool = False
+    is_ptr: bool = True
 
 
 @dataclass
@@ -62,7 +63,7 @@ class BoundFunc:
     kind: str
     owner: str
     is_static: bool
-    jni_sig: str
+    jni_sig: str  # or a COM method's slot
     raw_result: str
     c_result: str
     ret_role: str
@@ -80,6 +81,7 @@ class BoundFunc:
     safe_name: str = ""
     emitted_result: str = ""
     realtime: bool = False
+    length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
 
 
 @dataclass
@@ -224,6 +226,14 @@ class Convention:
 
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
+
+    def compiled_with(self, flags: list[str]) -> Convention:
+        """Counts the macros that a `flag_macro` rule ties to a compiler flag as defined if `flags` has the flag."""
+        syntax = dict(self.syntax)
+        for rule in self.rules_of("flag_macro"):
+            role = "pp_true" if rule["flag"] in flags else "pp_false"
+            syntax[role] = (*syntax.get(role, ()), *rule["macros"].split(","))
+        return replace(self, syntax=syntax)
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
