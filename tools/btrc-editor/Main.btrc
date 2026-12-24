@@ -1,0 +1,33 @@
+//! Main: the program `btrc-editor`. Without arguments it is the language server of btrc on standard input and output.
+//! `btrc-editor extension <folder>` writes the language's words into the VS Code extension there and packs it.
+
+import BtrcEditor.{EditorServer, Engine, Extension};
+import Library.Core.Concurrency.Task;
+import Library.System.{StdioStream, Sync, Terminal};
+
+/// Serves the editor at the other end of `stream`, and returns the program's exit code.
+i32 serve(StdioStream stream) {
+	BlockingQueue<Arrival> arrivals = BlockingQueue<Arrival>();
+	spawn(() => {
+		Arrival.follow(stream, FROM_EDITOR, arrivals);
+	}).detach();
+	return EditorServer(stream, arrivals).run();
+}
+
+i32 main(Vector<string> args) {
+	if (args.length == 3 && args[1] == "extension") {
+		updateGrammar(args[2]);
+		Console.print(packExtension(args[2]));
+		return 0;
+	}
+	if (args.length > 1) {
+		Stdio.writeStderr("usage: btrc-editor [extension <folder>]\n");
+		return 2;
+	}
+	StdioStream stream = Stdio.stream();
+	try {
+		return serve(stream);
+	} finally {
+		stream.close();
+	}
+}
