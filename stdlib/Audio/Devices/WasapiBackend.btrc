@@ -219,11 +219,11 @@ class WasapiRequest {
 }
 
 /// An initialized client and how it runs.
-class WasapiOpened {
-	IAudioClient client;
+struct WasapiOpened {
+	const IAudioClient client;
 	/// Frames that the device moves at a time, and frames that the app gets at a time.
-	i64 period;
-	i64 block;
+	const i64 period;
+	const i64 block;
 
 	@send WasapiOpened(IAudioClient client, i64 period, i64 block) {
 		self.client = client;

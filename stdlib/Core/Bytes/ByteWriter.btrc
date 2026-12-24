@@ -83,6 +83,12 @@ public class ByteWriter {
 		return start;
 	}
 
+	/// Adds the bytes of a struct with a `@layout`.
+	public void write<S : record>(S value) {
+		i64 start = self.extend(@layoutSize<S>());
+		@storeLayout(Memory.offset(self.storage.start, start), value);
+	}
+
 	public void writeU8(u8 value) {
 		i64 start = self.extend(1);
 		Memory.initialize(self.storage.start, start, value);

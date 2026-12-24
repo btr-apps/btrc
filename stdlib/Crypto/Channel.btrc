@@ -17,7 +17,7 @@
 //! succeeds once in a million times. That holds for one attempt. Someone in the middle sees the codes before the users do and can break
 //! off every attempt whose codes differ, so a program that tried again by itself would hand them as many attempts as they like.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{ByteWriter, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
@@ -136,17 +136,11 @@ public class ChannelHandshake {
 	}
 
 	private static MemoryRange<u8> join(Vector<MemoryRange<u8>> parts) {
-		i64 length = 0;
+		ByteWriter all = ByteWriter();
 		for part in parts {
-			length += part.length;
+			all.writeBytes(part);
 		}
-		MemoryRange<u8> all = MemoryRange.allocate<u8>(length);
-		i64 at = 0;
-		for part in parts {
-			all.copyRange(at, part, 0, part.length);
-			at += part.length;
-		}
-		return all;
+		return all.toMemoryRange();
 	}
 
 	/// The initiator's first message.
@@ -337,18 +331,24 @@ public class ChannelHandshake {
 public class SecureChannel {
 	private SecretStreamPush sender;
 	private SecretStreamPull receiver;
-	private Ed25519PublicKey remote;
-	private string code;
+	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.
+	public const Ed25519PublicKey peer;
+	/// The six digits (19.9 bits) of this attempt, for the user to compare when meeting a new peer.
+	///
+	/// Show them on both sides. The user has to see that all six are the same and say so on both sides, each of which then calls
+	/// `confirmPairing`. If any digit differs, or the other side shows none, someone may be in the middle: `close` the channel. The next
+	/// attempt has new keys and another code, and must wait until the user asks for it.
+	public const string pairingCode;
 	private bool confirmed;
 	private bool ended = false;
 	private bool peerEnded = false;
 	private bool closed = false;
 
-	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey remote, string code, bool confirmed) {
+	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey peer, string pairingCode, bool confirmed) {
 		self.sender = sender;
 		self.receiver = receiver;
-		self.remote = remote;
-		self.code = code;
+		self.peer = peer;
+		self.pairingCode = pairingCode;
 		self.confirmed = confirmed;
 	}
 
@@ -361,16 +361,6 @@ public class SecureChannel {
 		self.sender.close();
 		self.receiver.close();
 	}
-
-	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.
-	@inline public Ed25519PublicKey peer { get => self.remote; }
-
-	/// The six digits (19.9 bits) of this attempt, for the user to compare when meeting a new peer.
-	///
-	/// Show them on both sides. The user has to see that all six are the same and say so on both sides, each of which then calls
-	/// `confirmPairing`. If any digit differs, or the other side shows none, someone may be in the middle: `close` the channel. The next
-	/// attempt has new keys and another code, and must wait until the user asks for it.
-	@inline public string pairingCode { get => self.code; }
 
 	/// Whether the peer is known: its key was trusted from the start, or the user has confirmed the pairing code.
 	@inline @realtime public bool isConfirmed { get => self.confirmed; }

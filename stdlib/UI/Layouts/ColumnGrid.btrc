@@ -9,10 +9,10 @@ import Library.UI.View.View;
 
 /// Responsive 12-column layout grid with configurable breakpoints and gutter spacing.
 public class ColumnGrid implements IUiWidget {
-	Handle<View> rootH;
-	string prefix;
-	f64 gutter;
-	i64 desktopCols;
+	public Handle<View> rootHandle { get; private set; } = Handle();
+	public string tagPrefix { get; private set; }
+	public const f64 gutterPx;
+	@range(min = 1) public const i64 maxColumns;
 	bool unmounted = false;
 
 	/// Mounts a responsive 12-column `ControlKind.Grid` under `parentHandle`, or as a root if that is none.
@@ -20,38 +20,31 @@ public class ColumnGrid implements IUiWidget {
 		if (!Math.isFinite(gutterPx) || gutterPx < 0.0 || columns < 1 || columns > 24) {
 			throw InvalidArgumentError("ColumnGrid parameters out of range");
 		}
-		self.prefix = tagPrefix;
-		self.gutter = gutterPx;
-		self.desktopCols = columns;
-		Handle<View> g = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		self.rootH = g;
-		host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
-		host.tree.setGap(g, gutterPx);
-		host.tree.setFlexGrow(g, 1.0);
-		host.tree.setGridColumns(g, columns);
+		self.tagPrefix = tagPrefix;
+		self.gutterPx = gutterPx;
+		self.maxColumns = columns;
+		Handle<View> g = host.createChild(parentHandle, ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		try {
+			self.rootHandle = g;
+			host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
+			host.tree.setGap(g, gutterPx);
+			host.tree.setFlexGrow(g, 1.0);
+			host.tree.setGridColumns(g, columns);
 
-		Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
-		bps.push(GridBreakpoint(0.0, Math.min(4, columns), gutterPx));
-		bps.push(GridBreakpoint(640.0, Math.min(8, columns), gutterPx));
-		bps.push(GridBreakpoint(1024.0, columns, gutterPx));
-		host.tree.setGridBreakpoints(g, bps);
-
-		if (!parentHandle.isNone) {
-			host.appendChild(parentHandle, g);
+			Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
+			bps.push(GridBreakpoint(0.0, Math.min(4, columns), gutterPx));
+			bps.push(GridBreakpoint(640.0, Math.min(8, columns), gutterPx));
+			bps.push(GridBreakpoint(1024.0, columns, gutterPx));
+			host.tree.setGridBreakpoints(g, bps);
+		} catch (IError error) {
+			host.discard(g);
+			throw error;
 		}
 	}
 
-	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
-	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public f64 gutterPx { get => self.gutter; }
-	@inline @realtime @range(min = 1) public i64 maxColumns { get {
-		i64 v = self.desktopCols;
-		return v >= 1 ? v : 1;
-	} }
-
 	/// Replaces the responsive column breakpoints on this grid.
 	public void setBreakpoints(ControlHost host, Vector<GridBreakpoint> breakpoints) {
-		host.tree.setGridBreakpoints(self.rootH, breakpoints);
+		host.tree.setGridBreakpoints(self.rootHandle, breakpoints);
 	}
 
 	/// Attaches `child` to this grid at `(col, row)` spanning `(colSpan, rowSpan)` on layer `zIndex`.
@@ -63,7 +56,7 @@ public class ColumnGrid implements IUiWidget {
 		if (zIndex != 0) {
 			host.tree.setZIndex(child, zIndex);
 		}
-		host.appendChild(self.rootH, child);
+		host.appendChild(self.rootHandle, child);
 	}
 
 	public void unmount(ControlHost host) {
@@ -71,8 +64,8 @@ public class ColumnGrid implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
-		if (host.tree.isValid(self.rootH)) {
-			host.destroySubtree(self.rootH);
+		if (host.tree.isValid(self.rootHandle)) {
+			host.destroySubtree(self.rootHandle);
 		}
 	}
 }

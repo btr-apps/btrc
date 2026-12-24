@@ -6,8 +6,12 @@ import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
 import Library.Core.Vector;
 
-/// Keys paired with values, in the order in which the keys were added. Finding, adding and removing a key takes the
-/// same time in a large map as in a small one.
+/// Keys paired with values, in the order in which the keys were added: that is the order of a loop, and it is the same
+/// in every run. Finding, adding and removing a key takes the same time in a large map as in a small one.
+///
+/// So it does for numbers and texts that somebody chose to slow the program down, as in a file or a request: the map
+/// mixes a number into their hashes that is another one in each run. A key type with a `hashCode` of its own isn't
+/// protected from many keys that have the same one.
 ///
 /// An empty map allocates nothing but itself. `remove` allocates nothing, and `clear` keeps the room for the next entries.
 ///

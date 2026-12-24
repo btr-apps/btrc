@@ -13,6 +13,10 @@ type TextWriter;
 @prelude(Library.Core.IFormattable.IFormattable)
 type IFormattable;
 
+/// A place in a program, supplied by the prelude.
+@prelude(Library.Core.SourceLocation.SourceLocation)
+type SourceLocation;
+
 /// A growable list of values of type T, supplied by the prelude.
 @prelude(Library.Core.Vector.Vector)
 type Vector<T>;
@@ -77,6 +81,28 @@ Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @b
 /// A string literal: `"hello"`. It is one object in static storage, so using it allocates nothing.
 @irreducible("text")
 string stringLiteral(String text, @count(text) Number length);
+
+/// The number of the line that this is on.
+@irreducible("@sourceLine")
+i64 sourceLine(@place Number line);
+
+/// Where this is in the program. As the default value of a parameter, it is where the function is called:
+///
+/// ```btrc
+/// void check(bool condition, SourceLocation at = @sourceLocation()) {
+/// 	if (!condition) {
+/// 		Console.print(f"failed at {at}");
+/// 	}
+/// }
+///
+/// void main() {
+/// 	check(1 > 2);
+/// }
+/// ```
+@reducible("@sourceLocation()")
+SourceLocation sourceLocation(@place String module) {
+	SourceLocation(module, @sourceLine)
+}
 
 /// Prints text on a line of its own.
 @reducible("Console.print(value)")

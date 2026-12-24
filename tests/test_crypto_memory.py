@@ -84,13 +84,14 @@ void ciphers(bool aes, i64 keyBytes, i64 nonceBytes) {
 		MemoryRange<u8> buffer = filled(length + 21);
 		MemoryRange<u8> sealed = filled(length + 16);
 		MemoryRange<u8> opened = filled(length);
+		MemoryRange<u8> inside = buffer.slice(5, length + 16);
 		inPlace.start();
 		if (aes) {
-			AESGCM.sealInPlace(aesKey, nonce, buffer, 5, length, aad, aesScratch);
-			AESGCM.openInPlace(aesKey, nonce, buffer, 5, length, aad, aesScratch);
+			AESGCM.sealInPlace(aesKey, nonce, inside, aad, aesScratch);
+			AESGCM.openInPlace(aesKey, nonce, inside, aad, aesScratch);
 		} else {
-			ChaCha20Poly1305.sealInPlace(key, nonce, buffer, 5, length, aad, chachaScratch);
-			ChaCha20Poly1305.openInPlace(key, nonce, buffer, 5, length, aad, chachaScratch);
+			ChaCha20Poly1305.sealInPlace(key, nonce, inside, aad, chachaScratch);
+			ChaCha20Poly1305.openInPlace(key, nonce, inside, aad, chachaScratch);
 		}
 		inPlace.stop(length);
 		into.start();

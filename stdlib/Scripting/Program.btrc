@@ -296,9 +296,7 @@ class ScriptProgram {
 		switch (code.op) {
 			case CodeOp.Const:
 				code.d += i32(script.constants);
-			case CodeOp.GetField:
-				code.d += i32(script.sites);
-			case CodeOp.SetField:
+			case CodeOp.GetField, CodeOp.SetField:
 				code.d += i32(script.sites);
 			case CodeOp.MakeFunction:
 				code.d += i32(script.functions);

@@ -117,8 +117,8 @@ public class AudioRing {
 
 /// Plays what another thread puts in one ring, and leaves what the inputs hear in another.
 public class RingCallback implements IAudioCallback {
-	public AudioRing? playback;
-	public AudioRing? recording;
+	public const AudioRing? playback;
+	public const AudioRing? recording;
 	Atomic<i64> underruns = Atomic<i64>(0);
 	Atomic<i64> overruns = Atomic<i64>(0);
 

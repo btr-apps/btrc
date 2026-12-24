@@ -88,7 +88,7 @@ void main() {
 	string host = Env.hostName();
 	i64 page = Env.pageSize();
 	PlatformInfo plat = Env.platform();
-	string cfg = ApplicationDirectories.configDir("btrc", TargetOs.Windows, {"APPDATA": "C:\\\\App"});
+	string cfg = ApplicationDirectories.configDir("btrc", TargetOS.Windows, {"APPDATA": "C:\\\\App"});
 
 	File f = File.create("C:\\\\temp\\\\demo.txt");
 	try {
@@ -139,7 +139,7 @@ void main() {
 	u32 cpus = processorCount();
 	PowerSnapshot pws = powerStatus();
 	bool pwEq = pws == PowerSnapshot(pws.onAcPower, pws.batteryPercent);
-	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOs.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}:{cpus}:{pwEq}");
+	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOS.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}:{cpus}:{pwEq}");
 }
 """)
             with real_headers.system("windows", self) as windows:
@@ -358,7 +358,7 @@ void main() {
 	u32 cores = hardwareConcurrency();
 	f64 pnow = performanceNowMillis();
 	f64 dnow = dateNowMillis();
-	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOs.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sec}:{cores == 0}:{pnow >= 0.0 && dnow >= 0.0}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
+	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sec}:{cores == 0}:{pnow >= 0.0 && dnow >= 0.0}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
 }
 """)
             r_sys = build.build(sys_copy, td / "store_sys", target="web", jobs=2, check_only=True)

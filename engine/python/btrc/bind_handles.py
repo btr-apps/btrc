@@ -118,7 +118,7 @@ def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Conventi
     return h
 
 
-def _spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
+def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
     raw_ptr, raw_void = surf.part("module", "rawPtr"), surf.part("module", "rawVoid")
     rtag = spec.get("recTag", "")
     if rtag:
@@ -145,15 +145,15 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
         rx = re.compile(spec["pattern"])
         for tname in sorted(unit.types):
             for cand in (f"{tname} *", tname):
-                if rx.match(cand) and _spec_ok(spec, cand, "", conv, unit, surf):
+                if rx.match(cand) and spec_ok(spec, cand, "", conv, unit, surf):
                     return spec, spec.get("cType", cand), _sig_for(spec, hname, cand, "", c_tok)
         for tname, td in sorted(unit.tags.items()):
             cand = f"{tname} *"
-            if td.kind not in BAD_TAG_KINDS and rx.match(cand) and _spec_ok(spec, cand, st_kw, conv, unit, surf):
+            if td.kind not in BAD_TAG_KINDS and rx.match(cand) and spec_ok(spec, cand, st_kw, conv, unit, surf):
                 return spec, spec.get("cType", br.format_c_abi(cand, st_kw, c_tok)), _sig_for(
                     spec, hname, cand, st_kw, c_tok)
         if exp_c := spec.get("cType", ""):
-            if exp_c == c_vp or _spec_ok(spec, exp_c, "", conv, unit, surf):
+            if exp_c == c_vp or spec_ok(spec, exp_c, "", conv, unit, surf):
                 return spec, exp_c, _sig_for(spec, hname, exp_c, "", c_tok)
     for spec in conv.handles:
         if spec.get("_synthetic", "").startswith("t") or spec.get("name") or spec.get("catchAll", "").startswith("t"):
@@ -168,7 +168,7 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
             c_tag = st_kw
         rx, strip = re.compile(spec["pattern"]), spec.get("strip", "")
         for cand in (f"{hname} *", hname):
-            if rx.match(cand) and br.pascal_handle(cand, strip) == hname and _spec_ok(
+            if rx.match(cand) and br.pascal_handle(cand, strip) == hname and spec_ok(
                     spec, cand, c_tag, conv, unit, surf):
                 ct = spec.get("cType", br.format_c_abi(cand, c_tag, c_tok))
                 return spec, ct, _sig_for(spec, hname, cand, c_tag, c_tok)

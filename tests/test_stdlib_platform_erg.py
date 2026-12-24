@@ -271,17 +271,17 @@ import Library.System.PlatformTable;
 void main() {
 	// Apple (macOS / iOS / iPadOS)
 	Map<string, string> macEnv = {"HOME": "/Users/alice"};
-	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOs.MacOS, macEnv));
-	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOs.MacOS, macEnv));
-	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOs.MacOS, macEnv));
-	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOs.MacOS, macEnv));
+	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOS.MacOS, macEnv));
+	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOS.MacOS, macEnv));
 
 	// Linux default (~/.config, ~/.cache, ~/.local/share, ~/.local/state)
 	Map<string, string> linuxDefEnv = {"HOME": "/home/bob"};
-	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOs.Linux, linuxDefEnv));
-	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOs.Linux, linuxDefEnv));
-	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOs.Linux, linuxDefEnv));
-	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOs.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOS.Linux, linuxDefEnv));
+	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOS.Linux, linuxDefEnv));
 
 	// Linux XDG overrides (absolute honored; relative ignored per XDG spec)
 	Map<string, string> xdgEnv = {
@@ -291,17 +291,17 @@ void main() {
 		"XDG_DATA_HOME": "relative/ignored",
 		"XDG_STATE_HOME": "/var/lib/bob-state"
 	};
-	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOs.Linux, xdgEnv));
-	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOs.Linux, xdgEnv));
-	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOs.Linux, xdgEnv));
-	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOs.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.configDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.dataDir("btrphoto", TargetOS.Linux, xdgEnv));
+	Console.print(ApplicationDirectories.stateDir("btrphoto", TargetOS.Linux, xdgEnv));
 
 	// Windows APPDATA / LOCALAPPDATA
 	Map<string, string> winEnv = {"APPDATA": "C:\\\\Users\\\\carol\\\\AppData\\\\Roaming", "LOCALAPPDATA": "C:\\\\Users\\\\carol\\\\AppData\\\\Local"};
-	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOs.Windows, winEnv));
-	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOs.Windows, winEnv));
-	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOs.Windows, winEnv));
-	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOs.Windows, winEnv));
+	Console.print(ApplicationDirectories.configDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.cacheDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOS.Windows, winEnv));
+	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOS.Windows, winEnv));
 
 	// Live host call uses process HOME
 	string liveCfg = ApplicationDirectories.configDir("btrvpn");
@@ -314,7 +314,7 @@ void main() {
 	for bad in badNames {
 		bool threw = false;
 		try {
-			ApplicationDirectories.configDir(bad, TargetOs.MacOS, macEnv);
+			ApplicationDirectories.configDir(bad, TargetOS.MacOS, macEnv);
 		} catch (InvalidArgumentError e) {
 			threw = true;
 		}
@@ -359,7 +359,7 @@ void main() {
                 "import Library.System.PlatformTable;\n\n"
                 "void main() {\n"
                 "\tMap<string, string> env = {\"HOME\": \"/u\", \"APPDATA\": \"C:\\\\App\"};\n"
-                "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOs.Windows, env));\n"
+                "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOS.Windows, env));\n"
                 "}\n"
             )
             for tgt in (*HERE, "windows", "web"):

@@ -419,7 +419,7 @@ class Pool {
 	@noThrow @realtime @send private bool enter(i64 place) {
 		LineCells users = LineCells(self.users.start);
 		i64 count = users.get(place, MemoryOrder.Relaxed);
-		while (count > 0) {
+		@proven("some thread always gets ahead") while (count > 0) {
 			if (users.trySet(place, count, count + 1, MemoryOrder.AcquireRelease)) {
 				return true;
 			}

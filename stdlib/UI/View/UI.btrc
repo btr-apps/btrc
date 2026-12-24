@@ -4,10 +4,11 @@ import Library.Commands.Command;
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
+import Library.UI.Items.{Item, ItemLayout, ItemsView};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
@@ -21,6 +22,7 @@ import Library.UI.View.Pane;
 import Library.UI.View.Scroll;
 import Library.UI.View.View;
 import Library.UI.View.Window;
+import Library.UI.Virtual.ViewportMode;
 
 /// How a picker shows its options.
 public enum PickerStyle : u8 {
@@ -28,6 +30,9 @@ public enum PickerStyle : u8 {
 Menu = 0,
 /// All options beside each other, for two to five short ones.
 Segments = 1 }
+
+/// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
+const f64 OPENER_SIZE = 24.0;
 
 /// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
 /// state in it has changed.
@@ -290,6 +295,49 @@ public class UI {
 	/// A view of `content` that can be scrolled along `axis`. All of the content is mounted: many items go into `UI.items`.
 	public static View scroll(View content, Axis axis = Axis.Vertical) {
 		return scrollView(content, axis);
+	}
+
+	/// Shows a list of any length: `UI.items(library.photos, photoCell, ItemLayout.Grid(160))`. `cell` builds the view of an
+	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
+	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
+	/// the end when there are more items, as for a log.
+	public static View items<T>(@lazy Function<IItems<T>()> items, Function<View(Item<T>)> cell, @lazy Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy Function<bool()> followsEnd = () => false) {
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd);
+		return View(ControlKind.Viewport).grow().with((host, node) => {
+			shown.node = node;
+			host.onResized(node, (_node, size) => {
+				shown.size.value = size;
+			});
+			host.onScroll(node, (_node, _x, _y) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					bool isSideways = live.tree.viewportModeOf(node) == ViewportMode.ScrollX;
+					shown.scrolled.value = isSideways ? live.tree.viewportScrollXOf(node) : live.tree.viewportScrollYOf(node);
+				}
+			});
+			host.bind(node, (live) => {
+				shown.show(live);
+			});
+		});
+	}
+
+	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
+	/// `UI.items(tree, (folder) => UI.branch(tree, folder, UI.label(folder.value.name)), ItemLayout.Rows(24))`.
+	public static View branch<T>(Outline<T> tree, Item<T> node, View content) {
+		View opener = View(ControlKind.Button).with((host, button) => {
+			host.bind(button, (live) => {
+				live.tree.setTitle(button, tree.isOpen(node.key) ? "v" : ">");
+			});
+			host.onClick(button, (_button) => {
+				tree.toggle(node.key);
+			});
+		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
+		return UI.row([opener, content.grow()]).with((host, row) => {
+			host.bind(row, (live) => {
+				f64 margin = f64(spacingPx(SpacingToken.Sm));
+				live.tree.setPadding(row, margin + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, margin, 0.0);
+			});
+		});
 	}
 
 	/// A view of `content` that can be scrolled and zoomed, such as a photo or a plan. The content is `size` large at zoom

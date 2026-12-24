@@ -457,7 +457,7 @@ class Parallel(unittest.TestCase):
         self.assertEqual(serial.build().diagnostics, [])
         # Changing CODE to 20 invalidates switch in Program (duplicate case value 20).
         serial.edit("Defs.btrc", "public const i64 CODE = 10;", "public const i64 CODE = 20;")
-        self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:5: error E0135: duplicate value 20"])
+        self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:10: error E0135: duplicate value 20"])
 
     def test_scaling_pass_early_cutoff_and_lazy_worker_determinism(self):
         # Editing an unrelated public function's signature in an imported module must not re-check

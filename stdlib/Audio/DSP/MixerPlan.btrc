@@ -198,7 +198,7 @@ class MixerPlan {
 		i64 place = self.placeOf(handle);
 		bool heard = place >= 0 && !self.anySolo();
 		f64 gain = place >= 0 ? 1.0 : 0.0;
-		while (place >= 0 && place < list.length) {
+		for (i64 seen = 0; seen < list.length && place >= 0 && place < list.length; seen += 1) {
 			PlanBus at = list[place];
 			gain *= at.bus.muted.get() ? 0.0 : f64(dbToLinear(at.bus.gainDb.get())) * at.bus.duckMultiplier.get();
 			heard = heard || at.bus.solo.get();

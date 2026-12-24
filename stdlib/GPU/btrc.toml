@@ -44,10 +44,13 @@ modules = ["CudaMemory.btrc", "CudaBackend.btrc"]
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
 os = ["macos", "ios", "ipados"]
-conventions = "metal_pool"
-conventions-file = "metal_pool.btrd"
 sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSAutoreleasePool.h"]
 symbols = ["objc_lookUpClass", "NSString.stringWithUTF8String:", "NSObject.valueForKey:", "NSAutoreleasePool.drain"]
+
+[native.bindings.resources]
+# Borrowed, because a pool that is retained is released twice.
+PoolClass = { types = ["Class", "NSObject"], ownership = "borrowed" }
+PoolRef = { types = ["NSAutoreleasePool", "id"], ownership = "borrowed" }
 
 [[native.bindings]]
 module = "Library.GPU.RawMetalCA"
@@ -72,8 +75,6 @@ symbols = ["clock_gettime_nsec_np", "CLOCK_UPTIME_RAW"]
 [[native.bindings]]
 module = "Library.GPU.RawMetal"
 os = ["macos", "ios", "ipados"]
-conventions = "metal_gpu"
-conventions-file = "metal_gpu.btrd"
 sdk-header = [
 	"objc/runtime.h", "CoreFoundation/CFString.h", "CoreGraphics/CGColorSpace.h", "Foundation/NSString.h", "Foundation/NSArray.h", "Foundation/NSURL.h", "Foundation/NSError.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSMethodSignature.h", "Foundation/NSInvocation.h",
 	"Metal/MTLArgument.h", "Metal/MTLDevice.h", "Metal/MTLBuffer.h", "Metal/MTLCommandQueue.h", "Metal/MTLCommandBuffer.h", "Metal/MTLCommandEncoder.h", "Metal/MTLComputeCommandEncoder.h", "Metal/MTLComputePipeline.h", "Metal/MTLBlitCommandEncoder.h",
@@ -117,8 +118,17 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture", "CAMetalLayer.preferredDevice",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.depthTexture", "MTLTextureBinding.arrayLength",
+	"MTLFunction.vertexAttributes", "MTLVertexAttribute.active", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
+
+[native.bindings.resources]
+MtlObject = { types = [
+	"NSObject", "NSURL", "NSArray", "CALayer", "CAMetalLayer", "CAMetalDrawable", "CGColorSpaceRef", "Class", "id",
+], prefixes = ["MTL"] }
+RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
+
 [native.bindings.overrides]
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
 "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
@@ -158,11 +168,17 @@ c-type = "MTLClearColor"
 by-value = true
 fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
 
+[[native.libraries]]
+os = ["linux", "android", "windows"]
+modules = ["Library.GPU.RawVulkan"]
+system = "vulkan"
+
+[native.libraries.on.windows]
+system = "vulkan-1"
+
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"
 os = ["linux", "android", "windows"]
-conventions = "vulkan_gpu"
-conventions-file = "vulkan_gpu.btrd"
 sdk-header = ["vulkan/vulkan_core.h"]
 symbols = [
 	"vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices", "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceMemoryProperties", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceQueue", "vkQueueSubmit", "vkDeviceWaitIdle",
@@ -186,6 +202,37 @@ handle-arrays = [
 	{ name = "VkSwapchainKHRArray", handle = "VkSwapchainKHR", c-type = "VkSwapchainKHR" },
 	{ name = "VkPipelineArray", handle = "VkPipeline", c-type = "VkPipeline" },
 ]
+errors = { VkResult = "negative" }
+
+# VulkanBackend and VulkanSwapchain destroy them, in the opposite order of their creation.
+
+[native.bindings.resources]
+VkInstance = { ownership = "borrowed" }
+VkPhysicalDevice = { ownership = "borrowed" }
+VkDevice = { ownership = "borrowed" }
+VkQueue = { ownership = "borrowed" }
+VkCommandBuffer = { ownership = "borrowed" }
+VkDeviceMemory = { ownership = "borrowed" }
+VkBuffer = { ownership = "borrowed" }
+VkImage = { ownership = "borrowed" }
+VkImageView = { ownership = "borrowed" }
+VkSampler = { ownership = "borrowed" }
+VkShaderModule = { ownership = "borrowed" }
+VkPipelineLayout = { ownership = "borrowed" }
+VkDescriptorSetLayout = { ownership = "borrowed" }
+VkDescriptorPool = { ownership = "borrowed" }
+VkDescriptorSet = { ownership = "borrowed" }
+VkPipeline = { ownership = "borrowed" }
+VkQueryPool = { ownership = "borrowed" }
+VkCommandPool = { ownership = "borrowed" }
+VkFence = { ownership = "borrowed" }
+VkSemaphore = { ownership = "borrowed" }
+VkSurfaceKHR = { ownership = "borrowed" }
+VkPipelineCache = { ownership = "borrowed", nullable = true }
+VkSwapchainKHR = { ownership = "borrowed", nullable = true }
+VkAllocCallbacks = { types = ["VkAllocationCallbacks"], ownership = "borrowed", nullable = true }
+VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nullable = true }
+VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
 vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
@@ -633,8 +680,6 @@ fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name =
 [[native.bindings]]
 module = "Library.GPU.RawD3d12"
 os = ["windows"]
-conventions = "d3d12_gpu"
-conventions-file = "d3d12_gpu.btrd"
 sdk-header = ["unknwnbase.h", "d3d12.h", "dxgi1_3.h", "dxgi1_4.h", "dxgi1_5.h", "synchapi.h", "handleapi.h", "dwmapi.h"]
 symbols = ["D3D12CreateDevice", "D3D12SerializeRootSignature", "CreateDXGIFactory2", "WaitForSingleObjectEx", "CloseHandle", "DwmGetCompositionTimingInfo"]
 handle-arrays = [
@@ -726,6 +771,12 @@ com-calls = [
 	{ name = "DXGISwapChain3_checkColorSpaceSupport", handle = "IDXGISwapChain3", slot = 37, c-result = "HRESULT", status = "negative", params = [{ name = "cs", role = "value", c-type = "DXGI_COLOR_SPACE_TYPE", type = "u32" }, { name = "out", role = "out_scalar", c-type = "UINT *", type = "u32" }] },
 	{ name = "DXGISwapChain3_setColorSpace1", handle = "IDXGISwapChain3", slot = 38, c-result = "HRESULT", status = "negative", params = [{ name = "cs", role = "value", c-type = "DXGI_COLOR_SPACE_TYPE", type = "u32" }] },
 ]
+
+[native.bindings.resources]
+WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullable = true }
+DxgiFullscreenDesc = { types = ["DXGI_SWAP_CHAIN_FULLSCREEN_DESC"], ownership = "borrowed", nullable = true }
+D3d12OptClearValue = { types = ["D3D12_CLEAR_VALUE"], ownership = "borrowed", nullable = true }
+D3d12RectPtr = { types = ["D3D12_RECT"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
 D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
@@ -915,11 +966,14 @@ name = "DwmTimingInfo"
 c-type = "DWM_TIMING_INFO"
 fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRefresh.uiNumerator", btrc = "refreshNumerator", type = "u32", read-only = true }, { name = "rateRefresh.uiDenominator", btrc = "refreshDenominator", type = "u32", read-only = true }]
 
+[[native.libraries]]
+os = ["linux", "windows"]
+modules = ["Library.GPU.RawCuda"]
+system = "cuda"
+
 [[native.bindings]]
 module = "Library.GPU.RawCuda"
 os = ["linux", "windows"]
-conventions = "cuda_gpu"
-conventions-file = "cuda_gpu.btrd"
 sdk-header = ["cuda.h"]
 symbols = [
 	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
@@ -928,6 +982,18 @@ symbols = [
 handle-arrays = [
 	{ name = "CudaParamArray", handle = "CudaHostSlot", c-type = "void *" },
 ]
+errors = { CUresult = "nonZero" }
+
+# CudaGpuBackend destroys them.
+
+[native.bindings.resources]
+CUcontext = { ownership = "borrowed" }
+CUmodule = { ownership = "borrowed" }
+CUfunction = { ownership = "borrowed" }
+CUstream = { ownership = "borrowed", nullable = true }
+CUevent = { ownership = "borrowed" }
+CUctxCreateParams = { ownership = "borrowed", nullable = true }
+CudaHostSlot = { types = ["void *"], ownership = "borrowed", nullable = true, memory = "readWrite" }
 
 [native.bindings.overrides]
 cuDeviceGet = { parameters = { device = "out" } }

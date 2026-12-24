@@ -394,9 +394,9 @@ void main() {
 			}
 			MemoryRange<u8> wire = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
 			wire.copyRange(TLS_RECORD_HEADER_BYTES, pt16k, 0, pt16k.length);
-			i64 wLen = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
-			var (inType, decOut) = rxC.open(wire.slice(0, wLen));
-			paddedRecOk = wLen == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
+			MemoryRange<u8> padded = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
+			var (inType, decOut) = rxC.open(padded);
+			paddedRecOk = padded.length == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
 		} finally {
 			rxC.close();
 		}

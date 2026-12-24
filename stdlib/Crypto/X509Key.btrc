@@ -308,19 +308,19 @@ X509PublicKey parseRsaPublicKeyFromBitString(MemoryRange<u8> pubBits, bool isPss
 }
 
 /// Parsed X.509 SubjectPublicKeyInfo capable of verifying RSA (PKCS#1/PSS), ECDSA P-256, ECDSA P-384, and Ed25519 signatures.
-public class X509PublicKey {
+public struct X509PublicKey {
 	/// Key algorithm family.
-	public X509PublicKeyKind kind;
+	public const X509PublicKeyKind kind;
 	/// Parsed RSA public key when `kind == X509PublicKeyKind.Rsa`.
-	public RSAPublicKey? rsaKey;
+	public const RSAPublicKey? rsaKey;
 	/// Raw uncompressed EC point bytes (65B P-256 / 97B P-384), 32B Ed25519 key, or DER RSA key bytes.
-	public MemoryRange<u8> rawBytes;
+	public const MemoryRange<u8> rawBytes;
 	/// True when the SPKI OID was `id-RSASSA-PSS` rather than `rsaEncryption` (required for TLS `rsa_pss_pss_*`).
-	public bool isRsaPssKey;
+	public const bool isRsaPssKey;
 	/// Optional required PSS algorithm when `id-RSASSA-PSS` SPKI carried RFC 4055 parameters.
-	public X509SignatureAlgorithm? pssRequiredAlgo;
+	public const X509SignatureAlgorithm? pssRequiredAlgo;
 	/// Optional minimum PSS salt length when `id-RSASSA-PSS` SPKI carried RFC 4055 parameters.
-	public i64? pssMinSaltLen;
+	public const i64? pssMinSaltLen;
 
 	X509PublicKey(X509PublicKeyKind kind, RSAPublicKey? rsaKey, MemoryRange<u8> rawBytes, bool isRsaPssKey, X509SignatureAlgorithm? pssRequiredAlgo = null, i64? pssMinSaltLen = null) {
 		self.kind = kind;
@@ -405,9 +405,9 @@ public class X509PublicKey {
 /// Private signing key (ECDSA P-256, ECDSA P-384, Ed25519, or RSA) parsed from PKCS#8 / SEC1 / PKCS#1 with zeroing destructor.
 public class X509PrivateKey {
 	/// Key algorithm family.
-	public X509PublicKeyKind kind;
+	public const X509PublicKeyKind kind;
 	/// Whether this RSA key was loaded with `id-RSASSA-PSS` OID.
-	public bool isRsaPssKey;
+	public const bool isRsaPssKey;
 	private MemoryRange<u8> rawSecret;
 	private RSAPrivateKey? rsaKey;
 	private Atomic<u64> wipeFence;

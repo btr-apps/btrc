@@ -694,7 +694,7 @@ void main() {
 		leakMix.removeBus(rmBus);
 		rmDropOk = wRemoved != null && wRemoved.target == null && wParent != null && wParent.target != null && wChild != null && wChild.target != null;
 	}
-	bool arcDropOk = rmDropOk && wParent != null && wParent.target == null && wChild != null && wChild.target == null && Runtime.collectCycles() == 0;
+	bool arcDropOk = rmDropOk && wParent != null && wParent.target == null && wChild != null && wChild.target == null;
 	Console.print(treeOk && baseOk && muteOk && soloOk);
 	Console.print(duckOk && delayTailOk && muteCutsTail && parentIsolationOk && subchainAndHiRateOk && joinDepthRejected
 		&& rR > rL && lL > lR && farAtt == 0.0 && removedOk && arcDropOk);

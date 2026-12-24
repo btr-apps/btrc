@@ -11,6 +11,8 @@ const i32 OWN_PROCESSORS = 1;
 const i32 OWN_SEAT = 2;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
 const i32 OWN_POOL = 3;
+/// A random odd number, a `u64`: the same one for as long as the program runs, and another one in the next run.
+const i32 OWN_SEED = 4;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {

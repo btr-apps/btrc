@@ -221,24 +221,29 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     return cur
 
 
+def checked(check: str, fail: str = "-1") -> dict[str, str]:
+    """What a manifest says of an error by the name of its `check`."""
+    kept = ("nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa")
+    return {} if check == "none" else {"check": check, "ok": "0", "fail": fail,
+                                       "consumes": "f" if check in kept else "t", "tier": "manifest"}
+
+
 def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -> dict[str, str]:
     """Resolves the active error-status checking rule from manifest override or convention."""
     rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
         check_bind(st not in STATUS, f"override for '{fn.name}' has unknown status '{st}'")
-        non_c = ("nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa")
         res_ts = {fn.result.base, fn.result.raw}
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
                      and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")
-        return {} if st == "none" else {"check": st, "ok": "0", "fail": fval,
-                                        "consumes": "f" if st in non_c else "t", "tier": "manifest"}
+        return checked(st, fval)
     if fn.name in infallible:
         return {}
     for r in rules:
         types = {t.strip() for t in r.get("types", "").split(",") if t.strip()}
         if "*" in types or (not fn.result.c_tag and (fn.result.base in types or fn.result.raw in types)):
-            return {**r, "tier": "convention"}
+            return {"tier": "convention", **r} if r.get("check") else {}
     return {}
 
 

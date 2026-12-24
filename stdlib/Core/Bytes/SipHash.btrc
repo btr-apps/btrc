@@ -1,0 +1,61 @@
+//! SipHash: the hash of text, with a key that only the running program knows.
+
+import Library.Core.Memory.Memory;
+
+/// SipHash-1-3. Without its key nobody can choose texts that have the same hash.
+class SipHash {
+	/// The hash of `count` bytes, with a key of 128 bits.
+	@noThrow static u64 hash(Address<u8> bytes, i64 count, u64 key, u64 secondKey) {
+		u64 a = key ^ 0x736F6D6570736575;
+		u64 b = secondKey ^ 0x646F72616E646F6D;
+		u64 c = key ^ 0x6C7967656E657261;
+		u64 d = secondKey ^ 0x7465646279746573;
+		i64 at = 0;
+		while (at + 8 <= count) {
+			u64 word = SipHash.fourAt(bytes, at) | SipHash.fourAt(bytes, at + 4) << 32;
+			var (e, f, g, h) = SipHash.round(a, b, c, d ^ word);
+			a = e ^ word;
+			b = f;
+			c = g;
+			d = h;
+			at += 8;
+		}
+		u64 last = SipHash.rest(bytes, at, count - at) | u64(count) << 56;
+		// One round for the last word, and three with none.
+		for (i64 step = 0; step < 4; step += 1) {
+			u64 word = step == 0 ? last : 0;
+			var (e, f, g, h) = SipHash.round(a, b, c, d ^ word);
+			a = e ^ word;
+			b = f;
+			c = step == 0 ? g ^ 0xFF : g;
+			d = h;
+		}
+		return a ^ b ^ c ^ d;
+	}
+
+	@inline @noThrow private static (u64, u64, u64, u64) round(u64 a, u64 b, u64 c, u64 d) {
+		u64 e = a + b;
+		u64 f = (b << 13 | b >> 51) ^ e;
+		u64 g = c + d;
+		u64 h = (d << 16 | d >> 48) ^ g;
+		e = (e << 32 | e >> 32) + h;
+		g += f;
+		return (e, (f << 17 | f >> 47) ^ g, g << 32 | g >> 32, (h << 21 | h >> 43) ^ e);
+	}
+
+	/// The last bytes, fewer than 8, with the first as the lowest. Four at the end can be read twice.
+	@inline @noThrow private static u64 rest(Address<u8> bytes, i64 at, i64 count) {
+		if (count >= 4) {
+			return SipHash.fourAt(bytes, at) | SipHash.fourAt(bytes, at + count - 4) << u64(count * 8 - 32);
+		}
+		if (count == 0) {
+			return 0;
+		}
+		i64 middle = count / 2;
+		return u64(Memory.read(bytes, at)) | u64(Memory.read(bytes, at + middle)) << u64(middle * 8) | u64(Memory.read(bytes, at + count - 1)) << u64(count * 8 - 8);
+	}
+
+	@inline @noThrow private static u64 fourAt(Address<u8> bytes, i64 at) {
+		return u64(Memory.read(bytes, at)) | u64(Memory.read(bytes, at + 1)) << 8 | u64(Memory.read(bytes, at + 2)) << 16 | u64(Memory.read(bytes, at + 3)) << 24;
+	}
+}

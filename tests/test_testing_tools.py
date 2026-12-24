@@ -338,6 +338,71 @@ void main() {
 }
 """), ["0", "1 2 300000000 300000000", "1", "1 7 true true"])
 
+    def test_a_heartbeat_never_waits(self):
+        """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Testing.UiWatchdog;
+
+void beatFromFour(IUiWatchdog shown) {
+	Vector<VoidTask> threads = Vector<VoidTask>();
+	for (i64 t = 0; t < 4; t += 1) {
+		threads.push(spawn(() => {
+			for (i64 i = 0; i < 200000; i += 1) {
+				shown.beat(i);
+			}
+		}));
+	}
+	for thread in threads { thread.join(); }
+}
+
+/// Four threads beat at the same time, while the watchdog's own looks.
+void manyThreads() {
+	UiWatchdog busy = UiWatchdog(200, 1);
+	try {
+		for (i64 round = 0; round < 2; round += 1) {
+			beatFromFour(busy);
+			Console.print(f"{busy.stallCount}");
+			Clock.sleepMillis(400);
+			Console.print(f"{busy.stallCount}");
+		}
+		busy.beat(1);
+		Console.print(f"{busy.stallCount} {busy.stallEvents()[1].stallDurationNanos >= 400000000} {busy.droppedEventCount}");
+	} finally {
+		busy.close();
+	}
+}
+
+void main() {
+	// Only heartbeats, and nobody looks: more stalls end than fit.
+	UiWatchdog dog = UiWatchdog(10, 100000);
+	try {
+		for (i64 i = 0; i < 301; i += 1) {
+			dog.beatAt(1 + i * 100000000, i);
+		}
+		Vector<StallEvent> found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {dog.droppedEventCount} {found.length} {found[0].frameIndex} {found[255].frameIndex} {found[255].stallDurationNanos}");
+		// Now there is room again.
+		dog.beatAt(1 + 301 * 100000000, 301);
+		found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {found[found.length - 1].frameIndex} {found.length}");
+	} finally {
+		dog.close();
+	}
+	// A look finds the stall, and the heartbeat that ends it gives it its length.
+	UiWatchdog looked = UiWatchdog(10, 100000);
+	try {
+		looked.beatAt(1000, 7);
+		Console.print(f"{looked.pollOnce(20001000)} {looked.pollOnce(30001000)} {looked.stallCount} {looked.maxStallNanos}");
+		looked.beatAt(90001000, 8);
+		Console.print(f"{looked.stallCount} {looked.stallEvents()[0].stallDurationNanos} {looked.stallEvents()[0].frameIndex} {looked.maxStallNanos}");
+	} finally {
+		looked.close();
+	}
+	manyThreads();
+}
+"""), ["300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1", "2", "2 true 0"])
+
     def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
         package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QaSuite;", """import Library.Testing.QaSuite;
 import Library.Testing.TestRunner;
@@ -365,7 +430,7 @@ void main() {
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
-UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
+UI = (*CORE, "Library.Commands", "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQaHarness;
@@ -483,7 +548,8 @@ void main() {
            "opens a dialog: passes", "no name: unnamed_control"])
 
     def test_only_the_allocations_of_the_app_are_counted(self):
-        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Testing.QaSuite;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
 import Library.Testing.UiTelemetry;
@@ -504,7 +570,8 @@ class Idle implements IUiDriverTarget {
 	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
-	public string invokeMcpJson(string requestJson) { return ""; }
+	private Commands none = Commands();
+	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
@@ -567,12 +634,11 @@ void main() {
 """, UI), ["0 0", "3 944x400 1510400", "320x240 0"])
 
     def test_a_key_press_is_compared_as_numbers(self):
-        self.assertEqual(self.lines("""import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Testing.Measure;
 import Library.UI.Input.Keymap;
 
-i64 cost(Keymap keys, CommandDispatcher commands, string chord) {
+i64 cost(Keymap keys, Commands commands, string chord) {
 	i64 before = Measure.allocations();
 	keys.dispatch(chord, commands, true);
 	return Measure.allocations() - before;
@@ -587,7 +653,7 @@ void main() {
 		Console.print(KeyChord.parse(text) == null);
 	}
 	Keymap keys = Keymap();
-	CommandDispatcher commands = CommandDispatcher();
+	Commands commands = Commands();
 	keys.bind("Primary+Shift+K", "clear");
 	Console.print(f"{keys.lookupCommand("shift+cmd+k", true) || "none"} {keys.lookupCommand("shift+cmd+k", false) || "none"} {keys.lookupCommand("Cmd+K", true) || "none"}");
 	Console.print(f"{keys.press(KeyChord(KeyName.of("Tab"), shift = true), commands, true) == KeyDispatchOutcome.FocusPrev} {keys.unbind("Ctrl+Shift+K")} {keys.bindingCount}");
@@ -812,7 +878,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-    PLAYER = WINDOW + """import Library.Core.Commands.Commands;
+PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
@@ -832,9 +898,9 @@ void main() {
 			playing = !playing;
 			host.tree.setTitle(clicked, playing ? "Pause" : "Play");
 		});
-		session.commands.register(CommandSpec("player.view", "What the player shows"), (JSONValue params) => {
+		session.commands.register(Command("player.view", description = "What the player shows"), (args) => {
 			Map<string, JSONValue> track = {"name": JSONValue.Text("Intro"), "loaded": JSONValue.Bool(loaded.isExpired)};
-			return CommandOutcome(JSONValue.Object({"playing": JSONValue.Bool(playing), "volume": JSONValue.Int(1), "track": JSONValue.Object(track)}));
+			return JSONValue.Object({"playing": JSONValue.Bool(playing), "volume": JSONValue.Int(1), "track": JSONValue.Object(track)});
 		});
 		session.sync();
 		AutoQaHarness.serveIfDriverSockSet(session, UiTelemetry(120.0));

@@ -19,6 +19,7 @@ import Library.Core.Collections.Heap;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
+import Library.Core.Math;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
 
@@ -43,7 +44,7 @@ public class Binding {
 
 	/// Ends the binding: it never runs again, and what its function keeps is let go. A second call does nothing.
 	public void close() {
-		self.owner?.forget(self);
+		self.owner?.end(self);
 		self.owner = null;
 		self.work = null;
 	}
@@ -70,6 +71,9 @@ public class Bindings {
 	Map<i64, i64> readers = Map<i64, i64>();
 	Heap<Binding> marked = Heap<Binding>((a, b) => a.number - b.number);
 	i64 made = 0;
+	/// How many are open, and how many `marked` has room for: all of them, so that marking needs no memory.
+	i64 open = 0;
+	i64 room = 0;
 	/// Every write until this one has marked its readers.
 	i64 upTo = 0;
 	bool isRunning = false;
@@ -79,8 +83,14 @@ public class Bindings {
 
 	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
 	public Binding add(Function<void()> work) {
+		if (self.open == self.room) {
+			i64 room = Math.max(16, self.room * 2);
+			self.marked.reserve(room);
+			self.room = room;
+		}
 		Binding binding = Binding(self, work, self.made);
 		self.made += 1;
+		self.open += 1;
 		try {
 			self.run(binding);
 		} catch (IError error) {
@@ -131,6 +141,24 @@ public class Bindings {
 			}
 		} finally {
 			self.isRunning = false;
+		}
+		if (failed != null) {
+			throw failed;
+		}
+		return ran;
+	}
+
+	/// Runs what has changed, then what that has changed itself, and so on until nothing is left, but at most `most` times.
+	/// What never comes to rest goes on in the next call. The first error is thrown at the end.
+	public i64 settle(i64 most) {
+		i64 ran = 0;
+		IError? failed = null;
+		for (i64 pass = 0; pass < most && self.hasChanged; pass += 1) {
+			try {
+				ran += self.runChanged();
+			} catch (IError error) {
+				failed = failed || error;
+			}
 		}
 		if (failed != null) {
 			throw failed;
@@ -243,6 +271,12 @@ public class Bindings {
 			self.reads[next].previous = at;
 		}
 		binding.firstRead = at;
+	}
+
+	/// Lets go of a binding that is closed.
+	void end(Binding binding) {
+		self.forget(binding);
+		self.open -= 1;
 	}
 
 	/// Takes the reads of `binding` out of all lists. It needs no memory.

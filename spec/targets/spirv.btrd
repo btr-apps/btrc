@@ -347,6 +347,7 @@ irreducible gpuPixel4;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declareConstant;
 @emit("(seq {statements:\n})") irreducible block;
 @emit("{block}") irreducible nested;
+@emit("{loop}") irreducible provenLoop;
 @emit("(sel {condition} ({then}) ())") irreducible ifThen;
 @emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",

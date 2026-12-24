@@ -1,7 +1,7 @@
 //! Keys: high-level Ed25519 `Ed25519PublicKey`, `Ed25519SigningKey`, and `TrustedKeys` key-ring management.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Bytes.Hex;
+import Library.Core.Bytes.{Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
@@ -10,8 +10,8 @@ import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
 
 /// Immutable 32-byte Ed25519 public verification key.
-public class Ed25519PublicKey {
-	private MemoryRange<u8> raw;
+public struct Ed25519PublicKey implements IHashable {
+	private const MemoryRange<u8> raw;
 
 	/// Wraps a copy of a 32-byte Ed25519 public key, refusing one that can't be anyone's key (`Ed25519.isValidPublicKey`).
 	public Ed25519PublicKey(MemoryRange<u8> bytes) {
@@ -56,6 +56,11 @@ public class Ed25519PublicKey {
 	/// Constant-time public key equality.
 	public bool operator ==(Ed25519PublicKey other) {
 		return ConstantTime.equals(self.raw, other.raw);
+	}
+
+	/// Equal keys have equal hashes.
+	public u64 hashCode() {
+		return Hash.ofBytes(self.raw);
 	}
 }
 

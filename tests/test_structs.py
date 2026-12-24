@@ -5,7 +5,6 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs
 """
 
-import hashlib
 import subprocess
 import sys
 import tempfile
@@ -600,14 +599,12 @@ void main() {
             self.assertIn("btrc__to_c__", geo_c)
             self.assertIn("btrc__from_c__", geo_c)
 
-            # Lock digest hashes by-value fields (E0145 on edit).
+            # The report names by-value fields.
             rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
-            dig = hashlib.sha256(rep_path.read_text().encode("utf-8")).hexdigest()
-            (tmp / "ValRec" / "btrc.lock").write_text(f'[bindings]\n"ValRec.Geo" = "{dig}"\n')
-            self.assertEqual(run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1).diagnostics, [])
+            before = rep_path.read_text()
             (tmp / "ValRec" / "btrc.toml").write_text(toml.replace('btrc = "width"', 'btrc = "w"'))
-            r_lock = run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
-            self.assertTrue(any("E0145" in d for d in r_lock.diagnostics), r_lock.diagnostics)
+            run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
+            self.assertNotEqual(rep_path.read_text(), before)
 
             # Misuse rejections on by-value records (E0144).
             for tag, bad_rec in (

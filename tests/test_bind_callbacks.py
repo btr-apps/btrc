@@ -195,13 +195,8 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,2,65,4,9,25,22,123")
 
-            # Verify lock drift (E0145) when callbacks/records change.
             rep_path = pkg / "build" / "bindings" / here() / "CbApp.Raw.report.json"
             self.assertTrue(rep_path.is_file())
-            (pkg / "btrc.lock").write_text('[bindings]\n"CbApp.Raw" = "deadbeef"\n')
-            res_lock = build.build(pkg, tmp / "store", language=LANGUAGE)
-            self.assertTrue(any("E0145" in d for d in res_lock.diagnostics), res_lock.diagnostics)
-            (pkg / "btrc.lock").unlink()
 
             # Effect safety: throwing callback must be rejected statically (E0136).
             bad_throw = (
@@ -687,9 +682,8 @@ class BindCallbackTests(unittest.TestCase):
                 rc = build.build(cp, tmp / f"store_cstr_{fidx}", language=LANGUAGE)
                 self.assertTrue(rc.diagnostics, f"cstr on {bad_f} must fail C11 compilation")
 
-            # 4. Lock digest sensitivity to closed-value and read-only changes.
-            import hashlib
-            def _digest_of(tag: str, closed_v: str, ro: str) -> tuple[Path, str]:
+            # 4. The report says closed-value and read-only.
+            def _report_of(tag: str, closed_v: str, ro: str) -> bytes:
                 t = (
                     '[[native.bindings]]\nmodule = "LockSens.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                     f'[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
@@ -700,20 +694,10 @@ class BindCallbackTests(unittest.TestCase):
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
                 rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
-                raw_rep = (lp / "build" / "bindings" / here() / "LockSens.Raw.report.json").read_bytes()
-                return lp, hashlib.sha256(raw_rep).hexdigest()
-            lp1, d1 = _digest_of("base", "0", "true")
-            lp2, d2 = _digest_of("closed", "-1", "true")
-            lp3, d3 = _digest_of("writable", "0", "false")
-            self.assertNotEqual(d1, d2)
-            self.assertNotEqual(d1, d3)
-            # Locking lp1 with d1 passes, while locking lp2/lp3 with d1 fails E0145!
-            (lp1 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
-            self.assertEqual(build.build(lp1, tmp / "store_l_ok", language=LANGUAGE).diagnostics, [])
-            (lp2 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
-            self.assertTrue(any("E0145" in d for d in build.build(lp2, tmp / "store_l_d2", language=LANGUAGE).diagnostics))
-            (lp3 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
-            self.assertTrue(any("E0145" in d for d in build.build(lp3, tmp / "store_l_d3", language=LANGUAGE).diagnostics))
+                return (lp / "build" / "bindings" / here() / "LockSens.Raw.report.json").read_bytes()
+            base = _report_of("base", "0", "true")
+            self.assertNotEqual(base, _report_of("closed", "-1", "true"))
+            self.assertNotEqual(base, _report_of("writable", "0", "false"))
 
         # 5. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)

@@ -4,8 +4,8 @@
 import Library.Commands.{Commands, MCPServer};
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
+import Library.System.Env;
 import Library.Testing.Goals;
-import Library.Testing.PlatformBridge;
 import Library.Testing.UI.DriverTools;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -22,23 +22,19 @@ const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
 /// Owned, deterministically closed in-process JSON-RPC 2.0 + MCP UI driver server over `AF_UNIX` (`@closes`).
 public class UiDriver {
-	private UnixListener listener;
+	private const UnixListener listener;
 	private UnixStream? activeClient = null;
-	private DriverTools tools;
-	private MCPServer server;
-	private i64 maxLineBytes;
-	private bool backgroundMode;
+	private const DriverTools tools;
+	private const MCPServer server;
+	private const i64 maxLineBytes;
 	private bool closedFlag = false;
-	private i64 requestsHandled = 0;
 
 	UiDriver(@closes UnixListener listener, IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
 		self.listener = listener;
-		bool background = UiDriver.isBackgroundMode();
-		DriverTools tools = DriverTools(target, telemetry, watchdog, goals, listener.path, background);
+		DriverTools tools = DriverTools(target, telemetry, watchdog, goals, listener.path, UiDriver.isBackgroundMode());
 		self.tools = tools;
 		self.server = MCPServer([target.commands, tools.commands()], "btrc-driver");
 		self.maxLineBytes = maxLineBytes;
-		self.backgroundMode = background;
 	}
 
 	~UiDriver() {
@@ -47,17 +43,13 @@ public class UiDriver {
 
 	/// Reads `BTRC_DRIVER_SOCK` from the environment, returning `null` if unset or empty.
 	public static string? envSocketPath() {
-		string? raw = platformGetEnv("BTRC_DRIVER_SOCK");
-		if (raw == null) {
-			return null;
-		}
-		string trimmed = raw.trim();
-		return trimmed.isEmpty ? null : trimmed;
+		string path = Env.getOr("BTRC_DRIVER_SOCK", "").trim();
+		return path.isEmpty ? null : path;
 	}
 
-	/// Returns `true` when `BTRC_GUI_BACKGROUND` is enabled (`Library.System.Env.getBool` on POSIX).
+	/// Whether the environment variable `BTRC_GUI_BACKGROUND` asks the app to stay in the background.
 	public static bool isBackgroundMode() {
-		return platformGetEnvBool("BTRC_GUI_BACKGROUND");
+		return Env.getBool("BTRC_GUI_BACKGROUND");
 	}
 
 	/// Binds a `UiDriver` on `sockPath` driving `target` and optional telemetry/watchdog/goals.
@@ -81,20 +73,11 @@ public class UiDriver {
 	/// Bound filesystem `AF_UNIX` socket path.
 	@inline @realtime public string socketPath { get => self.listener.path; }
 
-	/// Whether `BTRC_GUI_BACKGROUND` was active when the driver started.
-	@inline @realtime public bool isBackground { get => self.backgroundMode; }
-
 	/// Whether a `quit` request has been received.
 	@inline @realtime public bool quitRequested { get => self.tools.quitRequested; }
 
 	/// Whether this driver has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
-
-	/// Number of JSON-RPC requests handled so far.
-	@inline @realtime @range(min = 0) public i64 requestCount { get {
-		i64 v = self.requestsHandled;
-		return v >= 0 ? v : 0;
-	} }
 
 	@noThrow private void closeClient() {
 		UnixStream? cli = self.activeClient;
@@ -118,7 +101,6 @@ public class UiDriver {
 	/// Answers one message of an MCP client, or returns null for one that wants no answer. The tools are the app's commands,
 	/// `undo` and `redo`, and those of the driver.
 	public string? answer(string message) {
-		self.requestsHandled += 1;
 		if (message.length > self.maxLineBytes) {
 			return MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
 		}

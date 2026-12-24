@@ -1,6 +1,7 @@
 //! GpuArguments: what a call of a `@gpu` function in host code says, for the package that runs it.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Gpu.CpuShader;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
@@ -41,6 +42,12 @@ public class GpuArguments {
 	/// A number for the function, the same in each of its calls and not that of another one, while the program runs.
 	@inline @noThrow public static u64 key(GpuCall call) {
 		return @addressInt(@gpuName(call));
+	}
+
+	/// The function for the CPU, from the same body, or null if it's one that only a GPU can run yet.
+	@noThrow public static CpuShader? onCpu(GpuCall call) {
+		u64 code = @gpuCode(call);
+		return code == 0 ? null : CpuShader(code);
 	}
 
 	@inline @noThrow public static bool isCompute(GpuCall call) {

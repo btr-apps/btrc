@@ -59,32 +59,27 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 
 /// Immutable, hashable, equatable 4D tile coordinate `(level, x, y, layer)` with collision-free packed key bounds.
 public struct TileKey implements IHashable {
-	i32 levelVal;
-	i32 xVal;
-	i32 yVal;
-	i32 layerVal;
+	public const i32 level;
+	public const i32 x;
+	public const i32 y;
+	public const i32 layer;
 
 	public TileKey(i32 level, i32 x, i32 y, i32 layer = 0) {
 		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || layer < 0 || layer > 255) {
 			throw InvalidArgumentError("TileKey requires level in 0..31, x/y in 0..65535, layer in 0..255");
 		}
-		self.levelVal = level;
-		self.xVal = x;
-		self.yVal = y;
-		self.layerVal = layer;
+		self.level = level;
+		self.x = x;
+		self.y = y;
+		self.layer = layer;
 	}
 
-	@inline @realtime @send public i32 level { get => self.levelVal; }
-	@inline @realtime @send public i32 x { get => self.xVal; }
-	@inline @realtime @send public i32 y { get => self.yVal; }
-	@inline @realtime @send public i32 layer { get => self.layerVal; }
-
 	/// A number of 45 bits that no other tile has.
-	@inline @realtime public i64 packedKey { get => (i64(self.layerVal) << 37) | (i64(self.levelVal) << 32) | (i64(self.yVal) << 16) | i64(self.xVal); }
+	@inline @realtime public i64 packedKey { get => (i64(self.layer) << 37) | (i64(self.level) << 32) | (i64(self.y) << 16) | i64(self.x); }
 
 	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
 	@inline @realtime public u64 hashCode() {
-		return Hash.mix(u64(self.layerVal) << 48 ^ u64(self.levelVal) << 40 ^ u64(self.yVal) << 20 ^ u64(self.xVal));
+		return Hash.mix(u64(self.layer) << 48 ^ u64(self.level) << 40 ^ u64(self.y) << 20 ^ u64(self.x));
 	}
 }
 

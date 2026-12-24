@@ -55,7 +55,7 @@ class BankSlot<T> {
 
 	/// Counts one more `one` in `bits`, or returns false when a writer is at the value or the count is full.
 	@dsp bool tryCount(u64 one, u64 bits) {
-		while (true) {
+		@proven("some thread always gets ahead") while (true) {
 			u64 seen = self.state.get(MemoryOrder.Acquire);
 			if ((seen & BANK_WRITING) != 0 || (seen & bits) == bits) {
 				return false;
@@ -69,7 +69,7 @@ class BankSlot<T> {
 
 	/// Counts one less. A count of zero stays, so that a call too many takes nothing from the other counts.
 	@dsp void uncount(u64 one, u64 bits) {
-		while (true) {
+		@proven("some thread always gets ahead") while (true) {
 			u64 seen = self.state.get(MemoryOrder.Acquire);
 			if ((seen & bits) == 0 || self.state.trySet(seen, seen - one, MemoryOrder.AcquireRelease)) {
 				return;
@@ -84,7 +84,7 @@ class BankSlot<T> {
 
 	/// Counts one more reader, or returns false when the bank isn't the published one any more or is full.
 	@dsp bool tryRead() {
-		while (true) {
+		@proven("some thread always gets ahead") while (true) {
 			u64 seen = self.state.get(MemoryOrder.Acquire);
 			if ((seen & BANK_PUBLISHED_BITS) == 0 || (seen & BANK_READER_BITS) == BANK_READER_BITS) {
 				return false;
@@ -195,7 +195,7 @@ public class BankSwitch<T> {
 		if (bankIdx < 0 || bankIdx >= slots.length || !slots[bankIdx].tryCount(BANK_PUBLISHED, BANK_PUBLISHED_BITS)) {
 			return false;
 		}
-		while (true) {
+		@proven("some thread always gets ahead") while (true) {
 			i64 before = self.published.get(MemoryOrder.Acquire);
 			if (self.published.trySet(before, bankIdx, MemoryOrder.AcquireRelease)) {
 				// Each bank that was published is counted down once, by the call that replaced it.
@@ -212,7 +212,7 @@ public class BankSwitch<T> {
 	/// Returns the pinned bank index, or `null` if no bank has been published yet or reader count saturates.
 	@dsp public i64? enter() {
 		Vector<BankSlot<T>> slots = self.slots;
-		while (true) {
+		@proven("another round needs another bank to be published") while (true) {
 			i64 idx = self.published.get(MemoryOrder.Acquire);
 			if (idx < 0 || idx >= slots.length) {
 				return null;

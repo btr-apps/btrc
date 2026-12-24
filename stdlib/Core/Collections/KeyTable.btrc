@@ -1,12 +1,12 @@
 //! KeyTable: what `Map` and `Set` share, keys in insertion order and the hash table that finds them.
 
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
+import Library.Core.String;
 import Library.Core.Vector;
 
 /// Up to this many keys are found by their tags, without a hash table.
@@ -44,12 +44,15 @@ abstract class KeyTable<K : IEquatable> {
 	i64 gaps = 0;
 	u64 tags = 0;
 	i64 changes = 0;
+	/// The program's random number, which goes into every hash.
+	u64 seed;
 
 	KeyTable(i64 capacity) {
 		self.keyStorage = Storage.withRoom<K>(capacity);
 		i64 count = KeyTable.slotCount<K>(capacity);
 		self.slots = KeyTable.freeSlots<K>(count);
 		self.mask = count == 0 ? 0 : u64(count - 1);
+		self.seed = Memory.read(Memory.own<u64>(OWN_SEED), 0);
 	}
 
 	/// How many entries there are.
@@ -87,23 +90,25 @@ abstract class KeyTable<K : IEquatable> {
 		}
 	}
 
-	/// Spreads a hash over all bits, of which a slot has the upper half and a tag the upper 7.
-	@noThrow @inline private static u64 mix(u64 hash) {
-		return (hash ^ (hash >> 32)) * HASH_GOLDEN;
-	}
-
-	/// The hash of a key, spread over all bits. It is a method of its own, because an error is looked for after a call.
-	@inline private static u64 hashOf(K key) {
-		return KeyTable.mix<K>(@hashWith<IHashable>(key));
+	/// The hash of a key, with the seed in it. Text is hashed with the seed, because many texts can be chosen that have the
+	/// same `hashCode`. Any other key's `hashCode` is multiplied by it: for any two hashes that differ, few odd seeds give
+	/// both the same upper bits. So nobody who doesn't know the seed can choose texts or numbers that all want the same
+	/// slot. It is a method of its own, because an error is looked for after a call.
+	@inline private u64 hashOf(K key) {
+		string? text = @tryAs<string>(key);
+		if (text != null) {
+			return text.hashWithSeed(self.seed);
+		}
+		return @hashWith<IHashable>(key) * self.seed;
 	}
 
 	/// The hash of the key at an index, for a table's first slots.
 	u64 hashAt(i64 index) {
-		return KeyTable.hashOf<K>(Memory.read(self.keyStorage.start, index));
+		return self.hashOf(Memory.read(self.keyStorage.start, index));
 	}
 
 	@noThrow @inline private static u64 tagOf(u64 hash) {
-		return hash >> 56 | 0x80;
+		return hash >> 57 | 0x80;
 	}
 
 	/// Finds a key, and returns its slot, or its index while there is no table, and the hash. For a key that isn't there it
@@ -111,7 +116,7 @@ abstract class KeyTable<K : IEquatable> {
 	/// neither equals itself, as NaN. Another key is read only when half of its hash, or its tag, is the same.
 	@inline (i64, u64) find(K key) {
 		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
-			u64 hash = KeyTable.hashOf<K>(key);
+			u64 hash = self.hashOf(key);
 			i64 changes = self.changes;
 			if (self.mask == 0) {
 				u64 differ = self.tags ^ KeyTable.tagOf<K>(hash) * EACH_BYTE_LOW;
@@ -167,9 +172,9 @@ abstract class KeyTable<K : IEquatable> {
 		throw StateError("the == or hashCode of a key changes the container each time it is called");
 	}
 
-	/// The slot that a mixed hash, or a slot with half of it, belongs in.
+	/// The slot that a hash, or a slot with half of it, belongs in: its uppermost bits say which.
 	@noThrow @inline static u64 home(u64 hash, u64 mask) {
-		return (hash >> 32) & mask;
+		return (hash >> 32) * (mask + 1) >> 32;
 	}
 
 	/// The index of a key that `find` found.

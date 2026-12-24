@@ -1,11 +1,13 @@
-"""Expands each entry point of a module into one function of scalar instructions, for `@format(bitstream)`.
+"""Expands each entry point of a module into one function of scalar instructions, for `@format(bitstream)` and
+`@format(text)`.
 
 A call is written in place. A value of a type with parts is a tuple of its parts, and an instruction with such an
 operand is made once for each of them, so a target that has no calls, vectors or structs runs code that does. Which
 instructions, definitions and records there are comes from the target's `.btrd` templates, as these forms:
 
 - `(macro name ($a ($b default) *more) forms...)`: `(name x y)` stands for the forms. An argument is evaluated
-  first, `$b` is `default` without one, and what `*more` stands for is copied as it is.
+  first, `$b` is `default` without one, and what `*more` stands for is copied as it is. Any other `$name` stays, so
+  the forms can be macros too.
 - `(def %symbol table list nodes...)`: a definition, which goes into the list when something first refers to it.
 - `(size %type bytes lane)`: a scalar's size in memory, and the bytes of the lane that it is loaded in.
 - `(type %type (%part offset)...)`: a type with parts.
@@ -19,15 +21,16 @@ instructions, definitions and records there are comes from the target's `.btrd` 
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 
 The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants),
-`load`, `store`, `plus`, `number`, `nil`, `load:<memory>:<type>`, `lane:<memory>:<type>`
-and `store:<memory>:<type>` make the instructions of variables and memory."""
+`load` and `store`, `load.cell` and `store.cell` for one in an array, `plus`, `mul`, `number`, `nil`,
+`load:<memory>:<type>`, `lane:<memory>:<type>` and `store:<memory>:<type>` make the instructions of variables
+and memory."""
 
 import dataclasses
 import functools
 import re
 
-from .bitstream import Assembler
-from .encoder import Lowerer, parse_sexp
+from .bitstream import Assembler, written
+from .encoder import Lowerer, code, parse_sexp
 
 NAME = re.compile(r"\$\w+")
 CONTROL = {"sel", "rep", "rep_post", "exit_loop", "next_loop"}
@@ -87,7 +90,7 @@ def filled(macro: list, args: list, value) -> list:
     def copied(node):
         if isinstance(node, list):
             return [each for x in node for each in (given[x] if isinstance(x, str) and x in given else [copied(x)])]
-        return NAME.sub(lambda m: given[m[0]][0], node) if isinstance(node, str) else node
+        return NAME.sub(lambda m: given.get(m[0], m)[0], node) if isinstance(node, str) else node
 
     for i, param in enumerate(params):
         name, *default = param if isinstance(param, list) else [param]
@@ -152,8 +155,8 @@ class Expansion(Lowerer):
             todo += [each for each in by_label[label][-1][2] if each in by_label and each not in seen]
         blocks = [(label, made) for label, made in blocks if label in seen]
         for label, made in blocks:
-            out.append(("def", label, "blk", []))
-            out += [("ins", symbol, self.cfg["relative"], op, [self.needed(str(each)) for each in operands])
+            out.append(("def", label, "blk", [self.cfg["label"]] if "label" in self.cfg else []))
+            out += [("ins", symbol, self.cfg.get("relative"), op, [self.needed(str(each)) for each in operands])
                     for symbol, op, operands in made]
         for n, (symbol, *_) in enumerate(each for _, made in blocks for each in made):
             if symbol in self.notes:
@@ -244,9 +247,9 @@ class Expansion(Lowerer):
     def made(self, h: str, head, *args):
         """The value of a form whose arguments are all values."""
         if h == "op":
-            return by_part(lambda *each: self.instruction(int(head), each), *args)
+            return by_part(lambda *each: self.instruction(code(head), each), *args)
         if h == "eff":
-            return self.emit_fn(int(head), args)
+            return self.emit_fn(code(head), args)
         if h == "parts":
             return head, *args
         if h == "mem":
@@ -257,7 +260,7 @@ class Expansion(Lowerer):
             return tuple(args) * int(head)
         if h == "table":
             data = scalars(args[0])
-            if all(each in self.defs for each in data):  # they are constants, and nothing has to be computed
+            if all(each in self.defs or each[0] != "%" for each in data):  # constants: nothing has to be computed
                 return Slots(self.storage(head, data))
             return self.variable(head, *args)
         if h == "noted":
@@ -277,7 +280,7 @@ class Expansion(Lowerer):
             first = self.expr([head, first, each])
         return first
 
-    def instruction(self, op: int, operands: tuple) -> str:
+    def instruction(self, op: int | str, operands: tuple) -> str:
         out = self.fresh()
         self.emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], out)
         return out
@@ -332,7 +335,8 @@ class Expansion(Lowerer):
 
     def read(self, slot: str | Cell):
         ty = slot.ty if isinstance(slot, Cell) else self.slot_types.get(slot)
-        return self.held[slot] if slot in self.held else self.expr(["load", self.pointer(slot), ty])
+        return self.held[slot] if slot in self.held else self.expr(
+            ["load.cell" if isinstance(slot, Cell) else "load", self.pointer(slot), ty])
 
     def item(self, ty: str, array, index: str):
         """The place of an array's element."""
@@ -406,7 +410,9 @@ class Expansion(Lowerer):
             return
         for slot, each in zip(scalars(place.of), values):
             if not isinstance(each, Memory):
-                self.expr(["store", self.pointer(slot), each])
+                cell = isinstance(slot, Cell)
+                self.expr(["store.cell" if cell else "store", self.pointer(slot), each,
+                           slot.ty if cell else self.slot_types.get(slot)])
             elif self.held.setdefault(slot, each) != each:
                 raise Unsupported(self.name, "a choice between buffers while the shader runs")
 
@@ -436,5 +442,5 @@ def encode(target, text: str) -> dict[str, bytes]:
     for symbol, entry in known["entry"].items():
         name = symbol.rpartition(target.separator)[2]
         made = Expansion(known, cfg, name, *entry)
-        files[f".{name}"] = Assembler(made.cfg).assemble(made.nodes)
+        files[f".{name}"] = written(made.nodes) if target.format == "text" else Assembler(made.cfg).assemble(made.nodes)
     return files

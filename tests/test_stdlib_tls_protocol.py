@@ -218,9 +218,9 @@ class Peer extends TlsHandshake {
 		try {
 			MemoryRange<u8> record = MemoryRange.allocate<u8>(5 + text.length + 17);
 			record.copyRange(5, text.toBytes(), 0, text.length);
-			i64 length = cipher.seal(TlsContentType.ApplicationData, record, text.length);
-			record[6] ^= 1;
-			self.raw.writeAll(record.slice(0, length));
+			MemoryRange<u8> sealed = cipher.seal(TlsContentType.ApplicationData, record, text.length);
+			sealed[6] ^= 1;
+			self.raw.writeAll(sealed);
 		} finally {
 			cipher.close();
 		}

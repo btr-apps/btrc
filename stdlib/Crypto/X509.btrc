@@ -1,5 +1,6 @@
 //! X509: strict RFC 5280 X.509 v3 certificate parser, extension validation, and OpenSSL `TRUSTED CERTIFICATE` support.
 
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Set;
 import Library.Crypto.Asn1;
 import Library.Crypto.ConstantTime;
@@ -28,34 +29,34 @@ public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Exp
 /// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {
 	/// Complete original DER encoding of this certificate.
-	public MemoryRange<u8> rawDer;
+	public const MemoryRange<u8> rawDer;
 	/// Exact DER bytes of `tbsCertificate` covered by the issuer's signature.
-	public MemoryRange<u8> tbsRaw;
+	public const MemoryRange<u8> tbsRaw;
 	/// X.509 version (`1`, `2`, or `3`).
-	public i64 version;
+	public const i64 version;
 	/// Exact DER bytes of `issuer` Name.
-	public MemoryRange<u8> issuerDer;
+	public const MemoryRange<u8> issuerDer;
 	/// Exact DER bytes of `subject` Name.
-	public MemoryRange<u8> subjectDer;
+	public const MemoryRange<u8> subjectDer;
 	/// RFC 5280 §7.1 canonicalized string form of `issuer` DN.
-	public string canonicalIssuer;
+	public const string canonicalIssuer;
 	/// RFC 5280 §7.1 canonicalized string form of `subject` DN.
-	public string canonicalSubject;
+	public const string canonicalSubject;
 	/// The last and so most specific common name (`2.5.4.3`) of the subject, or `""`. It is there to be shown: a host name counts only as an
 	/// alternative name (RFC 9525 §6.3).
-	public string subjectCommonName;
+	public const string subjectCommonName;
 	/// Validity `notBefore` timestamp in UTC Unix seconds.
-	public i64 notBeforeUnix;
+	public const i64 notBeforeUnix;
 	/// Validity `notAfter` timestamp in UTC Unix seconds.
-	public i64 notAfterUnix;
+	public const i64 notAfterUnix;
 	/// Parsed subject public key.
-	public X509PublicKey publicKey;
+	public const X509PublicKey publicKey;
 	/// Outer and TBS signature algorithm (verified byte-identical at parse time).
-	public X509SignatureAlgorithm signatureAlgorithm;
+	public const X509SignatureAlgorithm signatureAlgorithm;
 	/// Parsed RSA-PSS salt length (`-1` for non-PSS algorithms).
-	public i64 pssSaltLen;
+	public const i64 pssSaltLen;
 	/// Raw signature bytes extracted from the outer `BIT STRING`.
-	public MemoryRange<u8> signatureBytes;
+	public const MemoryRange<u8> signatureBytes;
 	/// Whether `BasicConstraints` extension was present.
 	public bool hasBasicConstraints = false;
 	/// `BasicConstraints.cA` flag.
@@ -96,7 +97,8 @@ public class X509Certificate {
 	public Vector<string> auxRejectOids = Vector<string>();
 	/// What its policy extensions say.
 	X509Policies policies = X509Policies();
-	private bool selfIssuedFlag;
+	/// Whether subject and issuer are the same name.
+	public const bool isSelfIssued;
 
 	/// Reads the certificate in `certificate`, whose bytes are `rawDer`.
 	private X509Certificate(Asn1Element certificate, MemoryRange<u8> rawDer, bool forTrustAnchor) {
@@ -156,7 +158,7 @@ public class X509Certificate {
 		self.signatureAlgorithm = algorithm;
 		self.pssSaltLen = saltLen;
 		self.signatureBytes = top[2].asBitStringBytes();
-		self.selfIssuedFlag = subject.canonical == issuer.canonical;
+		self.isSelfIssued = subject.canonical == issuer.canonical;
 		if (self.notBeforeUnix > self.notAfterUnix) {
 			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
 		}
@@ -323,10 +325,11 @@ public class X509Certificate {
 
 	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
 	public static X509Certificate parseTrustedDer(MemoryRange<u8> der, bool forTrustAnchor = false) {
-		var (element, end) = Asn1.parseAt(der, 0);
+		ByteReader reader = Asn1.readerOf(der);
+		Asn1Element element = Asn1.read(reader, 0);
 		X509Certificate certificate = X509Certificate(element, element.raw, forTrustAnchor);
-		if (end < der.length) {
-			certificate.readTrust(der.sliceFrom(end));
+		if (!reader.isEOF) {
+			certificate.readTrust(reader.readBytes(reader.remaining));
 		}
 		return certificate;
 	}
@@ -370,9 +373,6 @@ public class X509Certificate {
 		}
 		return out;
 	}
-
-	/// Whether this certificate is self-issued (`canonicalSubject == canonicalIssuer`).
-	@inline @realtime public bool isSelfIssued { get => self.selfIssuedFlag; }
 
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {

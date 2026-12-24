@@ -13,6 +13,15 @@ def _prop_attr(pattrs: list[str], keys: frozenset[str]) -> str:
                  if pattrs[j] in keys and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
 
 
+def _forget_parameters(reader, toks: list[str], pos: int, inner: list[str]) -> None:
+    """Every object is an `id` for the type parameters of a class, as in `NSArray<ObjectType>`, once it's compiled."""
+    names = {name for name, after in zip(inner, [*inner[1:], ","]) if name.isidentifier() and after in (",", ":")
+             and name not in reader.objc_types and name not in reader.unit.protocols}
+    end = next((k for k in range(pos, len(toks)) if toks[k] in reader.conv.syntax_set("objc_end")), len(toks))
+    if names:
+        toks[pos:end] = [reader.conv.first_token("objc_id") if tok in names else tok for tok in toks[pos:end]]
+
+
 def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonnull: bool,
                      real: Path | None) -> tuple[int, bool]:
     """Parses one Objective-C `@interface`/`@protocol`/`@class` block, recording types, methods, and properties."""
@@ -33,6 +42,8 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
         reader.objc_types.update(fwd)
         return k + 1, assume_nonnull
     owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
+    if not is_proto and (made_for := skip_angle(toks, pos + 1)) is not None:
+        _forget_parameters(reader, toks, *made_for)
     if owner:
         reader.objc_types.add(owner)
         if is_proto:

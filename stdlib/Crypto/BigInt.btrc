@@ -3,23 +3,20 @@
 //! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Bytes.{Bits, Hex};
+import Library.Core.Bytes.{Bits, Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;
 
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
-public class BigInt {
-	private Vector<u32> limbs;
+public struct BigInt implements IHashable {
+	/// Without zeros above the highest limb in use.
+	private const Vector<u32> limbs;
 
 	BigInt(Vector<u32> limbs) {
-		self.limbs = limbs;
-		self.trim();
-	}
-
-	private void trim() {
-		while (self.limbs.length > 0 && self.limbs[self.limbs.length - 1] == 0) {
-			self.limbs.pop();
+		while (limbs.length > 0 && limbs[limbs.length - 1] == 0) {
+			limbs.pop();
 		}
+		self.limbs = limbs;
 	}
 
 	/// The integer `0`.
@@ -247,6 +244,15 @@ public class BigInt {
 	/// Value equality.
 	public bool operator ==(BigInt other) {
 		return self.compare(other) == 0;
+	}
+
+	/// Equal integers have equal hashes. The time depends on the length, so this is for public numbers.
+	public u64 hashCode() {
+		Hash hash = Hash();
+		for limb in self.limbs {
+			hash.add(u64(limb));
+		}
+		return hash.value;
 	}
 
 	/// Ordering comparison `self < other`.
@@ -526,7 +532,8 @@ public class MontgomeryContext {
 	private i64 limbCount;
 	/// `-m^(-1) mod 2^64`.
 	private u64 inverse;
-	private MemoryRange<u64> mArr;
+	/// The modulus in `n` limbs.
+	const MemoryRange<u64> modulus;
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
 	private MemoryRange<u64> r1Arr;
@@ -551,7 +558,7 @@ public class MontgomeryContext {
 			inverse *= 2 - m[0] * inverse;
 		}
 		self.limbCount = n;
-		self.mArr = m;
+		self.modulus = m;
 		self.inverse = 0 - inverse;
 		self.plainOne = MemoryRange.allocate<u64>(n);
 		self.r1Arr = MemoryRange.allocate<u64>(n);
@@ -594,14 +601,11 @@ public class MontgomeryContext {
 		return count >= 1 ? count : 1;
 	} }
 
-	/// The modulus in `n` limbs.
-	@inline @realtime MemoryRange<u64> modulus { get => self.mArr; }
-
 	/// 1 in Montgomery form.
 	@inline @realtime MemoryRange<u64> one { get => self.r1Arr; }
 
 	~MontgomeryContext() {
-		ConstantTime.wipeWithFence(self.mArr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.modulus, self.wipeFence);
 		ConstantTime.wipeWithFence(self.r1Arr, self.wipeFence);
 		ConstantTime.wipeWithFence(self.r2Arr, self.wipeFence);
 		ConstantTime.wipeWithFence(self.r3Arr, self.wipeFence);
@@ -679,7 +683,7 @@ public class MontgomeryContext {
 
 	/// `out = a^(-1)` in Montgomery form for a prime modulus that is public, as `a^(m - 2)`; zero gives zero.
 	void invertInto(MemoryRange<u64> a, MemoryRange<u64> out) {
-		self.powPublicInto(a, BigInt.fromLimbs(self.mArr) - BigInt.fromU64(2), out);
+		self.powPublicInto(a, BigInt.fromLimbs(self.modulus) - BigInt.fromU64(2), out);
 	}
 
 	/// Converts `x`, of at most `2 n` limbs, into Montgomery form.
@@ -715,7 +719,7 @@ public class MontgomeryContext {
 	public void mulInto(MemoryRange<u64> a, MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		t.fill(0);
 		for (i64 i = 0; i < n; i += 1) {
@@ -743,7 +747,7 @@ public class MontgomeryContext {
 	/// `out` = the number in `scratch` with `top`, 0 or 1, above it, less the modulus unless it is below that. It is below twice the modulus.
 	private void settle(u64 top, MemoryRange<u64> out) {
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
@@ -774,7 +778,7 @@ public class MontgomeryContext {
 	public void subInto(MemoryRange<u64> a, MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
 			var (limb, next) = Limbs.subtract(a[i], b[i], borrow);

@@ -10,12 +10,12 @@ public enum JournalKind : u8 { Run = 0, Undo = 1, Redo = 2, Destroy = 3 }
 /// One entry of the journal.
 public struct JournalEntry {
 	/// Counts from 1 and never starts again, so a gap shows what isn't kept any more.
-	public i64 number;
-	public JournalKind kind;
+	public const i64 number;
+	public const JournalKind kind;
 	/// The command's name.
-	public string command;
+	public const string command;
 	/// Its arguments as JSON, with the names in their order.
-	public string arguments;
+	public const string arguments;
 
 	public JournalEntry(i64 number, JournalKind kind, string command, string arguments) {
 		self.number = number;
@@ -43,8 +43,8 @@ public struct JournalEntry {
 }
 
 /// Which commands ran, in their order. It keeps the last ones, as many as `Commands` was told to.
-public class CommandJournal {
-	private RingWindow<JournalEntry> kept;
+public struct CommandJournal {
+	private const RingWindow<JournalEntry> kept;
 
 	CommandJournal(i64 capacity) {
 		self.kept = RingWindow<JournalEntry>(capacity);

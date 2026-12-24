@@ -840,7 +840,7 @@ void main() {{
 		ctx.writeBufferF32(0, i64(ctx.globalIdX) * 4, s * f32(ctx.globalIdX + 1));
 	}});
 
-	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits(textureRowPitchAlignment = 16)));
 	try {{
 		MetalGpuBackend mtl = MetalGpuBackend.create();
 		GpuDevice mtlDev = GpuDevice.create(mtl, mtl.adapterInfo());

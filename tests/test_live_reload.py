@@ -6,6 +6,7 @@ From the repository root:
 
 import time
 import unittest
+import unittest.mock
 
 from btrc import live
 from test_build import Workspace
@@ -82,6 +83,76 @@ class LiveReload(unittest.TestCase):
             with self.subTest(edit=edit):
                 self.assertEqual(CLOSED.count(old), 1)
                 self.assertEqual(self.shown(CLOSED.replace(old, new)), (False, "4\n5\n"))
+
+    def test_an_edit_of_the_main_module_starts_the_program_again(self):
+        session, before = self.edited(COUNTED % 1, COUNTED % 2, "while (version() == 1) { }",
+                                      "Console.print(version());", "while (version() == 2) { }")
+        program = session.package / "Program.btrc"
+        program.write_text(program.read_text().replace("Console.print(version());", "Console.print(version() + 5);"))
+        self.assertEqual(session.poll(), (True, []))
+        self.assertNotEqual(session.proc.pid, before)
+        self.assertEqual(session.poll(), (False, []))
+        (session.package / "LiveMod.btrc").write_text(COUNTED % 3)
+        self.assertEqual(session.poll(), (True, []))
+        self.assertEqual(session.proc.wait(timeout=60), 0)
+        self.assertEqual(session.stop(), ("7\n", ""))
+
+    def test_an_edit_while_the_program_starts_again(self):
+        """It is one after that start, and the next look finds it."""
+        session, before = self.edited(COUNTED % 1, COUNTED % 2, "while (version() < 4) { }",
+                                      "Console.print(version());")
+        module, built = session.package / "LiveMod.btrc", session.built
+
+        def saved(profile: str):
+            made = built(profile)
+            if profile == "live":
+                module.write_text(COUNTED.replace("i64 n", "i32 n") % 4)
+            return made
+
+        session.built = saved
+        module.write_text(COUNTED.replace("i64 n", "i32 n") % 3)
+        self.assertEqual(session.poll(), (True, []))
+        self.assertNotEqual(session.proc.pid, before)
+        session.built = built
+        self.assertEqual(session.poll(), (True, []))
+        self.assertEqual(session.proc.wait(timeout=60), 0)
+        self.assertEqual(session.stop(), ("4\n", ""))
+
+    def test_an_edit_in_a_package_that_the_program_uses(self):
+        ws = Workspace(self, "Gallery")
+        shapes = ws.package.parent / "Shapes" / "Turn.btrc"
+        shapes.write_text("public i64 turn() { return 1; }\n")
+        ws.main("Console.print(turn());", "while (turn() == 1) { }", "Console.print(turn());",
+                before="import Shapes.Turn;\n\n")
+        session = live.LiveSession(ws.package, ws.store, ws.language)
+        self.addCleanup(session.stop)
+        self.assertEqual(session.start(), [])
+        before = session.proc.pid
+        for text, said in (("return 2", (False, ["error"])), ("return 2;", (True, []))):  # the first misses a `;`
+            shapes.write_text(f"public i64 turn() {{ {text} }}\n")
+            reloaded, errors = session.poll()
+            self.assertEqual((reloaded, ["error"] * bool(errors)), said)
+            self.assertEqual(session.poll(), (False, []))
+        self.assertEqual((session.proc.wait(timeout=60), session.proc.pid), (0, before))
+        self.assertEqual(session.stop(), ("1\n2\n", ""))
+
+    def test_what_is_printed_to_a_file_before_the_program_ends(self):
+        """A restart ends the program from outside, so nothing may still wait in its memory by then."""
+        ws = Workspace(self, "Gallery")
+        ws.main('Console.print("one");', "while (true) { }")
+        session = live.LiveSession(ws.package, ws.store, ws.language)
+        out = ws.root / "out.txt"
+        with out.open("w") as file:
+            real = live.subprocess.Popen
+            with unittest.mock.patch.object(live.subprocess, "Popen", lambda *args, **kinds: real(
+                    *args, **{**kinds, "stdout": file})):
+                self.assertEqual(session.start(capture=False), [])
+        for _ in range(200):
+            if out.read_text():
+                break
+            time.sleep(0.05)
+        session.stop()
+        self.assertEqual(out.read_text(), "one\n")
 
     def test_a_function_that_starts_to_throw(self):
         """A loop from an earlier patch still sees the error of what it calls."""

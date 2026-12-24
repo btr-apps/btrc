@@ -20,24 +20,24 @@ const u32 VK_MEMORY_PLAIN_FLAGS = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMOR
 
 /// Memory that the driver gave. `mapped` is all of it, or null if the CPU can't reach it.
 struct VkMemoryBlock {
-	VkDeviceMemory memory;
-	ForeignWriteView? mapped;
+	const VkDeviceMemory memory;
+	const ForeignWriteView? mapped;
 }
 
 /// Where a buffer or an image lies: from `offset` on in the block.
 struct VkPlace {
-	GpuPlacement placement;
-	VkMemoryBlock block;
+	const GpuPlacement placement;
+	const VkMemoryBlock block;
 	// The properties of its memory type.
-	u32 flags;
+	const u32 flags;
 
 	@inline @realtime i64 offset { get => self.placement.offset; }
 }
 
 /// The properties of each memory type of a device, and the size of the heap that it takes from.
-class VkMemoryTypes {
-	Vector<u32> flags;
-	Vector<i64> heapBytes;
+struct VkMemoryTypes {
+	const Vector<u32> flags;
+	const Vector<i64> heapBytes;
 
 	VkMemoryTypes(VkPhysicalDeviceMemoryProperties told) {
 		self.flags = Vector<u32>();

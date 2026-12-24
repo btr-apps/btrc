@@ -27,10 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from ptx_text import verify_ptx_files  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
-    verify_cuda_syntax,
     verify_dxil_files,
     verify_metal_live,
     verify_spirv,
@@ -122,7 +122,7 @@ void main() {
 		&& metalResourceState(GpuResourceState.RenderTarget) == 3
 		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
 		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& cudaBe.shaderTarget == "cuda" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
+		&& cudaBe.shaderTarget == "ptx" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
 		&& metalBe.shaderTarget == "metal" && metalBe.supportsGraphics && metalBe.supportsReadback;
 
 	Console.print(fmtOk && pitchOk && backendOk);
@@ -869,11 +869,10 @@ void main() {
             (cu_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
-            r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="cuda")
+            r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="ptx")
             self.assertEqual(r_cu.diagnostics, [], r_cu.diagnostics)
-            cu_out = next(p for p in r_cu.outputs if Path(p).stem == "Library.GPU.ComputeKernels")
-            self.assertNotIn("__syncthreads", Path(cu_out).read_text())
-            verify_cuda_syntax(cu_out)
+            for each in verify_ptx_files(r_cu.outputs).values():
+                self.assertNotIn("bar.sync", each["used"])
 
             user_pkg = td / "UserShader"
             user_pkg.mkdir()
@@ -886,7 +885,7 @@ void main() {
                 "\tdst[i] = acesToneMapRgba(src[i], exp);\n"
                 "}\n"
             )
-            for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
                 with self.subTest(cross_pkg=tgt):
                     r_u = build(user_pkg, td / "store_user", jobs=2, target=tgt)
                     self.assertEqual(r_u.diagnostics, [], r_u.diagnostics)
