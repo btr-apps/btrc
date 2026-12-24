@@ -507,6 +507,7 @@ class TlsWireCodec {
 		Vector<TlsSignatureScheme> certSigs = Vector<TlsSignatureScheme>();
 		Vector<string> alpn = Vector<string>();
 		Vector<(TlsNamedGroup, MemoryRange<u8>)> shares = Vector<(TlsNamedGroup, MemoryRange<u8>)>();
+		i64 keyShareCount = 0;
 		MemoryRange<u8>? cookie = null;
 		bool offeredStatusReq = false;
 		bool sawGroups = false;
@@ -628,6 +629,7 @@ class TlsWireCodec {
 						throw TlsError("duplicate named group in ClientHello key_share", TlsAlertDescription.IllegalParameter);
 					}
 					seenShareGroups.push(gWire);
+					keyShareCount += 1;
 					TlsNamedGroup? ng = tlsNamedGroupFromWire(gWire);
 					if (ng != null) {
 						if (pubLen != tlsNamedGroupPublicKeyBytes(ng)) {
@@ -651,7 +653,7 @@ class TlsWireCodec {
 		if (tls13 && (!sawGroups || !sawSigs)) {
 			throw TlsError("TLS 1.3 ClientHello missing supported_groups or signature_algorithms", TlsAlertDescription.MissingExtension);
 		}
-		return ParsedClientHello(sid, suites, sni, tls13, groups, sigs, certSigs, alpn, shares, cookie, offeredStatusReq);
+		return ParsedClientHello(sid, suites, sni, tls13, groups, sigs, certSigs, alpn, shares, keyShareCount, cookie, offeredStatusReq);
 	}
 
 	/// Builds a framed RFC 8446 `ServerHello` or `HelloRetryRequest`.

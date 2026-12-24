@@ -1,7 +1,5 @@
 //! Transport: portable byte-stream transport abstraction (`ITransport`) and in-process `MemoryTransport`.
 
-import Library.Core.Bytes.Bytes;
-
 /// Bidirectional byte-stream transport implemented by `TcpStream`, `TlsStream`, and `MemoryTransport`.
 public interface ITransport {
 	/// Reads up to `buffer.length` bytes, returning `0` on clean EOF.

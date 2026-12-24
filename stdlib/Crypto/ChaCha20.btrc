@@ -308,7 +308,7 @@ public class ChaCha20Poly1305 {
 
 	/// Encrypts `plaintext` with `aad`, returning `ciphertext || tag`.
 	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + CHACHA_TAG_BYTES);
 		ChaCha20Poly1305.sealInto(key, nonce, plaintext, aad, out);
 		return out;
 	}
@@ -321,10 +321,10 @@ public class ChaCha20Poly1305 {
 
 	/// Verifies and decrypts `ciphertextAndTag` with `aad`, throwing `AuthenticationError` with zero leak on failure.
 	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
-		if (ciphertextAndTag.length < 16) {
+		if (ciphertextAndTag.length < CHACHA_TAG_BYTES) {
 			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
 		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - 16);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - CHACHA_TAG_BYTES);
 		ChaCha20Poly1305.openInto(key, nonce, ciphertextAndTag, aad, out);
 		return out;
 	}
@@ -333,15 +333,15 @@ public class ChaCha20Poly1305 {
 /// XChaCha20-Poly1305 extended-nonce AEAD (32-byte key, 24-byte nonce, 16-byte tag).
 public class XChaCha20Poly1305 {
 	private static (MemoryRange<u8>, MemoryRange<u8>) deriveSubkeyNonce(MemoryRange<u8> key, MemoryRange<u8> nonce24) {
-		if (key.length != 32) {
+		if (key.length != CHACHA_KEY_BYTES) {
 			throw InvalidKeyError("XChaCha20Poly1305 key must be 32 bytes");
 		}
-		if (nonce24.length != 24) {
+		if (nonce24.length != XCHACHA_NONCE_BYTES) {
 			throw InvalidKeyError("XChaCha20Poly1305 nonce must be 24 bytes");
 		}
-		MemoryRange<u8> subkey = ChaCha20.hChaCha20(key, nonce24.slice(0, 16));
-		MemoryRange<u8> subNonce = MemoryRange.allocate<u8>(12);
-		subNonce.copyRange(4, nonce24, 16, 8);
+		MemoryRange<u8> subkey = ChaCha20.hChaCha20(key, nonce24.slice(0, CHACHA_TAG_BYTES));
+		MemoryRange<u8> subNonce = MemoryRange.allocate<u8>(CHACHA_NONCE_BYTES);
+		subNonce.copyRange(4, nonce24, CHACHA_TAG_BYTES, 8);
 		return (subkey, subNonce);
 	}
 
@@ -358,7 +358,7 @@ public class XChaCha20Poly1305 {
 
 	/// Encrypts `plaintext` with `aad` using a 24-byte nonce, returning `ciphertext || tag`.
 	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + CHACHA_TAG_BYTES);
 		XChaCha20Poly1305.sealInto(key, nonce24, plaintext, aad, out);
 		return out;
 	}
@@ -376,10 +376,10 @@ public class XChaCha20Poly1305 {
 
 	/// Verifies and decrypts `ciphertextAndTag` using a 24-byte nonce, throwing `AuthenticationError` on tamper.
 	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
-		if (ciphertextAndTag.length < 16) {
+		if (ciphertextAndTag.length < CHACHA_TAG_BYTES) {
 			throw AuthenticationError("ciphertext shorter than 16-byte tag");
 		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - 16);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - CHACHA_TAG_BYTES);
 		XChaCha20Poly1305.openInto(key, nonce24, ciphertextAndTag, aad, out);
 		return out;
 	}

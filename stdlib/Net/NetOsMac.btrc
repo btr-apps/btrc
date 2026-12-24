@@ -1,36 +1,41 @@
 //! NetOsMac: macOS native `Security.framework` system anchor extraction and `Foundation.NSHost` OS DNS resolver.
 
 import Library.Net.NetOsAppleCommon;
+import Library.Net.RawApplePool;
 import Library.Net.RawMacTrustAndDns;
 import Library.Net.TlsKeySchedule;
+
+void collectMacSystemAnchorsInPool(Vector<MemoryRange<u8>> out) {
+	SecRef? anchors = SecTrustCopyAnchorCertificates();
+	if (anchors == null) {
+		return;
+	}
+	u64 count = NSArray_count(anchors);
+	for (u64 i = 0; i < count; i += 1) {
+		SecRef? certRef = NSArray_objectAtIndex(anchors, i);
+		if (certRef == null) {
+			continue;
+		}
+		SecRef dataRef = SecCertificateCopyData(certRef);
+		u64 byteLen = NSData_length(dataRef);
+		if (byteLen == 0) {
+			continue;
+		}
+		MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(byteLen));
+		NSData_getBytes_length(dataRef, der);
+		out.push(der);
+	}
+}
 
 /// Extracts DER-encoded system root CA certificates from macOS `SecTrustCopyAnchorCertificates`.
 Vector<MemoryRange<u8>> macSystemAnchorDers() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	PoolRef? pool = applePushAutoreleasePool();
 	try {
-		SecRef? anchors = SecTrustCopyAnchorCertificates();
-		if (anchors == null) {
-			return out;
-		}
-		u64 count = NSArray_count(anchors);
-		for (u64 i = 0; i < count; i += 1) {
-			SecRef? certRef = NSArray_objectAtIndex(anchors, i);
-			if (certRef == null) {
-				continue;
-			}
-			SecRef? dataRef = SecCertificateCopyData(certRef);
-			if (dataRef == null) {
-				continue;
-			}
-			u64 byteLen = NSData_length(dataRef);
-			if (byteLen == 0) {
-				continue;
-			}
-			MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(byteLen));
-			NSData_getBytes_length(dataRef, der);
-			out.push(der);
-		}
-	} catch (IError ignored) {}
+		collectMacSystemAnchorsInPool(out);
+	} catch (IError ignored) {} finally {
+		appleDrainAutoreleasePool(pool);
+	}
 	return out;
 }
 
@@ -39,33 +44,40 @@ ICertificateVerifier? macDefaultCertVerifier() {
 	return appleDefaultCertVerifier();
 }
 
+void collectMacHostIpsInPool(string host, Vector<string> out) {
+	SecRef? cfName = CFStringCreateWithCString(null, host, kCFStringEncodingUTF8());
+	if (cfName == null) {
+		return;
+	}
+	SecRef? hostObj = NSHost_hostWithName(cfName);
+	if (hostObj == null) {
+		return;
+	}
+	SecRef? addrs = NSHost_addresses(hostObj);
+	if (addrs == null) {
+		return;
+	}
+	u64 count = NSArray_count(addrs);
+	for (u64 i = 0; i < count; i += 1) {
+		SecRef? item = NSArray_objectAtIndex(addrs, i);
+		if (item == null) {
+			continue;
+		}
+		string? ipStr = NSString_UTF8String(item);
+		if (ipStr != null && !ipStr.isEmpty && !out.contains(ipStr)) {
+			out.push(ipStr);
+		}
+	}
+}
+
 /// Resolves `host` via macOS `NSHost` (mDNSResponder, split-DNS, VPNs, `/etc/hosts`, IPv4 and IPv6).
 Vector<string> macResolveHostIps(string host) {
 	Vector<string> out = Vector<string>();
+	PoolRef? pool = applePushAutoreleasePool();
 	try {
-		SecRef? nsName = NSString_stringWithUTF8String(host);
-		if (nsName == null) {
-			return out;
-		}
-		SecRef? hostObj = NSHost_hostWithName(nsName);
-		if (hostObj == null) {
-			return out;
-		}
-		SecRef? addrs = NSHost_addresses(hostObj);
-		if (addrs == null) {
-			return out;
-		}
-		u64 count = NSArray_count(addrs);
-		for (u64 i = 0; i < count; i += 1) {
-			SecRef? item = NSArray_objectAtIndex(addrs, i);
-			if (item == null) {
-				continue;
-			}
-			string? ipStr = NSString_UTF8String(item);
-			if (ipStr != null && !ipStr.isEmpty && !out.contains(ipStr)) {
-				out.push(ipStr);
-			}
-		}
-	} catch (IError ignored) {}
+		collectMacHostIpsInPool(host, out);
+	} catch (IError ignored) {} finally {
+		appleDrainAutoreleasePool(pool);
+	}
 	return out;
 }

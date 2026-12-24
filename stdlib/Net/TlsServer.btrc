@@ -271,7 +271,7 @@ public class TlsServer {
 			if (gotCookie == null || !ConstantTime.equals(gotCookie, hrrCookie)) {
 				throw TlsError("missing or invalid cookie in second ClientHello", TlsAlertDescription.IllegalParameter);
 			}
-			if (ch2.keyShares.length != 1) {
+			if (ch2.keyShareCount != 1 || ch2.keyShares.length != 1) {
 				throw TlsError("second ClientHello after HRR must contain exactly 1 key_share", TlsAlertDescription.IllegalParameter);
 			}
 			clientShare = TlsServer.findShare(ch2.keyShares, chosenGroup);

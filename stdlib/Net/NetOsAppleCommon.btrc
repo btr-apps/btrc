@@ -2,21 +2,40 @@
 
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
+import Library.Net.RawApplePool;
 import Library.Net.RawAppleTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
+
+/// Unix timestamp of Apple's `CFAbsoluteTime` epoch (`2001-01-01T00:00:00Z`).
+const i64 APPLE_CF_EPOCH_UNIX_OFFSET = 978307200;
+
+/// Pushes a thread-local `NSAutoreleasePool` so Foundation/Security temporaries drain deterministically on worker threads.
+PoolRef? applePushAutoreleasePool() {
+	PoolClass? cls = objc_lookUpClass("NSAutoreleasePool");
+	if (cls == null) {
+		return null;
+	}
+	PoolRef? raw = class_createInstance(cls, 0);
+	if (raw == null) {
+		return null;
+	}
+	return NSDate_init(raw);
+}
+
+/// Drains and releases an `NSAutoreleasePool` previously pushed by `applePushAutoreleasePool`.
+void appleDrainAutoreleasePool(PoolRef? pool) {
+	if (pool != null) {
+		NSAutoreleasePool_drain(pool);
+	}
+}
 
 /// Native Apple `Security.framework` certificate verifier (`SecTrustCreateWithCertificates` + `SecTrustEvaluateWithError`).
 /// Evaluates certificate chains against the OS Keychain trust store (including enterprise/admin roots on macOS and system roots on iOS/iPadOS).
 public class AppleSecTrustVerifier implements ICertificateVerifier {
 	public AppleSecTrustVerifier() {}
 
-	/// Verifies `certChainDer` (`[0]` = leaf) using Apple `SecPolicyCreateSSL` and `SecTrustEvaluateWithError`.
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (certChainDer.isEmpty) {
-			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
-		}
-		X509Certificate leaf = X509Certificate.parseDer(certChainDer[0]);
+	private static void evaluateTrustInPool(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds, bool requireServerAuth) {
 		SecRef? certArr = NSMutableArray_arrayWithCapacity(u64(certChainDer.length));
 		if (certArr == null) {
 			throw TlsCertificateError("failed to allocate Apple certificate array", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.InternalError);
@@ -32,11 +51,14 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 			}
 			NSMutableArray_addObject(certArr, secCert);
 		}
-		SecRef? hostCf = serverName.isEmpty ? null : CFStringCreateWithCString(null, serverName, kCFStringEncodingUTF8());
-		SecRef? policy = SecPolicyCreateSSL(requireServerAuth && !requireClientAuth, hostCf);
-		if (policy == null) {
-			throw TlsCertificateError("failed to create Apple SSL trust policy", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.InternalError);
+		SecRef? hostCf = null;
+		if (!serverName.isEmpty) {
+			hostCf = CFStringCreateWithCString(null, serverName, kCFStringEncodingUTF8());
+			if (hostCf == null) {
+				throw TlsCertificateError("failed to encode serverName as CFString", X509VerifyStatus.HostnameMismatch, TlsAlertDescription.BadCertificate);
+			}
 		}
+		SecRef policy = SecPolicyCreateSSL(requireServerAuth, hostCf);
 		SecRef? trust = null;
 		try {
 			trust = SecTrustCreateWithCertificates(certArr, policy);
@@ -46,9 +68,58 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 		if (trust == null) {
 			throw TlsCertificateError("SecTrustCreateWithCertificates returned null", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.BadCertificate);
 		}
+		if (nowUnixSeconds != null) {
+			f64 cfAbsTime = f64(nowUnixSeconds - APPLE_CF_EPOCH_UNIX_OFFSET);
+			SecRef? verifyDate = CFDateCreate(null, cfAbsTime);
+			if (verifyDate == null) {
+				throw TlsCertificateError("failed to allocate CFDate for SecTrustSetVerifyDate", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.InternalError);
+			}
+			try {
+				SecTrustSetVerifyDate(trust, verifyDate);
+			} catch (PlatformError e) {
+				throw TlsCertificateError(f"SecTrustSetVerifyDate failed: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.InternalError);
+			}
+		}
 		var (trusted, _) = SecTrustEvaluateWithError(trust);
 		if (!trusted) {
 			throw TlsCertificateError("Apple Security SecTrust evaluation rejected certificate chain", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.UnknownCa);
+		}
+	}
+
+	private static X509Certificate parseLeafStrict(MemoryRange<u8> der) {
+		try {
+			return X509Certificate.parseDer(der);
+		} catch (FormatError e) {
+			throw TlsCertificateError(f"malformed leaf X.509 certificate: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+		} catch (InvalidKeyError e) {
+			throw TlsCertificateError(f"invalid leaf X.509 public key: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+		} catch (InvalidArgumentError e) {
+			throw TlsCertificateError(f"invalid leaf X.509 field: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+		}
+	}
+
+	/// Verifies `certChainDer` (`[0]` = leaf) using Apple `SecPolicyCreateSSL`, `SecTrustSetVerifyDate`, and `SecTrustEvaluateWithError`.
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (certChainDer.isEmpty) {
+			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
+		}
+		if (!serverName.isEmpty) {
+			MemoryRange<u8> snBytes = serverName.toBytes();
+			for (i64 i = 0; i < snBytes.length; i += 1) {
+				if (snBytes[i] == 0) {
+					throw TlsCertificateError("serverName contains embedded NUL byte", X509VerifyStatus.HostnameMismatch, TlsAlertDescription.BadCertificate);
+				}
+			}
+		}
+		X509Certificate leaf = AppleSecTrustVerifier.parseLeafStrict(certChainDer[0]);
+		if (requireServerAuth && requireClientAuth && !leaf.allowsClientAuth()) {
+			throw TlsCertificateError("leaf certificate ExtendedKeyUsage does not allow clientAuth", X509VerifyStatus.ExtendedKeyUsageViolation, TlsAlertDescription.BadCertificate);
+		}
+		PoolRef? pool = applePushAutoreleasePool();
+		try {
+			AppleSecTrustVerifier.evaluateTrustInPool(certChainDer, serverName, nowUnixSeconds, requireServerAuth);
+		} finally {
+			appleDrainAutoreleasePool(pool);
 		}
 		return leaf;
 	}

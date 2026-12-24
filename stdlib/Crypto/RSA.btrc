@@ -90,12 +90,46 @@ public class RSAPrivateKey {
 	/// Creates an RSA private key with PKCS#1 CRT factors `(p, q, dP, dQ, qInv)` for ~4x faster signing with Bellcore verification.
 	public static RSAPrivateKey fromCrt(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		RSAPrivateKey key = RSAPrivateKey(n, e, d);
-		if (p.isOdd && q.isOdd && p * q == n && !dP.isZero && dP < p && !dQ.isZero && dQ < q && !qInv.isZero && qInv < p && q.modMul(qInv, p) == BigInt.one()) {
-			key.crtP = p + BigInt.zero();
-			key.crtQ = q + BigInt.zero();
-			key.crtDp = dP + BigInt.zero();
-			key.crtDq = dQ + BigInt.zero();
-			key.crtQInv = qInv + BigInt.zero();
+		BigInt one = BigInt.one();
+		BigInt? prod = null;
+		BigInt? pm1 = null;
+		BigInt? qm1 = null;
+		BigInt? dpe = null;
+		BigInt? dqe = null;
+		BigInt? remDp = null;
+		BigInt? remDq = null;
+		BigInt? chkQInv = null;
+		try {
+			if (p > one && q > one && p != q && p.isOdd && q.isOdd) {
+				prod = p * q;
+				if (prod == n) {
+					pm1 = p - one;
+					qm1 = q - one;
+					if (!dP.isZero && dP < pm1 && !dQ.isZero && dQ < qm1 && !qInv.isZero && qInv < p) {
+						dpe = dP * e;
+						dqe = dQ * e;
+						remDp = dpe % pm1;
+						remDq = dqe % qm1;
+						chkQInv = q.modMul(qInv, p);
+						if (remDp == one && remDq == one && chkQInv == one) {
+							key.crtP = p + BigInt.zero();
+							key.crtQ = q + BigInt.zero();
+							key.crtDp = dP + BigInt.zero();
+							key.crtDq = dQ + BigInt.zero();
+							key.crtQInv = qInv + BigInt.zero();
+						}
+					}
+				}
+			}
+		} finally {
+			prod?.wipeWithFence(key.wipeFence);
+			pm1?.wipeWithFence(key.wipeFence);
+			qm1?.wipeWithFence(key.wipeFence);
+			dpe?.wipeWithFence(key.wipeFence);
+			dqe?.wipeWithFence(key.wipeFence);
+			remDp?.wipeWithFence(key.wipeFence);
+			remDq?.wipeWithFence(key.wipeFence);
+			chkQInv?.wipeWithFence(key.wipeFence);
 		}
 		return key;
 	}
@@ -139,24 +173,60 @@ public class RSAPrivateKey {
 		BigInt? dQ = self.crtDq;
 		BigInt? qInv = self.crtQInv;
 		if (p != null && q != null && dP != null && dQ != null && qInv != null) {
-			BigInt mp = msgInt % p;
-			BigInt mq = msgInt % q;
-			BigInt m1 = mp.modPowConstantTime(dP, p, p.bitLength);
-			BigInt m2 = mq.modPowConstantTime(dQ, q, q.bitLength);
-			BigInt diff = m1.modSub(m2 % p, p);
-			BigInt h = diff.modMulConstantTime(qInv, p);
+			BigInt? mp = null;
+			BigInt? mq = null;
+			BigInt? m1 = null;
+			BigInt? m2 = null;
+			BigInt? m2ModP = null;
+			BigInt? h = null;
+			BigInt? hq = null;
+			BigInt? cand = null;
 			try {
-				BigInt s = m2 + h * q;
-				if (s < self.modulus && s.modPow(self.exponent, self.modulus) == msgInt) {
-					return s;
+				mp = msgInt.limbCount <= p.limbCount * 2 ? msgInt.modReduceConstantTime(p) : msgInt % p;
+				mq = msgInt.limbCount <= q.limbCount * 2 ? msgInt.modReduceConstantTime(q) : msgInt % q;
+				m1 = mp.modPowConstantTime(dP, p, p.bitLength);
+				m2 = mq.modPowConstantTime(dQ, q, q.bitLength);
+				BigInt m2ForP = m2;
+				if (m2.limbCount > p.limbCount * 2) {
+					m2ModP = m2 % p;
+					m2ForP = m2ModP;
+				}
+				MontgomeryContext pCtx = MontgomeryContext(p);
+				MemoryRange<u32> mm1 = pCtx.toMontDoubleWidth(m1);
+				MemoryRange<u32> mm2 = pCtx.toMontDoubleWidth(m2ForP);
+				MemoryRange<u32> mqInv = pCtx.toMontDoubleWidth(qInv);
+				MemoryRange<u32> mDiff = MemoryRange.allocate<u32>(pCtx.n);
+				MemoryRange<u32> mh = MemoryRange.allocate<u32>(pCtx.n);
+				try {
+					pCtx.subInto(mm1, mm2, mDiff);
+					pCtx.mulInto(mDiff, mqInv, mh);
+					h = pCtx.fromMont(mh);
+				} finally {
+					ConstantTime.wipeU32WithFence(mm1, self.wipeFence);
+					ConstantTime.wipeU32WithFence(mm2, self.wipeFence);
+					ConstantTime.wipeU32WithFence(mqInv, self.wipeFence);
+					ConstantTime.wipeU32WithFence(mDiff, self.wipeFence);
+					ConstantTime.wipeU32WithFence(mh, self.wipeFence);
+					pCtx.wipeScratch();
+				}
+				if (h != null) {
+					hq = h * q;
+					cand = m2 + hq;
+					if (cand < self.modulus && cand.modPow(self.exponent, self.modulus) == msgInt) {
+						BigInt verified = cand;
+						cand = null;
+						return verified;
+					}
 				}
 			} finally {
-				mp.wipe();
-				mq.wipe();
-				m1.wipe();
-				m2.wipe();
-				diff.wipe();
-				h.wipe();
+				mp?.wipeWithFence(self.wipeFence);
+				mq?.wipeWithFence(self.wipeFence);
+				m1?.wipeWithFence(self.wipeFence);
+				m2?.wipeWithFence(self.wipeFence);
+				m2ModP?.wipeWithFence(self.wipeFence);
+				h?.wipeWithFence(self.wipeFence);
+				hq?.wipeWithFence(self.wipeFence);
+				cand?.wipeWithFence(self.wipeFence);
 			}
 		}
 		return msgInt.modPowConstantTime(self.d, self.modulus, self.modulus.bitLength);

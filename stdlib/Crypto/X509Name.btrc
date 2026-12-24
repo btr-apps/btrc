@@ -2,7 +2,6 @@
 
 import Library.Core.Bytes.{Ascii, Hex};
 import Library.Crypto.Asn1;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.X509Oids;
 
 const u8 X509_GN_DNS_TAG = 0x82;
@@ -284,7 +283,7 @@ class X509NameUtil {
 				u8 vt = pair[1].tag;
 				if (vt == ASN1_TAG_UTF8_STRING || vt == ASN1_TAG_PRINTABLE_STRING || vt == ASN1_TAG_IA5_STRING || vt == ASN1_TAG_TELETEX_STRING || vt == ASN1_TAG_BMP_STRING || vt == ASN1_TAG_UNIVERSAL_STRING) {
 					string txt = pair[1].asTextString();
-					if (oid == X509Oids.commonName() && cn.isEmpty) {
+					if (oid == oidCommonName() && cn.isEmpty) {
 						cn = txt;
 					}
 					string nv = X509NameUtil.normalizeDnValue(txt);

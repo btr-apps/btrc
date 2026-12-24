@@ -237,6 +237,9 @@ public class X509Certificate {
 		idx += 1;
 		Asn1Element subjectElem = tbs[idx];
 		var (canonSubject, subjectCn) = X509NameUtil.parseCanonicalNameAndCn(subjectElem);
+		if (outerAlg == X509SignatureAlgorithm.UnsupportedLegacy && canonSubject != canonIssuer) {
+			throw FormatError("unsupported legacy signature algorithm allowed only on self-signed trust anchors");
+		}
 		idx += 1;
 		X509PublicKey pubKey = parseX509Spki(tbs[idx]);
 		idx += 1;
@@ -310,7 +313,7 @@ public class X509Certificate {
 					} else {
 						extVal = ef[1].asOctetString();
 					}
-					if (extOidStr == X509Oids.extBasicConstraints()) {
+					if (extOidStr == oidExtBasicConstraints()) {
 						hasBc = true;
 						Asn1Element bcSeq = Asn1.parseExact(extVal);
 						bcSeq.expectTag(ASN1_TAG_SEQUENCE);
@@ -330,7 +333,7 @@ public class X509Certificate {
 							}
 							pathLen = bcItems[1].asNonNegativeI64();
 						}
-					} else if (extOidStr == X509Oids.extKeyUsage()) {
+					} else if (extOidStr == oidExtKeyUsage()) {
 						hasKu = true;
 						Asn1Element kuBit = Asn1.parseExact(extVal);
 						var (unused, payload) = kuBit.asBitStringRaw();
@@ -339,7 +342,7 @@ public class X509Certificate {
 						}
 						kuDigSig = X509Certificate.bitStringHasBit(payload, unused, X509_KEY_USAGE_DIGITAL_SIG_BIT);
 						kuCertSign = X509Certificate.bitStringHasBit(payload, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
-					} else if (extOidStr == X509Oids.extExtendedKeyUsage()) {
+					} else if (extOidStr == oidExtExtendedKeyUsage()) {
 						hasEku = true;
 						Asn1Element ekuSeq = Asn1.parseExact(extVal);
 						ekuSeq.expectTag(ASN1_TAG_SEQUENCE);
@@ -350,7 +353,7 @@ public class X509Certificate {
 						for ekuItem in ekuItems {
 							ekus.push(ekuItem.asOidString());
 						}
-					} else if (extOidStr == X509Oids.extSubjectAltName()) {
+					} else if (extOidStr == oidExtSubjectAltName()) {
 						hasSan = true;
 						Asn1Element sanSeq = Asn1.parseExact(extVal);
 						sanSeq.expectTag(ASN1_TAG_SEQUENCE);
@@ -375,10 +378,10 @@ public class X509Certificate {
 								sanOther.push(gn.tag);
 							}
 						}
-					} else if (extOidStr == X509Oids.extSubjectKeyId()) {
+					} else if (extOidStr == oidExtSubjectKeyId()) {
 						Asn1Element skiElem = Asn1.parseExact(extVal);
 						ski = skiElem.asOctetString();
-					} else if (extOidStr == X509Oids.extAuthorityKeyId()) {
+					} else if (extOidStr == oidExtAuthorityKeyId()) {
 						Asn1Element akiSeq = Asn1.parseExact(extVal);
 						akiSeq.expectTag(ASN1_TAG_SEQUENCE);
 						for aChild in akiSeq.children() {
@@ -387,7 +390,7 @@ public class X509Certificate {
 								break;
 							}
 						}
-					} else if (extOidStr == X509Oids.extNameConstraints()) {
+					} else if (extOidStr == oidExtNameConstraints()) {
 						nc = X509NameConstraints.parseDer(extVal);
 					} else if (critical && unsupportedCritOid.isEmpty) {
 						unsupportedCritOid = extOidStr;
@@ -439,12 +442,12 @@ public class X509Certificate {
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {
-		return self.auxRejectOids.contains(X509Oids.ekuServerAuth()) || self.auxRejectOids.contains(X509Oids.ekuAny());
+		return self.auxRejectOids.contains(oidEkuServerAuth()) || self.auxRejectOids.contains(oidEkuAny());
 	}
 
 	/// Whether this certificate explicitly rejects `clientAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForClientAuth() {
-		return self.auxRejectOids.contains(X509Oids.ekuClientAuth()) || self.auxRejectOids.contains(X509Oids.ekuAny());
+		return self.auxRejectOids.contains(oidEkuClientAuth()) || self.auxRejectOids.contains(oidEkuAny());
 	}
 
 	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
@@ -452,13 +455,13 @@ public class X509Certificate {
 		if (self.isDistrustedForServerAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(X509Oids.ekuServerAuth()) && !self.auxTrustOids.contains(X509Oids.ekuAny())) {
+		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(oidEkuServerAuth()) && !self.auxTrustOids.contains(oidEkuAny())) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
 			return true;
 		}
-		return self.extendedKeyUsages.contains(X509Oids.ekuServerAuth()) || self.extendedKeyUsages.contains(X509Oids.ekuAny());
+		return self.extendedKeyUsages.contains(oidEkuServerAuth()) || self.extendedKeyUsages.contains(oidEkuAny());
 	}
 
 	/// Whether this certificate permits TLS client authentication (`clientAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
@@ -466,13 +469,13 @@ public class X509Certificate {
 		if (self.isDistrustedForClientAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(X509Oids.ekuClientAuth()) && !self.auxTrustOids.contains(X509Oids.ekuAny())) {
+		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(oidEkuClientAuth()) && !self.auxTrustOids.contains(oidEkuAny())) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
 			return true;
 		}
-		return self.extendedKeyUsages.contains(X509Oids.ekuClientAuth()) || self.extendedKeyUsages.contains(X509Oids.ekuAny());
+		return self.extendedKeyUsages.contains(oidEkuClientAuth()) || self.extendedKeyUsages.contains(oidEkuAny());
 	}
 
 	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher.

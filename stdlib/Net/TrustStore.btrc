@@ -4,6 +4,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
+import Library.Crypto.X509Key;
 import Library.Net.NetOsHooks;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
@@ -263,10 +264,23 @@ public class TrustStore implements ICertificateVerifier {
 			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
 		}
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDer.length);
-		for der in certChainDer {
+		for (i64 i = 0; i < certChainDer.length; i += 1) {
+			MemoryRange<u8> der = certChainDer[i];
 			try {
 				chain.push(X509Certificate.parseDer(der));
 			} catch (FormatError e) {
+				if (i > 0) {
+					bool skippedLegacyRoot = false;
+					try {
+						X509Certificate legacy = X509Certificate.parseDer(der, true);
+						if (legacy.isSelfIssued && legacy.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy) {
+							skippedLegacyRoot = true;
+						}
+					} catch (FormatError ignored) {} catch (InvalidKeyError ignored) {} catch (InvalidArgumentError ignored) {}
+					if (skippedLegacyRoot) {
+						continue;
+					}
+				}
 				throw TlsCertificateError(f"malformed X.509 certificate in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
 			} catch (InvalidKeyError e) {
 				throw TlsCertificateError(f"invalid X.509 public key in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);

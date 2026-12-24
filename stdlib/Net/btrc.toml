@@ -307,6 +307,23 @@ name = "SockLen6"
 c-type = "socklen_t"
 
 [[native.bindings]]
+module = "Library.Net.RawApplePool"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_pool"
+conventions-file = "apple_pool.btrd"
+sdk-header = [
+	"objc/runtime.h",
+	"Foundation/NSDate.h",
+	"Foundation/NSAutoreleasePool.h",
+]
+symbols = [
+	"objc_lookUpClass",
+	"class_createInstance",
+	"NSDate.init",
+	"NSAutoreleasePool.drain",
+]
+
+[[native.bindings]]
 module = "Library.Net.RawAppleTrust"
 os = ["macos", "ios", "ipados"]
 conventions = "apple_sec"
@@ -315,8 +332,8 @@ sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFString.h",
 	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFDate.h",
 	"Foundation/NSArray.h",
-	"Foundation/NSData.h",
 	"Security/SecCertificate.h",
 	"Security/SecPolicy.h",
 	"Security/SecTrust.h",
@@ -325,11 +342,13 @@ symbols = [
 	"CFStringCreateWithCString",
 	"kCFStringEncodingUTF8",
 	"CFDataCreate",
+	"CFDateCreate",
 	"NSMutableArray.arrayWithCapacity:",
 	"NSMutableArray.addObject:",
 	"SecCertificateCreateWithData",
 	"SecPolicyCreateSSL",
 	"SecTrustCreateWithCertificates",
+	"SecTrustSetVerifyDate",
 	"SecTrustEvaluateWithError",
 ]
 
@@ -343,6 +362,7 @@ conventions = "apple_sec"
 conventions-file = "apple_sec.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
 	"CoreFoundation/CFData.h",
 	"Foundation/NSArray.h",
 	"Foundation/NSData.h",
@@ -352,6 +372,8 @@ sdk-header = [
 	"Security/SecTrust.h",
 ]
 symbols = [
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
 	"SecTrustCopyAnchorCertificates",
 	"SecCertificateCopyData",
 	"NSArray.count",
@@ -360,7 +382,6 @@ symbols = [
 	"NSData.getBytes:length:",
 	"NSHost.hostWithName:",
 	"NSHost.addresses",
-	"NSString.stringWithUTF8String:",
 	"NSString.UTF8String",
 ]
 

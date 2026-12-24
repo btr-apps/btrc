@@ -97,10 +97,11 @@ class ParsedClientHello {
 	Vector<TlsSignatureScheme> certSigSchemes;
 	Vector<string> alpnProtocols;
 	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares;
+	i64 keyShareCount;
 	MemoryRange<u8>? cookie;
 	bool offeredStatusRequest;
 
-	ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<TlsSignatureScheme> certSigs, Vector<string> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, MemoryRange<u8>? cookie, bool statusReq) {
+	ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<TlsSignatureScheme> certSigs, Vector<string> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, i64 keyShareCount, MemoryRange<u8>? cookie, bool statusReq) {
 		self.legacySessionId = sid;
 		self.cipherSuites = suites;
 		self.serverName = sni;
@@ -110,6 +111,7 @@ class ParsedClientHello {
 		self.certSigSchemes = certSigs;
 		self.alpnProtocols = alpn;
 		self.keyShares = shares;
+		self.keyShareCount = keyShareCount;
 		self.cookie = cookie;
 		self.offeredStatusRequest = statusReq;
 	}

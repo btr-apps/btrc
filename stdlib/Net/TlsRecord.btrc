@@ -598,7 +598,6 @@ class TlsRecordEngine {
 					continue;
 				}
 				if (recType == u8(TlsContentType.ApplicationData)) {
-					self.consecKeyUpdateCount = 0;
 					if (recLen == 0) {
 						emptyAppCount += 1;
 						if (emptyAppCount > TLS_MAX_CONSEC_EMPTY_APP) {
@@ -606,6 +605,7 @@ class TlsRecordEngine {
 						}
 						continue;
 					}
+					self.consecKeyUpdateCount = 0;
 					i64 take = Math.min(buffer.length, recLen);
 					buffer.copyRange(0, self.appRxBuf, 0, take);
 					if (take < recLen) {

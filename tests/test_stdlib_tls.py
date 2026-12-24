@@ -201,12 +201,13 @@ class TestStdlibTls13(unittest.TestCase):
 
     def test_adversarial_memory_transport_tls_and_http_framing(self):
         lines = self._run(
-            ["Library.Core", "Library.Crypto", "Library.Net"],
+            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Core.Bytes.{Bytes, CodecOps, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
 import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, Transport, TrustStore};
+import Library.System.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(5 + body.length);
@@ -486,9 +487,11 @@ void main() {
 			} catch (FormatError e) {
 				stackCapCaught = true;
 			}
-			// OS DNS (macOS NSHost) resolves localhost to IPv4 and IPv6!
+			// OS DNS (macOS NSHost) single-shot resolveAddrs resolves localhost quickly (< 500ms, zero 2s UDP AAAA stall)!
+			i64 dnsT0 = Clock.monotonicMillis();
 			Vector<IPAddr> resolved = Dns.resolveAddrs("localhost");
-			bool dnsOk = resolved.length >= 1;
+			i64 dnsElapsedMs = Clock.monotonicMillis() - dnsT0;
+			bool dnsOk = resolved.length >= 1 && dnsElapsedMs < 500;
 			// Non-blocking TcpStream.connect to closed port fails cleanly without hanging!
 			TcpListener tmpL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			u16 closedPort = 0;

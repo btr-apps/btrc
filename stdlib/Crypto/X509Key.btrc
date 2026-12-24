@@ -21,9 +21,7 @@ const i64 X509_RSA_MIN_BITS = 2048;
 const i64 X509_RSA_MAX_BITS = 8192;
 const i64 X509_RSA_MAX_EXP_BITS = 64;
 const i64 X509_P256_SCALAR_BYTES = 32;
-const i64 X509_P256_PUBKEY_BYTES = 65;
 const i64 X509_P384_SCALAR_BYTES = 48;
-const i64 X509_P384_PUBKEY_BYTES = 97;
 const i64 X509_ED25519_KEY_BYTES = 32;
 const i64 X509_ED25519_SIG_BYTES = 64;
 const i64 X509_PSS_DEFAULT_SALT_LEN = 20;
@@ -62,13 +60,13 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 		parts[1].expectNull();
 	}
 	string oid = parts[0].asOidString();
-	if (oid == X509Oids.sha256()) {
+	if (oid == oidSha256()) {
 		return HashAlgorithm.SHA256;
 	}
-	if (oid == X509Oids.sha384()) {
+	if (oid == oidSha384()) {
 		return HashAlgorithm.SHA384;
 	}
-	if (oid == X509Oids.sha512()) {
+	if (oid == oidSha512()) {
 		return HashAlgorithm.SHA512;
 	}
 	throw FormatError(f"unsupported or weak digest algorithm OID '{oid}'");
@@ -107,7 +105,7 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 			}
 			inner[0].expectTag(ASN1_TAG_SEQUENCE);
 			Vector<Asn1Element> mgfParts = inner[0].children();
-			if (mgfParts.length != 2 || mgfParts[0].asOidString() != X509Oids.mgf1()) {
+			if (mgfParts.length != 2 || mgfParts[0].asOidString() != oidMgf1()) {
 				throw FormatError("RSASSA-PSS maskGenAlgorithm must be id-mgf1 with hash parameter");
 			}
 			mgfHashAlg = parseDigestAlgorithmId(mgfParts[1]);
@@ -167,49 +165,49 @@ public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(Asn1Element alg
 		throw FormatError("malformed X.509 signature AlgorithmIdentifier");
 	}
 	string oidStr = parts[0].asOidString();
-	if (oidStr == X509Oids.sha256WithRsa()) {
+	if (oidStr == oidSha256WithRsa()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha256, -1);
 	}
-	if (oidStr == X509Oids.sha384WithRsa()) {
+	if (oidStr == oidSha384WithRsa()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha384, -1);
 	}
-	if (oidStr == X509Oids.sha512WithRsa()) {
+	if (oidStr == oidSha512WithRsa()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha512, -1);
 	}
-	if (oidStr == X509Oids.rsaSsaPss()) {
+	if (oidStr == oidRsaSsaPss()) {
 		if (parts.length != 2) {
 			throw FormatError("RSASSA-PSS signature AlgorithmIdentifier missing parameters");
 		}
 		return parseRsaPssParams(parts[1]);
 	}
-	if (oidStr == X509Oids.ecdsaWithSha256()) {
+	if (oidStr == oidEcdsaWithSha256()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
 		return (X509SignatureAlgorithm.EcdsaSha256, -1);
 	}
-	if (oidStr == X509Oids.ecdsaWithSha384()) {
+	if (oidStr == oidEcdsaWithSha384()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
 		return (X509SignatureAlgorithm.EcdsaSha384, -1);
 	}
-	if (oidStr == X509Oids.ecdsaWithSha512()) {
+	if (oidStr == oidEcdsaWithSha512()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
 		return (X509SignatureAlgorithm.EcdsaSha512, -1);
 	}
-	if (oidStr == X509Oids.ed25519()) {
+	if (oidStr == oidEd25519()) {
 		if (parts.length != 1) {
 			throw FormatError("Ed25519 AlgorithmIdentifier must omit parameters per RFC 8410");
 		}
@@ -235,14 +233,14 @@ public X509PublicKey parseX509Spki(Asn1Element spki) {
 	}
 	string algOidStr = algParts[0].asOidString();
 	MemoryRange<u8> pubBits = parts[1].asBitStringBytes();
-	if (algOidStr == X509Oids.rsaEncryption()) {
+	if (algOidStr == oidRsaEncryption()) {
 		if (algParts.length != 2) {
 			throw FormatError("rsaEncryption SPKI must include NULL parameter");
 		}
 		algParts[1].expectNull();
 		return parseRsaPublicKeyFromBitString(pubBits, false, null, null);
 	}
-	if (algOidStr == X509Oids.rsaSsaPss()) {
+	if (algOidStr == oidRsaSsaPss()) {
 		X509SignatureAlgorithm? reqAlgo = null;
 		i64? minSalt = null;
 		if (algParts.length == 2) {
@@ -252,18 +250,18 @@ public X509PublicKey parseX509Spki(Asn1Element spki) {
 		}
 		return parseRsaPublicKeyFromBitString(pubBits, true, reqAlgo, minSalt);
 	}
-	if (algOidStr == X509Oids.ecPublicKey()) {
+	if (algOidStr == oidEcPublicKey()) {
 		if (algParts.length != 2) {
 			throw FormatError("id-ecPublicKey SPKI requires namedCurve OID parameter");
 		}
 		string curveOid = algParts[1].asOidString();
-		if (curveOid == X509Oids.prime256v1()) {
+		if (curveOid == oidPrime256v1()) {
 			if (!ECDH.isValidP256PublicKey(pubBits)) {
 				throw FormatError("P-256 SPKI must be a valid on-curve 65-byte uncompressed SEC1 point");
 			}
 			return X509PublicKey(X509PublicKeyKind.EcdsaP256, null, pubBits, false);
 		}
-		if (curveOid == X509Oids.secp384r1()) {
+		if (curveOid == oidSecp384r1()) {
 			if (!P384.isValidPublicKey(pubBits)) {
 				throw FormatError("P-384 SPKI must be a valid on-curve 97-byte uncompressed SEC1 point");
 			}
@@ -271,7 +269,7 @@ public X509PublicKey parseX509Spki(Asn1Element spki) {
 		}
 		throw FormatError("unsupported EC curve in SPKI (expected prime256v1 or secp384r1)");
 	}
-	if (algOidStr == X509Oids.ed25519()) {
+	if (algOidStr == oidEd25519()) {
 		if (algParts.length != 1) {
 			throw FormatError("Ed25519 SPKI must omit AlgorithmIdentifier parameters");
 		}
@@ -511,12 +509,12 @@ public class X509PrivateKey {
 					throw FormatError("malformed SEC1 ECPrivateKey parameters");
 				}
 				string cOid = inner[0].asOidString();
-				if (cOid == X509Oids.prime256v1()) {
+				if (cOid == oidPrime256v1()) {
 					if (curveKind != null && curveKind != X509PublicKeyKind.EcdsaP256) {
 						throw FormatError("SEC1 ECPrivateKey curve OID conflicts with PKCS#8 curve");
 					}
 					curveKind = X509PublicKeyKind.EcdsaP256;
-				} else if (cOid == X509Oids.secp384r1()) {
+				} else if (cOid == oidSecp384r1()) {
 					if (curveKind != null && curveKind != X509PublicKeyKind.EcdsaP384) {
 						throw FormatError("SEC1 ECPrivateKey curve OID conflicts with PKCS#8 curve");
 					}
@@ -567,26 +565,26 @@ public class X509PrivateKey {
 		}
 		string oid = algParts[0].asOidString();
 		MemoryRange<u8> innerKey = parts[2].asOctetString();
-		if (oid == X509Oids.rsaEncryption()) {
+		if (oid == oidRsaEncryption()) {
 			return X509PrivateKey.parsePkcs1RsaDer(innerKey, false);
 		}
-		if (oid == X509Oids.rsaSsaPss()) {
+		if (oid == oidRsaSsaPss()) {
 			return X509PrivateKey.parsePkcs1RsaDer(innerKey, true);
 		}
-		if (oid == X509Oids.ecPublicKey()) {
+		if (oid == oidEcPublicKey()) {
 			if (algParts.length < 2) {
 				throw FormatError("PKCS#8 EC private key missing curve OID");
 			}
 			string curveOid = algParts[1].asOidString();
-			if (curveOid == X509Oids.prime256v1()) {
+			if (curveOid == oidPrime256v1()) {
 				return X509PrivateKey.parseSec1EcDer(innerKey, X509PublicKeyKind.EcdsaP256);
 			}
-			if (curveOid == X509Oids.secp384r1()) {
+			if (curveOid == oidSecp384r1()) {
 				return X509PrivateKey.parseSec1EcDer(innerKey, X509PublicKeyKind.EcdsaP384);
 			}
 			throw FormatError("unsupported PKCS#8 EC curve (expected prime256v1 or secp384r1)");
 		}
-		if (oid == X509Oids.ed25519()) {
+		if (oid == oidEd25519()) {
 			Asn1Element seedElem = Asn1.parseExact(innerKey);
 			return X509PrivateKey.fromEd25519Seed(seedElem.asOctetString());
 		}

@@ -278,7 +278,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, ECDH, ECDSA, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
+import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, ECDSA, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
 import Library.Net.{TlsKeySchedule, TlsWireTable};
 import Library.System.File;
 
@@ -328,15 +328,38 @@ void main() {
 	b.wipe();
 	Console.print(ecdh384Ok && ecdsa384Ok && offCurveRejected);
 
-	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify via X509PrivateKey/RSA
-	X509PrivateKey rsaPriv = X509PrivateKey.parsePem(File.readText(Runtime.arg(1)));
+	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify + RSAPrivateKey.fromCrt bogus dP/dQ rejection
+	string rsaPem = File.readText(Runtime.arg(1));
+	X509PrivateKey rsaPriv = X509PrivateKey.parsePem(rsaPem);
 	MemoryRange<u8> msg = "rsa-sha384-sha512-msg".toBytes();
 	MemoryRange<u8> pss384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha384, msg);
 	MemoryRange<u8> pss512 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha512, msg);
 	MemoryRange<u8> pkcs384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, msg);
 	X509PrivateKey p384Priv = X509PrivateKey.parsePem(File.readText(Runtime.arg(2)));
 	MemoryRange<u8> p384DerSig = p384Priv.sign(X509SignatureAlgorithm.EcdsaSha384, msg);
-	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98);
+	Vector<PemBlock> rsaBlks = Asn1.decodePemBlocks(rsaPem);
+	Vector<Asn1Element> pkcs8Parts = Asn1.parseExact(rsaBlks[0].der).children();
+	Vector<Asn1Element> rsaNums = Asn1.parseExact(pkcs8Parts[2].asOctetString()).children();
+	BigInt rn = BigInt.fromBigEndian(rsaNums[1].asUnsignedIntegerBytes());
+	BigInt re = BigInt.fromBigEndian(rsaNums[2].asUnsignedIntegerBytes());
+	BigInt rd = BigInt.fromBigEndian(rsaNums[3].asUnsignedIntegerBytes());
+	BigInt rp = BigInt.fromBigEndian(rsaNums[4].asUnsignedIntegerBytes());
+	BigInt rq = BigInt.fromBigEndian(rsaNums[5].asUnsignedIntegerBytes());
+	BigInt rdp = BigInt.fromBigEndian(rsaNums[6].asUnsignedIntegerBytes());
+	BigInt rdq = BigInt.fromBigEndian(rsaNums[7].asUnsignedIntegerBytes());
+	BigInt rqinv = BigInt.fromBigEndian(rsaNums[8].asUnsignedIntegerBytes());
+	RSAPrivateKey crtGood = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp, rdq, rqinv);
+	RSAPrivateKey crtBadDp = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp + BigInt.one(), rdq, rqinv);
+	RSAPrivateKey crtBadDq = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp, rdq + BigInt.one(), rqinv);
+	RSAPublicKey rsaPub = crtGood.publicKey();
+	MemoryRange<u8> sigGood = RSA.signPkcs1v15WithHash(crtGood, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigBadDp = RSA.signPkcs1v15WithHash(crtBadDp, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigBadDq = RSA.signPkcs1v15WithHash(crtBadDq, HashAlgorithm.SHA384, msg);
+	bool crtOk = ConstantTime.equals(sigGood, sigBadDp) && ConstantTime.equals(sigGood, sigBadDq)
+		&& RSA.verifyPkcs1v15WithHash(rsaPub, HashAlgorithm.SHA384, msg, sigGood)
+		&& RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA384, msg, pss384)
+		&& RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA512, msg, pss512);
+	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98 && crtOk);
 
 	// 5. Zero-alloc AESGCMScratch & ChaCha20Poly1305Scratch parity with one-shot AEAD + TlsRecordCipher openRecordInto
 	MemoryRange<u8> key32 = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
@@ -547,14 +570,55 @@ void main() {
 	TrustStore sys = TrustStore.system();
 	ICertificateVerifier? appleVer = TrustStore.platformVerifier();
 	bool appleRejectsSelfSigned = false;
+	bool appleBadDerTyped = false;
+	bool appleNulHostRejected = false;
+	bool appleDateHonored = false;
 	if (appleVer != null) {
 		try {
 			appleVer.verifyPeerChain([rootEc.rawDer], "localhost");
 		} catch (TlsCertificateError e) {
 			appleRejectsSelfSigned = true;
 		}
+		try {
+			appleVer.verifyPeerChain([Hex.decode("deadbeef")], "localhost");
+		} catch (TlsCertificateError e) {
+			appleBadDerTyped = e.verifyStatus == X509VerifyStatus.MalformedCertificate;
+		}
+		try {
+			appleVer.verifyPeerChain([rootEc.rawDer], string.fromBytes(Hex.decode("610062")));
+		} catch (TlsCertificateError e) {
+			appleNulHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
+		}
+		Vector<X509Certificate> macCerts = X509Certificate.parsePemBundle(File.readText("/etc/ssl/cert.pem"), true);
+		for mc in macCerts {
+			if (mc.notBeforeUnix < now && now < mc.notAfterUnix && mc.signatureAlgorithm != X509SignatureAlgorithm.UnsupportedLegacy) {
+				try {
+					appleVer.verifyPeerChain([mc.rawDer], "", now, false, false);
+					try {
+						appleVer.verifyPeerChain([mc.rawDer], "", mc.notBeforeUnix - 86400, false, false);
+					} catch (TlsCertificateError e) {
+						appleDateHonored = true;
+						break;
+					}
+				} catch (TlsCertificateError ignored) {}
+			}
+		}
 	}
-	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null && appleRejectsSelfSigned;
+	// Redundant trailing SHA-1 self-signed root tolerated by TrustStore.verifyPeerChain, while SHA-1 leaf stays rejected!
+	TrustStore tsSha1 = TrustStore();
+	tsSha1.addRootDer(sha1Root.rawDer);
+	X509Certificate okTrailingSha1 = tsSha1.verifyPeerChain([sha1Child.rawDer, sha1Root.rawDer], "localhost", now);
+	bool trailingSha1Ok = okTrailingSha1.matchesHost("localhost");
+	Vector<PemBlock> badSha1Blks = Asn1.decodePemBlocks(File.readText(Runtime.arg(32)));
+	bool sha1LeafTsRejected = false;
+	try {
+		tsSha1.verifyPeerChain([badSha1Blks[0].der], "localhost", now);
+	} catch (TlsCertificateError e) {
+		sha1LeafTsRejected = true;
+	}
+	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null
+		&& appleRejectsSelfSigned && appleBadDerTyped && appleNulHostRejected && appleDateHonored
+		&& trailingSha1Ok && sha1LeafTsRejected;
 	Console.print(r2NcOk && r2DistrustAndDnOk && macRootsOk);
 }
 """,

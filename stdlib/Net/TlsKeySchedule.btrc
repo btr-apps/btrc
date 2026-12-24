@@ -46,8 +46,6 @@ public const u64 TLS_AES_GCM_REKEY_LIMIT = 16777216;
 public const i64 TLS_HKDF_MAX_OUTPUT_BYTES = 65535;
 /// RFC 8446 §4.4.3 `CertificateVerify` leading `0x20` repetition count.
 const i64 TLS_CV_SPACES_COUNT = 64;
-/// RFC 8446 §4.4.1 `message_hash` synthetic handshake header length.
-const i64 TLS_HANDSHAKE_HDR_BYTES = 4;
 
 /// Base error for RFC 8446 TLS 1.3 handshake, framing, and cryptographic failures.
 public class TlsError extends Error {

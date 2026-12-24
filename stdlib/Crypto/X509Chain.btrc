@@ -135,7 +135,7 @@ public class X509Chain {
 		return null;
 	}
 
-	private static i64 errorPriority(X509VerifyStatus status) {
+	@inline @realtime private static i64 errorPriority(X509VerifyStatus status) {
 		switch (status) {
 			case X509VerifyStatus.Valid:
 				return 100;
