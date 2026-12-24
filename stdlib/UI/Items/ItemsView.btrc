@@ -76,6 +76,11 @@ class ItemsView<T> {
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
 		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
 		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
+		if (places.mostSeen > self.slots.length) {
+			self.slots.reserve(places.mostSeen);
+			self.free.reserve(places.mostSeen);
+			self.slotOf.reserve(places.mostSeen);
+		}
 		var (first, end) = places.seen(from);
 		self.sort(host, items, first, end);
 		for (i64 index = first; index < end; index += 1) {
