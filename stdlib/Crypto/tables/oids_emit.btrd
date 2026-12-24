@@ -1,9 +1,0 @@
-//! Renderer for `Library.Crypto.X509Oids`.
-
-@render("file",
-	body = "//! X509Oids: the object identifiers of `tables/oids.btrd`, each as the text that `Asn1Element.asOidString` gives.\n\n{@oids}\n")
-render file;
-
-@render("oids", each = "oid", sep = "\n\n",
-	body = "/// {about} (`{text}`).\n@inline public string oid{name}() {{\n\treturn \"{text:escape}\";\n}}")
-render oids;
