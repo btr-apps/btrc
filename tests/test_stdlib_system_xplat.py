@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import native_macos, real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -43,12 +44,7 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WinSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Interop.Windows"))
             (app / "Main.btrc").write_text("""import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.AppDirs;
@@ -242,12 +238,7 @@ void main() {
             shutil.copytree(STDLIB / "System", sys_copy)
             app = td / "WebSysApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WebSysApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Web;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Interop.Web"))
             (app / "Main.btrc").write_text("""import Interop.Web.WebPlatform;
 import Interop.Web.WebSystem;
 import Library.System.AppDirs;
@@ -435,9 +426,7 @@ void main() {
             td = Path(raw)
             app = td / "MmapLiveApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package MmapLiveApp;\ndependency Library.Core;\ndependency Library.System;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("MmapLiveApp", "Library.Core", "Library.System"))
             (app / "Main.btrc").write_text("""import Library.System.{Directory, Error, File, MappedFile, Path};
 
 void main() {

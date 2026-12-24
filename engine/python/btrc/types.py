@@ -124,7 +124,7 @@ class Checker(Flow):
                 found = self.types.get(fits[0].type)
                 if found is not None and found.native:
                     who = found.instance_of or found.name
-                    raise CheckError(word, "E0123", f"only a package that says @native can name '{who}'")
+                    raise CheckError(word, "E0123", f"only a package with `native = true` can name '{who}'")
             made = self.commit(fits[0])
             return self.narrow(made) if self.narrowed else made
         if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):

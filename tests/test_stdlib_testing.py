@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _make_synthetic_elf64() -> bytes:
@@ -69,10 +71,7 @@ class TestLibraryTesting(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TestingCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}\n")
-        if toml:
-            (pkg / "btrc.toml").write_text(toml)
+        (pkg / "btrc.toml").write_text(f"{toml}\n{manifest(pkg.name, *deps)}")
         for rel, content in (extra_files or {}).items():
             p = pkg / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -112,9 +111,8 @@ class TestLibraryTesting(unittest.TestCase):
 
     def test_package_dependencies_and_purified_layout(self):
         testing_dir = ROOT / "stdlib" / "Testing"
-        pkg_text = (testing_dir / "package.btrd").read_text()
-        dep_lines = [ln.strip() for ln in pkg_text.splitlines() if ln.strip().startswith("dependency ")]
-        self.assertEqual(dep_lines, ["dependency Library.Core;", "dependency Library.System;"])
+        said = tomllib.loads((testing_dir / "btrc.toml").read_text())
+        self.assertEqual(said["package"]["stdlib"], ["Library.Core", "Library.System"])
         for removed in (
             "UnixSocket.btrc",
             "PosixUnixSocket.btrc",

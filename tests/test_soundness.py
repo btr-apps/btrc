@@ -9,6 +9,7 @@ from unittest import mock
 from test_language import Case
 
 from btrc import effect_graph
+from manifests import manifest
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -64,9 +65,9 @@ class Soundness(Case):
 
     def program(self, lines: tuple, before: str, corpus: str, modules: dict):
         workspace = super().program(lines, before, corpus, modules)
-        if "@hashWith" in before:  # only a @native package can use it
-            package = workspace.package / "package.btrd"
-            package.write_text("@native " + package.read_text())
+        if "@hashWith" in before:  # only a package with `native = true` can use it
+            package = workspace.package / "btrc.toml"
+            package.write_text(package.read_text().replace("[package]\n", "[package]\nnative = true\n"))
         return workspace
 
     def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
@@ -844,11 +845,11 @@ class Soundness(Case):
             public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
                       User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
@@ -864,11 +865,11 @@ class Soundness(Case):
             public i64 ask() { Loud.calls += 1; return 2; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       IAsked="public interface IAsked { i64 ask(); }",
                       User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(1, len(found), found)
         self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])

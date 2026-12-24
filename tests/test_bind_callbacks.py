@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
 from native_macos import live_macos  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -25,7 +26,7 @@ def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath(CORE.resolve(), pkg)
-    (pkg / "package.btrd").write_text(f"package {name};\n@path(\"{rel_core}\") dependency Library.Core;\n")
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders={"Library.Core": rel_core})}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -960,7 +961,7 @@ class BindCallbackTests(unittest.TestCase):
             for label, main_src, expect_e0136 in cases:
                 pkg = _make_pkg(tmp, f"SendApp_{label}", {"send_rec.h": hdr, "btrc.toml": toml_s, "Main.btrc": main_src})
                 # Keep generated module name matching package name.
-                (pkg / "btrc.toml").write_text(toml_s.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
+                tables(pkg, toml_s.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
                 (pkg / "Main.btrc").write_text(main_src.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
                 res = build.build(pkg, tmp / f"store_{label}", jobs=2, language=LANGUAGE, check_only=True)
                 if expect_e0136:

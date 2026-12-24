@@ -1,3 +1,8 @@
+# Safe Apple platform interop package (macOS, iOS, iPadOS).
+[package]
+name = "Interop.Apple"
+stdlib = ["Library.Core"]
+
 # Safe generated Apple CoreFoundation, Dispatch, Foundation, and macOS IOKit bindings.
 
 [[native.bindings]]

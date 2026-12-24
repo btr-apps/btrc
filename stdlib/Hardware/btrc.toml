@@ -1,3 +1,8 @@
+# Declarative cross-platform hardware I/O: HID, Gamepads, USB, and Bluetooth LE.
+[package]
+name = "Library.Hardware"
+stdlib = ["Library.Core"]
+
 # Declarative hardware mapping tables and binary packet codecs for Library.Hardware.
 
 [[generate]]

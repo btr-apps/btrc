@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build, loader, templates  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 SPEC = ROOT / "spec"
@@ -22,9 +23,7 @@ class PlatformTargetsTests(unittest.TestCase):
     def _make_app(self, td: Path) -> Path:
         pkg = td / "PlatDemo"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(
-            f'package PlatDemo;\n\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-        )
+        (pkg / "btrc.toml").write_text(manifest("PlatDemo", folders={"Library.Core": ROOT / "stdlib" / "Core"}))
         (pkg / "Program.btrc").write_text(
             "i32 main(Vector<string> args) {\n"
             "\ti64 cpus = Thread.cpuCount();\n"

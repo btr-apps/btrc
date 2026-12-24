@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from tests.test_bindings import build_synthetic_classfile  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 CORE = ROOT / "stdlib" / "Core"
@@ -43,10 +44,8 @@ def _unwrapped_clang() -> str | None:
 def _make_consumer(tmp: Path, name: str, deps: list[tuple[str, Path]], files: dict[str, str]) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
-    lines = [f"package {name};", f'@path("{os.path.relpath(CORE.resolve(), pkg)}") dependency Library.Core;']
-    for dep_name, dep_path in deps:
-        lines.append(f'@path("{os.path.relpath(dep_path.resolve(), pkg)}") dependency {dep_name};')
-    (pkg / "package.btrd").write_text("\n".join(lines) + "\n")
+    folders = {other: os.path.relpath(path.resolve(), pkg) for other, path in (("Library.Core", CORE), *deps)}
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders=folders)}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)

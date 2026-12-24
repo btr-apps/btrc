@@ -1,0 +1,4 @@
+# Library.ML: declarative dtypes, GGUF/Safetensors codecs, tensors, reverse-mode autograd, layers, optimizers, and GPU ML kernels.
+[package]
+name = "Library.ML"
+stdlib = ["Library.Core", "Library.System"]

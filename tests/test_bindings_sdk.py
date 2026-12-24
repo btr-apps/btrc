@@ -15,6 +15,7 @@ from btrc import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_binding_readers import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
+from manifests import tables  # noqa: E402
 
 
 class BindingSdkAndCacheTests(unittest.TestCase):
@@ -597,7 +598,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             os.utime(pkg_po / "inc" / "dup.h", (1, 1))
             rp1 = build.build(pkg_po, store, jobs=1)
             self.assertEqual(rp1.diagnostics, [], rp1.diagnostics)
-            (pkg_po / "btrc.toml").write_text(
+            tables(pkg_po,
                 '[[native.bindings]]\nmodule = "PragmaApp.Mod"\nconventions = "c"\n'
                 'include-dirs = ["inc"]\nsdk-header = ["dup.h"]\nheader = ["dup.h"]\nsymbols = ["dup_once"]\n'
             )
@@ -662,9 +663,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                         "@gpu(compute)\npublic void k(ReadBuffer<f32> a, ReadWriteBuffer<f32> b) { b[0] = id(a[0]); }\n"
                     ),
                 })
-                (gpu_p / "package.btrd").write_text(
-                    (gpu_p / "package.btrd").read_text() + f'\n@path("{dep_p}")\ndependency GpuDep;\n'
-                )
+                (gpu_p / "btrc.toml").write_text((gpu_p / "btrc.toml").read_text() + f'GpuDep = {{ path = "{dep_p}" }}\n')
                 try:
                     os.environ["SDKROOT"] = ""
                     rg1 = build.build(gpu_p, store, target="metal", jobs=1)

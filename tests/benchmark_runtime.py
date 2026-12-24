@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from manifests import manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Collections.Array;
@@ -164,8 +165,8 @@ def executable(tree: Path, folder: Path, jobs: int) -> str:
     """The benchmark program, built by a tree's own compiler with its own library."""
     package = folder / "Benchmark"
     package.mkdir(parents=True)
-    (package / "package.btrd").write_text(
-        f'package Benchmark;\n@path("{tree / "stdlib" / "Core"}")\ndependency Library.Core;\n')
+    (package / "btrc.toml").write_text(
+        manifest("Benchmark", folders={"Library.Core": tree / "stdlib" / "Core"}))
     (package / "Main.btrc").write_text(PROGRAM)
     ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(package), str(folder / "store"), str(jobs)],
                          capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "engine/python"})

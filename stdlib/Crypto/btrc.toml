@@ -1,3 +1,8 @@
+# Library.Crypto: pure-btrc constant-time cryptography, digests, AEAD, key exchange, and signatures.
+[package]
+name = "Library.Crypto"
+stdlib = ["Library.Core"]
+
 # Constant tables, the random numbers of each system and their bindings, for Library.Crypto.
 # SECURITY: Never place AES S-box, AES T-tables, or GHASH lookup tables here.
 

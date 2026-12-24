@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str) -> list[str]:
@@ -28,12 +29,7 @@ def _run_prog(code: str) -> list[str]:
         root = Path(raw)
         pkg = root / "GpuRound2App"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text(
-            "package GpuRound2App;\n"
-            "dependency Library.Core;\n"
-            "dependency Library.System;\n"
-            "dependency Library.GPU;\n"
-        )
+        (pkg / "btrc.toml").write_text(manifest("GpuRound2App", "Library.Core", "Library.System", "Library.GPU"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, root / "store", jobs=4)
         if res.diagnostics:

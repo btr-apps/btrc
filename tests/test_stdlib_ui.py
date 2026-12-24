@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import docs  # noqa: E402
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
@@ -47,8 +48,7 @@ class UiProgram(unittest.TestCase):
         root = Path(td.name)
         pkg = root / "UiTestApp"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in UI_DEPS)
-        (pkg / "package.btrd").write_text(f"package UiTestApp;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("UiTestApp", *UI_DEPS))
         (pkg / "Main.btrc").write_text(code)
         kw = {"jobs": 4, "check_only": check_only}
         if target:
@@ -87,7 +87,7 @@ class TestStdlibUi(UiProgram):
         with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
             pkg = Path(raw) / "BadIcons"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package BadIcons;\ndependency Library.Core;\n")
+            (pkg / "btrc.toml").write_text(manifest("BadIcons", "Library.Core"))
             icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
             self.assertEqual(icons.count('"E721", '), 1)
             (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))

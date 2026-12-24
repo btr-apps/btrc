@@ -484,7 +484,7 @@ class Inference:
         found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
         if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
             raise CheckError(Word(qualified, child[1], expansion), "E0123",
-                             f"only a package that says @native can name '{qualified}'")
+                             f"only a package with `native = true` can name '{qualified}'")
         if qualified not in self.types.generic:
             self.named(Word(qualified, child[1], expansion))
         return qualified

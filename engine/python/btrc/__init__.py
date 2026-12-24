@@ -22,6 +22,7 @@ irreducible feature. The compiler's phases read those files and know no language
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
+    manifest.py        what a package's btrc.toml says about the package
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs

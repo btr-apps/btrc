@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 
 def _run_audio(code: str) -> list[str]:
@@ -18,9 +19,7 @@ def _run_audio(code: str) -> list[str]:
         td = Path(raw)
         pkg = td / "AudioTest"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text(
-            "package AudioTest;\ndependency Library.Core;\ndependency Library.Audio;\n"
-        )
+        (pkg / "btrc.toml").write_text(manifest("AudioTest", "Library.Core", "Library.Audio"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -76,8 +75,8 @@ void main() {
             pkg = td / "BadFormats"
             (pkg / "tables").mkdir(parents=True)
             core = ROOT / "stdlib" / "Core"
-            (pkg / "package.btrd").write_text(f'package BadFormats;\n@path("{core}") dependency Library.Core;\n')
-            (pkg / "btrc.toml").write_text(
+            (pkg / "btrc.toml").write_text(manifest("BadFormats", folders={"Library.Core": core}))
+            tables(pkg,
                 '[[generate]]\nmodule = "BadFormats.Fmt"\n'
                 'schema = ["tables/audio_formats.btrd"]\ntemplate = "tables/audio_formats_emit.btrd"\n'
             )
@@ -970,7 +969,7 @@ void main() {
                 td = Path(raw)
                 pkg = td / "BadDsp"
                 pkg.mkdir()
-                (pkg / "package.btrd").write_text("package BadDsp;\ndependency Library.Core;\ndependency Library.Audio;\n")
+                (pkg / "btrc.toml").write_text(manifest("BadDsp", "Library.Core", "Library.Audio"))
                 (pkg / "Main.btrc").write_text(src)
                 res = build(pkg, td / "store", jobs=2)
                 self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")

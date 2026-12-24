@@ -161,7 +161,7 @@ class DocsTests(unittest.TestCase):
         self.assertIn("Testing", samples)
         with tempfile.TemporaryDirectory(prefix="btrc-docs-stdlib-") as store:
             for package, files in samples.items():
-                needs = re.findall(r"dependency Library\.(\w+);", (lib / package / "package.btrd").read_text())
+                needs = re.findall(r'"Library\.(\w+)"', (lib / package / "btrc.toml").read_text().partition("stdlib = ")[2].partition("\n")[0])
                 deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
                 for item in docs.run_samples(files, store, deps=deps, parallel=4):
                     with self.subTest(file=Path(item["file"]).name, line=item["line"]):

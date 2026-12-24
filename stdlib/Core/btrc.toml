@@ -1,3 +1,9 @@
+# Library.Core: the btrc runtime prelude and foundational standard library.
+[package]
+name = "Library.Core"
+prelude = true
+native = true
+
 [[generate]]
 module = "Library.Core.Bytes.Crc32Tables"
 schema = ["tables/crc32.btrd"]

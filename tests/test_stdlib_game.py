@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 
@@ -40,8 +41,7 @@ def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
         "Library.Game",
         *extra_deps,
     )
-    dep_lines = "\n".join(f"dependency {d};" for d in deps)
-    (pkg / "package.btrd").write_text(f"package GameTestApp;\n{dep_lines}\n")
+    (pkg / "btrc.toml").write_text(manifest("GameTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=2)
 

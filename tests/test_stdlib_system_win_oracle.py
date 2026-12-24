@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 STDLIB = ROOT / "stdlib"
 
@@ -37,12 +38,7 @@ class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
 
             app = td / "WinMinGWApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinMinGWApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinMinGWApp", "Library.Core", "Library.System", "Interop.Windows"))
             (app / "Main.btrc").write_text("""import Interop.Windows.Win32;
 import Library.System.Clock;
 import Library.System.Directory;
@@ -156,12 +152,7 @@ void main() {
             td = Path(raw)
             app = td / "WinFmtHostApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinFmtHostApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinFmtHostApp", "Library.Core", "Library.System", "Interop.Windows"))
             (app / "Main.btrc").write_text("""import Interop.Windows.WideString;
 import Library.System.Path;
 import Library.System.WinProcessFormat;

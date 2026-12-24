@@ -1,3 +1,8 @@
+# Safe cross-platform OS, filesystem, process, terminal, CLI, synchronization, and binary symbol standard library.
+[package]
+name = "Library.System"
+stdlib = ["Library.Core", "Interop.Posix", "Interop.Apple", "Interop.Windows", "Interop.Web"]
+
 # One file per system for each module that differs between them.
 [platform]
 modules = [

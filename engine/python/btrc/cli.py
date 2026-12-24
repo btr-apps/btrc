@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live, reader
+from . import docs, formatter, ide, jobs, live, manifest
 from .build import LANGUAGE, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
@@ -119,9 +119,7 @@ def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> in
     res = built(root, vals)
     if res.diagnostics:
         return 1
-    file = root / "package.btrd"
-    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "test"})
-    declared = reader.package(file.read_text(), str(file), loaded.meta)
+    declared = manifest.package((root / manifest.MANIFEST).read_text(), manifest.MANIFEST, manifest.stdlib_packages())
     uses = {name: root / path for name, path, _ in declared["uses"]}
     if res.executable is None:
         uses[declared["name"]] = root

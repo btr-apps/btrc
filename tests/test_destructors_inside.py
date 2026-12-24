@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 PLACES = """
 /// It could be in a cycle, so the collector looks at it after each release.
@@ -122,8 +123,7 @@ class DestructorsInside(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / "Inside"
             program.mkdir()
-            packages = "".join(f"dependency Library.{name};\n" for name in ("Core", *package.split()))
-            (program / "package.btrd").write_text(f"package Inside;\n{packages}")
+            (program / "btrc.toml").write_text(manifest("Inside", *(f"Library.{name}" for name in ("Core", *package.split()))))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{PLACES}{code}")
             result = build(program, Path(folder) / "store", jobs=2)

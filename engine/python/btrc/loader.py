@@ -16,7 +16,7 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
 from .lexer import ALONE
 from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
                    type_components, validate_aliases)
-from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
+from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, qualifiers,
                      read, split)
 
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}

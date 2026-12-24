@@ -18,6 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import manifests  # noqa: E402
 from test_bindings_tags import Bindings  # noqa: E402
 
 from btrc import build, conventions, loader, templates  # noqa: E402
@@ -56,9 +57,8 @@ class Interop(unittest.TestCase):
                 target: str = "") -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
-        (package / "package.btrd").write_text(
-            f'package App;\n@path("{ROOT / "stdlib" / "Core"}") dependency Library.Core;\n')
-        files = {"btrc.toml": BINDING + manifest, "box.h": header, "box.btrd": rules,
+        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        files = {"btrc.toml": f"{BINDING}{manifest}\n{named}", "box.h": header, "box.btrd": rules,
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)

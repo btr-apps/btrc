@@ -520,11 +520,13 @@ class TestBrokenRandomSource(LimitsTestCase):
         for file, old, new in (
             ("Crypto/SystemRandom.btrc", "fillPlatformRandom(out);", 'throw RandomSourceError("broken for a test");'),
             ("Crypto/SystemRandom.btrc", "import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;"),
-            ("Net/package.btrd", "dependency Library.Crypto;", f'@path("{copies["Library.Crypto"]}") dependency Library.Crypto;'),
+            ("Net/btrc.toml", '"Library.Crypto", ', ""),
         ):
             text = (self.tmp / file).read_text()
             self.assertEqual(text.count(old), 1, old)
             (self.tmp / file).write_text(text.replace(old, new))
+        with (self.tmp / "Net" / "btrc.toml").open("a") as file:
+            file.write(f'\n[dependencies]\n"Library.Crypto" = {{ path = "{copies["Library.Crypto"]}" }}\n')
         executable = self.build("Broken", BROKEN_SOURCE, copies)
         certificate, key = self.certificate()
         sent: list[object] = []

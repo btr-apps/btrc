@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import cli  # noqa: E402
 from btrc.build import build, executable_on_path  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 CORE = ("Library.Core", "Library.System", "Library.Testing")
 
@@ -39,8 +40,8 @@ class Programs(unittest.TestCase):
     def package(self, name: str, files: dict[str, str], uses: tuple[str, ...] = CORE) -> Path:
         folder = Path(self.folder.name) / self.id().rsplit(".", 1)[-1] / name
         folder.mkdir(parents=True)
-        lines = [f'@path("{use}")\ndependency {Path(use).name};' if "/" in use else f"dependency {use};" for use in uses]
-        (folder / "package.btrd").write_text("\n".join([f"package {name};", *lines]) + "\n")
+        folders = {Path(use).name: use for use in uses if "/" in use}
+        (folder / "btrc.toml").write_text(manifest(name, *(use for use in uses if "/" not in use), folders=folders))
         for file, text in files.items():
             (folder / file).write_text(text)
         return folder
@@ -845,7 +846,7 @@ void main() {
         shutil.copytree(ROOT / "tools" / "btrc-drive", tool)
         app = Path(cls.folder.name) / "Player"
         app.mkdir()
-        (app / "package.btrd").write_text("package Player;\n" + "".join(f"dependency {use};\n" for use in UI))
+        (app / "btrc.toml").write_text(manifest("Player", *UI))
         (app / "Player.btrc").write_text(cls.PLAYER)
         cls.tool, cls.app = build(tool, cls.store, jobs=2), build(app, cls.store, jobs=2)
 

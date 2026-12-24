@@ -10,6 +10,7 @@ import unittest
 
 from test_build import HELLO, ROOT, Workspace
 from test_language import COUNTERS, GEOMETRY, Case
+from manifests import manifest
 
 LANGUAGE = [(ROOT / "spec" / name).read_text().splitlines() for name in ("language/btrc.btrd", "targets/c.btrd")]
 ADDED, ADDED_C = len(LANGUAGE[0]) + 2, len(LANGUAGE[1]) + 2  # the line that a test's addition to each file starts on
@@ -543,7 +544,7 @@ class LanguageFiles(Case):
                      '\n@irreducible("keep value;")\nStatement keep(Widget value);\n')
         self.refused(f"language/btrc.btrd:{ADDED}: 'keep': its result, Widget, is no node, type or type parameter",
                      '\n@irreducible("keep value;")\nWidget keep(bool value);\n')
-        self.refused(f"language/btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello;\n")
+        self.refused(f"language/btrc.btrd:{ADDED}: a language's files don't declare a `package`", "package Hello;\n")
         self.refused(f"language/btrc.btrd:{ADDED}: @range takes two numbers, and @precision a whole number",
                      "\n@is(value) @range(0, 1) @precision(1.5)\ntype half;\n")
 
@@ -668,7 +669,7 @@ class LanguageFiles(Case):
 
     def test_a_feature_can_declare_a_function_that_the_target_supplies(self):
         workspace = self.language(*self.SUPPLIED)
-        workspace.write("package.btrd", "@native\npackage Hello;\n")
+        workspace.write("btrc.toml", manifest("Hello", native=True))
         workspace.main("Place<i64>? place = null;", "Console.print(twice(4) + 1);", "Console.print(place == null);",
                        before="supplied i64 twice(i64 n);\n\n")
         result = workspace.build()
@@ -678,8 +679,8 @@ class LanguageFiles(Case):
         self.assertIn("(int64_t)((uint64_t)(4 * 2) + (uint64_t)1)", workspace.c("Hello.Program"))
         self.assertNotIn("twice", workspace.c("Hello.Program"))
         # Only a package that says `@native` can declare one, or name a type that is for such packages.
-        only = "error E0123: only a package that says @native can"
-        workspace.write("package.btrd", "package Hello;\n")
+        only = "error E0123: only a package with `native = true` can"
+        workspace.write("btrc.toml", manifest("Hello"))
         self.assertEqual(workspace.build().diagnostics, [
             f"Program.btrc:1:1: {only} declare a function with 'supplied'", f"Program.btrc:4:2: {only} name 'Place'"])
         one = "a @native feature declares a function, and has no @body"

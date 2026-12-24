@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_session  # noqa: E402
 from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
@@ -174,8 +175,7 @@ class OutOfMemory(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            declared = "".join(f"dependency Library.{name};\n" for name in ("Core", *packages.split()))
-            (program / "package.btrd").write_text(f"package Failing;\n{declared}")
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class Text(unittest.TestCase):
@@ -31,8 +32,9 @@ class Text(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.package = Path(folder.name) / name
         self.package.mkdir()
-        manifest = {"package.btrd": f"package {name};\ndependency Library.Core;\n", "Main.btrc": code}
-        for file, text in (manifest | (files or {})).items():
+        files = {"Main.btrc": code, **(files or {})}
+        files["btrc.toml"] = f"{files.get('btrc.toml', '')}\n{manifest(name, 'Library.Core')}"
+        for file, text in files.items():
             (self.package / file).write_text(text)
         result = build(self.package, Path(folder.name) / "store", jobs=2)
         self.assertEqual(result.diagnostics, [])

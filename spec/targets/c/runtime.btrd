@@ -461,7 +461,7 @@ helper comIface;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h", "string.h")
 helper comSink;
 
-// Core stdlib low-level intrinsics (`@native` packages only, ISO C11 strict-aliasing safe).
+// Core stdlib low-level intrinsics (only for packages with `native = true`, ISO C11 strict-aliasing safe).
 
 @emit("btrc__f32_bits__({value})",
 	helpers = "static inline uint32_t btrc__f32_bits__(float v__) {{\n\tuint32_t u__ = 0U;\n\tmemcpy(&u__, &v__, sizeof(u__));\n\treturn u__;\n}}")
