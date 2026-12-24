@@ -144,3 +144,11 @@ def refused(sdk: Sdk, sources: list[Path], include: Path, folder: Path) -> list[
 
     with ThreadPoolExecutor(4) as pool:
         return [said for said in pool.map(compiled, enumerate(sources)) if said]
+
+
+def wrong_numbers(sdk: Sdk, headers: list[str], numbers: list[tuple[str, int]], folder: Path) -> str:
+    """What the C compiler says about the names in `numbers` that have another value in `headers`, or none."""
+    source = folder / "numbers.c"
+    source.write_text("".join(f"#include <{header}>\n" for header in headers) + "".join(
+        f'_Static_assert((long long)({name}) == {value}LL, "{name} is not {value}");\n' for name, value in numbers))
+    return "\n".join(refused(sdk, [source], folder, folder))

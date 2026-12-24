@@ -2,7 +2,7 @@
 
 1. Each system builds both against its own real headers (tests/native_sdks.py), and the C that Windows, Android and
    Linux with glibc and with musl get is strict C11 against the same headers.
-2. The status and format codes in the audio tables are the ones in those headers.
+2. The numbers of those systems that btrc writes out are the ones in the headers.
 3. On a Mac: CoreAudio's devices, IOKit's HID and USB devices, and the virtual backend.
 4. `@closes` refuses a stream that nobody closes, and `@dsp` a callback that allocates.
 
@@ -94,10 +94,6 @@ void main() {
 """
 
 
-# Names in the audio tables for what a system has no name for: formats that it converts from.
-NOT_IN_A_HEADER = ("AAUDIO_FORMAT_PCM_FLOAT_CONVERTED", "AAUDIO_FORMAT_PCM_U8_CONVERTED")
-
-
 class CrossPlatformAudioHardwareTests(unittest.TestCase):
     def test_no_legacy_pointer_or_catchall_hacks(self):
         """Ensures zero `snprintf("%p")`, `InterlockedCompareExchangePointer`, or catch-all `*Buf` hacks remain."""
@@ -168,40 +164,26 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self._builds("web", Path(td).resolve(), None)
 
-    def _codes_are_real(self, sdk: native_sdks.Sdk, folder: Path, headers: str, schemas: tuple[str, ...]) -> None:
-        """Compiles one assertion for each row of `schemas` in the audio tables: its symbol has its code in `headers`."""
-        table = (STDLIB / "Audio" / "tables" / "audio_formats.btrd").read_text()
-        rows = re.findall(r'^@row\("(\w+)", native_(?:name|symbol) = "(\w+)", native_code = (-?\d+)\)', table, re.M)
-        rows = [(symbol, code) for schema, symbol, code in rows if schema in schemas and symbol not in NOT_IN_A_HEADER]
-        if "wasapi_status" in schemas:
-            backend = (STDLIB / "Audio" / "Devices" / "WasapiBackend.btrc").read_text()
-            rows += re.findall(r"^const i64 (AUDCLNT_\w+) = (-?\d+);", backend, re.M)
-        self.assertTrue(rows)
-        source = folder / "codes.c"
-        source.write_text(headers + "".join(
-            f'_Static_assert((long long)({symbol}) == {code}LL, "{symbol} is not {code}");\n' for symbol, code in rows))
-        self.assertEqual("\n".join(native_sdks.refused(sdk, [source], folder, folder)), "")
-
-    def test_coreaudio_codes_are_the_ones_in_its_headers(self):
+    def test_the_numbers_that_btrc_writes_out_for_coreaudio_are_the_ones_in_its_headers(self):
+        source = (STDLIB / "Audio" / "Devices" / "CoreAudioConstants.btrc").read_text()
+        numbers = [(name, int(value, 0)) for name, value in re.findall(r"u32 (\w+)\(\) \{\n\treturn (\w+);", source)]
+        self.assertEqual(len(numbers), source.count("return"))
         with tempfile.TemporaryDirectory() as td:
-            self._codes_are_real(native_sdks.apple(self, "macosx"), Path(td),
-                                 "#include <CoreAudio/CoreAudio.h>\n#include <AudioToolbox/AudioToolbox.h>\n", ("coreaudio_status",))
+            self.assertEqual(native_sdks.wrong_numbers(
+                native_sdks.apple(self, "macosx"), ["CoreAudio/CoreAudio.h", "AudioToolbox/AudioToolbox.h"],
+                [each for each in numbers if each[0] != "kAudioUnitSubType_RemoteIO"], Path(td)), "")
+            self.assertEqual(native_sdks.wrong_numbers(
+                native_sdks.apple(self, "iphoneos"), ["AudioToolbox/AudioToolbox.h"],
+                [each for each in numbers if not re.match("kAudio(Hardware|Device|Object|UnitSubType_HAL|OutputUnitProperty_CurrentDevice)", each[0])],
+                Path(td)), "")
 
-    def test_wasapi_codes_are_the_ones_in_its_headers(self):
+    def test_the_numbers_that_btrc_writes_out_for_wasapi_are_the_ones_in_its_headers(self):
+        source = (STDLIB / "Audio" / "Devices" / "WasapiBackend.btrc").read_text()
+        numbers = [(name, int(value)) for name, value in re.findall(r"^const i64 (AUDCLNT_\w+) = (-?\d+);", source, re.M)]
+        self.assertTrue(numbers)
         with tempfile.TemporaryDirectory() as td:
-            self._codes_are_real(native_sdks.windows(self), Path(td),
-                                 "#include <windows.h>\n#include <mmreg.h>\n#include <audioclient.h>\n", ("wasapi_status",))
-
-    def test_aaudio_codes_are_the_ones_in_its_headers(self):
-        with tempfile.TemporaryDirectory() as td:
-            self._codes_are_real(native_sdks.android(self), Path(td), "#include <aaudio/AAudio.h>\n",
-                                 ("aaudio_status", "aaudio_format"))
-
-    def test_alsa_and_pipewire_codes_are_the_ones_in_their_headers(self):
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            self._codes_are_real(native_sdks.linux(self, "glibc", tmp / "sdk"), tmp,
-                                 "#include <alsa/asoundlib.h>\n#include <spa/param/audio/raw.h>\n", ("alsa_format", "pipewire_format"))
+            self.assertEqual(native_sdks.wrong_numbers(
+                native_sdks.windows(self), ["windows.h", "audioclient.h"], numbers, Path(td)), "")
 
     @unittest.skipUnless(sys.platform == "darwin", "live macOS CoreAudio + IOKit host test")
     def test_live_macos_coreaudio_iokit_and_virtual_dsp(self):

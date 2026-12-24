@@ -24,8 +24,6 @@ import Library.Core.Bytes.CodecOps;
 
 const u32 FOURCC_FMT = 0x666D7420;
 const u32 FOURCC_DATA = 0x64617461;
-const u32 FOURCC_RIFF = 0x52494646;
-const u32 FOURCC_WAVE = 0x57415645;
 const u16 WAV_FORMAT_PCM = 1;
 const u16 WAV_FORMAT_IEEE_FLOAT = 3;
 const u16 WAV_FORMAT_EXTENSIBLE = 0xFFFE;
@@ -160,7 +158,7 @@ public class WavCodec {
 		}
 	}
 
-	/// Encodes `audio` into a valid RIFF/WAVE byte buffer using generated container headers.
+	/// Encodes `audio` into a valid RIFF/WAVE byte buffer.
 	public static MemoryRange<u8> encode(WavAudio audio) {
 		SampleFormat format = audio.format;
 		u16 audioTag = sampleFormatIsFloat(format) ? WAV_FORMAT_IEEE_FLOAT : WAV_FORMAT_PCM;
@@ -185,7 +183,7 @@ public class WavCodec {
 		i64 totalBytes = headerBytes + dataBytes + padByte;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalBytes);
 
-		WavRiffHeader riff = WavRiffHeader(FOURCC_RIFF, u32(totalBytes - chunkHdrSize), FOURCC_WAVE);
+		WavRiffHeader riff = WavRiffHeader(u32(totalBytes - chunkHdrSize));
 		riff.encodeInto(out, 0);
 
 		WavChunkHeader fmtHdr = WavChunkHeader(FOURCC_FMT, u32(fmtSize));

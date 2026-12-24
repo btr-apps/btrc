@@ -1,11 +1,5 @@
 # What each system's audio library is called and how it is bound, for Library.Audio.Devices.
 
-[[generate]]
-module = "Library.Audio.Devices.CoreAudioConstants"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/coreaudio_constants.btrd"]
-template = "tables/coreaudio_constants_emit.btrd"
-
 [[platform.modules]]
 module = "Library.Audio.Devices.PlatformAudio"
 os = ["macos", "ios", "ipados"]
@@ -43,7 +37,7 @@ file = "CoreAudioMobileApple.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["AppleAudioClock.btrc", "CoreAudioBackend.btrc", "CoreAudioEndpoint.btrc"]
+modules = ["AppleAudioClock.btrc", "CoreAudioBackend.btrc", "CoreAudioConstants.btrc", "CoreAudioEndpoint.btrc"]
 
 [[platform.modules]]
 os = ["macos"]

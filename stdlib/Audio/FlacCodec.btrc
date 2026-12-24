@@ -20,8 +20,10 @@ import Library.Audio.ContainerHeaders;
 import Library.Audio.FlacFrameDecoder;
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
 import Library.Crypto.Legacy;
 
+/// The first four bytes of a stream, `fLaC`, as a big-endian number.
 const u32 FLAC_MAGIC = 0x664C6143;
 const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 const i64 FLAC_MD5_SIZE = 16;
@@ -180,14 +182,13 @@ public class FlacCodec {
 		i64 bpsBytes = (sampleBits + 7) / 8;
 		i64 streamInfoLen = FlacStreamInfoHeader.byteSize() + FLAC_MD5_SIZE;
 		ByteBuffer out = ByteBuffer(64 + audio.frameCount * audio.channels * bpsBytes);
-		out.writeBytes(FlacMagicHeader(FLAC_MAGIC).encode());
+		out.writeU32BE(FLAC_MAGIC);
 
 		u32 metaPacked = u32(0x80000000) | (u32(u8(FlacMetaBlockType.StreamInfo)) << 24) | u32(streamInfoLen);
-		out.writeBytes(FlacMetaBlockHeader(metaPacked).encode());
+		out.writeU32BE(metaPacked);
 
 		u64 streamPacked = (u64(audio.sampleRate) << 44) | (u64(audio.channels - 1) << 41) | (u64(audio.bitsPerSample - 1) << 36) | (u64(audio.frameCount) & 0xFFFFFFFFF);
-		FlacStreamInfoHeader si = FlacStreamInfoHeader(u16(effBlock), u16(effBlock), u8(0), u16(0), u8(0), u16(0), streamPacked);
-		out.writeBytes(si.encode());
+		FlacStreamInfoHeader(u16(effBlock), u16(effBlock), streamPacked).write(out);
 		out.writeBytes(FlacCodec.computePcmMd5(audio));
 
 		FlacChecksums checksums = FlacChecksums();
@@ -230,14 +231,16 @@ public class FlacCodec {
 	/// Reads a FLAC file and checks every checksum in it. A stream that doesn't give its length or its MD5 sum,
 	/// as an encoder writes it into a pipe, is read to the end of `bytes`.
 	public static FlacAudio decode(MemoryRange<u8> bytes) {
-		i64 magicLen = FlacMagicHeader.byteSize();
-		i64 metaHdrLen = FlacMetaBlockHeader.byteSize();
+		i64 magicLen = 4;
+		i64 metaHdrLen = 4;
 		i64 siHdrLen = FlacStreamInfoHeader.byteSize();
 		i64 streamInfoLen = siHdrLen + FLAC_MD5_SIZE;
 		if (bytes.length < magicLen + metaHdrLen + streamInfoLen) {
 			throw FormatError("FLAC stream too short");
 		}
-		FlacMagicHeader.decode(bytes, 0);
+		if (CodecOps.readU32BE(bytes, 0) != FLAC_MAGIC) {
+			throw FormatError("FLAC stream doesn't start with fLaC");
+		}
 		i64 pos = magicLen;
 		bool gotInfo = false;
 		i64 sampleRate = 0;
@@ -251,11 +254,12 @@ public class FlacCodec {
 			if (bytes.length - pos < metaHdrLen) {
 				throw FormatError("FLAC truncated metadata block header");
 			}
-			FlacMetaBlockHeader mh = FlacMetaBlockHeader.decode(bytes, pos);
+			// One bit that says whether this is the last block, 7 of its type, and 24 of its length.
+			u32 metaPacked = CodecOps.readU32BE(bytes, pos);
 			pos += metaHdrLen;
-			lastBlock = (mh.packedHeader & 0x80000000) != u32(0);
-			u32 blockType = (mh.packedHeader >> 24) & 0x7F;
-			i64 blockLen = i64(mh.packedHeader & 0xFFFFFF);
+			lastBlock = (metaPacked & 0x80000000) != u32(0);
+			u32 blockType = (metaPacked >> 24) & 0x7F;
+			i64 blockLen = i64(metaPacked & 0xFFFFFF);
 			if (blockLen > bytes.length - pos) {
 				throw FormatError("FLAC metadata block exceeds stream bounds");
 			}
