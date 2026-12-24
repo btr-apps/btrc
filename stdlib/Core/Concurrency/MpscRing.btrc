@@ -4,7 +4,7 @@
 //! `tryPush` concurrently while a single consumer thread drains via `tryPop`, with zero realtime
 //! allocations and zero RC traffic on the hot path.
 //! ```btrc
-//! import Library.Core.Pools.MpscRing;
+//! import Library.Core.Concurrency.MpscRing;
 //!
 //! void main() {
 //! 	MpscRing<i64> q = MpscRing<i64>(8);
@@ -16,13 +16,13 @@
 //! }
 //! ```
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
-import Library.Core.Pools.LineCells;
-import Library.Core.Storage;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Memory.Storage;
 
 /// Maximum supported MPSC ring capacity (`2^20` slots).
 public const i64 MPSC_MAX_CAPACITY = 1048576;
@@ -77,7 +77,7 @@ public class MpscRing<T : plain> {
 	/// Attempts to push `value` from any producer thread without locking or allocating.
 	@dsp public bool tryPush(T value) {
 		MemoryRange<T> buf = self.slots;
-		while (true) {
+		@proven("some thread always gets ahead") while (true) {
 			i64 pos = self.ends.get(TAIL, MemoryOrder.Relaxed);
 			i64 idx = pos & self.mask;
 			if (idx < 0 || idx >= self.cap) {

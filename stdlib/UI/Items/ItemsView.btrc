@@ -34,37 +34,55 @@ class ItemsView<T> {
 	Function<ItemLayout()> layout;
 	Selection? selection;
 	f64 gap;
+	Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
 	State<f64> scrolled = State(0.0);
+	/// How the items were placed the last time, and whether it followed the end then.
+	private ItemPlaces? before = null;
+	private bool followedEnd = false;
 	private Vector<ItemSlot<T>> slots = [];
 	/// The slot of each item that is seen, and the slots that are free.
 	private FlatIntMap slotOf = FlatIntMap();
 	private Vector<i64> free = [];
 
-	ItemsView(Function<IItems<T>()> items, Function<View(Item<T>)> cell, Function<ItemLayout()> layout, Selection? selection, f64 gap) {
+	ItemsView(Function<IItems<T>()> items, Function<View(Item<T>)> cell, Function<ItemLayout()> layout, Selection? selection, f64 gap, Function<bool()> followsEnd) {
 		self.items = items;
 		self.cell = cell;
 		self.layout = layout;
 		self.selection = selection;
 		self.gap = gap;
+		self.followsEnd = followsEnd;
 	}
 
 	/// Shows the items that are seen now. It runs again after a scroll, for another size, and when the items, the layout or
 	/// the selection have changed.
 	void show(ControlHost host) {
 		IItems<T> items = self.items();
+		ItemLayout layout = self.layout();
+		bool followsEnd = self.followsEnd();
+		f64 wanted = self.scrolled.value;
 		Size size = self.size.value;
-		ItemPlaces places = ItemPlaces.of(self.layout(), items.length, size, self.gap);
-		f64 shown = places.isSideways ? size.width : size.height;
-		f64 from = Math.clamp(self.scrolled.value, 0.0, Math.max(0.0, places.length - shown));
-		if (from != self.scrolled.peek()) {
+		if (size.isEmpty) {
+			// It isn't laid out yet, or it's hidden. Then it stays where it was scrolled to.
+			return;
+		}
+		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap);
+		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
+		self.before = places;
+		self.followedEnd = followsEnd;
+		if (from != wanted) {
 			self.scrolled.value = from;
 		}
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
 		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
 		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
-		var (first, end) = places.seen(from, shown);
+		if (places.mostSeen > self.slots.length) {
+			self.slots.reserve(places.mostSeen);
+			self.free.reserve(places.mostSeen);
+			self.slotOf.reserve(places.mostSeen);
+		}
+		var (first, end) = places.seen(from);
 		self.sort(host, items, first, end);
 		for (i64 index = first; index < end; index += 1) {
 			if (!self.slotOf.has(index)) {
@@ -80,9 +98,44 @@ class ItemsView<T> {
 			}
 		}
 		// The slots that a scroll can need are made now, so a scroll makes none.
-		for (i64 i = self.slots.length; i < places.mostSeen(shown); i += 1) {
+		for (i64 i = self.slots.length; i < places.mostSeen; i += 1) {
 			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
 		}
+	}
+
+	/// How far the view has to be scrolled, so that what a person looks at stays where it is on the screen when items come or
+	/// go above it or get another size. At the start it stays at the start.
+	private f64 keptPlace(IItems<T> items, ItemPlaces places, f64 wanted, bool followsEnd) {
+		ItemPlaces? before = self.before;
+		if (before == null) {
+			return followsEnd ? places.end : wanted;
+		}
+		if (followsEnd && (!self.followedEnd || wanted >= before.end - 0.5)) {
+			return places.end;
+		}
+		if (wanted <= 0.0) {
+			return 0.0;
+		}
+		// The first item that was seen and is still there.
+		i64 first = -1;
+		i64 now = -1;
+		bool wasSeen = false;
+		for slot in self.slots {
+			if (slot.index >= 0 && before.startOf(slot.index) + before.step > wanted) {
+				wasSeen = true;
+				i64 place = first < 0 || slot.index < first ? items.placeOf(slot.item.currentKey) : -1;
+				if (place >= 0) {
+					first = slot.index;
+					now = place;
+				}
+			}
+		}
+		if (first >= 0) {
+			f64 start = before.startOf(first);
+			return start == places.startOf(now) && before.step == places.step ? wanted : places.startOf(now) - Math.max(start - wanted, -places.step);
+		}
+		// What only grows at its end loses its oldest items, so those that are left are the next ones.
+		return wasSeen && followsEnd ? 0.0 : wanted;
 	}
 
 	/// Finds the slot of each item from `first` to `end` that has one, and frees the slots of all others.
@@ -93,9 +146,9 @@ class ItemsView<T> {
 		self.free.clear();
 		for (i64 i = 0; i < self.slots.length; i += 1) {
 			ItemSlot<T> slot = self.slots[i];
-			i64 index = slot.index >= 0 ? items.placeOf(slot.item.key) : -1;
+			i64 index = slot.index >= 0 ? items.placeOf(slot.item.currentKey) : -1;
 			bool isInUse = !slot.view.handle.isNone && (slot.view.handle == focused || slot.view.handle == pressed);
-			bool stays = index >= 0 && (index >= first && index < end || isInUse);
+			bool stays = index >= 0 && !self.slotOf.has(index) && (index >= first && index < end || isInUse);
 			slot.index = stays ? index : -1;
 			if (stays) {
 				self.slotOf[index] = i;
@@ -146,6 +199,7 @@ class ItemsView<T> {
 		if (view == null) {
 			throw StateError("the cell of an item wasn't built");
 		}
+		self.slots.reserve(self.slots.length + 1);
 		Handle<View> node = view.mount(host, self.node);
 		self.slots.push(ItemSlot<T>(item, view));
 		Selection? selection = self.selection;

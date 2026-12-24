@@ -270,13 +270,15 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
     return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
 
 
-def byte_escapes(declaration: Declaration, name: str, cores: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter."""
+def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
+    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
     if not escapes:
-        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
+        if any(parameter.takes == "String" and f"{{{parameter.name}" in text
+               for feature, written in templates.values() for parameter in feature.parameters
+               for each in written for emit in each.all("emit") for text in (emit.text(), *emit.named.values())):
             raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
         return None
     texts = escapes[0].texts()
@@ -374,16 +376,18 @@ def declare_extra(language, declaration: Declaration) -> bool:
     return False
 
 
-def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int], ...]:
-    """Parses `@derives(cat..., [minFields = N], [grant = G])` into `(req_cats, grant_cat, min_fields)`."""
-    out: list[tuple[tuple[str, ...], str, int]] = []
+def parse_derives(anns: list, where: str) -> tuple[tuple[tuple[str, ...], str, int, str], ...]:
+    """Parses `@derives(cat..., [minFields = N], [grant = G], [member = M])` into `(req_cats, grant_cat, min_fields,
+    member)`."""
+    out: list[tuple[tuple[str, ...], str, int, str]] = []
     for a in anns:
         mf = a.number("minFields") or 0
         grant = a.named.get("grant")
         if len(a.words()) != len(a.values) or mf < 0 or (grant is not None and not isinstance(grant, Bare)):
             raise LanguageError(f"{where}: @derives takes category names, non-negative `minFields`, and `grant`")
         for needed in [a.values] if grant is not None else [(v,) for v in a.values]:
-            out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf))
+            out.append((tuple(str(v) for v in needed), str(needed[0] if grant is None else grant), mf,
+                        str(a.named.get("member", ""))))
     return tuple(out)
 
 
@@ -421,7 +425,7 @@ def read_feature_meta(feature: Feature, where: str) -> None:
 
 def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:
     """Populates `language.categories`, `language.counted`, and `language.heap_categories`."""
-    der = {c for t in language.generic.values() for reqs, gr, _ in t.derives for c in (*reqs, gr)}
+    der = {c for t in language.generic.values() for reqs, gr, *_ in t.derives for c in (*reqs, gr)}
     for f in language.features:
         for a in f.annotations:
             if a.name == "derives":
@@ -448,7 +452,8 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
         derives = (*(feat.derives if feat else ()), *(
             types.language.by_name[around].derives if (around := found.shape.get("layout")) else ()))
         parts = parts_fn(found)
-        custom_ops = {cat for op, cat in types.language.operator_categories.items() if op in found.functions}
+        custom_ops = {cat for op, cat in types.language.operator_categories.items()
+                      if any(not each.get("derived") for each in found.functions.get(op, ()))}
     elif found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
         derives = gen.derives
         parts = [e for n, a in found.arguments.items() for e in (a if isinstance(a, tuple) else (a,))
@@ -463,7 +468,11 @@ def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) ->
             resolve_derived(types, t, parts_fn, seen)
         return c in t.categories
 
-    blocked = {reqs for reqs, gr, _ in derives if gr in custom_ops}
-    for reqs, gr, mf in derives:
-        if reqs not in blocked and len(parts) >= mf and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts):
+    blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
+    for reqs, gr, mf, member in derives:
+        if (reqs not in blocked and not (member and gr in granted) and len(parts) >= mf
+                and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
             found.categories |= {gr}
+            granted.add(gr)
+        elif member:
+            found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}

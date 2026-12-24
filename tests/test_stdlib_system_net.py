@@ -113,7 +113,8 @@ def _make_synthetic_pecoff() -> bytes:
 
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
-        lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
+        lines = _run_prog("""import Library.Core.Memory.Runtime;
+import Library.Core.Time.{Duration, Timer};
 import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.Core.Errors.ErrorCodes;
@@ -136,15 +137,15 @@ void main() {
 
 	// Typed Signal + SignalAction + TargetOS
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
-	Console.print(Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGSTOP) == 17);
-	Console.print(Process.signalNumberForOs(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGSTOP) == 19);
+	Console.print(Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGSTOP) == 17);
+	Console.print(Process.signalNumberForOS(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGSTOP) == 19);
 	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
 
-	PlatformInfo win = PlatformInfo.forOs(TargetOS.Windows);
+	PlatformInfo win = PlatformInfo.forOS(TargetOS.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
-	PlatformInfo mac = PlatformInfo.forOs(TargetOS.MacOS);
+	PlatformInfo mac = PlatformInfo.forOS(TargetOS.MacOS);
 	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
-	PlatformInfo web = PlatformInfo.forOs(TargetOS.Web);
+	PlatformInfo web = PlatformInfo.forOS(TargetOS.Web);
 	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
 	PlatformInfo cur = PlatformInfo.current();
 	Console.print(cur.isPosix && !cur.os.isEmpty);
@@ -358,7 +359,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 11)
 
     def test_sync_jobs_and_process_metrics(self):
-        lines = _run_prog("""import Library.System.ProcessMetrics;
+        lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
+import Library.System.ProcessMetrics;
 import Library.System.Sync;
 
 void main() {
@@ -448,7 +450,8 @@ void main() {
             bad_pe_p = td / "bad_bss.pe"
             bad_pe_p.write_bytes(bytes(bad_pe))
 
-            lines = _run_prog("""import Library.System.File;
+            lines = _run_prog("""import Library.Core.Memory.Runtime;
+import Library.System.File;
 import Library.System.Symbols;
 
 bool hasSym(Vector<SymbolEntry> syms, string name, u64 addr, bool exported) {
@@ -685,7 +688,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 28)
 
     def test_live_tcp_udp_unix_loopback_and_dns(self):
-        lines = _run_prog("""import Library.Net.Dns;
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+import Library.Net.Dns;
 import Library.Net.Http;
 import Library.Net.IpAddr;
 import Library.Net.Socket;

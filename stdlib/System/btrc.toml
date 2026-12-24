@@ -19,6 +19,9 @@ modules = [
 	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessPosix.btrc" },
 	{ module = "Library.System.ProcessBackend", os = ["windows"], file = "ProcessWindows.btrc" },
 	{ module = "Library.System.ProcessBackend", os = ["web"], file = "ProcessWeb.btrc" },
+	{ module = "Library.System.ChildPipeBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ChildPipePosix.btrc" },
+	{ module = "Library.System.ChildPipeBackend", os = ["windows"], file = "ChildPipeWindows.btrc" },
+	{ module = "Library.System.ChildPipeBackend", os = ["web"], file = "ChildPipeWeb.btrc" },
 	{ module = "Library.System.WinChildPipe", os = ["windows"], file = "WinChildPipe.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
@@ -683,7 +686,7 @@ symbols = [
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
 	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
-	"GetStdHandle", "STD_INPUT_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
+	"GetStdHandle", "STD_INPUT_HANDLE", "STD_ERROR_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
 	"PIPE_ACCESS_INBOUND", "PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
 	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
@@ -694,7 +697,8 @@ symbols = [
 ]
 
 [native.bindings.resources]
-WinProcHandle = { types = ["HANDLE"], ownership = "borrowed" }
+# Any thread may use a kernel handle. `ChildPipe` keeps one from being closed while another thread is in a call with it.
+WinProcHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
 
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"

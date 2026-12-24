@@ -3,6 +3,7 @@
 //! No step reads memory at an address, or takes a branch, that depends on a key or a text. SubBytes is the circuit of Boyar and Peralta,
 //! "A depth-16 circuit for the AES S-box" (2011).
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
 

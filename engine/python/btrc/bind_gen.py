@@ -14,8 +14,8 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_pp, bind_scan, conventions, jobs, reader,
-               templates)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load, bind_pp, bind_scan, conventions,
+               jobs, reader, templates)
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -23,6 +23,10 @@ from .bind_report import finalize_report
 from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
+
+
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
+          "com-calls", "tables")
 
 
 def bind_dir(run, root: str) -> str:
@@ -125,8 +129,13 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     if conv.reader == "c":  # the C compiler finds the headers
         files = [(name, is_sdk, "") for key, is_sdk in (("sdk-header", True), ("header", False))
                  for name in entry.get(key, [])]
+        for name in entry.get("declarations", ()):
+            files.append((name, False, str(root_p / name)))
+            if not os.path.isfile(files[-1][2]):
+                absent.append(files[-1][2])
+                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: there's no {name}, and `btrc-build bind` writes it"])
         other = bind_scan.system_of_headers(conv, target, active_os(conventions.load_surface(loaded)))
-        return files, convs, [], [], other if other != target else ""
+        return files, convs, absent, diags, other if other != target else ""
     for key_name in ("jar", "idl"):
         for rel in entry.get(key_name, []):
             try:
@@ -240,6 +249,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
         reads = bind_foreign.read_java_files if conv.reader == "java" else bind_foreign.read_webidl_files
         return conv, reads(conv, [Path(real) for _, _, real in job["files"]])
     c_reader = read_c(job, conv, _int_ranges(loaded), surf.part("module", "rawBool"), seen, statements)
+    c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
     return c_reader.conv, c_reader.unit
 
 
@@ -263,7 +273,9 @@ def run_bind_job(job: dict) -> bytes:
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
         type_fields(clf, extras_cfg.get("records", ()))
-        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in job["files"]])
+        tables = extras_cfg.get("tables", ())
+        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
         scalar_types = int_types | native_floats | frozenset({
@@ -273,6 +285,7 @@ def run_bind_job(job: dict) -> bytes:
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types, valid_views)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
+        bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
         if conv.reader == "c":
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges,
@@ -288,6 +301,17 @@ def run_bind_job(job: dict) -> bytes:
                        "absent": [str(path) for path in absent]}).encode()
 
 
+def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, str], native: bool) -> dict:
+    """What a worker needs to read the headers of an entry, and to write its module."""
+    files, convs, other = inputs
+    return {**run.base, "target": target, "other": other, "module": entry["module"],
+            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
+            "search_dirs": [str(Path(root) / d) for d in entry.get("include-dirs", [])],
+            "quote_dirs": [root] if entry.get("header") else [], "symbols": list(entry.get("symbols", ())),
+            "overrides": dict(entry.get("overrides", {})), "extras": {k: entry[k] for k in EXTRAS if k in entry},
+            "flags": run.flags, "cc": run.inputs.cc, "native": native, "load": entry.get("load", [])}
+
+
 def bind_entry(run, root: str, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
@@ -295,9 +319,11 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     if not mod_name or run.unnamed(mod_name.split(".")) is not None:
         return {"diagnostics": [["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"]],
                 "deps": [], "absent": [], "link_flags": []}
+    if "declarations" in entry:  # what `btrc-build bind` wrote from the headers, which can be on another computer
+        entry |= {"header": [], "sdk-header": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
-    if (entry.get("sdk-header") or entry.get("header")) and run.inputs.cc is None:
+    if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
         return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]], "deps": [], "absent": [], "link_flags": []}
     run.settle()  # the job runs the compiler
@@ -311,15 +337,8 @@ def bind_entry(run, root: str, host: str, entry_json: str):
         return {"diagnostics": res_diags, "deps": paths, "absent": absent, "link_flags": []}
     [tools] = (yield [("toolchain",)]) if run.compiles and run.target.foreign else [{}]
     native = tools.get("ok", not run.target.foreign)
-    custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
-    quote_dirs = [root] if entry.get("header") else []
-    extras_cfg = {k: entry[k] for k in ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks",
-                                        "delegates", "com-sinks", "com-calls") if k in entry}
-    job = {**run.base, "target": target, "other": other, "module": mod_name,
-           "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
-           "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
-           "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "flags": run.flags,
-           "cc": run.inputs.cc, "native": native}
+    job = job_of(run, root, entry, target, (files, convs, other), native)
+    custom_inc, quote_dirs = job["search_dirs"], job["quote_dirs"]
     bkey = key("bind", run.identity, run.compiler, native, host, run.flags, mod_name, entry_json,
                [rel for rel, _ in convs], digests, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
     found = None
@@ -378,6 +397,7 @@ def bindings(run, root: str):
             continue
         seen_mods.add(mod_name)
         entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
+        entry["load"] = libraries["files"].get(mod_name, [])
         unique.append((mod_name, entry))
     if root != run.package:
         out_dir = Path(bind_dir(run, root))

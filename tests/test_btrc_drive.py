@@ -533,7 +533,8 @@ void main() {
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Geometry.Rect;
+        lines = self._run("""import Library.Core.Concurrency.Task;
+import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;

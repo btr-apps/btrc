@@ -13,8 +13,8 @@
 //!   as on a GPU: the coordinates of the upper left pixel are compared with those on its right and below it. Pixels of
 //!   a block that the shape doesn't cover are computed for that alone, and store nothing.
 
-import Library.Core.Atomic;
-import Library.Core.Thread;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Thread;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;

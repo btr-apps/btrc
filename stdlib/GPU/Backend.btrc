@@ -30,6 +30,52 @@ public struct OpenedBackend {
 	}
 }
 
+/// What `GpuWindow.address` is the address of.
+public enum GpuWindowKind : u8 {
+	/// A `CAMetalLayer`.
+	MetalLayer = 0,
+	/// An `HWND`.
+	Win32 = 1,
+	/// A `wl_surface`.
+	Wayland = 2,
+	/// An X11 window, which has a number in place of an address.
+	Xlib = 3,
+	/// An `ANativeWindow`.
+	Android = 4
+}
+
+/// A window that a swapchain shows its frames in.
+public struct GpuWindow {
+	public const GpuWindowKind kind;
+	public const u64 address;
+	/// The `wl_display` or Xlib `Display` that the window belongs to. Other systems have none.
+	public const u64 display = 0;
+}
+
+string windowNoun(GpuWindowKind kind) {
+	switch (kind) {
+		case GpuWindowKind.MetalLayer: return "a CAMetalLayer";
+		case GpuWindowKind.Win32: return "an HWND";
+		case GpuWindowKind.Wayland: return "a wl_surface";
+		case GpuWindowKind.Xlib: return "an X11 window";
+		case GpuWindowKind.Android: return "an ANativeWindow";
+	}
+}
+
+/// The address of `window` for a device that can only use one of `kind`, or 0 for offscreen frames.
+u64 windowAddress(GpuWindow? window, GpuWindowKind kind) {
+	if (window == null) {
+		return 0;
+	}
+	if (window.kind != kind) {
+		throw InvalidArgumentError(f"this device shows frames in {windowNoun(kind)}, and the window is {windowNoun(window.kind)}");
+	}
+	if (window.address == 0) {
+		throw InvalidArgumentError("the window for a swapchain has no address");
+	}
+	return window.address;
+}
+
 /// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
 /// `GpuSampler`, `GpuRenderPipeline`, `GpuComputePipeline`, `IGpuSwapchain`, and `GpuQueue`.
 public interface IGpuBackend {
@@ -118,8 +164,8 @@ public interface IGpuBackend {
 	/// Releases a compute pipeline.
 	@noThrow void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId);
 
-	/// Creates a display-paced `IGpuSwapchain` bound to optional `nativeSurfaceHandle` (`0` for offscreen/self-managed).
-	IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle);
+	/// Creates a swapchain that shows its frames in `window`, or one with offscreen frames.
+	IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window);
 
 	/// Records and submits `cmdBuf`, which `GpuCommandCheck` has let through. The device has finished it when it
 	/// reaches `fenceTicket`. If it throws, nothing was submitted, and the ticket is free for the next one.

@@ -30,7 +30,7 @@ const u32 CG_BYTE_ORDER_MASK = 0x7000;
 const u32 CG_BYTE_ORDER_32_LITTLE = 0x2000;
 
 /// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, ObjcSel selRenderInContext, FrameBuffer into) {
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, FrameBuffer into) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -47,7 +47,7 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	NSView_setWantsLayer(rootView, true);
 	NSView_layoutSubtreeIfNeeded(rootView);
 	NSView_displayIfNeeded(rootView);
-	NSView? rootLayer = NSView_layer(rootView);
+	CALayer? rootLayer = NSView_layer(rootView);
 	if (rootLayer == null) {
 		throw PlatformError("NSView.layer", -1);
 	}
@@ -69,15 +69,14 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	if (gctx == null) {
 		throw PlatformError("NSGraphicsContext.graphicsContextWithBitmapImageRep:", -1);
 	}
-	NSView? cgCtx = NSGraphicsContext_CGContext(gctx);
+	CGContext? cgCtx = NSGraphicsContext_CGContext(gctx);
 	if (cgCtx == null) {
 		throw PlatformError("NSGraphicsContext.CGContext", -1);
 	}
-	NSApplication app = ensureAppKitApplication();
 	CGContextSaveGState(cgCtx);
 	CGContextTranslateCTM(cgCtx, 0.0, f64(ph));
 	CGContextScaleCTM(cgCtx, scale, -scale);
-	NSApplication_sendAction_to_from(app, selRenderInContext, rootLayer, cgCtx);
+	CALayer_renderInContext(rootLayer, cgCtx);
 	CGContextRestoreGState(cgCtx);
 	NSGraphicsContext_flushGraphics(gctx);
 
