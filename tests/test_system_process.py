@@ -63,6 +63,28 @@ i64 longestRun(i32 count) {
 	return longest;
 }
 
+File? openNothing() {
+	try {
+		return File.openRead("/dev/null");
+	} catch (SystemError full) {
+		return null;
+	}
+}
+
+/// Starts a child when this program has no descriptor left.
+void spawnWhenFull(string script) {
+	File? file = openNothing();
+	if (file == null) {
+		run("spawn", script, "");
+		return;
+	}
+	try {
+		spawnWhenFull(script);
+	} finally {
+		file.close();
+	}
+}
+
 void run(string command, string a, string b) {
 	if (command == "shell") {
 		ProcessOutput out = Process.run("/bin/sh", ["-c", a], timeoutMs = b.isEmpty ? null : i32(b.parseI64() || 0));
@@ -96,6 +118,8 @@ void run(string command, string a, string b) {
 		} finally {
 			child.close();
 		}
+	} else if (command == "full") {
+		spawnWhenFull(a);
 	} else if (command == "share") {
 		Console.print(Process.run("cat", shareStdin = true).stdout);
 	} else if (command == "feed") {
@@ -631,6 +655,22 @@ class TestSystemProcess(unittest.TestCase):
                 done = subprocess.run([self.tool, command, f"[ -e /dev/fd/{file.fileno()} ] && echo open || echo closed"],
                                       pass_fds=[file.fileno()], capture_output=True, text=True, timeout=60)
                 self.assertEqual(done.stdout, output)
+
+    # Python that becomes the program in its arguments, which then has descriptor 30 and may have no more than 20.
+    LOWERED = ("import os, resource, sys; os.dup2(0, 30); resource.setrlimit(resource.RLIMIT_NOFILE, (20, 20)); "
+               "os.execv(sys.argv[1], sys.argv[1:])")
+
+    def test_a_child_gets_no_descriptor_above_the_limit(self):
+        for command, output in (("shell", "0 7 closed\n"), ("spawn", "closed\n0\n")):
+            with self.subTest(command):
+                child = self.start(command, "[ -e /dev/fd/30 ] && echo open || echo closed", through=(sys.executable, "-c", self.LOWERED))
+                self.assertEqual(child.communicate(timeout=60)[0], output)
+
+    @unittest.skipUnless(sys.platform == "linux", "elsewhere the system closes them in the child")
+    def test_a_program_with_no_free_descriptor_cannot_start_a_child(self):
+        # It can't find out what a child would get, so it says that instead of handing something over.
+        child = self.start("full", "echo started", through=(sys.executable, "-c", self.LOWERED))
+        self.assertRegex(child.communicate(timeout=60)[0], "^error .* 24\n$")
 
     @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_child_gets_every_byte_of_a_variable(self):

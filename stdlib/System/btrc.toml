@@ -121,7 +121,7 @@ sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h", "poll.h"]
 symbols = [
 	"rename", "fcntl",
 	"F_GETFD", "F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
-	"EPERM", "ENOENT", "ENOTDIR", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
+	"EPERM", "ENOENT", "EBADF", "ENOTDIR", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
 	"ETIMEDOUT", "EOPNOTSUPP", "EAGAIN", "ECONNREFUSED", "SIGKILL", "SIGPIPE", "SIGCHLD", "SIGSTOP", "POLLIN", "POLLHUP",
 ]
 
@@ -133,12 +133,12 @@ variadic = ["int"]
 module = "Library.System.RawDescriptors"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = ["fcntl.h"]
-symbols = ["fcntl", "F_GETFD", "FD_CLOEXEC"]
+sdk-header = ["fcntl.h", "unistd.h", "errno.h", "sys/syscall.h"]
+symbols = ["fcntl", "F_GETFD", "F_SETFD", "FD_CLOEXEC", "O_DIRECTORY", "O_CLOEXEC", "ENOENT", "syscall", "SYS_getdents64"]
 
-[native.bindings.overrides.fcntl]
-status = "none"
-variadic = ["int"]
+[native.bindings.overrides]
+fcntl = { status = "none", variadic = ["int"] }
+syscall = { status = "errno", variadic = ["int", "void *", "size_t"], parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings]]
 module = "Library.System.RawAppleFcntl"

@@ -1,31 +1,63 @@
 //! The open descriptors of this program on Linux and Android.
 
-import Library.System.ProcFile;
+import Interop.Posix.Raw;
+import Library.Core.Bytes.Bytes;
+import Library.System.Error;
 import Library.System.RawDescriptors;
 
 const i32 FIRST_OTHER_FD = 3;
 
-/// How many descriptors the system has room for in this program now. Every open one is below that. 0 without `/proc`.
-i32 descriptorSlots() {
-	try {
-		MemoryRange<u8> text = MemoryRange.allocate<u8>(STATUS_BYTES);
-		return i32(numberAfter(text, readProcFile("/proc/self/status", text), "FDSize:"));
-	} catch (PlatformError none) {
-		return 0;
-	}
-}
+/// Room for the entries of about 300 descriptors.
+const i64 LIST_BYTES = 8192;
 
 /// What a child would get besides the three standard streams. This package marks every descriptor in the call that opens it, so these
-/// are the ones that something else has opened. Without `/proc` nothing tells how far to look, and this returns none.
+/// are the ones that something else has opened. Without `/proc` nothing says which ones are open, and this returns none.
 Vector<i32> inheritedDescriptors() {
 	Vector<i32> found = [];
-	i32 slots = descriptorSlots();
-	for (i32 fd = FIRST_OTHER_FD; fd < slots; fd += 1) {
-		// It's negative for one that isn't open.
-		i64 flags = i64(fcntl(fd, i32(F_GETFD()), 0));
+	try {
+		i32 folder = open("/proc/self/fd", i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC()), 0);
+		try {
+			MemoryRange<u8> list = MemoryRange.allocate<u8>(LIST_BYTES);
+			i64 length = syscall(i64(SYS_getdents64()), folder, list);
+			while (length > 0) {
+				addInherited(list.slice(0, length), found);
+				length = syscall(i64(SYS_getdents64()), folder, list);
+			}
+		} finally {
+			close(folder);
+		}
+	} catch (PlatformError e) {
+		if (e.code != i32(ENOENT())) {
+			throw SystemError.fromPlatformError(e, "/proc/self/fd");
+		}
+	}
+	return found;
+}
+
+/// Adds those in `list` that a child would get. Each entry is a `linux_dirent64`: two numbers of 8 bytes, the length of the entry in
+/// 2, its kind in 1, and its name with a NUL, which here is the number of a descriptor, `.` or `..`.
+void addInherited(MemoryRange<u8> list, Vector<i32> found) {
+	BinaryReader reader = BinaryReader(list);
+	i64 at = 0;
+	while (at < list.length) {
+		reader.seek(at + 16);
+		at += i64(reader.readU16LE());
+		reader.skip(1);
+		i32 fd = 0;
+		u8 byte = reader.readU8();
+		while (byte >= '0' && byte <= '9') {
+			fd = fd * 10 + i32(byte - '0');
+			byte = reader.readU8();
+		}
+		// It's negative for one that isn't open any more, such as the list itself.
+		i64 flags = fd >= FIRST_OTHER_FD ? i64(fcntl(fd, i32(F_GETFD()), 0)) : -1;
 		if (flags >= 0 && (flags & FD_CLOEXEC()) == 0) {
 			found.push(fd);
 		}
 	}
-	return found;
+}
+
+/// Marks a descriptor of this program so that no child gets it.
+void keepFromChildren(i32 fd) {
+	fcntl(fd, i32(F_SETFD()), i32(FD_CLOEXEC()));
 }

@@ -1,6 +1,7 @@
 //! What starting a child takes on Linux.
 
 import Library.System.OpenDescriptors;
+import Library.System.RawPosix;
 import Library.System.RawSpawn;
 
 /// None: Linux has no flag that keeps the other descriptors from the child.
@@ -16,9 +17,19 @@ void startInFolder(SpawnFileActions actions, string cwd) {
 }
 
 /// Closes every other descriptor in the child.
+///
+/// glibc refuses one that is above the limit this program has now, which can have been higher when it was opened. Such a one is
+/// marked in this program instead, and stays so. Nothing that starts a program through the C library could have handed it on either.
 void closeOthers(SpawnFileActions actions) {
 	for fd in inheritedDescriptors() {
-		posix_spawn_file_actions_addclose(actions, fd);
+		try {
+			posix_spawn_file_actions_addclose(actions, fd);
+		} catch (PlatformError e) {
+			if (e.code != i32(EBADF())) {
+				throw e;
+			}
+			keepFromChildren(fd);
+		}
 	}
 }
 
