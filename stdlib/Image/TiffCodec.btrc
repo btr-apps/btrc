@@ -1,6 +1,6 @@
 //! TiffCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.Bytes;
 import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, PixelTables, TiffTables, TiffUnpacker, TiffWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
@@ -55,11 +55,11 @@ class TiffDecoder {
 	}
 
 	private u16 readU16(i64 at) {
-		return self.isBigEndian ? CodecOps.readU16BE(self.bytes, at) : CodecOps.readU16LE(self.bytes, at);
+		return self.isBigEndian ? Bytes.readU16BE(self.bytes, at) : Bytes.readU16LE(self.bytes, at);
 	}
 
 	private i64 readU32(i64 at) {
-		return i64(self.isBigEndian ? CodecOps.readU32BE(self.bytes, at) : CodecOps.readU32LE(self.bytes, at));
+		return i64(self.isBigEndian ? Bytes.readU32BE(self.bytes, at) : Bytes.readU32LE(self.bytes, at));
 	}
 
 	private void readDirectory() {
@@ -330,11 +330,11 @@ class TiffDecoder {
 		switch (image.format) {
 			case PixelFormat.RGBA16:
 				for (i64 i = first; i < end; i += 1) {
-					CodecOps.writeU16LE(image.bytes, i * 8 + 6, 65535);
+					Bytes.writeU16LE(image.bytes, i * 8 + 6, 65535);
 				}
 			case PixelFormat.RGBA16F:
 				for (i64 i = first; i < end; i += 1) {
-					CodecOps.writeU16LE(image.bytes, i * 8 + 6, TIFF_HALF_FLOAT_ONE);
+					Bytes.writeU16LE(image.bytes, i * 8 + 6, TIFF_HALF_FLOAT_ONE);
 				}
 			case PixelFormat.RGBA32F:
 				for (i64 i = first; i < end; i += 1) {
@@ -355,7 +355,7 @@ class TiffDecoder {
 		if (self.isFloat && self.bits == 32) {
 			for (i64 i = 0; i < columns; i += 1) {
 				i64 at = (first + i * step) * 4;
-				f32 v = highFirst ? CodecOps.readF32BE(line, at) : CodecOps.readF32LE(line, at);
+				f32 v = highFirst ? Bytes.readF32BE(line, at) : Bytes.readF32LE(line, at);
 				for (i64 c = 0; c < copies; c += 1) {
 					image.floats[(to + i) * channels + channel + c] = v;
 				}
@@ -365,12 +365,12 @@ class TiffDecoder {
 		if (self.bits == 16) {
 			for (i64 i = 0; i < columns; i += 1) {
 				i64 at = (first + i * step) * 2;
-				u16 v = highFirst ? CodecOps.readU16BE(line, at) : CodecOps.readU16LE(line, at);
+				u16 v = highFirst ? Bytes.readU16BE(line, at) : Bytes.readU16LE(line, at);
 				if (self.photometric == TIFF_WHITE_IS_ZERO && !isAlpha) {
 					v = 65535 - v;
 				}
 				for (i64 c = 0; c < copies; c += 1) {
-					CodecOps.writeU16LE(image.bytes, ((to + i) * channels + channel + c) * 2, v);
+					Bytes.writeU16LE(image.bytes, ((to + i) * channels + channel + c) * 2, v);
 				}
 			}
 			return;

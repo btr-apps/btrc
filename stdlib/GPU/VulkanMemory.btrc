@@ -4,7 +4,7 @@
 //! which stay mapped where the CPU can reach them, and memory for one resource alone. A large resource has its own, and
 //! so does one for which the driver asks it, such as many render targets.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
@@ -46,10 +46,10 @@ class VkMemoryTypes {
 		MemoryRange<u8> heaps = told.memoryHeaps();
 		for (i64 i = 0; i < i64(told.memoryTypeCount()); i += 1) {
 			i64 at = i * VkMemoryType.byteSize();
-			self.flags.push(CodecOps.readU32LE(types, at));
+			self.flags.push(Bytes.readU32LE(types, at));
 			// After the properties comes the number of the heap, and a heap begins with its size.
-			i64 heap = i64(CodecOps.readU32LE(types, at + 4));
-			self.heapBytes.push(clampVkLimit64(CodecOps.readU64LE(heaps, heap * VkMemoryHeap.byteSize())));
+			i64 heap = i64(Bytes.readU32LE(types, at + 4));
+			self.heapBytes.push(clampVkLimit64(Bytes.readU64LE(heaps, heap * VkMemoryHeap.byteSize())));
 		}
 	}
 

@@ -1,6 +1,6 @@
 //! MetalTransfer: copies between Metal's buffers and textures, and reads textures back for the CPU.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.MetalBlit;
@@ -82,10 +82,10 @@ MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MetalCommandBatch b
 	for (i32 y = 0; y < mh; y += 1) {
 		for (i32 x = 0; x < mw; x += 1) {
 			i64 from = i64(y) * dPitch + i64(x) * 4;
-			u32 depth = CodecOps.readU32LE(dHost, from);
+			u32 depth = Bytes.readU32LE(dHost, from);
 			if (td.desc.format == GpuFormat.D24PlusStencil8) {
 				// Metal keeps this format's depth as a float.
-				depth = u32(f64(Math.clamp01(CodecOps.readF32LE(dHost, from))) * f64(D24_DEPTH_MASK) + 0.5);
+				depth = u32(f64(Math.clamp01(Bytes.readF32LE(dHost, from))) * f64(D24_DEPTH_MASK) + 0.5);
 			}
 			writeDepthStencil(out, i64(y) * mip.rowPitch + i64(x) * bpp, td.desc.format, depth, sHost[i64(y) * sPitch + i64(x)]);
 		}

@@ -421,7 +421,7 @@ void main() {
             "Library.System",
             "Library.Scripting",
         ], r"""
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
 import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
@@ -443,12 +443,12 @@ u64 hashViaInterface(IHashable h) {
 	if (hdr.tryEncodeInto(buf, buf.length - 2) || hdr.tryEncodeInto(buf, -1)) {
 		return false;
 	}
-	bool codecOpsOk = CodecOps.tryWriteU64BE(buf, 0, u64(0x0102030405060708))
-		&& (CodecOps.tryReadU64BE(buf, 0) || u64(0)) == u64(0x0102030405060708)
-		&& CodecOps.tryReadU64BE(buf, buf.length - 4) == null
-		&& !CodecOps.tryWriteU64BE(buf, buf.length - 4, u64(1))
-		&& CodecOps.tryWriteF64LE(buf, 8, 3.25)
-		&& (CodecOps.tryReadF64LE(buf, 8) || 0.0) == 3.25;
+	bool codecOpsOk = Bytes.tryWriteU64BE(buf, 0, u64(0x0102030405060708))
+		&& (Bytes.tryReadU64BE(buf, 0) || u64(0)) == u64(0x0102030405060708)
+		&& Bytes.tryReadU64BE(buf, buf.length - 4) == null
+		&& !Bytes.tryWriteU64BE(buf, buf.length - 4, u64(1))
+		&& Bytes.tryWriteF64LE(buf, 8, 3.25)
+		&& (Bytes.tryReadF64LE(buf, 8) || 0.0) == 3.25;
 	return codecOpsOk && HidReportHeader.tryDecode(buf, buf.length - 2) == null;
 }
 
@@ -511,7 +511,7 @@ void main() {
 		&& ArgSpec("src", "input", true, false) == ArgSpec("src", "input", true, false);
 	Console.print(hwExifOk);
 
-	// 3. @realtime CodecOps.tryRead/tryWrite + tryEncodeInto/tryDecode round-trip + @realtime POD constructors.
+	// 3. @realtime Bytes.tryRead/tryWrite + tryEncodeInto/tryDecode round-trip + @realtime POD constructors.
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
 	HidReportHeader hEnc = HidReportHeader(u8(7), u8(2), u16(512));

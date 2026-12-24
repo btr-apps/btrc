@@ -1,6 +1,6 @@
 //! Files on Windows, by the Win32 calls that take UTF-16 names.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteReader;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
 import Library.System.File;
@@ -673,7 +673,7 @@ string platformFileReadLink(string path) {
 /// 2.1.2.4 and 2.1.2.5: tag, length, then the places of the target and of a name to show, and for a link also its flags.
 string? winReparseTarget(MemoryRange<u8> data) {
 	try {
-		BinaryReader reader = BinaryReader(data);
+		ByteReader reader = ByteReader(data);
 		u32 tag = reader.readU32LE();
 		if (tag != u32(IO_REPARSE_TAG_SYMLINK()) && tag != u32(IO_REPARSE_TAG_MOUNT_POINT())) {
 			return null;

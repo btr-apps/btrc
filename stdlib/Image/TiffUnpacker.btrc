@@ -1,6 +1,6 @@
 //! TiffUnpacker: undoes the compression of a TIFF's strips and tiles.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{CompressionError, Inflater};
 import Library.Image.{DecodedRows, TiffTables};
 
@@ -173,9 +173,9 @@ class TiffUnpacker {
 		i64 back = self.perPixel * 2;
 		for (i64 at = start + back; at < start + self.rowBytes; at += 2) {
 			if (self.isBigEndian) {
-				CodecOps.writeU16BE(out, at, u16((i32(CodecOps.readU16BE(out, at)) + i32(CodecOps.readU16BE(out, at - back))) & 0xFFFF));
+				Bytes.writeU16BE(out, at, u16((i32(Bytes.readU16BE(out, at)) + i32(Bytes.readU16BE(out, at - back))) & 0xFFFF));
 			} else {
-				CodecOps.writeU16LE(out, at, u16((i32(CodecOps.readU16LE(out, at)) + i32(CodecOps.readU16LE(out, at - back))) & 0xFFFF));
+				Bytes.writeU16LE(out, at, u16((i32(Bytes.readU16LE(out, at)) + i32(Bytes.readU16LE(out, at - back))) & 0xFFFF));
 			}
 		}
 	}

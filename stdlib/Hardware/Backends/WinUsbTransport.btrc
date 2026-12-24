@@ -1,6 +1,6 @@
 //! Windows USB (`winusb.h`), implementing `IUsbTransport` and `IUsbProvider` for the devices WinUSB drives.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawWinHw;
 import Library.Hardware.Backends.WinDevicePaths;
@@ -31,7 +31,7 @@ class WinUsbInterface {
 		UsbInterfaceDesc settings = UsbInterfaceDesc();
 		WinUsb_QueryInterfaceSettings(self.handle, 0, settings);
 		MemoryRange<u8> timeout = MemoryRange.allocate<u8>(4);
-		CodecOps.writeU32LE(timeout, 0, USB_TRANSFER_TIMEOUT_MS);
+		Bytes.writeU32LE(timeout, 0, USB_TRANSFER_TIMEOUT_MS);
 		for (u8 i = 0; i < settings.numEndpoints(); i += 1) {
 			WinUsbPipeInfo pipe = WinUsbPipeInfo();
 			WinUsb_QueryPipe(self.handle, 0, i, pipe);
@@ -204,7 +204,7 @@ public class WinUsbProvider implements IUsbProvider {
 		kind.setData2(0x6530);
 		kind.setData3(0x11D2);
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(8);
-		CodecOps.writeU64BE(rest, 0, 0x901F00C04FB951ED);
+		Bytes.writeU64BE(rest, 0, 0x901F00C04FB951ED);
 		kind.setData4(rest);
 		return kind;
 	}
