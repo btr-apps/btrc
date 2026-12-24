@@ -116,10 +116,10 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return true;
 	}
 
-	/// Fills `count` elements starting at `offset` with `value`, throwing `IndexError` if out of range.
+	/// Fills `count` elements starting at `offset` with `value`, throwing `RangeError` if out of range.
 	@send public void fillRange(T value, i64 offset, i64 count) {
 		if (!self.tryFillRange(value, offset, count)) {
-			throw IndexError(offset < 0 ? offset : offset + count, self.size);
+			throwOutsideRange<bool>(offset, count, self.size);
 		}
 	}
 
@@ -161,10 +161,16 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return true;
 	}
 
-	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, throwing `IndexError` if out of range.
+	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`. The `RangeError` that
+	/// it throws has the numbers of the range that is too short: the source's, or else this one's.
 	@send public void copyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
-		if (!self.tryCopyRange(dstOffset, source, srcOffset, count)) {
-			throw IndexError(dstOffset < 0 ? dstOffset : count, self.size);
+		if (self.tryCopyRange(dstOffset, source, srcOffset, count)) {
+			return;
+		}
+		if (count < 0 || srcOffset < 0 || srcOffset > source.size - count) {
+			throwOutsideRange<bool>(srcOffset, count, source.size);
+		} else {
+			throwOutsideRange<bool>(dstOffset, count, self.size);
 		}
 	}
 

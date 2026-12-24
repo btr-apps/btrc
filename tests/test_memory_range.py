@@ -19,6 +19,18 @@ MemoryRange<i64> one() { return MemoryRange.allocate<i64>(1); }
 """
 
 
+SHOW = """
+void show(Function<void()> call) {
+    try {
+        call();
+        Console.print("fine");
+    } catch (RangeError error) {
+        Console.print(error.message());
+    }
+}
+"""
+
+
 class Ranges(Case):
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
@@ -93,6 +105,33 @@ class Ranges(Case):
                     "Set<MemoryRange<string>> set = Set<MemoryRange<string>>();", "set.add(names.memoryRange());",
                     "MemoryRange<string> all = more.memoryRange();",
                     'Console.print(f"{set.has(all.sliceFrom(1))} {set.has(all)}");')
+
+    def test_the_error_of_a_fill_names_its_start_and_its_count(self):
+        self.prints(["start 3 with count 2 is out of range for length 4",
+                     "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
+                     "start 0 with count -1 is out of range for length 4", "0 9"], """
+        MemoryRange<i64> four = MemoryRange.allocate<i64>(4);
+        show(() => { four.fillRange(7, 3, 2); });
+        show(() => { four.fillRange(7, I64_MAX, I64_MAX); });
+        show(() => { four.fillRange(7, 0, -1); });
+        four.fillRange(9, 2, 2);
+        Console.print(f"{four[1]} {four[3]}");
+        """, before=SHOW)
+
+    def test_the_error_of_a_copy_names_the_range_that_is_too_short(self):
+        self.prints(["start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4",
+                     "start 9223372036854775807 with count 1 is out of range for length 2",
+                     "start -1 with count 1 is out of range for length 4", "0 5"], """
+        MemoryRange<i64> four = MemoryRange.allocate<i64>(4);
+        MemoryRange<i64> two = MemoryRange.allocate<i64>(2);
+        two.fill(5);
+        show(() => { four.copyRange(1, two, 0, 3); });
+        show(() => { four.copyRange(3, two, 0, 2); });
+        show(() => { four.copyRange(0, two, I64_MAX, 1); });
+        show(() => { four.copyRange(-1, two, 0, 1); });
+        four.copyRange(2, two, 0, 2);
+        Console.print(f"{four[1]} {four[3]}");
+        """, before=SHOW)
 
     def test_a_list_is_open_until_the_last_copy_of_its_range_ends(self):
         self.prints(["free", "copy open 4", "free", "field open 2", "optional open", "free", "closure open 4", "free",
