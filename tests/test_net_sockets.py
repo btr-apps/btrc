@@ -23,7 +23,8 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
-import Library.System.{Clock, Process};
+import Library.Core.Time.Clock;
+import Library.System.Process;
 
 string failure(PlatformError e) {
 	return f"{PlatformError.kindLabel(e.kind)}, code {e.code == 0 ? "missing" : "given"}, {e.operation}";
@@ -155,20 +156,21 @@ void main() {
 
 # In a copy of the package, what stands in for the system's resolver: a name is its own answer, one or more addresses joined by `+`.
 RESOLVER = """
-HostAddresses osResolveHost(string host) {
+Vector<SocketAddr> osResolveHost(string host) {
 	if (host == "slow.example") {
 		Clock.sleepMillis(1000);
-		return HostAddresses([SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)]);
+		return [SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)];
 	}
 	if (host.startsWith("code ")) {
 		throw posixLookupError(i32(host.slice(5, host.length).parseI64() || 0), host);
 	}
-	return HostAddresses(host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0")));
+	return host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0"));
 }
 """
 
 NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
-import Library.System.{Clock, Process, Terminal};
+import Library.Core.Time.Clock;
+import Library.System.{Process, Terminal};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
@@ -355,8 +357,8 @@ class TestNames(LimitsTestCase):
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
         resolver = copy / "HostResolverPosix.btrc"
         text = resolver.read_text()
-        for old, new in (("HostAddresses osResolveHost(", "HostAddresses systemResolveHost("),
-                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.System.Clock;")):
+        for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
+                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.Core.Time.Clock;")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
         resolver.write_text(text + RESOLVER)

@@ -376,7 +376,7 @@ void main() {{
 			mipTex.close();
 		}}
 
-		// 5. Unaligned 3-byte offset buffer write/read/copy (no <4-byte GPU blit!)
+		// 5. Unaligned 3-byte offset buffer write/read, with a copy of the 4 bytes around them
 		GpuBuffer uBufA = dev.createBuffer(19, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ, 4, "unaligned-a");
 		try {{
 			GpuBuffer uBufB = dev.createBuffer(19, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 4, "unaligned-b");
@@ -387,9 +387,11 @@ void main() {{
 				three[2] = 0x33;
 				uBufA.writeBytes(5, three);
 				GpuCommandEncoder encU = dev.createCommandEncoder("unaligned-copy");
-				encU.copyBufferToBuffer(uBufA.id, 5, uBufB.id, 7, 3);
+				bool oddCopyRejected = false;
+				try {{ encU.copyBufferToBuffer(uBufA.id, 5, uBufB.id, 7, 3); }} catch (InvalidArgumentError e) {{ oddCopyRejected = true; }}
+				encU.copyBufferToBuffer(uBufA.id, 4, uBufB.id, 8, 4);
 				dev.queue.submit(encU.finish());
-				MemoryRange<u8> gotU = uBufB.readBytes(7, 3);
+				MemoryRange<u8> gotU = uBufB.readBytes(9, 3);
 				// Unaligned CopyBufferToTexture into a buffer-backed R8Unorm texture (CPU fallback path):
 				// must still increment dev.executedCopies and write exact sub-rect pixel bytes!
 				GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 1, 1, "r8-unaligned");
@@ -407,7 +409,7 @@ void main() {{
 				}} finally {{
 					r8Tex.close();
 				}}
-				Console.print(gotU[0] == 0x11 && gotU[1] == 0x22 && gotU[2] == 0x33 && unalignedTexCopyOk);
+				Console.print(oddCopyRejected && gotU[0] == 0x11 && gotU[1] == 0x22 && gotU[2] == 0x33 && unalignedTexCopyOk);
 			}} finally {{
 				uBufB.close();
 			}}

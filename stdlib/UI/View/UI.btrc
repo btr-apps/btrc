@@ -4,10 +4,11 @@ import Library.Commands.Command;
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
+import Library.UI.Items.{Item, ItemLayout, ItemsView};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
@@ -21,6 +22,7 @@ import Library.UI.View.Pane;
 import Library.UI.View.Scroll;
 import Library.UI.View.View;
 import Library.UI.View.Window;
+import Library.UI.Virtual.ViewportMode;
 
 /// How a picker shows its options.
 public enum PickerStyle : u8 {
@@ -29,7 +31,8 @@ Menu = 0,
 /// All options beside each other, for two to five short ones.
 Segments = 1 }
 
-/// Builds views. What may change is given as a function, which runs again when a state that it read has changed.
+/// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
+/// state in it has changed.
 ///
 /// A container without a `gap` leaves the room that the system leaves.
 public class UI {
@@ -119,7 +122,7 @@ public class UI {
 			if (view.caption.isEmpty) {
 				cells.push(UI.place(view, 0, line, 2));
 			} else {
-				cells.push(UI.place(UI.text(view.caption), 0, line, 1));
+				cells.push(UI.place(UI.label(view.caption), 0, line, 1));
 				cells.push(UI.place(view, 1, line, 1));
 			}
 			line += 1;
@@ -146,24 +149,15 @@ public class UI {
 		});
 	}
 
-	/// Text that stays the same.
-	public static View text(string text) {
-		return View(ControlKind.Label).with((host, node) => {
-			host.tree.setText(node, text);
-		});
-	}
-
-	/// Text that changes: `UI.label(() => f"{tracks.value} tracks")`.
-	public static View label(Function<string()> text) {
+	/// Text: `UI.label("Tracks")`, or `UI.label(f"{tracks.value} tracks")`, which follows the state.
+	public static View label(@lazy Function<string()> text) {
 		return View(ControlKind.Label).bind<string>(text, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
 	}
 
 	private static View heading(string text) {
-		return UI.text(text).with((host, node) => {
-			host.tree.setFontSize(node, f64(typeScaleSize(Font.Headline)));
-		});
+		return UI.label(text).font(Font.Headline);
 	}
 
 	/// A button that runs `command` and has its label.
@@ -300,14 +294,36 @@ public class UI {
 		return scrollView(content, axis);
 	}
 
+	/// Shows a list of any length: `UI.items(library.photos, photoCell, ItemLayout.Grid(160))`. `cell` builds the view of an
+	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
+	public static View items<T>(@lazy Function<IItems<T>()> items, Function<View(Item<T>)> cell, @lazy Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0) {
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap);
+		return View(ControlKind.Viewport).grow().with((host, node) => {
+			shown.node = node;
+			host.onResized(node, (_node, size) => {
+				shown.size.value = size;
+			});
+			host.onScroll(node, (_node, _x, _y) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					bool isSideways = live.tree.viewportModeOf(node) == ViewportMode.ScrollX;
+					shown.scrolled.value = isSideways ? live.tree.viewportScrollXOf(node) : live.tree.viewportScrollYOf(node);
+				}
+			});
+			host.bind(node, (live) => {
+				shown.show(live);
+			});
+		});
+	}
+
 	/// A view of `content` that can be scrolled and zoomed, such as a photo or a plan. The content is `size` large at zoom
 	/// 1. `camera` says what part is seen, and follows when a person scrolls.
 	public static View zoomable(View content, Size size, State<PanZoom> camera) {
 		return scrollView(content, Axis.Both, camera, size);
 	}
 
-	/// A picture, or nothing while `picture` returns none: `UI.image(() => photo.value.picture)`.
-	public static View image(Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
+	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`.
+	public static View image(@lazy Function<RgbaFrame?()> picture, ImageFit fit = ImageFit.Fit) {
 		return View(ControlKind.Image).with((host, node) => {
 			host.tree.setImageFit(node, fit);
 		}).bind<RgbaFrame?>(picture, (host, node, now) => {

@@ -122,10 +122,10 @@ class JpegBlocks {
 }
 
 /// Which coefficients of an image all of its scans so far have given, and how exactly.
-class JpegProgress {
-	JpegFrame frame;
+struct JpegProgress {
+	const JpegFrame frame;
 	/// For each coefficient of each component in zigzag order, how many of its low bits are missing.
-	MemoryRange<u8> missing;
+	const MemoryRange<u8> missing;
 
 	JpegProgress(JpegFrame frame) {
 		self.frame = frame;

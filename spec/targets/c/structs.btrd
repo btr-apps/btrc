@@ -100,6 +100,12 @@ irreducible mutatingMember;
 @emit("{declaration}")
 irreducible alignDeclaration;
 
+@emit("{declaration}")
+irreducible littleEndianLayout;
+
+@emit("{declaration}")
+irreducible bigEndianLayout;
+
 @when(T, struct)
 @emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
 irreducible constant;
@@ -204,6 +210,16 @@ irreducible genericMethod;
 	failingHelpers = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\treturn {name}__try__(&failed__, {self}{inside.name+:, }{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible genericMethod;
 
+@when(O, struct) @when(R, void)
+@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({O} {self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
+	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
+	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, });\nstatic inline {result} {name}({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	failingHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t_Bool failed__ = 0;\n\t{name}__try__(&failed__, {self}{parameters.name+:, });\n}}\n\nstatic inline {result} {name}__try__(_Bool *failed__, {O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+irreducible genericMethod;
+
 @when(O, struct)
 @emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} {self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
@@ -297,6 +313,94 @@ irreducible alignOf;
 @emit("((int64_t)offsetof({S}, {field}))")
 @include("stddef.h", "stdint.h")
 irreducible offsetOf;
+
+// A struct with a layout, read from the bytes of a file and written to them field by field. The two directions are the same
+// for a number: `reversed__` swaps its bytes. A C compiler makes one load of it, and one copy of an array of bytes.
+
+@emit("btrc__copy1__",
+	helpers = "static inline void btrc__copy1__(void *to__, const void *from__, bool reversed__) {{\n\t(void)reversed__;\n\tmemcpy(to__, from__, 1);\n}}")
+@include("stdbool.h", "stdint.h", "string.h")
+helper copy1;
+@emit("btrc__copy2__",
+	helpers = "static inline void btrc__copy2__(void *to__, const void *from__, bool reversed__) {{\n\tuint16_t bits__ = 0;\n\tmemcpy(&bits__, from__, sizeof(bits__));\n\tif (reversed__) {{\n\t\tbits__ = (uint16_t)((bits__ >> 8) | (bits__ << 8));\n\t}}\n\tmemcpy(to__, &bits__, sizeof(bits__));\n}}")
+@include("stdbool.h", "stdint.h", "string.h")
+helper copy2;
+@emit("btrc__copy4__",
+	helpers = "static inline void btrc__copy4__(void *to__, const void *from__, bool reversed__) {{\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, from__, sizeof(bits__));\n\tif (reversed__) {{\n\t\tbits__ = ((bits__ & UINT32_C(0xFF)) << 24) | ((bits__ & UINT32_C(0xFF00)) << 8) | ((bits__ >> 8) & UINT32_C(0xFF00)) | (bits__ >> 24);\n\t}}\n\tmemcpy(to__, &bits__, sizeof(bits__));\n}}")
+@include("stdbool.h", "stdint.h", "string.h")
+helper copy4;
+@emit("btrc__copy8__",
+	helpers = "static inline void btrc__copy8__(void *to__, const void *from__, bool reversed__) {{\n\tuint64_t bits__ = 0;\n\tmemcpy(&bits__, from__, sizeof(bits__));\n\tif (reversed__) {{\n\t\tbits__ = ((bits__ & (UINT64_C(0xFF) << 0)) << 56) | ((bits__ & (UINT64_C(0xFF) << 8)) << 40) | ((bits__ & (UINT64_C(0xFF) << 16)) << 24) | ((bits__ & (UINT64_C(0xFF) << 24)) << 8) | ((bits__ & (UINT64_C(0xFF) << 32)) >> 8) | ((bits__ & (UINT64_C(0xFF) << 40)) >> 24) | ((bits__ & (UINT64_C(0xFF) << 48)) >> 40) | ((bits__ & (UINT64_C(0xFF) << 56)) >> 56);\n\t}}\n\tmemcpy(to__, &bits__, sizeof(bits__));\n}}")
+@include("stdbool.h", "stdint.h", "string.h")
+helper copy8;
+
+@when(T, bigEndian) @emit("true") @include("stdbool.h")
+helper reversed<T>;
+@emit("false") @include("stdbool.h")
+helper reversed<T>;
+
+@when(T, u8, i8) @emit("{helper.copy1}")
+helper loadBytes<T>;
+@when(T, u16, i16, f16, bf16) @emit("{helper.copy2}")
+helper loadBytes<T>;
+@when(T, u32, i32, f32) @emit("{helper.copy4}")
+helper loadBytes<T>;
+@when(T, u64, i64, f64) @emit("{helper.copy8}")
+helper loadBytes<T>;
+@when(T, array)
+@emit("{T}__load_bytes__",
+	helpers = "static inline void {T}__load_bytes__({T} *to__, const uint8_t *from__, bool reversed__) {{\n\tfor (int64_t i__ = 0; i__ < {count}; i__++) {{\n\t\t{fields.loadElement}\n\t}}\n}}")
+@include("stdbool.h", "stdint.h")
+helper loadBytes<T>;
+@emit("{T}__load_bytes__",
+	helpers = "static inline void {T}__load_bytes__({T} *to__, const uint8_t *from__, bool around__) {{\n\tconst bool reversed__ = {T.reversed};\n\t(void)around__;\n\t{fields.loadField:\n}\n}}")
+@include("stdbool.h", "stdint.h")
+helper loadBytes<T>;
+@emit("{T.loadBytes}(&to__->items[i__], from__ + i__ * {size}, reversed__);")
+helper loadElement<T>;
+@emit("{T.loadBytes}(&to__->{n}, from__ + {offset}, reversed__);")
+helper loadField<T>;
+
+@when(T, u8, i8) @emit("{helper.copy1}")
+helper storeBytes<T>;
+@when(T, u16, i16, f16, bf16) @emit("{helper.copy2}")
+helper storeBytes<T>;
+@when(T, u32, i32, f32) @emit("{helper.copy4}")
+helper storeBytes<T>;
+@when(T, u64, i64, f64) @emit("{helper.copy8}")
+helper storeBytes<T>;
+@when(T, array)
+@emit("{T}__store_bytes__",
+	helpers = "static inline void {T}__store_bytes__(uint8_t *to__, const {T} *from__, bool reversed__) {{\n\tfor (int64_t i__ = 0; i__ < {count}; i__++) {{\n\t\t{fields.storeElement}\n\t}}\n}}")
+@include("stdbool.h", "stdint.h")
+helper storeBytes<T>;
+@emit("{T}__store_bytes__",
+	helpers = "static inline void {T}__store_bytes__(uint8_t *to__, const {T} *from__, bool around__) {{\n\tconst bool reversed__ = {T.reversed};\n\t(void)around__;\n\t{fields.storeField:\n}\n}}")
+@include("stdbool.h", "stdint.h")
+helper storeBytes<T>;
+@emit("{T.storeBytes}(to__ + i__ * {size}, &from__->items[i__], reversed__);")
+helper storeElement<T>;
+@emit("{T.storeBytes}(to__ + {offset}, &from__->{n}, reversed__);")
+helper storeField<T>;
+
+@emit("{T}__loaded__",
+	helpers = "static inline {T} {T}__loaded__(const uint8_t *from__) {{\n\t{T} made__ = {{ 0 }};\n\t{T.loadBytes}(&made__, from__, false);\n\treturn made__;\n}}")
+@include("stdbool.h", "stdint.h")
+helper loaded<T>;
+@emit("{T.loaded}({address})")
+irreducible loadLayout;
+
+@emit("{T}__stored__",
+	helpers = "static inline void {T}__stored__(uint8_t *to__, {T} value__) {{\n\t{T.storeBytes}(to__, &value__, false);\n}}")
+@include("stdbool.h", "stdint.h")
+helper stored<T>;
+@emit("{T.stored}({address}, {value})")
+irreducible storeLayout;
+
+@emit("INT64_C({size})") @include("stdint.h")
+helper layoutSize<T>;
+@emit("{T.layoutSize}")
+irreducible layoutSize;
 
 // A change to a part of an element, where the element is stored.
 @emit("(*{address})")

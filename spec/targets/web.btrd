@@ -44,6 +44,11 @@
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 
+@emit("btrc__random__", types = "#include <wasi/api.h>",
+	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tif (__wasi_random_get((uint8_t *)number__, sizeof(*number__)) != 0) {{\n\t\tabort();\n\t}}\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char wgsl__[] = {{ {compiled.wgsl:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"wgsl\", wgsl__, sizeof wgsl__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;
@@ -54,6 +59,12 @@ helper gpuShaders;
 	helpers = "static inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n\t(void)cell__;\n\t(void)expected__;\n\treturn nanos__ == INT64_MAX ? -1 : 0;\n}}")
 @include("stdatomic.h", "stdint.h")
 helper wait;
+
+// Strict C11 has no `clock_gettime` here. WASI gives the time in nanoseconds itself.
+@emit("btrc__clock__", types = "#include <wasi/api.h>",
+	helpers = "static inline int64_t btrc__clock__(bool since_1970__) {{\n\t__wasi_timestamp_t now__ = 0;\n\t(void)__wasi_clock_time_get(since_1970__ ? __WASI_CLOCKID_REALTIME : __WASI_CLOCKID_MONOTONIC, 1, &now__);\n\treturn (int64_t)now__;\n}}")
+@include("stdbool.h", "stdint.h")
+helper clock;
 
 @emit("btrc__wake__",
 	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n\t(void)cell__;\n\t(void)all__;\n}}")

@@ -355,7 +355,7 @@ def marked(node: Core, mark: str, takes: str = ""):
 def steps(node: Core) -> list:
     """The statements inside a node, such as those of an arm of a switch."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
-                 if parameter.takes == "code" and not parameter.has("binds")), [])
+                 if parameter.takes == "code" and not (parameter.has("binds") or parameter.has("matches"))), [])
 
 
 def declared(node: Core) -> list[Local]:
@@ -371,7 +371,7 @@ def given(function: Core) -> list[Local]:
         for each in value if isinstance(value, list) else [value]:
             if parameter.takes != "code" or parameter.has("body") or not isinstance(each, Core):
                 continue
-            while each.feature.closes or each.feature.bounds in ("min", "range"):
+            while not declared(each) and each.values and isinstance(each.values[-1], Core):  # after an annotation
                 each = each.values[-1]
             found += declared(each)
     return found
@@ -381,7 +381,9 @@ def every(code) -> list[Core]:
     """Each node of some checked code, and every node inside it."""
     found = []
     for each in code if isinstance(code, list) else [code]:
-        if isinstance(each, Core) and each.values is not None:
+        if isinstance(each, list):
+            found += every(each)
+        elif isinstance(each, Core) and each.values is not None:
             found.append(each)
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []

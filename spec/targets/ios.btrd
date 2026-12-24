@@ -4,6 +4,13 @@
 @flags("-D_DARWIN_C_SOURCE")
 @flags("-lpthread", stage = link)
 @flags("-Wl,-dead_strip", stage = link, profile = release)
+@flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
+@flags("lib{name}.dylib", stage = name, profile = shared, replace)
+@flags("-framework", "{name}", stage = framework)
+@flags("-Wl,-rpath,@executable_path", stage = beside)
+// What clang's questions about the target get from another compiler.
+@predefined("__is_target_os(os)=__is_target_os_##os", "__is_target_os_ios", "__is_target_vendor(name)=__is_target_vendor_##name",
+	"__is_target_vendor_apple", "__is_target_environment(name)=0")
 @predefined("TARGET_IPHONE_SIMULATOR=0", "TARGET_OS_BRIDGE=0", "TARGET_OS_DRIVERKIT=0", "TARGET_OS_EMBEDDED",
 	"TARGET_OS_IOS", "TARGET_OS_IPHONE", "TARGET_OS_LINUX=0", "TARGET_OS_MAC", "TARGET_OS_MACCATALYST=0",
 	"TARGET_OS_NANO=0", "TARGET_OS_OSX=0", "TARGET_OS_SIMULATOR=0", "TARGET_OS_TV=0", "TARGET_OS_UIKITFORMAC=0",
@@ -61,6 +68,12 @@
 	"__nullable=_Nullable", "__strong=", "__unsafe_unretained=", "__weak=__attribute__((objc_gc(weak)))")
 @probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target ios;
+
+// iOS documents this one, which never fails.
+@emit("btrc__random__",
+	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tarc4random_buf(number__, sizeof(*number__));\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
 
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")

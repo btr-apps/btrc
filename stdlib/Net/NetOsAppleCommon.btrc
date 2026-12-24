@@ -6,7 +6,7 @@ import Library.Net.RawApplePool;
 import Library.Net.RawAppleTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Unix timestamp of Apple's `CFAbsoluteTime` epoch (`2001-01-01T00:00:00Z`).
 const i64 APPLE_CF_EPOCH_UNIX_OFFSET = 978307200;

@@ -9,8 +9,8 @@ import Library.Hardware.Backends.RawIoKitHid;
 import Library.Hardware.Hid;
 import Library.Hardware.PacketHeaders;
 
-const u32 HID_REPORT_OUTPUT = 1;
-const u32 HID_REPORT_FEATURE = 2;
+const i32 HID_REPORT_OUTPUT = 1;
+const i32 HID_REPORT_FEATURE = 2;
 const i64 MAX_QUEUED_REPORTS = 64;
 
 /// Run loop mode only `readReport` runs, so polling a device never dispatches unrelated events.

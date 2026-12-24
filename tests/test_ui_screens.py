@@ -55,9 +55,9 @@ void main() {
 	try {
 		State<bool> listOpen = State(true);
 		State<bool> factsOpen = State(true);
-		View list = UI.text("List").id("list");
-		View stage = UI.text("Stage");
-		View facts = UI.text("Facts");
+		View list = UI.label("List").id("list");
+		View stage = UI.label("Stage");
+		View facts = UI.label("Facts");
 		Pane side = UI.pane(list, PaneRole.Sidebar, open = listOpen);
 		View split = UI.split([side, UI.pane(stage, min = 300.0), UI.pane(facts, PaneRole.Inspector, size = 280.0, open = factsOpen)]);
 		UI.window("Panes", 1000, 400).body(split).mount(session.host);
@@ -89,9 +89,9 @@ void main() {
 		session.close();
 	}
 	refused("no pane", () => { UI.split([]); });
-	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.text("a"), PaneRole.Sidebar)]); });
-	refused("two directions", () => { UI.split([UI.pane(UI.text("a"))], Axis.Both); });
-	refused("size below min", () => { UI.pane(UI.text("a"), size = 10.0, min = 20.0); });
+	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.label("a"), PaneRole.Sidebar)]); });
+	refused("two directions", () => { UI.split([UI.pane(UI.label("a"))], Axis.Both); });
+	refused("size below min", () => { UI.pane(UI.label("a"), size = 10.0, min = 20.0); });
 }
 """
 
@@ -101,8 +101,8 @@ void main() {
 	try {
 		State<bool> shown = State(true);
 		State<string> name = State("one");
-		View stage = UI.text("Stage");
-		View panel = UI.surface(UI.label(() => name.value)).size(220, 36).align(LayoutAlign.End).visible(() => shown.value);
+		View stage = UI.label("Stage");
+		View panel = UI.surface(UI.label(name.value)).size(220, 36).align(LayoutAlign.End).visible(shown.value);
 		Window window = UI.window("Layers", 800, 500).body(UI.layers([stage, panel]));
 		window.mount(session.host);
 		session.sync();
@@ -125,8 +125,8 @@ SCROLLING = HEAD + """
 void main() {
 	UiSession session = UiSession.headless(400, 300, 120.0);
 	try {
-		View first = UI.text("First").height(500);
-		View second = UI.text("Second").height(400);
+		View first = UI.label("First").height(500);
+		View second = UI.label("Second").height(400);
 		View list = UI.scroll(UI.column([first, second], gap = 0.0));
 		State<PanZoom> camera = State(PanZoom(10.0, 20.0, 2.0));
 		View plan = UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); });
@@ -152,7 +152,7 @@ void main() {
 	} finally {
 		session.close();
 	}
-	refused("no size", () => { UI.zoomable(UI.text("a"), Size(), State(PanZoom())); });
+	refused("no size", () => { UI.zoomable(UI.label("a"), Size(), State(PanZoom())); });
 }
 """
 
@@ -203,7 +203,7 @@ void main() {
 		RgbaFrame one = RgbaFrame.allocate(16, 12);
 		RgbaFrame two = RgbaFrame.allocate(8, 8);
 		State<f64> line = State(0.5);
-		View photo = UI.image(() => second.value ? two : one);
+		View photo = UI.image(second.value ? two : one);
 		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
 		UI.window("Pictures", 400, 200).body(UI.layers([photo, over])).mount(session.host);
 		session.sync();
@@ -232,7 +232,7 @@ void main() {
 		View size = UI.slider(tile, min = 80.0, max = 400.0).labeled("Size");
 		View asGrid = UI.toggle(grid).labeled("Show as a long word");
 		View title = UI.textField(name, "Name").labeled("Name");
-		View shown = UI.label(() => f"{name.value} {i64(tile.value)}").enabled(() => grid.value);
+		View shown = UI.label(f"{name.value} {i64(tile.value)}").enabled(grid.value);
 		UI.window("Controls", 400, 300).body(UI.form([size, UI.section("More", [asGrid, title]), shown])).mount(session.host);
 		session.sync();
 		Rect? first = session.host.layout.frame.rectOf(session.tree, size.handle);
@@ -249,6 +249,139 @@ void main() {
 		session.sync();
 		Console.print(f"{session.tree.textOf(shown.handle)}, slider {session.tree.valueOf(size.handle)}");
 		Console.print(session.tree.textOf(title.handle));
+	} finally {
+		session.close();
+	}
+}
+"""
+
+POINTER = HEAD + """
+import Library.Commands.{Command, Commands, Field, Parameter};
+
+void main() {
+	UiSession session = UiSession.headless(1000, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Text title = commands.text("song.title", "Title", "Song");
+		Parameter volume = commands.number("song.volume", "Volume", 0.5);
+		Command reset = commands.action("song.reset", "Reset", () => { title.reset(); });
+		Pane side = UI.pane(UI.label("List"), PaneRole.Sidebar);
+		View field = UI.textField(title).height(30);
+		View button = UI.button(reset).size(100, 30);
+		View slider = UI.slider(volume).size(200, 30);
+		UI.window("Pointer", 1000, 400).body(UI.split([side, UI.pane(UI.column([field, button, slider], gap = 0, align = LayoutAlign.Start))])).mount(session.host);
+		session.sync();
+		// The divider is between 240 and 245.
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 1000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(244.0, 100.0, 2000000));
+		Console.print(f"a small move: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(302.0, 120.0, 3000000));
+		Console.print(f"dragged: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		Console.print(f"Escape: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(500.0, 120.0, 4000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(500.0, 120.0, 5000000));
+		Console.print(f"after Escape: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 6000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(252.0, 100.0, 7000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(262.0, 100.0, 8000000));
+		session.sync();
+		Console.print(f"released: {side.size.value}, {commands.undoCount} steps");
+
+		session.host.setFocus(field.handle);
+		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		Console.print(f"typed, Escape: {title.value}, {commands.undoCount} steps");
+		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Return"));
+		Console.print(f"typed, Return: {title.value}, {commands.undoCount} steps");
+
+		// The slider goes from 265 to 465, and its value from 0.5 by 0.005 for each point.
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
+		for (i64 step = 1; step <= 20; step += 1) {
+			session.dispatchEvent(UiSyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
+		}
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
+		Console.print(f"slider: {volume.text}, {commands.undoCount} steps");
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
+		Console.print(f"button: {title.value}, {commands.undoCount} steps");
+	} finally {
+		session.close();
+	}
+}
+"""
+
+ITEMS = HEAD + """
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.ViewTree;
+
+struct Photo {
+	public const string name;
+	public const i64 stars;
+
+	public Photo(string name, i64 stars) {
+		self.name = name;
+		self.stars = stars;
+	}
+}
+
+void main() {
+	UiSession session = UiSession.headless(400, 300, 120.0);
+	try {
+		Commands commands = session.commands;
+		Vector<Photo> many = [];
+		for (i64 i = 0; i < 100000; i += 1) {
+			many.push(Photo(f"photo {i}", i % 6));
+		}
+		StateList<Photo> photos = commands.list<Photo>(many);
+		Selection selection = Selection();
+		State<f64> tile = State(100.0);
+		i64 cells = 0;
+		View grid = UI.items<Photo>(photos, (photo) => {
+			cells += 1;
+			return UI.column([UI.label(f"{photo.value.name}, {photo.value.stars} stars, number {photo.index}")]);
+		}, ItemLayout.Grid(tile.value), selection);
+		UI.window("Photos", 400, 300).body(grid).mount(session.host);
+		ControlHost host = session.host;
+		// The cell whose label is at (10, y).
+		Function<void(string, f64)> say = (what, y) => {
+			host.syncFrame(400.0, 300.0);
+			string first = "none";
+			ViewTree tree = host.tree;
+			Handle<View> hit = host.hitTest(10.0, y);
+			Handle<View> cell = tree.parentOf(hit);
+			Rect? place = host.layout.frame.rectOf(tree, cell);
+			if (place != null) {
+				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || 0) != 0}";
+			}
+			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
+		};
+		say("at first", 5.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 250.0));
+		say("scrolled by 250", 55.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, 1.0e9));
+		say("at the end", 5.0);
+		session.dispatchEvent(UiSyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
+		session.dispatchEvent(UiSyntheticEvent.Click(host.hitTest(10.0, 5.0)));
+		say("clicked", 5.0);
+		commands.action("photo.remove", "Remove", () => { photos.remove(selection); });
+		commands.action("photo.add", "Add", () => { photos.insert(0, Photo("new", 5)); });
+		commands.action("photo.rate", "Rate", () => { photos.change(selection, (photo) => Photo(photo.name, 9)); });
+		commands.execute("photo.add");
+		say("one added before it", 5.0);
+		commands.undo();
+		commands.execute("photo.rate");
+		say("rated", 5.0);
+		commands.execute("photo.remove");
+		say("removed", 5.0);
+		commands.undo();
+		say("undone", 5.0);
+		tile.value = 200.0;
+		say("larger", 5.0);
 	} finally {
 		session.close();
 	}
@@ -280,7 +413,7 @@ void main() {
 		View toggle = UI.toggle(muted);
 		View field = UI.textField(title);
 		View button = UI.button(reset);
-		View percent = UI.label(() => volume.text);
+		View percent = UI.label(volume.text);
 		UI.window("Sound", 400, 300).body(UI.form([slider, UI.slider(cutoff), picker, toggle, field, button, percent])).mount(host);
 		session.sync();
 		Function<void(string)> state = (what) => {
@@ -389,6 +522,32 @@ class Screens(test_stdlib_ui.UiProgram):
             "outside a command: too late",
             "after a part failed: 30% Speakers false So, 8 steps",
             "and undone: 100% Speakers false So, 7 steps",
+        ])
+
+    def test_a_pointer_drags_a_divider_and_escape_takes_it_back(self):
+        self.assertEqual(self._run_ui_prog(POINTER), [
+            "a small move: 240",
+            "dragged: 300",
+            "Escape: 240",
+            "after Escape: 240",
+            "released: 260, 0 steps",
+            "typed, Escape: Song, 0 steps",
+            "typed, Return: Sea, 1 steps",
+            "slider: 0.6, 2 steps",
+            "button: Song, 3 steps",
+        ])
+
+    def test_100000_items_need_only_the_cells_that_are_seen(self):
+        self.assertEqual(self._run_ui_prog(ITEMS), [
+            "at first: photo 0, 0 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "scrolled by 250: photo 12, 0 stars, number 12 at 0 50 100 100, selected false, 32 cells, 66 nodes",
+            "at the end: photo 99988, 4 stars, number 99988 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "clicked: photo 0, 0 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "one added before it: new, 5 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "rated: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "removed: photo 1, 1 stars, number 0 at 0 0 100 100, selected false, 32 cells, 66 nodes",
+            "undone: photo 0, 9 stars, number 0 at 0 0 100 100, selected true, 32 cells, 66 nodes",
+            "larger: photo 0, 9 stars, number 0 at 0 0 200 200, selected true, 32 cells, 66 nodes",
         ])
 
 
