@@ -1,7 +1,7 @@
 //! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorTables, Image, ImageHeaders, JpegBits, JpegDct, JpegProgressive, JpegTables, PixelTables};
+import Library.Media.{Color, ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBits, JpegDct, JpegProgressive, JpegTables, PixelTables};
 
 const u8 JPEG_AC_EOB = 0x00;
 const u8 JPEG_AC_ZRL = 0xF0;
@@ -203,14 +203,35 @@ public class JpegCodec {
 		return dc;
 	}
 
-	/// Encodes `img` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
+	/// The profile that says what `img`'s values mean in a JPEG, where a file without one is sRGB.
+	private static MemoryRange<u8>? profileFor(ImageBuffer img) {
+		ColorSpace? space = img.colorSpace;
+		if (space == ColorSpace.SRGB) {
+			return null;
+		}
+		if (space != null && colorSpaceIsHdr(space)) {
+			throw InvalidArgumentError(f"JpegCodec.encode can't mark a JPEG as {colorSpaceName(space)}: convert the image first");
+		}
+		ColorProfile? own = img.profile;
+		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);
+		return profile == null ? null : profile.iccBytes(img.format == PixelFormat.Gray8);
+	}
+
+	/// Encodes `image` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
 	/// `Gray8` images encode as 1-component grayscale; color images encode as 3-component BT.601 YCbCr
 	/// (`4:4:4` by default, or `4:2:0` when `subsample420` is `true`). Optional `exifPayload` (`APP1`)
 	/// and `iccProfile` (chunked `APP2`) segments are emitted immediately after `APP0` JFIF.
-	public static MemoryRange<u8> encode(ImageBuffer img, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+	///
+	/// Without an `iccProfile`, the file gets the profile of the image's colors unless they are sRGB, and linear light, XYZ and
+	/// Oklab are converted first, to sRGB or Display P3. An `iccProfile` says itself what the image's values mean, and they
+	/// are written as they are.
+	public static MemoryRange<u8> encode(ImageBuffer image, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JpegCodec.encode quality must be between 1 and 100");
 		}
+		bool described = iccProfile != null && !iccProfile.isEmpty;
+		ImageBuffer img = described ? image : Color.forFile(image);
+		MemoryRange<u8>? profileBytes = described ? iccProfile : JpegCodec.profileFor(img);
 		i64 w = img.width;
 		i64 h = img.height;
 		if (w <= 0 || h <= 0 || w > JPEG_MAX_DIM || h > JPEG_MAX_DIM) {
@@ -222,10 +243,8 @@ public class JpegCodec {
 				throw InvalidArgumentError("JpegCodec.encode EXIF payload exceeds 65533-byte JPEG APP1 segment limit");
 			}
 		}
-		if (iccProfile != null && !iccProfile.isEmpty) {
-			if (iccProfile.length > JPEG_MAX_ICC_BYTES) {
-				throw InvalidArgumentError("JpegCodec.encode ICC profile exceeds 255-chunk JPEG APP2 limit");
-			}
+		if (profileBytes != null && profileBytes.length > JPEG_MAX_ICC_BYTES) {
+			throw InvalidArgumentError("JpegCodec.encode ICC profile exceeds 255-chunk JPEG APP2 limit");
 		}
 
 		bool isGray = img.format == PixelFormat.Gray8;
@@ -241,7 +260,7 @@ public class JpegCodec {
 		JpegHuffEncTable acC = JpegHuffEncTable(acCBits, acCVals);
 		JpegDctKernel dct = JpegDctKernel();
 
-		i64 metaCap = (exifPayload.length || 0) + (iccProfile.length || 0);
+		i64 metaCap = (exifPayload.length || 0) + (profileBytes.length || 0);
 		i64 initialCap = Math.min(JPEG_INITIAL_HEADER_BYTES + metaCap + (w * h) / 2, JPEG_MAX_INITIAL_OUT_BYTES);
 		ByteBuffer out = ByteBuffer(initialCap);
 		JpegCodec.writeMarker(out, JPEG_SOI);
@@ -249,8 +268,8 @@ public class JpegCodec {
 		if (exifPayload != null) {
 			JpegCodec.writeApp1Exif(out, exifPayload);
 		}
-		if (iccProfile != null) {
-			JpegCodec.writeApp2Icc(out, iccProfile);
+		if (profileBytes != null) {
+			JpegCodec.writeApp2Icc(out, profileBytes);
 		}
 		JpegCodec.writeDqt(out, 0, qY);
 		if (!isGray) {
@@ -544,15 +563,42 @@ public class JpegCodec {
 		return out;
 	}
 
-	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into an `RGBA8` `ImageBuffer`.
-	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+	/// Whether three components are RGB, as the Adobe marker's transform or the components' names say. A JFIF file is YCbCr.
+	private static bool storesRgb(Vector<JpegComponent> comps, bool isJfif, i32 adobeTransform) {
+		if (comps.length != 3 || isJfif) {
+			return false;
+		}
+		if (adobeTransform >= 0) {
+			return adobeTransform == 0;
+		}
+		return comps[0].id == 'R' && comps[1].id == 'G' && comps[2].id == 'B';
+	}
+
+	/// `img` with the colors that the file says: its profile's, Adobe RGB if a camera marked it so in EXIF, or sRGB.
+	private static ImageBuffer withColors(ImageBuffer img, MemoryRange<u8>? icc, MemoryRange<u8>? exif) {
+		if (icc != null) {
+			return img.tagged(ColorProfile.fromIcc(icc));
+		}
+		if (exif != null) {
+			try {
+				ColorProfile? adobe = ColorProfile.of(ColorSpace.AdobeRGB);
+				if (adobe != null && ExifReader.parse(exif).interoperabilityIndex == "R03") {
+					return img.tagged(adobe);
+				}
+			} catch (FormatError damaged) {}
+		}
+		return img;
+	}
+
+	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into an `RGBA8` `ImageBuffer` with the file's colors.
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		var (img, _) = JpegCodec.decodeWithMetadata(bytes, maxBytes);
 		return img;
 	}
 
 	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into `(ImageBuffer, JpegMetadata)`,
 	/// preserving `APP1` EXIF and reassembled multi-chunk `APP2` ICC profile payloads.
-	public static (ImageBuffer, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+	public static (ImageBuffer, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}
@@ -565,6 +611,8 @@ public class JpegCodec {
 		i64 iccExpectedTotal = 0;
 		i64 iccTotalBytes = 0;
 		JpegProgressiveState? progState = null;
+		bool isJfif = false;
+		i32 adobeTransform = -1;
 		bool hasSof = false;
 		bool isProgressive = false;
 		i64 width = 0;
@@ -600,9 +648,9 @@ public class JpegCodec {
 			}
 			if (marker == JPEG_EOI) {
 				if (progState != null) {
-					ImageBuffer progImg = progState.render(quantTables);
+					ImageBuffer progImg = progState.render(quantTables, JpegCodec.storesRgb(comps, isJfif, adobeTransform));
 					MemoryRange<u8>? icc = JpegCodec.assembleIccProfile(iccChunks, iccExpectedTotal, iccTotalBytes);
-					return (progImg, JpegMetadata(exifPayload, icc));
+					return (JpegCodec.withColors(progImg, icc, exifPayload), JpegMetadata(exifPayload, icc));
 				}
 				throw FormatError("JPEG: reached EOI before SOS image scan");
 			}
@@ -753,9 +801,9 @@ public class JpegCodec {
 							throw FormatError("JPEG: SOS references undefined DQT or DHT table");
 						}
 					}
-					ImageBuffer img = JpegCodec.decodeScan(bytes, pos, width, height, maxH, maxV, restartInterval, comps, scanOrder, quantTables, dcTables, acTables);
+					ImageBuffer img = JpegCodec.decodeScan(bytes, pos, width, height, maxH, maxV, restartInterval, comps, scanOrder, quantTables, dcTables, acTables, JpegCodec.storesRgb(comps, isJfif, adobeTransform));
 					MemoryRange<u8>? icc = JpegCodec.assembleIccProfile(iccChunks, iccExpectedTotal, iccTotalBytes);
-					return (img, JpegMetadata(exifPayload, icc));
+					return (JpegCodec.withColors(img, icc, exifPayload), JpegMetadata(exifPayload, icc));
 				}
 			} else if (marker == JPEG_APP1 && exifPayload == null && JpegCodec.hasExifPrefix(bytes, payloadStart, payloadLen)) {
 				i64 tiffLen = payloadLen - JPEG_EXIF_HEADER_LEN;
@@ -784,6 +832,10 @@ public class JpegCodec {
 				chunk.copyRange(0, bytes, payloadStart + JPEG_ICC_HEADER_LEN, chunkLen);
 				iccChunks[seqNo] = chunk;
 				iccTotalBytes += chunkLen;
+			} else if (marker == JPEG_APP0 && payloadLen >= 5 && string.fromBytes(bytes.slice(payloadStart, 4), 4) == "JFIF" && bytes[payloadStart + 4] == 0) {
+				isJfif = true;
+			} else if (marker == JPEG_APP14 && payloadLen >= 12 && string.fromBytes(bytes.slice(payloadStart, 5), 5) == "Adobe") {
+				adobeTransform = i32(bytes[payloadStart + 11]);
 			} else if ((marker >= JPEG_APP0 && marker <= JPEG_APP15) || marker == JPEG_COM) {
 				// Skip other application metadata and comment segments.
 			} else {
@@ -793,8 +845,8 @@ public class JpegCodec {
 		throw FormatError("JPEG: reached end of stream without image scan");
 	}
 
-	private static ImageBuffer decodeScan(MemoryRange<u8> bytes, i64 scanPos, i64 width, i64 height, i32 maxH, i32 maxV, i64 restartInterval, Vector<JpegComponent> comps, Vector<i64> scanOrder, Map<i32, MemoryRange<i32>> quantTables, Map<i32, JpegHuffDecTable> dcTables, Map<i32, JpegHuffDecTable> acTables) {
-		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, ColorSpace.SRGB);
+	private static ImageBuffer decodeScan(MemoryRange<u8> bytes, i64 scanPos, i64 width, i64 height, i32 maxH, i32 maxV, i64 restartInterval, Vector<JpegComponent> comps, Vector<i64> scanOrder, Map<i32, MemoryRange<i32>> quantTables, Map<i32, JpegHuffDecTable> dcTables, Map<i32, JpegHuffDecTable> acTables, bool isRgb) {
+		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, ColorSpace.SRGB, I64_MAX);
 		MemoryRange<u8> outBytes = img.bytes;
 		JpegBitReader br = JpegBitReader(bytes, scanPos);
 		JpegDctKernel dct = JpegDctKernel();
@@ -849,7 +901,7 @@ public class JpegCodec {
 					comps[sIdx] = comp;
 				}
 
-				writeMcuToRgba8(outBytes, width, height, mx * mcuW, my * mcuH, mcuW, mcuH, maxH, maxV, comps, compPlanes);
+				writeMcuToRgba8(outBytes, width, height, mx * mcuW, my * mcuH, mcuW, mcuH, maxH, maxV, comps, compPlanes, isRgb);
 				mcuIndex += 1;
 				if (mcuIndex >= totalMcus) {
 					break;

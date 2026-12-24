@@ -30,8 +30,8 @@ struct JpegComponent {
 	}
 }
 
-/// Writes one decoded MCU's component planes (`1` grayscale or `3` YCbCr) into `outBytes` (`RGBA8`).
-void writeMcuToRgba8(MemoryRange<u8> outBytes, i64 width, i64 height, i64 baseX, i64 baseY, i64 mcuW, i64 mcuH, i32 maxH, i32 maxV, Vector<JpegComponent> comps, Vector<MemoryRange<u8>> compPlanes) {
+/// Writes one decoded MCU's component planes (`1` grayscale or `3` YCbCr or, if `isRgb`, RGB) into `outBytes` (`RGBA8`).
+void writeMcuToRgba8(MemoryRange<u8> outBytes, i64 width, i64 height, i64 baseX, i64 baseY, i64 mcuW, i64 mcuH, i32 maxH, i32 maxV, Vector<JpegComponent> comps, Vector<MemoryRange<u8>> compPlanes, bool isRgb) {
 	i64 limY = Math.min(mcuH, height - baseY);
 	i64 limX = Math.min(mcuW, width - baseX);
 	if (comps.length == 1) {
@@ -71,7 +71,7 @@ void writeMcuToRgba8(MemoryRange<u8> outBytes, i64 width, i64 height, i64 baseX,
 			u8 yv = pY[yy * wY + yx];
 			u8 cbv = pCb[cby * wCb + cbx];
 			u8 crv = pCr[cry * wCr + crx];
-			var (r, g, b) = jpegYCbCrToRgb(yv, cbv, crv);
+			var (r, g, b) = isRgb ? (yv, cbv, crv) : jpegYCbCrToRgb(yv, cbv, crv);
 			i64 o = rowOff + (baseX + lx) * 4;
 			outBytes[o] = r;
 			outBytes[o + 1] = g;
@@ -451,8 +451,8 @@ class JpegProgressiveState {
 		return br.finishScan();
 	}
 
-	/// Runs dequantization, 8x8 IDCT, upsampling, and BT.601 YCbCr->RGBA8 conversion over accumulated coefficients.
-	ImageBuffer render(Map<i32, MemoryRange<i32>> quantTables) {
+	/// Runs dequantization, 8x8 IDCT, upsampling, and, unless `isRgb`, BT.601 YCbCr->RGB conversion over accumulated coefficients.
+	ImageBuffer render(Map<i32, MemoryRange<i32>> quantTables, bool isRgb) {
 		if (self.scansDecoded <= 0) {
 			throw FormatError("JPEG: progressive stream reached EOI without any SOS scan");
 		}
@@ -461,7 +461,7 @@ class JpegProgressiveState {
 				throw FormatError("JPEG: progressive frame references undefined DQT quantization table");
 			}
 		}
-		ImageBuffer img = ImageBuffer.allocateRGBA8(self.width, self.height, ColorSpace.SRGB);
+		ImageBuffer img = ImageBuffer.allocateRGBA8(self.width, self.height, ColorSpace.SRGB, I64_MAX);
 		MemoryRange<u8> outBytes = img.bytes;
 		JpegDctKernel dct = JpegDctKernel();
 		MemoryRange<f64> coeff = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
@@ -503,7 +503,7 @@ class JpegProgressiveState {
 						}
 					}
 				}
-				writeMcuToRgba8(outBytes, self.width, self.height, mx * self.mcuW, my * self.mcuH, self.mcuW, self.mcuH, self.maxH, self.maxV, self.comps, compPlanes);
+				writeMcuToRgba8(outBytes, self.width, self.height, mx * self.mcuW, my * self.mcuH, self.mcuW, self.mcuH, self.maxH, self.maxV, self.comps, compPlanes, isRgb);
 			}
 		}
 		return img;

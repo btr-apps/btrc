@@ -1,7 +1,7 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
 import Library.Core.Bytes.Bytes;
-import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
 
 /// QOI v1.0 wire constants.
 const u32 QOI_MAGIC = 0x716F6966;
@@ -17,8 +17,15 @@ public class QoiCodec {
 		return (i64(r) * 3 + i64(g) * 5 + i64(b) * 7 + i64(a) * 11) & 63;
 	}
 
-	/// Encodes an `RGB8` or `RGBA8` `ImageBuffer` into a QOI v1.0 byte stream.
-	public static MemoryRange<u8> encode(ImageBuffer img) {
+	/// Encodes an `RGB8` or `RGBA8` image into a QOI v1.0 byte stream. The format has sRGB and linear sRGB: other colors are
+	/// converted to sRGB, and an image with colors that can't be converted is refused.
+	public static MemoryRange<u8> encode(ImageBuffer image) {
+		ImageBuffer img = image;
+		bool known = image.colorSpace != null || image.profile != null;
+		if (known && image.colorSpace != ColorSpace.SRGB && image.colorSpace != ColorSpace.LinearSRGB) {
+			img = ImageBuffer.allocate(image.width, image.height, image.format, ColorSpace.SRGB, I64_MAX);
+			Color.convertInto(image, img);
+		}
 		u8 channels = 4;
 		if (img.format == PixelFormat.RGBA8) {
 			channels = 4;
@@ -28,8 +35,8 @@ public class QoiCodec {
 			throw InvalidArgumentError("QoiCodec.encode supports RGB8 and RGBA8");
 		}
 		i64 ch = i64(channels);
-		i64 pixelBytes = ImageBuffer.checkedByteSize(img.width, img.height, ch);
-		u8 csFlag = colorSpaceIsLinear(img.colorSpace) ? u8(1) : u8(0);
+		i64 pixelBytes = ImageBuffer.checkedByteSize(img.width, img.height, ch, I64_MAX);
+		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
 		QoiHeader hdr = QoiHeader(QOI_MAGIC, u32(img.width), u32(img.height), channels, csFlag);
 		i64 totalPixels = img.width * img.height;
 		ByteBuffer out = ByteBuffer(QoiHeader.byteSize() + pixelBytes + QoiEndMarker.byteSize());
@@ -104,7 +111,7 @@ public class QoiCodec {
 	}
 
 	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer`.
-	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		i64 minLen = QoiHeader.byteSize() + QoiEndMarker.byteSize();
 		if (bytes.length < minLen) {
 			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
@@ -119,7 +126,7 @@ public class QoiCodec {
 		ImageBuffer.checkedByteSize(w, h, ch, maxBytes);
 		PixelFormat fmt = ch == 4 ? PixelFormat.RGBA8 : PixelFormat.RGB8;
 		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
-		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs);
+		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs, maxBytes);
 
 		i64 endMarkOff = bytes.length - QoiEndMarker.byteSize();
 		QoiEndMarker.decode(bytes, endMarkOff);

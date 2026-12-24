@@ -1,29 +1,37 @@
 //! Image: overflow-checked pixel buffers, format conversion, lossless geometry transforms, resampling, and mipmaps.
 
 import Library.Core.Bytes.CodecOps;
-import Library.Media.{ColorTables, PixelTables};
+import Library.Media.{ColorProfile, ColorTables, PixelTables};
 
 /// Maximum single image dimension allowed by safe allocation bounds (`65536` px).
 public const i64 IMAGE_MAX_DIM = 65536;
 
-/// Maximum single image buffer byte budget (`512` MiB).
-public const i64 IMAGE_MAX_BYTES = 536870912;
+/// How many bytes a new image may have unless the caller says otherwise: `2` GiB, or 134 megapixels as `RGBA32F`.
+public const i64 IMAGE_MAX_BYTES = 2147483648;
+
+/// How many bytes an image read from a file may have unless the caller says otherwise (`512` MiB).
+public const i64 IMAGE_MAX_DECODED_BYTES = 536870912;
 
 /// Overflow-checked, bounds-safe 2D image buffer supporting 8-bit, 16-bit, half-float, and RGBA32F working surfaces.
+///
+/// `colorSpace` says what the values mean as color. An image read from a file whose own profile is none of the color
+/// spaces has a `profile` and no `colorSpace`, and an image with neither has colors that aren't known.
 public class ImageBuffer {
 	i64 imgWidth;
 	i64 imgHeight;
 	PixelFormat imgFormat;
-	ColorSpace imgColorSpace;
+	ColorSpace? imgColorSpace;
+	ColorProfile? imgProfile;
 	MemoryRange<u8> byteData;
 	MemoryRange<f32> floatData;
 	i64 numPixels;
 	i64 rowStrideBytes;
 
 	/// Creates a validated `ImageBuffer`, verifying dimensions, byte stride, and backing storage lengths.
-	public ImageBuffer(i64 width, i64 height, PixelFormat format, ColorSpace colorSpace, MemoryRange<u8> bytes, MemoryRange<f32> floats) {
+	/// With a `profile`, the color space is the profile's.
+	public ImageBuffer(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace, MemoryRange<u8> bytes, MemoryRange<f32> floats, ColorProfile? profile = null) {
 		i64 bpp = pixelFormatBytesPerPixel(format);
-		i64 expectedBytes = ImageBuffer.checkedByteSize(width, height, bpp);
+		i64 expectedBytes = ImageBuffer.checkedByteSize(width, height, bpp, I64_MAX);
 		if (bytes.length != expectedBytes) {
 			throw InvalidArgumentError("ImageBuffer byte storage length does not match width * height * bpp");
 		}
@@ -49,7 +57,8 @@ public class ImageBuffer {
 		self.imgWidth = width;
 		self.imgHeight = height;
 		self.imgFormat = format;
-		self.imgColorSpace = colorSpace;
+		self.imgColorSpace = profile == null ? colorSpace : profile.colorSpace;
+		self.imgProfile = profile;
 		self.byteData = actualBytes;
 		self.floatData = floats;
 		self.numPixels = px;
@@ -77,10 +86,10 @@ public class ImageBuffer {
 		return pixels * bpp;
 	}
 
-	/// Allocates a zero-initialized `ImageBuffer` with overflow-checked `width * height * bpp` sizing.
-	public static ImageBuffer allocate(i64 width, i64 height, PixelFormat format, ColorSpace colorSpace = ColorSpace.SRGB) {
+	/// Allocates a zero-initialized `ImageBuffer` of at most `maxBytes` bytes. A null `colorSpace` says that the colors aren't known.
+	public static ImageBuffer allocate(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace = ColorSpace.SRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
 		i64 bpp = pixelFormatBytesPerPixel(format);
-		i64 totalBytes = ImageBuffer.checkedByteSize(width, height, bpp);
+		i64 totalBytes = ImageBuffer.checkedByteSize(width, height, bpp, maxBytes);
 		if (format == PixelFormat.RGBA32F || format == PixelFormat.R32F) {
 			i64 ch = pixelFormatChannels(format);
 			MemoryRange<f32> flts = MemoryRange.allocate<f32>(width * height * ch);
@@ -92,24 +101,36 @@ public class ImageBuffer {
 	}
 
 	/// Allocates a zero-initialized `RGBA8` image.
-	public static ImageBuffer allocateRGBA8(i64 width, i64 height, ColorSpace colorSpace = ColorSpace.SRGB) {
-		return ImageBuffer.allocate(width, height, PixelFormat.RGBA8, colorSpace);
+	public static ImageBuffer allocateRGBA8(i64 width, i64 height, ColorSpace? colorSpace = ColorSpace.SRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
+		return ImageBuffer.allocate(width, height, PixelFormat.RGBA8, colorSpace, maxBytes);
 	}
 
 	/// Allocates an `RGBA8` image populated with a defensive copy of `rgbaBytes`.
-	public static ImageBuffer fromRGBA8(i64 width, i64 height, MemoryRange<u8> rgbaBytes, ColorSpace colorSpace = ColorSpace.SRGB) {
-		i64 expected = ImageBuffer.checkedByteSize(width, height, 4);
+	public static ImageBuffer fromRGBA8(i64 width, i64 height, MemoryRange<u8> rgbaBytes, ColorSpace? colorSpace = ColorSpace.SRGB) {
+		i64 expected = ImageBuffer.checkedByteSize(width, height, 4, I64_MAX);
 		if (rgbaBytes.length != expected) {
 			throw InvalidArgumentError("fromRGBA8 byte length must equal width * height * 4");
 		}
-		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, colorSpace);
+		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, colorSpace, I64_MAX);
 		img.byteData.copyFrom(rgbaBytes);
 		return img;
 	}
 
 	/// Allocates a zero-initialized `RGBA32F` linear working-surface image.
-	public static ImageBuffer allocateRGBA32F(i64 width, i64 height, ColorSpace colorSpace = ColorSpace.LinearSRGB) {
-		return ImageBuffer.allocate(width, height, PixelFormat.RGBA32F, colorSpace);
+	public static ImageBuffer allocateRGBA32F(i64 width, i64 height, ColorSpace? colorSpace = ColorSpace.LinearSRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
+		return ImageBuffer.allocate(width, height, PixelFormat.RGBA32F, colorSpace, maxBytes);
+	}
+
+	/// This image's pixels, without a copy, with their colors as `profile` says.
+	public ImageBuffer tagged(ColorProfile profile) {
+		return ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile);
+	}
+
+	/// A zero-initialized image of another size or format with this image's colors.
+	private ImageBuffer sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes) {
+		ImageBuffer out = ImageBuffer.allocate(width, height, format, self.imgColorSpace, maxBytes);
+		ColorProfile? profile = self.imgProfile;
+		return profile == null ? out : out.tagged(profile);
 	}
 
 	/// Image width in pixels.
@@ -127,8 +148,11 @@ public class ImageBuffer {
 	/// Storage pixel format.
 	@inline @realtime public PixelFormat format { get => self.imgFormat; }
 
-	/// Color space metadata associated with this image.
-	@inline @realtime public ColorSpace colorSpace { get => self.imgColorSpace; }
+	/// What this image's values mean as color, or `null` if only its `profile` says, or nothing does.
+	@inline @realtime public ColorSpace? colorSpace { get => self.imgColorSpace; }
+
+	/// The color profile that this image was read with or `tagged` with, or `null`.
+	@inline @realtime public ColorProfile? profile { get => self.imgProfile; }
 
 	/// Backing byte buffer view (`length == width * height * bytesPerPixel`).
 	@inline @realtime public MemoryRange<u8> bytes { get => self.byteData; }
@@ -330,9 +354,9 @@ public class ImageBuffer {
 		}
 	}
 
-	/// Converts this image into an `RGBA32F` working buffer preserving its `colorSpace`.
-	public ImageBuffer toRGBA32F() {
-		ImageBuffer dst = ImageBuffer.allocate(self.imgWidth, self.imgHeight, PixelFormat.RGBA32F, self.imgColorSpace);
+	/// Converts this image into an `RGBA32F` working buffer of at most `maxBytes` bytes, preserving its colors.
+	public ImageBuffer toRGBA32F(i64 maxBytes = IMAGE_MAX_BYTES) {
+		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, PixelFormat.RGBA32F, maxBytes);
 		if (self.imgFormat == PixelFormat.RGBA32F) {
 			dst.floatData.copyFrom(self.floatData);
 			return dst;
@@ -345,9 +369,9 @@ public class ImageBuffer {
 		return dst;
 	}
 
-	/// Converts this image into an `RGBA8` buffer preserving its `colorSpace`.
-	public ImageBuffer toRGBA8() {
-		ImageBuffer dst = ImageBuffer.allocate(self.imgWidth, self.imgHeight, PixelFormat.RGBA8, self.imgColorSpace);
+	/// Converts this image into an `RGBA8` buffer of at most `maxBytes` bytes, preserving its colors.
+	public ImageBuffer toRGBA8(i64 maxBytes = IMAGE_MAX_BYTES) {
+		ImageBuffer dst = self.sibling(self.imgWidth, self.imgHeight, PixelFormat.RGBA8, maxBytes);
 		if (self.imgFormat == PixelFormat.RGBA8) {
 			dst.byteData.copyFrom(self.byteData);
 			return dst;
@@ -366,7 +390,7 @@ public class ImageBuffer {
 		if (self.imgFormat == PixelFormat.RGBA8) {
 			return self.byteData;
 		}
-		return self.toRGBA8().bytes;
+		return self.toRGBA8(I64_MAX).bytes;
 	}
 
 	/// Crops rectangle `(x, y, w, h)` losslessly via raw row-slice byte copies.
@@ -374,7 +398,7 @@ public class ImageBuffer {
 		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.imgWidth - w || y > self.imgHeight - h) {
 			throw InvalidArgumentError("crop rectangle out of image bounds");
 		}
-		ImageBuffer out = ImageBuffer.allocate(w, h, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(w, h, self.imgFormat, I64_MAX);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 srcStride = self.imgWidth * bpp;
 		i64 dstStride = w * bpp;
@@ -386,7 +410,7 @@ public class ImageBuffer {
 
 	/// Returns a horizontally mirrored copy via lossless raw pixel byte copies.
 	public ImageBuffer flipHorizontal() {
-		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 stride = self.imgWidth * bpp;
 		for (i64 y = 0; y < self.imgHeight; y += 1) {
@@ -400,7 +424,7 @@ public class ImageBuffer {
 
 	/// Returns a vertically mirrored copy via lossless raw row-slice byte copies.
 	public ImageBuffer flipVertical() {
-		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
 		i64 stride = self.strideBytes;
 		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			out.byteData.copyRange((self.imgHeight - 1 - y) * stride, self.byteData, y * stride, stride);
@@ -410,7 +434,7 @@ public class ImageBuffer {
 
 	/// Returns a copy rotated 90 degrees clockwise via lossless raw pixel byte copies.
 	public ImageBuffer rotate90CW() {
-		ImageBuffer out = ImageBuffer.allocate(self.imgHeight, self.imgWidth, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(self.imgHeight, self.imgWidth, self.imgFormat, I64_MAX);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 srcStride = self.imgWidth * bpp;
 		i64 dstStride = self.imgHeight * bpp;
@@ -426,7 +450,7 @@ public class ImageBuffer {
 
 	/// Returns a copy rotated 180 degrees via lossless raw pixel byte copies.
 	public ImageBuffer rotate180() {
-		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(self.imgWidth, self.imgHeight, self.imgFormat, I64_MAX);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 stride = self.imgWidth * bpp;
 		for (i64 y = 0; y < self.imgHeight; y += 1) {
@@ -441,7 +465,7 @@ public class ImageBuffer {
 
 	/// Returns a copy rotated 270 degrees clockwise (90 degrees counter-clockwise) via lossless raw pixel byte copies.
 	public ImageBuffer rotate270CW() {
-		ImageBuffer out = ImageBuffer.allocate(self.imgHeight, self.imgWidth, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(self.imgHeight, self.imgWidth, self.imgFormat, I64_MAX);
 		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
 		i64 srcStride = self.imgWidth * bpp;
 		i64 dstStride = self.imgHeight * bpp;
@@ -455,9 +479,9 @@ public class ImageBuffer {
 		return out;
 	}
 
-	/// Bilinearly resamples this image to `(newW, newH)`.
-	public ImageBuffer resizeBilinear(i64 newW, i64 newH) {
-		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.imgFormat, self.imgColorSpace);
+	/// Bilinearly resamples this image to `(newW, newH)`, in at most `maxBytes` bytes.
+	public ImageBuffer resizeBilinear(i64 newW, i64 newH, i64 maxBytes = IMAGE_MAX_BYTES) {
+		ImageBuffer out = self.sibling(newW, newH, self.imgFormat, maxBytes);
 		f64 sx = f64(self.imgWidth) / f64(newW);
 		f64 sy = f64(self.imgHeight) / f64(newH);
 		for (i64 y = 0; y < newH; y += 1) {
@@ -495,10 +519,10 @@ public class ImageBuffer {
 		return (Math.sin(px) / px) * (Math.sin(px3) / px3);
 	}
 
-	/// Separable two-pass Lanczos-3 resampling to `(newW, newH)`.
-	public ImageBuffer resizeLanczos3(i64 newW, i64 newH) {
-		ImageBuffer srcF = self.imgFormat == PixelFormat.RGBA32F ? self : self.toRGBA32F();
-		ImageBuffer horiz = ImageBuffer.allocateRGBA32F(newW, self.imgHeight, self.imgColorSpace);
+	/// Separable two-pass Lanczos-3 resampling to `(newW, newH)`. Each of the two working images has at most `maxBytes` bytes.
+	public ImageBuffer resizeLanczos3(i64 newW, i64 newH, i64 maxBytes = IMAGE_MAX_BYTES) {
+		ImageBuffer srcF = self.imgFormat == PixelFormat.RGBA32F ? self : self.toRGBA32F(maxBytes);
+		ImageBuffer horiz = ImageBuffer.allocateRGBA32F(newW, self.imgHeight, self.imgColorSpace, maxBytes);
 		f64 scaleX = f64(self.imgWidth) / f64(newW);
 		f64 filterScaleX = scaleX > 1.0 ? scaleX : 1.0;
 		f64 radiusX = 3.0 * filterScaleX;
@@ -520,7 +544,7 @@ public class ImageBuffer {
 				horiz.setPixelF32(x, y, acc);
 			}
 		}
-		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.imgFormat, self.imgColorSpace);
+		ImageBuffer out = self.sibling(newW, newH, self.imgFormat, maxBytes);
 		f64 scaleY = f64(self.imgHeight) / f64(newH);
 		f64 filterScaleY = scaleY > 1.0 ? scaleY : 1.0;
 		f64 radiusY = 3.0 * filterScaleY;
@@ -552,7 +576,7 @@ public class ImageBuffer {
 		while (cur.width > 1 || cur.height > 1) {
 			i64 nw = cur.width > 1 ? (cur.width / 2) : 1;
 			i64 nh = cur.height > 1 ? (cur.height / 2) : 1;
-			ImageBuffer next = ImageBuffer.allocate(nw, nh, cur.format, cur.colorSpace);
+			ImageBuffer next = cur.sibling(nw, nh, cur.format, I64_MAX);
 			for (i64 y = 0; y < nh; y += 1) {
 				i64 sy0 = y * 2;
 				i64 sy1 = Math.min(sy0 + 1, cur.height - 1);

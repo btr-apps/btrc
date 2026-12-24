@@ -20,6 +20,7 @@ const u8 JPEG_DRI = 0xDD;
 const u8 JPEG_APP0 = 0xE0;
 const u8 JPEG_APP1 = 0xE1;
 const u8 JPEG_APP2 = 0xE2;
+const u8 JPEG_APP14 = 0xEE;
 const u8 JPEG_APP15 = 0xEF;
 const u8 JPEG_COM = 0xFE;
 const u16 JPEG_JFIF_MARKER = 0xFFE0;

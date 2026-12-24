@@ -181,6 +181,10 @@ def jpeg_profile(profile: bytes) -> bytes:
     return segment(0xE2, b"ICC_PROFILE\0\1\1" + profile)
 
 
+# Converted from any profile here, each channel of this color is at least 0.1 away from where 8 bits round up or down.
+COLOR = (204, 100, 50)
+
+
 class _MediaTestCase(_SharedStoreTestCase):
     def path(self, name: str, content: bytes | None = None) -> str:
         path = Path(self._tmp.name) / name
@@ -203,14 +207,14 @@ class ProfilesRead(_MediaTestCase):
     }
 
     def expected(self) -> list[str]:
-        apple = as_srgb((200, 100, 50), APPLE_RGB, lambda v: v ** (round(1.8 * 256) / 256))
-        p3 = as_srgb((200, 100, 50), P3, srgb_decode)
+        apple = as_srgb(COLOR, APPLE_RGB, lambda v: v ** (round(1.8 * 256) / 256))
+        p3 = as_srgb(COLOR, P3, srgb_decode)
         return [
-            f"p3-v4: Display P3, 200 100 50 255, {' '.join(map(str, p3))} 255",
-            f"p3-v2: Display P3, 200 100 50 255, {' '.join(map(str, p3))} 255",
-            f"apple: none, 200 100 50 255, {' '.join(map(str, apple))} 255",
-            "srgb: sRGB, 200 100 50 255, 200 100 50 255",
-            "broken: none, 200 100 50 255, the profile can't be read: ICC profile size mismatch or truncated",
+            f"p3-v4: Display P3, 204 100 50 255, {' '.join(map(str, p3))} 255",
+            f"p3-v2: Display P3, 204 100 50 255, {' '.join(map(str, p3))} 255",
+            f"apple: none, 204 100 50 255, {' '.join(map(str, apple))} 255",
+            "srgb: sRGB, 204 100 50 255, 204 100 50 255",
+            "broken: none, 204 100 50 255, the profile can't be read: ICC profile size mismatch or truncated",
         ]
 
     BODY = """
@@ -224,24 +228,18 @@ void main() {
 }
 """
 
-    # Today: every PNG is labeled sRGB, whatever its iCCP chunk says.
-    @unittest.expectedFailure
     def test_png_profiles_are_honored(self):
         for name, profile in self.FILES.items():
-            self.path(f"{name}.png", png(1, 2, [bytes([200, 100, 50])], png_profile(profile)))
+            self.path(f"{name}.png", png(1, 2, [bytes(COLOR)], png_profile(profile)))
         body = self.BODY.replace("CODEC", "PngCodec").replace("DIR", self._tmp.name).replace("EXT", "png")
         self.assertEqual(self.run_media(body), self.expected())
 
-    # Today: every JPEG is labeled sRGB, with the profile's bytes beside it.
-    @unittest.expectedFailure
     def test_jpeg_profiles_are_honored(self):
         for name, profile in self.FILES.items():
-            self.path(f"{name}.jpg", solid_jpeg((200, 100, 50), adobe(0), jpeg_profile(profile)))
+            self.path(f"{name}.jpg", solid_jpeg(COLOR, adobe(0), jpeg_profile(profile)))
         body = self.BODY.replace("CODEC", "JpegCodec").replace("DIR", self._tmp.name).replace("EXT", "jpg")
         self.assertEqual(self.run_media(body), self.expected())
 
-    # Today: cHRM, gAMA and cICP are skipped and the image is labeled sRGB.
-    @unittest.expectedFailure
     def test_png_color_chunks_are_honored(self):
         chromaticities = b"".join(struct.pack(">I", round(v * 100000)) for point in (D65, *P3) for v in point)
         chunks = {
@@ -251,7 +249,7 @@ void main() {
             "tagged": [(b"gAMA", struct.pack(">I", 45455)), (b"sRGB", b"\0")],
         }
         for name, extra in chunks.items():
-            self.path(f"{name}.png", png(1, 2, [bytes([200, 100, 50])], *extra))
+            self.path(f"{name}.png", png(1, 2, [bytes(COLOR)], *extra))
         lines = self.run_media("""
 void main() {
 	for name in ["wide", "pq", "p3", "tagged"] {
@@ -260,13 +258,11 @@ void main() {
 	}
 }
 """.replace("DIR", self._tmp.name))
-        wide = as_srgb((200, 100, 50), P3, lambda v: v ** (100000 / 55556))
-        p3 = as_srgb((200, 100, 50), P3, srgb_decode)
+        wide = as_srgb(COLOR, P3, lambda v: v ** (100000 / 55556))
+        p3 = as_srgb(COLOR, P3, srgb_decode)
         self.assertEqual(lines, [f"wide: none, {' '.join(map(str, wide))} 255", "pq: Rec. 2020 PQ, ",
-                                 f"p3: Display P3, {' '.join(map(str, p3))} 255", "tagged: sRGB, 200 100 50 255"])
+                                 f"p3: Display P3, {' '.join(map(str, p3))} 255", "tagged: sRGB, 204 100 50 255"])
 
-    # Today: only a version 2 description is read, and the color space is guessed from it.
-    @unittest.expectedFailure
     @unittest.skipUnless(SYSTEM_PROFILES.is_dir(), "needs macOS's own profiles")
     def test_the_profiles_of_macos_are_recognized(self):
         lines = self.run_media("""
@@ -281,13 +277,13 @@ void main() {
 """.replace("DIR", str(SYSTEM_PROFILES)))
         self.assertEqual(lines[0], "Display P3: Display P3, readable")
         self.assertEqual([line.split(": ")[1] for line in lines[1:6]], [
-            "sRGB, readable", "Adobe RGB (1998), readable", "Rec. 2020, readable", "none, readable", "none, readable"])
+            "sRGB, readable", "Adobe RGB (1998), readable", "Rec. 2020, readable", "none, readable",
+            # Despite its name, this profile holds the sRGB curve, to within 0.00001.
+            "sRGB, readable"])
         self.assertIn("none, the profile is for CMYK values", lines[6])
 
 
 class ColorsWritten(_MediaTestCase):
-    # Today: linear 0.5 is written as 128, and Display P3 loses its label.
-    @unittest.expectedFailure
     def test_encoders_convert_or_tag_every_color_space(self):
         lines = self.run_media("""
 void main() {
@@ -316,14 +312,12 @@ void main() {
             f"sRGB: sRGB {same}, sRGB {same}, sRGB {same}",
         ])
 
-    # Today: the file carries no profile, so the system reads it as sRGB.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("sips"), "needs macOS's sips")
     def test_macos_reads_the_profiles_that_btrc_writes(self):
         self.run_media("""
 void main() {
 	ImageBuffer image = ImageBuffer.allocate(8, 8, PixelFormat.RGB8, ColorSpace.DisplayP3);
-	for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setPixelRGBA8(x, y, 200, 100, 50); } }
+	for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setPixelRGBA8(x, y, 204, 100, 50); } }
 	File.writeBytes("DIR/p3.png", PngCodec.encode(image));
 	File.writeBytes("DIR/p3.jpg", JpegCodec.encode(image, 100));
 }
@@ -337,14 +331,12 @@ void main() {
             lines = self.run_media("void main() { Console.print(pixel(PngCodec.decode(File.readBytes(\"OUT\")))); }"
                                    .replace("OUT", out))
             read = [int(v) for v in lines[0].split()[:3]]
-            for got, want in zip(read, as_srgb((200, 100, 50), P3, srgb_decode)):
+            for got, want in zip(read, as_srgb(COLOR, P3, srgb_decode)):
                 self.assertAlmostEqual(got, want, delta=2)
 
-    # Today: a profile that a decoder read isn't kept with the image, so writing the image loses it.
-    @unittest.expectedFailure
     def test_a_profile_survives_editing_and_writing(self):
         profile = ProfilesRead.FILES["apple"]
-        self.path("apple.png", png(1, 2, [bytes([200, 100, 50])], png_profile(profile)))
+        self.path("apple.png", png(1, 2, [bytes(COLOR)], png_profile(profile)))
         self.path("apple.icc", profile)
         lines = self.run_media("""
 void main() {
@@ -358,13 +350,11 @@ void main() {
 	Console.print(pixel(Color.convertColorSpace(edited, ColorSpace.SRGB)));
 }
 """.replace("DIR", self._tmp.name))
-        apple = as_srgb((200, 100, 50), APPLE_RGB, lambda v: v ** (round(1.8 * 256) / 256))
+        apple = as_srgb(COLOR, APPLE_RGB, lambda v: v ** (round(1.8 * 256) / 256))
         self.assertEqual(lines, ["true", "Apple RGB, sRGB in name only", f"{' '.join(map(str, apple))} 255"])
 
 
 class JpegComponents(_MediaTestCase):
-    # Today: the Adobe marker and the component names are skipped, and RGB is converted as if it were YCbCr.
-    @unittest.expectedFailure
     def test_rgb_jpegs_keep_their_colors(self):
         self.path("adobe.jpg", solid_jpeg((254, 10, 20), adobe(0)))
         self.path("names.jpg", solid_jpeg((254, 10, 20), ids=(ord("R"), ord("G"), ord("B"))))
@@ -377,8 +367,6 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["254 10 20 255", "254 10 20 255", "254 0 0 255", "254 0 0 255"])
 
-    # Today: labeled sRGB. Cameras mark Adobe RGB this way and embed no profile.
-    @unittest.expectedFailure
     def test_adobe_rgb_marked_in_exif_is_honored(self):
         for name, index in (("r03", b"R03\0"), ("r98", b"R98\0")):
             interop = struct.pack("<HHHI4sI", 1, 1, 2, 4, index, 0)
@@ -394,8 +382,6 @@ void main() {
 
 
 class PngTransparency(_MediaTestCase):
-    # Today: every pixel of these files reads as opaque.
-    @unittest.expectedFailure
     def test_transparency_chunks_are_read(self):
         self.path("gray.png", png(2, 0, [bytes([7, 8])], (b"tRNS", b"\0\7")))
         self.path("rgb.png", png(2, 2, [bytes([1, 2, 3, 1, 2, 4])], (b"tRNS", b"\0\1\0\2\0\3")))
@@ -437,8 +423,6 @@ void main() {
 
 
 class ImageSizes(_MediaTestCase):
-    # Today: 512 MiB is the limit of every image, and nothing can raise it.
-    @unittest.expectedFailure
     def test_a_100_megapixel_float_image_fits_and_the_limit_is_a_parameter(self):
         lines = self.run_media("""
 void main() {
@@ -452,8 +436,6 @@ void main() {
 """)
         self.assertEqual(lines, ["1612800000", "refused", "refused", "160000"])
 
-    # Today: the filter byte of each row counts against the limit, which refuses 4096 x 4096 RGBA by default.
-    @unittest.expectedFailure
     def test_a_png_of_exactly_the_limit_is_read(self):
         self.path("limit.png", png(4, 6, [bytes(16)] * 4))
         lines = self.run_media("""
