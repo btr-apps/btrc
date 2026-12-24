@@ -8,12 +8,12 @@ const f64 PLANE_EPSILON = 1.0e-7;
 /// Six planes around what a camera sees, each as `(normal, distance)` with the normal pointing inwards. In a `GpuBuffer` it
 /// takes 96 bytes.
 public struct Frustum implements IFormattable {
-	public f32x4 left;
-	public f32x4 right;
-	public f32x4 bottom;
-	public f32x4 top;
-	public f32x4 near;
-	public f32x4 far;
+	public const f32x4 left;
+	public const f32x4 right;
+	public const f32x4 bottom;
+	public const f32x4 top;
+	public const f32x4 near;
+	public const f32x4 far;
 
 	@realtime public Frustum(f32x4 left, f32x4 right, f32x4 bottom, f32x4 top, f32x4 near, f32x4 far) {
 		self.left = left;

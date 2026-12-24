@@ -169,13 +169,11 @@ public struct Camera2D {
 
 	/// The box around everything that the view shows. With a turned camera its corners aren't shown.
 	@realtime public Bounds2D visibleWorld { get {
-		f32x2 a = self.screenToWorld(f32x2(0.0, 0.0));
-		f32x2 b = self.screenToWorld(f32x2(self.view.x, 0.0));
-		f32x2 c = self.screenToWorld(f32x2(0.0, self.view.y));
-		f32x2 d = self.screenToWorld(self.view);
-		Bounds2D seen = self.box;
-		seen.min = f32x2(Math.min(Math.min(a.x, b.x), Math.min(c.x, d.x)), Math.min(Math.min(a.y, b.y), Math.min(c.y, d.y)));
-		seen.max = f32x2(Math.max(Math.max(a.x, b.x), Math.max(c.x, d.x)), Math.max(Math.max(a.y, b.y), Math.max(c.y, d.y)));
+		Bounds2D seen = self.box.moved(self.center);
+		seen.cover(self.screenToWorld(f32x2(0.0, 0.0)));
+		seen.cover(self.screenToWorld(f32x2(self.view.x, 0.0)));
+		seen.cover(self.screenToWorld(f32x2(0.0, self.view.y)));
+		seen.cover(self.screenToWorld(self.view));
 		return seen;
 	} }
 

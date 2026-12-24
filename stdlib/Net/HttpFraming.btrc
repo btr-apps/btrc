@@ -50,7 +50,7 @@ public struct HttpLimits {
 }
 
 /// Portable configuration for `HttpClient` covering TLS verification, custom verifiers/`TrustStore`, mTLS, timeouts, limits, redirects, and decompression.
-public class HttpClientConfig {
+public struct HttpClientConfig {
 	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
 	public bool verifyCertificates = true;
 	/// Optional custom `ICertificateVerifier` (accepts any `TrustStore`, `AppleSecTrustVerifier`, or user verifier).

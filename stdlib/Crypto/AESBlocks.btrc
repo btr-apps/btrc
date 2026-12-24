@@ -388,40 +388,32 @@ class AESBlocks {
 		return (self.stream[lane], self.stream[AES_LANES + lane]);
 	}
 
-	/// XORs `length` bytes of `data` from `at` on with the blocks from `counter` on. After 2^32 - 1 the counter goes on at 0.
-	void xorRange(AESRoundKeys key, MemoryRange<u8> data, i64 at, i64 length, u32 counter) {
-		if (at < 0 || length < 0 || at > data.length - length) {
-			throw InvalidArgumentError("AES text is outside its buffer");
-		}
-		i64 end = at + length;
-		i64 pos = at;
+	/// XORs `text` with the blocks from `counter` on. After 2^32 - 1 the counter goes on at 0.
+	void xor(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
+		i64 pos = 0;
 		u32 next = counter;
-		while (pos < end) {
+		while (pos < text.length) {
 			i64 lane = self.laneOf(key, next);
-			i64 take = Math.min(end - pos, (AES_LANES - lane) * AES_BLOCK_BYTES);
-			self.xorBlocks(data, pos, take, lane);
+			i64 take = Math.min(text.length - pos, (AES_LANES - lane) * AES_BLOCK_BYTES);
+			self.xorBlocks(text.slice(pos, take), lane);
 			pos += take;
 			next += u32(AES_LANES - lane);
 		}
 	}
 
-	/// XORs `length` bytes of `data` from `at` on with the blocks from `lane` on, which have at least as many.
-	private void xorBlocks(MemoryRange<u8> data, i64 at, i64 length, i64 lane) {
-		if (at < 0 || length < 0 || at > data.length - length || lane < 0) {
-			throw InvalidArgumentError("AES text is outside its buffer");
-		}
-		i64 end = at + length;
-		i64 pos = at;
-		for (i64 b = lane; b < AES_LANES && pos <= end - 8; b += 1) {
-			for (i64 half = 0; half < AES_BIT_WORDS && pos <= end - 8; half += AES_LANES) {
+	/// XORs `text` with the blocks from `lane` on, which have at least as many bytes.
+	private void xorBlocks(MemoryRange<u8> text, i64 lane) {
+		i64 pos = 0;
+		for (i64 b = lane; b < AES_LANES && pos <= text.length - 8; b += 1) {
+			for (i64 half = 0; half < AES_BIT_WORDS && pos <= text.length - 8; half += AES_LANES) {
 				u64 key = self.stream[half + b];
-				Bytes.writeU64LE(data, pos, Bytes.readU64LE(data, pos) ^ key);
+				Bytes.writeU64LE(text, pos, Bytes.readU64LE(text, pos) ^ key);
 				pos += 8;
 			}
 		}
-		for (i64 i = pos - at; i < length; i += 1) {
+		for (i64 i = pos; i < text.length; i += 1) {
 			u64 key = self.stream[((i >> 3) & 1) * AES_LANES + lane + (i >> 4)];
-			data[at + i] = data[at + i] ^ u8((key >> (u64(i & 7) * 8)) & 0xFF);
+			text[i] = text[i] ^ u8((key >> (u64(i & 7) * 8)) & 0xFF);
 		}
 	}
 }

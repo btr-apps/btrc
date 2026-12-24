@@ -51,35 +51,28 @@ const i64 GGUF_MAX_ALIGNMENT = 65536;
 public enum GgufValue { UInt8(u8 v), Int8(i8 v), UInt16(u16 v), Int16(i16 v), UInt32(u32 v), Int32(i32 v), Float32(f32 v), Bool(bool v), String(string v), Array(Vector<GgufValue> items), Numbers(GgufNumbers items), Texts(GgufTexts items), UInt64(u64 v), Int64(i64 v), Float64(f64 v) }
 
 /// The numbers of an array in a GGUF header, as the file has them.
-public class GgufNumbers {
-	GgufValueType valueType;
-	MemoryRange<u8> values;
-	i64 width;
-	i64 count;
-
-	GgufNumbers(GgufValueType type, MemoryRange<u8> bytes) {
-		self.valueType = type;
-		self.values = bytes;
-		i64 width = Math.max(ggufValueTypeBytes(type), 1);
-		self.width = width;
-		self.count = bytes.length / width;
-	}
-
+public struct GgufNumbers {
 	/// The type of all of them.
-	@inline @realtime public GgufValueType type { get => self.valueType; }
+	public const GgufValueType type;
 
 	/// All of them, with the low byte first.
-	@inline @realtime public MemoryRange<u8> bytes { get => self.values; }
+	public const MemoryRange<u8> bytes;
+
+	/// How many bytes one takes.
+	@inline @realtime @range(min = 1) private i64 width { get {
+		i64 width = ggufValueTypeBytes(self.type);
+		return width < 1 ? 1 : width;
+	} }
 
 	/// How many numbers there are.
-	@inline @realtime public i64 length { get => self.count; }
+	@inline @realtime public i64 length { get => self.bytes.length / self.width; }
 
 	/// One number, as a value of the array's type.
 	public GgufValue operator [](i64 index) {
-		if (index < 0 || index >= self.count) {
-			throw IndexError(index, self.count);
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
 		}
-		return GgufNumbers.read(self.valueType, self.values, index * self.width);
+		return GgufNumbers.read(self.type, self.bytes, index * self.width);
 	}
 
 	/// The number of `type` from byte `at` on.
@@ -114,15 +107,10 @@ public class GgufNumbers {
 }
 
 /// The texts of an array in a GGUF header, such as a vocabulary, as the file has them.
-public class GgufTexts {
+public struct GgufTexts {
 	/// Each text's length and then its bytes, and where the length is.
-	MemoryRange<u8> bytes;
-	MemoryRange<i64> starts;
-
-	GgufTexts(MemoryRange<u8> bytes, MemoryRange<i64> starts) {
-		self.bytes = bytes;
-		self.starts = starts;
-	}
+	const MemoryRange<u8> bytes;
+	const MemoryRange<i64> starts;
 
 	/// How many texts there are.
 	@inline @realtime public i64 length { get => self.starts.length; }
@@ -150,18 +138,20 @@ public struct GgufTensorInfo {
 	public DType? dtype { get => dtypeFromGgufType(self.ggufType); }
 
 	/// Raw GGUF `ggml_type` wire code.
-	public u32 ggufType { get => self.file.directory.types[self.index]; }
+	public u32 ggufType { get => self.file.directory.places[self.index].type; }
 
 	/// Relative byte offset inside the GGUF tensor data section.
-	public u64 offset { get => u64(self.file.directory.offsets[self.index]); }
+	public u64 offset { get => u64(self.file.directory.places[self.index].offset); }
 
 	/// How many bytes the tensor has, without the padding after it.
-	public i64 byteSize { get => self.file.directory.sizes[self.index]; }
+	public i64 byteSize { get => self.file.directory.places[self.index].size; }
 }
 
 /// The header of a GGUF file of version 2 or 3 that keeps to the format's rules, and the bytes of its tensors.
 public class GgufFile {
-	u32 formatVersion;
+	/// The version of the format, 2 or 3.
+	public const u32 version;
+
 	/// Each metadata key, and where the type of its value is in `metadataBytes`.
 	NameList keys = NameList();
 	Vector<i64> valueStarts = Vector<i64>();
@@ -173,17 +163,14 @@ public class GgufFile {
 
 	GgufFile(ModelBytes source, u32 version) {
 		self.source = source;
-		self.formatVersion = version;
+		self.version = version;
 	}
 
-	/// GGUF container version (`2` or `3`).
-	@inline @realtime public u32 version { get => self.formatVersion; }
+	/// How many tensors the file has.
+	@inline @realtime @range(min = 0) public i64 length { get => self.directory.length; }
 
 	/// How many tensors the file has.
-	@inline @realtime @range(min = 0) public i64 length { get => self.directory.types.length; }
-
-	/// How many tensors the file has.
-	@inline @realtime public u64 tensorCount { get => u64(self.directory.types.length); }
+	@inline @realtime public u64 tensorCount { get => u64(self.directory.length); }
 
 	/// How many metadata keys the file has.
 	@inline @realtime public u64 metadataKvCount { get => u64(self.valueStarts.length); }
@@ -362,13 +349,14 @@ public class GgufFile {
 	private void checkSpans(i64 dataLength) {
 		Vector<i64> order = self.directory.inOrder();
 		for (i64 i = 0; i < order.length; i += 1) {
-			i64 start = self.directory.offsets[order[i]];
-			i64 size = self.directory.sizes[order[i]];
+			TensorPlace place = self.directory.places[order[i]];
+			i64 start = place.offset;
+			i64 size = place.size;
 			if (start > dataLength) {
 				throw FormatError("GGUF: tensor offset exceeds data section");
 			}
 			bool last = i + 1 == order.length;
-			i64 room = (last ? dataLength : Math.min(self.directory.offsets[order[i + 1]], dataLength)) - start;
+			i64 room = (last ? dataLength : Math.min(self.directory.places[order[i + 1]].offset, dataLength)) - start;
 			if (size > room) {
 				throw FormatError(last ? "GGUF: tensor byte range exceeds file length" : "GGUF: overlapping tensor data offsets");
 			}

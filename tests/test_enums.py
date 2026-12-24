@@ -304,10 +304,10 @@ class Enums(Case):
             "Console.print(classify(0));",
             "Console.print(classify(10));",
             "Console.print(classify(7));",
-            # Empty case body does NOT fall through!
+            # A branch that ends with `break` doesn't go on into the next one.
             "i64 out = 99;",
             "switch (Quality.Draft) {",
-            "\tcase Quality.Draft:",
+            "\tcase Quality.Draft: break;",
             "\tcase Quality.Full:",
             "\t\tout = 1;",
             "}",
@@ -379,6 +379,40 @@ class Enums(Case):
             before=before,
         )
 
+    def test_a_branch_for_several_values(self):
+        before = (
+            "const i64 TWO = 2;\n"
+            "enum Color { Red, Green, Blue }\n"
+            "enum Edit { Trim(f64 by), Cut, Undo, Redo }\n\n"
+            "i64 color(Color of) {\n"
+            "\tswitch (of) {\n"
+            "\t\tcase Color.Red, Color.Green: return 1;\n"
+            "\t\tcase Color.Blue: return 2;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 edit(Edit of) {\n"
+            "\tswitch (of) {\n"
+            "\t\tcase Edit.Trim(by): return 1;\n"
+            "\t\tcase Edit.Undo, Edit.Cut, Edit.Redo:\n"
+            "\t\t\ti64 made = 2;\n"
+            "\t\t\treturn made;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 number(i64 of) {\n"
+            "\tswitch (of) {\n"
+            "\t\tcase 1, TWO, -3, 'a': return 1;\n"
+            "\t\tdefault: return 2;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["1", "1", "2", "1", "2", "2", "2", "1", "1", "1", "1", "2"],
+            *[f"Console.print(color(Color.{each}));" for each in ("Red", "Green", "Blue")],
+            *[f"Console.print(edit(Edit.{each}));" for each in ("Trim(1.0)", "Cut", "Undo", "Redo")],
+            *[f"Console.print(number({each}));" for each in (1, 2, -3, 97, 4)],
+            before=before,
+        )
+
     def test_switch_errors(self):
         before = (
             "const i64 LIMIT = 10;\n"
@@ -396,7 +430,7 @@ class Enums(Case):
         )
         # Duplicate variant.
         self.reports(
-            "Program.btrc:9:3: error E0135: duplicate 'Quality.Draft'",
+            "Program.btrc:9:8: error E0135: duplicate 'Quality.Draft'",
             "switch (Quality.Draft) {",
             "\tcase Quality.Draft: Console.print(i64(1));",
             "\tcase Quality.Draft: Console.print(i64(2));",
@@ -414,6 +448,26 @@ class Enums(Case):
             "}",
             before=before,
         )
+        # The same variant twice in one branch, and one that no branch has.
+        self.reports(
+            "Program.btrc:8:23: error E0135: duplicate 'Quality.Draft'",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft, Quality.Draft: Console.print(i64(1));",
+            "\tcase Quality.Full: Console.print(i64(3));",
+            "}",
+            before=before,
+        )
+        # A branch without code that another follows: it would do nothing, where C goes on into the next one.
+        for first in ("case Quality.Draft:", "default:"):
+            self.reports(
+                f"Program.btrc:8:3: error E0135: this '{first.rstrip(':').split()[0]}' has no code, and doesn't go on "
+                "into the next one: list its value with the next one's, or write 'break'",
+                "switch (Quality.Draft) {",
+                f"\t{first}",
+                "\tcase Quality.Full: Console.print(i64(3));",
+                "}",
+                before=before,
+            )
         # Duplicate default.
         self.reports(
             "Program.btrc:9:3: error E0135: duplicate default branch",
@@ -433,7 +487,7 @@ class Enums(Case):
         )
         # Duplicate integer value (const LIMIT == 10 and literal 10).
         self.reports(
-            "Program.btrc:9:3: error E0135: duplicate value 10",
+            "Program.btrc:9:8: error E0135: duplicate value 10",
             "switch (i64(1)) {",
             "\tcase LIMIT: Console.print(i64(1));",
             "\tcase 10: Console.print(i64(2));",
@@ -461,7 +515,7 @@ class Enums(Case):
             before=before,
         )
         self.reports(
-            "Program.btrc:9:3: error E0135: duplicate value 97",
+            "Program.btrc:9:8: error E0135: duplicate value 97",
             "switch (u8(97)) {",
             "\tcase 'a': Console.print(i64(1));",
             "\tcase 97: Console.print(i64(2));",
@@ -470,7 +524,7 @@ class Enums(Case):
             before=before,
         )
         self.reports(
-            "Program.btrc:7:3: error E0135: duplicate value 10",
+            "Program.btrc:7:8: error E0135: duplicate value 10",
             "switch (i64(1)) {",
             "\tcase LIMIT: Console.print(i64(1));",
             "\tcase ALIAS: Console.print(i64(2));",
