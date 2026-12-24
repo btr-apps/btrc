@@ -1,5 +1,7 @@
 //! BlockingQueue: items that threads hand to each other, in order.
 
+import Library.Core.Concurrency.{Atomic, Mutex};
+
 class QueueNode<T> {
 	T? item = null;
 	QueueNode<T>? next = null;

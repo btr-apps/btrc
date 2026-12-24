@@ -1,5 +1,6 @@
 //! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;

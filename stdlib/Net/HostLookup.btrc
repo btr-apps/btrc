@@ -1,5 +1,6 @@
 //! HostLookup: one question to the system's resolver, which a caller can stop waiting for.
 
+import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Bytes.Bytes;
 import Library.Net.HostResolver;
 import Library.Net.IpAddr;

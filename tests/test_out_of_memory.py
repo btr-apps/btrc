@@ -485,6 +485,7 @@ void main() {
 
     def test_a_tile_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid", """
+import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
 class Tiles {
 	public TilePyramidCache cache;

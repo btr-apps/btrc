@@ -6,7 +6,7 @@
 type string;
 
 /// Writes one text into the memory of the string that it becomes, supplied by the prelude.
-@prelude(Library.Core.TextWriter.TextWriter)
+@prelude(Library.Core.Text.TextWriter.TextWriter)
 type TextWriter;
 
 /// A type that formats itself as text, supplied by the prelude.
@@ -26,7 +26,7 @@ type IIterable<T>;
 type Map<K, V>;
 
 /// Runtime utilities, supplied by the prelude.
-@prelude(Library.Core.Runtime.Runtime)
+@prelude(Library.Core.Memory.Runtime.Runtime)
 type Runtime;
 
 /// The UTF-8 bytes of a string in static storage. Only a package with `native = true` and the language's
@@ -56,6 +56,12 @@ string argAt(i64 index) {
 	Runtime.arg(index)
 }
 
+/// All process arguments.
+@reducible("@args")
+Vector<string> allArgs() {
+	Runtime.args()
+}
+
 /// Where the program starts with command-line arguments and an exit status code.
 @reducible("result main(type param) { body ... }")
 Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @body Statement body) {
@@ -63,7 +69,7 @@ Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @b
 		{
 			result r = 0;
 		}
-		type param = Runtime.args();
+		type param = @args;
 		body
 	}
 }

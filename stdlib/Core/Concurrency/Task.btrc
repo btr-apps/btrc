@@ -3,9 +3,9 @@
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
-import Library.Core.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+import Library.Core.Concurrency.Thread;
 
 /// The thread of a task and the error that ended its work.
 class TaskThread {

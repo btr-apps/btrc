@@ -1,5 +1,6 @@
 //! UiTelemetry: zero-alloc 2,048-frame SoA history ring, percentile stats, live VRR/high-Hz hitch budgets, and JSON export.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;

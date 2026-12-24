@@ -312,6 +312,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, NistCurve, RSA, SHA512, X509Key};
 import Library.Net.{TlsKeySchedule, TlsWireTable};
@@ -442,6 +443,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.{Asn1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
 import Library.Net.{TlsKeySchedule, TrustStore};

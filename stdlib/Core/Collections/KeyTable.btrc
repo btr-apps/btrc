@@ -5,8 +5,8 @@ import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 import Library.Core.Vector;
 
 /// Up to this many keys are found by their tags, without a hash table.

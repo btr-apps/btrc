@@ -1,10 +1,10 @@
 //! Mutex: a value that one thread at a time can use, and CondVar, which waits until another thread has changed it.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.Thread;
 
 const i32 FREE = 0;
 const i32 HELD = 1;
@@ -108,16 +108,13 @@ public class MutexGuard<T : plain> {
 	}
 
 	/// The value in the mutex. Reading it gives a copy: to change one field of a struct, change the copy and store it here.
-	@inline @send public T value {
-		get {
-			self.check();
-			return self.mutex.held;
-		}
-		set {
-			self.check();
-			self.mutex.held = value;
-		}
-	}
+	@inline @send public T value { get {
+		self.check();
+		return self.mutex.held;
+	} set {
+		self.check();
+		self.mutex.held = value;
+	} }
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {

@@ -1,7 +1,7 @@
 //! CommandJournal: which commands ran, in their order.
 
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 
 /// What an entry of the journal tells: a command ran, a step was undone or redone, or a command ran that ended what could be
 /// undone.

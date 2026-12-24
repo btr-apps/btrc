@@ -1,5 +1,6 @@
 //! UiWatchdog: background thread stall detector with atomic heartbeat, preallocated zero-alloc stall ring, symbolication via `Library.System.Symbols.SymbolResolver`, and clean `@closes` join.
 
+import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Symbols;

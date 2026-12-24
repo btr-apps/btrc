@@ -3,7 +3,7 @@
 import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 
 const i64 CONFIRMATION_LIMIT = 64;
 

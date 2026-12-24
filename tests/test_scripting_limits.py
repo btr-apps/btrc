@@ -78,7 +78,7 @@ void main() {
 
     def test_the_memory_limit_is_for_what_is_in_use(self):
         lines = self.program("""
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 
 /// Calls `frame` many times, and says how many worked.
 string calls(ScriptEngine engine, string source, i64 count = 20000) {

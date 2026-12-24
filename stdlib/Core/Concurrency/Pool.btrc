@@ -1,15 +1,15 @@
 //! Pool: the threads that the program has for `parallel for`, one for each processor, and how they share its work.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Mutex;
-import Library.Core.Pools.LineCells;
-import Library.Core.Pools.WorkDeque;
-import Library.Core.Storage;
-import Library.Core.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Concurrency.WorkDeque;
+import Library.Core.Memory.Storage;
+import Library.Core.Concurrency.Thread;
 
 /// How many pieces a seat has room for. A loop of n pieces needs log2(n) at once. One that finds no room does the piece itself.
 const i64 SEAT_PIECES = 256;

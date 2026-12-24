@@ -5,7 +5,7 @@
 //! back keeps what they read in place until they scroll to the end again or turn the switch on.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;

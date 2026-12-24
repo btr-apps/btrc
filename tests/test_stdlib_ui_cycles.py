@@ -52,7 +52,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
-import Library.Core.WeakRef;
+import Library.Core.Memory.WeakRef;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;

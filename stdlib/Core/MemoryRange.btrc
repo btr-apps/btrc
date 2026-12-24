@@ -1,13 +1,13 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// A bounds-checked view of `length` elements of type `T`, which keeps the memory that it looks at alive. It is a value:
 /// a copy or a part of it looks at the same memory, and making one allocates nothing.

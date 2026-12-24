@@ -376,7 +376,9 @@ class Run:
         preludes = [[path for path, _ in package["modules"]
                      if path in modules and os.path.dirname(path) == self.roots[index]] * package["prelude"]
                     for index, package in enumerate(packages)]
+        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's own forms use
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
+                "language": [names[name] for name in sorted(named) if name in names],
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions,
                 "packages": [package["name"] for package in packages],

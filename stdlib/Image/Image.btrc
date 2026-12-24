@@ -1,5 +1,6 @@
 //! Image: a picture in memory, its pixels one by one or row by row, and copies of it in other formats, colors and directions.
 
+import Library.Core.Memory.Runtime;
 import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, PixelFormat, Resize};
 
 /// The most pixels that a side of an image can have.

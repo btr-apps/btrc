@@ -5,6 +5,7 @@
 //! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
 //! which is so on x86-64 and arm64.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 

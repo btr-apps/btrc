@@ -1,9 +1,9 @@
 //! Map: keys with their values, in insertion order.
 
 import Library.Core.Error;
-import Library.Core.KeyTable;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Collections.KeyTable;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 import Library.Core.Vector;
 
 /// Keys paired with values, in the order in which the keys were added. Finding, adding and removing a key takes the

@@ -336,12 +336,13 @@ class Program(Embedded, Stages):
         return (yield from self.compile(("text", path), "objects"))
 
     def reachable(self):
-        """The modules of a build: the package's own, and the ones that those import in their
-        turn. A module of another package that nothing imports is never read. The work on a module
+        """The modules of a build: the package's own, those that the language names, and the ones that they import in
+        their turn. A module of another package that nothing imports is never read. The work on a module
         starts when it is found, so no module waits until the last one is."""
         [table] = yield [("table",)]
         root_idx = len(table["uses"]) - 1
-        found, wanted = [], [path for path, index in table["owner"].items() if index == root_idx]
+        own = [path for path, index in table["owner"].items() if index == root_idx]
+        found, wanted = [], list(dict.fromkeys([*own, *table["language"]]))
         while wanted:
             found += wanted
             if self.check_only:

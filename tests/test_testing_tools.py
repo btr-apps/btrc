@@ -279,7 +279,8 @@ void main() {
         "true 2/2 1/1"])
 
     def test_allocations_are_counted_for_each_thread(self):
-        self.assertEqual(self.lines("""import Library.Core.Runtime;
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Testing.Measure;
 
 class Node {

@@ -11,7 +11,7 @@
 //! }
 //! ```
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;
 
 /// A setting of an audio processor: what a knob, a menu, an automation lane and a saved project need to know of it.

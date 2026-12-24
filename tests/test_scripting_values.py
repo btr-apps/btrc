@@ -38,6 +38,7 @@ class ScriptValues(_SharedStoreTestCase):
 
     def test_the_host_lets_go_of_a_list_at_any_time(self):
         lines = self.program("""
+import Library.Core.Memory.WeakRef;
 void main() {
 	// While the script reads the same list, and gets more memory.
 	ScriptEngine engine = engineOf(3000);
@@ -112,6 +113,7 @@ void main() {
 
     def test_values_of_two_engines_that_refer_to_each_other_are_freed(self):
         lines = self.program("""
+import Library.Core.Memory.WeakRef;
 void link(ScriptEngine a, ScriptEngine b) {
 	a.eval("let mine = {name: 'a', get: null}; mine.get = () => mine;");
 	b.eval("let mine = {name: 'b', get: null}; mine.get = () => mine;");

@@ -415,8 +415,8 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-struct-align-") as td:
             tmp = Path(td)
             main = """
-import Library.Core.Pools.SpscRing;
-import Library.Core.Pools.MpscRing;
+import Library.Core.Concurrency.SpscRing;
+import Library.Core.Concurrency.MpscRing;
 
 @align(64)
 struct CacheLine {
@@ -700,7 +700,7 @@ void main() {
             res3, out3 = _build_and_run(tmp, "PlainSizedEnum", {
                 "Main.btrc": (
                     "import Library.Core.Collections.Array;\n"
-                    "import Library.Core.MemoryRange;\nimport Library.Core.Pools.SpscRing;\n"
+                    "import Library.Core.MemoryRange;\nimport Library.Core.Concurrency.SpscRing;\n"
                     "enum Mode : u8 { Off = 0, On = 1 }\n"
                     "enum Code : i32 { A = 1, B = 2 }\n"
                     "struct Binding { public Mode mode = Mode.Off; public i32 slot = 0; }\n"

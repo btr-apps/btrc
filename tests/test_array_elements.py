@@ -26,7 +26,8 @@ BODY = """struct Body {
 }
 """
 GROWS = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values"
-LOST = """class P { public i64 id; public Function<i64()>? run = null; public P(i64 id) { self.id = id; } }
+LOST = """import Library.Core.Memory.Runtime;
+class P { public i64 id; public Function<i64()>? run = null; public P(i64 id) { self.id = id; } }
 struct Slot {
 	public i64 n = 0;
 	public P p = P(0);

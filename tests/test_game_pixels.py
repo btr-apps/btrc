@@ -605,7 +605,7 @@ void main() { onStage(check); }
 
     def test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move(self):
         lines = _run_game_prog(SCENE + """
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 
 i64 allocations(Stage stage, Scene scene, Camera3D cam, Handle<Entity> moving, i64 frames, bool submits) {
 	i64 most = 0;

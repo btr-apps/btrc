@@ -234,7 +234,8 @@ void main() {
             pkg = td / "ReleaseCheck"
             pkg.mkdir()
             (pkg / "btrc.toml").write_text(manifest("ReleaseCheck", "Library.Core"))
-            (pkg / "Main.btrc").write_text("""f32 aliasSum(MemoryRange<u32> r, MemoryRange<f32> fr) {
+            (pkg / "Main.btrc").write_text("""import Library.Core.Concurrency.Task;
+f32 aliasSum(MemoryRange<u32> r, MemoryRange<f32> fr) {
 	f32 before = fr[0];
 	r[0] = 0x40000000;
 	f32 after = fr[0];
@@ -353,7 +354,8 @@ void main() {
             self.assertTrue(any("asBytes" in d for d in bad_res.diagnostics), bad_res.diagnostics)
 
     def test_phase_s0_prelude_limits_math_and_ergonomics(self):
-        lines = _run_prog("""void main() {
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+void main() {
 	// Prelude integer limit constants (no extra imports required)
 	bool limitsOk = I8_MIN == -128 && I8_MAX == 127 && U8_MAX == 255
 		&& I16_MIN == -32768 && I16_MAX == 32767 && U16_MAX == 65535
@@ -442,9 +444,10 @@ void main() {
         ])
 
     def test_phase_s0_lockfree_pools_mcp_commands_and_subscription_closes(self):
-        lines = _run_prog("""import Library.Core.Commands.Commands;
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Core.Pools.{BankSwitch, MpscRing, SpscRing};
+import Library.Core.Concurrency.{BankSwitch, MpscRing, SpscRing};
 
 class State { public i64 n = 0; public State() {} }
 
@@ -719,7 +722,9 @@ void main() {
         self.assertEqual(lines, ["tx:true", "hist:true", "polish:true"])
 
     def test_audit1_reactive_and_typed_command_schema(self):
-        lines = _run_prog("""import Library.Core.Collections.WeightedCache;
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+import Library.Core.Memory.{Runtime, WeakRef};
+import Library.Core.Collections.WeightedCache;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Bindings;
@@ -939,7 +944,8 @@ void main() {
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true", "wc_sound:true"])
 
     def test_step19_weakref_specs_json_opt_and_24bit_codecs(self):
-        lines = _run_prog("""import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
+        lines = _run_prog("""import Library.Core.Memory.WeakRef;
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 

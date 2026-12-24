@@ -311,6 +311,7 @@ void main() {
 
     def test_a_tile_that_is_refined(self):
         self.none_wrong("GPU System", "GPU.TilePyramid", """
+import Library.Core.Concurrency.JobQueue;
 class Tiles {
 	public TilePyramidCache cache;
 	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }

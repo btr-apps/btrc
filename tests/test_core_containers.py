@@ -16,11 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from manifests import manifest  # noqa: E402
+from manifests import core_imports, manifest  # noqa: E402
 
 # `end` runs when the last reference to the item goes, with the item's number. A `@realtime` method leaves the
 # destructor of a candidate for the cycle collector to its next collection. After a collection nothing is a candidate.
 ITEM = """
+import Library.Core.Memory.Runtime;
 class Item {
 	public i64 id;
 	Function<void(i64)>? end;
@@ -70,7 +71,7 @@ class Containers(unittest.TestCase):
             package.mkdir()
             (package / "btrc.toml").write_text(manifest("Lists", "Library.Core"))
             names = "".join(f"import Library.Core.{name};\n" for name in imports.split())
-            (package / "Main.btrc").write_text(f"{names}{ITEM}{code}")
+            (package / "Main.btrc").write_text(f"{core_imports(names + ITEM + code)}{names}{ITEM}{code}")
             with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
                 result = build(package, Path(folder) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
@@ -178,7 +179,7 @@ void run() {
 """)
 
     def test_ring_window(self):
-        self.prints(["1: 2 3 (3)", "pushed", "2: (0)", "3: (0)", "cleared 0"], "Pools.RingWindow", """
+        self.prints(["1: 2 3 (3)", "pushed", "2: (0)", "3: (0)", "cleared 0"], "Collections.RingWindow", """
 void run() {
 	RingWindow<Item> window = RingWindow<Item>(2);
 	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(window)}({window.totalPushed})"); };
@@ -254,7 +255,7 @@ void run() {
 """)
 
     def test_what_was_pushed_to_a_window(self):
-        self.prints(["0 2 4 0", "true false 7", "0"], "Pools.RingWindow", """
+        self.prints(["0 2 4 0", "true false 7", "0"], "Collections.RingWindow", """
 void run() {
 	RingWindow<Item> window = RingWindow<Item>(3);
 	for (i64 id = 0; id < 5; id += 1) { window.push(Item(id)); }
@@ -266,7 +267,7 @@ void run() {
 """)
 
     def test_slot_pool(self):
-        self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Pools.SlotPool", """
+        self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Memory.SlotPool", """
 void run() {
 	SlotPool<Item> pool = SlotPool<Item>(1);
 	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.keyOf(0)} {pool.findSlot(2)}"); };
@@ -406,7 +407,7 @@ void run() {
 """)
 
     def test_pushing_to_a_ring_window_that_evicts_or_is_cleared(self):
-        self.prints(["3 4 11 ", "3 4 11 ", "20 30 40 "], "Pools.RingWindow", """
+        self.prints(["3 4 11 ", "3 4 11 ", "20 30 40 "], "Collections.RingWindow", """
 void run() {
 	RingWindow<Item> window = RingWindow<Item>(3);
 	window.push(Item(1, (id) => {
@@ -449,7 +450,7 @@ void run() {
 """)
 
     def test_using_a_slot_pool_that_evicts_or_releases(self):
-        self.prints(["evicted 2: 1 0 -1", "released 0"], "Pools.SlotPool", """
+        self.prints(["evicted 2: 1 0 -1", "released 0"], "Memory.SlotPool", """
 void run() {
 	SlotPool<Item> pool = SlotPool<Item>(2);
 	var (first, generation) = pool.acquireSlot(0);

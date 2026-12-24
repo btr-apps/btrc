@@ -1,8 +1,8 @@
 //! WorkDeque: the pieces of loops that one thread still has to do, and that others can take from it.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Pools.LineCells;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LineCells;
 
 /// Stands for every loop where a number of one is asked for.
 const i64 ANY_LOOP = -1;
