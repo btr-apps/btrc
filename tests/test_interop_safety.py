@@ -143,9 +143,10 @@ STRESS = (  # three threads make and drop callbacks, while three others call the
     "    for (int i = 0; i < 3; i++) pthread_join(makers[i], NULL);\n    atomic_store(&stop, 1);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
 COLLECT = (  # four threads call one callback until the program ends them
-    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\ntypedef int32_t (*tick_fn)(void *ctx, int32_t n);\n"
-    "static tick_fn call_fn;\nstatic void *call_ctx;\nstatic atomic_int stop;\nstatic pthread_t callers[4];\n"
-    "static void *call_all(void *arg) { (void)arg; while (!atomic_load(&stop)) call_fn(call_ctx, 3); return NULL; }\n"
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <unistd.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\nstatic tick_fn call_fn;\nstatic void *call_ctx;\nstatic atomic_int stop;\nstatic pthread_t callers[4];\n"
+    "static void *call_all(void *arg) {\n    (void)arg;\n    while (!atomic_load(&stop)) { call_fn(call_ctx, 3); usleep(1); }\n"
+    "    return NULL;\n}\n"
     "static inline void keep(tick_fn fn, void *ctx) {\n    call_fn = fn;\n    call_ctx = ctx;\n"
     "    for (int i = 0; i < 4; i++) pthread_create(&callers[i], NULL, call_all, NULL);\n}\n"
     "static inline void end_calls(void) {\n    atomic_store(&stop, 1);\n"
@@ -202,16 +203,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
-            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles.
+            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
+            # ring gives main enough to look at, and the pause lets calls begin while it does.
             self.prints(
                 ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
                 "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
                 "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
-                "void main() {\n\tPair pair = Pair();\n\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
-                "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 2000; n += 1) {\n"
+                "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
+                "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
                 "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
                 "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
-                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 250);\n}\n")
+                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
