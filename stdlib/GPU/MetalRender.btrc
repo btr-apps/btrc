@@ -275,14 +275,14 @@ class MetalPassTargets {
 	}
 
 	/// Fills the next color attachment.
-	void color(MetalInvocationBridge bridge, MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
+	void color(MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
 		MtlObject target = self.colors[self.usedColors];
 		self.usedColors += 1;
 		MetalPassTargets.attach(target, entry, mipLevel, layer, loadOp);
 		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(storeOp)));
 		if (loadOp == GpuLoadOp.Clear) {
 			GpuFormat format = entry.desc.format;
-			bridge.invokeSetClearColor(target, sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format));
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format)));
 		}
 	}
 

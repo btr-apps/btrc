@@ -718,12 +718,11 @@ class MetalCommandTests(unittest.TestCase):
     def test_a_draw_sends_what_changed(self):
         draw = "MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance"
         self.assertEqual(self.sent("draw"), {draw: 1})
-        self.assertEqual(self.sent("offset and draw"), {draw: 1, "MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex": 1})
+        self.assertEqual(self.sent("offset and draw"), {draw: 1, "MTLRenderCommandEncoder_setVertexBufferOffset_atIndex": 1})
         self.assertEqual(self.sent("texture and draw"), {draw: 1, "MTLRenderCommandEncoder_setFragmentTexture_atIndex": 1})
 
     def test_a_dispatch_sends_only_itself(self):
-        """The two calls that make up a dispatch, whose sizes C can't pass."""
-        self.assertEqual(self.sent("dispatch"), {"NSInvocation_setTarget": 1, "NSInvocation_invoke": 1})
+        self.assertEqual(self.sent("dispatch"), {"MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup": 1})
 
     def test_an_equal_frame_allocates_nothing(self):
         for loop, (_, *equal) in self.frames.items():

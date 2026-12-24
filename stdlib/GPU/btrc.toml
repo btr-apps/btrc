@@ -99,6 +99,10 @@ symbols = [
 	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
+	"MTLComputeCommandEncoder.setBufferOffset:atIndex:", "MTLComputeCommandEncoder.dispatchThreadgroups:threadsPerThreadgroup:", "MTLComputeCommandEncoder.dispatchThreads:threadsPerThreadgroup:", "MTLDevice.maxThreadsPerThreadgroup",
+	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:",
+	"MTLBlitCommandEncoder.copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:",
+	"MTLBlitCommandEncoder.copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
 	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", "MTLBlitCommandEncoder.generateMipmapsForTexture:", "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
 	"MTLTexture.newTextureViewWithPixelFormat:", "MTLTextureDescriptor.setTextureType:", "MTLTextureDescriptor.setUsage:", "MTLTextureDescriptor.setStorageMode:", "MTLTextureDescriptor.setMipmapLevelCount:", "MTLTextureDescriptor.setArrayLength:", "MTLTextureDescriptor.setDepth:", "MTLTextureDescriptor.setSampleCount:",
 	"MTLVertexDescriptor.vertexDescriptor", "MTLVertexDescriptor.layouts", "MTLVertexDescriptor.attributes", "MTLVertexBufferLayoutDescriptorArray.objectAtIndexedSubscript:", "MTLVertexBufferLayoutDescriptor.setStride:", "MTLVertexBufferLayoutDescriptor.setStepFunction:",
@@ -114,8 +118,9 @@ symbols = [
 	"MTLSamplerDescriptor.setLodMinClamp:", "MTLSamplerDescriptor.setLodMaxClamp:", "MTLSamplerDescriptor.setBorderColor:", "MTLRenderPassDescriptor.renderPassDescriptor", "MTLRenderPassDescriptor.colorAttachments", "MTLRenderPassDescriptor.depthAttachment",
 	"MTLRenderPassDescriptor.stencilAttachment", "MTLRenderPassColorAttachmentDescriptorArray.objectAtIndexedSubscript:", "MTLRenderPassAttachmentDescriptor.setTexture:", "MTLRenderPassAttachmentDescriptor.setLevel:", "MTLRenderPassAttachmentDescriptor.setSlice:",
 	"MTLRenderPassAttachmentDescriptor.setDepthPlane:", "MTLRenderPassAttachmentDescriptor.setResolveTexture:", "MTLRenderPassAttachmentDescriptor.setResolveLevel:", "MTLRenderPassAttachmentDescriptor.setResolveSlice:", "MTLRenderPassAttachmentDescriptor.setLoadAction:",
-	"MTLRenderPassAttachmentDescriptor.setStoreAction:", "MTLRenderPassDepthAttachmentDescriptor.setClearDepth:", "MTLRenderPassStencilAttachmentDescriptor.setClearStencil:", "MTLRenderCommandEncoder.setRenderPipelineState:", "MTLRenderCommandEncoder.setDepthStencilState:",
+	"MTLRenderPassAttachmentDescriptor.setStoreAction:", "MTLRenderPassColorAttachmentDescriptor.setClearColor:", "MTLRenderPassDepthAttachmentDescriptor.setClearDepth:", "MTLRenderPassStencilAttachmentDescriptor.setClearStencil:", "MTLRenderCommandEncoder.setRenderPipelineState:", "MTLRenderCommandEncoder.setDepthStencilState:",
 	"MTLRenderCommandEncoder.setCullMode:", "MTLRenderCommandEncoder.setFrontFacingWinding:", "MTLRenderCommandEncoder.setBlendColorRed:green:blue:alpha:", "MTLRenderCommandEncoder.setStencilFrontReferenceValue:backReferenceValue:",
+	"MTLRenderCommandEncoder.setViewport:", "MTLRenderCommandEncoder.setScissorRect:", "MTLRenderCommandEncoder.setVertexBufferOffset:atIndex:", "MTLRenderCommandEncoder.setFragmentBufferOffset:atIndex:",
 	"MTLRenderCommandEncoder.setDepthBias:slopeScale:clamp:", "MTLRenderCommandEncoder.setVertexBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setFragmentBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:",
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
@@ -127,6 +132,32 @@ symbols = [
 "MTLComputeCommandEncoder.setBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+
+[[native.bindings.records]]
+name = "MtlOrigin"
+c-type = "MTLOrigin"
+by-value = true
+fields = [{ name = "x", type = "u64", c-type = "NSUInteger" }, { name = "y", type = "u64", c-type = "NSUInteger" }, { name = "z", type = "u64", c-type = "NSUInteger" }]
+[[native.bindings.records]]
+name = "MtlSize"
+c-type = "MTLSize"
+by-value = true
+fields = [{ name = "width", type = "u64", c-type = "NSUInteger" }, { name = "height", type = "u64", c-type = "NSUInteger" }, { name = "depth", type = "u64", c-type = "NSUInteger" }]
+[[native.bindings.records]]
+name = "MtlViewport"
+c-type = "MTLViewport"
+by-value = true
+fields = [{ name = "originX", type = "f64", c-type = "double" }, { name = "originY", type = "f64", c-type = "double" }, { name = "width", type = "f64", c-type = "double" }, { name = "height", type = "f64", c-type = "double" }, { name = "znear", type = "f64", c-type = "double" }, { name = "zfar", type = "f64", c-type = "double" }]
+[[native.bindings.records]]
+name = "MtlScissorRect"
+c-type = "MTLScissorRect"
+by-value = true
+fields = [{ name = "x", type = "u64", c-type = "NSUInteger" }, { name = "y", type = "u64", c-type = "NSUInteger" }, { name = "width", type = "u64", c-type = "NSUInteger" }, { name = "height", type = "u64", c-type = "NSUInteger" }]
+[[native.bindings.records]]
+name = "MtlClearColor"
+c-type = "MTLClearColor"
+by-value = true
+fields = [{ name = "red", type = "f64", c-type = "double" }, { name = "green", type = "f64", c-type = "double" }, { name = "blue", type = "f64", c-type = "double" }, { name = "alpha", type = "f64", c-type = "double" }]
 
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"

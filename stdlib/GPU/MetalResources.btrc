@@ -270,16 +270,12 @@ class MetalComputePipelineEntry {
 	MtlObject pso;
 	// The bindings that the kernel reads.
 	u64 reads;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
+	MtlSize workgroup;
 
 	MetalComputePipelineEntry(MtlObject pso, GpuPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.pso = pso;
 		self.reads = metalReads(facts, STAGE_FIRST);
-		self.workgroupX = workgroupX;
-		self.workgroupY = workgroupY;
-		self.workgroupZ = workgroupZ;
+		self.workgroup = MtlSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ));
 	}
 }
 
