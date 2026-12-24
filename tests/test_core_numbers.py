@@ -470,7 +470,6 @@ class Elementary(unittest.TestCase):
 
 
 class Locale(unittest.TestCase):
-    @unittest.expectedFailure  # Console.print writes 3,25 and 0,5, and f16 and bf16 the same way.
     def test_a_german_locale_changes_no_number(self):
         program = Program(self.__class__, "Locale", """
 import Locale.Raw;
