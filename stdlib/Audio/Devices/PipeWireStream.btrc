@@ -9,6 +9,7 @@ import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
+import Library.Audio.Devices.PipeWirePod;
 import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Concurrency.Atomic;
@@ -18,8 +19,8 @@ import Library.Core.Time.Clock;
 import Library.System.Path;
 import Library.System.Process;
 
-/// Room for the description of a format with every channel there can be.
-const i64 PIPEWIRE_FORMAT_BYTES = 1024;
+/// How many pairs of numbers the description of a format has besides its channels.
+const i64 PIPEWIRE_FORMAT_PAIRS = 20;
 
 /// Cycles that have to be alike before the stream believes what it sees.
 const i64 PIPEWIRE_STEADY_CYCLES = 4;
@@ -424,28 +425,20 @@ class PipeWireLink {
 		self.dispose();
 	}
 
-	/// Describes packed 32-bit samples of these channels, in memory of `builder`.
-	private static SpaPod? describe(SpaPodBuilder builder, Vector<string> channels, f64 sampleRate) {
-		MemoryRange<u32> places = MemoryRange.allocate<u32>(channels.length);
-		for (i64 i = 0; i < channels.length; i += 1) {
-			places[i] = pipeWireChannel(channels[i]);
+	/// Describes packed 32-bit samples of these channels.
+	private static SpaPod describe(Vector<string> channels, f64 sampleRate) {
+		Vector<u32> places = Vector<u32>(channels.length);
+		for name in channels {
+			places.push(pipeWireChannel(name));
 		}
-		SpaPodFrame frame = SpaPodFrame();
-		spa_pod_builder_push_object(builder, frame, u32(SPA_TYPE_OBJECT_Format()), u32(SPA_PARAM_EnumFormat()));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_mediaType()), 0);
-		spa_pod_builder_id(builder, u32(SPA_MEDIA_TYPE_audio()));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_mediaSubtype()), 0);
-		spa_pod_builder_id(builder, u32(SPA_MEDIA_SUBTYPE_raw()));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_AUDIO_format()), 0);
-		spa_pod_builder_id(builder, u32(SPA_AUDIO_FORMAT_F32()));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_AUDIO_rate()), 0);
-		spa_pod_builder_int(builder, i32(Math.round(sampleRate)));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_AUDIO_channels()), 0);
-		spa_pod_builder_int(builder, i32(channels.length));
-		spa_pod_builder_prop(builder, u32(SPA_FORMAT_AUDIO_position()), 0);
-		spa_pod_builder_array(builder, 4, u32(SPA_TYPE_Id()), u32(channels.length), places.asBytes());
-		spa_pod_builder_pop(builder, frame);
-		return spa_pod_builder_deref(builder, 0);
+		PipeWirePod format = PipeWirePod(PIPEWIRE_FORMAT_PAIRS + channels.length, SPA_TYPE_OBJECT_Format(), SPA_PARAM_EnumFormat());
+		format.addId(SPA_FORMAT_mediaType(), SPA_MEDIA_TYPE_audio());
+		format.addId(SPA_FORMAT_mediaSubtype(), SPA_MEDIA_SUBTYPE_raw());
+		format.addId(SPA_FORMAT_AUDIO_format(), SPA_AUDIO_FORMAT_F32());
+		format.addInt(SPA_FORMAT_AUDIO_rate(), i64(Math.round(sampleRate)));
+		format.addInt(SPA_FORMAT_AUDIO_channels(), channels.length);
+		format.addIds(SPA_FORMAT_AUDIO_position(), places);
+		return format.finish();
 	}
 
 	/// Makes the node and connects it to `device`, and to no other one later. Call it under the connection's lock.
@@ -485,14 +478,8 @@ class PipeWireLink {
 		self.gate.letThrough();
 		listenForProcess(self.process, made, self.processHook);
 		listenForState(self.changed, made, self.changedHook);
-		SpaPodBuilder builder = SpaPodBuilder();
-		builder.setData(MemoryRange.allocate<u8>(PIPEWIRE_FORMAT_BYTES));
-		SpaPod? format = PipeWireLink.describe(builder, device.channels(isInput).names, request.sampleRate);
-		if (format == null) {
-			throw StateError("PipeWire's description of the format has no room");
-		}
-		SpaPodArray formats = SpaPodArray(1);
-		formats.set(0, format);
+		SpaPodList formats = SpaPodList(1);
+		formats.set(0, PipeWireLink.describe(device.channels(isInput).names, request.sampleRate));
 		i64 all = PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_DONT_RECONNECT() | flags;
 		pw_stream_connect(made, i32(isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), i32(all), formats, 1);
 		return made;

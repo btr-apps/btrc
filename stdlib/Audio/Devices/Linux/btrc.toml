@@ -46,11 +46,13 @@ fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int
 [[native.libraries]]
 os = ["linux"]
 modules = ["Library.Audio.Devices.Linux.RawAlsa"]
-system = "asound"
+load = ["libasound.so.2"]
 
+# `btrc-build bind` writes the declarations from the header.
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawAlsa"
 os = ["linux"]
+declarations = ["asoundlib.toml"]
 sdk-header = ["alsa/asoundlib.h"]
 symbols = [
 	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
@@ -146,8 +148,7 @@ symbols = [
 	"PW_STREAM_STATE_ERROR", "PW_STREAM_STATE_UNCONNECTED",
 	"PW_STREAM_FLAG_AUTOCONNECT", "PW_STREAM_FLAG_MAP_BUFFERS", "PW_STREAM_FLAG_RT_PROCESS",
 	"PW_STREAM_FLAG_DONT_RECONNECT", "PW_STREAM_FLAG_TRIGGER", "PW_STREAM_FLAG_ASYNC",
-	"spa_pod_builder_push_object", "spa_pod_builder_prop", "spa_pod_builder_id", "spa_pod_builder_int",
-	"spa_pod_builder_array", "spa_pod_builder_pop", "spa_pod_builder_deref", "SPA_TYPE_Id", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
+	"SPA_TYPE_Id", "SPA_TYPE_Int", "SPA_TYPE_Array", "SPA_TYPE_Object", "SPA_TYPE_OBJECT_Format", "SPA_PARAM_EnumFormat",
 	"SPA_FORMAT_mediaType", "SPA_FORMAT_mediaSubtype", "SPA_FORMAT_AUDIO_format", "SPA_FORMAT_AUDIO_rate",
 	"SPA_FORMAT_AUDIO_channels", "SPA_FORMAT_AUDIO_position", "SPA_MEDIA_TYPE_audio", "SPA_MEDIA_SUBTYPE_raw",
 	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0",
@@ -165,7 +166,6 @@ PwProxy = { types = ["struct pw_core", "struct pw_registry", "struct pw_proxy"],
 # and trigger_process. The control thread calls all others under the connection's lock.
 PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", closes = true, send = true }
 PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable = true }
-SpaPod = { types = ["struct spa_pod"], ownership = "borrowed", nullable = true }
 PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides.pw_data_loop_invoke]
@@ -186,12 +186,9 @@ parameters = { arg1 = "nullable" }
 [native.bindings.overrides.pw_context_connect]
 parameters = { arg1 = "nullable" }
 
-# Both return a `void *`: the proxy of the object, whatever kind it is of, and the pod that was built.
+# It returns a `void *`: the proxy of the object, whatever kind it is of.
 [native.bindings.overrides.pw_registry_bind]
 result = "nullable_handle:PwProxy"
-
-[native.bindings.overrides.spa_pod_builder_pop]
-result = "nullable_handle:SpaPod"
 
 [native.bindings.overrides.pw_proxy_sync]
 status = "none"
@@ -202,22 +199,6 @@ parameters = { arg4 = "nullable" }
 
 [native.bindings.overrides.pw_stream_set_active]
 status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_push_object]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_prop]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_id]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_int]
-status = "negative"
-
-[native.bindings.overrides.spa_pod_builder_array]
-status = "negative"
-parameters = { arg4 = "raw_buffer" }
 
 # pipewire/stream.h says "RT safe" of this and of the next three functions.
 [native.bindings.overrides.pw_stream_get_time_n]
@@ -239,7 +220,7 @@ realtime = true
 status = "none"
 
 [[native.bindings.handle-arrays]]
-name = "SpaPodArray"
+name = "SpaPodList"
 handle = "SpaPod"
 c-type = "struct spa_pod *"
 handle-pattern = "^const\\s+spa_pod\\s*\\*\\*$"
@@ -462,17 +443,15 @@ fields = [
 	{ name = "size", btrc = "size", type = "u64", c-type = "uint64_t" },
 ]
 
+# An array of them is a pod with its body: see PipeWirePod.
 [[native.bindings.records]]
-name = "SpaPodBuilder"
-c-type = "struct spa_pod_builder"
+name = "SpaPod"
+c-type = "struct spa_pod"
+array = true
 fields = [
-	{ name = "data", btrc = "data", kind = "bytes_ptr", c-type = "void *", len-field = "size", len-c-type = "uint32_t" },
+	{ name = "size", btrc = "size", type = "u32" },
+	{ name = "type", btrc = "type", type = "u32" },
 ]
-
-[[native.bindings.records]]
-name = "SpaPodFrame"
-c-type = "struct spa_pod_frame"
-fields = []
 
 [[native.bindings.records]]
 name = "SpaHook"
