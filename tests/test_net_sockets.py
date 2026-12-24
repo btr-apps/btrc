@@ -22,7 +22,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp};
+PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
 import Library.System.{Clock, Error, Process};
 
 string failure(SystemError e) {
@@ -100,9 +100,38 @@ void accepts(u16 test) {
 	}
 }
 
+/// Reads a line and a frame that are there already, and longer than one read of the stream, without waiting for them.
+void alreadyThere(string path) {
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		UnixStream near = UnixStream.connect(path);
+		try {
+			UnixStream? accepted = listener.accept();
+			try {
+				near.sendLine("x".repeat(6000));
+				string line = accepted?.recvLine(65536, 0) || "";
+				Console.print(line.length);
+				near.sendFrame(MemoryRange.allocate<u8>(6000));
+				MemoryRange<u8> frame = accepted?.recvFrame(65536, 0) || MemoryRange.allocate<u8>(0);
+				Console.print(frame.length);
+			} finally {
+				accepted?.close();
+			}
+		} finally {
+			near.close();
+		}
+	} catch (SystemError e) {
+		Console.print(e.message());
+	} finally {
+		listener.close();
+	}
+}
+
 void main() {
 	string step = Runtime.arg(1);
-	if (step == "link-local") {
+	if (step == "unix") {
+		alreadyThere(Runtime.arg(2));
+	} else if (step == "link-local") {
 		linkLocal(Runtime.arg(2));
 	} else if (step == "datagrams") {
 		datagrams(4, u16(Runtime.arg(2).parseI64() || 0));
@@ -241,6 +270,11 @@ class TestSockets(LimitsTestCase):
         if address is None:
             self.skipTest("this machine has no link-local address")
         self.assertEqual(self.lines("link-local", address), ["scoped", "true"])
+
+    # Today every read after the first one is "timed out".
+    @unittest.expectedFailure
+    def test_a_limit_of_zero_takes_what_is_there(self) -> None:
+        self.assertEqual(self.lines("unix", str(self.tmp / "s")), ["6000", "6000"])
 
     def test_an_unknown_name_gives_the_code_of_the_system(self) -> None:
         self.assertRegex(self.lines("unknown name")[0], "^(not found|system error), code given, getaddrinfo$")

@@ -161,6 +161,19 @@ string act(string what, TlsStream stream, TlsRecordEngine peer, Line wire) {
 		stream.writeText("z");
 		return f"{got}; {there}; {reads(stream.engine, 1)}; {reads(peer, 1)}; {stream.keyUpdates - before} for {before}";
 	}
+	if (what == "already there") {
+		// Two records of the stream's own business come before the data.
+		peer.requestKeyUpdate(false);
+		peer.requestKeyUpdate(false);
+		peer.writeText("nine bytes");
+		string first = poll(stream, 0);
+		peer.requestKeyUpdate(false);
+		peer.requestKeyUpdate(false);
+		peer.writeText("more");
+		string old = reads(stream.engine, 1);
+		stream.setReadTimeout(0);
+		return f"{first}; {old}, {reads(stream.engine, 2)}";
+	}
 	if (what == "reply before the end") {
 		peer.requestKeyUpdate();
 		peer.writeText("a");
@@ -297,6 +310,11 @@ class TestBlockedPeer(LimitsTestCase):
             with self.subTest(what, limit=limit):
                 done = subprocess.run([self.program, what, buffer, str(limit)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
                 self.assertEqual((done.returncode, done.stderr, done.stdout.strip()), (0, "", wanted))
+
+    # Today "not ready; nine bytes, timed out, timed out".
+    @unittest.expectedFailure
+    def test_a_limit_of_zero_takes_what_is_there(self) -> None:
+        self.outcomes({("already there", -1): "ready; nine bytes, more, timed out"}, "empty")
 
     def test_reads_never_wait_for_the_peer_to_read(self) -> None:
         self.outcomes(READING, "full")
