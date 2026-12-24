@@ -302,10 +302,12 @@ public class Process {
 	///
 	/// After `timeoutMs` this throws `SystemErrorKind.TimedOut`, and `SystemErrorKind.TooMuchOutput` when the child writes more than
 	/// `maxOutputBytes` to one of its two output streams: 64 MiB (67,108,864 bytes) unless you say otherwise. Either one ends the child
-	/// and the processes that it started. A process survives it if its own parent has ended and it has also left the child's group or
-	/// session, as a daemon does, or no longer holds the output; on Windows if it has asked to leave the child's job. So does everything
-	/// that this program may not end, such as `sudo`, and on iOS and iPadOS everything but the child. Where this program is process 1 or
-	/// adopts processes that have lost their parent, so does one of those that runs the same program with the same arguments as this.
+	/// and the processes that it started. The search for those takes a second at most, even if they keep starting others.
+	///
+	/// A process survives it if its own parent has ended and it has also left the child's group or session, as a daemon does, or no
+	/// longer holds the output; on Windows if it has asked to leave the child's job. So does everything that this program may not end,
+	/// such as `sudo`, and on iOS and iPadOS everything but the child. Where this program is process 1 or adopts processes that have
+	/// lost their parent, so does one of those that runs the same program with the same arguments as this.
 	///
 	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
 	/// break, and for a path that contains `%`, because `cmd.exe` would take part of it for a variable or a command.

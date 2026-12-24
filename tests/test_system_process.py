@@ -130,6 +130,24 @@ void run(string command, string a, string b) {
 			} catch (SystemError e) {}
 		}
 		Console.print(f"{other.join()} wrong");
+	} else if (command == "hidden") {
+		// Runs that reach a limit of 300 ms while the program `a` runs beside them. Prints the milliseconds of the quickest.
+		Task<i64> other = spawn(() => {
+			i64 wrong = 0;
+			for (i32 i = 0; i < 20; i += 1) {
+				wrong += Process.runStatus(a, ["0.2"]) == 0 ? 0 : 1;
+			}
+			return wrong;
+		});
+		i64 quickest = I64_MAX;
+		for (i32 i = 0; i < 3; i += 1) {
+			i64 start = Clock.monotonicNanos();
+			try {
+				Process.run("sleep", ["60"], timeoutMs = 300);
+			} catch (SystemError e) {}
+			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
+		}
+		Console.print(f"{other.join()} {quickest / 1000000}");
 	} else if (command == "neighbours") {
 		Vector<Task<i64>> quick = [];
 		for (i32 i = 0; i < 6; i += 1) {
@@ -373,6 +391,19 @@ class TestSystemProcess(unittest.TestCase):
                 number = self.check_late_runs(kind, script, *limit)
                 self.assertEqual([each for each in self.processes() if each[0] == number], [])
 
+    def test_a_child_that_ends_just_when_its_time_is_up(self):
+        # It starts what it leaves behind while the run already looks for that.
+        self.check_late_runs("TimedOut", "sleep 0.3; @ & exit 3")
+
+    def test_a_deadline_ends_processes_that_keep_handing_over(self):
+        # Each starts the next one and ends, so whatever a look at all of them finds is about to end. That's true for `ps` too.
+        (self.dir / "hop").write_text("[ $1 = 0 ] || [ -e stop ] || { : > alive; sleep 0.002; sh hop $(($1 - 1)) & }\n")
+        self.addCleanup((self.dir / "stop").touch)
+        self.check_late_runs("TimedOut", "sh hop 5000 & exit 3")
+        (self.dir / "alive").unlink()
+        time.sleep(1)
+        self.assertFalse((self.dir / "alive").exists())
+
     @unittest.skipUnless(sys.platform == "linux", "elsewhere process 1 adopts every process that has lost its parent")
     def test_a_deadline_ends_what_this_program_has_adopted(self):
         first = ("unshare", "-Urpf", "--mount-proc")
@@ -381,6 +412,36 @@ class TestSystemProcess(unittest.TestCase):
                 if through == first and subprocess.run([*first, "true"], capture_output=True).returncode:
                     self.skipTest("this system lets nobody but root make a process 1")
                 self.check_late_runs("TimedOut", "(@ &); @", through=through)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux then says that the process has ended")
+    def test_a_deadline_ends_a_program_whose_first_thread_has_ended(self):
+        # The system call ends only the thread that makes it.
+        (self.dir / "leader").write_text(
+            "import ctypes, os, platform, threading, time\n"
+            "with open(f'number{os.getppid()}', 'w') as file: print(os.getpid(), file=file)\n"
+            "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+            "ctypes.CDLL(None).syscall({'x86_64': 60, 'aarch64': 93}[platform.machine()], 0)\n")
+        for script in (f"exec {sys.executable} leader", f"{sys.executable} leader & exit 0"):
+            with self.subTest(script):
+                self.assertRegex(self.run_tool("shell", script, "3000"), "^error TimedOut")
+                [written] = self.dir.glob("number*")
+                self.addCleanup(self.end, number := int(written.read_text()))
+                written.unlink()
+                for _ in range(100):
+                    if not (gone := not Path(f"/proc/{number}").exists()):
+                        time.sleep(0.02)
+                self.assertTrue(gone, "its other thread still runs")
+
+    @unittest.skipUnless(sys.platform == "linux", "elsewhere nothing has to be read")
+    def test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read(self):
+        # Of a program that this user may run but not read, Linux doesn't show the file. `sudo` is one.
+        shutil.copy(shutil.which("sleep"), self.dir / "sleep")
+        (self.dir / "sleep").chmod(0o111)
+        for through in ((), (sys.executable, "-c", self.ADOPTER)):
+            with self.subTest(through[:1]):
+                wrong, millis = self.start("hidden", self.dir / "sleep", through=through).communicate(timeout=60)[0].split()
+                self.assertEqual(wrong, "0")
+                self.assertLess(int(millis), 1000)
 
     @unittest.skipIf(os.geteuid() == 0, "root may run every program")
     def test_a_program_that_this_user_may_not_run_is_passed_over(self):

@@ -38,18 +38,17 @@ bool? belongsToAnotherRun(i32 pid) {
 	return true;
 }
 
-/// Every process that this program can see.
-Vector<ProcessFacts> readProcessTable() {
-	Vector<ProcessFacts> table = [];
+/// The number of every process, the newest first.
+Vector<i32> processNumbers() {
+	Vector<i32> found = [];
 	MemoryRange<i32> numbers = MemoryRange.allocate<i32>(i64(proc_listallpids(null, 0)) + SPARE_PROCESSES);
 	i32 count = proc_listallpids(numbers.asBytes(), i32(numbers.asBytes().length));
 	for (i64 i = 0; i < i64(count); i += 1) {
-		ProcessFacts? facts = numbers[i] > 0 ? readProcessFacts(numbers[i]) : null;
-		if (facts != null) {
-			table.push(facts);
+		if (numbers[i] > 0) {
+			found.push(numbers[i]);
 		}
 	}
-	return table;
+	return found;
 }
 
 /// What a process that holds the writing end of the pipe of `reader` shows for it.
@@ -59,11 +58,11 @@ string pipeName(i32 reader) {
 	return f"{info.otherEnd()}";
 }
 
-/// Whether `pid` holds the writing end of one of the pipes `names`, as far as this program may know.
-bool holdsPipe(i32 pid, Vector<string> names) {
+/// Whether `pid` holds the writing end of one of the pipes `names`, or `null` if it doesn't say, because it's ending or has ended.
+bool? holdsPipe(i32 pid, Vector<string> names) {
 	MacProcessInfo process = MacProcessInfo();
 	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
-		return false;
+		return null;
 	}
 	MacPipeInfo info = MacPipeInfo();
 	for (i32 fd = 0; fd < i32(process.descriptors()); fd += 1) {
@@ -71,7 +70,8 @@ bool holdsPipe(i32 pid, Vector<string> names) {
 			return true;
 		}
 	}
-	return false;
+	// If it has ended meanwhile, it had no pipe any more when it was asked.
+	return proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) > 0 ? false : null;
 }
 
 /// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.

@@ -433,7 +433,7 @@ class PosixRun {
 	/// Ends a run that has reached a limit, with the child and what it started. A child that this program may not end, such as `sudo`, is
 	/// left to itself, so that no run lasts longer than its limit.
 	private void breakOff() {
-		endProcessTree(self.pid, [pipeName(self.output.fd), pipeName(self.errors.fd)]);
+		endProcessTree(self.pid, [self.output.fd, self.errors.fd]);
 		self.mux.remove(self.output.fd);
 		self.mux.remove(self.errors.fd);
 		i64 deadline = Clock.monotonicNanos() + CHILD_END_NANOS;

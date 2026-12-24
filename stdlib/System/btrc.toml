@@ -117,12 +117,12 @@ symbols = ["CLOCK_PROCESS_CPUTIME_ID"]
 module = "Library.System.RawPosix"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h"]
+sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h", "poll.h"]
 symbols = [
 	"rename", "fcntl",
 	"F_GETFD", "F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
 	"EPERM", "ENOENT", "ENOTDIR", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
-	"ETIMEDOUT", "EOPNOTSUPP", "EAGAIN", "ECONNREFUSED", "SIGKILL", "SIGPIPE", "SIGCHLD", "SIGSTOP",
+	"ETIMEDOUT", "EOPNOTSUPP", "EAGAIN", "ECONNREFUSED", "SIGKILL", "SIGPIPE", "SIGCHLD", "SIGSTOP", "POLLIN", "POLLHUP",
 ]
 
 [native.bindings.overrides.fcntl]
@@ -307,6 +307,18 @@ symbols = ["syscall", "SYS_pidfd_open", "SYS_pidfd_send_signal"]
 [native.bindings.overrides.syscall]
 status = "errno"
 variadic = ["long", "long", "long", "long"]
+
+[[native.bindings]]
+module = "Library.System.RawPrctl"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/prctl.h"]
+symbols = ["prctl", "PR_GET_CHILD_SUBREAPER"]
+
+[native.bindings.overrides.prctl]
+status = "errno"
+variadic = ["int *"]
+parameters = { arg1 = "out" }
 
 [[native.bindings]]
 module = "Library.System.RawAndroidLevel"

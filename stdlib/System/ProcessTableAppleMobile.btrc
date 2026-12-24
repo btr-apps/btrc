@@ -10,7 +10,7 @@ ProcessFacts? readProcessFacts(i32 pid) {
 	return null;
 }
 
-Vector<ProcessFacts> readProcessTable() {
+Vector<i32> processNumbers() {
 	return [];
 }
 
@@ -22,7 +22,7 @@ string pipeName(i32 reader) {
 	return "";
 }
 
-bool holdsPipe(i32 pid, Vector<string> names) {
+bool? holdsPipe(i32 pid, Vector<string> names) {
 	return false;
 }
 
