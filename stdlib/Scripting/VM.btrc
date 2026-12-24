@@ -135,8 +135,8 @@ public class ScriptVM {
 		self.builtins.clearOutput();
 	}
 
-	/// The global that a constant of `fn` names, or `null` if nothing has the name. The first instruction that needs it looks
-	/// it up by the name, and the later ones find it by the number of the constant.
+	/// The global that a constant of `fn` names in the VM that made `fn`, or `null` if nothing has the name. The first
+	/// instruction that needs it looks it up by the name, and the later ones find it by the number of the constant.
 	private ScriptGlobal? globalOf(CompiledFunction fn, i64 constant) {
 		ScriptGlobal? known = fn.globals[constant];
 		if (known != null) {
@@ -144,26 +144,36 @@ public class ScriptVM {
 		}
 		string name = fn.chunk.constants[constant].asText();
 		self.usage.workOnText(name.length);
+		ScriptVM? owner = fn.owner;
+		ScriptGlobal? found = owner == null ? null : owner.globalNamed(name);
+		fn.globals[constant] = found;
+		return found;
+	}
+
+	private ScriptGlobal? globalNamed(string name) {
 		ScriptGlobal? found = self.globals[name];
 		if (found == null && (self.hostFns.has(name) || self.builtins.has(name))) {
 			found = ScriptGlobal(null, ScriptValue.ofNative(name));
 			self.globals[name] = found;
 		}
-		fn.globals[constant] = found;
 		return found;
 	}
 
 	/// Sets a global that the script declares.
 	private void defineGlobal(CompiledFunction fn, ScriptInstruction inst) {
 		string name = fn.chunk.constants[inst.a].asText();
+		ScriptVM? owner = fn.owner;
+		if (owner == null) {
+			throw ScriptRuntimeError("the engine that made this function is gone");
+		}
 		ScriptGlobal? found = self.globalOf(fn, inst.a);
 		if (found == null || found.value == null) {
 			self.usage.workOnText(name.length);
-			self.globalNames.add(1);
+			owner.globalNames.add(1);
 		} else if (!self.perms.allowMutation) {
 			throw ScriptSandboxError(f"redefining existing global '{name}' is disallowed in read-only sandbox", inst.line);
 		}
-		fn.globals[inst.a] = self.assign(found, name, self.pop());
+		fn.globals[inst.a] = owner.assign(found, name, self.pop());
 	}
 
 	/// What a host function gave the script, which counts as the script's own.
@@ -951,7 +961,7 @@ public class ScriptVM {
 		Vector<CompiledFunction> cloned = Vector<CompiledFunction>(script.functions.length);
 		for fn in script.functions {
 			self.usage.workOnValues(fn.chunk.code.length + fn.chunk.constants.length);
-			cloned.push(fn.clone());
+			cloned.push(fn.cloneFor(self));
 		}
 		CompiledScript verified = CompiledScript(cloned);
 		verified.verify();

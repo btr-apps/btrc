@@ -5,6 +5,7 @@ import Library.Scripting.Lexer;
 import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
+import Library.Scripting.VM;
 import Library.Scripting.Value;
 
 const i64 MAX_FUNCTION_LOCALS = 1024;
@@ -133,7 +134,10 @@ public class CompiledFunction {
 	public Vector<(i64, bool)> captures;
 	public i64 localCount = 0;
 
-	/// The global variable that each constant names, once an instruction of this function has looked it up.
+	/// The VM that made this copy of the function. The function's globals are those of that VM, whichever one calls it.
+	@weak ScriptVM? owner = null;
+
+	/// The global variable of `owner` that each constant names, once an instruction of this function has looked it up.
 	Vector<ScriptGlobal?> globals = Vector<ScriptGlobal?>();
 
 	public CompiledFunction(string name) {
@@ -152,9 +156,10 @@ public class CompiledFunction {
 		return first == null ? 0 : first.line;
 	} }
 
-	/// Deep-clones this compiled function (parameters, captures, instructions, and constants) for isolated VM execution.
-	CompiledFunction clone() {
+	/// Deep-clones this compiled function (parameters, captures, instructions, and constants) for isolated execution by `owner`.
+	CompiledFunction cloneFor(ScriptVM owner) {
 		CompiledFunction copy = CompiledFunction(self.name);
+		copy.owner = owner;
 		copy.localCount = self.localCount;
 		for p in self.params {
 			copy.params.push(p);
