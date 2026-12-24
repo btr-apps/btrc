@@ -33,6 +33,7 @@ So all of these change everything, and a proof ends there:
   program can have: a new one that nothing keeps, one in a variable of a block, one that is overwritten,
   and one that the statement kept for a call, since the call can have taken it out of its field.
 - A default argument, and an earlier or later condition of a contract that calls something.
+- For an operand, those written after it in the same expression: C can run them first.
 - An error that is caught: all that the guarded code can have done has happened.
 
 An object with two names has one field: a proof ends where a field of its name is assigned in any object.

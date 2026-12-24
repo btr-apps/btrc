@@ -165,11 +165,17 @@ def check(checker, declaration: Core) -> None:
     break_envs: list[list[Env] | None] = []
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
+    def walk_operands(values: list, cur: Env) -> None:
+        """The target can run a later operand first, so what that changes isn't known for an earlier one."""
+        for index, each in enumerate(values):
+            later = values[index + 1:]
+            cur.drop(rooted(*assigned_locals(later, checker.types)))
+            forget(cur, changes(checker.types, later))
+            walk_expr(each, cur)
+
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
-            for e in node:
-                walk_expr(e, cur)
-            return
+            return walk_operands(node, cur)
         if not isinstance(node, Core) or node.values is None or node.feature.table:
             return
         feat = node.feature
@@ -193,9 +199,7 @@ def check(checker, declaration: Core) -> None:
                         cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
                         forget(cur, changes(checker.types, sub_node))
             return
-        for v in node.values:
-            if isinstance(v, (Core, list)):
-                walk_expr(v, cur)
+        walk_operands([each for each in node.values if isinstance(each, (Core, list))], cur)
         if feat.callable in ("reference", "bound"):
             if (function := called(node)).get("param_ranges"):
                 raise CheckError(node.word, "E0142",

@@ -361,6 +361,40 @@ i32 read(Holder h) {{
             with self.subTest(code=code):
                 self.caught(f"i32 add(i32 a, i32 b) {{ return a + b; }}\ni32 read(Holder h) {{ {code} return -1; }}\n")
 
+    def test_a_later_operand_that_changes_what_an_earlier_one_reads(self):
+        """C can run what is written later first, so the index before it is checked where it runs."""
+        forms = ("return h.list[3] + h.shorten();", "return add(h.list[3], h.shorten());",
+                 "i32 sum = 0; sum += h.list[3] + h.shorten(); return sum;",
+                 "var (a, _) = (h.list[3], h.shorten()); return a;",
+                 "return Math.max(h.list[3], h.shorten());", "return h.list[3] + (h.made == 0 ? h.shorten() : 0);",
+                 "return [h.list[3], h.shorten()][0];", "return Two(h.list[3], h.shorten()).a;",
+                 "h.other[0] = h.list[3] + h.shorten(); return h.other[0];",
+                 "for (i64 i = 3; h.list[i] + h.shorten() == 4; i += 1) { return 4; } return -1;",
+                 "return h.list[3] + h.list[3] - h.list[3] + h.shorten();", "return h.list[3] + (h.shorten() + h.shorten());")
+        code = "".join(f"i32 read{n}(Holder h) {{ if (h.list.length < 4) {{ return -1; }} {form} }}\n"
+                       for n, form in enumerate(forms))
+        calls = "".join(f"try {{ Console.print(read{n}(Holder())); }} catch (IndexError e) {{ Console.print(\"4\"); }}\n"
+                        for n in range(len(forms)))
+        found = self.whole(HOLDER.replace("less =", "other = [0];\n    public Vector<i32> less =") + "import Library.Core.Math;\n"
+                           "struct Two { public i32 a; public i32 b; }\ni32 add(i32 a, i32 b) { return a + b; }\n"
+                           f"{code}void main() {{\n{calls}}}\n")
+        self.assertEqual({form: each for form, each in zip(forms, found, strict=True) if each != "4"}, {})
+
+    def test_a_value_that_changes_the_place_it_goes_to(self):
+        types = """
+class Rows {
+    public Vector<Plain> rows = [Plain(), Plain(), Plain(), Plain()];
+    public Vector<Vector<i64>> lists = [[1], [2], [3], [4]];
+    public i64 cut() { self.rows = [Plain()]; self.lists = [[1]]; return 5; }
+}
+"""
+        for code in ("all.rows[3].n = all.cut();", "all.lists[3][0] = all.cut();"):
+            with self.subTest(code=code):
+                found = self.whole(f"{HOLDER}{types}void change(Rows all) {{\n    if (all.rows.length < 4 || all.lists.length < 4) "
+                                   f"{{ return; }}\n    {code}\n}}\nvoid main() {{ Rows all = Rows(); try {{ change(all); }} "
+                                   "catch (IndexError e) { } Console.print(all.rows.length); }\n")
+                self.assertEqual(found, ["1"])
+
     def test_a_default_argument_and_a_default_value(self):
         before = """
 i32 plus(i32 a, Holder h, i32 b = 1) { h.shorten(); return a + b; }
