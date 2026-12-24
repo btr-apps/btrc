@@ -1,6 +1,6 @@
 //! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Image.{Color, ColorTables, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelTables};
 
 /// QOI v1.0 wire constants.
@@ -43,7 +43,7 @@ public class QoiCodec {
 		u8 csFlag = img.colorSpace == ColorSpace.LinearSRGB ? u8(1) : u8(0);
 		QoiHeader hdr = QoiHeader(QOI_MAGIC, u32(img.width), u32(img.height), channels, csFlag);
 		i64 totalPixels = img.width * img.height;
-		ByteBuffer out = ByteBuffer(QoiHeader.byteSize() + pixelBytes + QOI_END_BYTES);
+		ByteWriter out = ByteWriter(QoiHeader.byteSize() + pixelBytes + QOI_END_BYTES);
 		out.writeBytes(hdr.encode());
 
 		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
@@ -117,7 +117,7 @@ public class QoiCodec {
 	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
 	private static i64? endOf(MemoryRange<u8> bytes) {
 		for (i64 at = bytes.length - QOI_END_BYTES; at >= QoiHeader.byteSize(); at -= 1) {
-			if (bytes[at + 7] == 1 && CodecOps.readU64BE(bytes, at) == QOI_END_MARKER) {
+			if (bytes[at + 7] == 1 && Bytes.readU64BE(bytes, at) == QOI_END_MARKER) {
 				return at;
 			}
 		}

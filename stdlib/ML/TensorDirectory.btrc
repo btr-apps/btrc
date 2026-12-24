@@ -2,8 +2,6 @@
 //!
 //! A header can list hundreds of thousands of them, so each is a few numbers in shared arrays and no object of its own.
 
-import Library.Core.Bytes.Bytes;
-
 /// Texts by number, one after the other in one buffer.
 class TextList {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(64);

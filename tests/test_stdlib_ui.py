@@ -3,8 +3,8 @@
 Verifies zero `Library.Image` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
-`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, reactive `StateCell`/
-`ComputedCell` mount-once bindings, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
+`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, bindings that show
+`State` and `Computed`, `GpuSdfBackend` `RgbaFrame` + `UiInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), all 20 thin composed scaffolds with
 distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
 """
@@ -155,15 +155,17 @@ void main() {
     def test_element_pool_recycling_and_pinning(self):
         """Proves multi-node ElementPool recycling avoids subview churn, pins focus/pointer/IME, and resets cleanly."""
         lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(320, 240, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 64);
-	u64 root = host.createNode(ControlKind.Viewport, "root");
+	Handle<View> root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
 	i64 resetCalls = 0;
 	pool.registerTemplate(1, ControlKind.Grid, "tpl", (ControlHost h, PoolSlot slot) => {
@@ -179,7 +181,7 @@ void main() {
 	for (i64 i = 0; i < 10; i += 1) {
 		PoolSlot s = pool.acquire(host, root, 1, i);
 		host.tree.setText(s.partHandle(0), f"row-{i}");
-		host.onClick(s.partHandle(1), (u64 _h) => {});
+		host.onClick(s.partHandle(1), (Handle<View> _h) => {});
 	}
 	i64 mountedInitial = pool.totalMountedCount;
 
@@ -214,8 +216,10 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_unified_z_layered_grid_and_mount_once_reactive_bindings(self):
-        """Tests unified Z-layered Grid (splits, responsive 12-col breakpoints, HUD invariance, zero rebuilds, snapping) + StateCell/ComputedCell cleanup."""
-        lines = self._run_ui_prog("""import Library.Core.Reactive.Reactive;
+        """Tests unified Z-layered Grid (splits, responsive 12-col breakpoints, HUD invariance, zero rebuilds, snapping), and bindings that show states and end with their nodes."""
+        lines = self._run_ui_prog("""import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
@@ -226,6 +230,7 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(1200, 600, ThemeMode.Dark, 2.0);
@@ -233,15 +238,15 @@ void main() {
 	host.backingScale = 2.0;
 	ViewTree tree = host.tree;
 
-	u64 win = host.createNode(ControlKind.Window, "win");
-	u64 grid = host.createNode(ControlKind.Grid, "zgrid");
+	Handle<View> win = host.createNode(ControlKind.Window, "win");
+	Handle<View> grid = host.createNode(ControlKind.Grid, "zgrid");
 	tree.setFlexGrow(grid, 1.0);
 	Vector<GridTrack> single = Vector<GridTrack>(1);
 	single.push(GridTrack.fr(1.0));
 	tree.setGridTrackColumns(grid, single, 0.0); tree.setGridTrackRows(grid, single, 0.0);
-	u64 stage = host.createNode(ControlKind.Canvas, "stage");
+	Handle<View> stage = host.createNode(ControlKind.Canvas, "stage");
 	tree.setGridPlacement(stage, 0, 0, 1, 1); tree.setZIndex(stage, 0);
-	u64 hud = host.createNode(ControlKind.Surface, "hud");
+	Handle<View> hud = host.createNode(ControlKind.Surface, "hud");
 	tree.setGridPlacement(hud, 0, 0, 1, 1); tree.setZIndex(hud, 10); tree.setPreferredSize(hud, 200.0, 40.0);
 	host.appendChild(win, grid); host.appendChild(grid, stage); host.appendChild(grid, hud);
 	host.syncFrame(1000.0, 500.0);
@@ -249,12 +254,12 @@ void main() {
 	tree.setVisible(hud, false); host.syncFrame(1000.0, 500.0);
 	Rect? stAfter = host.layout.frame.rectOf(tree, stage);
 	bool zHudInvariant = stBefore != null && stAfter != null && Math.absFloat(stBefore.width - 1000.0) < 0.01 && Math.absFloat(stAfter.width - stBefore.width) < 0.01 && Math.absFloat(stAfter.height - stBefore.height) < 0.01;
-	u64 split = host.createNode(ControlKind.Grid, "split");
+	Handle<View> split = host.createNode(ControlKind.Grid, "split");
 	Vector<GridTrack> spCols = Vector<GridTrack>(2);
 	spCols.push(GridTrack.fr(0.3, 100.0, 900.0, true)); spCols.push(GridTrack.fr(0.7, 100.0, 900.0, true));
 	tree.setGridTrackColumns(split, spCols, 0.0); tree.setGridTrackRows(split, single, 0.0);
-	u64 left = host.createNode(ControlKind.Surface, "left");
-	u64 right = host.createNode(ControlKind.Surface, "right");
+	Handle<View> left = host.createNode(ControlKind.Surface, "left");
+	Handle<View> right = host.createNode(ControlKind.Surface, "right");
 	tree.setGridPlacement(left, 0, 0, 1, 1); tree.setGridPlacement(right, 1, 0, 1, 1);
 	host.appendChild(split, left); host.appendChild(split, right);
 	host.root = split; host.syncFrame(1000.0, 400.0);
@@ -262,22 +267,22 @@ void main() {
 	tree.dragGridDivider(split, false, 0, 100.0, 1000.0); host.syncFrame(1000.0, 400.0);
 	f64 leftW1 = host.layout.frame.rectOf(tree, left).width || 0.0;
 	bool splitOk = Math.absFloat(leftW0 - 300.0) < 1.0 && Math.absFloat(leftW1 - 400.0) < 1.0 && host.viewRebuilds == 0;
-	u64 resp = host.createNode(ControlKind.Grid, "resp");
+	Handle<View> resp = host.createNode(ControlKind.Grid, "resp");
 	Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
 	bps.push(GridBreakpoint(0.0, 4, 0.0)); bps.push(GridBreakpoint(640.0, 8, 0.0)); bps.push(GridBreakpoint(1024.0, 12, 0.0));
 	tree.setGridBreakpoints(resp, bps);
-	u64 tile = host.createNode(ControlKind.Surface, "tile");
+	Handle<View> tile = host.createNode(ControlKind.Surface, "tile");
 	tree.setGridPlacement(tile, 0, 0, 2, 1);
 	host.appendChild(resp, tile); host.root = resp;
 	host.syncFrame(400.0, 200.0); f64 wSmall = host.layout.frame.rectOf(tree, tile).width || 0.0;
 	host.syncFrame(800.0, 200.0); f64 wMed = host.layout.frame.rectOf(tree, tile).width || 0.0;
 	host.syncFrame(1200.0, 200.0); f64 wLarge = host.layout.frame.rectOf(tree, tile).width || 0.0;
-	u64 wg = host.createNode(ControlKind.Grid, "wg");
+	Handle<View> wg = host.createNode(ControlKind.Grid, "wg");
 	Vector<GridTrack> c3 = Vector<GridTrack>(3);
 	c3.push(GridTrack.fr(1.0)); c3.push(GridTrack.fr(1.0)); c3.push(GridTrack.fr(1.0));
 	tree.setGridTrackColumns(wg, c3, 0.0);
-	u64 w1 = host.createNode(ControlKind.Surface, "w1");
-	u64 w2 = host.createNode(ControlKind.Surface, "w2");
+	Handle<View> w1 = host.createNode(ControlKind.Surface, "w1");
+	Handle<View> w2 = host.createNode(ControlKind.Surface, "w2");
 	tree.setPreferredSize(w1, 0.0, 40.0); tree.setPreferredSize(w2, 0.0, 40.0);
 	tree.setGridPlacement(w1, -1, -1, 2, 1); tree.setGridPlacement(w2, -1, -1, 2, 1);
 	host.appendChild(wg, w1); host.appendChild(wg, w2);
@@ -286,43 +291,48 @@ void main() {
 	bool wrapOk = rW2 != null && Math.absFloat(rW2.x) < 0.6 && rW2.y >= 39.5 && Math.absFloat(rW2.width - 200.0) < 0.6;
 	bool bpOk = Math.absFloat(wSmall - 200.0) < 0.6 && Math.absFloat(wMed - 200.0) < 0.6 && Math.absFloat(wLarge - 200.0) < 0.6 && wrapOk && snapToBackingScale(10.3, 2.0) == 10.5;
 
-	// 4. Mount-once Reactive StateCell + ComputedCell bindings & unmount Subscription cleanup.
-	ReactiveGraph graph = ReactiveGraph();
-	StateCell<i64> count = StateCell<i64>(graph, 5);
-	ComputedCell<string> summary = ComputedCell<string>(graph, () => f"items={count.get()}");
-	StateCell<f64> gain = StateCell<f64>(graph, 0.25);
-	u64 lbl = host.createNode(ControlKind.Label, "reactLbl");
-	u64 sld = host.createNode(ControlKind.Slider, "reactSld");
+	// 4. Bindings that show states, and end with their nodes.
+	State<i64> count = State(5);
+	Computed<string> summary = Computed(() => f"items={count.value}");
+	State<f64> gain = State(0.25);
+	Handle<View> lbl = host.createNode(ControlKind.Label, "reactLbl");
+	Handle<View> sld = host.createNode(ControlKind.Slider, "reactSld");
 	tree.setRange(sld, 0.0, 1.0);
 	i64 userSliderCalls = 0;
-	host.onSliderChanged(sld, (u64 _h, f64 _v, bool _c) => { userSliderCalls += 1; });
-	host.bindComputedText(lbl, summary);
-	host.bindValue(sld, gain);
-	bool initBound = tree.textOf(lbl) == "items=5" && Math.absFloat(tree.valueOf(sld) - 0.25) < 1e-6 && tree.subscriptionCountOf(lbl) == 1;
-	count.set(42);
-	gain.set(0.75);
-	bool liveUpdated = tree.textOf(lbl) == "items=42" && Math.absFloat(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
+	host.onSliderChanged(sld, (Handle<View> _h, f64 _v, DragPhase _c) => { userSliderCalls += 1; });
+	host.bind(lbl, (live) => { live.tree.setText(lbl, summary.value); });
+	host.bind(sld, (live) => { live.tree.setValue(sld, gain.value); });
+	bool initBound = tree.textOf(lbl) == "items=5" && Math.absFloat(tree.valueOf(sld) - 0.25) < 1e-6 && tree.bindingCountOf(lbl) == 1;
+	count.value = 42;
+	gain.value = 0.75;
+	bool ranBoth = host.bindings.runChanged() == 2;
+	bool liveUpdated = ranBoth && tree.textOf(lbl) == "items=42" && Math.absFloat(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
 	host.destroySubtree(lbl);
-	count.set(99);
-	// UiSession.close() tears down subscriptions so later StateCell writes never fire.
-	StateCell<i64> cCell = StateCell<i64>(graph, 1);
-	ComputedCell<i64> cComp = ComputedCell<i64>(graph, () => cCell.get() * 2);
+	count.value = 99;
+	bool endedWithNode = host.bindings.runChanged() == 0;
+	// A session that is closed ends its bindings, so a later write runs none.
+	State<i64> cCount = State(1);
+	Computed<i64> cTwice = Computed(() => cCount.value * 2);
 	i64 closeFires = 0;
-	u64 cLbl = 0;
+	Handle<View> cLbl = Handle();
 	i64 firesBeforeClose = 0;
 	ViewTree? closeTree = null;
+	Bindings? closeBindings = null;
 	UiSession closeSes = UiSession.headless(120, 80, 144.0, ThemeMode.Dark);
 	try {
 		closeTree = closeSes.tree;
-		u64 cWin = closeSes.host.createNode(ControlKind.Window, "cw");
+		closeBindings = closeSes.host.bindings;
+		Handle<View> cWin = closeSes.host.createNode(ControlKind.Window, "cw");
 		cLbl = closeSes.host.createNode(ControlKind.Label, "cl");
 		closeSes.host.appendChild(cWin, cLbl);
-		closeSes.host.bindComputed<i64>(cLbl, cComp, (ControlHost h, u64 n, i64 v) => { closeFires += 1; h.tree.setText(n, f"{v}"); });
-		cCell.set(3);
+		closeSes.host.bind(cLbl, (live) => { closeFires += 1; live.tree.setText(cLbl, f"{cTwice.value}"); });
+		cCount.value = 3;
+		closeSes.host.bindings.runChanged();
 		firesBeforeClose = closeFires;
 	} finally { closeSes.close(); }
-	cCell.set(9);
-	bool cleanedUp = !tree.isValid(lbl) && tree.subscriptionCountOf(lbl) == 0 && closeTree != null && !closeTree.isValid(cLbl) && closeTree.subscriptionCountOf(cLbl) == 0 && closeFires == firesBeforeClose;
+	cCount.value = 9;
+	bool noneLeft = closeBindings != null && closeBindings.runChanged() == 0 && firesBeforeClose == 2;
+	bool cleanedUp = endedWithNode && noneLeft && !tree.isValid(lbl) && tree.bindingCountOf(lbl) == 0 && closeTree != null && !closeTree.isValid(cLbl) && closeTree.bindingCountOf(cLbl) == 0 && closeFires == firesBeforeClose;
 	Console.print(f"{zHudInvariant}:{splitOk}:{bpOk}:{initBound && liveUpdated && cleanedUp}");
 }
 """)
@@ -331,8 +341,10 @@ void main() {
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
         lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Point, Rect};
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -345,7 +357,7 @@ void main() {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark, 2.0);
 	ControlHost host = ControlHost(be, 64);
 	host.backingScale = 2.0;
-	u64 vpNode = host.createNode(ControlKind.Viewport, "vp1m");
+	Handle<View> vpNode = host.createNode(ControlKind.Viewport, "vp1m");
 	ElementPool pool = ElementPool();
 	pool.registerTemplate(1, ControlKind.Label, "r", (ControlHost _h, PoolSlot _s) => {}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
 
@@ -408,6 +420,7 @@ void main() {
     def test_animator_gesture_keymap_and_command_dispatcher(self):
         """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/CommandDispatcher."""
         lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.GestureRecognizer;
@@ -417,6 +430,7 @@ import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 @realtime f64 stepRealtime(Animator a, i64 slot, f64 dt) {
 	a.tick(dt);
@@ -465,7 +479,7 @@ void main() {
 	bool inputOk = false;
 	try {
 		f64 modelVal = 50.0;
-		u64 sld = ses.host.createNode(ControlKind.Slider, "gain");
+		Handle<View> sld = ses.host.createNode(ControlKind.Slider, "gain");
 		ses.tree.setRange(sld, 0.0, 100.0);
 		ses.tree.setValue(sld, modelVal);
 		CommandDispatcher cmds = ses.commands;
@@ -516,6 +530,7 @@ void main() {
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests GpuSdfBackend RgbaFrame at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UiInspectNode.parentHandle."""
         lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
@@ -524,24 +539,25 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
 void main() {
 	UiSession ses = UiSession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
 	try {
 		ViewTree tree = ses.tree;
-		u64 win = ses.host.createNode(ControlKind.Window, "win");
+		Handle<View> win = ses.host.createNode(ControlKind.Window, "win");
 		tree.setPaddingUniform(win, 10.0);
 		tree.setGap(win, 8.0);
-		u64 surf = ses.host.createNode(ControlKind.Surface, "bar");
+		Handle<View> surf = ses.host.createNode(ControlKind.Surface, "bar");
 		tree.setMaterial(surf, MaterialKind.Hud);
 		tree.setPreferredSize(surf, 200.0, 40.0);
-		u64 btn = ses.host.createNode(ControlKind.Button, "go");
+		Handle<View> btn = ses.host.createNode(ControlKind.Button, "go");
 		tree.setTitle(btn, "RUN");
 		tree.setPreferredSize(btn, 90.0, 28.0);
-		u64 sw = ses.host.createNode(ControlKind.Switch, "sw");
+		Handle<View> sw = ses.host.createNode(ControlKind.Switch, "sw");
 		tree.setPreferredSize(sw, 44.0, 24.0);
-		u64 hiddenChild = ses.host.createNode(ControlKind.Label, "hid");
+		Handle<View> hiddenChild = ses.host.createNode(ControlKind.Label, "hid");
 		tree.setVisible(hiddenChild, false);
 		ses.host.appendChild(win, surf);
 		ses.host.appendChild(surf, btn);
@@ -554,7 +570,7 @@ void main() {
 			tree.setChecked(sw, !prev);
 			return CommandOutcome(JSONValue.Bool(!prev), () => { tree.setChecked(sw, prev); }, () => { tree.setChecked(sw, !prev); });
 		});
-		ses.host.onClick(btn, (u64 _h) => { sesCmds.execute("demo.toggle", JSONValue.Object(Map<string, JSONValue>())); });
+		ses.host.onClick(btn, (Handle<View> _h) => { sesCmds.execute("demo.toggle", JSONValue.Object(Map<string, JSONValue>())); });
 		ses.sync();
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
@@ -599,6 +615,7 @@ void main() {
     def test_all_20_composed_scaffolds_with_distinct_tag_prefixes(self):
         """Mounts all 20 Layouts/Widgets with distinct tagPrefixes proving zero tag collisions and real child primitive mounts."""
         lines = self._run_ui_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
@@ -613,6 +630,7 @@ import Library.UI.Layouts.TwoPaneLayout;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Widgets.Chrome;
 import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
@@ -640,7 +658,7 @@ void main() {
 		return CommandOutcome(JSONValue.Int(cmdRuns));
 	});
 
-	u64 root = host.createNode(ControlKind.Window, "app");
+	Handle<View> root = host.createNode(ControlKind.Window, "app");
 
 	// 1-6: All 6 Layouts (mount TWO TwoPaneLayouts to prove distinct tagPrefix collision safety).
 	ThreePaneLayout workspace = ThreePaneLayout(host, root, "ws");
@@ -650,11 +668,11 @@ void main() {
 	OverlayLayout overlay = OverlayLayout(host, splitB.secondPaneHandle, "ov");
 	TrayPopover tray = TrayPopover(host, root, "tray", "Sync", "Idle", 280.0, 260.0, ThemeMode.Light);
 	AlertDialog dlgLight = AlertDialog(host, root, "dlgL", "Delete?", "Confirm action", "Delete", "Cancel", true, ThemeMode.Light);
-	u32 lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet") || 0) || 0;
+	u32 lightSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
 	dlgLight.setThemeMode(host, ThemeMode.Dark);
-	u32 darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet") || 0) || 0;
-	u64? sA = host.tree.findByTag("splitA.first");
-	u64? sB = host.tree.findByTag("splitB.first");
+	u32 darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || 0;
+	Handle<View> sA = host.tree.findByTag("splitA.first");
+	Handle<View> sB = host.tree.findByTag("splitB.first");
 	bool layoutsOk = sA != null && sB != null && sA != sB && lightSheetBg != darkSheetBg && workspace.rootHandle != 0 && colGrid.maxColumns == 12 && tray.rootHandle != 0 && overlay.stageHandle != overlay.hudHandle;
 
 	// 7-11: Virtualized ListView, GridView, StripView, TreeView, LogView.
@@ -738,8 +756,8 @@ void main() {
 	// OverlayLayout full-size stage + compact HUD, GridView K-col + non-overlapping tile children,
 	// StripView distinct X cells, CurveEditor compact Reset + positioned handles, LogView O(1) ring eviction.
 	ControlHost lh = ControlHost(GpuSdfBackend(1200, 600, ThemeMode.Dark), 128);
-	ColumnGrid cgTest = ColumnGrid(lh, null, "cgT", 0.0, 12, 0.0);
-	u64 cgItem = lh.createNode(ControlKind.Surface, "cgItem");
+	ColumnGrid cgTest = ColumnGrid(lh, Handle(), "cgT", 0.0, 12, 0.0);
+	Handle<View> cgItem = lh.createNode(ControlKind.Surface, "cgItem");
 	cgTest.place(lh, cgItem, 0, 0, 1, 1);
 	lh.root = cgTest.rootHandle;
 	lh.syncFrame(400.0, 200.0);
@@ -750,7 +768,7 @@ void main() {
 	f64 cgW12 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
 	bool cgBpOk = Math.absFloat(cgW4 - 100.0) < 0.6 && Math.absFloat(cgW8 - 100.0) < 0.6 && Math.absFloat(cgW12 - 100.0) < 0.6;
 
-	ThreePaneLayout tpTest = ThreePaneLayout(lh, null, "tpT", 240.0, 280.0, 0.0);
+	ThreePaneLayout tpTest = ThreePaneLayout(lh, Handle(), "tpT", 240.0, 280.0, 0.0);
 	lh.root = tpTest.rootHandle;
 	lh.syncFrame(1000.0, 400.0);
 	f64 mainW0 = lh.layout.frame.rectOf(lh.tree, tpTest.mainHandle).width || 0.0;
@@ -760,7 +778,7 @@ void main() {
 	f64 mainW1 = lh.layout.frame.rectOf(lh.tree, tpTest.mainHandle).width || 0.0;
 	bool threePaneOk = Math.absFloat(mainW0 - 480.0) < 1.0 && Math.absFloat(mainW1 - 1000.0) < 1.0;
 
-	OverlayLayout ovTest = OverlayLayout(lh, null, "ovT");
+	OverlayLayout ovTest = OverlayLayout(lh, Handle(), "ovT");
 	lh.root = ovTest.rootHandle;
 	lh.syncFrame(800.0, 500.0);
 	Rect? ovStage0 = lh.layout.frame.rectOf(lh.tree, ovTest.stageHandle);
@@ -770,7 +788,7 @@ void main() {
 	Rect? ovStage1 = lh.layout.frame.rectOf(lh.tree, ovTest.stageHandle);
 	bool ovOk = ovStage0 != null && ovHud0 != null && ovStage1 != null && Math.absFloat(ovStage0.width - 800.0) < 0.5 && ovHud0.width < 300.0 && Math.absFloat(ovStage1.width - 800.0) < 0.5;
 
-	GridView<i64> gvTest = GridView<i64>(lh, null, "gvT", 3, 100.0, 100.0, 10.0, 0);
+	GridView<i64> gvTest = GridView<i64>(lh, Handle(), "gvT", 3, 100.0, 100.0, 10.0, 0);
 	gvTest.setItemCount(lh, 9, 320.0, 320.0);
 	lh.root = gvTest.rootHandle;
 	lh.syncFrame(320.0, 320.0);
@@ -784,7 +802,7 @@ void main() {
 	Rect? gc0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.partHandle(1)) : null;
 	bool gvLayoutOk = gr0 != null && gr1 != null && gr3 != null && gi0 != null && gc0 != null && gr1.x > gr0.x + 90.0 && gr3.y > gr0.y + 90.0 && gc0.y > gi0.y + 40.0;
 
-	StripView<string> svTest = StripView<string>(lh, null, "svT", 80.0, 60.0, 0);
+	StripView<string> svTest = StripView<string>(lh, Handle(), "svT", 80.0, 60.0, 0);
 	svTest.setItems(lh, lvItems, 320.0);
 	lh.root = svTest.rootHandle;
 	lh.syncFrame(320.0, 60.0);
@@ -794,7 +812,7 @@ void main() {
 	Rect? sr1 = ss1 != null ? lh.layout.frame.rectOf(lh.tree, ss1.rootHandle) : null;
 	bool svLayoutOk = sr0 != null && sr1 != null && Math.absFloat((sr1.x - sr0.x) - 80.0) < 1.0;
 
-	CurveEditor ceTest = CurveEditor(lh, null, "ceT", 8, 200.0, 200.0);
+	CurveEditor ceTest = CurveEditor(lh, Handle(), "ceT", 8, 200.0, 200.0);
 	ceTest.addPoint(lh, 0.5, 0.75);
 	lh.root = ceTest.rootHandle;
 	lh.syncFrame(200.0, 200.0);
@@ -803,7 +821,7 @@ void main() {
 	Rect? p1R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(1));
 	bool ceLayoutOk = rstR != null && p0R != null && p1R != null && rstR.width <= 60.0 && p1R.x > p0R.x + 50.0 && p1R.y < p0R.y - 50.0;
 
-	LogView ringLog = LogView(lh, null, "rlT", 16);
+	LogView ringLog = LogView(lh, Handle(), "rlT", 16);
 	for (i64 k = 0; k < 24; k += 1) { ringLog.append(lh, LogLevel.Info, f"line-{k}", k); }
 	bool logRingOk = ringLog.storedEntryCount == 16 && ringLog.visibleEntryCount == 16;
 
@@ -811,7 +829,7 @@ void main() {
 	f64 rBefore = splitA.splitRatio;
 	splitA.dragDivider(host, 100.0, 1000.0);
 	bool twoPaneRatioOk = Math.absFloat(splitA.splitRatio - (rBefore + 0.1)) < 0.02;
-	TreeView<i64> cycTv = TreeView<i64>(lh, null, "cyc");
+	TreeView<i64> cycTv = TreeView<i64>(lh, Handle(), "cyc");
 	Vector<TreeNodeItem<i64>> cycNodes = Vector<TreeNodeItem<i64>>();
 	cycNodes.push(TreeNodeItem<i64>(1, -1, "root", 1, IconKind.Folder, "", true));
 	cycNodes.push(TreeNodeItem<i64>(2, 1, "child", 2, IconKind.Folder, "", true));
@@ -832,8 +850,10 @@ void main() {
     def test_macos_live_appkit_backend(self):
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
         lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -854,24 +874,24 @@ void main() {
 		ControlHost host = ControlHost(be, 32);
 		hostRef = host;
 		ViewTree tree = host.tree;
-		u64 win = host.createNode(ControlKind.Window, "win");
+		Handle<View> win = host.createNode(ControlKind.Window, "win");
 		tree.setPadding(win, 10.0, 20.0, 10.0, 10.0);
 		tree.setAlign(win, LayoutAlign.Start);
-		u64 box = host.createNode(ControlKind.Grid, "box");
+		Handle<View> box = host.createNode(ControlKind.Grid, "box");
 		tree.setPadding(box, 15.0, 25.0, 5.0, 5.0);
 		tree.setAlign(box, LayoutAlign.Start);
 		tree.setPreferredSize(box, 240.0, 200.0);
-		u64 mat = host.createNode(ControlKind.Surface, "glass");
+		Handle<View> mat = host.createNode(ControlKind.Surface, "glass");
 		tree.setMaterial(mat, MaterialKind.Hud);
 		tree.setPreferredSize(mat, 100.0, 40.0);
-		u64 sw = host.createNode(ControlKind.Switch, "sw");
+		Handle<View> sw = host.createNode(ControlKind.Switch, "sw");
 		tree.setChecked(sw, true);
 		tree.setPreferredSize(sw, 44.0, 24.0);
-		u64 vp = host.createNode(ControlKind.Viewport, "vp");
+		Handle<View> vp = host.createNode(ControlKind.Viewport, "vp");
 		tree.setViewportMode(vp, ViewportMode.PanZoom2D);
 		tree.setViewportContentSize(vp, 800.0, 600.0);
 		tree.setPreferredSize(vp, 180.0, 100.0);
-		u64 vpChild = host.createNode(ControlKind.Label, "vpChild");
+		Handle<View> vpChild = host.createNode(ControlKind.Label, "vpChild");
 		tree.setPreferredSize(vpChild, 80.0, 24.0);
 		tree.setLocalPosition(vpChild, 10.0, 20.0);
 		host.appendChild(win, box);
@@ -938,7 +958,7 @@ void main() {
 	UiBackendKind bk = selectUiBackend("linux", false, true, false);
 	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
-		ThreePaneLayout ws = ThreePaneLayout(ses.host, null, "ws");
+		ThreePaneLayout ws = ThreePaneLayout(ses.host, Handle(), "ws");
 		ses.host.root = ws.rootHandle;
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);

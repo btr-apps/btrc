@@ -1,6 +1,6 @@
 //! TextSearch: finds text in text. The time grows with the lengths of the two, whatever is in them.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Math;
 import Library.Core.Memory;
 
@@ -43,7 +43,7 @@ class TextSearch {
 
 	/// Which of the eight places from `at` on have the needle's first and last byte, as the highest bit of a byte for each.
 	@noThrow @inline private static u64 placesFrom(Address<u8> text, i64 at, i64 size, u64 starts, u64 ends) {
-		return TextSearch.zeroBytes((CodecOps.load<u64>(text, at) ^ starts) | (CodecOps.load<u64>(text, at + size - 1) ^ ends));
+		return TextSearch.zeroBytes((Bytes.load<u64>(text, at) ^ starts) | (Bytes.load<u64>(text, at + size - 1) ^ ends));
 	}
 
 	/// Whether a short `needle`, whose first byte is there, is at `at` in `text`.
@@ -163,7 +163,7 @@ class TextSearch {
 	@noThrow private static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
 		i64 at = 0;
 		while (size - at >= 8) {
-			u64 differ = CodecOps.load<u64>(left, at) ^ CodecOps.load<u64>(right, at);
+			u64 differ = Bytes.load<u64>(left, at) ^ Bytes.load<u64>(right, at);
 			if (differ != 0) {
 				return at + TextSearch.lowestByte(differ);
 			}

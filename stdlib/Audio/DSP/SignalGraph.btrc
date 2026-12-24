@@ -22,7 +22,7 @@ import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.GraphPlan;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
@@ -371,37 +371,37 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		return (u64(node.handle.generation) << 32) | u64(node.handle.slot);
 	}
 
-	/// Computes a deterministic Merkle-like `Fnv1a64` digest over topology, edges, and node parameters.
+	/// Computes a hash of topology, edges, and node parameters.
 	public u64 digest() {
-		Fnv1a64 h = Fnv1a64();
-		h.updateU64(u64(self.nodes.length));
-		h.updateU64(u64(self.edgeTotal));
-		h.updateU64(Math.f64ToBits(self.rate));
+		Hash hash = Hash();
+		hash.add(u64(self.nodes.length));
+		hash.add(u64(self.edgeTotal));
+		hash.add(Math.f64ToBits(self.rate));
 		for node in self.sortedNodes() {
-			h.updateU64(SignalGraph.numberOf(node));
-			h.updateByte(u8(node.kind));
-			h.updateU64(Math.f64ToBits(node.freqHz));
-			h.updateU64(u64(Math.f32ToBits(node.amplitude)));
-			h.updateU64(u64(Math.f32ToBits(node.gain.get())));
+			hash.add(SignalGraph.numberOf(node));
+			hash.addByte(u8(node.kind));
+			hash.add(Math.f64ToBits(node.freqHz));
+			hash.add(u64(Math.f32ToBits(node.amplitude)));
+			hash.add(u64(Math.f32ToBits(node.gain.get())));
 			IAudioProcessor? proc = node.processor;
 			if (proc != null) {
 				AudioParameters parameters = proc.parameters;
-				h.updateU64(u64(parameters.length));
+				hash.add(u64(parameters.length));
 				for (i64 p = 0; p < parameters.length; p += 1) {
 					AudioParameter? parameter = parameters.parameter(p);
 					if (parameter != null) {
-						h.updateString(parameter.name);
+						hash.addText(parameter.name);
 					}
-					h.updateU64(u64(Math.f32ToBits(parameters[p])));
+					hash.add(u64(Math.f32ToBits(parameters[p])));
 				}
 			}
 			for input in node.inputs {
-				h.updateU64(SignalGraph.numberOf(input.source));
-				h.updateU64(SignalGraph.numberOf(node));
-				h.updateU64(u64(Math.f32ToBits(input.gain)));
+				hash.add(SignalGraph.numberOf(input.source));
+				hash.add(SignalGraph.numberOf(node));
+				hash.add(u64(Math.f32ToBits(input.gain)));
 			}
 		}
-		return h.finish();
+		return hash.value;
 	}
 
 	/// Gets the graph ready for blocks of up to `maxBlockFrames` and publishes it. A processor's state is made once, for the block

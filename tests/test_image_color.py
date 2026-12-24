@@ -665,7 +665,7 @@ void main() {
 class RowsAtATime(_ImageTestCase):
     def test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image(self):
         lines = self.run_media("""
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Image.JpegWriter;
 
 string attempt(Function<void()> body) {
@@ -681,7 +681,7 @@ void main() {
 			image.setPixelF32(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, 1.0));
 		} }
 		for half in [false, true] {
-			ByteBuffer file = ByteBuffer();
+			ByteWriter file = ByteWriter();
 			i64 largest = 0;
 			JpegWriter writer = JpegWriter(300, 211, 90, half);
 			i64 y = 0;

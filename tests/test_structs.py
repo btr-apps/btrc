@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from btrc.build import build as run_build  # noqa: E402
+from manifests import here  # noqa: E402
 
 
 def _build_and_run(tmp: Path, name: str, files: dict[str, str], target: str = "", native: bool = False) -> tuple:
@@ -600,7 +601,7 @@ void main() {
             self.assertIn("btrc__from_c__", geo_c)
 
             # Lock digest hashes by-value fields (E0145 on edit).
-            rep_path = tmp / "ValRec" / "build" / "bindings" / "ValRec.Geo.report.json"
+            rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
             dig = hashlib.sha256(rep_path.read_text().encode("utf-8")).hexdigest()
             (tmp / "ValRec" / "btrc.lock").write_text(f'[bindings]\n"ValRec.Geo" = "{dig}"\n')
             self.assertEqual(run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1).diagnostics, [])

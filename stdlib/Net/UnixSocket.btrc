@@ -4,7 +4,7 @@
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
 //! loopback interface instead.
 
-import Library.Core.Bytes.{ByteStream, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteStream};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Duration;
 import Library.Net.UnixSocketBackend;
@@ -265,7 +265,7 @@ public class UnixStream extends ByteStream {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(payload.length + 4);
-		CodecOps.writeU32BE(out, 0, u32(payload.length));
+		Bytes.writeU32BE(out, 0, u32(payload.length));
 		if (payload.length > 0) {
 			out.copyRange(4, payload, 0, payload.length);
 		}
@@ -301,7 +301,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	@send private i64 parseBufferedFrameLength(i64 maxBytes) {
-		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
+		i64 payloadLen = i64(Bytes.readU32BE(self.rxData, self.rxPos));
 		if (payloadLen > maxBytes) {
 			throw FormatError("UnixStream frame exceeds maxBytes");
 		}

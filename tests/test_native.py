@@ -11,16 +11,17 @@ From the repository root:
 
 import unittest
 
-from test_build import ROOT, Workspace
+from manifests import here, manifest
+from test_build import Workspace
 from test_language import Case
 
-CORE = (ROOT / "stdlib" / "Core" / "btrc.toml").read_text()
+CORE = manifest("Library.Core", prelude=True, native=True)
 CLOCK = ("public @native i64 ticks();\n\npublic @native i64 sum(i64 a, i64 b);\n\n"
          "public class Clock {\n\tpublic @native static i64 now();\n}\n")
 SUM = '\n@emit("{a} + {b}")\nnative Library.Core.Clock.sum;\n'
 NOTE = ("class Note {\n\tpublic i64 pitch;\n\n\tpublic Note(i64 pitch) {\n\t\tself.pitch = pitch;\n\t}\n\n"
         "\t~Note() {\n\t\tConsole.print(0 - self.pitch);\n\t}\n}\n\n")
-NO_CODE = "error E0124: c has no code for '{}', which only the target can supply"
+NO_CODE = f"error E0124: {here()} has no code for '{{}}', which only the target can supply"
 
 
 class Native(Case):

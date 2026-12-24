@@ -3,6 +3,10 @@
 //! Binding a resource only notes its handle. A draw whose pipeline reads a changed slot looks for a set with these
 //! resources, and the backend writes one only if there is none. So an equal frame writes no set.
 
+import Library.Core.Collections.Handle;
+import Library.GPU.Device;
+import Library.GPU.RenderPassDesc;
+
 // Binding numbers: a buffer has the number of its slot, and textures and samplers come after all buffers.
 const i64 GPU_BIND_SLOTS = 16;
 const i64 GPU_BIND_TEXTURES = 16;
@@ -209,6 +213,26 @@ class GpuSetTable {
 		self.after.clear();
 		self.oldest = -1;
 		self.newest = -1;
+	}
+}
+
+/// Binds a texture or a sampler, by its binding number, for the shaders of `stages`.
+@inline void bindIn(u32 stages, GpuStageBinds first, GpuStageBinds pixel, i64 binding, u64 id) {
+	if (hasFirstStage(stages)) {
+		first.bind(binding, id);
+	}
+	if (hasPixelStage(stages)) {
+		pixel.bind(binding, id);
+	}
+}
+
+/// Binds a buffer from `offset` on, for the shaders of `stages`.
+@inline void bindBufferIn(u32 stages, GpuStageBinds first, GpuStageBinds pixel, i64 slot, Handle<GpuBuffer> id, i64 offset) {
+	if (hasFirstStage(stages)) {
+		first.bindBuffer(slot, id.bits, offset);
+	}
+	if (hasPixelStage(stages)) {
+		pixel.bindBuffer(slot, id.bits, offset);
 	}
 }
 

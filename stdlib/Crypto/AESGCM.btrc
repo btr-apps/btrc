@@ -3,7 +3,7 @@
 //! AES runs as logic on single bits (`AESBlocks`) and GHASH as integer multiplications (`GHASH`), so neither reads memory at an address
 //! that depends on a key or a text.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.AESBlocks;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -66,7 +66,7 @@ public class AESGCMScratch {
 			throw InvalidKeyError("AES-GCM nonce must not be empty");
 		}
 		if (nonce.length == AESGCM_NONCE_BYTES) {
-			self.blocks.start(CodecOps.readU64BE(nonce, 0), CodecOps.readU32BE(nonce, 8));
+			self.blocks.start(Bytes.readU64BE(nonce, 0), Bytes.readU32BE(nonce, 8));
 			self.counter = 1;
 			return;
 		}
@@ -97,7 +97,7 @@ public class AESGCMScratch {
 	/// Checks the tag that follows `length` encrypted bytes of `text` from `at` on, and wipes this workspace if it is wrong.
 	bool verifyTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
 		var (high, low) = self.tag(key, text, at, length, aad);
-		u64 difference = (high ^ CodecOps.readU64BE(text, at + length)) | (low ^ CodecOps.readU64BE(text, at + length + 8));
+		u64 difference = (high ^ Bytes.readU64BE(text, at + length)) | (low ^ Bytes.readU64BE(text, at + length + 8));
 		bool ok = ConstantTime.isZeroU64(difference) == 1;
 		if (!ok) {
 			self.wipe();
@@ -119,8 +119,8 @@ public class AESGCM {
 		scratch.start(key, nonce);
 		scratch.xorRange(key, buffer, at, length);
 		var (high, low) = scratch.tag(key, buffer, at, length, aad);
-		CodecOps.writeU64BE(buffer, at + length, high);
-		CodecOps.writeU64BE(buffer, at + length + 8, low);
+		Bytes.writeU64BE(buffer, at + length, high);
+		Bytes.writeU64BE(buffer, at + length + 8, low);
 	}
 
 	/// Verifies the tag behind `length` encrypted bytes of `buffer` from `at` on, and only then decrypts them in place. Allocates nothing.

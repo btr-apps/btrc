@@ -17,7 +17,7 @@
 //! succeeds once in a million times. That holds for one attempt. Someone in the middle sees the codes before the users do and can break
 //! off every attempt whose codes differ, so a program that tried again by itself would hand them as many attempts as they like.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
@@ -242,7 +242,7 @@ public class ChannelHandshake {
 	private void agree(MemoryRange<u8> initiatorKey, MemoryRange<u8> responderKey, MemoryRange<u8> remoteKey) {
 		self.transcript = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " transcript".toBytes(), initiatorKey, responderKey]));
 		MemoryRange<u8> digest = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " pairing".toBytes(), initiatorKey, responderKey]));
-		string digits = f"{CodecOps.readU64BE(digest, 0) % CHANNEL_PAIRING_CODES + CHANNEL_PAIRING_CODES}";
+		string digits = f"{Bytes.readU64BE(digest, 0) % CHANNEL_PAIRING_CODES + CHANNEL_PAIRING_CODES}";
 		self.code = digits.slice(1, digits.length);
 		MemoryRange<u8> secret = self.exchange.secretKey;
 		MemoryRange<u8> shared = MemoryRange.allocate<u8>(0);

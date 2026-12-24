@@ -1,6 +1,6 @@
 //! ChannelStream: a `SecureChannel` over a connection. After the handshake, every frame follows its length in four bytes, highest first.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.Channel;
 import Library.Crypto.Errors;
 import Library.Crypto.Keys;
@@ -157,7 +157,7 @@ public class ChannelStream {
 
 	private void sendFrame(MemoryRange<u8> frame, i64? deadlineNs) {
 		MemoryRange<u8> wire = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES + frame.length);
-		CodecOps.writeU32BE(wire, 0, u32(frame.length));
+		Bytes.writeU32BE(wire, 0, u32(frame.length));
 		wire.copyRange(CHANNEL_LENGTH_BYTES, frame, 0, frame.length);
 		try {
 			self.transport.writeAllBefore(wire, deadlineNs);
@@ -179,7 +179,7 @@ public class ChannelStream {
 				throw StateError("the user hasn't confirmed the pairing code of this ChannelStream");
 			}
 			self.fill(CHANNEL_LENGTH_BYTES);
-			i64 length = i64(CodecOps.readU32BE(self.incoming, 0));
+			i64 length = i64(Bytes.readU32BE(self.incoming, 0));
 			if (length < CHANNEL_FRAME_OVERHEAD || length > CHANNEL_MAX_MESSAGE_BYTES + CHANNEL_FRAME_OVERHEAD) {
 				self.abandon();
 				throw AuthenticationError("a channel frame has an impossible length");

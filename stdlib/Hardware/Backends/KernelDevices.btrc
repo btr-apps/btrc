@@ -1,6 +1,6 @@
 //! Files and directories in which the Linux kernel describes devices, read whole. Shared by Linux and Android.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.Hardware.Backends.RawKernelHw;
 
@@ -38,7 +38,7 @@ class KernelNode {
 	/// Reads from the current place to the end.
 	MemoryRange<u8> readToEnd() {
 		i32 fd = self.number();
-		ByteBuffer content = ByteBuffer(KERNEL_FILE_CHUNK_BYTES);
+		ByteWriter content = ByteWriter(KERNEL_FILE_CHUNK_BYTES);
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(KERNEL_FILE_CHUNK_BYTES);
 		i64 got = read(fd, chunk);
 		while (got > 0) {
