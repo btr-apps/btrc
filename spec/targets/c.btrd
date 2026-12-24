@@ -647,6 +647,8 @@ irreducible destructure;
 irreducible block;
 @emit("{block}")
 irreducible nested;
+@emit("{loop}")
+irreducible provenLoop;
 @emit("if ({condition}) {then}",
 	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifThen;
