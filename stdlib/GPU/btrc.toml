@@ -14,11 +14,6 @@ module = "Library.GPU.Commands"
 schema = ["tables/gpu_ops.btrd"]
 template = "tables/gpu_ops_emit.btrd"
 
-[[generate]]
-module = "Library.GPU.ContainerHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"
 os = ["macos", "ios", "ipados"]
