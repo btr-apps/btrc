@@ -86,6 +86,13 @@ def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
                  and type.signature(f) == base.signature(fn)), None)
 
 
+def call_directly(node: Core, index: int, method: dict, type: UserType) -> None:
+    """Makes a call through a base type or an interface one of the method that objects of `type` have."""
+    node.values[index] = method
+    node.generics = {**node.generics, **method.get("generics", {})}
+    node.types.update(type.arguments)
+
+
 def elide_box_struct(body, checker) -> None:
     """Eliminates non-escaping value-to-interface boxing coercions before bounds and effect checks."""
     types = checker.types
@@ -106,10 +113,8 @@ def elide_box_struct(body, checker) -> None:
                 and (bx := box_of(n.values[ri])) and (c := own_method(bx[1], bx[2], fn))
                 and not c.get("mutating")):
             n.values[ri] = bx[0]
-            n.values[fi] = c
             n.types[n.feature.parameters[ri].kind] = bx[1].name
-            n.generics = {**n.generics, **c.get("generics", {})}
-            n.types.update(bx[1].arguments)
+            call_directly(n, fi, c, bx[1])
         ps = n.feature.parameters
         if n.feature.generated == "temporary" and isinstance(n.values[0], Local):
             li, vi = 0, 1
@@ -153,9 +158,8 @@ def elide_box_struct(body, checker) -> None:
             if p.takes == "Variable" and p.of in decl.types and (p.has("declares") or decl.feature.generated):
                 decl.types[p.of] = ct.name
         for cn, fi, cand, rd in rew:
-            cn.values[fi], rp = cand, cn.feature.parameters[layout.member_call_parts(cn)[1]]
-            cn.generics = {**cn.generics, **cand.get("generics", {})}
-            cn.types.update(ct.arguments)
+            call_directly(cn, fi, cand, ct)
+            rp = cn.feature.parameters[layout.member_call_parts(cn)[1]]
             if (rk := rp.kind if rp.takes == "value" else rp.of) in cn.types:
                 cn.types[rk] = ct.name
             if rd is not None:

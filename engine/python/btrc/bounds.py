@@ -90,9 +90,7 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
         return fn
     if (cand := ownership.own_method(ct, ifc, fn)) is None or not cand.get("inline"):
         return fn
-    node.values[fn_idx] = cand
-    node.generics = {**node.generics, **cand.get("generics", {})}
-    node.types.update(ct.arguments)
+    ownership.call_directly(node, fn_idx, cand, ct)
     return cand
 
 
@@ -241,7 +239,7 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-            if may_mutate_props(node, checker, orig_proven):
+            if may_mutate_props(node, checker):
                 forget(cur, None)
         if feat.assigns:
             apply_assigns(node, cur, checker)

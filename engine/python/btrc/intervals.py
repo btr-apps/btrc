@@ -161,52 +161,31 @@ def assigned_locals(node, types=None) -> set[Local]:
     return out
 
 
-def _no_heap_reach(types, t_name: str | None, seen: set[str] | None = None) -> bool:
-    """Whether a value of `t_name` can hold no heap references or raw native addresses."""
-    vis = set() if seen is None else seen
-    if not t_name or t_name in vis or (t := types.get(t_name)) is None:
-        return False
-    if t.heap or t.reference_counted or t.native:
-        return False
-    nxt = vis | {t_name}
-    if isinstance(t, UserType):
-        return all(_no_heap_reach(types, ft, nxt) for ft in value_parts(t))
-    if t.instance_of is not None:
-        return all(_no_heap_reach(types, e, nxt)
-                   for a in t.arguments.values() for e in (a if isinstance(a, tuple) else (a,)))
-    return True
-
-
-def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
-    """Whether what `node` calls may mutate any object's property (such as a collection length)."""
+def may_mutate_props(node: Core, checker) -> bool:
+    """Whether what `node` calls may change what a field or a getter gives. An index read or written in a
+    type of a @native package changes neither, unless it can release an object. A method that only has
+    values without objects doesn't either."""
     if node.feature.callable == "apply":
         return True
-    if node.feature.callable in ("reference", "bound"):
-        return False
-    if (parts := call_parts(node)) is None:
+    if node.feature.callable in ("reference", "bound") or (parts := call_parts(node)) is None:
         return False
     _, fn, recv, args = parts
-    owner_t = owner(checker.types, fn)
-    trusted = bool(owner_t is not None and owner_t.shape and owner_t.shape.get("native") and not fn.get("virtual"))
-    if trusted and fn.get("accessor") == "get" and fn.get("result_range"):
-        return False
-    fn_short = fn["name"].rpartition(".")[2]
-    proven = orig_proven or fn.get("proven", ())
-    is_idx = any(p[0] == "index" for p in proven) or (
-        trusted and any(p[0] == "index" and p[2] == fn_short
-                        for fns in owner_t.functions.values() for f in fns for p in f.get("proven", ())))
-    if trusted and is_idx:
-        res_t = checker.types.get(node.type)
-        is_read = len(fn.get("parameters", ())) == 1 and res_t is not None and not res_t.void
-        has_rc_arg = any(isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args)
-        if is_read or not has_rc_arg:
+    kind, name = owner(checker.types, fn), fn["name"].rpartition(".")[2]
+    counted = any(isinstance(each, Core) and each.type and checker.types[each.type].reference_counted for each in args)
+    if kind is not None and kind.shape and kind.shape.get("native") and not fn.get("virtual"):
+        if fn.get("accessor") == "get" and fn.get("result_range") or not counted and any(
+                proof[0] == "index" and name in (proof[2], each["name"].rpartition(".")[2])
+                for functions in kind.functions.values() for each in functions for proof in each.get("proven", ())):
             return False
-    recv_type = recv.type if isinstance(recv, (Core, Local)) else None
-    if (fn.get("object") and not fn.get("mutating") and _no_heap_reach(checker.types, recv_type)
-            and all(_no_heap_reach(checker.types, a.type) for a in args if isinstance(a, Core))):
-        return False
-    return bool(fn.get("object") or any(
-        isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args))
+    return counted or bool(fn.get("object")) and (fn.get("mutating") or any(
+        reaches(checker.types, each.type) for each in (recv, *args) if isinstance(each, (Core, Local))))
+
+
+def reaches(types, name: str) -> bool:
+    """Whether a value of this type has an object or an address in it."""
+    type = types[name]
+    return type.reference_counted or type.heap or type.native or any(
+        reaches(types, each) for each in releases.inside(type))
 
 
 def form(node: Core, env: Env, checker) -> Sum | None:

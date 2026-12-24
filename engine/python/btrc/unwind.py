@@ -325,37 +325,30 @@ class Control:
 
     def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
-        feature = core.feature
+        feature, value = core.feature, core.feature.kind == VALUE
         slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots) if s.named is None}
-        if feature.kind == VALUE:
-            c_name = feature.parameters[feature.order[feature.condition]].name
-            texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, {}
-            for p in feature.parameters:
-                if p.guard is not None:
-                    self.statements.append(([], []))
-                    texts[p.name] = self.slot(core, slots[p.name])[0]
-                    subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
-            if not any(subs.values()) and emit.template.slots:
-                return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
-            self.temporaries += 1
-            void = core.type is None or self.types[core.type].void
-            vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
-            self.statements[-1][0].append(
-                self.fill(emit.named["hoistedVoid" if void and "hoistedVoid" in emit.named else "hoisted"],
-                          subs=subs, types=core.types, **vals))
-            return self.hoisted_value(core, emit, core.types, **vals)
+        # A condition is worked out before the node, and a loop's code has statements of its own already.
+        plain = (feature.parameters[feature.order[feature.condition]] if value
+                 else next(p for p in feature.parameters if p.has("loop")))
+        framed = [p for p in feature.parameters if (p.guard is not None if value else p.takes == "value")]
         texts, subs = {}, {}
-        for p in feature.parameters:
-            if p.takes == "value":
+        for p in [plain, *framed] if value else [*framed, plain]:
+            if p is not plain:
                 self.statements.append(([], []))
-                texts[p.name] = self.slot(core, slots[p.name])[0]
+            texts[p.name] = self.slot(core, slots[p.name])[0]
+            if p is not plain:
                 subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
-        loop_p = next(p for p in feature.parameters if p.has("loop"))
-        texts[loop_p.name] = self.slot(core, slots[loop_p.name])[0]
         if not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
-        return self.fill(emit.named["hoisted"], subs=subs, types=core.types, n=str(self.temporaries), **texts), 0, ""
+        void = not value or core.type is None or self.types[core.type].void
+        named = emit.named["hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
+        vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
+        text = self.fill(named, subs=subs, types=core.types, **vals)
+        if not value:
+            return text, 0, ""
+        self.statements[-1][0].append(text)
+        return self.hoisted_value(core, emit, core.types, **vals)
 
     def type_helper(self, name: str | None, type_name: str, number: str) -> str:
         """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""
