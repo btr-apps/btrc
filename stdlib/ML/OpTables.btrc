@@ -1,0 +1,63 @@
+//! OpTables: the operations that an `AutogradTape` records.
+
+/// Recorded operations on `AutogradTape`.
+public enum TapeOp : u8 { Add = 0, Sub = 1, Mul = 2, MatMul = 3, Relu = 4, Gelu = 5, Silu = 6, Softmax = 7, LayerNorm = 8, RmsNorm = 9, Sum = 10, Mean = 11, CrossEntropy = 12, Reshape = 13, Transpose = 14 }
+
+/// Operand arity (`1` or `2`) of `op`.
+@inline @realtime public i64 tapeOpArity(TapeOp op) {
+	switch (op) {
+		case TapeOp.Add:
+			return 2;
+		case TapeOp.Sub:
+			return 2;
+		case TapeOp.Mul:
+			return 2;
+		case TapeOp.MatMul:
+			return 2;
+		case TapeOp.CrossEntropy:
+			return 2;
+		default:
+			return 1;
+	}
+}
+
+/// Whether `op` supports reverse-mode automatic differentiation. Every operation does.
+@inline @realtime public bool tapeOpIsDifferentiable(TapeOp op) {
+	return true;
+}
+
+/// Canonical lowercase name of `op`.
+@noThrow public string tapeOpName(TapeOp op) {
+	switch (op) {
+		case TapeOp.Add:
+			return "add";
+		case TapeOp.Sub:
+			return "sub";
+		case TapeOp.Mul:
+			return "mul";
+		case TapeOp.MatMul:
+			return "matmul";
+		case TapeOp.Relu:
+			return "relu";
+		case TapeOp.Gelu:
+			return "gelu";
+		case TapeOp.Silu:
+			return "silu";
+		case TapeOp.Softmax:
+			return "softmax";
+		case TapeOp.LayerNorm:
+			return "layer_norm";
+		case TapeOp.RmsNorm:
+			return "rms_norm";
+		case TapeOp.Sum:
+			return "sum";
+		case TapeOp.Mean:
+			return "mean";
+		case TapeOp.CrossEntropy:
+			return "cross_entropy";
+		case TapeOp.Reshape:
+			return "reshape";
+		case TapeOp.Transpose:
+			return "transpose";
+	}
+}
