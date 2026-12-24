@@ -6,6 +6,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
+import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
@@ -97,12 +98,12 @@ public void validateDriverOutputPath(string path) {
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
 class DriverTools {
-	private IUiDriverTarget target;
-	private UiTelemetry? telemetry;
-	private IUiWatchdog? watchdog;
-	private GoalRegistry? goals;
-	private string socketPath;
-	private bool background;
+	private const IUiDriverTarget target;
+	private const UiTelemetry? telemetry;
+	private const IUiWatchdog? watchdog;
+	private const GoalRegistry? goals;
+	private const string socketPath;
+	private const bool background;
 	private FrameBuffer captured = FrameBuffer();
 	/// Whether a client asked the app to end.
 	bool quitRequested = false;
@@ -390,11 +391,7 @@ class DriverTools {
 			}
 			return JSONValue.Object({"node": JSONValue.Null});
 		}
-		Vector<JSONValue> all = Vector<JSONValue>(nodes.length);
-		for node in nodes {
-			all.push(node.toJSON());
-		}
-		return JSONValue.Object({"nodes": JSONValue.Array(all), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
+		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
 	private JSONValue screenshot(CommandArguments args) {
@@ -404,7 +401,7 @@ class DriverTools {
 		}
 		self.target.captureFrame(self.captured);
 		RgbaFrame frame = self.captured.frame;
-		MemoryRange<u8> png = ImageDiff.encodeRgbaFramePng(frame);
+		MemoryRange<u8> png = PngCodec.encode(ImageDiff.imageOf(frame));
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
 			File.writeBytes(path, png);
@@ -414,20 +411,19 @@ class DriverTools {
 	}
 
 	private JSONValue measured() {
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
-		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
-		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
 		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
 		process.remove("heap_allocs"); // nothing counts them for the whole process
-		res["process"] = JSONValue.Object(process);
-		res["thread_allocs"] = Measure.json(Measure.allocations());
 		UiTelemetry? tel = self.telemetry;
+		Map<string, JSONValue> res = {
+			"view_rebuilds": JSONValue.Int(self.target.viewRebuildCount),
+			"display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz),
+			"backing_scale": JSONValue.Number(self.target.backingScale),
+			"process": JSONValue.Object(process),
+			"thread_allocs": Measure.json(Measure.allocations()),
+			"attached": JSONValue.Bool(tel != null)
+		};
 		if (tel != null) {
-			res["attached"] = JSONValue.Bool(true);
 			res["summary"] = tel.summarize().toJSONValue();
-		} else {
-			res["attached"] = JSONValue.Bool(false);
 		}
 		IUiWatchdog? wd = self.watchdog;
 		if (wd != null) {
@@ -465,8 +461,7 @@ class DriverTools {
 	private JSONValue evaluate(CommandArguments args) {
 		GoalRegistry? reg = self.goals;
 		if (reg == null) {
-			Map<string, JSONValue> empty = {"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array(Vector<JSONValue>())};
-			return JSONValue.Object(empty);
+			return JSONValue.Object({"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array([])});
 		}
 		TelemetryStats? stats = self.telemetry?.summarize();
 		Map<string, f64> meas = DriverTools.measurements(self.target, stats, self.watchdog);
@@ -479,11 +474,6 @@ class DriverTools {
 				}
 			}
 		}
-		GoalReport rep = reg.evaluate(meas);
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["attached"] = JSONValue.Bool(true);
-		res["catalog"] = reg.toCatalogJSONValue();
-		res["report"] = rep.toJSONValue();
-		return JSONValue.Object(res);
+		return JSONValue.Object({"attached": JSONValue.Bool(true), "catalog": reg.toCatalogJSONValue(), "report": reg.evaluate(meas).toJSONValue()});
 	}
 }
