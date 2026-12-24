@@ -376,6 +376,7 @@ class SymbolTable:
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+        self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
 
     def asked(self) -> dict:
         """The values of constants that the proofs of this declaration have read, for the result of its check."""
