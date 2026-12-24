@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from btrc import build
+from test_build import run_program
 from tests import real_headers
 
 PROGRAM = Path(__file__).parent / "system"
@@ -25,6 +26,8 @@ ONLY_WINE = ("FAILED a program with a long path: CreateProcessW", "FAILED proces
              "FAILED replacing a file while others read it: SetFileInformationByHandle",
              "FAILED half a surrogate pair in the name of a new file",
              "FAILED a replaced file keeps its attributes: AS, A")
+# Wine starts every process with the help of others, so nothing tells how much time the program itself used. This only ends a run that hangs.
+WINE_SECONDS = 1800
 
 
 class TestSystemChecks(unittest.TestCase):
@@ -43,10 +46,11 @@ class TestSystemChecks(unittest.TestCase):
         """The C files of the program for `target`. The ones for this machine's own system are in the package."""
         return self.build(target).outputs or sorted(map(str, (self.dir / "SystemChecks" / "build").rglob("*.c")))
 
-    def passes(self, *command, known: tuple[str, ...] = (), **options) -> None:
-        """Runs the program, which prints a line for each check that fails and, last, how many passed."""
-        done = subprocess.run([*map(str, command)], cwd=self.dir, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=300, **options)
+    def passes(self, executable) -> None:
+        self.check(run_program(executable, cwd=self.dir, encoding="utf-8", errors="replace"))
+
+    def check(self, done: subprocess.CompletedProcess, known: tuple[str, ...] = ()) -> None:
+        """The program prints a line for each check that fails and, last, how many passed."""
         lines = done.stdout.splitlines()
         self.assertTrue(lines and " passed, " in lines[-1], done.stdout + done.stderr)
         self.assertEqual([line for line in lines if line.startswith("FAILED") and not line.startswith(known)], [])
@@ -79,7 +83,10 @@ class TestSystemChecks(unittest.TestCase):
         environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home),
                        "WINEPREFIX": str(home / "prefix"), "WINEDEBUG": "-all",
                        "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
-        self.passes(wine, programs["x86_64"], known=ONLY_WINE, env=environment)
+        # A run that is ended leaves the processes behind that Wine started for it.
+        self.addCleanup(subprocess.run, [Path(wine).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+        self.check(subprocess.run([wine, programs["x86_64"]], cwd=self.dir, env=environment, capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=WINE_SECONDS), known=ONLY_WINE)
 
     def test_on_android(self):
         with real_headers.system("android", self) as android:
