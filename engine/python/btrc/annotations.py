@@ -6,6 +6,7 @@ From there on a rule of a program is checked as the language's own are, by the s
 
     annotations(path)            the annotations that a module declares
     annotation(path, name)       what one that a module names stands for
+    rule names                   how a message names what each rule of the program forbids
 """
 
 import json
@@ -62,6 +63,15 @@ class Annotations:
                 return [f"{table['modules'][other]}.{word}", found["rule"] and sorted(
                     {*(each for each in found["rule"] if each[0] != ":"), *(each[0] for each in inside if each)})]
         return None
+
+    def rule_names(self):
+        """The effects that each rule of the program forbids, with the rule's name. Only the check of a declaration
+        that has an error asks for them. Of two rules that forbid the same, a message names the first."""
+        [table] = yield [("table",)]
+        declared = yield [("annotations", path) for path in table["modules"]]
+        rules = [(path, word) for path, each in zip(table["modules"], declared) for word in each if each[word]["rule"]]
+        found = yield [("annotation", *each) for each in rules]
+        return sorted([forbids, f"@{word}"] for (_, word), (_, forbids) in zip(rules, found))
 
     def meant(self, path: str, declarations: list[dict]):
         """What each annotation of a program that some declarations name stands for, as `settle` takes it."""
