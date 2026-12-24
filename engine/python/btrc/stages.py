@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader
+from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -334,7 +334,7 @@ class Stages(Run):
             return None
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
-        priv_rc = ownership.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
+        priv_rc = releases.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
         made = ownership.build_shape(type, ctors, module, package, word, visible, named, own,
                                      table["native"][table["owner"][path]], priv_rc, full, qualified)
         made["_d"] = key("shape", made)

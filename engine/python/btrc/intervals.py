@@ -7,7 +7,7 @@ and evaluate statically known branch conditions.
 
 from __future__ import annotations
 
-from . import layout
+from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
@@ -169,10 +169,10 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
     """Whether `node` may mutate any object's property (such as a collection length)."""
     if node.feature.callable == "apply":
         return True
-    if any(not isinstance(node.values[p_i], Local) and variable(node.values[p_i], True) is None
-           and layout.root_value_local(checker.types, node.values[p_i]) is None
-           for p_i, _ in node.feature.assigns):
-        return True
+    if any(isinstance(place := node.values[p_i], Core) and (
+            variable(place, True) is None and layout.root_value_local(checker.types, place) is None
+            or not releases.quiet(checker.types, place.type)) for p_i, _ in node.feature.assigns):
+        return True  # a field of an object changes, or the object that was in the place can end
     if node.feature.callable in ("reference", "bound"):
         return False
     if (parts := call_parts(node)) is None:
@@ -320,7 +320,20 @@ def tighten(env: Env, key, lo: int, hi: int, checker) -> None:
         env.iv[key] = (lo2, hi2)
 
 
+def changes(code, checker) -> bool:
+    """Whether running `code`, or releasing what it leaves behind, may change any object's property."""
+    return any(may_mutate_props(n, checker) for n in every(code)) or releases.runs_code(checker.types, code)
+
+
 def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
+    """What is known where `cond` is `truth`, once what it has made is released."""
+    out = refined(env, cond, truth, checker)
+    if releases.runs_code(checker.types, cond):
+        drop_matching(out, lambda k: isinstance(k, tuple))
+    return out
+
+
+def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
     if not isinstance(cond, Core) or cond.values is None:
         return env.copy()
     if cond.feature.logic == "negation":
@@ -330,7 +343,7 @@ def refine(env: Env, cond: Core, truth: bool, checker) -> Env:
         rhs = cond.values[1]
         for loc in assigned_locals(rhs, checker.types):
             drop_local(out, loc)
-        if any(may_mutate_props(n, checker) for n in every(rhs)):
+        if changes(rhs, checker):
             drop_matching(out, lambda k: isinstance(k, tuple))
         return refine(out, rhs, truth, checker)
     out, op = env.copy(), cond.feature.bounds

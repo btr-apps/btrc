@@ -6,7 +6,7 @@ named templates on the language's `@handles`, `@contract`, and hoisted expressio
 
 from __future__ import annotations
 
-from . import closure_emit, flow_analysis, layout, ownership
+from . import closure_emit, flow_analysis, layout, ownership, releases
 from .inference import Core
 from .loader import HELPER, TYPE_NAME, VALUE, Type
 from .symbol_table import Local, value_parts
@@ -422,7 +422,7 @@ class Control:
         """Emits queued effect entry hooks when needed, returning saved `(fn_entered, fn_leave)` state."""
         saved = (self.fn_entered, list(self.fn_leave))
         active = bool(self.fn_hooks and (not self.in_inline or self.preconditions or self.postconditions
-                                         or ownership.body_may_release(self.types, self.borrowed_locals, body)))
+                                         or releases.may_release(self.types, self.borrowed_locals, body)))
         self.fn_entered = active
         self.fn_leave.clear()
         if active:
@@ -441,7 +441,7 @@ class Control:
         emit = self.target.emit(core, self.types)
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
         owner = core.types.get(tp.of) if tp is not None else None
-        key = "visitSlot" if ownership.has_rc_edges(self.types, owner) else "noVisitSlot"
+        key = "visitSlot" if any(releases.owned(self.types, owner)) else "noVisitSlot"
         return emit.named[key].fill(lambda s: self.slot(core, s)[0]) if key in emit.named else ""
 
     def cleanup_slot(self, core: Core, slot: Slot) -> str:

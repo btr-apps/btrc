@@ -12,10 +12,11 @@ from . import layout, ownership
 from .flow_analysis import ends, every, variable
 from .inference import Core
 from .intervals import (
-    Env, assigned_locals, call_parts, const_int, drop_local, drop_matching, eval_cond, eval_iv, expr_key,
+    Env, assigned_locals, call_parts, changes, const_int, drop_local, drop_matching, eval_cond, eval_iv, expr_key,
     guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
     type_iv, unwrap_expr,
 )
+from .releases import runs_code
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
 
@@ -89,11 +90,9 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
     """Updates `cur` for every variable declaration, reassignment, or field write on `node`."""
     for p_i, v_i in node.feature.assigns:
         lhs = node.values[p_i]
-        if (direct := lhs if isinstance(lhs, Local) else variable(lhs, True)) is None:
+        if (loc := lhs if isinstance(lhs, Local) else variable(lhs, True)) is None:
             if (root := layout.root_value_local(checker.types, lhs)) is not None:
                 drop_local(cur, root)
-            continue
-        loc = direct
         if loc is not None and loc.module is None and not loc.boxed:
             rhs = node.values[v_i] if v_i is not None and isinstance(node.values[v_i], Core) else None
             rhs_iv = eval_iv(rhs, cur, checker) if rhs is not None else None
@@ -121,8 +120,8 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
                                             if lt_rhs in cur.alias and cur.alias[lt_rhs] is not loc else ())}
             if concrete is not None:
                 cur.concrete[loc] = concrete
-        elif lhs is not None and not isinstance(lhs, Local):
-            drop_matching(cur, lambda k: isinstance(k, tuple))
+    if may_mutate_props(node, checker):
+        drop_matching(cur, lambda k: isinstance(k, tuple))
 
 
 def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
@@ -210,7 +209,7 @@ def check(checker, declaration: Core) -> None:
                     if p.guard is not None:
                         for loc in assigned_locals(sub_node, checker.types):
                             drop_local(cur, loc)
-                        if any(may_mutate_props(n, checker) for n in every(sub_node)):
+                        if changes(sub_node, checker):
                             drop_matching(cur, lambda k: isinstance(k, tuple))
             return
         for v in node.values:
@@ -268,6 +267,8 @@ def check(checker, declaration: Core) -> None:
                                 out_items.extend(live_v if isinstance(live_v, list) else [live_v])
                             continue
                 cur = walk_code(item, cur, ret_min)
+                if runs_code(checker.types, item):  # what the statement ends goes now
+                    drop_matching(cur, lambda k: isinstance(k, tuple))
                 out_items.append(item)
             if changed:
                 code[:] = out_items
@@ -327,7 +328,7 @@ def check(checker, declaration: Core) -> None:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             all_n = every(code)
             loop_env = cur.copy()
-            if any(may_mutate_props(n, checker) for n in all_n):
+            if changes(code, checker):
                 drop_matching(loop_env, lambda k: isinstance(k, tuple))
             assigned = assigned_locals(code, checker.types)
             for loc in assigned:

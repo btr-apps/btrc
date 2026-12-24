@@ -40,18 +40,25 @@ class Soundness(Case):
 
     # A proven index
 
-    @unittest.expectedFailure  # prints 1 and then 33, which it reads past the end of the vector
     def test_a_release_ends_what_is_proven_about_a_length(self):
         self.prints(["1", "caught"], "Vector<i64> v = [11, 22, 33];", "Killer? k = Killer(v);", "i64 i = 2;",
                     "if (i < v.length) {", "k = null;", "Console.print(v.length);",
                     'try { Console.print(v[i]); } catch (IError e) { Console.print("caught"); }', "}", before=KILLER)
 
-    @unittest.expectedFailure  # each of these compiles
     def test_every_kind_of_release_ends_what_is_proven(self):
         self.refuses_index("Killer? held = k;", "if (i < v.length) { held = null; return v[i]; }")
         self.refuses_index("if (i < v.length) { { Killer mine = Killer(v); } return v[i]; }")
         self.refuses_index("if (i < v.length) { Killer(v); return v[i]; }")
         self.refuses_index("if (i < v.length) { i64 n = Killer(v).v.length; return v[i]; }")
+        self.refuses_index("if (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
+        self.refuses_index("while (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
+        self.refuses_index("if (i < v.length) { bool b = i > 0 && Killer(v).v.length > 0; return v[i]; }")
+        self.refuses_index("Holder h = Holder();", "h.item = k;", "if (i < v.length) { h.item = null; return v[i]; }",
+                           before="class Holder { public Killer? item = null; }")
+        self.refuses_index("Slot s = Slot(k);", "if (i < v.length) { s.item = null; return v[i]; }",
+                           before="struct Slot { public Killer? item; }")
+        self.refuses_index("if (i < v.length) {", "for (i64 j = 0; j < 2; j += 1) {",
+                           "if (j == 1) { return v[i]; }", "Killer mine = Killer(v);", "}", "}")
 
     def test_a_release_that_runs_no_code_keeps_what_is_proven(self):
         self.prints(["33"], "Vector<i64> v = [11, 22, 33];", "Console.print(third(v));", before="""

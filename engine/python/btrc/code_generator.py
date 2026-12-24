@@ -22,22 +22,11 @@ from .effects import origin
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
-from .reader import Feature, LanguageError, Parameter
+from .reader import LanguageError, Parameter
+from .releases import calls, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
-
-
-def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls."""
-    return parameter.takes == "Function" and not parameter.has("declares")
-
-
-def owns(feature: Feature) -> bool:
-    """Whether the value of a feature has a reference of its own, as a new object has: the feature
-    calls a function for it, has @retains, or keeps the reference that it retains in it."""
-    return feature.owns_result or any(
-        each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
 
 
 def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) -> dict[str, list]:
@@ -193,7 +182,7 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
-        if core.feature.assigns and ownership.is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
+        if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
@@ -250,7 +239,7 @@ class Writer(Control):
             self.scopes.append([])
         try:
             text = template.fill(lambda slot: self.slot(core, slot)[0])
-            if id(core) != self.skip_weak_id and not self.raw_cell and ownership.is_weak_expr(self.types, core):
+            if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if self.throws(core):
                 return self.hoist_call(core, text)
@@ -410,7 +399,7 @@ class Writer(Control):
             hoisted = id(source) in self.hoisted
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
-                owns(source.feature) or ownership.is_weak_expr(self.types, source))
+                owns(source.feature) or is_weak_expr(self.types, source))
             passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
                       or any(calls(each) for each in core.feature.parameters))
             boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None

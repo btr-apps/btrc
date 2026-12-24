@@ -8,7 +8,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 
 from __future__ import annotations
 
-from . import closes, layout
+from . import closes, layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import ACCESS, HELPER, VALUE
@@ -56,109 +56,6 @@ def closes_info(checker, type_name: str | None) -> tuple[bool, bool]:
         if any(fn.get("closes") for fns in each.functions.values() for fn in fns):
             return True, opt
     return False, False
-
-
-def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
-    """Whether `field_name` on `obj_type` (or an extended ancestor) is declared `@weak`."""
-    if not obj_type:
-        return False
-    for each in types.chain(obj_type):
-        info = each.fields.get(field_name)
-        if info is not None:
-            return len(info) > 3 and bool(info[3])
-    return False
-
-
-def private_rc(language, shape_raw: dict, qualify) -> list[str]:
-    """Qualified non-weak/traced private field types that may hold RC edges (for subclass cycle tracing)."""
-    traced = set(shape_raw.get("traced", ()))
-    ltypes = language.types
-    return sorted({ft for name, written, acc, _, wk in shape_raw["fields"]
-                   if acc == "private" and (not wk or name in traced)
-                   for ft in (qualify(written),)
-                   if name in traced or ft not in ltypes or ltypes[ft].reference_counted})
-
-
-def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
-    """Conservatively detects whether `body` may execute any reference release (or RC temporary)."""
-    nodes = every(body)
-    safe_ids = {id(v) for node in nodes for p, v in zip(node.feature.parameters, node.values)
-                if isinstance(v, Core) and (p.has("result") or (
-                    p.takes == "value" and (not node.type or not types[node.type].reference_counted)
-                    and any(q.takes == "Field" and q.has("memberOf") for q in node.feature.parameters)
-                    and any(q.takes == "Field" and q.has("memberOf") for q in v.feature.parameters)))}
-    for node in nodes:
-        feat = node.feature
-        if feat.callable == "apply" or is_weak_expr(types, node):
-            return True
-        if feat.assigns or feat.setter_for is not None:
-            for p_i, _ in (feat.assigns or ((0, 0),)):
-                lhs = node.values[p_i] if p_i < len(node.values) else None
-                ty = lhs.type if isinstance(lhs, (Core, Local)) else None
-                if ty and ty in types and types[ty].reference_counted:
-                    return True
-        for p, v in zip(feat.parameters, node.values):
-            if p.has("declares") and isinstance(v, Local) and v not in borrowed and (
-                    v.weak or v.boxed or (v.type in types and types[v.type].reference_counted)):
-                return True
-            if p.takes == "Function" and not p.has("declares") and isinstance(v, dict):
-                if "names" not in v or ((node.type is None or types[node.type].void) and any(
-                        isinstance(t, str) and t in types and types[t].reference_counted
-                        for t in node.types.values())):
-                    return True
-        if (feat.kind == VALUE and node.type and types[node.type].reference_counted
-                and variable(node) is None and id(node) not in safe_ids):
-            return True
-    return False
-
-
-def has_rc_edges(types: Types, owner_name: str | None) -> bool:
-    """Whether instances of `owner_name` can hold any outgoing strong reference-counted edge."""
-    if not owner_name:
-        return False
-
-    def traced_rc(ft) -> bool:
-        if ft is None or not ft.arguments:
-            return False
-        for arg in ft.arguments.values():
-            for elem in (arg if isinstance(arg, tuple) else (arg,)):
-                et = types.get(elem)
-                if et is not None and et.reference_counted:
-                    return True
-        return False
-
-    for each in types.chain(owner_name):
-        skip = each.shape.get("variants") or ()
-        for fname, info in each.fields.items():
-            if fname in skip or (len(info) > 3 and info[3]):
-                continue
-            ft = types.get(info[0])
-            if ft is not None and ft.reference_counted:
-                return True
-        for fname in each.shape.get("traced") or ():
-            info = each.fields.get(fname)
-            if info and traced_rc(types.get(info[0])):
-                return True
-        for written in each.shape.get("private_rc") or ():
-            ft = types.get(each.of(written))
-            if ft is not None and (ft.reference_counted or traced_rc(ft)):
-                return True
-    return False
-
-
-def is_weak_expr(types: Types, core) -> bool:
-    """Whether `core` directly addresses a `@weak` local variable or a `@weak` field."""
-    if not isinstance(core, Core) or core.values is None or core.feature.annotation("lvalue") is None:
-        return False
-    if len(core.values) == 1 and isinstance(core.values[0], Local):
-        return core.values[0].weak
-    field_idx = next((i for i, p in enumerate(core.feature.parameters)
-                      if p.takes == "Field" and p.has("memberOf")), None)
-    if field_idx is None or not isinstance(core.values[field_idx], Word):
-        return False
-    recv_idx = next((i for i, p in enumerate(core.feature.parameters)
-                     if p.takes == "value" and isinstance(core.values[i], Core) and core.values[i].type), None)
-    return recv_idx is not None and is_weak_field(types, core.values[recv_idx].type, core.values[field_idx].text)
 
 
 def check_weak_type(checker, type_name: str | None, category: str | None, label: str, word: Word) -> None:
@@ -384,7 +281,7 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
     """Wraps a raw `@weak` read expression with its target's atomic weak-load template."""
-    if id(core) != writer.skip_weak_id and not writer.raw_cell and is_weak_expr(writer.types, core):
+    if id(core) != writer.skip_weak_id and not writer.raw_cell and releases.is_weak_expr(writer.types, core):
         return fill_weak(writer, "load", core.type, expr=result[0])
     return result
 
