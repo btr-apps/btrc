@@ -17,10 +17,9 @@ None }
 /// it names and what its parameters get, and makes the typed buffers and textures that an app passes. Parameters count
 /// from 0, and a buffer, texture or sampler goes to the slot with its parameter's number.
 public class GpuArguments {
-	/// A buffer, from an offset in bytes on, for the parameter that it is passed to, which says what its elements are:
-	/// `Gpu.call(clear, GpuArguments.buffer(output.id))`. It is also a `ReadBuffer<T>` or a `WriteBuffer<T>` where a
-	/// function asks for one.
-	@inline @noThrow public static ReadWriteBuffer<T> buffer<T : gpuElement, B>(Handle<B> buffer, u64 offset = 0) {
+	/// A buffer, from an offset in bytes on, for the parameter that it is passed to, which says what its elements are and
+	/// whether the function writes to it: `Gpu.call(clear, GpuArguments.buffer(output.id))`.
+	@inline @noThrow public static T buffer<T : gpuBuffer, B>(Handle<B> buffer, u64 offset = 0) {
 		return @gpuBuffer<T>(buffer.bits, offset);
 	}
 

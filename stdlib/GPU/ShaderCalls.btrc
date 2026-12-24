@@ -5,7 +5,16 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Handles;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+
+/// The pipeline of a function, and how many places one of its groups has in each direction.
+struct ReadyPipeline {
+	GpuComputePipelineId id;
+	i32 groupWidth;
+	i32 groupHeight;
+	i32 groupDepth;
+}
 
 /// Runs `@gpu(compute)` functions with the buffers, textures and values that an app passes to them:
 ///
@@ -18,12 +27,15 @@ import Library.GPU.ShaderModule;
 /// takes long: `prepare` does it ahead of time.
 public class ShaderCalls {
 	GpuDevice device;
+	// Both by the number of the function.
+	Map<u64, ReadyPipeline> ready;
 	Map<u64, GpuComputePipeline> pipelines;
 	// The value of one parameter, on its way to the encoder.
 	MemoryRange<u8> value;
 
 	public ShaderCalls(GpuDevice device) {
 		self.device = device;
+		self.ready = Map<u64, ReadyPipeline>();
 		self.pipelines = Map<u64, GpuComputePipeline>();
 		self.value = MemoryRange.allocate<u8>(1024);
 	}
@@ -55,21 +67,27 @@ public class ShaderCalls {
 	}
 
 	/// Makes the pipeline of the function that `call` names, unless it's there. What the call passes doesn't matter.
-	public GpuComputePipeline prepare(GpuCall call) {
+	public void prepare(GpuCall call) {
+		self.pipelineOf(call);
+	}
+
+	private ReadyPipeline pipelineOf(GpuCall call) {
 		u64 key = GpuArguments.key(call);
-		GpuComputePipeline? found = self.pipelines[key];
-		if (found != null && !found.isClosed) {
+		ReadyPipeline? found = self.ready[key];
+		if (found != null) {
 			return found;
 		}
 		GpuComputePipeline made = self.device.createComputePipelineFromShader(self.module(call));
 		self.pipelines[key] = made;
-		return made;
+		ReadyPipeline pipeline = ReadyPipeline(made.id, made.workgroupX, made.workgroupY, made.workgroupZ);
+		self.ready[key] = pipeline;
+		return pipeline;
 	}
 
 	/// Records a run of the function in the encoder's compute pass, at least once for each place in `width` by `height` by
 	/// `depth`. The GPU runs whole groups, so `Gpu.globalId()` can be outside: a function leaves those places alone.
 	public void dispatch(GpuCommandEncoder encoder, GpuCall call, i32 width, i32 height = 1, i32 depth = 1) {
-		GpuComputePipeline pipeline = self.prepare(call);
+		ReadyPipeline pipeline = self.pipelineOf(call);
 		encoder.setComputePipeline(pipeline.id);
 		for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
 			i32 slot = i32(n);
@@ -89,7 +107,7 @@ public class ShaderCalls {
 					{}
 			}
 		}
-		encoder.dispatch(groups(width, pipeline.workgroupX), groups(height, pipeline.workgroupY), groups(depth, pipeline.workgroupZ));
+		encoder.dispatch(groups(width, pipeline.groupWidth), groups(height, pipeline.groupHeight), groups(depth, pipeline.groupDepth));
 	}
 
 	/// Closes the pipelines. A call makes its own again.
@@ -99,6 +117,7 @@ public class ShaderCalls {
 				pipeline.close();
 			}
 			self.pipelines.clear();
+			self.ready.clear();
 		} catch (IError ignored) {}
 	}
 }

@@ -230,7 +230,7 @@ public class GpuBuffer {
 	@inline @realtime public GpuBufferId id { get => self.resId; }
 	/// This buffer for a parameter of a `@gpu` function, from an offset in bytes on. The parameter says what its elements
 	/// are: `Gpu.call(clear, buffer.argument())`.
-	public ReadWriteBuffer<T> argument<T : gpuElement>(i64 offset = 0) {
+	public T argument<T : gpuBuffer>(i64 offset = 0) {
 		if (offset < 0 || offset > self.byteLen) {
 			throw IndexError(offset, self.byteLen);
 		}
