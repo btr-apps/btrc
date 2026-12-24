@@ -13,7 +13,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Math;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 import Library.Core.Reactive.Filtered;
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;

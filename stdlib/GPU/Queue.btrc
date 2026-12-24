@@ -1,5 +1,6 @@
 //! Queue: submits command buffers to a device, presents frames, and says how far the device is.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;

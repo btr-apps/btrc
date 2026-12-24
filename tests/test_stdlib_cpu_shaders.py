@@ -32,8 +32,10 @@ u32 place(u32 width) {
 	return Gpu.globalId().y * width + Gpu.globalId().x;
 }
 
+const u32 TILE = 8;
+
 /// Where each place is, in a grid of `width` by `height`.
-@gpu(compute) public void grid(ReadWriteBuffer<u32x4> output, u32 width, u32 height) {
+@gpu(compute, workgroup = [TILE * 2, TILE, 1]) public void grid(ReadWriteBuffer<u32x4> output, u32 width, u32 height) {
 	u32x3 at = Gpu.globalId();
 	if (at.x >= width || at.y >= height) {
 		return;
@@ -120,8 +122,8 @@ bool grids(GpuDevice device, ShaderCalls shaders, i64 width, i64 height) {
 		for (i64 n = 0; n < width * height; n += 1) {
 			i64 x = n % width;
 			right = right && Bytes.readU32LE(made, n * 16) == u32(x + 1) && Bytes.readU32LE(made, n * 16 + 4) == u32(n / width);
-			right = right && Bytes.readU32LE(made, n * 16 + 8) == u32(x % 64);
-		right = right && Bytes.readU32LE(made, n * 16 + 12) == u32(x / 64);
+			right = right && Bytes.readU32LE(made, n * 16 + 8) == u32(x % 16);
+			right = right && Bytes.readU32LE(made, n * 16 + 12) == u32(x / 16);
 		}
 		return right;
 	} finally {

@@ -81,7 +81,7 @@ class _SharedStoreTestCase(unittest.TestCase):
                     verify_metal_live(out, tuple(f"{pkg.name}_q{src_path.stem}_q{fn}" for fn in expect_fns))
                 elif tgt == "wgsl":
                     wgsl = Path(out).read_text()
-                    self.assertIn("@compute @workgroup_size(64)", wgsl)
+                    self.assertIn("@compute @workgroup_size(64, 1, 1)", wgsl)
                     for fn in expect_fns:
                         self.assertIn(fn, wgsl)
                     if naga and not in_sandbox():

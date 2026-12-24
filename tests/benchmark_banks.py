@@ -6,7 +6,8 @@ From the repository root, with nothing else running; the options are those of be
 
 import benchmark_runtime
 
-benchmark_runtime.PROGRAM = """import Library.Core.Pools.BankSwitch;
+benchmark_runtime.PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Concurrency.BankSwitch;
 
 class Settings {
 	i64 number;

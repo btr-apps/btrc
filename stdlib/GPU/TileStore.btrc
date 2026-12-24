@@ -2,7 +2,8 @@
 //! slots, one for each stage of refinement. Pixels reach it through a ring of upload memory. The records of which tile is
 //! in which slot, and of the tiles that were asked for, are here too.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.JobQueue;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.FlatIntMap;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;

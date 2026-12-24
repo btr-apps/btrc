@@ -21,22 +21,23 @@ from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
-PROGRAM = """import Library.Crypto.{Asn1, X509, X509Identity};
-import Library.Net.{TlsKeySchedule, TrustStore};
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Crypto.{ASN1, X509, X509Identity};
+import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
 	Vector<MemoryRange<u8>> chain = Vector<MemoryRange<u8>>();
-	for block in Asn1.decodePemBlocks(File.readText(arguments[2])) {
+	for block in ASN1.decodePEMBlocks(File.readText(arguments[2])) {
 		chain.push(block.der);
 	}
 	i64 days = arguments[1].parseI64() || 0;
 	try {
 		verifier.verifyPeerChain(chain, arguments[0], Clock.unixSeconds() + days * 86400);
 		Console.print("0 trusted");
-	} catch (TlsCertificateError e) {
+	} catch (TLSCertificateError e) {
 		Console.print(f"{u8(e.verifyStatus)} {e.message()}");
 	}
 }
@@ -53,14 +54,14 @@ void main() {
 				check(verifier, arguments);
 			}
 		} else if (what == "store") {
-			TrustStore store = TrustStore.fromPemFile(arguments[0]);
+			TrustStore store = TrustStore.fromPEMFile(arguments[0]);
 			arguments.removeAt(0);
 			check(store, arguments);
 		} else if (what == "identity") {
-			X509Identity.fromPem(File.readText(arguments[0]), File.readText(arguments[1]));
+			X509Identity.fromPEM(File.readText(arguments[0]), File.readText(arguments[1]));
 			Console.print("belong together");
 		} else if (what == "load") {
-			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPemFile(arguments[0]);
+			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPEMFile(arguments[0]);
 			Console.print(f"{store.length} loaded");
 			for reason in store.skipped {
 				Console.print(reason);
@@ -99,7 +100,8 @@ public class Probe {
 	}
 }
 """
-SETTINGS_MAIN = """import Library.Net.Probe;
+SETTINGS_MAIN = """import Library.Core.Memory.Runtime;
+import Library.Net.Probe;
 
 void main() {
 	for (i64 i = 1; i + 1 < Runtime.args().length; i += 2) {
@@ -274,7 +276,7 @@ class TestTrust(LimitsTestCase):
         made.make("plain", "root", LEAF)
         made.make("not_said", "root", "keyUsage=critical,keyCertSign\n")
         made.make("no_sign", "root", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature\n")
-        for issuer, status in (("plain", "NotCa"), ("not_said", "NotCa"), ("no_sign", "KeyUsageViolation")):
+        for issuer, status in (("plain", "NotCA"), ("not_said", "NotCA"), ("no_sign", "KeyUsageViolation")):
             made.make(f"under_{issuer}", issuer, LEAF)
             self.assertEqual(self.refused(f"under_{issuer}", issuer)[0], status, issuer)
 
@@ -389,7 +391,7 @@ class TestTrust(LimitsTestCase):
         good = made.chain("leaf", "ca", "root")
         for host, days, chain, status, code in (
             ("localhost", 0, good, "UntrustedRoot", "(code -67843)"),
-            ("localhost", 0, made.chain("under_no_ca", "no_ca", "root"), "NotCa", "(code -67605)"),
+            ("localhost", 0, made.chain("under_no_ca", "no_ca", "root"), "NotCA", "(code -67605)"),
             ("localhost", 0, made.chain("long", "root"), "UntrustedRoot", "(code -67901)"),
             # What the certificate says about itself is checked before the system is asked.
             ("other", 0, good, "HostnameMismatch", "'other'"), ("localhost", 400, good, "Expired", "expired"),

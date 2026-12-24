@@ -15,7 +15,7 @@ const i64 CHANNEL_READ_BYTES = 4096;
 /// The longest message a `ChannelStream` sends or accepts.
 public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
 
-/// Whole messages to and from one peer whose identity is proven (`@closes`), over a connection that it owns, such as a `TcpStream`.
+/// Whole messages to and from one peer whose identity is proven (`@closes`), over a connection that it owns, such as a `TCPStream`.
 ///
 /// `client` and `server` are for peers that hold each other's keys. Two that meet for the first time use `pairAsClient` and
 /// `pairAsServer`, which carry nothing until the user has compared `pairingCode` on both sides and `confirmPairing` says so.

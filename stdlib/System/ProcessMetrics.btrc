@@ -6,13 +6,6 @@ import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
 
-@inline @realtime bool sameCount(i64? a, i64? b) {
-	if (a != null && b != null) {
-		return a == b;
-	}
-	return a == null && b == null;
-}
-
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
 	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes`, `peakRssBytes` and `cpuNanos` are then 0.
@@ -37,11 +30,6 @@ public struct ProcessSnapshot {
 		self.cpuNanos = Math.max(0, cpuNanos);
 		self.wallNanos = Math.max(0, wallNanos);
 		self.heapAllocs = heapAllocs != null ? Math.max(0, heapAllocs) : null;
-	}
-
-	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
-	@inline @realtime public bool operator ==(ProcessSnapshot other) {
-		return self.hasUsage == other.hasUsage && self.rssBytes == other.rssBytes && self.peakRssBytes == other.peakRssBytes && self.cpuNanos == other.cpuNanos && self.wallNanos == other.wallNanos && sameCount(self.heapAllocs, other.heapAllocs);
 	}
 
 	/// Serializes this snapshot to a `JSONValue.Object`, writing `null` for usage the platform did not report.
@@ -79,11 +67,6 @@ public struct ProcessDelta {
 		self.cpuDeltaNanos = Math.max(0, cpuDeltaNanos);
 		self.wallDeltaNanos = Math.max(0, wallDeltaNanos);
 		self.allocDelta = allocDelta;
-	}
-
-	/// Whether both differences have the same values.
-	@inline @realtime public bool operator ==(ProcessDelta other) {
-		return self.rssDeltaBytes == other.rssDeltaBytes && self.cpuDeltaNanos == other.cpuDeltaNanos && self.wallDeltaNanos == other.wallDeltaNanos && sameCount(self.allocDelta, other.allocDelta);
 	}
 
 	/// Ratio `cpuDeltaNanos / wallDeltaNanos` (`0.0` when `wallDeltaNanos == 0`).

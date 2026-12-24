@@ -100,7 +100,7 @@ public class CommandLine {
 				throw CommandLineError(f"'{CommandLine.words(command)}' needs --yes");
 			}
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		}
 		try {
@@ -110,10 +110,10 @@ public class CommandLine {
 			}
 			return 0;
 		} catch (InvalidArgumentError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 2;
 		} catch (IError error) {
-			string.printError(f"{self.name}: {error.message()}");
+			Console.printError(f"{self.name}: {error.message()}");
 			return 1;
 		}
 	}

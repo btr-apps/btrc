@@ -23,7 +23,8 @@ from unittest import mock
 import benchmark_gpu
 
 LOOPS = ("draw", "upload and draw", "draw and read back", "place and free")
-PROGRAM = """import Library.GPU.CommandEncoder;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;

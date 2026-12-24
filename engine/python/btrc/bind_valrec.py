@@ -315,6 +315,10 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
                           "manifest", is_null, "borrowed" if bh.out_retain else "", bh.name, elem_type=bh.raw_type,
                           orig_idx=idx)
+    if h := named_handle(cls, po, ref, sym_key, "override"):
+        is_null = po.startswith("nullable_")
+        return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), ref.raw, "manifest",
+                          is_null, "borrowed", h.name, orig_idx=idx)
     if po.startswith(("callback_ctx:", "nullable_callback_ctx:")):
         is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
         cb = next((c for c in cls.callbacks if c["name"] == cbn and brep.takes_context(c)), None)
@@ -387,14 +391,15 @@ def _void_stars(cls, ref: RawTypeRef) -> int:
     return ref.pointers if plain and cls.conv.type_maps.get(ref.base, {}).get("to") == cls._mp("rawVoid") else 0
 
 
-def named_handle(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> HandleSpec | None:
-    """The class that the manifest names for a handle that C returns as a `void *`, or that its type has anyway."""
-    if not (name := ov_res.partition("handle:")[2]):
+def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, what: str = "result override") -> HandleSpec | None:
+    """The class that the manifest names for a handle that is a `void *` or an `id` in C, or that its type has anyway."""
+    if not (name := said.partition("handle:")[2]):
         return None
-    h = (bhand.materialize_in_classifier(cls, name) if _void_stars(cls, rref) == 1 and not rref.is_const
-         else cls._match_handle(rref.raw, rref.c_tag))
-    if h is None or h.name != name or h.ownership == "rec_alloc" or h.raw_type != cls._mp("rawPtr"):
-        raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
+    any_object = ref.raw == cls.conv.first_token("objc_id") or _void_stars(cls, ref) == 1 and not ref.is_const
+    h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
+    if h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (
+            h.ownership == "rec_alloc" and what.startswith("result")):
+        raise cls._err(f"{what} '{said}' is incompatible with '{sym_key}'")
     return h
 
 

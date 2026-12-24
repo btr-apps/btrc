@@ -1,7 +1,7 @@
 //! StreamProgress: what the audio thread of a stream tells the other threads, without a lock on either side.
 
 import Library.Audio.Devices.AudioBlock;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// The latest time of a device's clock. One audio thread sets it, any thread reads it.
 class DeviceTime {

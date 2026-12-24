@@ -21,9 +21,10 @@ from pathlib import Path
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
-ALLOCATIONS = """import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
-import Library.Core.Atomic;
-import Library.Net.{IpAddr, Socket};
+ALLOCATIONS = """import Library.Core.Memory.Runtime;
+import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
+import Library.Core.Concurrency.Atomic;
+import Library.Net.{IPAddr, Socket};
 
 /// Counts what one kind of call allocates, for every length that it is tried with.
 class Count {
@@ -227,8 +228,9 @@ void main() {
 
 
 # Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
-SECRETS = """import Library.Crypto.{ConstantTime, X509Key};
-import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, TlsWireTable};
+SECRETS = """import Library.Core.Memory.Runtime;
+import Library.Crypto.{ConstantTime, X509Key};
+import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
 import Library.Core.Time.Clock;
 import Library.System.{File, Terminal};
 
@@ -249,7 +251,7 @@ X509PrivateKey readKey(string path) {
 	} finally {
 		file.close();
 	}
-	X509PrivateKey key = X509PrivateKey.parsePemBytes(text);
+	X509PrivateKey key = X509PrivateKey.parsePEMBytes(text);
 	ConstantTime.wipe(text);
 	return key;
 }
@@ -268,11 +270,11 @@ void useKey(string path, bool signs) {
 		return;
 	}
 	X509SignatureAlgorithm algorithm = X509SignatureAlgorithm.Ed25519;
-	if (key.kind == X509PublicKeyKind.Rsa) {
+	if (key.kind == X509PublicKeyKind.RSA) {
 		algorithm = X509SignatureAlgorithm.RsaPssSha256;
-	} else if (key.kind == X509PublicKeyKind.EcdsaP256) {
+	} else if (key.kind == X509PublicKeyKind.P256) {
 		algorithm = X509SignatureAlgorithm.EcdsaSha256;
-	} else if (key.kind == X509PublicKeyKind.EcdsaP384) {
+	} else if (key.kind == X509PublicKeyKind.P384) {
 		algorithm = X509SignatureAlgorithm.EcdsaSha384;
 	}
 	key.sign(algorithm, "message".toBytes());
@@ -281,13 +283,13 @@ void useKey(string path, bool signs) {
 /// Gets `length` bytes over TLS, sends them back and wipes them. Then it stays, with the connection open or closed.
 void echo(string step, bool isServer, i64 length) {
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(3).parseI64() || 0));
-	Vector<TlsCipherSuite> suites = Vector<TlsCipherSuite>();
-	for suite in [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256] {
+	Vector<TLSCipherSuite> suites = Vector<TLSCipherSuite>();
+	for suite in [TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384, TLSCipherSuite.ChaCha20Poly1305Sha256] {
 		if (u16(suite) == u16(Runtime.arg(4).parseI64() || 0)) {
 			suites.push(suite);
 		}
 	}
-	TlsStream stream = isServer ? serve(peer, suites) : call(peer, suites);
+	TLSStream stream = isServer ? serve(peer, suites) : call(peer, suites);
 	try {
 		MemoryRange<u8> text = MemoryRange.allocate<u8>(length);
 		i64 filled = 0;
@@ -310,17 +312,17 @@ void echo(string step, bool isServer, i64 length) {
 	stay();
 }
 
-TlsStream call(SocketAddr peer, Vector<TlsCipherSuite> suites) {
-	TlsConfig config = TlsConfig("localhost");
+TLSStream call(SocketAddr peer, Vector<TLSCipherSuite> suites) {
+	TLSConfig config = TLSConfig("localhost");
 	config.verifyCertificates = false;
 	config.cipherSuites = suites;
-	return TlsStream.clientOverTransport(TcpStream.connect(peer), config, "localhost");
+	return TLSStream.clientOverTransport(TCPStream.connect(peer), config, "localhost");
 }
 
-TlsStream serve(SocketAddr peer, Vector<TlsCipherSuite> suites) {
-	TlsServerConfig config = TlsServerConfig.fromPem(File.readText(Runtime.arg(6)), File.readText(Runtime.arg(7)));
+TLSStream serve(SocketAddr peer, Vector<TLSCipherSuite> suites) {
+	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(6)), File.readText(Runtime.arg(7)));
 	config.cipherSuites = suites;
-	return TlsServer.handshakeOverTransport(TcpStream.connect(peer), config);
+	return TLSServer.handshakeOverTransport(TCPStream.connect(peer), config);
 }
 
 void main() {

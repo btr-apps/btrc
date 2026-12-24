@@ -30,21 +30,11 @@ public struct OpenedBackend {
 	}
 }
 
-/// What `GpuWindow.address` is the address of.
-public enum GpuWindowKind : u8 {
-	/// A `CAMetalLayer`.
-	MetalLayer = 0,
-	/// An `HWND`.
-	Win32 = 1,
-	/// A `wl_surface`.
-	Wayland = 2,
-	/// An X11 window, which has a number in place of an address.
-	Xlib = 3,
-	/// An `ANativeWindow`.
-	Android = 4
-}
+/// What `GpuWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
+/// X11 window, or the address of an `ANativeWindow`.
+public enum GpuWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
 
-/// A window that a swapchain shows its frames in.
+/// A window that a swapchain shows its frames in. The program keeps the window open until it has closed the swapchain.
 public struct GpuWindow {
 	public const GpuWindowKind kind;
 	public const u64 address;
@@ -54,11 +44,16 @@ public struct GpuWindow {
 
 string windowNoun(GpuWindowKind kind) {
 	switch (kind) {
-		case GpuWindowKind.MetalLayer: return "a CAMetalLayer";
-		case GpuWindowKind.Win32: return "an HWND";
-		case GpuWindowKind.Wayland: return "a wl_surface";
-		case GpuWindowKind.Xlib: return "an X11 window";
-		case GpuWindowKind.Android: return "an ANativeWindow";
+		case GpuWindowKind.MetalLayer:
+			return "a CAMetalLayer";
+		case GpuWindowKind.Win32:
+			return "an HWND";
+		case GpuWindowKind.Wayland:
+			return "a wl_surface";
+		case GpuWindowKind.Xlib:
+			return "an X11 window";
+		case GpuWindowKind.Android:
+			return "an ANativeWindow";
 	}
 }
 
@@ -104,7 +99,8 @@ public interface IGpuBackend {
 	/// allows on no device, such as storing to an sRGB format.
 	GpuFormatSupport formatSupport(GpuFormat format);
 
-	/// The open resources. Every `create` adds to it, and every `destroy` takes out.
+	/// The open resources. Every `create` adds to it, and every `destroy` takes out. Only this package can fill a table, so a
+	/// backend of another package is made of one of btrc's: it extends that one, or passes its calls and its table on.
 	GpuResourceTable resources { get; }
 
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.

@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable
 
 from . import exclusive, layout
-from .closes import UNCLOSED, ClosesFlow
+from .closes import OPEN, UNCLOSED, ClosesFlow
 from .flow_analysis import every, in_order, marked, variable
 from .inference import Core
 from .loader import Language, split
@@ -20,13 +20,15 @@ def present(language: Language, type: str | None) -> str:
 
 
 class Tasks(ClosesFlow):
-    """Where a variable can have a task that nothing has joined yet. A method of a task that has an effect joins it,
-    and so does its destructor, so nothing here is an error."""
+    """Where a variable can have a task that nothing has joined yet. A method of a task that has an effect joins it. A
+    task that nothing joins goes on when its variable ends or gets another value, and is `left` from there on."""
 
     def __init__(self, checker):
         super().__init__(checker, [], lambda checker, type: (self.has(type), type not in self.names), "")
         self.names = checker.language.tasks
         self.open: dict[Core, set[Local]] = {}  # the variables with such a task after each node
+        self.left: dict[Local, Local] = {}  # by variable, what stands for the tasks that it had and that go on
+        self.words: dict[Local, Word] = {}  # where a variable lets go of its task, the first of these places
 
     def has(self, type: str | None) -> bool:
         """Whether a value of a type is a task, or can be one."""
@@ -34,6 +36,24 @@ class Tasks(ClosesFlow):
 
     def refuse(self, word: Word, text: str) -> None:
         pass
+
+    def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
+        for each in locs:
+            if env.get(each) in UNCLOSED and each not in self.left.values():
+                self.words.setdefault(each, word)
+                env[self.left.setdefault(each, Local(each.text, each.type, True))] = OPEN
+
+    def within(self, env: dict[Local, int], outer) -> dict[Local, int]:
+        return super().within(env, {*outer, *self.left.values()})
+
+    def join(self, envs: list[dict | None]) -> dict[Local, int] | None:
+        after = super().join(envs)
+        for each in envs if after is not None else ():
+            after.update((local, state) for local, state in (each or {}).items() if local in self.left.values())
+        return after
+
+    def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
+        super().emit_exit(kind, dict(env), word)  # what is left on this way out isn't left where the code goes on
 
     def closes(self, function: dict, receiver) -> bool:
         return isinstance(receiver, Core | Local) and self.has(receiver.type) and bool(function.get("effects"))
@@ -65,9 +85,9 @@ class Groups:
     something with it that other threads could change, and `unsafe` whether it can do so without a method that hands
     out such a thing.
 
-    A closure for another thread uses the groups of what it captured, until the variable with its task has joined it or
-    ends. A task that anything else has isn't joined here, and unless that ends with the code too, the code must have
-    made all that the thread uses, because other code could change it later. Where the closure only calls methods that
+    A closure for another thread uses the groups of what it captured, until the variable with its task has joined it. A
+    task that anything else has isn't joined here, nor is one that is dropped, so the code must have made all that the
+    thread uses, because other code could change it later. Where the closure only calls methods that
     any thread can call on an object, that doesn't count: their author answers for what they do with it.
 
     What a function gives with `@exclusive` is in a group of its own, and so is what it takes with it, as `alone`."""
@@ -90,6 +110,7 @@ class Groups:
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
         self.threads: dict[Core, Local] = {}  # one for each node that starts one
         self.kept: dict[Local, Word] = {}  # those with a task that something else than a variable has, and where
+        self.dropped: dict[Local, Word] = {}  # those with a task that nothing has any more, and where it was dropped
         self.shown: dict[Local, set[Local]] = {}  # what a thread's code gives as its value, though it didn't make it
 
     def check(self, code: Core | list) -> None:
@@ -99,16 +120,20 @@ class Groups:
             if not self.tasks.open:  # the code of a closure, which declares nothing
                 self.tasks.stmts(code if isinstance(code, list) else [code], {}, nodes[0].word)
         self.reach(code)
-        for thread, word in self.kept.items():
-            if shown := self.shown.get(thread):
+        for local, word in self.tasks.words.items():
+            for thread in self.group([local]).intersection(self.threads.values()) - self.kept.keys():
+                self.dropped.setdefault(thread, word)
+        for thread, word in (self.kept | self.dropped).items():
+            if thread in self.kept and (shown := self.shown.get(thread)):
                 raise CheckError(word, exclusive.CODE, f"this task's value isn't its own, because this function has "
                                                        f"{self.named(shown)} too: join the task here, or have it make "
                                                        f"the value")
-            if not self.group([thread]) <= self.own and any(each is OUTSIDE or self.unsafe(each.type)
-                                                            for each in self.group(self.used[thread]) - self.own):
+            if any(each is OUTSIDE or self.unsafe(each.type) for each in self.group(self.used.get(thread, ())) - self.own):
+                way = ("join the task on every way out of the function, as a 'finally' does" if thread in self.dropped
+                       else "start the threads with 'parallel for', which waits for them")
                 raise CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has "
-                                                f"ended, and other code could change it then: join the thread here, or "
-                                                f"leave what it does with that to {self.send}code")
+                                                f"ended, and other code could change it then: {way}, or leave what it "
+                                                f"does with that to {self.send}code")
         for word, has in self.results or ():
             if other := self.group(has) - self.own:
                 raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, and "
@@ -269,9 +294,12 @@ class Groups:
                     else:
                         self.kept[thread] = node.word
             elif self.tasks.has(value.type):
-                if feature is self.language.expr_stmt or value is receiver and function.get("effects"):
+                if value is receiver and function.get("effects"):
                     for thread in has - self.kept.keys():
                         self.used.pop(thread, None)
+                elif feature is self.language.expr_stmt:
+                    self.dropped.update((each, node.word) for each in self.group(has) if each in self.used and not any(
+                        self.tasks.has(other.type) for other in self.group([each])))
                 elif kept and value is not receiver and not bound:
                     threads = [each for each in self.threads.values() if each in self.group(has)]
                     self.kept.update((each, node.word) for each in threads)
@@ -305,13 +333,15 @@ class Groups:
     def in_use(self, node: Core, group: set[Local]) -> str:
         """Why something in a group is in use by a thread when a node runs, or could be."""
         why = ""
+        left, now = self.tasks.left, self.tasks.open.get(node)
         for thread in self.threads.values():
             holders = {each for each in self.group([thread]) if self.tasks.has(each.type) and thread not in self.kept}
-            open = holders & self.tasks.open.get(node, holders)
+            open = {each for each in holders if now is None or each in now or left.get(each) in now}
             used = self.group(self.used.get(thread, ()))
             both, given = used & group, used - self.own if group - self.own else ()  # they may be the same object
             if (both or given) and (open or not holders):
                 why = f": another thread uses {self.named(both or given)}" + (
                     "" if both else ", which this could change too,") + (
-                    f" until {self.named(open)} is joined or ends" if open else ", and no variable has its task")
+                    ", and no variable has its task" if not open or now is not None and not open & now else
+                    f" until {self.named(open)} is joined")
         return why

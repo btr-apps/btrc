@@ -1,8 +1,9 @@
 //! UiTelemetry: the times and heap allocations of the last 2,048 frames, their percentiles and hitches at the display's own
 //! refresh rate, and a report as JSON.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 import Library.System.Env;
 import Library.System.File;
 import Library.Testing.FrameBudget;
@@ -28,13 +29,6 @@ public struct FrameMetrics {
 	public const i64? allocDelta = null;
 	/// Whether the frame took longer than the hitch threshold.
 	public const bool hitch = false;
-
-	/// Whether two frames took the same times and made as many allocations.
-	@inline @noThrow public bool operator ==(FrameMetrics other) {
-		bool sameStart = self.frameIndex == other.frameIndex && self.inputNs == other.inputNs && self.reconcileNs == other.reconcileNs && self.layoutNs == other.layoutNs;
-		bool sameEnd = self.paintNs == other.paintNs && self.uploadNs == other.uploadNs && self.presentNs == other.presentNs && self.totalNs == other.totalNs;
-		return sameStart && sameEnd && Measure.same(self.allocDelta, other.allocDelta) && self.hitch == other.hitch;
-	}
 
 	/// Serializes this frame record into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
@@ -76,14 +70,6 @@ public struct TelemetryStats {
 	public const i64? maxAllocDelta;
 	/// Heap allocations made during all these frames, or `null` when a frame has no count.
 	public const i64? totalAllocDelta;
-
-	/// Whether two summaries say the same in every field.
-	@inline @noThrow public bool operator ==(TelemetryStats other) {
-		bool sameDisplay = self.displayRefreshHz == other.displayRefreshHz && self.frameBudgetNs == other.frameBudgetNs;
-		bool sameCounts = self.sampleCount == other.sampleCount && self.totalFrames == other.totalFrames && self.hitchCount == other.hitchCount;
-		bool sameTimes = self.p50Ns == other.p50Ns && self.p95Ns == other.p95Ns && self.p99Ns == other.p99Ns && self.maxNs == other.maxNs && self.meanNs == other.meanNs;
-		return sameDisplay && sameCounts && sameTimes && Measure.same(self.maxAllocDelta, other.maxAllocDelta) && Measure.same(self.totalAllocDelta, other.totalAllocDelta);
-	}
 
 	/// The 99th percentile frame time, or `null` when no frame was timed: a window whose every frame took 0 ns
 	/// was read from a clock that doesn't run.

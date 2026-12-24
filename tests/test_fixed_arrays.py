@@ -946,7 +946,6 @@ void main() {
 	i32[3] three = [7, 8, 9];
 	Console.print(f"{last(three)}");
 	work();
-	Runtime.collectCycles();
 	Console.print(f"{Live.count}");
 	MemoryRange<u8>[2] parts = [@memoryRange(block), @memoryRange(block)];
 	parts[1][2] = 33;

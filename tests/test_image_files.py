@@ -53,7 +53,7 @@ class HostileFiles(_ImageTestCase):
             body = struct.pack(">I", count + tags) + table[:12] * tags + table + profile[132 + 12 * count:]
             self.path(f"{tags}.icc", struct.pack(">I", 128 + len(body)) + profile[4:128] + body)
         lines = self.run_media("""
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 import Library.Image.IccProfile;
 
 i64 allocations(MemoryRange<u8> file) {
@@ -108,7 +108,7 @@ void main() {
         self.path("many.tif", tiff(4, 200, pixels, 8, 1, compression=5, rows=1))
         self.path("plain.tif", tiff(4, 200, pixels, 8, 1, compression=32773, rows=1))
         lines = self.run_media("""
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 import Library.Image.TiffCodec;
 
 i64 allocations(string name) {

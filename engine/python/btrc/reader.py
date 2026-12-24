@@ -112,7 +112,7 @@ class Feature:
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
         self.otherwise: str | None = None  # @proven on an expression: the feature that checks an unproven index
         # @derives (req_cats, grant_cat, min_fields) triples on a type feature
-        self.derives: tuple[tuple[tuple[str, ...], str, int], ...] = ()
+        self.derives: tuple[tuple[tuple[str, ...], str, int, str], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
@@ -441,7 +441,7 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
     feature.repeats = {index for pos, part in enumerate(parts) for index in part_parameters(part)
                        if part[0] in (SEVERAL, REPEAT) or feature.optional(pos)}
     for parameter in (feature.parameters[index] for index in feature.repeats):
-        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Name", "Character"):
+        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character"):
             raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
                                 f"in a part that a program can leave out")
     for index, parameter in enumerate(feature.parameters):

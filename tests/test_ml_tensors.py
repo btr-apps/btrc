@@ -175,6 +175,103 @@ void main() {
 """)
         self.assertEqual(lines, ["1x1: 0", "3x5: 0", "2x512: 0", "2x515: 0", "70x3: 0", "1x1025: 0"])
 
+    def test_the_kernels_give_the_numbers_of_a_tensor(self):
+        lines = self._run([*DEPS, "Library.System", "Library.GPU"], """
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, PipelineState, Queue, Resources, ShaderCalls};
+import Library.ML.{MlKernels, Tensor};
+
+const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+
+/// Whole numbers from -8 to 8, whose products and sums an f32 has exactly, in whatever order they are added.
+Tensor numbers(i64 rows, i64 columns, i64 seed) {
+	Tensor out = Tensor.zeros([rows, columns]);
+	i64 state = seed;
+	for (i64 i = 0; i < out.elementCount; i += 1) {
+		state = (state * 1103515245 + 12345) % 2147483648;
+		out.data[i] = f32((state / 65536) % 17 - 8);
+	}
+	return out;
+}
+
+void fill(GpuBuffer buffer, Tensor tensor) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(tensor.elementCount * 4);
+	for (i64 i = 0; i < tensor.elementCount; i += 1) {
+		Bytes.writeF32LE(bytes, i * 4, tensor.data[i]);
+	}
+	buffer.writeBytes(0, bytes);
+}
+
+/// Runs a kernel for `width` by `height` places, and says whether `output` then has the numbers of `wanted`.
+bool gives(GpuDevice device, ShaderCalls shaders, GpuCall call, i64 width, i64 height, GpuBuffer output, Tensor wanted) {
+	GpuCommandEncoder encoder = device.createCommandEncoder();
+	encoder.beginComputePass();
+	shaders.dispatch(encoder, call, i32(width), i32(height));
+	encoder.endComputePass();
+	device.queue.submit(encoder.finish());
+	device.queue.waitIdle();
+	MemoryRange<u8> made = output.readBytes(0, wanted.elementCount * 4);
+	for (i64 i = 0; i < wanted.elementCount; i += 1) {
+		if (Bytes.readF32LE(made, i * 4) != wanted.data[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool product(GpuDevice device, ShaderCalls shaders, i64 rows, i64 inner, i64 columns) {
+	Tensor a = numbers(rows, inner, 1);
+	Tensor b = numbers(inner, columns, 2);
+	GpuBuffer left = device.createBuffer(a.elementCount * 4, USAGE);
+	try {
+		fill(left, a);
+		GpuBuffer right = device.createBuffer(b.elementCount * 4, USAGE);
+		try {
+			fill(right, b);
+			GpuBuffer output = device.createBuffer(rows * columns * 4, USAGE);
+			try {
+				GpuCall call = Gpu.call(mlMatMul, left.argument(), right.argument(), output.argument(), MatMulSize(u32(rows), u32(columns), u32(inner)));
+				return gives(device, shaders, call, columns, rows, output, a.matMul(b));
+			} finally { output.close(); }
+		} finally { right.close(); }
+	} finally { left.close(); }
+}
+
+bool elements(GpuDevice device, ShaderCalls shaders, i64 count) {
+	Tensor x = numbers(1, count, 3);
+	Tensor y = numbers(1, count, 4);
+	GpuBuffer first = device.createBuffer(x.elementCount * 4, USAGE);
+	try {
+		fill(first, x);
+		GpuBuffer second = device.createBuffer(y.elementCount * 4, USAGE);
+		try {
+			fill(second, y);
+			GpuBuffer output = device.createBuffer(count * 4, USAGE);
+			try {
+				bool isRight = gives(device, shaders, Gpu.call(mlReluCompute, first.argument(), output.argument(), u32(count)), count, 1, output, x.relu());
+				GpuCall sum = Gpu.call(mlSaxpyCompute, first.argument(), second.argument(), output.argument(), u32(count), f32(0.5));
+				return isRight && gives(device, shaders, sum, count, 1, output, x.scale(0.5).add(y));
+			} finally { output.close(); }
+		} finally { second.close(); }
+	} finally { first.close(); }
+}
+
+void main() {
+	GpuDevice device = GpuDevice.createSoftware();
+	try {
+		ShaderCalls shaders = ShaderCalls(device);
+		// One number, sizes that are no multiple of a group or of four rows, and more than one block of `Tensor.matMul`.
+		Console.print(f"{product(device, shaders, 1, 1, 1)} {product(device, shaders, 5, 7, 3)} {product(device, shaders, 65, 131, 600)}");
+		Console.print(f"{elements(device, shaders, 1)} {elements(device, shaders, 1000)}");
+		shaders.clear();
+	} finally {
+		device.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["true true true", "true true"])
+
 
 if __name__ == "__main__":
     unittest.main()

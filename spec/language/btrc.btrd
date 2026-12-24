@@ -97,7 +97,7 @@ type f64;
 type void;
 
 /// A value of type T, or no value: a `T?`. Every other type always has a value.
-@is(optional) @referenceCounted(T) @void(T) @flattens
+@is(optional) @referenceCounted(T) @void(T) @flattens @derives(IEquatable)
 type Optional<T>;
 
 /// The address of a T in memory. Only a package with `native = true` can name it: every other
@@ -460,7 +460,7 @@ T numberLiteral<T : number>(Number<T> digits);
 @irreducible("-digits")
 T negativeLiteral<T : number>(@negative Number<T> digits);
 
-/// A character in single quotes is its byte: `'a'` is 97.
+/// A character in single quotes is its byte: `'a'` is 97, and so is `'\u{61}'`.
 @irreducible("character")
 u8 characterLiteral(Character character);
 
@@ -682,6 +682,12 @@ bool notEqual<T : number>(T a, T b);
 
 @irreducible("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
+
+/// Two optionals are equal when neither has a value, or when both have one and those are equal.
+@reducible("a == b", precedence = 6) @overload
+bool equalOptionals<T : IEquatable>(Optional<T> a, Optional<T> b) {
+	a == null ? b == null : b != null && a == b
+}
 
 /// An optional equals a value where it has one, and that one is equal: `current == 42`.
 @reducible("a == b", precedence = 6)
