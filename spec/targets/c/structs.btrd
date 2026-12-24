@@ -108,7 +108,7 @@ irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}__{name} (({type}){value})")
 irreducible staticConstant;
 
-@when(T, struct, vector, matrix)
+@when(T, struct, vector, matrix, array)
 @emit("", statics = "{type} {enclosing}__{name} = {value.init};",
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
@@ -119,11 +119,11 @@ irreducible staticField;
 @when(T, struct, vector, matrix, array) @emit("{name}", init = "{name}__init")
 irreducible read;
 
-@when(O, class) @when(T, struct, vector, matrix) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
+@when(O, class) @when(T, struct, vector, matrix, array) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
 irreducible readStatic;
 @when(O, class) @emit("{type.symbol}__{field}")
 irreducible readStatic;
-@when(O, struct) @when(T, struct, vector, matrix) @emit("{type}__{field}", init = "{type}__{field}__init")
+@when(O, struct) @when(T, struct, vector, matrix, array) @emit("{type}__{field}", init = "{type}__{field}__init")
 irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;

@@ -53,6 +53,9 @@ public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffe
 }
 """
 
+STORED = ("E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or "
+          "structs and arrays of them")
+
 
 class Programs(unittest.TestCase):
     def setUp(self):
@@ -269,10 +272,8 @@ void o() { S x = S([1, 2]); x.v[-1] = 1; }
 @realtime i32 p<N : Number>(i32[N] values) { return values[1]; }
 void main() {}
 """, ["Main.btrc:1:24: E0103: 6 elements given, 64 needed",
-      "Main.btrc:3:29: E0118: this constant is stored in the program, and this part of its value is only known when "
-      "the program runs",
-      "Main.btrc:5:26: E0118: this constant is stored in the program, and this part of its value is only known when "
-      "the program runs",
+      f"Main.btrc:3:29: {STORED}",
+      f"Main.btrc:5:26: {STORED}",
       "Main.btrc:6:12: E0108: 'PAIR' is a constant, so it can't be assigned",
       "Main.btrc:7:25: E0142: index 2 is out of range for length 2",
       "Main.btrc:8:46: E0103: expected u8[4], found u8[2]",
@@ -346,6 +347,32 @@ void main() {}
         self.assertEqual(build(package, self.folder / "store").diagnostics, [
             "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
+
+    def test_static_arrays_of_a_type(self):
+        self.prints("""struct At { public i32 x; public i32 y = 0; }
+
+struct Tables { public static const i32[3] ORDER = [2, 0, 1]; public static i32[2] counts = [1, 2]; public i32 x; }
+
+class Holder {
+	public static const At[2] PLACES = [At(1, 2), At(3, 4)];
+	public static const i32[2][2] GRID = [[1, 2], [3, 4]];
+	public static f32[2] scale = [1, 2];
+}
+
+void main() {
+	Tables.counts[1] = 7;
+	Holder.scale[0] = 0.5;
+	i32 sum = 0;
+	for each in Tables.ORDER { sum += each; }
+	Console.print(f"{Tables.ORDER.length} {sum} {Tables.counts[1]} {Holder.scale[0]} {Holder.scale[1]}");
+	Console.print(f"{Holder.PLACES[1].y} {Holder.GRID[1][0]} {Holder.PLACES == Holder.PLACES}");
+}
+""", ["3 3 7 0.5 2", "4 3 true"])
+        why = "E0118: the value of a module's constant is made of numbers, operators and other constants"
+        self.reports("""class Holder { public static const u8[4] KEYS = [1, 2, 3, 4]; }
+class Halves { public static const f16[2] HALVES = [1, 2]; }
+void main() { Holder.KEYS[0] = 1; }
+""", [f"Main.btrc:2:52: {why}", "Main.btrc:3:21: E0108: 'KEYS' is a constant, so it can't be assigned"])
 
     def test_a_table_keeps_its_lines(self):
         table = "const i32[5] CODES = [\n\t1, 2, 3,\n\t4, 5\n];\n"

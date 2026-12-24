@@ -59,9 +59,9 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                         return True, sorted(set(refs))
                     except CheckError as error:
                         if stored:
-                            raise CheckError(error.word, "E0118", "this constant is stored in the program, and this "
-                                                                  "part of its value is only known when the "
-                                                                  "program runs") from None
+                            raise CheckError(error.word, "E0118", "this constant is stored in the program, so its "
+                                                                  "value is written out: numbers and other "
+                                                                  "constants, or structs and arrays of them") from None
                         return False, []
         return None
     parameters = function.feature.parameters
@@ -387,6 +387,7 @@ def inherits(checker: Checker, core: Core) -> None:
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))
+                        or (checker.target is not None and "statics" in checker.target.emit(node, types).named)
                         or (vt is not None and static_cat in vt.categories))
                     constant(v, types=types, allow_ctor=True,
                              req_cat=static_cat if strict else node.feature.generics.get(p.kind),

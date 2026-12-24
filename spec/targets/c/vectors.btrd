@@ -821,6 +821,10 @@ irreducible uninitializedField;
 @when(T, array)
 @emit("const {type} {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern const {type} {name};")
 irreducible constant;
+@when(T, array)
+@emit("", statics = "const {type} {enclosing}__{name} = {enclosing}__{name}__init;",
+	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern const {type} {enclosing}__{name};")
+irreducible staticConstant;
 
 @emit("({FixedArray<T,N>}){{ {{ {items:, } }} }}", init = "{{ {{ {items.init:, } }} }}")
 irreducible arrayLiteral;
