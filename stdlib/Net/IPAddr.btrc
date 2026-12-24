@@ -1,0 +1,343 @@
+//! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
+
+import Library.Core.Bytes.Hash;
+import Library.Core.Bytes.{ASCII, Bytes, Hex};
+
+const i64 MAX_PORT_DIGITS = 5;
+const i32 MAX_PORT = 65535;
+const i64 HEX_U64_MAX_CHARS = 16;
+const i64 IPV4_OCTETS = 4;
+const i64 IPV4_MAX_OCTET_DIGITS = 3;
+const i64 MAX_IPV4_OCTET = 255;
+const i64 IPV6_GROUPS = 8;
+const i64 IPV6_MAX_GROUP_DIGITS = 4;
+
+/// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
+u16? tryParsePortStrict(string portStr) {
+	if (portStr.isEmpty || portStr.length > MAX_PORT_DIGITS) {
+		return null;
+	}
+	i32 acc = 0;
+	for (i64 i = 0; i < portStr.length; i += 1) {
+		u8 ch = portStr.byteAt(i);
+		if (!ASCII.isDigit(ch)) {
+			return null;
+		}
+		acc = acc * 10 + i32(ch - '0');
+	}
+	if (acc > MAX_PORT) {
+		return null;
+	}
+	return u16(acc);
+}
+
+/// Formats `val` as minimal lowercase hexadecimal without leading zeros (`0` formats as `"0"`).
+string formatHexTrimmed(u64 val) {
+	if (val == 0) {
+		return "0";
+	}
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HEX_U64_MAX_CHARS);
+	i64 pos = HEX_U64_MAX_CHARS;
+	u64 rem = val;
+	while (rem > 0) {
+		pos -= 1;
+		buf[pos] = Hex.encodeNibbleLower(u8(rem & 0x0F));
+		rem >>= 4;
+	}
+	return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
+}
+
+/// Immutable 4-byte IPv4 value address (`a.b.c.d`).
+public struct IPv4Addr implements IFormattable, IHashable {
+	public u8 a;
+	public u8 b;
+	public u8 c;
+	public u8 d;
+
+	@inline @noThrow public IPv4Addr(u8 a, u8 b, u8 c, u8 d) {
+		self.a = a;
+		self.b = b;
+		self.c = c;
+		self.d = d;
+	}
+
+	/// Loopback address `127.0.0.1`.
+	@inline @realtime public static IPv4Addr localhost() {
+		return IPv4Addr(127, 0, 0, 1);
+	}
+
+	/// Unspecified bind-all address `0.0.0.0`.
+	@inline @realtime public static IPv4Addr any() {
+		return IPv4Addr(0, 0, 0, 0);
+	}
+
+	/// Reads the 4 bytes at `offset` in network order.
+	public static IPv4Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		return IPv4Addr(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+	}
+
+	/// Writes the 4 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		Bytes.writeU32BE(bytes, offset, self.toU32());
+	}
+
+	/// Packs this IPv4 address into a big-endian 32-bit unsigned integer.
+	@inline @realtime public u32 toU32() {
+		return (u32(self.a) << 24) | (u32(self.b) << 16) | (u32(self.c) << 8) | u32(self.d);
+	}
+
+	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), returning `null` if invalid.
+	public static IPv4Addr? tryParse(string text) {
+		Vector<string> parts = text.split(".");
+		if (parts.length != IPV4_OCTETS) {
+			return null;
+		}
+		Vector<u8> octets = Vector<u8>(IPV4_OCTETS);
+		for p in parts {
+			if (p.isEmpty || p.length > IPV4_MAX_OCTET_DIGITS) {
+				return null;
+			}
+			if (p.length > 1 && p.byteAt(0) == '0') {
+				return null;
+			}
+			i64 acc = 0;
+			for (i64 j = 0; j < p.length; j += 1) {
+				u8 ch = p.byteAt(j);
+				if (!ASCII.isDigit(ch)) {
+					return null;
+				}
+				acc = acc * 10 + i64(ch - '0');
+			}
+			if (acc > MAX_IPV4_OCTET) {
+				return null;
+			}
+			octets.push(u8(acc));
+		}
+		return IPv4Addr(octets[0], octets[1], octets[2], octets[3]);
+	}
+
+	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), throwing `FormatError` if invalid.
+	public static IPv4Addr parse(string text) {
+		IPv4Addr? parsed = IPv4Addr.tryParse(text);
+		if (parsed == null) {
+			throw FormatError(f"invalid IPv4 address '{text}'");
+		}
+		return parsed;
+	}
+
+	/// Formats this IPv4 address in dotted-decimal form.
+	public string toString() {
+		return f"{self.a}.{self.b}.{self.c}.{self.d}";
+	}
+
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		return Hash.mix(u64(self.toU32()));
+	}
+}
+
+/// Immutable IPv6 address, a value of 16 bytes. Reading it from text (RFC 4291) and writing it as text (RFC 5952) allocate; the rest doesn't.
+public struct IPv6Addr implements IFormattable, IHashable {
+	u64 hiBits;
+	u64 loBits;
+
+	@inline @noThrow public IPv6Addr(u16 g0, u16 g1, u16 g2, u16 g3, u16 g4, u16 g5, u16 g6, u16 g7) {
+		self.hiBits = (u64(g0) << 48) | (u64(g1) << 32) | (u64(g2) << 16) | u64(g3);
+		self.loBits = (u64(g4) << 48) | (u64(g5) << 32) | (u64(g6) << 16) | u64(g7);
+	}
+
+	/// Loopback address `::1`.
+	@inline @realtime public static IPv6Addr localhost() {
+		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
+	}
+
+	/// Unspecified bind-all address `::`.
+	@inline @realtime public static IPv6Addr any() {
+		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	/// Reads the 16 bytes at `offset` in network order.
+	public static IPv6Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		u64 hi = Bytes.readU64BE(bytes, offset);
+		u64 lo = Bytes.readU64BE(bytes, offset + 8);
+		return IPv6Addr(u16(hi >> 48), u16((hi >> 32) & 0xFFFF), u16((hi >> 16) & 0xFFFF), u16(hi & 0xFFFF), u16(lo >> 48), u16((lo >> 32) & 0xFFFF), u16((lo >> 16) & 0xFFFF), u16(lo & 0xFFFF));
+	}
+
+	/// Writes the 16 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		Bytes.writeU64BE(bytes, offset, self.hiBits);
+		Bytes.writeU64BE(bytes, offset + 8, self.loBits);
+	}
+
+	/// Reads the 16-bit group at `index` (`0..7`).
+	@inline public u16 group(i64 index) {
+		if (index < 0 || index >= IPV6_GROUPS) {
+			throw IndexError(index, IPV6_GROUPS);
+		}
+		u64 word = index < 4 ? self.hiBits : self.loBits;
+		u64 shift = u64((3 - (index & 3)) * 16);
+		return u16((word >> shift) & 0xFFFF);
+	}
+
+	/// Reads the 16-bit group at `index` (`0..7`).
+	@inline public u16 operator [](i64 index) {
+		return self.group(index);
+	}
+
+	static u16? parseHexGroup(string s) {
+		if (s.isEmpty || s.length > IPV6_MAX_GROUP_DIGITS) {
+			return null;
+		}
+		i32 acc = 0;
+		for (i64 i = 0; i < s.length; i += 1) {
+			i32 d = ASCII.hexNibble(s.byteAt(i));
+			if (d < 0) {
+				return null;
+			}
+			acc = (acc << 4) | d;
+		}
+		return u16(acc);
+	}
+
+	static bool appendHexGroups(string side, Vector<u16> dst, bool allowEmbeddedV4) {
+		if (side.isEmpty) {
+			return true;
+		}
+		Vector<string> parts = side.split(":");
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string tok = parts[i];
+			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
+				IPv4Addr? v4 = IPv4Addr.tryParse(tok);
+				if (v4 == null) {
+					return false;
+				}
+				dst.push((u16(v4.a) << 8) | u16(v4.b));
+				dst.push((u16(v4.c) << 8) | u16(v4.d));
+				continue;
+			}
+			u16? val = IPv6Addr.parseHexGroup(tok);
+			if (val == null) {
+				return false;
+			}
+			dst.push(val);
+		}
+		return true;
+	}
+
+	/// Parses an RFC 4291 / RFC 5952 IPv6 address (including `::` compression and trailing embedded IPv4), or `null`.
+	public static IPv6Addr? tryParse(string text) {
+		if (text.isEmpty) {
+			return null;
+		}
+		i64 dbl = text.indexOf("::");
+		if (dbl >= 0) {
+			if (text.indexOf("::", dbl + 2) >= 0) {
+				return null;
+			}
+			string leftStr = text.slice(0, dbl);
+			string rightStr = text.slice(dbl + 2, text.length);
+			Vector<u16> left = Vector<u16>();
+			Vector<u16> right = Vector<u16>();
+			if (!IPv6Addr.appendHexGroups(leftStr, left, false) || !IPv6Addr.appendHexGroups(rightStr, right, true)) {
+				return null;
+			}
+			if (left.length + right.length >= IPV6_GROUPS) {
+				return null;
+			}
+			i64 rightStart = IPV6_GROUPS - right.length;
+			left.resize(IPV6_GROUPS, 0);
+			for (i64 i = 0; i < right.length; i += 1) {
+				left[rightStart + i] = right[i];
+			}
+			return IPv6Addr(left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7]);
+		}
+		Vector<u16> groups = Vector<u16>();
+		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != IPV6_GROUPS) {
+			return null;
+		}
+		return IPv6Addr(groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], groups[7]);
+	}
+
+	/// Parses an RFC 4291 / RFC 5952 IPv6 address, throwing `FormatError` if invalid.
+	public static IPv6Addr parse(string text) {
+		IPv6Addr? parsed = IPv6Addr.tryParse(text);
+		if (parsed == null) {
+			throw FormatError(f"invalid IPv6 address '{text}'");
+		}
+		return parsed;
+	}
+
+	/// Formats this IPv6 address in canonical RFC 5952 compressed lowercase form.
+	public string toString() {
+		i64 bestStart = -1;
+		i64 bestLen = 0;
+		i64 curStart = -1;
+		i64 curLen = 0;
+		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
+			if (self.group(i) == 0) {
+				if (curStart < 0) {
+					curStart = i;
+					curLen = 1;
+				} else {
+					curLen += 1;
+				}
+				if (curLen > bestLen) {
+					bestStart = curStart;
+					bestLen = curLen;
+				}
+			} else {
+				curStart = -1;
+				curLen = 0;
+			}
+		}
+		if (bestLen < 2) {
+			bestStart = -1;
+			bestLen = 0;
+		}
+		StringBuilder sb = StringBuilder();
+		i64 i = 0;
+		while (i < IPV6_GROUPS) {
+			if (i == bestStart) {
+				sb.append("::");
+				i += bestLen;
+				continue;
+			}
+			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
+				sb.append(":");
+			}
+			sb.append(formatHexTrimmed(u64(self.group(i))));
+			i += 1;
+		}
+		return sb.toString();
+	}
+
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		return Hash.combine(self.hiBits, self.loBits);
+	}
+}
+
+/// Tagged IP address carrying either an IPv4 or IPv6 host address.
+public enum IPAddr { V4(IPv4Addr addr), V6(IPv6Addr addr) }
+
+/// Parses an IPv4 or IPv6 literal into `IPAddr`, returning `null` if invalid.
+public IPAddr? tryParseIPAddr(string text) {
+	IPv4Addr? v4 = IPv4Addr.tryParse(text);
+	if (v4 != null) {
+		return IPAddr.V4(v4);
+	}
+	IPv6Addr? v6 = IPv6Addr.tryParse(text);
+	if (v6 != null) {
+		return IPAddr.V6(v6);
+	}
+	return null;
+}
+
+/// Parses an IPv4 or IPv6 literal into `IPAddr`, throwing `FormatError` if invalid.
+public IPAddr parseIPAddr(string text) {
+	IPAddr? parsed = tryParseIPAddr(text);
+	if (parsed == null) {
+		throw FormatError(f"invalid IP address '{text}'");
+	}
+	return parsed;
+}

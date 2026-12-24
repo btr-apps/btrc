@@ -1,10 +1,8 @@
-//! GpuSdfBackend: zero-alloc packed-color deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`).
-//!
-//! Renders to lightweight `RgbaFrame` (zero `Library.Image` dependency), scales SDF anti-aliasing
-//! feather width by `1.0 / backingScale`, resolves theme-aware Light/Dark/HighContrast `MaterialKind`
-//! tints via packed `u32` `themeColorRgba` / `materialTintRgba`, and draws in Z-sorted order.
+//! GpuSdfBackend: draws a user interface into an image, from the distance of each pixel to the outline of its boxes. It gives the
+//! same pixels everywhere, and allocates nothing while it draws.
 
 import Library.Core.Collections.Handle;
+import Library.Image.{Color, Image};
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
@@ -22,7 +20,7 @@ const f64 ALPHA_EPS = 0.001;
 const f64 TEXT_CLIP_MIN_COORD = -65536.0;
 const f64 MIN_TEXT_MAX_WIDTH = 4.0;
 
-/// Deterministic software/GPU SDF UI backend producing pixel-verifiable `RgbaFrame` snapshots.
+/// Deterministic software/GPU SDF UI backend producing pixel-verifiable snapshots.
 public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	/// Logical viewport width.
 	public i64 logicalWidth { get; private set; }
@@ -35,8 +33,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	public i64 height { get; private set; }
 	public ThemeMode themeMode { get; private set; }
 	/// What is drawn into: the caller's frame during a capture, and one unused pixel otherwise.
-	RgbaFrame surface;
-	RgbaFrame idleSurface;
+	Image surface;
+	Image idleSurface;
 	Map<Handle<View>, ControlKind> peerKinds;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
@@ -65,7 +63,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		self.width = pw;
 		self.height = ph;
 		self.themeMode = theme;
-		RgbaFrame unused = RgbaFrame.allocate(1, 1);
+		Image unused = Image.allocate(1, 1);
 		self.idleSurface = unused;
 		self.surface = unused;
 		self.peerKinds = Map<Handle<View>, ControlKind>();
@@ -154,76 +152,46 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Draws `count` pixels from `(x, y)` on that all are at the same `distance` from the outline of `box`.
-	@inline @realtime private void paint(RoundedBox box, i64 x, i64 y, i64 count, f64 distance, u32 fillRgba, u32 borderRgba, f64 opacity) {
-		u32 rgba = box.isBorder(distance) ? borderRgba : fillRgba;
-		blendRun(self.surface.memory, y * self.width + x, count, rgba, box.coverage(distance) * ((f64(rgbaA(rgba)) / 255.0) * opacity));
+	@inline @realtime private void paint(RoundedBox box, i64 x, i64 y, i64 count, f64 distance, Color fill, Color border, f64 opacity) {
+		self.surface.blendRun(x, y, count, box.isBorder(distance) ? border : fill, box.coverage(distance) * opacity);
 	}
 
 	/// Zero-allocation SDF rounded box rasterizer with `1.0 / backingScale` logical anti-aliasing feather.
-	@realtime private void drawRoundedRect(f64 x, f64 y, f64 w, f64 h, f64 radius, u32 fillRgba, u32 borderRgba, f64 borderW, f64 opacity) {
+	@realtime private void drawRoundedRect(f64 x, f64 y, f64 w, f64 h, f64 radius, Color fill, Color border, f64 borderW, f64 opacity) {
 		RoundedBox box = self.boxAt(x, y, w, h, radius, borderW);
 		for (i64 py = box.top; py < box.bottom; py += 1) {
 			BoxRow row = box.rowAt(py);
 			for (i64 px = row.start; px < row.runStart; px += 1) {
-				self.paint(box, px, py, 1, box.distanceAt(px, row.below), fillRgba, borderRgba, opacity);
+				self.paint(box, px, py, 1, box.distanceAt(px, row.below), fill, border, opacity);
 			}
-			self.paint(box, row.runStart, py, row.runEnd - row.runStart, row.distance, fillRgba, borderRgba, opacity);
+			self.paint(box, row.runStart, py, row.runEnd - row.runStart, row.distance, fill, border, opacity);
 			for (i64 px = row.runEnd; px < row.end; px += 1) {
-				self.paint(box, px, py, 1, box.distanceAt(px, row.below), fillRgba, borderRgba, opacity);
+				self.paint(box, px, py, 1, box.distanceAt(px, row.below), fill, border, opacity);
 			}
 		}
 	}
 
-	/// Zero-allocation rounded-corner bilinear `RgbaFrame` pixel blitter (`@realtime`).
-	@realtime private void blitImage(RgbaFrame img, f64 x, f64 y, f64 w, f64 h, f64 radius, u32 borderRgba, f64 borderW, f64 opacity) {
+	/// Draws `image` stretched over a rounded box, mixing its pixels where the two sizes differ.
+	@realtime private void blitImage(Image image, f64 x, f64 y, f64 w, f64 h, f64 radius, Color border, f64 borderW, f64 opacity) {
 		RoundedBox box = self.boxAt(x, y, w, h, radius, borderW);
-		i64 sw = img.width;
-		i64 sh = img.height;
+		f64 across = f64(image.width) / w;
+		f64 down = f64(image.height) / h;
 		for (i64 py = box.top; py < box.bottom; py += 1) {
 			BoxRow row = box.rowAt(py);
-			f64 v = Math.clamp(((f64(py) + 0.5) / self.backingScale - y) / h, 0.0, 1.0);
-			f64 fy = v * f64(sh) - 0.5;
-			i64 sy0 = Math.clamp(i64(Math.floor(fy)), 0, sh - 1);
-			i64 sy1 = Math.min(sy0 + 1, sh - 1);
-			f64 ty = Math.clamp(fy - f64(sy0), 0.0, 1.0);
-			f64 ity = 1.0 - ty;
+			f64 v = ((f64(py) + 0.5) / self.backingScale - y) * down;
 			for (i64 px = row.start; px < row.end; px += 1) {
 				f64 distance = px >= row.runStart && px < row.runEnd ? row.distance : box.distanceAt(px, row.below);
 				if (box.isBorder(distance)) {
-					self.paint(box, px, py, 1, distance, borderRgba, borderRgba, opacity);
-					continue;
-				}
-				f64 u = Math.clamp(((f64(px) + 0.5) / self.backingScale - x) / w, 0.0, 1.0);
-				f64 fx = u * f64(sw) - 0.5;
-				i64 sx0 = Math.clamp(i64(Math.floor(fx)), 0, sw - 1);
-				i64 sx1 = Math.min(sx0 + 1, sw - 1);
-				f64 tx = Math.clamp(fx - f64(sx0), 0.0, 1.0);
-				f64 itx = 1.0 - tx;
-				f64 w00 = itx * ity;
-				f64 w10 = tx * ity;
-				f64 w01 = itx * ty;
-				f64 w11 = tx * ty;
-				u32 c00 = img.pixelRgba(sx0, sy0);
-				u32 c10 = img.pixelRgba(sx1, sy0);
-				u32 c01 = img.pixelRgba(sx0, sy1);
-				u32 c11 = img.pixelRgba(sx1, sy1);
-				f64 wa00 = w00 * f64(rgbaA(c00));
-				f64 wa10 = w10 * f64(rgbaA(c10));
-				f64 wa01 = w01 * f64(rgbaA(c01));
-				f64 wa11 = w11 * f64(rgbaA(c11));
-				f64 aSum = wa00 + wa10 + wa01 + wa11;
-				if (aSum > ALPHA_EPS) {
-					u8 r = u8(Math.clamp(i64(Math.round((f64(rgbaR(c00)) * wa00 + f64(rgbaR(c10)) * wa10 + f64(rgbaR(c01)) * wa01 + f64(rgbaR(c11)) * wa11) / aSum)), 0, 255));
-					u8 g = u8(Math.clamp(i64(Math.round((f64(rgbaG(c00)) * wa00 + f64(rgbaG(c10)) * wa10 + f64(rgbaG(c01)) * wa01 + f64(rgbaG(c11)) * wa11) / aSum)), 0, 255));
-					u8 b = u8(Math.clamp(i64(Math.round((f64(rgbaB(c00)) * wa00 + f64(rgbaB(c10)) * wa10 + f64(rgbaB(c01)) * wa01 + f64(rgbaB(c11)) * wa11) / aSum)), 0, 255));
-					u32 sampled = (u32(r) << 24) | (u32(g) << 16) | (u32(b) << 8) | 0xFF;
-					blendRun(self.surface.memory, py * self.width + px, 1, sampled, (aSum / 255.0) * opacity * box.coverage(distance));
+					self.paint(box, px, py, 1, distance, border, border, opacity);
+				} else {
+					f32x4 seen = image.sampleAt(((f64(px) + 0.5) / self.backingScale - x) * across, v);
+					self.surface.blendRun(px, py, 1, Color.of(f32x4(seen.r, seen.g, seen.b, 1.0)), f64(seen.a) * opacity * box.coverage(distance));
 				}
 			}
 		}
 	}
 
-	private void drawText(string text, f64 x, f64 y, f64 maxW, u32 inkRgba, f64 opacity) {
+	private void drawText(string text, f64 x, f64 y, f64 maxW, Color ink, f64 opacity) {
 		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(maxW) || !Math.isFinite(opacity) || maxW <= MIN_TEXT_MAX_WIDTH || opacity <= ALPHA_EPS) {
 			return;
 		}
@@ -237,13 +205,13 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		if (!Math.isFinite(sx) || !Math.isFinite(sy) || !Math.isFinite(endX) || sx >= fw || endX <= 0.0 || sy >= fh || sy + f64(BITMAP_FONT_HEIGHT * pixScale) <= 0.0 || sx < TEXT_CLIP_MIN_COORD || sy < TEXT_CLIP_MIN_COORD) {
 			return;
 		}
-		f64 a = Math.clamp((f64(rgbaA(inkRgba)) / 255.0) * opacity, 0.0, 1.0);
-		u32 effRgba = (inkRgba & 0xFFFFFF00) | u32(Math.clamp(i64(Math.round(a * 255.0)), 0, 255));
+		f64 a = Math.clamp(f64(ink.a) / 255.0 * opacity, 0.0, 1.0);
+		Color shown = ink.withAlpha(u8(Math.clamp(i64(Math.round(a * 255.0)), 0, 255)));
 		i64 cursorX = i64(Math.round(sx));
 		i64 baseY = i64(Math.round(sy));
 		i64 maxX = i64(Math.floor(Math.clamp(endX, 0.0, fw)));
 		i64 cx1 = Math.min(self.clipX1, maxX);
-		BitmapFont.drawText5x7(self.surface, cursorX, baseY, text, effRgba, pixScale, self.clipX0, self.clipY0, cx1, self.clipY1);
+		BitmapFont.drawText5x7(self.surface, cursorX, baseY, text, shown, pixScale, self.clipX0, self.clipY0, cx1, self.clipY1);
 	}
 
 	private void renderNode(ViewTree tree, Handle<View> handle, f64 x, f64 y, f64 w, f64 h) {
@@ -252,34 +220,34 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		if (!tree.isEnabled(handle)) {
 			op *= 0.5;
 		}
-		u32 surf = themeColorRgba(self.themeMode, Ink.Surface);
-		u32 elev = themeColorRgba(self.themeMode, Ink.Elevated);
-		u32 canv = themeColorRgba(self.themeMode, Ink.Canvas);
-		u32 ink = themeColorRgba(self.themeMode, Ink.TextPrimary);
-		u32 acc = themeColorRgba(self.themeMode, Ink.Accent);
-		u32 accInk = themeColorRgba(self.themeMode, Ink.AccentForeground);
-		u32 bdr = themeColorRgba(self.themeMode, Ink.Border);
-		u32? customBg = tree.backgroundOf(handle);
-		u32? customFg = tree.foregroundOf(handle);
-		u32? customBdr = tree.borderColorOf(handle);
-		u32 fgColor = customFg || ink;
-		u32 borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
+		Color surf = themeColor(self.themeMode, Ink.Surface);
+		Color elev = themeColor(self.themeMode, Ink.Elevated);
+		Color canv = themeColor(self.themeMode, Ink.Canvas);
+		Color ink = themeColor(self.themeMode, Ink.TextPrimary);
+		Color acc = themeColor(self.themeMode, Ink.Accent);
+		Color accInk = themeColor(self.themeMode, Ink.AccentForeground);
+		Color bdr = themeColor(self.themeMode, Ink.Border);
+		Color? customBg = tree.backgroundOf(handle);
+		Color? customFg = tree.foregroundOf(handle);
+		Color? customBdr = tree.borderColorOf(handle);
+		Color fgColor = customFg || ink;
+		Color borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
 		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
 		f64 rad = tree.cornerRadiusOf(handle);
 		f64 inset = textInsetOf(kind);
 		MaterialKind mat = tree.materialOf(handle);
 
 		if (kind == ControlKind.Window) {
-			u32 bg = customBg || canv;
+			Color bg = customBg || canv;
 			self.drawRoundedRect(x, y, w, h, 0.0, bg, borderColor, 0.0, op);
 		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
-			u32 matBase = mat != MaterialKind.None ? materialTintRgba(self.themeMode, mat) : (kind == ControlKind.Surface ? surf : elev);
-			u32 fill = customBg || matBase;
-			u32 matBdr = mat != MaterialKind.None ? materialBorderRgba(self.themeMode, mat) : borderColor;
+			Color matBase = mat != MaterialKind.None ? materialTint(self.themeMode, mat) : (kind == ControlKind.Surface ? surf : elev);
+			Color fill = customBg || matBase;
+			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
 			self.drawRoundedRect(x, y, w, h, rad, fill, matBdr, Math.max(1.0, borderW), op);
 		} else if (kind == ControlKind.Button) {
-			u32 btnBg = customBg || acc;
-			u32 btnInk = customFg || accInk;
+			Color btnBg = customBg || acc;
+			Color btnInk = customFg || accInk;
 			self.drawRoundedRect(x, y, w, h, rad, btnBg, borderColor, borderW, op);
 			string lbl = tree.titleOf(handle);
 			if (lbl.isEmpty) {
@@ -288,7 +256,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			self.drawText(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
-			u32 track = on ? acc : elev;
+			Color track = on ? acc : elev;
 			self.drawRoundedRect(x, y, w, h, h * 0.5, track, borderColor, 1.0, op);
 			f64 knobSz = Math.max(4.0, h - 6.0);
 			f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
@@ -320,7 +288,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
 			self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
-			u32 fieldBg = customBg || elev;
+			Color fieldBg = customBg || elev;
 			self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
 			string valTxt = tree.textOf(handle);
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
@@ -335,21 +303,21 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			}
 			self.drawText(txt, x + inset, y + Math.max(1.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
 		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
-			RgbaFrame? attachedImg = tree.imageOf(handle);
+			Image? attachedImg = tree.imageOf(handle);
 			if (attachedImg != null) {
 				self.blitImage(attachedImg, x, y, w, h, rad, borderColor, borderW, op);
 			} else {
-				u32 cBg = customBg || surf;
+				Color cBg = customBg || surf;
 				self.drawRoundedRect(x, y, w, h, rad, cBg, borderColor, Math.max(1.0, borderW), op);
 			}
 		} else if (kind == ControlKind.WebView) {
-			u32 cBg = customBg || surf;
+			Color cBg = customBg || surf;
 			self.drawRoundedRect(x, y, w, h, rad, cBg, borderColor, Math.max(1.0, borderW), op);
 		} else {
 			if (customBg != null) {
 				self.drawRoundedRect(x, y, w, h, rad, customBg, borderColor, borderW, op);
 			} else if (mat != MaterialKind.None) {
-				self.drawRoundedRect(x, y, w, h, rad, materialTintRgba(self.themeMode, mat), materialBorderRgba(self.themeMode, mat), Math.max(1.0, borderW), op);
+				self.drawRoundedRect(x, y, w, h, rad, materialTint(self.themeMode, mat), materialBorder(self.themeMode, mat), Math.max(1.0, borderW), op);
 			}
 		}
 	}
@@ -357,8 +325,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	/// Draws the bound `ViewTree` into `into`, in the paint order of its `LayoutFrame`.
 	public void captureFrame(FrameBuffer into) {
 		into.resize(self.width, self.height, self.backingScale);
-		self.surface = into.frame;
-		self.surface.clearRgba(themeColorRgba(self.themeMode, Ink.Canvas));
+		self.surface = into.surface;
+		self.surface.fillRect(0, 0, self.width, self.height, themeColor(self.themeMode, Ink.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {

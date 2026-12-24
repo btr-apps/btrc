@@ -328,8 +328,9 @@ def format_source(source: str, loaded: Language) -> str:
                 p_idx += 1
                 continue
             # Inline repeating sequence (possibly with separator or group literals). A list keeps the lines of
-            # its items where the source has a line break after the literal that opens it. Arguments don't.
-            rows = (p_idx == 1 or parts[p_idx - 1] == (LITERAL, "{")) and sep is not None and count > 0 and starts_line(pos)
+            # its items where the source has a line break after the bracket that opens it.
+            rows = (sep is not None and count > 0 and starts_line(pos)
+                    and tokens.kinds[pos - 1] == SYMBOL and tokens.text(pos - 1) != sep)
             if rows:
                 ind_after[pos - 1] = ind_after.get(pos - 1, 0) + 1
             for item_i in range(count):

@@ -122,9 +122,9 @@ class TaskThread {
 		IError thrown = self.takeError();
 		try {
 			string name = string.literal(self.startedIn, length);
-			string.printError(f"unhandled error in a task that '{name}' started: {thrown.message()}");
+			Console.printError(f"unhandled error in a task that '{name}' started: {thrown.message()}");
 		} catch (IError ignored) {
-			string.printError("unhandled error in a task, and an error in its message()");
+			Console.printError("unhandled error in a task, and an error in its message()");
 		}
 	}
 

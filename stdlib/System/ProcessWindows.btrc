@@ -182,7 +182,7 @@ bool isWinFile(string path) {
 string? winProgramAt(string path, bool isExact) {
 	Vector<string> extensions = [".com", ".exe", ".bat", ".cmd"];
 	for extension in extensions {
-		if (path.length > extension.length && path.slice(path.length - extension.length, path.length).toLowerAscii() == extension && isWinFile(path)) {
+		if (path.length > extension.length && path.slice(path.length - extension.length, path.length).toLowerASCII() == extension && isWinFile(path)) {
 			return path;
 		}
 	}

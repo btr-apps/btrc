@@ -2,7 +2,7 @@
 
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
-import Library.UI.PixelSurface;
+import Library.Image.Image;
 import Library.UI.ThemeCatalog;
 
 /// What a shape is.
@@ -45,7 +45,7 @@ public class Canvas {
 	/// The texts of the shapes. For a backend.
 	public const Vector<string> texts;
 	/// The pictures of the shapes. For a backend.
-	public const Vector<RgbaFrame> pictures;
+	public const Vector<Image> pictures;
 	/// The samples of the shapes. For a backend.
 	public const Vector<MemoryRange<f32>> waves;
 	State<Size> size;
@@ -94,7 +94,7 @@ public class Canvas {
 	}
 
 	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes.
-	public void picture(RgbaFrame picture, Rect area) {
+	public void picture(Image picture, Rect area) {
 		self.pictures.push(picture);
 		self.shapes.push(Shape(ShapeKind.Picture, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), content = self.pictures.length - 1));
 	}

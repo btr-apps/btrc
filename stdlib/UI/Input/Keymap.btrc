@@ -2,7 +2,7 @@
 //! and keyboard shortcut routing to `Commands`.
 
 import Library.Commands.Commands;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -36,10 +36,10 @@ public struct KeyName {
 	static KeyName read(string text, i64 start, i64 end) {
 		i64 first = start;
 		i64 last = end;
-		while (first < last && Ascii.isSpace(text.byteAt(first))) {
+		while (first < last && ASCII.isSpace(text.byteAt(first))) {
 			first += 1;
 		}
-		while (last > first && Ascii.isSpace(text.byteAt(last - 1))) {
+		while (last > first && ASCII.isSpace(text.byteAt(last - 1))) {
 			last -= 1;
 		}
 		u64 high = 0;
@@ -47,7 +47,7 @@ public struct KeyName {
 		if (last - first <= KEY_NAME_BYTES) {
 			for (i64 i = first; i < last; i += 1) {
 				high = (high << 8) | (low >> 56);
-				low = (low << 8) | u64(Ascii.toLowerByte(text.byteAt(i)));
+				low = (low << 8) | u64(ASCII.toLowerByte(text.byteAt(i)));
 			}
 		}
 		return KeyName(high, low);
@@ -79,10 +79,6 @@ public struct KeyName {
 				made.appendByte(byte);
 			}
 		}
-	}
-
-	@inline @realtime public bool operator ==(KeyName other) {
-		return self.high == other.high && self.low == other.low;
 	}
 }
 
@@ -187,18 +183,13 @@ public struct KeyChord {
 		if ((held & MODIFIER_META) != 0) {
 			sb.append(isApple ? "Cmd+" : "Meta+");
 		}
-		sb.append(self.key.toUpperAscii());
+		sb.append(self.key.toUpperASCII());
 		return sb.toString();
 	}
 
 	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.
 	@inline @realtime public bool matches(KeyChord other, bool isApple) {
 		return self.name == other.name && self.heldOn(isApple) == other.heldOn(isApple);
-	}
-
-	/// Whether both have the same key and the same modifiers, where `Primary+` equals only itself.
-	@inline @realtime public bool operator ==(KeyChord other) {
-		return self.name == other.name && self.modifiers == other.modifiers;
 	}
 }
 
