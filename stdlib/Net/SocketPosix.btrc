@@ -44,7 +44,7 @@ SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 /// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
-class PosixRawSocket {
+class PlatformRawSocket {
 	private FileDescriptor fd;
 	/// Whether the last read took all there was, so that the next one waits before it asks.
 	private bool drained = false;
@@ -54,35 +54,35 @@ class PosixRawSocket {
 	/// The one entry of `waiting`, kept because asking for it the first time allocates.
 	private NetPollFd awaited;
 
-	PosixRawSocket(@closes FileDescriptor fd) {
+	PlatformRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
 		NetPollFdArray waiting = NetPollFdArray(1);
 		self.waiting = waiting;
 		self.awaited = waiting.at(0);
 	}
 
-	~PosixRawSocket() {
+	~PlatformRawSocket() {
 		self.fd.close();
 	}
 
-	private static PosixRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
+	private static PlatformRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
 		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
 		try {
-			return PosixRawSocket.adopt(socket(domain, sockType, protocol));
+			return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
 	}
 
-	private static PosixRawSocket adopt(i32 rawFd) {
+	private static PlatformRawSocket adopt(i32 rawFd) {
 		FileDescriptor fd = FileDescriptor(rawFd);
-		PosixRawSocket? holder = PosixRawSocket(fd);
+		PlatformRawSocket? holder = PlatformRawSocket(fd);
 		try {
 			try {
 				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
 			} catch (IError ignored) {}
 			fcntl(rawFd, i32(F_SETFL()), fcntl(rawFd, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
-			PosixRawSocket sock = holder;
+			PlatformRawSocket sock = holder;
 			holder = null;
 			return sock;
 		} catch (PlatformError e) {
@@ -173,8 +173,8 @@ class PosixRawSocket {
 	}
 
 	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
-	static PosixRawSocket startConnect(SocketAddr addr) {
-		PosixRawSocket? holder = PosixRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	static PlatformRawSocket startConnect(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
@@ -187,7 +187,7 @@ class PosixRawSocket {
 					throw e;
 				}
 			}
-			PosixRawSocket sock = holder;
+			PlatformRawSocket sock = holder;
 			holder = null;
 			return sock;
 		} catch (PlatformError e) {
@@ -217,8 +217,8 @@ class PosixRawSocket {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
-	static PosixRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
-		PosixRawSocket? holder = PosixRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
@@ -227,7 +227,7 @@ class PosixRawSocket {
 			holder.setReuseAddr(true);
 			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
 			listen(holder.rawFd(), backlog);
-			PosixRawSocket sock = holder;
+			PlatformRawSocket sock = holder;
 			holder = null;
 			return sock;
 		} catch (PlatformError e) {
@@ -238,14 +238,14 @@ class PosixRawSocket {
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
-	static PosixRawSocket bindUdp(SocketAddr addr) {
-		PosixRawSocket? holder = PosixRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+	static PlatformRawSocket bindUdp(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
 			bind(holder.rawFd(), encodePosixSockAddr(addr), posixSockAddrLength(addr));
-			PosixRawSocket sock = holder;
+			PlatformRawSocket sock = holder;
 			holder = null;
 			return sock;
 		} catch (PlatformError e) {
@@ -262,24 +262,24 @@ class PosixRawSocket {
 	}
 
 	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
-	PosixRawSocket accept() {
+	PlatformRawSocket accept() {
 		while (true) {
 			i32 clientFd = -1;
 			try {
 				clientFd = accept(self.rawFd(), null, null);
 			} catch (PlatformError e) {
-				if (!PosixRawSocket.lostBeforeAccept(e.code)) {
+				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
 					self.waitToRetry(e, i16(POLLIN()), null, "TcpListener.accept");
 				}
 				continue;
 			}
-			PosixRawSocket? holder = PosixRawSocket.adopt(clientFd);
+			PlatformRawSocket? holder = PlatformRawSocket.adopt(clientFd);
 			try {
 				if (holder == null) {
 					throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
 				}
 				posixConfigureSocketNoSigpipe(holder.rawFd(), true);
-				PosixRawSocket clientSock = holder;
+				PlatformRawSocket clientSock = holder;
 				holder = null;
 				return clientSock;
 			} catch (PlatformError e) {
@@ -421,12 +421,12 @@ class PosixRawSocket {
 }
 
 /// Waits for several connections at once.
-class PosixConnectPoll {
+class PlatformConnectPoll {
 	private NetPollFdArray all;
 	private i64 count = 0;
 
 	/// For `most` connections at most.
-	PosixConnectPoll(i64 most) {
+	PlatformConnectPoll(i64 most) {
 		self.all = NetPollFdArray(most);
 	}
 
@@ -434,7 +434,7 @@ class PosixConnectPoll {
 		self.count = 0;
 	}
 
-	void add(PosixRawSocket sock) {
+	void add(PlatformRawSocket sock) {
 		NetPollFd next = self.all.at(self.count);
 		next.setFd(sock.rawFd());
 		next.setEvents(i16(POLLOUT()));

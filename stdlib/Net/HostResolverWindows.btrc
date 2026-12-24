@@ -1,7 +1,7 @@
 //! HostResolverWindows: name lookup through Winsock.
 
 import Library.Net.HostLookup;
-import Library.Net.SocketWindows;
+import Library.Net.NetSocketBackend;
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 HostAddresses osResolveHost(string host) {

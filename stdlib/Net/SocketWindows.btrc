@@ -79,7 +79,7 @@ SystemError winSocketError(i32 code, string op, string target = "") {
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 HostAddresses windowsResolveHost(string host) {
-	WindowsRawSocket.startWinsock();
+	PlatformRawSocket.startWinsock();
 	try {
 		// One socket type, so the resolver lists each address once.
 		WinAddrInfo hints = WinAddrInfo();
@@ -121,7 +121,7 @@ HostAddresses windowsResolveHost(string host) {
 /// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
 ///
 /// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
-class WindowsRawSocket {
+class PlatformRawSocket {
 	private Socket sock;
 	private bool closed = false;
 	private bool wsaActive;
@@ -133,7 +133,7 @@ class WindowsRawSocket {
 	/// The one entry of `waiting`, kept because asking for it the first time allocates.
 	private WinPollFd awaited;
 
-	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
+	PlatformRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
 		self.wsaActive = wsaActive;
 		WinPollFdArray waiting = WinPollFdArray(1);
@@ -150,7 +150,7 @@ class WindowsRawSocket {
 		}
 	}
 
-	~WindowsRawSocket() {
+	~PlatformRawSocket() {
 		if (!self.closed) {
 			self.closed = true;
 			self.sock.close();
@@ -168,14 +168,14 @@ class WindowsRawSocket {
 	}
 
 	/// Takes a new socket and one `WSAStartup` reference, and closes both again if the socket can't be made non-blocking.
-	private static WindowsRawSocket adopt(@closes Socket raw) {
-		WindowsRawSocket? holder = WindowsRawSocket(raw, true);
+	private static PlatformRawSocket adopt(@closes Socket raw) {
+		PlatformRawSocket? holder = PlatformRawSocket(raw, true);
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
 			}
 			var (_, _) = ioctlsocket(holder.sock, WIN_FIONBIO, 1);
-			WindowsRawSocket sock = holder;
+			PlatformRawSocket sock = holder;
 			holder = null;
 			return sock;
 		} catch (PlatformError e) {
@@ -185,11 +185,11 @@ class WindowsRawSocket {
 		}
 	}
 
-	private static WindowsRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
-		WindowsRawSocket.startWinsock();
+	private static PlatformRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
+		PlatformRawSocket.startWinsock();
 		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
 		try {
-			return WindowsRawSocket.adopt(socket(domain, sockType, protocol));
+			return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
 		} catch (PlatformError e) {
 			try {
 				WSACleanup();
@@ -266,8 +266,8 @@ class WindowsRawSocket {
 	}
 
 	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
-	static WindowsRawSocket startConnect(SocketAddr addr) {
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	static PlatformRawSocket startConnect(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
@@ -279,7 +279,7 @@ class WindowsRawSocket {
 					throw e;
 				}
 			}
-			WindowsRawSocket s = holder;
+			PlatformRawSocket s = holder;
 			holder = null;
 			return s;
 		} catch (PlatformError e) {
@@ -308,8 +308,8 @@ class WindowsRawSocket {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr`.
-	static WindowsRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
@@ -317,7 +317,7 @@ class WindowsRawSocket {
 			// Do not set SO_REUSEADDR on Windows listeners (permits port hijacking by other processes).
 			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
 			listen(holder.sock, backlog);
-			WindowsRawSocket s = holder;
+			PlatformRawSocket s = holder;
 			holder = null;
 			return s;
 		} catch (PlatformError e) {
@@ -328,8 +328,8 @@ class WindowsRawSocket {
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
-	static WindowsRawSocket bindUdp(SocketAddr addr) {
-		WindowsRawSocket? holder = WindowsRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+	static PlatformRawSocket bindUdp(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
@@ -337,7 +337,7 @@ class WindowsRawSocket {
 			// Otherwise a datagram that nobody took makes the next receive fail, although others may have sent something.
 			var (_, _) = ioctlsocket(holder.sock, WIN_UDP_CONNRESET, 0);
 			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
-			WindowsRawSocket s = holder;
+			PlatformRawSocket s = holder;
 			holder = null;
 			return s;
 		} catch (PlatformError e) {
@@ -348,17 +348,17 @@ class WindowsRawSocket {
 	}
 
 	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
-	WindowsRawSocket accept() {
+	PlatformRawSocket accept() {
 		while (true) {
 			try {
 				Socket client = accept(self.sock, null, null);
 				try {
-					WindowsRawSocket.startWinsock();
+					PlatformRawSocket.startWinsock();
 				} catch (IError err) {
 					client.close();
 					throw err;
 				}
-				return WindowsRawSocket.adopt(client);
+				return PlatformRawSocket.adopt(client);
 			} catch (PlatformError e) {
 				if (e.code != i32(WSAECONNRESET())) {
 					self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
@@ -512,12 +512,12 @@ class WindowsRawSocket {
 }
 
 /// Waits for several connections at once.
-class WindowsConnectPoll {
+class PlatformConnectPoll {
 	private WinPollFdArray all;
 	private i64 count = 0;
 
 	/// For `most` connections at most.
-	WindowsConnectPoll(i64 most) {
+	PlatformConnectPoll(i64 most) {
 		self.all = WinPollFdArray(most);
 	}
 
@@ -525,7 +525,7 @@ class WindowsConnectPoll {
 		self.count = 0;
 	}
 
-	void add(WindowsRawSocket sock) {
+	void add(PlatformRawSocket sock) {
 		WinPollFd next = self.all.at(self.count);
 		next.setFd(sock.rawSocketId());
 		next.setEvents(i16(POLLOUT()));

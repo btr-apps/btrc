@@ -3,22 +3,22 @@
 [[platform.modules]]
 module = "Library.Net.NetSocketBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
-file = "NetSocketBackendPosix.btrc"
+file = "SocketPosix.btrc"
 
 [[platform.modules]]
 module = "Library.Net.NetSocketBackend"
 os = ["windows"]
-file = "NetSocketBackendWindows.btrc"
+file = "SocketWindows.btrc"
 
 [[platform.modules]]
 module = "Library.Net.HttpTransportBackend"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
-file = "HttpTransportBackendNative.btrc"
+file = "HttpTransportNative.btrc"
 
 [[platform.modules]]
 module = "Library.Net.HttpTransportBackend"
 os = ["web"]
-file = "HttpTransportBackendWeb.btrc"
+file = "HttpTransportWeb.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
@@ -95,26 +95,11 @@ modules = [
 	"TlsRecord.btrc",
 	"Tls.btrc",
 	"TlsServer.btrc",
-	"HttpTransportNative.btrc",
-]
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android"]
-modules = [
-	"SocketPosix.btrc",
-	"PosixUnixSocket.btrc",
 ]
 
 [[platform.modules]]
 os = ["windows"]
-modules = [
-	"SocketWindows.btrc",
-	"ChainVerifierWindows.btrc",
-]
-
-[[platform.modules]]
-os = ["web"]
-modules = ["HttpTransportWeb.btrc"]
+modules = ["ChainVerifierWindows.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]

@@ -1,9 +1,0 @@
-//! HttpTransportBackendNative: `HttpTransportNative` under the name that `HttpClient` uses on every system.
-
-import Library.Net.HttpTransportNative;
-
-class PlatformHttpTransportSession extends NativeHttpTransportSession {
-	PlatformHttpTransportSession() {
-		super();
-	}
-}

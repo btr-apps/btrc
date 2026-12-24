@@ -11,10 +11,10 @@ import Library.Net.TrustStore;
 import Library.Net.Url;
 
 /// Per-`HttpClient` native transport session, sharing the parsed OS trust store across its requests.
-public class NativeHttpTransportSession {
+class PlatformHttpTransportSession {
 	private SystemTrustCache systemTrust = SystemTrustCache();
 
-	public NativeHttpTransportSession() {}
+	PlatformHttpTransportSession() {}
 
 	private TlsConfig tlsConfig(string host, HttpClientConfig config, bool showsIdentity) {
 		TlsConfig tls = TlsConfig(host);
@@ -35,12 +35,12 @@ public class NativeHttpTransportSession {
 	}
 
 	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	public HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
+	HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
 		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, config);
 		// Whatever can't work with this configuration fails before anything is sent.
 		TlsConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
-		TcpStream tcp = NativeHttpTransportSession.connect(url.host, port, config, deadlineNs);
-		HttpResponse response = tlsConfig == null ? NativeHttpTransportSession.overTcp(tcp, method, wireRequest, config, deadlineNs) : NativeHttpTransportSession.overTls(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
+		TcpStream tcp = PlatformHttpTransportSession.connect(url.host, port, config, deadlineNs);
+		HttpResponse response = tlsConfig == null ? PlatformHttpTransportSession.overTcp(tcp, method, wireRequest, config, deadlineNs) : PlatformHttpTransportSession.overTls(tcp, tlsConfig, url.host, method, wireRequest, config, deadlineNs);
 		return addedAcceptEncoding ? HttpFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
 	}
 
