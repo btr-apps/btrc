@@ -918,6 +918,28 @@ class Constants(Interop):
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 
 
+class Globals(Interop):
+    """A variable that C can change is read each time, and `"out"` holds where a header says _Nullable."""
+
+    HEADER = (
+        "#include <stdint.h>\n#ifndef __clang__\n#define _Nullable\n#endif\nstruct time { int32_t seconds; };\n"
+        "typedef uint32_t port_t;\nextern port_t own_port;\nport_t own_port = 7;\n"
+        "static inline void change(struct time *_Nullable left) { own_port += 1; if (left) left->seconds = 5; }\n")
+
+    @unittest.expectedFailure  # E0144: symbol 'own_port' not found in declared headers/sources
+    def test_a_variable_is_read_each_time(self):
+        self.prints(["7", "8"], 'symbols = ["own_port", "change"]\n[native.bindings.overrides.change]\n'
+                    'parameters = { left = "null" }\n', self.HEADER,
+                    "void main() {\n\tConsole.print(own_port());\n\tchange();\n\tConsole.print(own_port());\n}\n")
+
+    @unittest.expectedFailure  # E0144: nullable by-value pointer 'left' of 'change' is not supported
+    def test_out_gives_a_record_that_c_need_not_fill(self):
+        self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n'
+                    '[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\nby-value = true\n'
+                    'fields = [{ name = "seconds", type = "i32", c-type = "int32_t" }]\n', self.HEADER,
+                    "void main() {\n\tConsole.print(change().seconds);\n}\n")
+
+
 class Output(Interop):
     def test_an_error_text_comes_after_what_was_printed_before(self):
         result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
