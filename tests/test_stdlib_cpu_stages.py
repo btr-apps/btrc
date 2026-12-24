@@ -70,8 +70,8 @@ f32x4 faded(f32x4 color, Vertex at) {
 	return color;
 }
 
-/// Reads one element behind the end.
-@gpu(vertex) public f32x4 past(@vertexInput(instance) f32x4 point) {
+/// The instances are the elements of the buffer.
+@gpu(vertex) public f32x4 each(@vertexInput(instance) f32x4 point) {
 	return point;
 }
 """.replace(" + Gpu.instances()", "")
@@ -81,13 +81,13 @@ MAIN = """
 import Library.GPU.{Formats, PipelineState, Resources, ShaderModule};
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
-import Library.Core.Gpu.GpuArguments;
 import Stages.Shaders;
 
 const i32 SIDE = 64;
 const u32 TARGET = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
 
-/// What the draws read: a square as a strip, two sprites, and a texture with two layers of four levels.
+/// What the draws read: a square as a strip, two sprites, and a texture with two layers of four levels. The first sprite
+/// shows it as large as it is, and the second one smaller, between two levels.
 class Scene {
 	GpuDevice device;
 	ShaderCalls shaders;
@@ -101,7 +101,7 @@ class Scene {
 		self.shaders = ShaderCalls(device);
 		self.points = device.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
 		self.sprites = device.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
-		self.pages = device.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 4, 2);
+		self.pages = device.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 4, 2);
 		self.smooth = device.createSampler();
 		self.fill();
 	}
@@ -122,11 +122,11 @@ class Scene {
 	private void fill() {
 		self.floats(self.points, [-1.0, 1.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, -1.0, 1.0, 1.0]);
 		self.floats(self.sprites, [-0.5, 0.0, 0.5, 9.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.25, 0.375, 9.0, 1.0, 0.5, 0.25, 1.0]);
-		GpuBuffer rows = self.device.createBuffer(2048, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		GpuBuffer rows = self.device.createBuffer(8192, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
 		try {
 			for (i32 layer = 0; layer < 2; layer += 1) {
 				for (i32 mip = 0; mip < 4; mip += 1) {
-					self.fillLevel(rows, layer, mip, 8 >> mip);
+					self.fillLevel(rows, layer, mip, 32 >> mip);
 				}
 			}
 		} finally {
@@ -136,7 +136,7 @@ class Scene {
 
 	/// Red grows to the right, green is the level, and blue the layer.
 	private void fillLevel(GpuBuffer rows, i32 layer, i32 mip, i32 side) {
-		MemoryRange<u8> texels = MemoryRange.allocate<u8>(2048);
+		MemoryRange<u8> texels = MemoryRange.allocate<u8>(8192);
 		for (i64 y = 0; y < i64(side); y += 1) {
 			for (i64 x = 0; x < i64(side); x += 1) {
 				texels[y * 256 + x * 4] = u8((x * 2 + 1) * 127 / i64(side));
@@ -234,7 +234,7 @@ void main() {
 		try {
 			show(scene);
 			try {
-				scene.drawn(Gpu.call(past, GpuArguments.buffer(scene.points.id, 32)), Gpu.call(plain, f32x4(1.0)), GpuFormat.RGBA8Unorm, 3, 3);
+				scene.drawn(Gpu.call(each, scene.points.argument()), Gpu.call(plain, f32x4(1.0)), GpuFormat.RGBA8Unorm, 3, 5);
 			} catch (IError e) {
 				Console.print(e.message());
 			}
