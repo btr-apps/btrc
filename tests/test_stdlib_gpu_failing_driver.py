@@ -607,16 +607,13 @@ void main() {
         quiet = [run for run in self.runs if not run.error and not run.later]
         self.assertEqual({(run.operation, run.function) for run in quiet}, {("close while busy", "MTLCommandBuffer_commit")})
 
-    # Today: a command buffer that the GPU gave up is "<Metal's reason> failed (5)", and a read says only which call it was.
-    @unittest.expectedFailure
     def test_errors_say_what_happened(self):
         found = {(run.operation, run.function): run.error or run.later for run in reversed(self.runs) if run.kind == "fails"}
         for (operation, function), error in METAL_ERRORS.items():
             with self.subTest(operation=operation, function=function):
                 self.assertEqual(found[operation, function], error)
 
-    # Today: each swapchain leaves its CAMetalLayer and the layer's drawables, since nothing ends the transaction in
-    # which Core Animation holds them.
+    # Today: a swapchain that showed a frame leaves one drawable's memory when it closes.
     @unittest.expectedFailure
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
@@ -624,8 +621,6 @@ void main() {
     def test_everything_ends_with_the_device(self):
         self.assertIn("\nleft\t0\n", self.output)
 
-    # Today: the device, layers and descriptors are left behind wherever the backend lets go of something outside a frame.
-    @unittest.expectedFailure
     def test_no_object_is_let_go_without_a_pool(self):
         """Metal lets go of some objects through the pool of the thread. Without one they stay for good."""
         thread = re.search(r"^thread (\S+)$", self.said, re.MULTILINE)[1]

@@ -123,7 +123,6 @@ class MetalObjects {
 	SlotList<MetalComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
 	SlotList<MetalSwapchainState> swapchains;
-	bool closed = false;
 
 	MetalObjects() {
 		self.buffers = SlotList<MetalBufferEntry>();
@@ -158,8 +157,11 @@ class MetalObjects {
 		return state;
 	}
 
+	/// Closes the swapchains, and lets go of everything. It needs an autorelease pool.
 	@noThrow void close() {
-		self.closed = true;
+		for chain in self.swapchains.items {
+			chain?.close();
+		}
 		self.swapchains.clear();
 		self.buffers.clear();
 		self.textures.clear();

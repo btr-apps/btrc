@@ -30,9 +30,13 @@ class MetalByteCopy {
 	}
 
 	private MtlObject scratchTexture() {
+		MtlObject? kept = self.scratch;
+		if (kept != null) {
+			return kept;
+		}
 		MTLTextureDescriptor desc = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(GpuFormat.R8Unorm)), u64(MTL_SCRATCH_WIDTH), u64(MTL_SCRATCH_ROWS), false);
 		MTLTextureDescriptor_setStorageMode(desc, MTL_STORAGE_MODE_PRIVATE);
-		MtlObject? made = self.scratch || MTLDevice_newTextureWithDescriptor(self.device, desc);
+		MtlObject? made = MTLDevice_newTextureWithDescriptor(self.device, desc);
 		if (made == null) {
 			throw OutOfMemory(MTL_SCRATCH_WIDTH * MTL_SCRATCH_ROWS);
 		}
@@ -92,7 +96,7 @@ void encodeMetalTextureCopy(MetalInvocationBridge bridge, MetalCommandBatch batc
 
 /// Reads one mip level and layer with depth and stencil, which Metal copies one after the other, and packs them as
 /// the format says.
-MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MtlObject queue, MetalInvocationBridge bridge, MetalTextureEntry td, i32 mipLevel, i32 layer) {
+MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MetalCommandBatch batch, MetalInvocationBridge bridge, MetalTextureEntry td, i32 mipLevel, i32 layer) {
 	i32 mw = textureMipExtent(td.desc.width, mipLevel);
 	i32 mh = textureMipExtent(td.desc.height, mipLevel);
 	MipLevelLayout mip = td.mipAt(mipLevel);
@@ -104,14 +108,14 @@ MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MtlObject queue, Me
 	MtlObject? dStage = MTLDevice_newBufferWithLength_options(dev, u64(dBytes), MTL_RESOURCE_STORAGE_MODE_SHARED);
 	MtlObject? sStage = MTLDevice_newBufferWithLength_options(dev, u64(sBytes), MTL_RESOURCE_STORAGE_MODE_SHARED);
 	if (dStage == null || sStage == null) {
-		throw StateError("MTLDevice.newBufferWithLength:options: failed for depth-stencil readback");
+		throw OutOfMemory(dBytes + sBytes);
 	}
-	MetalCommandBatch batch = MetalCommandBatch(queue);
+	batch.begin();
 	try {
 		MtlObject blit = batch.blitEncoder();
 		bridge.encodeBlitTextureToBuffer(blit, mtlTex, layer, mipLevel, 0, 0, 0, mw, mh, dStage, 0, dPitch, 0, MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL);
 		bridge.encodeBlitTextureToBuffer(blit, mtlTex, layer, mipLevel, 0, 0, 0, mw, mh, sStage, 0, sPitch, 0, MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL);
-		batch.commitAndWait("MTLBlitCommandEncoder.readDepthStencil");
+		batch.commitAndWait();
 	} finally {
 		batch.abort();
 	}

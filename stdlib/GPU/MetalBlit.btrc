@@ -132,7 +132,7 @@ class MetalInvocationBridge {
 	private static MtlObject allocScratchBuffer(MtlObject dev, i64 byteLength, string what) {
 		MtlObject? buf = MTLDevice_newBufferWithLength_options(dev, u64(byteLength), MTL_RESOURCE_STORAGE_MODE_SHARED);
 		if (buf == null) {
-			throw StateError(f"MTLDevice.newBufferWithLength:options: failed for {what}");
+			throw StateError(f"Metal gave no buffer for the {what}");
 		}
 		return buf;
 	}
@@ -145,7 +145,7 @@ class MetalInvocationBridge {
 		}
 		MtlObject? obj = NSObject_valueForKey(cls, self.keyNew);
 		if (obj == null) {
-			throw StateError(f"+[{className} new] returned null");
+			throw StateError(f"Metal made no {className}");
 		}
 		NSInvocation_setTarget(self.releaseInv, obj);
 		try {
@@ -321,34 +321,29 @@ class MetalInvocationBridge {
 		return CGColorSpaceCreateWithName(str);
 	}
 
-	/// Configures `CAMetalLayer` inside a disabled-actions `CATransaction` including PresentMode, ColorSpace, opaque, and EDR.
+	/// Configures `CAMetalLayer` including PresentMode, ColorSpace, opaque, and EDR. It needs an open `CATransaction`.
 	void configureMetalLayer(MtlObject caMetalLayer, MtlObject dev, u64 pixelFormat, bool framebufferOnly, u64 maxDrawableCount, GpuPresentMode presentMode, GpuColorSpace colorSpace, bool opaque, f64 width, f64 height) {
 		MtlObject? cls = objc_lookUpClass("CAMetalLayer");
 		bool vsync = metalPresentMode(presentMode) != 0;
 		bool wantsEdr = colorSpace == GpuColorSpace.ExtendedLinearFloat16 || colorSpace == GpuColorSpace.Rec2020 || pixelFormat == MTL_PIXEL_FORMAT_RGBA16_FLOAT;
 		MtlObject? cgSpace = MetalInvocationBridge.createColorSpace(colorSpace);
-		CATransaction_begin();
-		try {
-			CATransaction_setDisableActions(true);
-			self.invokeObjSetter(caMetalLayer, self.selSetDevice, dev);
-			self.invokeU64Setter(caMetalLayer, self.selSetPixelFormat, pixelFormat);
-			self.invokeBoolSetter(caMetalLayer, self.selSetFramebufferOnly, framebufferOnly);
-			self.invokeU64Setter(caMetalLayer, self.selSetMaxDrawables, maxDrawableCount);
-			self.invokeBoolSetter(caMetalLayer, self.selSetAllowsTimeout, true);
-			self.invokeBoolSetter(caMetalLayer, self.selSetOpaque, opaque);
-			if (cls != null && class_respondsToSelector(cls, self.selSetDisplaySync)) {
-				self.invokeBoolSetter(caMetalLayer, self.selSetDisplaySync, vsync);
-			}
-			if (cgSpace != null) {
-				self.invokePtrSetter(caMetalLayer, self.selSetColorspace, cgSpace);
-			}
-			if (cls != null && class_respondsToSelector(cls, self.selSetWantsEdr)) {
-				self.invokeBoolSetter(caMetalLayer, self.selSetWantsEdr, wantsEdr);
-			}
-			self.invokeSetDrawableSize(caMetalLayer, width, height);
-		} finally {
-			CATransaction_commit();
+		CATransaction_setDisableActions(true);
+		self.invokeObjSetter(caMetalLayer, self.selSetDevice, dev);
+		self.invokeU64Setter(caMetalLayer, self.selSetPixelFormat, pixelFormat);
+		self.invokeBoolSetter(caMetalLayer, self.selSetFramebufferOnly, framebufferOnly);
+		self.invokeU64Setter(caMetalLayer, self.selSetMaxDrawables, maxDrawableCount);
+		self.invokeBoolSetter(caMetalLayer, self.selSetAllowsTimeout, true);
+		self.invokeBoolSetter(caMetalLayer, self.selSetOpaque, opaque);
+		if (cls != null && class_respondsToSelector(cls, self.selSetDisplaySync)) {
+			self.invokeBoolSetter(caMetalLayer, self.selSetDisplaySync, vsync);
 		}
+		if (cgSpace != null) {
+			self.invokePtrSetter(caMetalLayer, self.selSetColorspace, cgSpace);
+		}
+		if (cls != null && class_respondsToSelector(cls, self.selSetWantsEdr)) {
+			self.invokeBoolSetter(caMetalLayer, self.selSetWantsEdr, wantsEdr);
+		}
+		self.invokeSetDrawableSize(caMetalLayer, width, height);
 	}
 
 	private void invokeObjSetter(MtlObject target, ObjcSel sel, MtlObject arg) {
@@ -489,16 +484,6 @@ class MetalInvocationBridge {
 			NSInvocation_setTarget(inv, null);
 			self.clearObjArg(inv, OBJC_ARG_0);
 			self.clearObjArg(inv, OBJC_ARG_5);
-		}
-	}
-
-	void blitTextureToBufferSync(MtlObject queue, MtlObject srcTex, i32 srcSlice, i32 srcLevel, i32 srcX, i32 srcY, i32 srcZ, i32 width, i32 height, MtlObject dstBuf, i64 dstOffset, i64 dstBytesPerRow, i64 dstBytesPerImage, u64 options) {
-		MetalCommandBatch batch = MetalCommandBatch(queue);
-		try {
-			self.encodeBlitTextureToBuffer(batch.blitEncoder(), srcTex, srcSlice, srcLevel, srcX, srcY, srcZ, width, height, dstBuf, dstOffset, dstBytesPerRow, dstBytesPerImage, options);
-			batch.commitAndWait("MTLBlitCommandEncoder.copyFromTextureToBuffer");
-		} finally {
-			batch.abort();
 		}
 	}
 

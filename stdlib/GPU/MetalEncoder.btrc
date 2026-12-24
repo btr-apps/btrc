@@ -21,8 +21,10 @@ import Library.GPU.RenderPassDesc;
 const u64 MTL_INDEX_TYPE_UINT16 = 0;
 const u64 MTL_INDEX_TYPE_UINT32 = 1;
 
-/// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing.
+/// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
+/// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
+	MtlObject device;
 	MetalInvocationBridge bridge;
 	MetalObjects objects;
 	MetalCommandBatch batch;
@@ -44,6 +46,7 @@ class MetalEncoder {
 	i64 barriers = 0;
 
 	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalObjects objects, MetalCommandBatch batch) {
+		self.device = device;
 		self.bridge = bridge;
 		self.objects = objects;
 		self.batch = batch;
