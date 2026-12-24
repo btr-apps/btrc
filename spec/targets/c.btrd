@@ -19,7 +19,7 @@
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off")
 @flags("-O0", profile = default)
-@flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug, lines)
+@flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
 @flags("-O0", "-g", "-fPIC", profile = live, lines)
 @flags("-rdynamic", stage = link, profile = live)

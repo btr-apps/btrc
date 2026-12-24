@@ -9,6 +9,9 @@
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+      # Where native bindings find the C library's headers on Linux. On macOS the SDK's own hook sets it.
+      sdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
+      wrapSdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "--set-default SDKROOT ${sdkRoot pkgs}";
       each = body: lib.genAttrs systems (system:
         body (if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs).legacyPackages.${system});
 
@@ -36,13 +39,13 @@
         # start than a build that changes nothing.
         btrcpy = pkgs.runCommand "btrcpy" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrcpy \
-            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} \
+            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
         btrc-build = pkgs.runCommand "btrc-build" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrc-build \
-            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} \
+            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc.cli"
         '';
@@ -53,7 +56,7 @@
         tests = pkgs.runCommand "btrc-next-tests" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
           buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
-          SDKROOT = lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
+          SDKROOT = sdkRoot pkgs;
         } ''
           cp -r ${checked} work
           chmod -R u+w work
@@ -64,9 +67,9 @@
       });
 
       devShells = each (pkgs: {
-        default = pkgs.mkShell {
+        default = pkgs.mkShell ({
           packages = [ pkgs.python314 ];
-        };
+        } // lib.optionalAttrs pkgs.stdenv.isLinux { SDKROOT = sdkRoot pkgs; });
       });
     };
 }

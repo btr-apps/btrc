@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
+DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
 def probe(job: dict) -> bytes:
@@ -37,8 +38,9 @@ def probe(job: dict) -> bytes:
         wrapped, stand_in = first / "probe.o", first / "stand-in.o"
         out_bin, prog1, prog2 = first / f"out{sfx}", first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, program))
-        compiler = Background(lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
+        through_cc = [cc, *flags, "-x", "c", "-", "-c", "-o", OUTPUT]
+        compiled = Background(lambda: run(fill(through_cc, wrapped), first, program))
+        compiler = Background(lambda: driver(fill(through_cc, first / "out.o"), first))
         linkers = Background(lambda: candidates(
             driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
         if compiled.result() is None:
@@ -46,6 +48,7 @@ def probe(job: dict) -> bytes:
         linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first))
         # Tries run in another directory, so a command that depends on where it runs is caught.
         compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
+        compile = compile and [argument.replace(os.path.realpath(first), DIRECTORY) for argument in compile]
         if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
             found["compile"] = compile
         if linked.result() is None:
@@ -89,8 +92,7 @@ def compile_c(job: dict) -> bytes:
     """Compiles one C file, read from standard input, and returns the object file."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "module.o"
-        command = fill(job["command"], output) if job["command"] else \
-            [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
+        command = fill(job["command"] or [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", OUTPUT], output)
         text = job["text"] if job["text"] is not None else Path(job["path"]).read_text()
         process = start(command, text, cwd=directory)
         if process.returncode != 0:
@@ -132,9 +134,10 @@ def start(command: list[str], stdin: str | None = None,
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
-    filled = []
+    filled, directory = [], os.path.realpath(output.parent)
     for argument in command:
-        filled += list(objects) if argument == OBJECT else [str(output) if argument == OUTPUT else argument]
+        filled += list(objects) if argument == OBJECT else \
+            [str(output) if argument == OUTPUT else argument.replace(DIRECTORY, directory)]
     return filled
 
 

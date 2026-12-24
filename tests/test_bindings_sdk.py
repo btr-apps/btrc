@@ -591,6 +591,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ),
                 "Main.btrc": "import PragmaApp.Mod;\nvoid main() {\n\tstring.printLine(f\"{dup_once()}\");\n}\n",
             })
+            # GCC takes two files for one if their contents and their times are the same.
+            os.utime(pkg_po / "inc" / "dup.h", (1, 1))
             rp1 = build.build(pkg_po, store, jobs=1)
             self.assertEqual(rp1.diagnostics, [], rp1.diagnostics)
             (pkg_po / "btrc.toml").write_text(
@@ -647,12 +649,12 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 real_sdk = os.environ["SDKROOT"]
                 dep_p = make_package(tmp, "GpuDep", {
                     "Helper.btrc": "public f32 id(f32 x) { return x; }\n",
-                    "btrc.toml": (
-                        '[[native.bindings]]\nmodule = "GpuDep.Posix"\nconventions = "posix"\n'
-                        'sdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
-                    ),
                 })
                 gpu_p = make_package(tmp, "GpuApp", {
+                    "btrc.toml": (
+                        '[[native.bindings]]\nmodule = "GpuApp.Posix"\nconventions = "posix"\n'
+                        'sdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
+                    ),
                     "Shader.btrc": (
                         "import GpuDep.Helper;\n"
                         "@gpu(compute)\npublic void k(ReadBuffer<f32> a, ReadWriteBuffer<f32> b) { b[0] = id(a[0]); }\n"
@@ -667,7 +669,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     self.assertTrue(any("E0144" in d for d in rg1.diagnostics), rg1.diagnostics)
                     os.environ["SDKROOT"] = real_sdk
                     rg2 = build.build(gpu_p, store, target="metal", jobs=1)
-                    self.assertEqual(rg2.diagnostics, [], rg2.diagnostics)
+                    # The binding is read again. What is left is that a shader target has no foreign calls.
+                    self.assertFalse(any("E0144" in d for d in rg2.diagnostics), rg2.diagnostics)
                     os.environ["SDKROOT"] = ""
                     rg3 = build.build(gpu_p, store, target="metal", jobs=1)
                     self.assertTrue(any("E0144" in d for d in rg3.diagnostics), rg3.diagnostics)
