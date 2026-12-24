@@ -122,13 +122,11 @@ class TestSystemFiles(unittest.TestCase):
 
     # Paths
 
-    @unittest.expectedFailure  # `\` separates names on every system, so the parent of `d/x\y` is `d/x`
     def test_a_backslash_is_part_of_a_name(self):
         self.assertEqual(self.run_tool("names", "d/x\\y"), "d x\\y d/x\\y false d|x\\y")
         self.assertEqual(self.run_tool("names", "\\x"), ". \\x \\x false \\x")
         self.assertEqual(self.run_tool("names", "C:\\x\\..\\y"), ". C:\\x\\..\\y C:\\x\\..\\y false C:\\x\\..\\y")
 
-    @unittest.expectedFailure  # returns `\foo`, `C:` and a joined path with `\` in it
     def test_join_stays_in_the_folder_for_a_name_with_a_backslash(self):
         self.assertEqual(self.run_tool("join", "d", "\\foo"), "d/\\foo")
         self.assertEqual(self.run_tool("join", "d", "x\\y"), "d/x\\y")
@@ -137,7 +135,6 @@ class TestSystemFiles(unittest.TestCase):
 
     # removeAll
 
-    @unittest.expectedFailure  # deletes the file `d\x\y` beside the folder, and keeps `x\y` inside it
     def test_remove_all_stays_in_its_folder_for_any_name(self):
         outside = [self.write("d\\x\\y", "outside"), self.write("sub", "outside"), self.write("foo", "outside")]
         for name in ("x\\y", "..\\sub", "\\foo", "new\nline", " ", "...", "-rf", "*", "é", "C:\\foo"):

@@ -322,16 +322,16 @@ void main() {
 	}
 
 	// 6. Path.isRootOnly across POSIX, Windows drive roots, and UNC roots
-	bool rootsOk = Path.isRootOnly("/")
-		&& Path.isRootOnly("\\\\")
-		&& Path.isRootOnly("\\\\\\\\")
-		&& Path.isRootOnly("\\\\\\\\srv\\\\share")
-		&& Path.isRootOnly("C:\\\\")
-		&& Path.isRootOnly("C:/")
-		&& !Path.isRootOnly("C:\\\\sub")
-		&& !Path.isRootOnly("\\\\\\\\srv\\\\share\\\\sub")
-		&& !Path.isRootOnly(".")
-		&& !Path.isRootOnly("rel");
+	bool rootsOk = Path.isRootOnly("/", PathStyle.Windows)
+		&& Path.isRootOnly("\\\\", PathStyle.Windows)
+		&& Path.isRootOnly("\\\\\\\\", PathStyle.Windows)
+		&& Path.isRootOnly("\\\\\\\\srv\\\\share", PathStyle.Windows)
+		&& Path.isRootOnly("C:\\\\", PathStyle.Windows)
+		&& Path.isRootOnly("C:/", PathStyle.Windows)
+		&& !Path.isRootOnly("C:\\\\sub", PathStyle.Windows)
+		&& !Path.isRootOnly("\\\\\\\\srv\\\\share\\\\sub", PathStyle.Windows)
+		&& !Path.isRootOnly(".", PathStyle.Windows)
+		&& !Path.isRootOnly("rel", PathStyle.Windows);
 
 	Console.print(f"{qEmpty}:{qPlain}:{qSpace}:{qTab}:{qQuotes}:{qTrailBs}:{qBsQuote}:{cmdLineOk}:{qNulRejected}:{cmdNulRejected}:{emptyBlockOk}:{mergeOk}:{blockOk}:{valNulRejected}:{badEntryRejected}:{emptyKeyRejected}:{entryNulRejected}:{rootsOk}:{dirSlashOk}:{batchOk}:{unsafeRejected}:{caseOk}");
 }

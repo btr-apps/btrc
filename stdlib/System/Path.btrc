@@ -1,61 +1,75 @@
-//! Pure-btrc dual-separator (`/` and `\`) path manipulation, Windows drive/UNC handling, and safety validation utilities.
+//! Splitting, joining and comparing file paths as text, by the rules of the system the program runs on.
 
 import Library.Core.Bytes.Ascii;
+import Library.System.CurrentTarget;
+import Library.System.PlatformTable;
 
-/// Pure path operations: normalization, joining, decomposition, relative paths, and traversal checks.
+/// The rules a path is written by.
+///
+/// `Posix` has one separator, `/`, and every other byte is part of a name: `a\b` and `C:x` name one file each.
+/// `Windows` separates names with `/` or `\` and has drives (`C:\`) and server shares (`\\server\share`).
+public enum PathStyle : i32 { Posix = 0, Windows = 1 }
+
+/// The style of the system the program runs on.
+@inline @realtime public PathStyle hostPathStyle() {
+	return currentTargetOs() == TargetOs.Windows ? PathStyle.Windows : PathStyle.Posix;
+}
+
+/// Works on paths as text, without asking the file system. Every function follows the rules of the system the
+/// program runs on, unless it is given another `style`, as in `Path.join("C:\\Users", name, PathStyle.Windows)`.
 public class Path {
-	@inline @realtime static bool isSep(u8 ch) {
-		return ch == '/' || ch == '\\';
+	@inline @realtime static bool isSep(u8 ch, PathStyle style) {
+		return ch == '/' || (style == PathStyle.Windows && ch == '\\');
 	}
 
-	@inline static bool hasDrivePrefix(string path) {
-		return path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
+	@inline static bool hasDrivePrefix(string path, PathStyle style) {
+		return style == PathStyle.Windows && path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
 	}
 
-	@inline static bool isUnc(string path) {
-		return path.length >= 2 && path.byteAt(0) == '\\' && path.byteAt(1) == '\\';
+	@inline static bool isUnc(string path, PathStyle style) {
+		return style == PathStyle.Windows && path.length >= 2 && Path.isSep(path.byteAt(0), style) && Path.isSep(path.byteAt(1), style);
 	}
 
-	@inline static bool usesBackslash(string path) {
-		return path.contains("\\") && !path.contains("/");
+	@inline static bool usesBackslash(string path, PathStyle style) {
+		return style == PathStyle.Windows && path.contains("\\") && !path.contains("/");
 	}
 
-	static i64 lastSepIndex(string path) {
+	static i64 lastSepIndex(string path, PathStyle style) {
 		for (i64 i = path.length - 1; i >= 0; i -= 1) {
-			if (Path.isSep(path.byteAt(i))) {
+			if (Path.isSep(path.byteAt(i), style)) {
 				return i;
 			}
 		}
 		return -1;
 	}
 
-	/// Whether `path` starts with a root separator (`/`, `\`, UNC `\\...`) or a Windows drive root (`C:\`, `C:/`).
-	public static bool isAbsolute(string path) {
+	/// Whether `path` starts at a root: `/`, or on Windows also `\`, `C:\` or `\\server`.
+	public static bool isAbsolute(string path, PathStyle style = hostPathStyle()) {
 		if (path.isEmpty) {
 			return false;
 		}
-		if (Path.isSep(path.byteAt(0))) {
+		if (Path.isSep(path.byteAt(0), style)) {
 			return true;
 		}
-		return Path.hasDrivePrefix(path) && path.length >= 3 && Path.isSep(path.byteAt(2));
+		return Path.hasDrivePrefix(path, style) && path.length >= 3 && Path.isSep(path.byteAt(2), style);
 	}
 
-	/// Whether `path` ends with a trailing separator (`/` or `\`).
-	public static bool hasTrailingSeparator(string path) {
-		return !path.isEmpty && Path.isSep(path.byteAt(path.length - 1));
+	/// Whether `path` ends with a separator.
+	public static bool hasTrailingSeparator(string path, PathStyle style = hostPathStyle()) {
+		return !path.isEmpty && Path.isSep(path.byteAt(path.length - 1), style);
 	}
 
-	/// Splits `path` into non-empty path segments across both `/` and `\` separators.
-	public static Vector<string> split(string path) {
+	/// The names in `path`, without separators and empty parts.
+	public static Vector<string> split(string path, PathStyle style = hostPathStyle()) {
 		Vector<string> parts = Vector<string>();
 		i64 n = path.length;
 		i64 i = 0;
 		while (i < n) {
-			while (i < n && Path.isSep(path.byteAt(i))) {
+			while (i < n && Path.isSep(path.byteAt(i), style)) {
 				i += 1;
 			}
 			i64 start = i;
-			while (i < n && !Path.isSep(path.byteAt(i))) {
+			while (i < n && !Path.isSep(path.byteAt(i), style)) {
 				i += 1;
 			}
 			if (i > start) {
@@ -84,13 +98,14 @@ public class Path {
 		return stack;
 	}
 
-	/// Lexically normalizes `path`, collapsing duplicate `/` and `\` separators and resolving `.` and `..`.
-	public static string normalize(string path) {
+	/// `path` without repeated separators, `.` and, where a name comes before it, `..`. This works on the text alone: where
+	/// `a` is a symbolic link, the system reads `a/..` as the parent of the folder it links to, and not as this result.
+	public static string normalize(string path, PathStyle style = hostPathStyle()) {
 		if (path.isEmpty) {
 			return ".";
 		}
-		if (Path.isUnc(path)) {
-			Vector<string> raw = Path.split(path);
+		if (Path.isUnc(path, style)) {
+			Vector<string> raw = Path.split(path, style);
 			if (raw.isEmpty) {
 				return "\\\\";
 			}
@@ -109,21 +124,21 @@ public class Path {
 			string joined = string.join(stack, "\\");
 			return f"{root}\\{joined}";
 		}
-		if (Path.hasDrivePrefix(path)) {
+		if (Path.hasDrivePrefix(path, style)) {
 			string drive = path.slice(0, 2);
-			bool driveAbs = path.length >= 3 && Path.isSep(path.byteAt(2));
-			string sep = ((path.length >= 3 && path.byteAt(2) == '\\') || Path.usesBackslash(path)) ? "\\" : "/";
+			bool driveAbs = path.length >= 3 && Path.isSep(path.byteAt(2), style);
+			string sep = ((path.length >= 3 && path.byteAt(2) == '\\') || Path.usesBackslash(path, style)) ? "\\" : "/";
 			string rest = path.slice(2, path.length);
-			Vector<string> stack = Path.collapseSegments(Path.split(rest), driveAbs);
+			Vector<string> stack = Path.collapseSegments(Path.split(rest, style), driveAbs);
 			if (stack.isEmpty) {
 				return driveAbs ? f"{drive}{sep}" : f"{drive}.";
 			}
 			string joined = string.join(stack, sep);
 			return driveAbs ? f"{drive}{sep}{joined}" : f"{drive}{joined}";
 		}
-		bool abs = Path.isSep(path.byteAt(0));
-		string sep = Path.usesBackslash(path) ? "\\" : "/";
-		Vector<string> stack = Path.collapseSegments(Path.split(path), abs);
+		bool abs = Path.isSep(path.byteAt(0), style);
+		string sep = Path.usesBackslash(path, style) ? "\\" : "/";
+		Vector<string> stack = Path.collapseSegments(Path.split(path, style), abs);
 		if (stack.isEmpty) {
 			return abs ? sep : ".";
 		}
@@ -132,104 +147,104 @@ public class Path {
 	}
 
 	/// Joins two paths; if `b` is absolute, returns `b` normalized.
-	public static string join(string a, string b) {
+	public static string join(string a, string b, PathStyle style = hostPathStyle()) {
 		if (b.isEmpty) {
 			return a.isEmpty ? "" : a;
 		}
-		if (Path.isAbsolute(b)) {
-			return Path.normalize(b);
+		if (Path.isAbsolute(b, style)) {
+			return Path.normalize(b, style);
 		}
 		if (a.isEmpty) {
 			return b;
 		}
-		if (Path.hasTrailingSeparator(a)) {
+		if (Path.hasTrailingSeparator(a, style)) {
 			return f"{a}{b}";
 		}
-		bool winStyle = Path.usesBackslash(a) || Path.usesBackslash(b) || (Path.hasDrivePrefix(a) && !a.contains("/"));
+		bool winStyle = Path.usesBackslash(a, style) || Path.usesBackslash(b, style) || (Path.hasDrivePrefix(a, style) && !a.contains("/"));
 		string sep = winStyle ? "\\" : "/";
 		return f"{a}{sep}{b}";
 	}
 
 	/// Joins a sequence of path segments from left to right.
-	public static string joinAll(Vector<string> parts) {
+	public static string joinAll(Vector<string> parts, PathStyle style = hostPathStyle()) {
 		string acc = "";
 		for part in parts {
-			acc = Path.join(acc, part);
+			acc = Path.join(acc, part, style);
 		}
 		return acc;
 	}
 
-	/// Strips trailing separators while preserving root `"/"`, `"\\"`, UNC `"\\\\"`, and drive roots (`C:\`, `C:/`).
-	static string trimTrailingSeps(string path) {
+	/// `path` without the separators at its end, but a root stays as it is.
+	static string trimTrailingSeps(string path, PathStyle style) {
 		i64 minLen = 1;
-		if (Path.isUnc(path)) {
+		if (Path.isUnc(path, style)) {
 			minLen = 2;
-		} else if (Path.hasDrivePrefix(path) && path.length >= 3 && Path.isSep(path.byteAt(2))) {
+		} else if (Path.hasDrivePrefix(path, style) && path.length >= 3 && Path.isSep(path.byteAt(2), style)) {
 			minLen = 3;
 		}
 		i64 end = path.length;
-		while (end > minLen && Path.isSep(path.byteAt(end - 1))) {
+		while (end > minLen && Path.isSep(path.byteAt(end - 1), style)) {
 			end -= 1;
 		}
 		return path.slice(0, end);
 	}
 
-	/// Returns `true` when `trimmed` represents a filesystem root (`"/"`, `"\\"`, UNC `"\\\\"` / `"\\\\server\\share"`, or drive root `"C:\\"` / `"C:/"`).
-	@inline public static bool isRootOnly(string trimmed) {
-		if (trimmed == "/" || trimmed == "\\" || trimmed == "\\\\") {
+	/// Whether `trimmed` is a root and nothing else: `/`, or on Windows also `\`, `C:\` or `\\server\share`.
+	@inline public static bool isRootOnly(string trimmed, PathStyle style = hostPathStyle()) {
+		if (trimmed == "/" || (style == PathStyle.Windows && (trimmed == "\\" || trimmed == "\\\\"))) {
 			return true;
 		}
-		if (Path.isUnc(trimmed) && Path.split(trimmed).length <= 2) {
+		if (Path.isUnc(trimmed, style) && Path.split(trimmed, style).length <= 2) {
 			return true;
 		}
-		return Path.hasDrivePrefix(trimmed) && trimmed.length == 3 && Path.isSep(trimmed.byteAt(2));
+		return Path.hasDrivePrefix(trimmed, style) && trimmed.length == 3 && Path.isSep(trimmed.byteAt(2), style);
 	}
 
 	/// Returns the final path component, or the root prefix for root paths, or `""` for empty input.
-	public static string fileName(string path) {
+	public static string fileName(string path, PathStyle style = hostPathStyle()) {
 		if (path.isEmpty) {
 			return "";
 		}
-		string trimmed = Path.trimTrailingSeps(path);
-		if (Path.isRootOnly(trimmed)) {
+		string trimmed = Path.trimTrailingSeps(path, style);
+		if (Path.isRootOnly(trimmed, style)) {
 			return trimmed;
 		}
-		i64 slash = Path.lastSepIndex(trimmed);
+		i64 slash = Path.lastSepIndex(trimmed, style);
 		if (slash < 0) {
-			return Path.hasDrivePrefix(trimmed) ? trimmed.slice(2, trimmed.length) : trimmed;
+			return Path.hasDrivePrefix(trimmed, style) ? trimmed.slice(2, trimmed.length) : trimmed;
 		}
 		return trimmed.slice(slash + 1, trimmed.length);
 	}
 
 	/// Returns the parent directory of `path`.
-	public static string parent(string path) {
+	public static string parent(string path, PathStyle style = hostPathStyle()) {
 		if (path.isEmpty) {
 			return ".";
 		}
-		string trimmed = Path.trimTrailingSeps(path);
-		if (Path.isRootOnly(trimmed)) {
+		string trimmed = Path.trimTrailingSeps(path, style);
+		if (Path.isRootOnly(trimmed, style)) {
 			return trimmed;
 		}
-		i64 slash = Path.lastSepIndex(trimmed);
+		i64 slash = Path.lastSepIndex(trimmed, style);
 		if (slash < 0) {
-			return Path.hasDrivePrefix(trimmed) ? f"{trimmed.slice(0, 2)}." : ".";
+			return Path.hasDrivePrefix(trimmed, style) ? f"{trimmed.slice(0, 2)}." : ".";
 		}
 		if (slash == 0) {
 			return trimmed.slice(0, 1);
 		}
-		if (Path.isUnc(trimmed) && slash == 1) {
+		if (Path.isUnc(trimmed, style) && slash == 1) {
 			return "\\\\";
 		}
-		if (Path.hasDrivePrefix(trimmed) && slash == 2) {
+		if (Path.hasDrivePrefix(trimmed, style) && slash == 2) {
 			return trimmed.slice(0, 3);
 		}
-		return Path.trimTrailingSeps(trimmed.slice(0, slash));
+		return Path.trimTrailingSeps(trimmed.slice(0, slash), style);
 	}
 
 	/// Returns the trailing file extension including the leading dot (e.g., `".txt"`), or `""`.
-	public static string extension(string path) {
-		string base = Path.fileName(path);
-		if (base.isEmpty || Path.isRootOnly(base) || base == "." || base == "..") {
+	public static string extension(string path, PathStyle style = hostPathStyle()) {
+		string base = Path.fileName(path, style);
+		if (base.isEmpty || Path.isRootOnly(base, style) || base == "." || base == "..") {
 			return "";
 		}
 		i64 dot = base.lastIndexOf(".");
@@ -240,9 +255,9 @@ public class Path {
 	}
 
 	/// Returns the filename component without its trailing extension.
-	public static string stem(string path) {
-		string base = Path.fileName(path);
-		if (base.isEmpty || Path.isRootOnly(base) || base == "." || base == "..") {
+	public static string stem(string path, PathStyle style = hostPathStyle()) {
+		string base = Path.fileName(path, style);
+		if (base.isEmpty || Path.isRootOnly(base, style) || base == "." || base == "..") {
 			return base;
 		}
 		i64 dot = base.lastIndexOf(".");
@@ -253,55 +268,55 @@ public class Path {
 	}
 
 	/// Replaces or appends the file extension on `path` (`ext` may include or omit the leading `.`).
-	public static string withExtension(string path, string ext) {
+	public static string withExtension(string path, string ext, PathStyle style = hostPathStyle()) {
 		if (path.isEmpty) {
 			return "";
 		}
-		string base = Path.fileName(path);
-		if (base.isEmpty || Path.isRootOnly(base) || base == "." || base == "..") {
+		string base = Path.fileName(path, style);
+		if (base.isEmpty || Path.isRootOnly(base, style) || base == "." || base == "..") {
 			return path;
 		}
-		string dir = Path.parent(path);
-		string name = Path.stem(path);
+		string dir = Path.parent(path, style);
+		string name = Path.stem(path, style);
 		string suffix = ext;
 		if (!suffix.isEmpty && suffix.byteAt(0) != '.') {
 			suffix = f".{suffix}";
 		}
 		string updated = f"{name}{suffix}";
-		string trimmed = Path.trimTrailingSeps(path);
-		if (Path.hasDrivePrefix(trimmed) && Path.lastSepIndex(trimmed) < 0) {
+		string trimmed = Path.trimTrailingSeps(path, style);
+		if (Path.hasDrivePrefix(trimmed, style) && Path.lastSepIndex(trimmed, style) < 0) {
 			return f"{trimmed.slice(0, 2)}{updated}";
 		}
-		if (dir == "." && !path.startsWith("./") && !path.startsWith(".\\") && !Path.isAbsolute(path)) {
+		if (dir == "." && !(path.length > 1 && path.byteAt(0) == '.' && Path.isSep(path.byteAt(1), style)) && !Path.isAbsolute(path, style)) {
 			return updated;
 		}
-		return Path.join(dir, updated);
+		return Path.join(dir, updated, style);
 	}
 
 	/// Computes a relative path from `base` to `path` when both share absolute/relative kind and volume/UNC root.
-	public static string relativeTo(string path, string base) {
-		bool pAbs = Path.isAbsolute(path);
-		bool bAbs = Path.isAbsolute(base);
+	public static string relativeTo(string path, string base, PathStyle style = hostPathStyle()) {
+		bool pAbs = Path.isAbsolute(path, style);
+		bool bAbs = Path.isAbsolute(base, style);
 		if (pAbs != bAbs) {
-			return Path.normalize(path);
+			return Path.normalize(path, style);
 		}
-		bool pUnc = Path.isUnc(path);
-		bool bUnc = Path.isUnc(base);
+		bool pUnc = Path.isUnc(path, style);
+		bool bUnc = Path.isUnc(base, style);
 		if (pUnc != bUnc) {
-			return Path.normalize(path);
+			return Path.normalize(path, style);
 		}
-		bool pDrv = Path.hasDrivePrefix(path);
-		bool bDrv = Path.hasDrivePrefix(base);
+		bool pDrv = Path.hasDrivePrefix(path, style);
+		bool bDrv = Path.hasDrivePrefix(base, style);
 		if (pDrv != bDrv || (pDrv && Ascii.toLowerByte(path.byteAt(0)) != Ascii.toLowerByte(base.byteAt(0)))) {
-			return Path.normalize(path);
+			return Path.normalize(path, style);
 		}
-		string normP = Path.normalize(path);
-		string normB = Path.normalize(base);
+		string normP = Path.normalize(path, style);
+		string normB = Path.normalize(base, style);
 		Vector<string> pParts = Vector<string>();
 		Vector<string> bParts = Vector<string>();
 		if (pUnc) {
-			Vector<string> rawP = Path.split(normP);
-			Vector<string> rawB = Path.split(normB);
+			Vector<string> rawP = Path.split(normP, style);
+			Vector<string> rawB = Path.split(normB, style);
 			if (rawP.length < 2 || rawB.length < 2) {
 				if (rawP.length != rawB.length) {
 					return normP;
@@ -323,14 +338,14 @@ public class Path {
 		} else if (pDrv) {
 			string pRest = normP.slice(2, normP.length);
 			string bRest = normB.slice(2, normB.length);
-			pParts = pRest == "." ? Vector<string>() : Path.split(pRest);
-			bParts = bRest == "." ? Vector<string>() : Path.split(bRest);
+			pParts = pRest == "." ? Vector<string>() : Path.split(pRest, style);
+			bParts = bRest == "." ? Vector<string>() : Path.split(bRest, style);
 		} else {
 			if (normP == normB) {
 				return ".";
 			}
-			pParts = normP == "." ? Vector<string>() : Path.split(normP);
-			bParts = normB == "." ? Vector<string>() : Path.split(normB);
+			pParts = normP == "." ? Vector<string>() : Path.split(normP, style);
+			bParts = normB == "." ? Vector<string>() : Path.split(normB, style);
 		}
 		i64 common = 0;
 		i64 limit = Math.min(pParts.length, bParts.length);
@@ -348,9 +363,10 @@ public class Path {
 		return string.join(out, "/");
 	}
 
-	/// Returns `true` when `path` is a non-empty relative path with no NUL bytes, backslashes, Windows drive prefixes (`C:`), or `..` traversal escape.
+	/// Whether `path` stays inside the folder it is joined to on every system, as the names in a downloaded archive must: it is
+	/// relative and not empty, has no NUL, `\` or drive (`C:`), and `..` never leads out of it.
 	public static bool isSafeRelative(string path) {
-		if (path.isEmpty || Path.isAbsolute(path)) {
+		if (path.isEmpty || path.byteAt(0) == '/') {
 			return false;
 		}
 		if (path.length >= 2 && path.byteAt(1) == ':') {
@@ -362,7 +378,7 @@ public class Path {
 				return false;
 			}
 		}
-		Vector<string> parts = Path.split(path);
+		Vector<string> parts = Path.split(path, PathStyle.Posix);
 		i64 depth = 0;
 		for seg in parts {
 			if (seg == ".") {

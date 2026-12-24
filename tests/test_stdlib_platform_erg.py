@@ -628,46 +628,51 @@ void main() {
 	prod.join();
 	Console.print(capOk && p1 == 10 && p2 == 20 && total == 136 && bq.isClosed && bq.length == 0);
 
-	// 3. Dual-separator Windows drive & UNC Path support + edge-case regressions.
-	bool pathOk = Path.isAbsolute("C:\\\\Users\\\\alice")
-		&& Path.isAbsolute("C:/Users/alice")
-		&& Path.isAbsolute("\\\\\\\\srv\\\\share")
-		&& Path.normalize("C:\\\\Users\\\\alice\\\\..\\\\bob\\\\file.txt") == "C:\\\\Users\\\\bob\\\\file.txt"
-		&& Path.normalize("\\\\\\\\srv\\\\share\\\\a\\\\..\\\\b") == "\\\\\\\\srv\\\\share\\\\b"
+	// 3. Windows drives, server shares and both separators, on any system when `PathStyle.Windows` asks for them.
+	bool pathOk = Path.isAbsolute("C:\\\\Users\\\\alice", PathStyle.Windows)
+		&& Path.isAbsolute("C:/Users/alice", PathStyle.Windows)
+		&& Path.isAbsolute("\\\\\\\\srv\\\\share", PathStyle.Windows)
+		&& Path.normalize("C:\\\\Users\\\\alice\\\\..\\\\bob\\\\file.txt", PathStyle.Windows) == "C:\\\\Users\\\\bob\\\\file.txt"
+		&& Path.normalize("\\\\\\\\srv\\\\share\\\\a\\\\..\\\\b", PathStyle.Windows) == "\\\\\\\\srv\\\\share\\\\b"
 		// UNC volume root cannot be popped by '..'
-		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..\\\\evil") == "\\\\\\\\server\\\\share\\\\evil"
-		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..") == "\\\\\\\\server\\\\share"
-		&& Path.parent("\\\\\\\\server\\\\share") == "\\\\\\\\server\\\\share"
-		&& Path.parent("\\\\\\\\server\\\\share\\\\file.txt") == "\\\\\\\\server\\\\share"
-		&& Path.fileName("\\\\\\\\server\\\\share") == "\\\\\\\\server\\\\share"
-		&& Path.withExtension("\\\\\\\\server\\\\share", "txt") == "\\\\\\\\server\\\\share"
-		&& Path.join("C:\\\\Users\\\\carol", "AppData\\\\Roaming") == "C:\\\\Users\\\\carol\\\\AppData\\\\Roaming"
-		&& Path.fileName("C:\\\\Users\\\\alice\\\\doc.txt") == "doc.txt"
-		&& Path.parent("C:\\\\Users\\\\alice\\\\doc.txt") == "C:\\\\Users\\\\alice"
-		&& Path.parent("C:\\\\doc.txt") == "C:\\\\"
-		&& Path.hasTrailingSeparator("C:\\\\tmp\\\\")
-		&& Path.withExtension("C:\\\\dir\\\\app.old", "exe") == "C:\\\\dir\\\\app.exe"
+		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..\\\\evil", PathStyle.Windows) == "\\\\\\\\server\\\\share\\\\evil"
+		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..", PathStyle.Windows) == "\\\\\\\\server\\\\share"
+		&& Path.parent("\\\\\\\\server\\\\share", PathStyle.Windows) == "\\\\\\\\server\\\\share"
+		&& Path.parent("\\\\\\\\server\\\\share\\\\file.txt", PathStyle.Windows) == "\\\\\\\\server\\\\share"
+		&& Path.fileName("\\\\\\\\server\\\\share", PathStyle.Windows) == "\\\\\\\\server\\\\share"
+		&& Path.withExtension("\\\\\\\\server\\\\share", "txt", PathStyle.Windows) == "\\\\\\\\server\\\\share"
+		&& Path.join("C:\\\\Users\\\\carol", "AppData\\\\Roaming", PathStyle.Windows) == "C:\\\\Users\\\\carol\\\\AppData\\\\Roaming"
+		&& Path.fileName("C:\\\\Users\\\\alice\\\\doc.txt", PathStyle.Windows) == "doc.txt"
+		&& Path.parent("C:\\\\Users\\\\alice\\\\doc.txt", PathStyle.Windows) == "C:\\\\Users\\\\alice"
+		&& Path.parent("C:\\\\doc.txt", PathStyle.Windows) == "C:\\\\"
+		&& Path.hasTrailingSeparator("C:\\\\tmp\\\\", PathStyle.Windows)
+		&& Path.withExtension("C:\\\\dir\\\\app.old", "exe", PathStyle.Windows) == "C:\\\\dir\\\\app.exe"
 		// Case-insensitive drive letters in relativeTo
-		&& Path.relativeTo("C:\\\\a\\\\b", "c:\\\\a\\\\c") == "../b"
-		&& Path.relativeTo("C:\\\\", "c:\\\\") == "."
-		&& Path.relativeTo("C:\\\\a\\\\b", "D:\\\\a\\\\c") == "C:\\\\a\\\\b"
+		&& Path.relativeTo("C:\\\\a\\\\b", "c:\\\\a\\\\c", PathStyle.Windows) == "../b"
+		&& Path.relativeTo("C:\\\\", "c:\\\\", PathStyle.Windows) == "."
+		&& Path.relativeTo("C:\\\\a\\\\b", "D:\\\\a\\\\c", PathStyle.Windows) == "C:\\\\a\\\\b"
 		// UNC vs POSIX and distinct UNC roots in relativeTo
-		&& Path.relativeTo("\\\\\\\\srv1\\\\sh\\\\a", "\\\\\\\\srv2\\\\sh\\\\a") == "\\\\\\\\srv1\\\\sh\\\\a"
-		&& Path.relativeTo("\\\\\\\\srv\\\\sh1\\\\a", "\\\\\\\\srv\\\\sh2\\\\a") == "\\\\\\\\srv\\\\sh1\\\\a"
-		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a", "/a") == "\\\\\\\\srv\\\\sh\\\\a"
-		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a\\\\b", "\\\\\\\\SRV\\\\SH\\\\a\\\\c") == "../b"
-		&& Path.relativeTo("\\\\\\\\srv\\\\sh", "\\\\\\\\SRV\\\\SH") == "."
+		&& Path.relativeTo("\\\\\\\\srv1\\\\sh\\\\a", "\\\\\\\\srv2\\\\sh\\\\a", PathStyle.Windows) == "\\\\\\\\srv1\\\\sh\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh1\\\\a", "\\\\\\\\srv\\\\sh2\\\\a", PathStyle.Windows) == "\\\\\\\\srv\\\\sh1\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a", "/a", PathStyle.Windows) == "\\\\\\\\srv\\\\sh\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a\\\\b", "\\\\\\\\SRV\\\\SH\\\\a\\\\c", PathStyle.Windows) == "../b"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh", "\\\\\\\\SRV\\\\SH", PathStyle.Windows) == "."
 		// Drive-relative prefix preservation in parent, withExtension, and relativeTo
-		&& Path.parent("C:foo") == "C:."
-		&& Path.parent("C:foo.txt") == "C:."
-		&& Path.parent("C:") == "C:."
-		&& Path.parent("C:dir\\\\foo.txt") == "C:dir"
-		&& Path.withExtension("C:foo.txt", "md") == "C:foo.md"
-		&& Path.withExtension("C:dir\\\\foo.txt", "md") == "C:dir\\\\foo.md"
-		&& Path.relativeTo("C:a", "c:b") == "../a"
-		&& Path.relativeTo("C:", "c:.") == "."
-		&& Path.relativeTo("C:a", "C:\\\\a") == "C:a"
-		&& Path.relativeTo("C:a", "D:a") == "C:a"
+		&& Path.parent("C:foo", PathStyle.Windows) == "C:."
+		&& Path.parent("C:foo.txt", PathStyle.Windows) == "C:."
+		&& Path.parent("C:", PathStyle.Windows) == "C:."
+		&& Path.parent("C:dir\\\\foo.txt", PathStyle.Windows) == "C:dir"
+		&& Path.withExtension("C:foo.txt", "md", PathStyle.Windows) == "C:foo.md"
+		&& Path.withExtension("C:dir\\\\foo.txt", "md", PathStyle.Windows) == "C:dir\\\\foo.md"
+		&& Path.relativeTo("C:a", "c:b", PathStyle.Windows) == "../a"
+		&& Path.relativeTo("C:", "c:.", PathStyle.Windows) == "."
+		&& Path.relativeTo("C:a", "C:\\\\a", PathStyle.Windows) == "C:a"
+		&& Path.relativeTo("C:a", "D:a", PathStyle.Windows) == "C:a"
+		// `/` starts a server share too, and only Windows reads a backslash or a drive that way
+		&& Path.normalize("//srv/share/a/../b", PathStyle.Windows) == "\\\\\\\\srv\\\\share\\\\b"
+		&& Path.normalize("//srv/share/a/../b", PathStyle.Posix) == "/srv/share/b"
+		&& Path.parent("C:\\\\x", PathStyle.Posix) == "." && Path.fileName("a/C:\\\\x", PathStyle.Posix) == "C:\\\\x"
+		&& !Path.isAbsolute("C:/x", PathStyle.Posix) && !Path.isAbsolute("\\\\x", PathStyle.Posix)
 		&& !Path.isSafeRelative("a\\\\b")
 		&& !Path.isSafeRelative("C:\\\\foo");
 	Console.print(pathOk);
