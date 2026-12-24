@@ -1,0 +1,171 @@
+//! ByteReader: reads numbers, bytes and text one after the other, and refuses what reaches past the end.
+//! ```btrc
+//! import Library.Core.Bytes.ByteReader;
+//!
+//! void main() {
+//! 	ByteReader reader = ByteReader("AB\u0001".toBytes());
+//! 	u16 magic = reader.readU16BE();
+//! 	Console.print(magic == 0x4142 && reader.readU8() == 1 && reader.isEOF); // => true
+//! }
+//! ```
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+/// Reads bytes from the first to the last. `LE` has the lowest byte of a number first, `BE` the highest.
+///
+/// For a number at a fixed offset, `Bytes.readU32LE(data, offset)` needs no reader.
+public class ByteReader {
+	private MemoryRange<u8> data;
+	private string tooShort;
+	private i64 at = 0;
+
+	/// Begins with the first byte of `data`. A read past the end is a `FormatError(tooShort)`.
+	public ByteReader(MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
+		self.data = data;
+		self.tooShort = tooShort;
+	}
+
+	/// How many bytes come before the next one that is read.
+	@inline @realtime @range(min = 0) public i64 position { get => self.at; }
+
+	/// How many bytes there are, read or not.
+	@inline @realtime @range(min = 0) public i64 length { get => self.data.length; }
+
+	/// How many bytes are still to be read.
+	@inline @realtime @range(min = 0) public i64 remaining { get => self.data.length - self.at; }
+
+	/// Whether every byte has been read.
+	@inline @realtime public bool isEOF { get => self.at >= self.data.length; }
+
+	/// Goes on at `offset`, counted from the first byte.
+	public void seek(i64 offset) {
+		if (offset < 0 || offset > self.data.length) {
+			throw IndexError(offset, self.data.length);
+		}
+		self.at = offset;
+	}
+
+	/// Passes over `count` bytes.
+	public void skip(i64 count) {
+		self.pass(count);
+	}
+
+	/// Passes over `count` bytes, and returns where they begin.
+	@inline private i64 pass(i64 count) {
+		i64 start = self.at;
+		if (count < 0 || count > self.data.length - start) {
+			throw FormatError(self.tooShort);
+		}
+		self.at = start + count;
+		return start;
+	}
+
+	public u8 readU8() {
+		i64 start = self.pass(1);
+		return self.data.getUnchecked(start);
+	}
+
+	public i8 readI8() {
+		return i8(self.readU8());
+	}
+
+	public u16 readU16LE() {
+		i64 start = self.pass(2);
+		return Bytes.load<u16>(self.data.address, start);
+	}
+
+	public u16 readU16BE() {
+		return Bits.bswap16(self.readU16LE());
+	}
+
+	public i16 readI16LE() {
+		return i16(self.readU16LE());
+	}
+
+	public i16 readI16BE() {
+		return i16(self.readU16BE());
+	}
+
+	/// Reads 24 bits, the lowest byte first.
+	public u32 readU24LE() {
+		return Bytes.readU24LE(self.data, self.pass(3));
+	}
+
+	/// Reads 24 bits, the highest byte first.
+	public u32 readU24BE() {
+		return Bytes.readU24BE(self.data, self.pass(3));
+	}
+
+	public u32 readU32LE() {
+		i64 start = self.pass(4);
+		return Bytes.load<u32>(self.data.address, start);
+	}
+
+	public u32 readU32BE() {
+		return Bits.bswap32(self.readU32LE());
+	}
+
+	public i32 readI32LE() {
+		return i32(self.readU32LE());
+	}
+
+	public i32 readI32BE() {
+		return i32(self.readU32BE());
+	}
+
+	public u64 readU64LE() {
+		i64 start = self.pass(8);
+		return Bytes.load<u64>(self.data.address, start);
+	}
+
+	public u64 readU64BE() {
+		return Bits.bswap64(self.readU64LE());
+	}
+
+	public i64 readI64LE() {
+		return i64(self.readU64LE());
+	}
+
+	public i64 readI64BE() {
+		return i64(self.readU64BE());
+	}
+
+	public f32 readF32LE() {
+		return Math.f32FromBits(self.readU32LE());
+	}
+
+	public f32 readF32BE() {
+		return Math.f32FromBits(self.readU32BE());
+	}
+
+	public f64 readF64LE() {
+		return Math.f64FromBits(self.readU64LE());
+	}
+
+	public f64 readF64BE() {
+		return Math.f64FromBits(self.readU64BE());
+	}
+
+	/// Reads a little-endian `u32` that has to be `value`, and throws `FormatError(otherwise)` if it isn't.
+	public void expectU32LE(u32 value, string otherwise) {
+		if (self.readU32LE() != value) {
+			throw FormatError(otherwise);
+		}
+	}
+
+	/// The next `count` bytes, without a copy.
+	public MemoryRange<u8> readBytes(i64 count) {
+		i64 start = self.pass(count);
+		return self.data.slice(start, count);
+	}
+
+	/// The next `count` bytes as text. Bytes that are no UTF-8 are an `EncodingError`.
+	public string readString(i64 count) {
+		return string.fromBytes(self.readBytes(count));
+	}
+}

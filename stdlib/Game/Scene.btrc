@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 import Library.GPU.Device;
@@ -28,7 +29,6 @@ public const u32 COMP_VELOCITY = 16;
 public const u32 COMP_USER_MASK = 0xFFFFFFE0;
 
 const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
-const u64 ENTITY_HASH_GOLDEN = 0x9E3779B97F4A7C15;
 
 /// Validated generational entity identifier: the `bits` of a `Handle`, so the ID of an entity that has ended is refused.
 public struct EntityId implements IFormattable, IHashable {
@@ -59,7 +59,7 @@ public struct EntityId implements IFormattable, IHashable {
 
 	/// 64-bit hash code for map/set storage.
 	@inline @realtime public u64 hashCode() {
-		return self.rawHandle * ENTITY_HASH_GOLDEN;
+		return Hash.mix(self.rawHandle);
 	}
 
 	/// Formats this handle as `"EntityId(slot:generation)"`.

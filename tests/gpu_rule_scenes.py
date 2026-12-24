@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-RULES_SRC = """import Library.Core.Bytes.CodecOps;
+RULES_SRC = """import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -98,7 +98,7 @@ void wrong(string name, Function<void()> run) {
 MemoryRange<u8> floats(Vector<f32> values) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(values.length * 4);
 	for (i64 i = 0; i < values.length; i += 1) {
-		CodecOps.writeF32LE(bytes, i * 4, values[i]);
+		Bytes.writeF32LE(bytes, i * 4, values[i]);
 	}
 	return bytes;
 }
@@ -205,9 +205,9 @@ void stripRestart(Canvas c, Kernels k, bool index32) {
 		Vector<i64> values = [0, 1, 2, 3, -1, 4, 5, 6, 7];
 		for (i64 i = 0; i < values.length; i += 1) {
 			if (index32) {
-				CodecOps.writeU32LE(order, i * 4, u32(values[i] & 0xFFFFFFFF));
+				Bytes.writeU32LE(order, i * 4, u32(values[i] & 0xFFFFFFFF));
 			} else {
-				CodecOps.writeU16LE(order, i * 2, u16(values[i] & 0xFFFF));
+				Bytes.writeU16LE(order, i * 2, u16(values[i] & 0xFFFF));
 			}
 		}
 		indexes.writeBytes(0, order);
@@ -634,7 +634,7 @@ void wrongBufferCalls(GpuDevice dev, GpuComputePipeline copy, Kernels k, GpuBuff
 		enc.copyBufferToBuffer(a.id, 128, b.id, 0, 256);
 		dev.queue.submit(enc.finish());
 	});
-	Console.print(f"after it: {CodecOps.readF32LE(b.readBytes(0, 4), 0)}, {dev.bufferState(a.id) == GpuResourceState.Undefined}");
+	Console.print(f"after it: {Bytes.readF32LE(b.readBytes(0, 4), 0)}, {dev.bufferState(a.id) == GpuResourceState.Undefined}");
 }
 
 void wrongTextures(GpuDevice dev, Kernels k) {

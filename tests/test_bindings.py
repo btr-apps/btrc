@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import here, manifest, tables  # noqa: E402
 
 CORE = ROOT / "stdlib" / "Core"
 
@@ -639,7 +639,7 @@ class BindingGeneratorTests(unittest.TestCase):
             })
             res_w = build.build(pkg_win, store, jobs=1, check_only=True)
             self.assertEqual(res_w.diagnostics, [], res_w.diagnostics)
-            w_src = (pkg_win / "build" / "bindings" / "WinPkg.Api.btrc").read_text()
+            w_src = (pkg_win / "build" / "bindings" / here() / "WinPkg.Api.btrc").read_text()
             self.assertIn("@ui public void TakeHandleWithName(@closes WinHandle h, string name)", w_src)
             self.assertIn("public void TakeOptHandle(@closes WinHandle? h, string name)", w_src)
             self.assertIn("public void SwapHandles(@closes WinHandle a, @closes WinHandle b)", w_src)
@@ -938,7 +938,7 @@ class BindingGeneratorTests(unittest.TestCase):
             )
             res2 = build.build(pkg, store, jobs=1)
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
-            rep_path = pkg / "build" / "bindings" / "ErrApp.Bad.report.json"
+            rep_path = pkg / "build" / "bindings" / here() / "ErrApp.Bad.report.json"
             rep_text = rep_path.read_text()
             self.assertNotIn(str(tmp), rep_text)
             dig = hashlib.sha256(rep_text.encode("utf-8")).hexdigest()

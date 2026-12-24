@@ -4,20 +4,20 @@
 
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.Apple.RawAudioUnit;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 
 /// Bytes of an `AudioStreamBasicDescription`: a rate and eight 32-bit numbers.
 const i64 STREAM_DESCRIPTION_BYTES = 40;
 
 MemoryRange<u8> bytesOfU32(u32 value) {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
-	CodecOps.writeU32LE(raw, 0, value);
+	Bytes.writeU32LE(raw, 0, value);
 	return raw;
 }
 
 MemoryRange<u8> bytesOfF64(f64 value) {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(8);
-	CodecOps.writeU64LE(raw, 0, Math.f64ToBits(value));
+	Bytes.writeU64LE(raw, 0, Math.f64ToBits(value));
 	return raw;
 }
 
@@ -28,11 +28,11 @@ MemoryRange<u8> bytesOfFloatFormat(f64 sampleRate, i64 channels) {
 	}
 	u32 frameBytes = u32(channels) * 4;
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(STREAM_DESCRIPTION_BYTES);
-	CodecOps.writeU64LE(raw, 0, Math.f64ToBits(sampleRate));
+	Bytes.writeU64LE(raw, 0, Math.f64ToBits(sampleRate));
 	i64 offset = 8;
 	Vector<u32> numbers = [kAudioFormatLinearPCM(), kAudioFormatFlagIsFloat() | kAudioFormatFlagIsPacked(), frameBytes, 1, frameBytes, u32(channels), 32];
 	for number in numbers {
-		CodecOps.writeU32LE(raw, offset, number);
+		Bytes.writeU32LE(raw, offset, number);
 		offset += 4;
 	}
 	return raw;

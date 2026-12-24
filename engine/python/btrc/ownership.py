@@ -345,7 +345,9 @@ def indexes(place: Core) -> list[tuple[Parameter, Core]]:
 
 def found_with(types: Types, parameter: Parameter, value: Core) -> list[tuple[Parameter, Core]]:
     """What finds a part of a value: the object that has the value, and the indexes. The value itself is no operand: a
-    copy of an array would be read, or written to, in place of the array."""
+    copy of an array or a cell would be read, or written to, in place of the array or the cell."""
+    if releases.is_place(types, value) and releases.called(value):  # a native function finds the cell
+        return operands(value)
     if value.feature.annotation("lvalue") is None or releases.called(value) or types[value.type].heap:
         return [(parameter, value)]
     given = operands(value)
@@ -372,7 +374,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         return kept
     written = [each for given in in_order(core) for each in (
         indexes(given[1]) if given[0].has("lvalue") or itself and given[1] is core.values[changed] else
-        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core) else [given])]
+        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core)
+        or releases.is_place(writer.types, given[1]) else [given])]
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"

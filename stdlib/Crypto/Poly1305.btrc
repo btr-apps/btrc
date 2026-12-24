@@ -1,6 +1,6 @@
 //! Poly1305: RFC 8439 constant-time one-time authenticator using overflow-free 26-bit limbs.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 
@@ -71,7 +71,7 @@ public class Poly1305 {
 		if (key.length != 32) {
 			throw InvalidKeyError("Poly1305 key must be 32 bytes");
 		}
-		self.start(CodecOps.readU64LE(key, 0), CodecOps.readU64LE(key, 8), CodecOps.readU64LE(key, 16), CodecOps.readU64LE(key, 24));
+		self.start(Bytes.readU64LE(key, 0), Bytes.readU64LE(key, 8), Bytes.readU64LE(key, 16), Bytes.readU64LE(key, 24));
 	}
 
 	/// Starts again with a key given as four little-endian words.
@@ -110,7 +110,7 @@ public class Poly1305 {
 		u64[5] h = self.h;
 		u64[5] r = self.r;
 		while (pos <= end - 16) {
-			h = Poly1305.added(h, r, CodecOps.readU64LE(data, pos), CodecOps.readU64LE(data, pos + 8), POLY1305_TOP);
+			h = Poly1305.added(h, r, Bytes.readU64LE(data, pos), Bytes.readU64LE(data, pos + 8), POLY1305_TOP);
 			pos += 16;
 		}
 		self.h = h;
@@ -158,8 +158,8 @@ public class Poly1305 {
 			throw InvalidArgumentError("Poly1305 output buffer must be at least 16 bytes");
 		}
 		var (low, high) = self.finishWords();
-		CodecOps.writeU64LE(out, 0, low);
-		CodecOps.writeU64LE(out, 8, high);
+		Bytes.writeU64LE(out, 0, low);
+		Bytes.writeU64LE(out, 8, high);
 	}
 
 	/// Finalizes and returns the tag as two little-endian words, wiping secret state.

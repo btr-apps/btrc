@@ -1,6 +1,6 @@
 //! Pure-btrc Windows command-line quoting (`CommandLineToArgvW`), case-insensitive environment merging, and UTF-16LE `CREATE_UNICODE_ENVIRONMENT` block encoding.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
 import Library.Interop.Windows.WideString;
@@ -187,7 +187,7 @@ public MemoryRange<u8> encodeWinEnvBlock(Vector<string> entries) {
 	for entry in entries {
 		validateWinEnvEntry(entry);
 	}
-	ByteBuffer buf = ByteBuffer();
+	ByteWriter buf = ByteWriter();
 	for entry in sortWinEnvEntries(entries) {
 		MemoryRange<u16> wide = utf8ToWideNullTerminated(entry);
 		for (i64 i = 0; i < wide.length; i += 1) {

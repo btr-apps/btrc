@@ -86,7 +86,7 @@ void main() {
 
     def test_the_encoder_writes_the_bytes_that_the_format_asks_for(self):
         lines = self._run(["Library.Core", "Library.ML"], """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.ML.{Gguf, Tensor};
 
 void main() {
@@ -313,7 +313,7 @@ void main() {
 
     def test_no_choice_of_names_makes_a_header_slow_to_read(self):
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Time.Duration;
 import Library.ML.Gguf;
 import Library.System.Clock;
@@ -322,7 +322,7 @@ const i64 COUNT = 16384;
 
 /// A file with a key and an empty tensor of each name.
 MemoryRange<u8> fileOf(Vector<string> names) {
-	ByteBuffer file = ByteBuffer();
+	ByteWriter file = ByteWriter();
 	file.writeU32LE(0x46554747);
 	file.writeU32LE(3);
 	file.writeU64LE(u64(names.length));

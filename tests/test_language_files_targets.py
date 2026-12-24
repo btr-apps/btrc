@@ -10,12 +10,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build, loader, meta, reader, templates  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import here, manifest, tables  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 SPEC = ROOT / "spec"
@@ -48,6 +49,14 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
         for name in ("slot", "fwrite"):
             self.assertTrue(any(name in text for text in texts), name)
             self.assertIn(name, target.identifiers)
+
+    def test_a_build_without_a_target_is_for_the_computer_that_it_runs_on(self):
+        for said, name in (("Darwin", "macos"), ("Linux", "linux"), ("Windows_NT", "windows"), ("Plan9", "c")):
+            with mock.patch.object(meta, "system", return_value=said):
+                self.assertEqual(meta.select_btrd_files(SPEC)[0], name)
+                self.assertEqual(templates.load(loader.load(SPEC)).name, name)
+                self.assertEqual([each for each in ("macos", "linux", "windows")
+                                  if not templates.load(loader.load(SPEC), each).foreign], [name] if name != "c" else [])
 
     def test_target_extends_chain_flags_replace_and_probe_ext(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -86,8 +95,8 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             self.assertNotIn("targets/metal.btrd", rel_kept)
 
             loaded = loader.load(sp)
-            # Default target remains `c` (not inherited by child_a or grand_b).
-            self.assertEqual(templates.load(loaded).name, "c")
+            # @default isn't inherited by child_a or grand_b.
+            self.assertEqual(templates.load(loaded).name, here())
             tb = templates.load(loaded, "grand_b")
             self.assertEqual(tb.extends, "child_a")
             self.assertEqual(tb.probe_ext, "binx")
@@ -307,13 +316,14 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 self.assertEqual(res_ro2.diagnostics, [], res_ro2.diagnostics)
                 self.assertEqual(subprocess.run([res_ro2.executable], check=True, capture_output=True, text=True).stdout.strip(), "42")
 
-                # Standalone non-default target (`metal`) keeps default=False under selective loading and isolates build/bindings/metal.
+                # Another system's target is foreign under selective loading, and each target has its own folder of bindings.
                 from btrc import jobs
                 for _pass in range(2):
                     mt = jobs.target_of({"language": str(SPEC), "identity": "r3", "store": str(td / "store_m"), "target": "metal"})
-                    self.assertFalse(mt.default)
+                    self.assertTrue(mt.foreign)
                 res_m = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="metal")
                 self.assertTrue((ro_app / "build" / "bindings" / "metal").is_dir())
+                self.assertTrue((ro_app / "build" / "bindings" / "c").is_dir())
                 # Subsequent target="c" build hits fast unchanged() path (0 files read, 0 store lookups).
                 res_c_fast = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="c")
                 self.assertEqual(res_c_fast.diagnostics, [])

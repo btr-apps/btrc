@@ -126,7 +126,7 @@ class TestStdlibMetal(unittest.TestCase):
             )
 
             lines = self._run_prog(f"""
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -189,8 +189,8 @@ void main() {{
 							MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(byteLen);
 				MemoryRange<u8> bBytes = MemoryRange.allocate<u8>(byteLen);
 				for (i64 i = 0; i < count; i += 1) {{
-					CodecOps.writeF32LE(aBytes, i * 4, f32(i) * 0.5);
-					CodecOps.writeF32LE(bBytes, i * 4, f32(i) * 2.0);
+					Bytes.writeF32LE(aBytes, i * 4, f32(i) * 0.5);
+					Bytes.writeF32LE(bBytes, i * 4, f32(i) * 2.0);
 				}}
 				bufA.writeBytes(0, aBytes);
 				// Exercise offset write on bufB (first half + second half)
@@ -227,13 +227,13 @@ void main() {{
 				for (i64 i = 0; i < count; i += 1) {{
 					f32 pass1Exp = (f32(i) * 0.5) * 3.0 + (f32(i) * 2.0) + 1.5;
 					f32 pass2Exp = pass1Exp * 3.0 + (f32(i) * 2.0) + 1.5;
-					f32 got1 = CodecOps.readF32LE(resPass1, i * 4);
-					f32 got2 = CodecOps.readF32LE(resPass2, i * 4);
+					f32 got1 = Bytes.readF32LE(resPass1, i * 4);
+					f32 got2 = Bytes.readF32LE(resPass2, i * 4);
 					if (Math.absFloat(f64(got1 - pass1Exp)) > 1e-4 || Math.absFloat(f64(got2 - pass2Exp)) > 1e-4) {{
 						fmaExact = false;
 					}}
 				}}
-				f32 tail0 = CodecOps.readF32LE(tail, 0);
+				f32 tail0 = Bytes.readF32LE(tail, 0);
 				f32 exp60p1 = (60.0 * 0.5) * 3.0 + (60.0 * 2.0) + 1.5;
 				f32 exp60p2 = exp60p1 * 3.0 + (60.0 * 2.0) + 1.5;
 				Console.print(fmaExact && Math.absFloat(f64(tail0 - exp60p2)) <= 1e-4);
@@ -267,13 +267,13 @@ void main() {{
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
 				Handle<GpuComputePipeline> scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
 				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
-				CodecOps.writeF32LE(factorBytes, 0, 4.0);
+				Bytes.writeF32LE(factorBytes, 0, 4.0);
 				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
 				MemoryRange<u8> scaled = bufOut.readBytes(0, 37 * 4);
 				bool scaleExact = true;
 				for (i64 i = 0; i < 37; i += 1) {{
 					f32 exp = (f32(i) * 0.5) * 4.0 + 10.0;
-					f32 got = CodecOps.readF32LE(scaled, i * 4);
+					f32 got = Bytes.readF32LE(scaled, i * 4);
 					if (Math.absFloat(f64(got - exp)) > 1e-5) {{
 						scaleExact = false;
 					}}
@@ -465,7 +465,7 @@ void main() {{
             "}\n"
         )
         lines = self._run_prog(f"""
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -493,10 +493,10 @@ void main() {{
 					try {{
 						// Scale RGBA (0.8, 0.4, 1.0, 1.0) by (0.5, 1.0, 0.25, 1.0) => (0.4, 0.4, 0.25, 1.0) => ~(102, 102, 64, 255)
 						MemoryRange<u8> pBytes = MemoryRange.allocate<u8>(16);
-						CodecOps.writeF32LE(pBytes, 0, 0.5);
-						CodecOps.writeF32LE(pBytes, 4, 1.0);
-						CodecOps.writeF32LE(pBytes, 8, 0.25);
-						CodecOps.writeF32LE(pBytes, 12, 1.0);
+						Bytes.writeF32LE(pBytes, 0, 0.5);
+						Bytes.writeF32LE(pBytes, 4, 1.0);
+						Bytes.writeF32LE(pBytes, 8, 0.25);
+						Bytes.writeF32LE(pBytes, 12, 1.0);
 						paramsBuf.writeBytes(0, pBytes);
 
 						// 1. GpuCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
@@ -523,10 +523,10 @@ void main() {{
 							&& out0[lastOff + 2] >= 63 && out0[lastOff + 2] <= 65;
 
 						// 2. Direct dispatchComputeResources binding bufferIds=[paramsBuf.id] and textureIds=[srcTex.id, dstTex.id]
-						CodecOps.writeF32LE(pBytes, 0, 0.25);
-						CodecOps.writeF32LE(pBytes, 4, 0.5);
-						CodecOps.writeF32LE(pBytes, 8, 0.75);
-						CodecOps.writeF32LE(pBytes, 12, 1.0);
+						Bytes.writeF32LE(pBytes, 0, 0.25);
+						Bytes.writeF32LE(pBytes, 4, 0.5);
+						Bytes.writeF32LE(pBytes, 8, 0.75);
+						Bytes.writeF32LE(pBytes, 12, 1.0);
 						paramsBuf.writeBytes(0, pBytes);
 						metal.dispatchComputeResources(pipe.id, [paramsBuf.id], [srcTex.id, dstTex.id], 8, 8, 1, 4, 4, 1);
 						MemoryRange<u8> out1 = dstTex.readMipBytes(0, 0);
@@ -600,7 +600,7 @@ void main() {{
             "    out0[gid] = (t0Ok && t1Ok) ? 777u : 100u;\n"
             "}\n"
         )
-        lines = self._run_prog(f"""import Library.Core.Bytes.CodecOps;
+        lines = self._run_prog(f"""import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -629,7 +629,7 @@ void main() {{
 								try {{
 									MemoryRange<u8> init = MemoryRange.allocate<u8>(16);
 									for (i64 i = 0; i < 4; i += 1) {{
-										CodecOps.writeU32LE(init, i * 4, u32(i + 1));
+										Bytes.writeU32LE(init, i * 4, u32(i + 1));
 									}}
 									inBuf.writeBytes(0, init);
 
@@ -662,8 +662,8 @@ void main() {{
 
 									MemoryRange<u8> r1 = out1.readBytes(0, 16);
 									MemoryRange<u8> r2 = probeOut.readBytes(0, 16);
-									bool pass1Ok = CodecOps.readU32LE(r1, 0) == 19 && CodecOps.readU32LE(r1, 12) == 22;
-									bool pass2Isolated = staleRefused && CodecOps.readU32LE(r2, 0) == 777 && CodecOps.readU32LE(r2, 12) == 777;
+									bool pass1Ok = Bytes.readU32LE(r1, 0) == 19 && Bytes.readU32LE(r1, 12) == 22;
+									bool pass2Isolated = staleRefused && Bytes.readU32LE(r2, 0) == 777 && Bytes.readU32LE(r2, 12) == 777;
 									bool singleCmdBuf = metal.executedCommandBuffers == cmdBufsBefore + 1
 										&& metal.executedDispatches == dispatchesBefore + 2;
 									Console.print(pass1Ok && pass2Isolated && singleCmdBuf);
