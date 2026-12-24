@@ -997,6 +997,19 @@ class OnWindows(Interop):
                        timeout=300, cwd=program.parent)
         self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
 
+    @unittest.expectedFailure  # E0900: call to undeclared function 'GetLastError'
+    def test_the_last_error_of_a_function_from_any_header(self):
+        """What the binder calls itself, GetLastError here, is declared if the package names a few headers only."""
+        with mock.patch.dict(os.environ, {"BTRC_CC": str(self.folder / "cc")}):
+            result = self.package(
+                'symbols = ["fails"]\n', "#include <windef.h>\n#include <winuser.h>\n"
+                "static inline BOOL fails(void) { SetLastErrorEx(5, 0); return FALSE; }\n",
+                "void main() {\n\ttry {\n\t\tfails();\n\t} catch (PlatformError error) {\n\t\tConsole.print(error.code);\n\t}\n}\n",
+                BOX_RULES.replace("@extends(c)", "@extends(windows)"), "windows")
+        self.assertEqual([], result.diagnostics)
+        ran = subprocess.run(["wine", str(result.executable)], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual("5", ran.stdout.decode().strip())
+
     def test_a_console_shows_text_in_any_code_page(self):
         import pty
 
