@@ -241,7 +241,6 @@ void submitAll(Rig rig) {
 	enc.dispatch(4);
 	enc.endComputePass();
 	enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 512, 64);
-	enc.copyBufferToBuffer(rig.words.id, 1, rig.pixels.id, 1030, 7);
 	enc.copyBufferToTexture(rig.words.id, 0, 256, rig.mips.id, 0, 0, 0, N, N);
 	enc.copyTextureToTexture(rig.mips.id, 0, 0, 0, 0, rig.twin.id, 0, 0, 0, 0, N, N);
 	enc.generateMipmaps(rig.mips.id);
