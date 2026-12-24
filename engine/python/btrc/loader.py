@@ -121,6 +121,7 @@ class Language:
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
+        self.produced_kinds: frozenset[str] = frozenset()  # those of them whose features only declare @effect
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
         self.mutating_feat: Feature | None = None  # @mutating member wrapper feature, if any
@@ -215,7 +216,7 @@ class Language:
             if tags and tags <= rem:
                 labels.append(label)
                 rem -= tags
-        labels += [f"@{tag}" for tag in sorted(rem)]
+        labels += [f"@{tag.rpartition('.')[2]}" for tag in sorted(rem)]
         return " ".join(labels) + " "
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
@@ -356,7 +357,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         by_kind.setdefault(f.kind, []).append(f)
     language.effect_kinds = frozenset(k for k, fs in by_kind.items()
                                       if k not in (VALUE, TYPE, language.top)
-                                      and all(f.effects or f.forbids for f in fs))
+                                      and all(f.effects or f.forbids or any(p.takes == "Annotation" and not p.has(
+                                          "declares") for p in f.parameters) for f in fs))
+    language.produced_kinds = frozenset(k for k in language.effect_kinds if not any(f.forbids for f in by_kind[k]))
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:

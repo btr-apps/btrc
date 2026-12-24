@@ -148,13 +148,14 @@ def operator_arity(language: Language, owner: str | None, declared: dict) -> int
 def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
     """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
     feat = language.grammar.patterns[node[1]][0]
-    forbids_out += [f for f in feat.forbids if f not in forbids_out]
+    names = [child[2] for param, child in children(language, node) if param.takes == "Annotation"]
+    forbids_out += [f for f in (*feat.forbids, *(f":{name}" for name in names)) if f not in forbids_out]
     if feat.effects:
         sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
                if p.takes == "code" for e in nodes(c) if e[0] == NODE and language.grammar.patterns[e[1]][0].effects]
         for eff in feat.effects:
             effects_out += [t for t in ([f"{eff}:{lbl}" for lbl in sub] if sub else [eff]) if t not in effects_out]
-    return feat.label
+    return "".join([feat.label, *names])
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
@@ -227,7 +228,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             rc = feature.annotation("referenceCounted")
-            found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
+            name = f"@{child[2]}" if parameter.kind == "Annotation" else child[2]  # a function can have its name too
+            found.update(name=name, token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of), *feature.categories],
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
@@ -283,6 +285,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
+        elif parameter.kind == "Annotation":
+            found.setdefault("effects", []).append(f":{child[2]}")
         for k, fn in (("extends", "extends"), ("underlying", "underlying")):
             if parameter.has(fn) and types[parameter.of]:
                 found[k] = types[parameter.of]
@@ -393,7 +397,7 @@ def mentioned(language: Language) -> list[list[tuple]]:
                 used = not parameter.has("declares") and not parameter.has("memberOf")
                 if parameter.kind == "Module" and name not in inside.values():
                     names.add((position, parameter.kind, places.get(inside.get(name), -1)))
-                elif used and parameter.kind in ("Function", "TypeName", "Variable"):
+                elif used and parameter.kind in ("Function", "TypeName", "Variable", "Annotation"):
                     names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
                 elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
                     names.add((position, "Member", -1))

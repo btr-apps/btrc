@@ -333,6 +333,8 @@ class SymbolTable:
         self.native: bool = job["native"]  # whether its package can declare what the target supplies
         self.generated: bool = bool(job.get("generated"))  # compiler-generated binding module
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
+        # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
+        self.annotations: dict[str, list] = job.get("annotations", {})
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),

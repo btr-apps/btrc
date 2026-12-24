@@ -47,6 +47,12 @@ class Members(Inference):
             self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
             raise CheckError(value, "E0102", f"unknown category '{value.text}'")
+        elif parameter.takes == "Annotation":
+            _, rule = self.table.annotations.get(f":{value.text}", (None, ()))
+            if f":{value.text}" not in self.table.annotations:
+                raise CheckError(value, "E0101", f"unknown annotation '@{value.text}'")
+            if rule is not None and core.feature.kind in self.language.produced_kinds:
+                raise CheckError(value, "E0139", f"'@{value.text}' is a rule, and a rule forbids effects")
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 

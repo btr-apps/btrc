@@ -195,6 +195,10 @@ def collect_facts(loaded, checker: Checker, checked) -> dict:
                     type = loaded.spell(owner.fields[val.text][0])
                     add(effects.origin(val), type, val.text, f"{type} {owner.word}.{val.text}",
                         ("global", owner.module, owner.word, val.text))
+            elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
+                module, _, word = known[0].rpartition(".")
+                sig = f"@{word}" + (f" forbids {', '.join(map(effects.plain, known[1]))}" if known[1] else "")
+                add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""))
             elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
                 name = node.types.get(param.of, val.text) if param.of else val.text
                 named = checker.types.get(split(name)[0]) or checker.types.get(name)

@@ -15,6 +15,9 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
+import re
+
+from .annotations import settled
 from .interface import written
 from .lexer import number, unescape
 from .loader import TYPE_NAME, Language, a, split
@@ -472,7 +475,8 @@ class Inference:
 
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
+        text = settled(written(self.language, node, self.leaf, expansion), self.table.annotations)
+        return self.named(Word(text, node[2], expansion))
 
     def leaf(self, child: list, expansion: Expansion) -> str:
         """A name in type code: a type, or a generic type. In a shorthand's body it can be the
@@ -500,6 +504,8 @@ class Inference:
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""
+        if unknown := re.search(r"@:(\w+)", word.text):
+            raise CheckError(word, "E0101", f"unknown annotation '@{unknown[1]}'", False)
         if "@!" in word.text:
             raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)

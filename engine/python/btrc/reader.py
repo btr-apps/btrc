@@ -419,7 +419,9 @@ def part_literals(parts: list[tuple]) -> list[str]:
 def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> None:
     """Breaks a feature's pattern string into literals, parameters, optional groups and repeats."""
     parts, opened = feature.parts, None
-    words, position = PATTERN.findall(syntax.text() if syntax else ""), 0
+    named = {f"@{each.name}": ("@", each.name) for each in feature.parameters if each.kind == "Annotation"}
+    words = [part for word in PATTERN.findall(syntax.text() if syntax else "") for part in named.get(word, (word,))]
+    position = 0
     while position < len(words):
         word = words[position]
         if word in GROUP:

@@ -32,6 +32,7 @@ import json
 import os
 
 from . import bind_lazy, captures, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from .annotations import Annotations, settle
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -44,7 +45,7 @@ from .symbol_table import full, members, named, qualified, usable
 DECLARED = "package.btrd"  # the file that names a package
 
 
-class Stages(Run):
+class Stages(Annotations, Run):
     failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
@@ -75,6 +76,7 @@ class Stages(Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
+                "annotations": self.annotations, "annotation": self.annotation,
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
@@ -150,8 +152,9 @@ class Stages(Run):
         [parsed] = yield [("parse", path)]
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
-                return {"hash": each["hash"], "mentions": each["mentions"],
-                        "declares": each["declares"], "owner": each["owner"],
+                known = yield from self.meant(path, [each])
+                return {"hash": each["hash"], "mentions": each["mentions"], **({"annotations": known} if known else {}),
+                        "declares": settle(each["declares"], known), "owner": each["owner"],
                         **({"contracts": each["contracts"]} if "contracts" in each else {})}
         return None
 
@@ -163,10 +166,11 @@ class Stages(Run):
         functions. A second declaration of a name is an error reported elsewhere, and the name
         still refers to the first."""
         [parsed] = yield [("parse", path)]
-        functions, types, variables = {}, {}, {}
-        for each in (parsed or {}).get("declarations", []):
-            interface, owner = each["declares"], split(each["owner"] or "")[0]
-            if interface["name"] is None:
+        functions, types, variables, declared = {}, {}, {}, (parsed or {}).get("declarations", [])
+        known = yield from self.meant(path, declared)
+        for each in declared:
+            interface, owner = settle(each["declares"], known), split(each["owner"] or "")[0]
+            if interface["name"] is None or interface["kind"] == "Annotation":
                 continue
             arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
             existing = types[owner]["functions"].get(interface["name"], []) if owner in types else []
@@ -429,12 +433,13 @@ class Stages(Run):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
                    "native": native, **({"generated": True} if gen else {}),
+                   **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *extra_key))
+                               *extra_key, *([job["annotations"]] if "annotations" in job else [])))
             result = json.loads(output)
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)

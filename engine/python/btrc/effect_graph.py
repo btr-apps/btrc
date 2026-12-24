@@ -3,7 +3,7 @@
 import re
 from collections.abc import Iterable
 
-from .effects import OWN, WRITE, matching_forbid
+from .effects import OWN, WRITE, matching_forbid, plain
 
 
 def verify(modules: list[tuple[str, str, dict]], err_eff: str,
@@ -33,7 +33,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
                 own_and_others = ((False, True, False), (True, False, bool(risk)))[:1 + (risk != "")]
                 for forbid in forbids:
-                    opening = f"{who} forbids '{forbid}', reached" if closure or risk is None else f"{who} reaches"
+                    opening = (f"{who} forbids '{plain(forbid)}', reached" if closure or risk is None
+                               else f"{who} reaches")
                     roots += [((forbid, *rule), (path, lbl, n), (opening, risk or ""), calls)
                               for rule in (own_and_others if forbid in shared else ((False, False, False),))]
 
@@ -75,7 +76,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         if strict and key[1].endswith("#") and not ends(key) and forbid not in (
                 nodes.get(own) or nodes.get(own[:3], {})).get("forbids", ()):
             return [("unguaranteed call", [])]
-        return [("a write to an object" if effect == WRITE else f"'{effect}'", []) for effect, _ in info.get(
+        return [("a write to an object" if effect == WRITE else f"'{plain(effect)}'", []) for effect, _ in info.get(
             "direct", ()) if matching_forbid((forbid,), effect) or given and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
             if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]

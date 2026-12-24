@@ -84,6 +84,11 @@ class Template:
         return "\n".join(made)
 
 
+def encoded(part: str) -> str:
+    """A part of a name in the target. One that no program can write there starts with a digit."""
+    return part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
+
+
 def ends(token: Slot | str) -> bool:
     """Whether an operand can end with this token, so that a symbol after it is a binary operator."""
     return not isinstance(token, str) or token in (")", "]", "}") or token[0].isalnum() or token[0] in "_\""
@@ -453,8 +458,7 @@ class Target:
         """The name in the target of a function or type: its module's parts and its own, joined by
         the separator. Non-identifier operator names and overload numbers are encoded with a leading
         digit so they never collide with program identifiers on any target."""
-        parts = [part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
-                 for part in [*module.split("."), *(name.split(".", 1) if "." in name else [name])]]
+        parts = [*map(encoded, module.split(".")), *map(encoded, name.split(".", 1))]
         parts += [f"0n{n}"] * bool(n) + ([str(len(types)), *map(self.identifier, types)] if types else [])
         return self.separator.join(parts)
 
@@ -464,7 +468,7 @@ class Target:
         a number."""
         forbids, base = qualifiers(type)
         head, arguments = split(base)
-        prefix = [f"0e{len(forbids)}", *sorted(forbids)] if forbids else []
+        prefix = [f"0e{len(forbids)}", *map(encoded, sorted(forbids))] if forbids else []
         return self.separator.join([*prefix, *head.split("."), str(len(arguments)), *map(self.identifier, arguments)])
 
     def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:

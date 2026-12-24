@@ -994,6 +994,21 @@ class LanguageFilesMore(Case):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(subprocess.run([res.executable], check=False).returncode, 58)
 
+    def test_an_annotation_that_a_program_declares_takes_any_form(self):
+        """`node Annotation`: a feature declares one with @declares, and uses one where a pattern has `@name`."""
+        workspace = self.language(
+            '\n@irreducible("rule @name without first[[, rest]] ...;") @contextual("rule", "without")\n'
+            "Declaration shortRule(ForbiddenEffect first, ForbiddenEffect rest,\n\t@declares Annotation name);\n",
+            '\n@emit("")\nirreducible shortRule;\n', corpus="Gallery")
+        before = "annotation @network;\n\nrule @calm without @network, @throws;\n\n@network void send() {}\n\n"
+        workspace.main("mix();", before=before + "@calm void mix() {\n\tsend();\n}\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:8:2: error E0136: 'send' has effect 'network', forbidden here (network)"])
+        workspace.main(before=before + "rule @nested without @calm;\n\n@quiet void other() {}\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:7:23: error E0139: '@calm' is a rule, and a rule forbids effects",
+            "Program.btrc:9:2: error E0101: unknown annotation '@quiet'"])
+
 
 if __name__ == "__main__":
     unittest.main()
