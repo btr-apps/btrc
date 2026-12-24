@@ -116,7 +116,7 @@ class Stages(GpuCase):
 """
         for call, error in {**WRONG_CALLS, "Gpu.call(paint, f32x4(1.0))": None}.items():
             with self.subTest(call):
-                main = f"{shaders}\nvoid main() {{\n\tGpuCall made = {call};\n\tConsole.print(1);\n}}\n"
+                main = f"{shaders}\nvoid main() {{\n\tGpuCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
                 found = build(self.package("Host", {"Main.btrc": main}), self.store)
                 self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [])
 

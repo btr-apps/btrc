@@ -141,6 +141,10 @@ irreducible atomicMax;
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2D;
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture2DArray;
 @emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type Texture3D;
+@emit("float", hash = "btrc__hash_f64w__", code = "0") type rgba8unorm;
+@emit("float", hash = "btrc__hash_f64w__", code = "1") type rgba16float;
+@emit("float", hash = "btrc__hash_f64w__", code = "2") type rgba32float;
+@emit("btrc__gpu_texture__", types = "{helper.gpuTexture}", hash = "{helper.gpuTextureHash}") type WriteTexture2D;
 @emit("btrc__gpu_texture__", types = "typedef struct {\n\tuint64_t id__;\n} btrc__gpu_texture__;", hash = "btrc__hash_gpu_texture__", helpers = "static inline uint64_t btrc__hash_gpu_texture__(btrc__gpu_texture__ t__, const void *h_id__) {\n\t(void)h_id__;\n\treturn t__.id__ * UINT64_C(0x9e3779b97f4a7c15);\n}") @include("stdint.h") type Sampler;
 @emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 4U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
@@ -155,12 +159,17 @@ irreducible gpuTexture2DArrayParam;
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuTexture3DParam;
 @emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
+	slot = "call__.kinds__[{n}] = 10U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, {F.code}U }};",
+	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
+irreducible gpuWriteTexture2DParam;
+@emit("{type} {name}", has = "{type} {name}", pass = "{name}", bytes = "0", count = "1U",
 	slot = "call__.kinds__[{n}] = 7U;\ncall__.slots__[{n}] = (btrc__gpu_buffer__){{ {name}.id__, 0U }};",
 	take = "btrc__gpu_texture__ {name} = {{ {n} }};")
 irreducible gpuSamplerParam;
 // A texture on the CPU is the number of its slot. What reads it is a closure of the package that runs the function: it takes
 // eight words and leaves its answer in the first four. The first says what to do: 0 to 2 load a texel of floats, unsigned
-// or signed numbers, 3 samples a level, 4 asks for a size, and 5 samples the level that fits. `Library.Core.Gpu.CpuShader` has the other end.
+// or signed numbers, 3 samples a level, 4 asks for a size, 5 samples the level that fits, and 6 stores a texel.
+// `Library.Core.Gpu.CpuShader` has the other end.
 @emit("btrc__gpu_load2D_{T}__({helper.gpuHere}, {texture}, {at}, {level})",
 	helpers = "static inline {Vec4<T>} btrc__gpu_load2D_{T}__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, {Vec2<u32>} at__, uint32_t level__) {{\n\tuint32_t ask__[8] = {{ _Generic(({T})0, uint32_t: 1U, int32_t: 2U, default: 0U), (uint32_t)texture__.id__, 0U, at__.lane[0], at__.lane[1], 0U, level__, 0U }};\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<T>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
@@ -173,6 +182,10 @@ irreducible load2DArray;
 	helpers = "static inline {Vec4<T>} btrc__gpu_load3D_{T}__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, {Vec3<u32>} at__, uint32_t level__) {{\n\tuint32_t ask__[8] = {{ _Generic(({T})0, uint32_t: 1U, int32_t: 2U, default: 0U), (uint32_t)texture__.id__, 0U, at__.lane[0], at__.lane[1], at__.lane[2], level__, 0U }};\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<T>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
 irreducible load3D;
+@emit("btrc__gpu_store2D__({helper.gpuHere}, {texture}, {at}, {color})",
+	helpers = "static inline void btrc__gpu_store2D__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, {Vec2<u32>} at__, {Vec4<f32>} color__) {{\n\tuint32_t ask__[8] = {{ 6U, (uint32_t)texture__.id__, at__.lane[0], at__.lane[1], 0U, 0U, 0U, 0U }};\n\tmemcpy(ask__ + 4, &color__, 16U);\n\t{helper.gpuAsk}(here__, ask__);\n}}")
+@include("stdint.h", "string.h")
+irreducible store2D;
 @emit("btrc__gpu_sample2D__({helper.gpuHere}, {texture}, {sampler}, {at})",
 	helpers = "static inline {Vec4<f32>} btrc__gpu_sample2D__(struct btrc__gpu_place__ *here__, btrc__gpu_texture__ texture__, btrc__gpu_texture__ sampler__, {Vec2<f32>} at__) {{\n\tuint32_t ask__[8] = {{ 5U, (uint32_t)texture__.id__, (uint32_t)sampler__.id__, 0U, 0U, 0U, 0U, 0U }};\n\tfloat at3__[3] = {{ at__.lane[0], at__.lane[1], 0.0f }};\n\tmemcpy(ask__ + 3, at3__, sizeof at3__);\n\t{helper.gpuAsk}(here__, ask__);\n\t{Vec4<f32>} made__;\n\tmemcpy(&made__, ask__, sizeof made__);\n\treturn made__;\n}}")
 @include("stdint.h", "string.h")
@@ -198,12 +211,14 @@ irreducible sampleLevel2DArray;
 @include("stdint.h", "string.h")
 irreducible sampleLevel3D;
 @emit("({Vec2<u32>}){{ {{ {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[0], {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[1] }} }}") irreducible size2D;
+@emit("({Vec2<u32>}){{ {{ {helper.gpuSize}({helper.gpuHere}, {texture}, 0U).n__[0], {helper.gpuSize}({helper.gpuHere}, {texture}, 0U).n__[1] }} }}") irreducible sizeWrite2D;
 @emit("({Vec2<u32>}){{ {{ {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[0], {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[1] }} }}") irreducible size2DArray;
 @emit("({Vec3<u32>}){{ {{ {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[0], {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[1], {helper.gpuSize}({helper.gpuHere}, {texture}, {level}).n__[2], 0U }} }}") irreducible size3D;
 @emit("{helper.gpuSize}({helper.gpuHere}, {texture}, 0U).n__[2]") irreducible layers2DArray;
 
 // The call of a `@gpu` function: spec/language/gpu.btrd. A kind is 1 to 3 for a buffer that is read, written or both, 4 to
-// 6 for a texture, 7 for a sampler, 8 for a value, whose slot has its place in `values` and its size, and 9 for the
+// 6 for a texture, 7 for a sampler, 8 for a value, whose slot has its place in `values` and its size, 10 for a texture that
+// is written, whose slot has a number of its format as its offset, and 9 for the
 // output of the vertex function. `size` is that of a group, or the fields between a vertex and a pixel function as bits: those
 // of floats, those of integers, and those that aren't interpolated.
 //

@@ -4,8 +4,6 @@ Separates stateless type-alias resolution, ownership/status rule matching, and n
 constant validation from the `Classifier` orchestration pass.
 """
 
-from __future__ import annotations
-
 import re
 
 from .bind_eval import enum_underlying_kind, parse_const_int

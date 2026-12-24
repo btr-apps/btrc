@@ -1,7 +1,5 @@
 """Memory that C hands out: its length, the views and handles that read and write it, and copies of it."""
 
-from __future__ import annotations
-
 from . import bind_report as brep, bind_rules as br
 from .bind_report import check_bind
 from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawUnit, Surface

@@ -301,7 +301,7 @@ void main() {
 \t\ta.endComputePass();
 \t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
 \t\tGpuCommandEncoder b = dev.createCommandEncoder("render");
-\t\tb.beginRenderPass(rt.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+\t\tb.beginRenderPass(ColorAttachmentDesc(rt.id));
 \t\tb.setRenderPipeline(rp.id);
 \t\tb.draw(3);
 \t\tb.endRenderPass();
@@ -504,7 +504,7 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 \t}
 \tenc.endComputePass();
 \tif (draw != null && depth != null) {
-\t\tenc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, depth.id);
+\t\tenc.beginRenderPass(ColorAttachmentDesc(target), DepthStencilAttachmentDesc(depth.id));
 \t\tenc.setRenderPipeline(draw.id);
 \t\tenc.setViewport(Rect(0.0, 0.0, 64.0, 48.0));
 \t\tenc.setScissor(Rect(0.0, 0.0, 64.0, 48.0));
@@ -628,8 +628,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
-            "no shader is registered as 'nowhere'",
-            "no shader is registered as 'novert'",
+            "no shader is registered as 'nowhere' (command 2, dispatch)",
+            "no shader is registered as 'novert' (command 2, draw)",
             "0 dispatches, 0 draws",
         ])
 
@@ -723,7 +723,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, clearR = f32(Math.nan()));\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, clearColor = f32x4(f32(Math.nan()), 0.0, 0.0, 1.0));\n"
             "\t\tvalEq = valEq && bad.textureId == id;\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"

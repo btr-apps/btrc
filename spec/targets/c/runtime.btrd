@@ -452,7 +452,7 @@ irreducible exclusiveWithSelf;
 @include("stdatomic.h")
 type AtomicCell;
 @emit("{value}")
-irreducible cell;
+irreducible atomicCell;
 
 @emit("{member}", helpers = "{member.direct}")
 irreducible constrainedMember;
