@@ -3,9 +3,12 @@
 import Library.Crypto.ConstantTime;
 import Library.Crypto.X509;
 import Library.Crypto.X509Name;
+import Library.Crypto.X509Policy;
 
 const i64 X509_MAX_CHAIN_DEPTH = 16;
 const i64 X509_MAX_SIG_VERIFIES = 64;
+/// How many times a name of a path may be held against a name constraint. Both numbers come from the peer, up to some ten thousand each.
+const i64 X509_MAX_NAME_COMPARISONS = 250000;
 
 /// Structured result returned by `X509Chain.verify`.
 public struct X509VerifyResult {
@@ -109,9 +112,11 @@ public class X509Chain {
 
 	/// Whether every certificate below the issuer that carries `nc` satisfies it. RFC 5280 §6.1.3 exempts self-issued intermediates.
 	private static bool pathSatisfiesConstraints(Vector<X509Certificate> path, X509NameConstraints nc) {
-		X509Certificate leaf = path[0];
-		// A leaf without a SAN can match a host by CommonName, so the DNS constraints cover that name too.
-		if (!leaf.hasSanExtension && !leaf.subjectCommonName.isEmpty && !nc.allowsDns(leaf.subjectCommonName)) {
+		i64 names = 0;
+		for cert in path {
+			names += 1 + cert.sanDnsNames.length + cert.sanIpAddresses.length + cert.sanDirectoryNames.length;
+		}
+		if (names * nc.length > X509_MAX_NAME_COMPARISONS) {
 			return false;
 		}
 		for (i64 i = 0; i < path.length; i += 1) {
@@ -120,6 +125,21 @@ public class X509Chain {
 			}
 		}
 		return true;
+	}
+
+	/// Whether the policies along `path`, which ends below `root`, leave one that is valid, or none is asked for.
+	private static bool policiesAreValid(Vector<X509Certificate> path, X509Certificate root) {
+		X509PolicyCheck check = X509PolicyCheck();
+		// A root needn't name policies, but what it asks of those below it counts.
+		if (root.policies.named) {
+			check.addIssuer(root.policies, root.isSelfIssued);
+		} else {
+			check.limit(root.policies);
+		}
+		for (i64 i = path.length - 1; i > 0; i -= 1) {
+			check.addIssuer(path[i].policies, path[i].isSelfIssued);
+		}
+		return check.finish(path[0].policies);
 	}
 
 	private static X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, Vector<X509Certificate> path, i64 nonSelfIssuedIntermediates, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, bool isRoot) {
@@ -163,6 +183,8 @@ public class X509Chain {
 				return 90;
 			case X509VerifyStatus.NameConstraintsViolation:
 				return 85;
+			case X509VerifyStatus.PolicyViolation:
+				return 83;
 			case X509VerifyStatus.PathLengthExceeded:
 				return 80;
 			case X509VerifyStatus.ExtendedKeyUsageViolation:
@@ -243,6 +265,10 @@ public class X509Chain {
 			X509VerifyResult? checkErr = X509Chain.checkIssuerConstraints(root, path, nonSelfIssuedCount, nowUnixSeconds, requireServerAuth, requireClientAuth, true);
 			if (checkErr != null) {
 				bestErr = X509Chain.pickBetterError(bestErr, checkErr);
+				continue;
+			}
+			if (!X509Chain.policiesAreValid(path, root)) {
+				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.PolicyViolation, "the chain needs a certificate policy that is valid for all of it, and has none"));
 				continue;
 			}
 			return X509VerifyResult.ok();

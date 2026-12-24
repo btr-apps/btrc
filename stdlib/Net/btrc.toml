@@ -433,12 +433,25 @@ conventions-file = "apple_sec.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFString.h",
 	"Foundation/NSArray.h",
 	"Foundation/NSData.h",
+	"Foundation/NSDictionary.h",
+	"Foundation/NSValue.h",
 	"Security/SecCertificate.h",
 	"Security/SecTrust.h",
+	"Security/SecTrustSettings.h",
 ]
 symbols = [
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+	"NSDictionary.objectForKey:",
+	"NSNumber.unsignedIntValue",
+	"SecTrustSettingsCopyCertificates",
+	"SecTrustSettingsCopyTrustSettings",
+	"kSecTrustSettingsDomainUser",
+	"kSecTrustSettingsDomainAdmin",
+	"kSecTrustSettingsResultDeny",
 	"SecTrustCopyAnchorCertificates",
 	"SecCertificateCopyData",
 	"NSArray.count",
@@ -449,6 +462,12 @@ symbols = [
 
 [native.bindings.overrides.SecTrustCopyAnchorCertificates.parameters]
 arg0 = "out"
+
+[native.bindings.overrides.SecTrustSettingsCopyCertificates.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.SecTrustSettingsCopyTrustSettings.parameters]
+arg2 = "out"
 
 [[native.bindings]]
 module = "Library.Net.RawWinNet"
@@ -658,6 +677,8 @@ symbols = [
 	"X509_ASN_ENCODING",
 	"CERT_STORE_ADD_ALWAYS",
 	"USAGE_MATCH_TYPE_AND",
+	"CERT_TRUST_INVALID_POLICY_CONSTRAINTS",
+	"CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY",
 	"CERT_TRUST_IS_PARTIAL_CHAIN",
 	"CERT_TRUST_IS_REVOKED",
 	"CERT_TRUST_IS_NOT_SIGNATURE_VALID",

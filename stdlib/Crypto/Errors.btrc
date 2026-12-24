@@ -1,6 +1,6 @@
 //! Errors and algorithm descriptors for `Library.Crypto`.
 
-import Library.Crypto.SchemeTable;
+import Library.Crypto.X509Oids;
 
 /// Base error class for cryptographic failures.
 public class CryptoError extends Error {
@@ -39,47 +39,53 @@ public enum NamedCurve { X25519, Ed25519, P256, P384 }
 /// Supported digital signature schemes.
 public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPSSSHA256 }
 
-/// Returns the canonical table key name for a `HashAlgorithm`.
-@noThrow public string hashAlgorithmName(HashAlgorithm algo) {
+/// How many bytes a digest of `algo` has.
+@realtime @noThrow public i64 hashDigestSize(HashAlgorithm algo) {
 	switch (algo) {
 		case HashAlgorithm.SHA256:
-			return "SHA256";
+			return 32;
 		case HashAlgorithm.SHA384:
-			return "SHA384";
+			return 48;
 		case HashAlgorithm.SHA512:
-			return "SHA512";
+			return 64;
 		case HashAlgorithm.BLAKE2b256:
-			return "BLAKE2b256";
+			return 32;
 		case HashAlgorithm.BLAKE2b512:
-			return "BLAKE2b512";
+			return 64;
 	}
 }
 
-/// Returns the digest output length in bytes for `algo` from `SchemeTable`.
-@noThrow public i64 hashDigestSize(HashAlgorithm algo) {
-	return schemeDigestSize(hashAlgorithmName(algo));
+/// How many bytes `algo` takes in at once, which is what HMAC pads a key to.
+@realtime @noThrow public i64 hashBlockSize(HashAlgorithm algo) {
+	return algo == HashAlgorithm.SHA256 ? 64 : 128;
 }
 
-/// Returns the internal compression block size in bytes for `algo` from `SchemeTable`.
-@noThrow public i64 hashBlockSize(HashAlgorithm algo) {
-	return schemeBlockSize(hashAlgorithmName(algo));
-}
-
-/// Returns the ASN.1 OID string for `algo` from `SchemeTable`.
+/// The object identifier of `algo` as text.
 @noThrow public string hashOid(HashAlgorithm algo) {
-	return schemeOid(hashAlgorithmName(algo));
+	switch (algo) {
+		case HashAlgorithm.SHA256:
+			return oidSha256();
+		case HashAlgorithm.SHA384:
+			return oidSha384();
+		case HashAlgorithm.SHA512:
+			return oidSha512();
+		case HashAlgorithm.BLAKE2b256:
+			return oidBlake2b256();
+		case HashAlgorithm.BLAKE2b512:
+			return oidBlake2b512();
+	}
 }
 
-/// Returns the ASN.1 OID string for `curve` from `SchemeTable`.
+/// The object identifier of `curve` as text.
 @noThrow public string namedCurveOid(NamedCurve curve) {
 	switch (curve) {
 		case NamedCurve.X25519:
-			return schemeOid("X25519");
+			return oidX25519();
 		case NamedCurve.Ed25519:
-			return schemeOid("Ed25519");
+			return oidEd25519();
 		case NamedCurve.P256:
-			return schemeOid("P256");
+			return oidPrime256v1();
 		case NamedCurve.P384:
-			return schemeOid("P384");
+			return oidSecp384r1();
 	}
 }

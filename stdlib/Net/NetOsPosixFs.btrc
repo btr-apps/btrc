@@ -2,6 +2,7 @@
 
 import Library.System.Directory;
 import Library.System.Env;
+import Library.System.Error;
 import Library.System.File;
 
 /// Returns environment variable `name` or `null` when unset.
@@ -29,38 +30,21 @@ Vector<string> posixCertDirPaths() {
 	return ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
 }
 
-/// Reads UTF-8 text from `path`, returning `null` if missing or unreadable.
-string? posixReadTextFile(string path) {
-	if (!File.exists(path)) {
-		return null;
+/// Reads the file `path`, or throws a `SystemError` if it can't be read or has more than `maxBytes`.
+MemoryRange<u8> posixReadFile(string path, i64 maxBytes) {
+	if (File.info(path).size > maxBytes) {
+		throw SystemError(SystemErrorKind.Other, 0, "read", path, f"the file has more than {maxBytes} bytes");
 	}
-	try {
-		return File.readText(path);
-	} catch (IError ignored) {
-		return null;
-	}
+	return File.readBytes(path);
 }
 
-/// Reads UTF-8 text from `path`, propagating `SystemError` when missing or unreadable.
-string posixReadTextFileStrict(string path) {
-	return File.readText(path);
-}
-
-/// Reads all regular non-empty files `<= maxFileBytes` directly inside `dirPath`.
-Vector<MemoryRange<u8>> posixReadCertDirFiles(string dirPath, i64 maxFileBytes) {
-	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
-	Vector<DirEntry> entries = Directory.list(dirPath);
-	for entry in entries {
-		if (entry.isDirectory) {
-			continue;
+/// The paths of the files in `folder`, links to files included.
+Vector<string> posixFilesIn(string folder) {
+	Vector<string> files = Vector<string>();
+	for entry in Directory.list(folder) {
+		if (!entry.isDirectory) {
+			files.push(entry.path);
 		}
-		try {
-			FileInfo fi = File.info(entry.path);
-			if (!fi.isFile || fi.size <= 0 || fi.size > maxFileBytes) {
-				continue;
-			}
-			out.push(File.readBytes(entry.path));
-		} catch (IError ignored) {}
 	}
-	return out;
+	return files;
 }

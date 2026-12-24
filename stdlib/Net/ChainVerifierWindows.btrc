@@ -37,6 +37,9 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 	if ((bits & CERT_TRUST_IS_NOT_VALID_FOR_USAGE()) != 0) {
 		return X509VerifyStatus.ExtendedKeyUsageViolation;
 	}
+	if ((bits & (CERT_TRUST_INVALID_POLICY_CONSTRAINTS() | CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY())) != 0) {
+		return X509VerifyStatus.PolicyViolation;
+	}
 	return (bits & CERT_TRUST_IS_NOT_TIME_VALID()) != 0 ? X509VerifyStatus.Expired : X509VerifyStatus.UntrustedRoot;
 }
 

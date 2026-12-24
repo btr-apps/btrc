@@ -1,40 +1,88 @@
-//! NetOsMac: macOS native `Security.framework` system root anchor extraction (`SecTrustCopyAnchorCertificates`).
+//! NetOsMac: the roots that macOS trusts, and those that an administrator or the user told it not to.
 
 import Library.Net.NetOsAppleCommon;
 import Library.Net.RawApplePool;
 import Library.Net.RawMacTrust;
 import Library.Net.TlsKeySchedule;
+import Library.System.Error;
+import Library.System.ErrorTable;
 
-void collectMacSystemAnchorsInPool(Vector<MemoryRange<u8>> out) {
-	SecRef? anchors = SecTrustCopyAnchorCertificates();
-	if (anchors == null) {
-		return;
-	}
-	u64 count = NSArray_count(anchors);
-	for (u64 i = 0; i < count; i += 1) {
-		SecRef? certRef = NSArray_objectAtIndex(anchors, i);
-		if (certRef == null) {
-			continue;
-		}
-		SecRef dataRef = SecCertificateCopyData(certRef);
-		u64 byteLen = NSData_length(dataRef);
-		if (byteLen == 0) {
-			continue;
-		}
-		MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(byteLen));
-		NSData_getBytes_length(dataRef, der);
-		out.push(der);
-	}
+/// `errSecNoTrustSettings`: nobody set anything in that domain.
+const i32 APPLE_NO_TRUST_SETTINGS = -25263;
+
+SystemError macTrustError(PlatformError e) {
+	return SystemError(SystemErrorKind.Other, e.code, e.operation, "", f"macOS doesn't tell which certificates it trusts (code {e.code})");
 }
 
-/// Extracts DER-encoded system root CA certificates from macOS `SecTrustCopyAnchorCertificates`.
+MemoryRange<u8> macCertificateDer(SecRef certificate) {
+	SecRef data = SecCertificateCopyData(certificate);
+	MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, der);
+	return der;
+}
+
+/// The certificates in the array `certificates`.
+Vector<SecRef> macCertificates(SecRef? certificates) {
+	Vector<SecRef> out = Vector<SecRef>();
+	u64 count = certificates == null ? 0 : NSArray_count(certificates);
+	for (u64 i = 0; i < count; i += 1) {
+		SecRef? certificate = certificates == null ? null : NSArray_objectAtIndex(certificates, i);
+		if (certificate != null) {
+			out.push(certificate);
+		}
+	}
+	return out;
+}
+
+/// The roots that Apple ships and those that somebody added to them, in DER. Throws a `SystemError` if macOS doesn't tell.
 Vector<MemoryRange<u8>> macSystemAnchorDers() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
 	try {
-		collectMacSystemAnchorsInPool(out);
-	} catch (IError ignored) {} finally {
+		for certificate in macCertificates(SecTrustCopyAnchorCertificates()) {
+			out.push(macCertificateDer(certificate));
+		}
+	} catch (PlatformError e) {
+		throw macTrustError(e);
+	} finally {
 		appleDrainAutoreleasePool(pool);
+	}
+	return out;
+}
+
+/// Whether the trust settings `settings` of a certificate say "Never Trust" for any use. Which use it is for doesn't matter here: to be
+/// careful, one is enough.
+bool macDeniesTrust(SecRef? settings) {
+	SecRef? key = CFStringCreateWithCString(null, "kSecTrustSettingsResult", kCFStringEncodingUTF8());
+	u64 count = settings == null ? 0 : NSArray_count(settings);
+	for (u64 i = 0; i < count; i += 1) {
+		SecRef? setting = settings == null ? null : NSArray_objectAtIndex(settings, i);
+		SecRef? result = setting == null || key == null ? null : NSDictionary_objectForKey(setting, key);
+		if (result != null && i64(NSNumber_unsignedIntValue(result)) == kSecTrustSettingsResultDeny()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// The certificates that the user or an administrator marked "Never Trust", in DER. Throws a `SystemError` if macOS doesn't tell.
+Vector<MemoryRange<u8>> macDistrustedDers() {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	for domain in [u32(kSecTrustSettingsDomainUser()), u32(kSecTrustSettingsDomainAdmin())] {
+		PoolRef? pool = applePushAutoreleasePool();
+		try {
+			for certificate in macCertificates(SecTrustSettingsCopyCertificates(domain)) {
+				if (macDeniesTrust(SecTrustSettingsCopyTrustSettings(certificate, domain))) {
+					out.push(macCertificateDer(certificate));
+				}
+			}
+		} catch (PlatformError e) {
+			if (e.code != APPLE_NO_TRUST_SETTINGS) {
+				throw macTrustError(e);
+			}
+		} finally {
+			appleDrainAutoreleasePool(pool);
+		}
 	}
 	return out;
 }

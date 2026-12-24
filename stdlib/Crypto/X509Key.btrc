@@ -591,9 +591,20 @@ public class X509PrivateKey {
 		throw FormatError(f"unsupported PKCS#8 private key OID '{oid}'");
 	}
 
-	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`).
+	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`). `pemText` itself stays in memory until that is
+	/// used for something else, since a string can't be wiped: read a key from a file as bytes and use `parsePemBytes`.
 	public static X509PrivateKey parsePem(string pemText) {
-		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
+		MemoryRange<u8> copy = pemText.toBytes();
+		try {
+			return X509PrivateKey.parsePemBytes(copy);
+		} finally {
+			ConstantTime.wipe(copy);
+		}
+	}
+
+	/// Like `parsePem`, for the bytes of the PEM text. They are the caller's to wipe; no other copy of them stays behind.
+	public static X509PrivateKey parsePemBytes(MemoryRange<u8> pem) {
+		Vector<PemBlock> blocks = Asn1.decodePem(pem);
 		try {
 			for blk in blocks {
 				if (blk.label == "PRIVATE KEY") {

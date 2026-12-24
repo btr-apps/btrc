@@ -4,6 +4,7 @@ import Library.Core.Bytes.{Ascii, Hex};
 import Library.Crypto.Asn1;
 import Library.Crypto.X509Oids;
 
+const u8 X509_GN_MAIL_TAG = 0x81;
 const u8 X509_GN_DNS_TAG = 0x82;
 /// X.509 `GeneralName` context-specific tag for `directoryName` (`[4]`).
 public const u8 X509_GN_DIRECTORY_NAME_TAG = 0xA4;
@@ -45,6 +46,9 @@ public class X509NameConstraints {
 		self.excludedDirectoryNames = excludedDirectoryNames;
 		self.constrainedUnsupportedTags = constrainedUnsupportedTags;
 	}
+
+	/// How many constraints there are that a name can be held against.
+	i64 length { get => self.permittedDns.length + self.excludedDns.length + self.permittedIp.length + self.excludedIp.length + self.permittedDirectoryNames.length + self.excludedDirectoryNames.length; }
 
 	private static string stripTrailingDot(string s) {
 		string out = s.toLowerAscii();
@@ -208,12 +212,7 @@ public class X509NameConstraints {
 			}
 			Asn1Element gn = parts[0];
 			if (gn.tag == X509_GN_DNS_TAG) {
-				for (i64 i = 0; i < gn.content.length; i += 1) {
-					if (gn.content[i] == 0) {
-						throw FormatError("NUL byte in NameConstraints dNSName");
-					}
-				}
-				dnsOut.push(string.fromBytes(gn.content).toLowerAscii());
+				dnsOut.push(gn.asIa5Text().toLowerAscii());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
 					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
@@ -227,7 +226,7 @@ public class X509NameConstraints {
 					throw FormatError("invalid IP CIDR length in NameConstraints");
 				}
 			} else if (gn.tag == X509_GN_DIRECTORY_NAME_TAG) {
-				dirOut.push(X509NameUtil.parseCanonicalDirectoryName(gn));
+				dirOut.push(X509DistinguishedName.ofGeneralName(gn).canonical);
 			} else if (!unsupportedTags.contains(gn.tag)) {
 				unsupportedTags.push(gn.tag);
 			}
@@ -272,80 +271,87 @@ public class X509NameConstraints {
 	}
 }
 
-/// RFC 5280 §7.1 canonical Distinguished Name parsing and RFC 6125 hostname/IP matching helpers.
-class X509NameUtil {
-	private static string normalizeDnValue(string raw) {
-		string trimmed = raw.trim().toLowerAscii();
-		StringBuilder sb = StringBuilder(trimmed.length);
-		bool prevSpace = false;
-		for (i64 i = 0; i < trimmed.length; i += 1) {
-			u8 ch = trimmed.byteAt(i);
-			if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-				if (!prevSpace) {
-					sb.appendByte(' ');
-					prevSpace = true;
-				}
-			} else {
-				sb.appendByte(ch);
-				prevSpace = false;
-			}
-		}
-		return sb.toString();
-	}
+/// A certificate's issuer or subject: an X.501 `Name` in the form in which RFC 5280 §7.1 compares two of them.
+class X509DistinguishedName {
+	/// The name as text that is the same exactly for names that are equal. Every part has its length before it, so no value can look like the
+	/// start of another attribute.
+	string canonical;
+	/// The last common name, or `""`.
+	string commonName = "";
+	/// Whether there is an `emailAddress` in it.
+	bool hasMailAddress = false;
 
-	/// Parses an X.509 `Name` returning an injective length-prefixed `(canonicalDnString, commonName)` per RFC 5280 §7.1.
-	static (string, string) parseCanonicalNameAndCn(Asn1Element nameSeq) {
-		nameSeq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> rdns = nameSeq.children();
-		StringBuilder canon = StringBuilder(64);
-		string cn = "";
-		for (i64 r = 0; r < rdns.length; r += 1) {
-			rdns[r].expectTag(ASN1_TAG_SET);
-			Vector<Asn1Element> avas = rdns[r].children();
-			Vector<string> avaParts = Vector<string>(avas.length);
-			for ava in avas {
-				ava.expectTag(ASN1_TAG_SEQUENCE);
-				Vector<Asn1Element> pair = ava.children();
+	/// Reads the `Name` in `name`.
+	X509DistinguishedName(Asn1Element name) {
+		name.expectTag(ASN1_TAG_SEQUENCE);
+		StringBuilder canonical = StringBuilder(64);
+		string commonName = "";
+		bool hasMail = false;
+		for relative in name.children() {
+			relative.expectTag(ASN1_TAG_SET);
+			Vector<string> attributes = Vector<string>();
+			for attribute in relative.children() {
+				attribute.expectTag(ASN1_TAG_SEQUENCE);
+				Vector<Asn1Element> pair = attribute.children();
 				if (pair.length != 2) {
 					throw FormatError("malformed X.509 AttributeTypeAndValue");
 				}
-				string oid = pair[0].asOidString();
-				string normVal = "";
-				u8 vt = pair[1].tag;
-				if (vt == ASN1_TAG_UTF8_STRING || vt == ASN1_TAG_PRINTABLE_STRING || vt == ASN1_TAG_IA5_STRING || vt == ASN1_TAG_TELETEX_STRING || vt == ASN1_TAG_BMP_STRING || vt == ASN1_TAG_UNIVERSAL_STRING) {
-					string txt = pair[1].asTextString();
-					if (oid == oidCommonName() && cn.isEmpty) {
-						cn = txt;
+				string kind = pair[0].asOidString();
+				hasMail = hasMail || kind == oidEmailAddress();
+				string value = "";
+				if (pair[1].isText) {
+					string text = pair[1].asTextString();
+					if (kind == oidCommonName()) {
+						commonName = text;
 					}
-					string nv = X509NameUtil.normalizeDnValue(txt);
-					normVal = f"s:{nv.length}:{nv}";
+					string folded = X509DistinguishedName.normalized(text);
+					value = f"s:{folded.length}:{folded}";
 				} else {
-					string hx = Hex.encode(pair[1].content);
-					normVal = f"b:{vt}:{hx.length}:{hx}";
+					string hex = Hex.encode(pair[1].content);
+					value = f"b:{pair[1].tag}:{hex.length}:{hex}";
 				}
-				avaParts.push(f"{oid.length}:{oid}={normVal}");
+				attributes.push(f"{kind.length}:{kind}={value}");
 			}
-			avaParts.sort();
-			canon.append(f"[{avaParts.length}:");
-			for (i64 a = 0; a < avaParts.length; a += 1) {
-				string entry = avaParts[a];
-				canon.append(f"{entry.length}:{entry};");
+			attributes.sort();
+			canonical.append(f"[{attributes.length}:");
+			for entry in attributes {
+				canonical.append(f"{entry.length}:{entry};");
 			}
-			canon.appendByte(']');
+			canonical.appendByte(']');
 		}
-		return (canon.toString(), cn);
+		self.canonical = canonical.toString();
+		self.commonName = commonName;
+		self.hasMailAddress = hasMail;
 	}
 
-	/// Parses a `GeneralName` `directoryName` (`[4] EXPLICIT Name`) to its canonical DN string.
-	static string parseCanonicalDirectoryName(Asn1Element gn) {
-		Vector<Asn1Element> names = gn.children();
+	/// Reads a `GeneralName` that is a `directoryName` (`[4] EXPLICIT Name`).
+	static X509DistinguishedName ofGeneralName(Asn1Element name) {
+		Vector<Asn1Element> names = name.children();
 		if (names.length != 1) {
 			throw FormatError("malformed X.509 directoryName GeneralName");
 		}
-		var (canonicalName, _) = X509NameUtil.parseCanonicalNameAndCn(names[0]);
-		return canonicalName;
+		return X509DistinguishedName(names[0]);
 	}
 
+	/// `raw` in small letters, with the space around it gone and any inside it made one blank.
+	private static string normalized(string raw) {
+		string trimmed = raw.trim().toLowerAscii();
+		StringBuilder out = StringBuilder(trimmed.length);
+		bool afterSpace = false;
+		for (i64 i = 0; i < trimmed.length; i += 1) {
+			u8 character = trimmed.byteAt(i);
+			bool space = Ascii.isSpace(character);
+			if (!space || !afterSpace) {
+				out.appendByte(space ? ' ' : character);
+			}
+			afterSpace = space;
+		}
+		return out.toString();
+	}
+}
+
+/// Host names and IP addresses as certificates hold them.
+class X509NameUtil {
 	static MemoryRange<u8>? tryParseIpv4Bytes(string host) {
 		Vector<string> parts = host.split(".");
 		if (parts.length != X509_IPV4_BYTES) {

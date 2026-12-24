@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import os
 import re
+import ssl
 import subprocess
 import sys
 import unittest
@@ -17,9 +20,28 @@ from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
-PROGRAM = """import Library.Crypto.X509;
+PROGRAM = """import Library.Crypto.{ConstantTime, X509, X509Identity, X509Key};
 import Library.Net.{TlsKeySchedule, TrustStore};
-import Library.System.{Clock, Error, File};
+import Library.System.{Clock, Error, File, Terminal};
+
+/// Reads the private key in `path` as the documentation says, wipes the text, and keeps the key until this is killed.
+void holdKey(string path) {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(File.info(path).size);
+	File file = File.openRead(path);
+	try {
+		i64 filled = 0;
+		while (filled < text.length) {
+			filled += file.read(text.sliceFrom(filled));
+		}
+	} finally {
+		file.close();
+	}
+	X509PrivateKey key = X509PrivateKey.parsePemBytes(text);
+	ConstantTime.wipe(text);
+	Stdio.writeStdout(f"holds a key of kind {u8(key.kind)}\\n");
+	Clock.sleepMillis(60000);
+	Console.print(f"{u8(key.kind)}");
+}
 
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
@@ -51,9 +73,17 @@ void main() {
 			TrustStore store = TrustStore.fromPemFile(arguments[0]);
 			arguments.removeAt(0);
 			check(store, arguments);
+		} else if (what == "hold") {
+			holdKey(arguments[0]);
+		} else if (what == "identity") {
+			X509Identity.fromPem(File.readText(arguments[0]), File.readText(arguments[1]));
+			Console.print("belong together");
 		} else if (what == "load") {
 			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPemFile(arguments[0]);
 			Console.print(f"{store.length} loaded");
+			for reason in store.skipped {
+				Console.print(reason);
+			}
 		}
 	} catch (IError e) {
 		Console.print(e.message());
@@ -104,8 +134,9 @@ class TestTrust(LimitsTestCase):
         cls.program = cls.build("TrustCases", PROGRAM)
 
     def lines(self, *arguments: str, **environment: str) -> list[str]:
+        named = {name: "" for name in ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "SSL_CERT_DIR")}
         done = subprocess.run([self.program, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False,
-                              env={**os.environ, **environment})
+                              env={**os.environ, **named, **environment})
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.removesuffix("\n").split("\n")
 
@@ -117,13 +148,11 @@ class TestTrust(LimitsTestCase):
     def refused(self, *names: str, host: str = "localhost") -> tuple[str, str]:
         return self.verdict("store", str(self.made.folder / "root.pem"), host, "0", self.made.chain(*names))
 
-    # Today such a store is empty and nobody says so.
-    @unittest.expectedFailure
     def test_a_store_that_loads_nothing_is_an_error_that_says_why(self) -> None:
         folder, good = self.made.folder, (self.made.folder / "root.pem").read_text()
-        head, body, tail = good.split("\n", 1)[0], good.split("\n", 1)[1].rsplit("\n", 2)[0], "-----END CERTIFICATE-----\n"
-        damaged = f"{head}\n{body.replace(body[40:60], 'A' * 20)}\n{tail}"
-        for name, text, why in (("words", "not a certificate", "no certificate"), ("damaged", damaged, "tag"), ("key", (folder / "root.key").read_text(), "no certificate"),
+        head, tail = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----\n"
+        damaged = f"{head}\n{base64.b64encode(bytes.fromhex('3003020105')).decode()}\n{tail}"
+        for name, text, why in (("words", "not a certificate", "no certificate"), ("nothing", "", "no certificate"), ("damaged", damaged, "tbsCertificate"), ("key", (folder / "root.key").read_text(), "no certificate"),
                                 ("cut", good.rsplit("\n", 2)[0], "unterminated"), ("base64", f"{head}\n****\n{tail}", "Base64")):
             path = folder / f"{name}.txt"
             path.write_text(text)
@@ -135,20 +164,54 @@ class TestTrust(LimitsTestCase):
         self.assertIn(str(empty), self.lines("load", SSL_CERT_DIR=str(empty))[0])
         (empty / "damaged.pem").write_text(damaged)
         self.assertIn("damaged.pem", self.lines("load", SSL_CERT_DIR=str(empty))[0])
+        # One good certificate is enough, and the store says what became of the rest.
+        (empty / "good.pem").write_text(damaged + good)
+        (empty / "good.der").write_bytes(ssl.PEM_cert_to_DER_cert(good))
+        loaded, *skipped = self.lines("load", SSL_CERT_DIR=str(empty))
+        self.assertEqual((loaded, len(skipped)), ("1 loaded", 2), skipped)
+        for name in ("damaged.pem", "good.pem"):
+            self.assertTrue(any(str(empty / name) in line for line in skipped), skipped)
 
-    # Today the common name counts as a host name when there are no alternative names.
-    @unittest.expectedFailure
     def test_a_common_name_is_no_host_name(self) -> None:
         self.made.make("no_names", "ca", LEAF.replace("subjectAltName=DNS:localhost\n", ""), subject="/CN=localhost")
         self.assertEqual(self.refused("no_names", "ca")[0], "HostnameMismatch")
 
-    # Today only the alternative names are held against such a constraint.
-    @unittest.expectedFailure
     def test_a_constraint_on_mail_addresses_covers_the_subjects(self) -> None:
         self.made.make("mail_ca", "root", CA + "nameConstraints=critical,permitted;email:example.org\n")
         self.made.make("mail", "mail_ca", LEAF, subject="/CN=mail/emailAddress=someone@example.com")
         self.made.make("no_mail", "mail_ca", LEAF)
         self.assertEqual((self.refused("mail", "mail_ca")[0], self.refused("no_mail", "mail_ca")[0]), ("NameConstraintsViolation", "Valid"))
+
+    def test_a_key_has_to_belong_to_its_certificate(self) -> None:
+        folder = self.made.folder
+        self.assertEqual(self.lines("identity", str(folder / "leaf.pem"), str(folder / "leaf.key")), ["belong together"])
+        self.assertIn("doesn't belong", self.lines("identity", str(folder / "leaf.pem"), str(folder / "ca.key"))[0])
+
+    @unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
+    def test_the_text_of_a_private_key_is_wiped(self) -> None:
+        made = self.made
+        made.run("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "held.key")
+        body = "".join((made.folder / "held.key").read_text().split("\n")[1:-2])
+        der = base64.b64decode(body)
+        scalar = der[der.index(b"\x02\x01\x01\x04\x20") + 3:][:34]
+        child = subprocess.Popen([self.program, "hold", str(made.folder / "held.key")], stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(child.stdout.readline(), b"holds a key of kind 1\n")
+            held = b""
+            with open(f"/proc/{child.pid}/mem", "rb") as memory:
+                for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
+                    start, end = (int(address, 16) for address in line.split()[0].split("-"))
+                    if "rw" in line.split()[1]:
+                        memory.seek(start)
+                        with contextlib.suppress(OSError):
+                            held += memory.read(end - start)
+        finally:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+        self.assertIn(scalar[2:], held)
+        self.assertEqual({what: what.encode() in held for what in (body[:24], body[24:48], body[60:84])} | {"DER": scalar in held},
+                         {body[:24]: False, body[24:48]: False, body[60:84]: False, "DER": False})
 
     def test_only_a_certificate_authority_can_issue(self) -> None:
         made = self.made
@@ -159,8 +222,6 @@ class TestTrust(LimitsTestCase):
             made.make(f"under_{issuer}", issuer, LEAF)
             self.assertEqual(self.refused(f"under_{issuer}", issuer)[0], status, issuer)
 
-    # Today a critical policy extension is refused as unknown, and one that isn't critical has no effect.
-    @unittest.expectedFailure
     def test_policies_are_checked_as_openssl_does(self) -> None:
         made, one, two, any_policy = self.made, "1.2.3.4.1", "1.2.3.4.2", "2.5.29.32.0"
         need, wrong = "policyConstraints=critical,requireExplicitPolicy:{}\n", {}
@@ -191,6 +252,14 @@ class TestTrust(LimitsTestCase):
             if (self.refused(*names)[0], says.returncode == 0) != ("Valid" if good else "PolicyViolation", good):
                 wrong[name] = (self.refused(*names), says.stdout + says.stderr)
         self.assertEqual(wrong, {})
+
+    def test_the_systems_own_roots_load(self) -> None:
+        if not any(Path(place).exists() for place in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt")):
+            self.skipTest("has no file of certificates")
+        loaded, *skipped = self.lines("load")
+        self.assertGreater(int(loaded.split()[0]), 100)
+        # Apple has a root on P-521, which this library doesn't have.
+        self.assertEqual([line for line in skipped if "unsupported EC curve" not in line], [])
 
     @unittest.skipUnless(sys.platform == "darwin", "asks macOS")
     def test_macos_says_what_is_wrong(self) -> None:
