@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_session  # noqa: E402
+from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
@@ -648,6 +649,102 @@ void main() {
 		}
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    # Today a new action stays without its binding.
+    @unittest.expectedFailure
+    def test_a_binding_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "Game", "Game.InputMap", """
+class Count { public i64 count = 0; }
+/// Binds a new action, after `size` others that have a binding each.
+bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
+	InputMap input = InputMap(8);
+	for (i64 action = 0; action < size; action += 1) { input.bindPointerButton(u32(action), PointerButton.Right); }
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		input.bindPointerButton(u32(size), PointerButton.Left);
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	input.setPointerButton(PointerButton.Left, true);
+	input.tick(0.01);
+	// The action is there with its binding, or not at all.
+	bool isRight = input.hasAction(u32(size)) != hasFailed && input.actionCount == size + (hasFailed ? 0 : 1);
+	if (!hasFailed) { isRight = isRight && input.isPressed(u32(size)); }
+	wrong.count += isRight ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 again = 0; again < 3; again += 1) {
+		for (i64 size = 0; size < 40; size += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 20}, wrong {wrong.count}");
+}
+""")
+
+    # Today nodes are left that belong to no row, and rows show older items.
+    @unittest.expectedFailure
+    def test_views_that_have_no_room(self):
+        self.prints(["failed true, wrong 0"], "UI", VIEW_IMPORTS, VIEWS + """
+class Count { public i64 count = 0; }
+void check(Count wrong, string name, string what) {
+	if (!what.isEmpty) {
+		wrong.count += 1;
+		Console.print(f"{name}: {what}");
+	}
+}
+/// Makes a view, and leaves nothing behind when that fails.
+bool isFailingToMake(i64 kind, i64 at, i64 again, Count wrong) {
+	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	u64 root = host.createNode(ControlKind.Window, "root");
+	try {
+		Shown shown = makeView(host, root, kind, () => failAt(at, again), () => failAt(0));
+		shown.set(40);
+		check(wrong, f"made {kind}", shown.incomplete());
+		return false;
+	} catch (OutOfMemory error) {
+		check(wrong, f"view {kind}, storage {at}", host.tree.nodeCount == 1 ? "" : f"{host.tree.nodeCount - 1} nodes left");
+	}
+	return true;
+}
+/// Gives a view its first items, or others.
+bool isFailingToSet(i64 kind, bool isFirst, i64 at, i64 again, Count wrong) {
+	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
+	if (!isFirst) { shown.set(40); }
+	Function<void()> call = shown.prepare(45);
+	bool hasFailed = false;
+	failAt(at, again);
+	try { call(); } catch (OutOfMemory error) { hasFailed = true; }
+	failAt(0);
+	string name = f"view {kind}, first {isFirst}, storage {at}";
+	check(wrong, name, hasFailed ? shown.wrong() : shown.incomplete());
+	shown.set(45);
+	check(wrong, f"{name}, then", shown.incomplete());
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
+		for (i64 again = 0; again < 2; again += 1) {
+			i64 at = 1;
+			while (isFailingToMake(kind, at, again, wrong)) { at += 1; failures += 1; }
+			for isFirst in [false, true] {
+				at = 1;
+				while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; failures += 1; }
+			}
+		}
+	}
+	Console.print(f"failed {failures > 500}, wrong {wrong.count}");
 }
 """)
 
