@@ -29,7 +29,11 @@ class Text(unittest.TestCase):
             (self.package / file).write_text(text)
         result = build(self.package, Path(folder.name) / "store", jobs=2)
         self.assertEqual(result.diagnostics, [])
-        done = subprocess.run([result.executable], check=True, capture_output=True, text=True, cwd=self.package)
+        self.executable = result.executable
+        return self.run_again([])
+
+    def run_again(self, args: list[str]) -> list[str]:
+        done = subprocess.run([self.executable, *args], check=True, capture_output=True, text=True, cwd=self.package)
         return done.stdout.splitlines()
 
 
@@ -143,6 +147,58 @@ void main() {{
             f"junk: error, byte {len(first)} after the last Gzip member is no padding",
             "damaged: error, Gzip CRC-32 checksum mismatch", "cut: error, truncated Gzip CRC32/ISIZE trailer",
             "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
+
+
+class RegularExpressions(Text):
+    def spans(self, name: str, cases: list[tuple[str, str]], groups: bool = False) -> list[str]:
+        """Every match of each pattern in its text as `start-end`, with those of its groups, or `!` for an error."""
+        with_groups = """
+				for (i64 number = 1; number <= match.groupCount; number += 1) {
+					line = f"{line},{shown(match.groupSpan(number))}";
+				}""" if groups else ""
+        shown = """
+string shown((i64, i64)? span) {
+	if (span == null) {
+		return "none";
+	}
+	var (start, end) = span;
+	return f"{start}-{end}";
+}
+""" if groups else ""
+        self.run_program(name, """
+import Library.Core.Text.Regex;
+""" + shown + """
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at + 1 < args.length; at += 2) {
+		string line = "";
+		try {
+			for match in Regex.compile(args[at]).findAll(args[at + 1]) {
+				line = f"{line} {match.start}-{match.end}";""" + with_groups + """
+			}
+		} catch (FormatError error) {
+			line = "!";
+		}
+		Console.print(line.trim());
+	}
+	return 0;
+}
+""")
+        return self.run_again([part for case in cases for part in case])
+
+    @unittest.expectedFailure  # `\\b` finds the letter b, `\\1` the digit 1, and `.` one byte of a character.
+    def test_what_a_pattern_means_or_an_error(self):
+        cases = {
+            ("\\bcat\\b", "a cat, bcat cat"): "2-5 12-15", ("\\Bcat", "a cat, bcat"): "8-11", ("\\Aa", "aa"): "0-1",
+            ("a\\z", "aa"): "1-2", ("\\w+", "a_1 é"): "0-3", ("\\s\\S", "a b"): "1-3", ("\\D", "1a"): "1-2",
+            (".", "é😀"): "0-2 2-6", ("[^a]", "aé"): "1-3", ("é+", "ééa"): "0-4", ("[à-ü]+", "xéè"): "1-5",
+            ("", "é"): "0-0 2-2", ("\\x41\\u00e9\\u{1F600}", "Aé😀"): "0-7", ("a|ab", "ab"): "0-2",
+            ("(?:ab)+", "abab"): "0-4", ("a{2,}", "aaa a"): "0-3", ("a{,2}", "a{,2}"): "0-5", ("\\.\\*\\-", ".*-"): "0-3",
+            ("[]a-]+", "-]a"): "0-3", ("[[:alpha:][:digit:]]+", "é1a"): "2-4", ("\\t\\v", "\t\v"): "0-2",
+        }
+        wrong = ["(a)\\1", "\\q", "\\p{L}", "a*?", "a+?", "a{2}?", "a**", "a{2}{3}", "a*+", "*a", "{2}", "a|*", "(?=a)", "(?<n>a)",
+                 "(?i)a", "[z-a]", "[a-\\d]", "[[:nope:]]", "a{3,2}", "a{257}", "\\x4", "\\u{D800}", "\\", "(", ")", "[a", "[\\b]"]
+        found = self.spans("Meaning", [*cases, *((pattern, "a1") for pattern in wrong)])
+        self.assertEqual(dict(zip([*cases, *wrong], found, strict=True)), cases | dict.fromkeys(wrong, "!"))
 
 
 if __name__ == "__main__":
