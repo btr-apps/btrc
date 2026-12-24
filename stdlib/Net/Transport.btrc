@@ -11,6 +11,12 @@ public interface ITransport {
 	/// Writes every byte in `data`, looping on short writes.
 	void writeAll(MemoryRange<u8> data);
 
+	/// When a write that starts now has to be done, as a time of the monotonic clock in nanoseconds, or null for no limit.
+	i64? writeDeadline();
+
+	/// Writes every byte in `data` before `deadlineNs`, so that a message sent in many writes keeps to one limit.
+	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs);
+
 	/// Whether this transport has been closed.
 	@realtime bool isClosed { get; }
 
@@ -153,6 +159,16 @@ public class MemoryTransport implements ITransport {
 		if (data.length > 0) {
 			self.write(data);
 		}
+	}
+
+	/// Null: writes into memory never wait.
+	public i64? writeDeadline() {
+		return null;
+	}
+
+	/// Writes all bytes in `data` into the outbound pipe, at once.
+	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAll(data);
 	}
 
 	/// Whether this transport has been closed.

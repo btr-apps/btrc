@@ -80,9 +80,9 @@ public class HttpClientConfig {
 	public X509PrivateKey? clientPrivateKey = null;
 	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
 	public i32 connectTimeoutMs = HTTP_DEFAULT_CONNECT_TIMEOUT_MS;
-	/// Socket read timeout in milliseconds (`< 0` blocks indefinitely).
+	/// How long one read waits for data, in milliseconds (`< 0` for no limit).
 	public i32 readTimeoutMs = HTTP_DEFAULT_READ_TIMEOUT_MS;
-	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
+	/// How long one whole write may take, in milliseconds (`< 0` for no limit).
 	public i32 writeTimeoutMs = HTTP_DEFAULT_WRITE_TIMEOUT_MS;
 	/// Maximum permitted HTTP response header size in bytes.
 	public i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES;

@@ -83,6 +83,16 @@ public class TlsStream implements ITransport {
 		self.engine.writeAll(data);
 	}
 
+	/// When a write that starts now has to be done, as the transport below says, or null for no limit.
+	public i64? writeDeadline() {
+		return self.engine.writeDeadline();
+	}
+
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream: every later write fails.
+	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.engine.writeAllBefore(data, deadlineNs);
+	}
+
 	/// Encrypts and writes UTF-8 `text`.
 	public void writeText(string text) {
 		self.engine.writeText(text);

@@ -130,26 +130,18 @@ class TestWriteDeadline(unittest.TestCase):
                 serve(secured, done)
         return run
 
-    # Today: one poll says there is room, then the blocking send waits for the peer for ever.
-    @unittest.expectedFailure
     def test_tcp_write_to_a_peer_that_never_reads(self) -> None:
         with peer(never_reads) as port:
             self.assertEqual(self.client("TcpNeverReads", TCP, port), ["timed out in time"])
 
-    # Today: the same, and every partial send would start a new limit.
-    @unittest.expectedFailure
     def test_tcp_write_to_a_slow_peer_has_one_deadline(self) -> None:
         with peer(reads_slowly) as port:
             self.assertEqual(self.client("TcpSlowPeer", TCP, port), ["timed out in time"])
 
-    # Today: the same as over TCP.
-    @unittest.expectedFailure
     def test_tls_write_to_a_peer_that_never_reads(self) -> None:
         with peer(self.tls(never_reads)) as port:
             self.assertEqual(self.client("TlsNeverReads", TLS, port), ["timed out in time", "refused"])
 
-    # Today: the same, and every record would start a new limit.
-    @unittest.expectedFailure
     def test_tls_write_to_a_slow_peer_has_one_deadline(self) -> None:
         with peer(self.tls(reads_slowly)) as port:
             self.assertEqual(self.client("TlsSlowPeer", TLS, port), ["timed out in time", "refused"])

@@ -5,6 +5,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Key;
+import Library.Net.SocketDeadline;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireCodec;
 import Library.Net.TlsWireTable;
@@ -49,9 +50,9 @@ public class TlsConfig {
 	public X509PrivateKey? clientPrivateKey = null;
 	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
 	public i32 connectTimeoutMs = -1;
-	/// Socket read timeout in milliseconds (`< 0` blocks indefinitely).
+	/// How long one read waits for data, in milliseconds (`< 0` for no limit).
 	public i32 readTimeoutMs = -1;
-	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
+	/// How long one whole write may take, in milliseconds (`< 0` for no limit).
 	public i32 writeTimeoutMs = -1;
 	SystemTrustCache systemTrust = SystemTrustCache();
 
@@ -127,6 +128,7 @@ class TlsRecordEngine {
 	private bool peerClosed = false;
 	private bool sentCloseNotify = false;
 	bool poisoned = false;
+	private bool writeFailed = false;
 	private bool closed = false;
 	private bool allowCcs = false;
 	private bool allowLegacy10Record = true;
@@ -240,6 +242,23 @@ class TlsRecordEngine {
 		}
 	}
 
+	/// Sends the first `wireLen` bytes of the record buffer. `continues` says that they are part of a write already under way, which
+	/// ends when its time is up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
+	private void sendWire(i64 wireLen, i64? deadlineNs, bool continues = false) {
+		if (self.writeFailed) {
+			throw StateError("cannot write to a TLS stream after a failed write");
+		}
+		try {
+			if (continues) {
+				SocketDeadline.check(deadlineNs, "TlsStream.write");
+			}
+			self.transport.writeAllBefore(self.txRecordBuf.slice(0, wireLen), deadlineNs);
+		} catch (IError e) {
+			self.writeFailed = true;
+			throw e;
+		}
+	}
+
 	@noThrow void sendAlertBestEffort(TlsAlertDescription desc, bool warning) {
 		try {
 			MemoryRange<u8> body = MemoryRange.allocate<u8>(2);
@@ -248,14 +267,14 @@ class TlsRecordEngine {
 			TlsRecordCipher? wc = self.writeCipher;
 			if (wc != null && !wc.isClosed) {
 				i64 wireLen = wc.sealRecordInto(TlsContentType.Alert, body, self.txRecordBuf);
-				self.transport.writeAll(self.txRecordBuf.slice(0, wireLen));
+				self.sendWire(wireLen, self.transport.writeDeadline());
 			} else {
 				self.txRecordBuf[0] = u8(TlsContentType.Alert);
 				CodecOps.writeU16BE(self.txRecordBuf, 1, TLS_LEGACY_VERSION);
 				CodecOps.writeU16BE(self.txRecordBuf, 3, 2);
 				self.txRecordBuf[5] = body[0];
 				self.txRecordBuf[6] = body[1];
-				self.transport.writeAll(self.txRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES + 2));
+				self.sendWire(TLS_RECORD_HEADER_BYTES + 2, self.transport.writeDeadline());
 			}
 		} catch (IError ignored) {}
 	}
@@ -269,8 +288,9 @@ class TlsRecordEngine {
 	}
 
 	void sendPlaintextRecord(TlsContentType contentType, MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
+		i64? deadlineNs = self.transport.writeDeadline();
 		i64 off = 0;
-		while (off < payload.length || (off == 0 && payload.length == 0)) {
+		while (true) {
 			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
 			self.txRecordBuf[0] = u8(contentType);
 			CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVer);
@@ -278,9 +298,9 @@ class TlsRecordEngine {
 			if (chunk > 0) {
 				self.txRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, payload, off, chunk);
 			}
-			self.transport.writeAll(self.txRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES + chunk));
+			self.sendWire(TLS_RECORD_HEADER_BYTES + chunk, deadlineNs, off > 0);
 			off += chunk;
-			if (payload.length == 0) {
+			if (off >= payload.length) {
 				break;
 			}
 		}
@@ -292,15 +312,20 @@ class TlsRecordEngine {
 		self.sendPlaintextRecord(TlsContentType.ChangeCipherSpec, ccs, TLS_LEGACY_VERSION);
 	}
 
+	/// Sends `payload` in as many records as it takes, all within one write time-out of the transport.
 	void sendProtectedRecord(TlsContentType contentType, MemoryRange<u8> payload) {
+		self.sendProtectedBefore(contentType, payload, self.transport.writeDeadline());
+	}
+
+	private void sendProtectedBefore(TlsContentType contentType, MemoryRange<u8> payload, i64? deadlineNs) {
 		i64 off = 0;
-		while (off < payload.length || (off == 0 && payload.length == 0)) {
+		while (true) {
 			TlsRecordCipher? wc = self.writeCipher;
 			if (wc == null) {
 				throw StateError("no active TLS write cipher");
 			}
 			if (contentType == TlsContentType.ApplicationData && wc.needsRekey) {
-				self.sendKeyUpdateInternal(false);
+				self.sendKeyUpdateInternal(false, deadlineNs);
 				wc = self.writeCipher;
 				if (wc == null) {
 					throw StateError("no active TLS write cipher after KeyUpdate");
@@ -308,9 +333,9 @@ class TlsRecordEngine {
 			}
 			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
 			i64 wireLen = wc.sealRecordInto(contentType, payload.slice(off, chunk), self.txRecordBuf);
-			self.transport.writeAll(self.txRecordBuf.slice(0, wireLen));
+			self.sendWire(wireLen, deadlineNs, off > 0);
 			off += chunk;
-			if (payload.length == 0) {
+			if (off >= payload.length) {
 				break;
 			}
 		}
@@ -533,7 +558,7 @@ class TlsRecordEngine {
 				self.readCipher?.rekey();
 				self.keyUpdateCount += 1;
 				if (req == TLS_KEY_UPDATE_REQUESTED) {
-					self.sendKeyUpdateInternal(false);
+					self.sendKeyUpdateInternal(false, self.transport.writeDeadline());
 				}
 			} else {
 				throw TlsError(f"unexpected post-handshake message type {msgType}", TlsAlertDescription.UnexpectedMessage);
@@ -544,11 +569,11 @@ class TlsRecordEngine {
 		}
 	}
 
-	private void sendKeyUpdateInternal(bool updateRequested) {
+	private void sendKeyUpdateInternal(bool updateRequested, i64? deadlineNs) {
 		MemoryRange<u8> body = MemoryRange.allocate<u8>(1);
 		body[0] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
 		MemoryRange<u8> msg = TlsWireCodec.frameHandshake(TlsHandshakeType.KeyUpdate, body);
-		self.sendProtectedRecord(TlsContentType.Handshake, msg);
+		self.sendProtectedBefore(TlsContentType.Handshake, msg, deadlineNs);
 		self.writeCipher?.rekey();
 		self.keyUpdateCount += 1;
 	}
@@ -559,7 +584,7 @@ class TlsRecordEngine {
 			throw StateError("cannot send KeyUpdate on closed or failed TlsStream");
 		}
 		try {
-			self.sendKeyUpdateInternal(updateRequested);
+			self.sendKeyUpdateInternal(updateRequested, self.transport.writeDeadline());
 		} catch (TlsError e) {
 			self.failAndPoison(e.alert);
 			throw e;
@@ -682,28 +707,36 @@ class TlsRecordEngine {
 
 	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
 	public i64 write(MemoryRange<u8> data) {
+		self.writeAllBefore(data, self.transport.writeDeadline());
+		return data.length;
+	}
+
+	/// Encrypts and writes all bytes in `data`.
+	public void writeAll(MemoryRange<u8> data) {
+		self.writeAllBefore(data, self.transport.writeDeadline());
+	}
+
+	/// When a write that starts now has to be done, or null for no limit.
+	i64? writeDeadline() {
+		return self.transport.writeDeadline();
+	}
+
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream, because the peer may have half a record.
+	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		if (self.closed || self.poisoned) {
 			throw StateError("cannot write to closed or failed TlsStream");
 		}
 		if (data.length == 0) {
-			return 0;
+			return;
 		}
 		try {
-			self.sendProtectedRecord(TlsContentType.ApplicationData, data);
-			return data.length;
+			self.sendProtectedBefore(TlsContentType.ApplicationData, data, deadlineNs);
 		} catch (TlsError e) {
 			self.failAndPoison(e.alert);
 			throw e;
 		} catch (IError e) {
 			self.failAndPoison(TlsAlertDescription.InternalError);
 			throw e;
-		}
-	}
-
-	/// Encrypts and writes all bytes in `data`.
-	public void writeAll(MemoryRange<u8> data) {
-		if (data.length > 0) {
-			self.write(data);
 		}
 	}
 

@@ -6,15 +6,16 @@ import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.Net.Socket6;
+import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketHooks;
-import Library.System.Clock;
 import Library.System.Error;
 
 const i64 POSIX_SOCKADDR_DATA_BYTES = 14;
-const i64 POSIX_NANOS_PER_MS = 1000000;
 const u32 POSIX_SO_ERROR_BYTES = 4;
 
 /// Package-private owned, deterministically closed POSIX TCP/UDP socket (`@closes`).
+///
+/// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
 class PosixRawSocket {
 	private FileDescriptor fd;
 	private bool isIpv6;
@@ -54,26 +55,27 @@ class PosixRawSocket {
 	private static PosixRawSocket openRaw(bool ipv6, i32 sockType, i32 protocol) {
 		i32 domain = ipv6 ? i32(AF_INET6()) : i32(AF_INET());
 		try {
-			i32 raw = socket(domain, sockType, protocol);
-			try {
-				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(raw);
-			return PosixRawSocket(fd, ipv6);
+			return PosixRawSocket.adopt(socket(domain, sockType, protocol), ipv6);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
 	}
 
 	private static PosixRawSocket adopt(i32 rawFd, bool ipv6) {
+		FileDescriptor fd = FileDescriptor(rawFd);
+		PosixRawSocket? holder = PosixRawSocket(fd, ipv6);
 		try {
 			try {
 				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
 			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(rawFd);
-			return PosixRawSocket(fd, ipv6);
+			fcntl(rawFd, i32(F_SETFL()), fcntl(rawFd, i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+			PosixRawSocket sock = holder;
+			holder = null;
+			return sock;
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
+		} finally {
+			holder?.close();
 		}
 	}
 
@@ -106,16 +108,6 @@ class PosixRawSocket {
 		}
 	}
 
-	private void setNonBlocking(bool enabled) {
-		try {
-			i32 flags = fcntl(self.rawFd(), i32(F_GETFL()), 0);
-			i32 nextFlags = enabled ? (flags | i32(O_NONBLOCK())) : (flags & (~i32(O_NONBLOCK())));
-			fcntl(self.rawFd(), i32(F_SETFL()), nextFlags);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
 	/// Reads the kernel pending `SO_ERROR` integer via `getsockopt(SOL_SOCKET, SO_ERROR)` using `inout_buffer`.
 	private i32 readSocketError() {
 		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
@@ -130,47 +122,41 @@ class PosixRawSocket {
 		}
 	}
 
-	private i16 pollRevents(i16 events, i32 timeoutMs) {
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = Clock.monotonicNanos() + i64(timeoutMs) * POSIX_NANOS_PER_MS;
-		}
+	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
+	private i16 waitFor(i16 events, i64? deadlineNs) {
 		while (true) {
-			i32 waitMs = timeoutMs;
-			if (deadlineNs != null) {
-				i64 remNs = deadlineNs - Clock.monotonicNanos();
-				if (remNs <= 0) {
-					waitMs = 0;
-				} else {
-					i64 remMs = (remNs + POSIX_NANOS_PER_MS - 1) / POSIX_NANOS_PER_MS;
-					waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-				}
-			}
 			NetPollFd pfd = NetPollFd();
 			pfd.setFd(self.rawFd());
 			pfd.setEvents(events);
+			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 			try {
-				i32 ready = poll(pfd, 1, waitMs);
-				if (ready > 0) {
+				if (poll(pfd, 1, waitMs) > 0) {
 					return pfd.revents();
 				}
-				return 0;
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
-						return 0;
-					}
-					continue;
+				if (waitMs == 0) {
+					return 0;
 				}
-				throw SystemError.fromPlatformError(e);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) != SystemErrorKind.Interrupted) {
+					throw SystemError.fromPlatformError(e);
+				}
 			}
 		}
 		return 0;
 	}
 
-	private bool pollEvent(i16 events, i32 timeoutMs) {
-		i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
-		return (self.pollRevents(events, timeoutMs) & mask) != 0;
+	/// After a failed system call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
+	private void waitToRetry(PlatformError e, i16 events, i64? deadlineNs, string operation, string target = "") {
+		SystemErrorKind kind = SystemError.kindFromErrno(e.code);
+		if (kind == SystemErrorKind.Interrupted) {
+			return;
+		}
+		if (kind != SystemErrorKind.WouldBlock) {
+			throw SystemError.fromPlatformError(e, target);
+		}
+		if (self.waitFor(events, deadlineNs) == 0) {
+			throw SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
+		}
 	}
 
 	private void connectOnce(SocketAddr addr) {
@@ -184,31 +170,19 @@ class PosixRawSocket {
 	}
 
 	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		while (true) {
-			i32 waitMs = -1;
-			if (deadlineNs != null) {
-				i64 remNs = deadlineNs - Clock.monotonicNanos();
-				if (remNs <= 0) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-				}
-				i64 remMs = (remNs + POSIX_NANOS_PER_MS - 1) / POSIX_NANOS_PER_MS;
-				waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-			}
-			i16 rev = self.pollRevents(i16(POLLOUT()), waitMs);
-			if (rev == 0) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-			}
-			if ((rev & i16(POLLNVAL())) != 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
-			}
-			i32 soErr = self.readSocketError();
-			if (soErr != 0) {
-				throw SystemError.fromPlatformError(PlatformError("connect", soErr), addr.toString());
-			}
-			if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
-				self.peerAddr();
-			}
-			return;
+		i16 rev = self.waitFor(i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+		}
+		if ((rev & i16(POLLNVAL())) != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+		}
+		i32 soErr = self.readSocketError();
+		if (soErr != 0) {
+			throw SystemError.fromPlatformError(PlatformError("connect", soErr), addr.toString());
+		}
+		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+			self.peerAddr();
 		}
 	}
 
@@ -221,29 +195,13 @@ class PosixRawSocket {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			posixConfigureSocketNoSigpipe(holder.rawFd());
-			if (deadlineNs != null) {
-				holder.setNonBlocking(true);
-				try {
-					holder.connectOnce(addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(EISCONN())) {
-						// Already connected.
-					} else if (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
-						holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
-					} else {
-						throw e;
-					}
-				}
-				holder.setNonBlocking(false);
-			} else {
-				try {
-					holder.connectOnce(addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
-						holder.waitForConnectCompletion(addr, null, -1);
-					} else if (e.code != i32(EISCONN())) {
-						throw e;
-					}
+			try {
+				holder.connectOnce(addr);
+			} catch (PlatformError e) {
+				if (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+					holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
+				} else if (e.code != i32(EISCONN())) {
+					throw e;
 				}
 			}
 			PosixRawSocket sock = holder;
@@ -327,52 +285,37 @@ class PosixRawSocket {
 					holder?.close();
 				}
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
+				self.waitToRetry(e, i16(POLLIN()), null, "TcpListener.accept");
 			}
 		}
 		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
 	}
 
-	/// Reads up to `buffer.length` bytes, enforcing optional `timeoutMs` and retrying on `EINTR`.
-	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
+	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0) {
 			return 0;
 		}
 		while (true) {
-			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLIN()), timeoutMs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.read", "", f"TCP read timed out after {timeoutMs}ms");
-			}
 			try {
 				return recv(self.rawFd(), buffer, 0);
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "TcpStream.read");
 			}
 		}
 		return 0;
 	}
 
-	/// Writes up to `data.length` bytes, enforcing optional `timeoutMs` and avoiding `SIGPIPE`.
-	i64 write(MemoryRange<u8> data, i32 timeoutMs) {
+	/// Writes as much of `data` as there is room for, waiting for room until `deadlineNs`, without raising `SIGPIPE`.
+	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
 		if (data.length == 0) {
 			return 0;
 		}
 		while (true) {
-			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLOUT()), timeoutMs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.write", "", f"TCP write timed out after {timeoutMs}ms");
-			}
 			try {
 				return posixWriteSocketNoSigpipe(self.rawFd(), data);
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TcpStream.write");
 			}
 		}
 		return 0;
@@ -390,10 +333,7 @@ class PosixRawSocket {
 						return posixSendTo6(self.rawFd(), data, u16(AF_INET6()), ip6, dest.port);
 				}
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, dest.toString());
+				self.waitToRetry(e, i16(POLLOUT()), null, "UdpSocket.sendTo", dest.toString());
 			}
 		}
 		return 0;
@@ -421,10 +361,7 @@ class PosixRawSocket {
 				out.copyFrom(buf);
 				return (out, PosixRawSocket.decodeIpv4SockAddr(senderSa));
 			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
+				self.waitToRetry(e, i16(POLLIN()), null, "UdpSocket.recvFrom");
 			}
 		}
 		return (MemoryRange.allocate<u8>(0), SocketAddr.v4(IPv4Addr.any(), 0));
@@ -488,7 +425,7 @@ class PosixRawSocket {
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
 	bool pollReadable(i32 timeoutMs) {
-		return self.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
 	}
 
 	/// Whether this socket has been closed.

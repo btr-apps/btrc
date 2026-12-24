@@ -4,15 +4,14 @@ import Library.Core.Bytes.CodecOps;
 import Library.Net.IpAddr;
 import Library.Net.RawWinNet;
 import Library.Net.Socket;
+import Library.Net.SocketDeadline;
 import Library.Net.SocketWindows6;
-import Library.System.Clock;
 import Library.System.Error;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 /// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
 const i32 WIN_FIONBIO = -2147195266;
 const i64 WIN_SOCKADDR_DATA_BYTES = 14;
-const i64 WIN_NANOS_PER_MS = 1000000;
 const i32 WIN_SO_ERROR_BYTES = 4;
 const i64 WIN_DNS_MAX_RESULTS = 256;
 const i64 WIN_SOCKADDR_IN_MIN_LEN = 8;
@@ -115,6 +114,8 @@ Vector<string> windowsResolveHostIps(string host) {
 }
 
 /// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
+///
+/// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
 class WindowsRawSocket {
 	private Socket sock;
 	private bool isIpv6;
@@ -176,12 +177,29 @@ class WindowsRawSocket {
 		}
 	}
 
+	/// Takes a new socket and one `WSAStartup` reference, and closes both again if the socket can't be made non-blocking.
+	private static WindowsRawSocket adopt(@closes Socket raw, bool ipv6) {
+		WindowsRawSocket? holder = WindowsRawSocket(raw, ipv6, true);
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
+			}
+			var (_, _) = ioctlsocket(holder.sock, WIN_FIONBIO, 1);
+			WindowsRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "ioctlsocket");
+		} finally {
+			holder?.close();
+		}
+	}
+
 	private static WindowsRawSocket openRaw(bool ipv6, i32 sockType, i32 protocol) {
 		WindowsRawSocket.startWinsock();
 		i32 domain = ipv6 ? i32(AF_INET6()) : i32(AF_INET());
 		try {
-			Socket s = socket(domain, sockType, protocol);
-			return WindowsRawSocket(s, ipv6, true);
+			return WindowsRawSocket.adopt(socket(domain, sockType, protocol), ipv6);
 		} catch (PlatformError e) {
 			try {
 				WSACleanup();
@@ -208,15 +226,6 @@ class WindowsRawSocket {
 		}
 	}
 
-	private void setNonBlocking(bool enabled) {
-		try {
-			u32 mode = enabled ? u32(1) : u32(0);
-			var (_, _) = ioctlsocket(self.sock, WIN_FIONBIO, mode);
-		} catch (PlatformError e) {
-			throw winSocketError(e.code, "ioctlsocket");
-		}
-	}
-
 	private i32 readSocketError() {
 		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
 		try {
@@ -230,47 +239,40 @@ class WindowsRawSocket {
 		}
 	}
 
-	private i16 pollRevents(i16 events, i32 timeoutMs) {
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = Clock.monotonicNanos() + i64(timeoutMs) * WIN_NANOS_PER_MS;
-		}
+	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
+	private i16 waitFor(i16 events, i64? deadlineNs) {
 		while (true) {
-			i32 waitMs = timeoutMs;
-			if (deadlineNs != null) {
-				i64 remNs = deadlineNs - Clock.monotonicNanos();
-				if (remNs <= 0) {
-					waitMs = 0;
-				} else {
-					i64 remMs = (remNs + WIN_NANOS_PER_MS - 1) / WIN_NANOS_PER_MS;
-					waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-				}
-			}
 			WinPollFd pfd = WinPollFd();
 			pfd.setFd(self.rawSocketId());
 			pfd.setEvents(events);
+			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 			try {
-				i32 ready = WSAPoll(pfd, u32(1), waitMs);
-				if (ready > 0) {
+				if (WSAPoll(pfd, u32(1), waitMs) > 0) {
 					return pfd.revents();
 				}
-				return 0;
-			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
-						return 0;
-					}
-					continue;
+				if (waitMs == 0) {
+					return 0;
 				}
-				throw winSocketError(e.code, "WSAPoll");
+			} catch (PlatformError e) {
+				if (e.code != i32(WSAEINTR())) {
+					throw winSocketError(e.code, "WSAPoll");
+				}
 			}
 		}
 		return 0;
 	}
 
-	private bool pollEvent(i16 events, i32 timeoutMs) {
-		i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
-		return (self.pollRevents(events, timeoutMs) & mask) != 0;
+	/// After a failed call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
+	private void waitToRetry(PlatformError e, i16 events, i64? deadlineNs, string call, string operation, string target = "") {
+		if (e.code == i32(WSAEINTR())) {
+			return;
+		}
+		if (e.code != i32(WSAEWOULDBLOCK())) {
+			throw winSocketError(e.code, call, target);
+		}
+		if (self.waitFor(events, deadlineNs) == 0) {
+			throw SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
+		}
 	}
 
 	private void connectOnce(SocketAddr addr) {
@@ -284,31 +286,19 @@ class WindowsRawSocket {
 	}
 
 	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		while (true) {
-			i32 waitMs = -1;
-			if (deadlineNs != null) {
-				i64 remNs = deadlineNs - Clock.monotonicNanos();
-				if (remNs <= 0) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-				}
-				i64 remMs = (remNs + WIN_NANOS_PER_MS - 1) / WIN_NANOS_PER_MS;
-				waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-			}
-			i16 rev = self.pollRevents(i16(POLLOUT()), waitMs);
-			if (rev == 0) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
-			}
-			if ((rev & i16(POLLNVAL())) != 0) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
-			}
-			i32 soErr = self.readSocketError();
-			if (soErr != 0) {
-				throw winSocketError(soErr, "connect", addr.toString());
-			}
-			if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
-				self.peerAddr();
-			}
-			return;
+		i16 rev = self.waitFor(i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+		}
+		if ((rev & i16(POLLNVAL())) != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+		}
+		i32 soErr = self.readSocketError();
+		if (soErr != 0) {
+			throw winSocketError(soErr, "connect", addr.toString());
+		}
+		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+			self.peerAddr();
 		}
 	}
 
@@ -320,29 +310,13 @@ class WindowsRawSocket {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
-			if (deadlineNs != null) {
-				holder.setNonBlocking(true);
-				try {
-					holder.connectOnce(addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(WSAEISCONN())) {
-						// Already connected.
-					} else if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
-						holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
-					} else {
-						throw e;
-					}
-				}
-				holder.setNonBlocking(false);
-			} else {
-				try {
-					holder.connectOnce(addr);
-				} catch (PlatformError e) {
-					if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
-						holder.waitForConnectCompletion(addr, null, -1);
-					} else if (e.code != i32(WSAEISCONN())) {
-						throw e;
-					}
+			try {
+				holder.connectOnce(addr);
+			} catch (PlatformError e) {
+				if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
+					holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);
+				} else if (e.code != i32(WSAEISCONN())) {
+					throw e;
 				}
 			}
 			WindowsRawSocket s = holder;
@@ -418,58 +392,43 @@ class WindowsRawSocket {
 					client.close();
 					throw err;
 				}
-				return WindowsRawSocket(client, self.isIpv6, true);
+				return WindowsRawSocket.adopt(client, self.isIpv6);
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					continue;
-				}
-				throw winSocketError(e.code, "accept");
+				self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
 			}
 		}
 		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
 	}
 
-	/// Reads up to `buffer.length` bytes, enforcing optional `timeoutMs`.
-	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
+	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0) {
 			return 0;
 		}
 		i64 chunkLen = Math.min(buffer.length, i64(I32_MAX));
 		MemoryRange<u8> chunk = buffer.slice(0, chunkLen);
 		while (true) {
-			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLIN()), timeoutMs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.read", "", f"TCP read timed out after {timeoutMs}ms");
-			}
 			try {
 				return i64(recv(self.sock, chunk, 0));
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					continue;
-				}
-				throw winSocketError(e.code, "recv");
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "recv", "TcpStream.read");
 			}
 		}
 		return 0;
 	}
 
-	/// Writes up to `data.length` bytes, enforcing optional `timeoutMs`.
-	i64 write(MemoryRange<u8> data, i32 timeoutMs) {
+	/// Writes as much of `data` as there is room for, waiting for room until `deadlineNs`.
+	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
 		if (data.length == 0) {
 			return 0;
 		}
 		i64 chunkLen = Math.min(data.length, i64(I32_MAX));
 		MemoryRange<u8> chunk = data.slice(0, chunkLen);
 		while (true) {
-			if (timeoutMs >= 0 && !self.pollEvent(i16(POLLOUT()), timeoutMs)) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.write", "", f"TCP write timed out after {timeoutMs}ms");
-			}
 			try {
 				return i64(send(self.sock, chunk, 0));
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					continue;
-				}
-				throw winSocketError(e.code, "send");
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "send", "TcpStream.write");
 			}
 		}
 		return 0;
@@ -489,10 +448,7 @@ class WindowsRawSocket {
 						return winSendTo6(self.rawSocketId(), chunk, u16(AF_INET6()), ip6, dest.port);
 				}
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					continue;
-				}
-				throw winSocketError(e.code, "sendto", dest.toString());
+				self.waitToRetry(e, i16(POLLOUT()), null, "sendto", "UdpSocket.sendTo", dest.toString());
 			}
 		}
 		return 0;
@@ -520,10 +476,7 @@ class WindowsRawSocket {
 				out.copyFrom(buf);
 				return (out, WindowsRawSocket.decodeIpv4(sa));
 			} catch (PlatformError e) {
-				if (e.code == i32(WSAEINTR())) {
-					continue;
-				}
-				throw winSocketError(e.code, "recvfrom");
+				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UdpSocket.recvFrom");
 			}
 		}
 		return (MemoryRange.allocate<u8>(0), SocketAddr.v4(IPv4Addr.any(), 0));
@@ -595,7 +548,7 @@ class WindowsRawSocket {
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
 	bool pollReadable(i32 timeoutMs) {
-		return self.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
 	}
 
 	/// Whether this socket has been closed.
