@@ -6,9 +6,9 @@ code generation for closures and capture cells lives in closure_emit.py.
 
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
-from .parser import MANY, PARAMETER
+from .parser import LEAF, MANY, PARAMETER
 from .reader import qualifiers, qualify_type
-from .symbol_table import CheckError, Local, Word
+from .symbol_table import CheckError, Local, Word, shadows_callee
 
 
 def fit(checker, core: Core, function: dict | None) -> Core:
@@ -271,19 +271,14 @@ def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
     return made
 
 
-def shadows_callee(checker, callee: Word) -> bool:
-    """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
-    cat = checker.language.closure_category
-    if not cat:
-        return False
-    loc = next((s[(callee.text, callee.expansion.number)]
-                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
-    if loc is None:
-        return False
-    lt = checker.types[loc.type]
-    return cat in lt.categories or (lt.instance_of in checker.language.flattens
-                                    and any(cat in checker.types[a].categories
-                                            for a in lt.arguments.values() if isinstance(a, str)))
+def own_call(checker, node: list, expansion) -> list:
+    """A call of the program's own function or callable local where its name is also a word of a pattern."""
+    grammar = checker.language.grammar
+    name = grammar.word_calls.get(node[1])
+    if name is None or expansion.feature is not None or not (
+            name in checker.table.functions or shadows_callee(checker, Word(name, node[2], expansion))):
+        return node
+    return [node[0], grammar.call, *node[2:4], [[LEAF, node[2], name], [MANY, []], [MANY, node[4]]]]
 
 
 def record_return(checker, core: Core) -> None:
