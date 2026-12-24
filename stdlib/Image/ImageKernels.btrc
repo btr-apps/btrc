@@ -8,7 +8,7 @@
 }
 
 /// Multiplies each RGBA32F pixel's RGB channels by a 3x3 color transform matrix (preserving alpha).
-@gpu(compute) public void imageColorMatrix3x3(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount, f32x3x3 mat) {
+@gpu(compute ) public void imageColorMatrix3x3(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount, f32x3x3 mat) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= pixelCount) {
 		return;
@@ -19,7 +19,7 @@
 }
 
 /// Encodes linear RGBA32F pixels into sRGB transfer curve in parallel (preserving alpha).
-@gpu(compute) public void imageLinearToSrgb(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount) {
+@gpu(compute ) public void imageLinearToSrgb(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= pixelCount) {
 		return;

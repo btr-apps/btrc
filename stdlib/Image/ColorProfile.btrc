@@ -10,10 +10,6 @@ import Library.Image.{ColorSpace, IccProfile, IccTable, ImageHeaders, TransferFu
 
 const u32 ICC_SPACE_RGB = 0x52474220;
 const u32 ICC_SPACE_GRAY = 0x47524159;
-const u32 ICC_TYPE_XYZ = 0x58595A20;
-const u32 ICC_TYPE_CURVE = 0x63757276;
-const u32 ICC_TYPE_FORMULA = 0x70617261;
-const u32 ICC_TYPE_TEXTS = 0x6D6C7563;
 const u32 ICC_TYPE_NUMBERS = 0x73663332;
 const u32 ICC_TYPE_CODES = 0x63696370;
 const u32 ICC_TAG_RED = 0x7258595A;
@@ -71,10 +67,6 @@ struct ToneCurve {
 		return ToneCurve(TransferFunction.Linear, table);
 	}
 
-	private static f64 readFixed(MemoryRange<u8> tag, i64 offset) {
-		return f64(Bytes.readI32BE(tag, offset)) / 65536.0;
-	}
-
 	/// How many numbers a formula of this kind has, or 0 if there is none.
 	private static i64 numbersOf(u16 kind) {
 		return kind == 0 ? 1 : (kind < 4 ? i64(kind) + 2 : (kind == 4 ? 7 : 0));
@@ -87,7 +79,7 @@ struct ToneCurve {
 		}
 		u32 type = Bytes.readU32BE(tag, 0);
 		if (type == ICC_TYPE_CURVE) {
-			i64 count = i64(Bytes.readU32BE(tag, 8));
+			i64 count = i64(tag.read<IccCurveHeader>().count);
 			if (count > (tag.length - 12) / 2) {
 				throw FormatError("ICC curve is truncated");
 			}
@@ -106,7 +98,7 @@ struct ToneCurve {
 		if (type != ICC_TYPE_FORMULA) {
 			throw FormatError("ICC curve has an unknown type");
 		}
-		u16 kind = Bytes.readU16BE(tag, 8);
+		u16 kind = tag.read<IccFormulaHeader>().kind;
 		i64 count = ToneCurve.numbersOf(kind);
 		if (count == 0 || tag.length < 12 + count * 4) {
 			throw FormatError("ICC curve is truncated or has an unknown formula");
@@ -114,7 +106,7 @@ struct ToneCurve {
 		Vector<f64> p = Vector<f64>(7);
 		p.resize(7, 0.0);
 		for (i64 i = 0; i < count; i += 1) {
-			p[i] = ToneCurve.readFixed(tag, 12 + i * 4);
+			p[i] = f64(Bytes.readI32BE(tag, 12 + i * 4)) / 65536.0;
 		}
 		if (kind == 0) {
 			return ToneCurve(TransferFunction.power(p[0]));
@@ -131,9 +123,9 @@ struct ToneCurve {
 	/// How many bytes the `curv` or `para` tag at the start of `tag` takes, which `parse` accepted.
 	static i64 sizeOf(MemoryRange<u8> tag) {
 		if (Bytes.readU32BE(tag, 0) == ICC_TYPE_CURVE) {
-			return 12 + i64(Bytes.readU32BE(tag, 8)) * 2;
+			return 12 + i64(tag.read<IccCurveHeader>().count) * 2;
 		}
-		return 12 + ToneCurve.numbersOf(Bytes.readU16BE(tag, 8)) * 4;
+		return 12 + ToneCurve.numbersOf(tag.read<IccFormulaHeader>().kind) * 4;
 	}
 
 	/// The table of this curve, or one of a formula from 0 to 1.
@@ -183,9 +175,7 @@ struct ToneCurve {
 	MemoryRange<u8> encode() {
 		ByteWriter out = ByteWriter(12 + Math.max(self.table.length * 2, 28));
 		if (self.table.length > 0) {
-			out.writeU32BE(ICC_TYPE_CURVE);
-			out.writeU32BE(0);
-			out.writeU32BE(u32(self.table.length));
+			out.write(IccCurveHeader(count = u32(self.table.length)));
 			for v in self.table {
 				out.writeU16BE(v);
 			}
@@ -193,25 +183,17 @@ struct ToneCurve {
 		}
 		TransferFunction formula = self.formula;
 		bool offsets = formula.e != 0.0 || formula.f != 0.0;
-		out.writeU32BE(ICC_TYPE_FORMULA);
-		out.writeU32BE(0);
-		out.writeU16BE(offsets ? u16(4) : u16(3));
-		out.writeU16BE(0);
+		out.write(IccFormulaHeader(kind = offsets ? 4 : 3));
 		Vector<f64> parameters = [formula.gamma, formula.a, formula.b, formula.c, formula.d];
 		if (offsets) {
 			parameters.push(formula.e);
 			parameters.push(formula.f);
 		}
 		for p in parameters {
-			writeFixed(out, p);
+			out.writeI32BE(iccFixed(p));
 		}
 		return out.toMemoryRange();
 	}
-}
-
-/// Writes `v` as ICC's signed number of 16 whole and 16 fraction bits.
-void writeFixed(ByteWriter out, f64 v) {
-	out.writeI32BE(i32(Math.round(v * 65536.0)));
 }
 
 /// What an image's stored values mean: a curve per channel and a matrix, or a table, or the reason that btrc can't tell.
@@ -335,10 +317,13 @@ public class ColorProfile {
 
 	private static f32x3 colorant(IccProfile icc, u32 signature) {
 		MemoryRange<u8>? tag = icc.tagBytes(signature);
-		if (tag == null || tag.length < 20 || Bytes.readU32BE(tag, 0) != ICC_TYPE_XYZ) {
-			throw FormatError("an RGB profile has neither a matrix nor a table");
+		if (tag != null && tag.length >= Bytes.sizeOf<IccXYZTag>()) {
+			IccXYZTag found = tag.read<IccXYZTag>();
+			if (found.type == ICC_TYPE_XYZ) {
+				return found.color.value;
+			}
 		}
-		return f32x3(f32(f64(Bytes.readI32BE(tag, 8)) / 65536.0), f32(f64(Bytes.readI32BE(tag, 12)) / 65536.0), f32(f64(Bytes.readI32BE(tag, 16)) / 65536.0));
+		throw FormatError("an RGB profile has neither a matrix nor a table");
 	}
 
 	private static ToneCurve curve(IccProfile icc, u32 signature) {
@@ -494,13 +479,8 @@ class IccWriter {
 	static MemoryRange<u8> text(string value) {
 		MemoryRange<u8> units = UTF8.encodeUTF16LE(value);
 		ByteWriter out = ByteWriter(28 + units.length);
-		out.writeU32BE(ICC_TYPE_TEXTS);
-		out.writeU32BE(0);
-		out.writeU32BE(1);
-		out.writeU32BE(12);
-		out.writeString("enUS");
-		out.writeU32BE(u32(units.length));
-		out.writeU32BE(28);
+		out.write(IccTextsHeader());
+		out.write(IccTextRecord(length = u32(units.length)));
 		for (i64 i = 0; i + 1 < units.length; i += 2) {
 			out.writeU8(units[i + 1]);
 			out.writeU8(units[i]);
@@ -510,11 +490,7 @@ class IccWriter {
 
 	static MemoryRange<u8> xyz(f32x3 value) {
 		ByteWriter out = ByteWriter(20);
-		out.writeU32BE(ICC_TYPE_XYZ);
-		out.writeU32BE(0);
-		writeFixed(out, f64(value.x));
-		writeFixed(out, f64(value.y));
-		writeFixed(out, f64(value.z));
+		out.write(IccXYZTag(color = IccXYZ.of(value)));
 		return out.toMemoryRange();
 	}
 
@@ -528,7 +504,7 @@ class IccWriter {
 		out.writeU32BE(0);
 		Vector<f32> entries = [x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z];
 		for v in entries {
-			writeFixed(out, f64(v));
+			out.writeI32BE(iccFixed(f64(v)));
 		}
 		return out.toMemoryRange();
 	}
@@ -537,23 +513,13 @@ class IccWriter {
 		while (self.data.length % 4 != 0) {
 			self.data.writeU8(0);
 		}
-		i64 start = ICC_TAG_TABLE_OFFSET + self.signatures.length * IccTagRecord.byteSize();
+		i64 start = Bytes.sizeOf<IccProfileHeader>() + self.signatures.length * Bytes.sizeOf<IccTagRecord>();
 		i64 total = start + self.data.length;
 		ByteWriter out = ByteWriter(total);
-		// Version 4.3, class 'mntr', connection space 'XYZ ', and a fixed date, so that the same profile is always the same bytes.
-		out.writeBytes(IccProfileHeader(u32(total), 0, 0x04300000, 0x6D6E7472, colorSpace, ICC_TYPE_XYZ, 2026, 1, 1, 0, 0, 0, 0x61637370).encode());
-		while (out.length < 68) {
-			out.writeU8(0);
-		}
-		writeFixed(out, f64(iccWhite().x));
-		writeFixed(out, f64(iccWhite().y));
-		writeFixed(out, f64(iccWhite().z));
-		while (out.length < ICC_HEADER_SIZE) {
-			out.writeU8(0);
-		}
-		out.writeU32BE(u32(self.signatures.length));
+		// The header's date is always the same, so that the same profile is always the same bytes.
+		out.write(IccProfileHeader(profileSize = u32(total), colorSpace = colorSpace, white = IccXYZ.of(iccWhite()), tagCount = u32(self.signatures.length)));
 		for (i64 i = 0; i < self.signatures.length; i += 1) {
-			out.writeBytes(IccTagRecord(self.signatures[i], u32(start + self.offsets[i]), u32(self.sizes[i])).encode());
+			out.write(IccTagRecord(self.signatures[i], u32(start + self.offsets[i]), u32(self.sizes[i])));
 		}
 		out.writeBytes(self.data.toMemoryRange());
 		return out.toMemoryRange();
