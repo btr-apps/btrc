@@ -844,8 +844,7 @@ void main() {
 """, ["10", "9 9", "40 4", "5 6 7", "77", "77 1", "9"])
 
     def test_a_range_keeps_what_has_the_array(self):
-        self.prints("""import Library.Core.Memory.Runtime;
-import Library.Core.MemoryRange;
+        self.prints("""import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
 class Live { public static i64 count = 0; public i64 id; public Live(i64 id) { self.id = id; Live.count += 1; } ~Live() { Live.count -= 1; } }
@@ -882,7 +881,6 @@ void main() {
 	i32[3] three = [7, 8, 9];
 	Console.print(f"{last(three)}");
 	work();
-	Runtime.collectCycles();
 	Console.print(f"{Live.count}");
 	MemoryRange<u8>[2] parts = [@memoryRange(block), @memoryRange(block)];
 	parts[1][2] = 33;
