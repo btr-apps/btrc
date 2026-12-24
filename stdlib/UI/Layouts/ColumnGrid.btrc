@@ -1,27 +1,29 @@
 //! ColumnGrid: 12-column responsive Skeleton grid built directly on `ControlKind.Grid` breakpoints.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Responsive 12-column layout grid with configurable breakpoints and gutter spacing.
 public class ColumnGrid implements IUiWidget {
-	u64 rootH;
+	Handle<View> rootH;
 	string prefix;
 	f64 gutter;
 	i64 desktopCols;
 	bool unmounted = false;
 
-	/// Mounts a responsive 12-column `ControlKind.Grid` under `parentHandle` (or as root if `null`).
-	public ColumnGrid(ControlHost host, u64? parentHandle, string tagPrefix, f64 gutterPx = 12.0, i64 columns = 12, f64 paddingPx = 12.0) {
+	/// Mounts a responsive 12-column `ControlKind.Grid` under `parentHandle`, or as a root if that is none.
+	public ColumnGrid(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 gutterPx = 12.0, i64 columns = 12, f64 paddingPx = 12.0) {
 		if (!Math.isFinite(gutterPx) || gutterPx < 0.0 || columns < 1 || columns > 24) {
 			throw InvalidArgumentError("ColumnGrid parameters out of range");
 		}
 		self.prefix = tagPrefix;
 		self.gutter = gutterPx;
 		self.desktopCols = columns;
-		u64 g = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> g = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
 		self.rootH = g;
 		host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
 		host.tree.setGap(g, gutterPx);
@@ -34,12 +36,12 @@ public class ColumnGrid implements IUiWidget {
 		bps.push(GridBreakpoint(1024.0, columns, gutterPx));
 		host.tree.setGridBreakpoints(g, bps);
 
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, g);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	@inline @realtime public f64 gutterPx { get => self.gutter; }
 	@inline @realtime @range(min = 1) public i64 maxColumns { get {
@@ -53,7 +55,7 @@ public class ColumnGrid implements IUiWidget {
 	}
 
 	/// Attaches `child` to this grid at `(col, row)` spanning `(colSpan, rowSpan)` on layer `zIndex`.
-	public void place(ControlHost host, u64 child, i64 col, i64 row, i64 colSpan = 1, i64 rowSpan = 1, i64 zIndex = 0) {
+	public void place(ControlHost host, Handle<View> child, i64 col, i64 row, i64 colSpan = 1, i64 rowSpan = 1, i64 zIndex = 0) {
 		if (col < 0 || row < 0 || colSpan < 1 || rowSpan < 1) {
 			throw InvalidArgumentError("ColumnGrid.place indices/spans out of range");
 		}

@@ -4,6 +4,9 @@
 //! preserves exact position and velocity across mid-flight interruptions, respects `reduceMotion`
 //! by snapping immediately, and auto-reclaims settled slots with zero `@realtime` allocations.
 
+import Library.Core.Collections.Handle;
+import Library.UI.View.View;
+
 const i64 DEFAULT_ANIMATOR_CAPACITY = 128;
 const i64 MAX_ANIMATOR_CAPACITY = 16384;
 const f64 SPRING_EPS = 1.0e-6;
@@ -109,7 +112,7 @@ public class Animator {
 	bool reduceMotionFlag = false;
 
 	MemoryRange<u8> slotKind;
-	MemoryRange<u64> targetHandle;
+	MemoryRange<Handle<View>> targetHandle;
 	MemoryRange<u32> propTag;
 	MemoryRange<f64> currentVal;
 	MemoryRange<f64> startVal;
@@ -132,7 +135,7 @@ public class Animator {
 		self.cap = capacity;
 		self.reduceMotionFlag = reduceMotion;
 		self.slotKind = MemoryRange.allocate<u8>(capacity);
-		self.targetHandle = MemoryRange.allocate<u64>(capacity);
+		self.targetHandle = MemoryRange.allocate<Handle<View>>(capacity);
 		self.propTag = MemoryRange.allocate<u32>(capacity);
 		self.currentVal = MemoryRange.allocate<f64>(capacity);
 		self.startVal = MemoryRange.allocate<f64>(capacity);
@@ -190,14 +193,14 @@ public class Animator {
 	}
 
 	/// Finds the active slot animating `(handle, propTag)`, or `-1` if none.
-	@realtime public i64 findSlot(u64 handle, u32 propTag) {
+	@realtime public i64 findSlot(Handle<View> handle, u32 propTag) {
 		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<u64> hdls = self.targetHandle;
+		MemoryRange<Handle<View>> hdls = self.targetHandle;
 		MemoryRange<u32> tags = self.propTag;
 		for (i64 i = 0; i < kinds.length; i += 1) {
 			if (i >= 0 && i < kinds.length && i < hdls.length && i < tags.length) {
 				u8 k = kinds[i];
-				u64 h = hdls[i];
+				Handle<View> h = hdls[i];
 				u32 t = tags[i];
 				if (k != 0 && h == handle && t == propTag) {
 					return i;
@@ -246,12 +249,12 @@ public class Animator {
 	/// Starts or smoothly interrupts a spring animation on `(handle, propTag)`.
 	/// When interrupting an active slot, preserves its live `current` and `velocity` seamlessly.
 	/// Returns the assigned slot index, or `-1` if pool full.
-	@realtime public i64 animateSpring(u64 handle, u32 propTag, f64 fromValue, f64 toValue, SpringSpec spec, f64 initialVelocity = 0.0) {
+	@realtime public i64 animateSpring(Handle<View> handle, u32 propTag, f64 fromValue, f64 toValue, SpringSpec spec, f64 initialVelocity = 0.0) {
 		if (!Math.isFinite(fromValue) || !Math.isFinite(toValue) || !Math.isFinite(initialVelocity)) {
 			return -1;
 		}
 		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<u64> hdls = self.targetHandle;
+		MemoryRange<Handle<View>> hdls = self.targetHandle;
 		MemoryRange<u32> tags = self.propTag;
 		MemoryRange<f64> cur = self.currentVal;
 		MemoryRange<f64> start = self.startVal;
@@ -321,12 +324,12 @@ public class Animator {
 	}
 
 	/// Starts or replaces a cubic-bezier animation on `(handle, propTag)`.
-	@realtime public i64 animateBezier(u64 handle, u32 propTag, f64 fromValue, f64 toValue, BezierSpec spec) {
+	@realtime public i64 animateBezier(Handle<View> handle, u32 propTag, f64 fromValue, f64 toValue, BezierSpec spec) {
 		if (!Math.isFinite(fromValue) || !Math.isFinite(toValue)) {
 			return -1;
 		}
 		MemoryRange<u8> kinds = self.slotKind;
-		MemoryRange<u64> hdls = self.targetHandle;
+		MemoryRange<Handle<View>> hdls = self.targetHandle;
 		MemoryRange<u32> tags = self.propTag;
 		MemoryRange<f64> cur = self.currentVal;
 		MemoryRange<f64> start = self.startVal;

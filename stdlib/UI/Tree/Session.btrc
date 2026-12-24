@@ -1,6 +1,7 @@
 //! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
 //! `ControlHost`, `CommandDispatcher`, `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
 import Library.Geometry.Rect;
@@ -14,6 +15,7 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
@@ -116,7 +118,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return self.uiHost.inspectTree();
 	}
 
-	public UiInspectNode? inspectNode(u64 handle) {
+	public UiInspectNode? inspectNode(Handle<View> handle) {
 		self.ensureOpen();
 		return self.uiHost.inspectNode(handle);
 	}
@@ -129,7 +131,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	}
 
 	/// Moves the camera of the viewport `node` as far as its content goes, and returns how far that was.
-	private (f64, f64) moveCamera(u64 node, f64 deltaX, f64 deltaY) {
+	private (f64, f64) moveCamera(Handle<View> node, f64 deltaX, f64 deltaY) {
 		ViewTree tree = self.uiHost.tree;
 		ViewportMode mode = tree.viewportModeOf(node);
 		bool both = mode == ViewportMode.PanZoom2D;
@@ -151,14 +153,14 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// dialog, and returns whether one did. Each direction finds its own container: a strip in a list moves sideways and
 	/// leaves the list to move up and down. A container that reaches its end takes the whole scroll, and the next one
 	/// goes on to the container outside it. Any other node with a scroll handler takes every scroll that reaches it.
-	private bool scrollFrom(u64 target, f64 deltaX, f64 deltaY) {
+	private bool scrollFrom(Handle<View> target, f64 deltaX, f64 deltaY) {
 		ViewTree tree = self.uiHost.tree;
 		f64 restX = deltaX;
 		f64 restY = deltaY;
 		bool taken = false;
 		i64 slot = tree.slotOf(target) || -1;
 		while (slot >= 0 && (restX != 0.0 || restY != 0.0)) {
-			u64 node = tree.handleAtSlot(slot);
+			Handle<View> node = tree.handleAtSlot(slot);
 			ControlKind kind = tree.kindOf(node);
 			if (kind == ControlKind.Viewport && tree.viewportModeOf(node) != ViewportMode.Fixed) {
 				var (movedX, movedY) = self.moveCamera(node, restX, restY);
@@ -188,12 +190,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// a node that takes a click.
 	private bool press(f64 x, f64 y, i64 timestampNanos) {
 		ControlHost host = self.uiHost;
-		u64? hit = host.hitTest(x, y);
-		if (hit == null || !host.isInteractable(hit)) {
+		Handle<View> hit = host.hitTest(x, y);
+		if (hit.isNone || !host.isInteractable(hit)) {
 			return false;
 		}
 		host.setFocus(hit);
-		if (host.pressedBy(hit) == null) {
+		if (host.pressedBy(hit).isNone) {
 			return false;
 		}
 		host.capturedHandle = hit;
@@ -210,10 +212,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return true;
 	}
 
-	/// The node that is pressed now, or `null`.
-	public u64? pressedNode { get {
-		u64 pressed = self.gestureMachine.isActive ? self.gestureMachine.activeTarget : 0;
-		return self.uiHost.capturedHandle == pressed && self.uiHost.pressedBy(pressed) != null ? pressed : null;
+	/// The node that is pressed now, or none.
+	public Handle<View> pressedNode { get {
+		Handle<View> pressed = self.gestureMachine.isActive ? self.gestureMachine.activeTarget : Handle();
+		return self.uiHost.capturedHandle == pressed && !self.uiHost.pressedBy(pressed).isNone ? pressed : Handle();
 	} }
 
 	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
@@ -221,10 +223,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// without one, when its node is removed, hidden or disabled.
 	private bool release(f64 x, f64 y, i64 timestampNanos) {
 		ControlHost host = self.uiHost;
-		u64? pressed = self.pressedNode;
+		Handle<View> pressed = self.pressedNode;
 		GestureActionKind ended = self.gestureMachine.pointerUp(x, y, timestampNanos);
-		host.capturedHandle = null;
-		if (pressed == null) {
+		host.capturedHandle = Handle();
+		if (pressed.isNone) {
 			host.endSliderGesture();
 			return false;
 		}
@@ -237,9 +239,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			host.endSliderGesture();
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
-		u64? taker = host.pressedBy(pressed);
-		u64? over = host.hitTest(x, y);
-		if (taker == null || over == null || host.pressedBy(over) != taker) {
+		Handle<View> taker = host.pressedBy(pressed);
+		Handle<View> over = host.hitTest(x, y);
+		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
 			return false;
 		}
 		bool clicked = host.dispatchClick(pressed);
@@ -249,8 +251,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 
 	/// Clicks the node that has the focus, as Space and Return do. A field keeps them for its text.
 	private bool activateFocused() {
-		u64? focused = self.uiHost.focusedHandle;
-		if (focused == null) {
+		Handle<View> focused = self.uiHost.focusedHandle;
+		if (focused.isNone) {
 			return false;
 		}
 		ControlKind kind = self.uiHost.tree.kindOf(focused);
@@ -260,8 +262,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 
 	/// Whether `chord` types a character into the field that has the focus.
 	private bool typesInField(KeyChord chord) {
-		u64? focused = self.uiHost.focusedHandle;
-		if (focused == null || !chord.isCharacter) {
+		Handle<View> focused = self.uiHost.focusedHandle;
+		if (focused.isNone || !chord.isCharacter) {
 			return false;
 		}
 		ControlKind kind = self.uiHost.tree.kindOf(focused);
@@ -297,8 +299,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.PointerDown(x, y, ts):
 				return self.press(x, y, ts);
 			case UiSyntheticEvent.PointerMove(x, y, ts):
-				u64? active = self.pressedNode;
-				if (active == null) {
+				Handle<View> active = self.pressedNode;
+				if (active.isNone) {
 					return false;
 				}
 				GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
@@ -316,9 +318,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				KeyDispatchOutcome res = self.keyMap.press(pressed, self.cmdDispatcher, self.appleShortcuts);
 				switch (res) {
 					case KeyDispatchOutcome.FocusNext:
-						return self.uiHost.focusNext() != null;
+						return !self.uiHost.focusNext().isNone;
 					case KeyDispatchOutcome.FocusPrev:
-						return self.uiHost.focusPrev() != null;
+						return !self.uiHost.focusPrev().isNone;
 					case KeyDispatchOutcome.Cancel:
 						bool cancelled = self.gestureMachine.cancel() != GestureActionKind.None;
 						return self.uiHost.cancelSliderGesture() || cancelled;
@@ -353,7 +355,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.Focus(target):
 				return self.uiHost.setFocus(target);
 			case UiSyntheticEvent.Blur(target):
-				return self.uiHost.focusedHandle == target && self.uiHost.setFocus(null);
+				return self.uiHost.focusedHandle == target && self.uiHost.setFocus(Handle());
 			case UiSyntheticEvent.SetTheme(themeMode):
 				self.uiBackend.setThemeMode(themeMode);
 				self.mode = themeMode;
@@ -397,8 +399,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 		self.closedFlag = true;
 		try {
-			u64 rootH = self.uiHost.root;
-			if (rootH != 0 && self.uiHost.tree.isValid(rootH)) {
+			Handle<View> rootH = self.uiHost.root;
+			if (self.uiHost.tree.isValid(rootH)) {
 				self.uiHost.destroySubtree(rootH);
 			}
 		} catch (IError ignored) {}

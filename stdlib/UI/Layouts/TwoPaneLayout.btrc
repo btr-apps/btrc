@@ -1,22 +1,24 @@
 //! TwoPaneLayout: resizable 2-pane split built directly on unified `ControlKind.Grid` tracks.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Resizable 2-pane split layout backed by `ControlKind.Grid` fractional tracks.
 public class TwoPaneLayout implements IUiWidget {
-	u64 rootH;
-	u64 firstH;
-	u64 secondH;
+	Handle<View> rootH;
+	Handle<View> firstH;
+	Handle<View> secondH;
 	string prefix;
 	bool horiz;
 	f64 ratio;
 	bool unmounted = false;
 
-	/// Mounts a resizable 2-pane `Grid` under `parentHandle` (or standalone if `null`).
-	public TwoPaneLayout(ControlHost host, u64? parentHandle, string tagPrefix, bool horizontal = true, f64 splitRatio = 0.35, f64 minFirstPx = 120.0, f64 minSecondPx = 160.0, f64 dividerGapPx = 4.0) {
+	/// Mounts a resizable 2-pane `Grid` under `parentHandle`, or alone if that is none.
+	public TwoPaneLayout(ControlHost host, Handle<View> parentHandle, string tagPrefix, bool horizontal = true, f64 splitRatio = 0.35, f64 minFirstPx = 120.0, f64 minSecondPx = 160.0, f64 dividerGapPx = 4.0) {
 		if (!Math.isFinite(splitRatio) || splitRatio <= 0.05 || splitRatio >= 0.95) {
 			throw InvalidArgumentError("TwoPaneLayout splitRatio must be in (0.05, 0.95)");
 		}
@@ -24,9 +26,9 @@ public class TwoPaneLayout implements IUiWidget {
 		self.horiz = horizontal;
 		self.ratio = splitRatio;
 
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 p0 = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "first"));
-		u64 p1 = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "second"));
+		Handle<View> root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> p0 = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "first"));
+		Handle<View> p1 = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "second"));
 		self.rootH = root;
 		self.firstH = p0;
 		self.secondH = p1;
@@ -54,15 +56,15 @@ public class TwoPaneLayout implements IUiWidget {
 
 		host.appendChild(root, p0);
 		host.appendChild(root, p1);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, root);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 firstPaneHandle { get => self.firstH; }
-	@inline @realtime public u64 secondPaneHandle { get => self.secondH; }
+	@inline @realtime public Handle<View> firstPaneHandle { get => self.firstH; }
+	@inline @realtime public Handle<View> secondPaneHandle { get => self.secondH; }
 	@inline @realtime public bool isHorizontal { get => self.horiz; }
 	@inline @realtime public f64 splitRatio { get => self.ratio; }
 
