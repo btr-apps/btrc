@@ -49,6 +49,7 @@ irreducible inlineMember;
 irreducible constant;
 @emit("", declarations = "#define {name} (({type})({value}))")
 irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("{declaration}") irreducible alignDeclaration;
 @emit("{member}") irreducible publicMember;
 @emit("{member}") irreducible privateMember;

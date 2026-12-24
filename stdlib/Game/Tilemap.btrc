@@ -33,17 +33,17 @@ const i64 MAX_TILE_HASH_BUCKETS = 1073741824;
 const i64 MAX_TILE_CHUNKS = 536870912; // MAX_TILE_HASH_BUCKETS / 2 (load factor <= 0.5)
 
 /// Packs a 16-bit `tileId` and 16-bit `flags` bitmask into one `u32` chunk cell.
-@inline @realtime public u32 packTileCell(u16 tileId, u32 flags) {
+@inline @realtime u32 packTileCell(u16 tileId, u32 flags) {
 	return u32(tileId) | ((flags & 0xFFFF) << 16);
 }
 
 /// Extracts the 16-bit tile ID from a packed cell.
-@inline @realtime public u16 unpackTileId(u32 cell) {
+@inline @realtime u16 unpackTileId(u32 cell) {
 	return u16(cell & 0xFFFF);
 }
 
 /// Extracts the 16-bit user metadata bitmask from a packed cell.
-@inline @realtime public u32 unpackTileFlags(u32 cell) {
+@inline @realtime u32 unpackTileFlags(u32 cell) {
 	return (cell >> 16) & 0xFFFF;
 }
 
@@ -161,13 +161,9 @@ public struct AnimatedTileDef {
 		if (!Math.isFinite(frameDurationSec) || frameDurationSec <= 0.0) {
 			throw InvalidArgumentError("AnimatedTileDef frameDurationSec must be finite and positive");
 		}
-		MemoryRange<u16> copy = MemoryRange.allocate<u16>(frames.length);
-		for (i64 i = 0; i < copy.length && i < frames.length; i += 1) {
-			copy[i] = frames[i];
-		}
 		self.baseTileId = baseTileId;
 		self.frameDurationSec = frameDurationSec;
-		self.frames = copy;
+		self.frames = frames.memoryRange().clone();
 	}
 
 	@inline @realtime @range(min = 0) public i64 frameCount { get => self.frames.length; }

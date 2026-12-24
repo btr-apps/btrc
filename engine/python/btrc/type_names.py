@@ -138,8 +138,9 @@ class TypeCode:
         if child[0] == PARAMETER:
             return expansion.arguments[child[1]].text
         qualified = self.qualified_type(child[2], expansion)
-        self.check_native(self.types.generic.get(qualified) or dict.get(self.types, qualified),
-                          Word(qualified, child[1], expansion), expansion)
+        for each in TYPE_NAME.findall(qualified):  # an alias can stand for one with others in it
+            self.check_native(self.types.generic.get(each) or dict.get(self.types, each),
+                              Word(qualified, child[1], expansion), expansion)
         if qualified not in self.types.generic:
             self.named(Word(qualified, child[1], expansion))
         return qualified
