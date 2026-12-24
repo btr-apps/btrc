@@ -215,11 +215,68 @@ class Soundness(Case):
 
     # The depth of what is released
 
-    @unittest.expectedFailure  # signal 11: each object's release calls the next one's
-    def test_releasing_a_long_list_uses_no_stack(self):
-        self.prints(["done"], "Node? head = null;",
-                    "for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }",
-                    "head = null;", 'Console.print("done");', before="class Node { public Node? next = null; }")
+    def test_releasing_a_long_chain_uses_no_stack(self):
+        self.prints(["list", "closures"], """
+        Node? head = null;
+        for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }
+        head = null;
+        Console.print("list");
+        Link? last = null;
+        for (i64 i = 0; i < 300000; i += 1) {
+            Link made = Link();
+            Link? was = last;
+            made.next = () => was != null;
+            last = made;
+        }
+        last = null;
+        Console.print("closures");
+        """, before="""
+        class Node { public Node? next = null; }
+        class Link { public Function<bool()>? next = null; }
+        """)
+
+    @unittest.expectedFailure  # signal 11: Storage's destructor calls `shorten`, which ends the values before it returns
+    def test_releasing_a_deep_tree_uses_no_stack(self):
+        self.prints(["done"], """
+        Tree? top = null;
+        for (i64 i = 0; i < 300000; i += 1) { Tree t = Tree(); if (top != null) { t.kids.push(top); } top = t; }
+        top = null;
+        Console.print("done");
+        """, before="class Tree { public Vector<Tree> kids = Vector<Tree>(); }")
+
+    def test_objects_end_in_the_order_of_their_fields(self):
+        named = """
+        class Named {
+            string name;
+            public Named? first = null;
+            public Named? second = null;
+            public Vector<Named> rest = Vector<Named>();
+            public Named(string name) { self.name = name; }
+            @noThrow public ~Named() { string.printLine(self.name); }
+        }
+        class Watcher {
+            @weak Named? seen = null;
+            public void see(Named named) { self.seen = named; }
+            public bool gone() { return self.seen == null; }
+        }
+        """
+        self.prints(["root", "a", "a1", "a2", "a3", "b", "c", "d", "true"], """
+        Watcher watcher = Watcher();
+        {
+            Named root = Named("root");
+            Named a = Named("a");
+            Named inner = Named("a1");
+            watcher.see(inner);
+            a.first = inner;
+            a.second = Named("a2");
+            a.rest.push(Named("a3"));
+            root.first = a;
+            root.second = Named("b");
+            root.rest.push(Named("c"));
+            root.rest.push(Named("d"));
+        }
+        Console.print(watcher.gone());
+        """, before=named)
 
     # Threads
 
