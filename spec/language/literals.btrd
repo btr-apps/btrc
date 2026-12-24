@@ -9,6 +9,10 @@ type string;
 @prelude(Library.Core.Text.TextWriter.TextWriter)
 type TextWriter;
 
+/// Prints text, supplied by the prelude.
+@prelude(Library.Core.Text.ConsoleOutput.ConsoleOutput)
+type ConsoleOutput;
+
 /// A type that formats itself as text, supplied by the prelude.
 @prelude(Library.Core.IFormattable.IFormattable)
 type IFormattable;
@@ -112,7 +116,13 @@ SourceLocation sourceLocation(@place(module) String module, @place(function) Str
 /// Prints text on a line of its own.
 @reducible("Console.print(value)")
 void printString(string value) {
-	string.printLine(value)
+	ConsoleOutput.writeLine(value)
+}
+
+/// Prints text to standard error on a line of its own.
+@reducible("Console.printError(value)")
+void printErrorString(string value) {
+	ConsoleOutput.writeError(value)
 }
 
 /// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.

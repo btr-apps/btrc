@@ -447,7 +447,7 @@ def slots(node: list, args: dict[int, list] | None) -> list[dict[int, list] | No
                 set().union(*map(used, each[4])) if each[0] == NODE else set())
 
     repeats = used(node) if args is not None else ()
-    return [{**args, **dict(zip(repeats, each))} for each in zip(*(args[i][1] for i in repeats))] if repeats else [args]
+    return [{**args, **dict(zip(repeats, n))} for n in zip(*(args[i][1] for i in repeats))] if repeats else [args]
 
 
 def expand_item(language: Language, node: list, owner: str | None) -> list[list]:

@@ -292,13 +292,16 @@ class MethodsOfObjectiveC(Interop):
             "static CFArrayRef kept;\n"
             "static inline CFArrayRef box_copy(void) CF_RETURNS_NOT_RETAINED;\n"
             "static inline CFArrayRef box_copy(void) { if (!kept) kept = made(); return kept; }\n"
+            "static inline void box_lend(CFArrayRef *CF_RETURNS_NOT_RETAINED out) { *out = box_copy(); }\n"
+            "static inline void box_give(CFArrayRef *CF_RETURNS_RETAINED out) { *out = made(); }\n"
             "static inline int64_t box_owners(CFArrayRef box) { return CFGetRetainCount(box); }\n")
-        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2)):
+        for name, owners in (("box_get", 1), ("box_all", 1), ("box_copy", 2), ("box_lend", 2), ("box_give", 1)):
             with self.subTest(name=name):
                 self.prints([str(owners)], (
                     'symbols = []\n[[native.bindings]]\nmodule = "App.Box"\nheader = ["box.h"]\n'
                     f'symbols = ["{name}", "box_owners"]\n[native.bindings.resources]\nBox = {{ types = ["CFArrayRef"] }}\n'
-                    '[[native.libraries]]\nframework = "CoreFoundation"\n'),
+                    + f'[native.bindings.overrides.{name}]\nparameters = {{ out = "out" }}\n' * (name in ("box_lend", "box_give"))
+                    + '[[native.libraries]]\nframework = "CoreFoundation"\n'),
                     header, (
                     f"import App.Box;\n\nvoid main() {{\n\tBox? box = {name}();\n\tif (box != null) {{\n"
                     "\t\tConsole.print(box_owners(box));\n\t}\n}\n"))
@@ -396,6 +399,41 @@ class Resources(Interop):
             "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
             "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+
+
+class WhatHeadersSay(unittest.TestCase):
+    """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
+
+    OWNERS = ("cf_returns_retained", "cf_returns_not_retained", "ns_returns_retained", "ns_returns_not_retained")
+    CONSUMED = ("cf_consumed", "ns_consumed")
+
+    def read(self, target: str, headers: list[str]) -> tuple[dict, dict]:
+        """The functions that the headers declare, and the words of each declaration."""
+        language, texts = loader.load(ROOT / "spec"), {}
+        job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
+               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [(name, True, "") for name in headers],
+               "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
+        return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
+
+    @live_macos
+    def test_owners_and_availability_are_read(self):
+        functions, texts = self.read("macos", ["Foundation/Foundation.h", "Metal/Metal.h", "CoreVideo/CoreVideo.h"])
+        kinds = {kind: [fn for fn in functions.values() if fn.kind == kind] for kind in ("c_fn", "objc_msg")}
+        for kind, found in kinds.items():
+            with self.subTest(kind=kind):
+                self.assertGreater(sum(bool(fn.result.ownership_attr) for fn in found), 0)
+                self.assertGreater(sum(any(p.type.ownership_attr for p in fn.params) for fn in found), 0)
+                self.assertGreater(sum(bool(fn.availability) for fn in found), 0)
+        lost = []
+        for name in texts.keys() & functions.keys():
+            words, fn = set(texts[name]), functions[name]
+            if fn.kind == "c_fn" and (
+                    not words.isdisjoint(self.OWNERS) and not (
+                        fn.result.ownership_attr or any(p.type.ownership_attr for p in fn.params))
+                    or not words.isdisjoint(self.CONSUMED) and not any(p.type.ownership_attr for p in fn.params)
+                    or "availability" in words and not fn.availability):
+                lost.append(name)
+        self.assertEqual([], sorted(lost))
 
 
 class Statements(unittest.TestCase):

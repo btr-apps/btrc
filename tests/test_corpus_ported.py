@@ -280,9 +280,9 @@ import Library.Core.Compression.Zip;
 import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
 import Library.System.Path;
-import Library.Net.Url;
-import Library.Net.MimeType;
-import Library.Net.HttpStatus;
+import Library.Net.URL;
+import Library.Net.MIMEType;
+import Library.Net.HTTPStatus;
 import Library.Crypto.SHA256;
 import Library.Scripting.Engine;
 
@@ -301,8 +301,8 @@ void main() {
 	DateTime dt = DateTime.fromUnixSeconds(0);
 	Console.print(dt.formatISO8601());
 	Console.print(Path.normalize("/a/b/../c/./app.json"));
-	Url u = Url.parse("https://example.com:8443/api/v1?x=1");
-	Console.print(f"{u.host}:{u.effectivePort || 0}:{MimeType.fromPath("/c/app.json")}:{HttpStatus.reasonPhrase(200)}");
+	URL u = URL.parse("https://example.com:8443/api/v1?x=1");
+	Console.print(f"{u.host}:{u.effectivePort || 0}:{MIMEType.fromPath("/c/app.json")}:{HTTPStatus.reasonPhrase(200)}");
 	ScriptEngine eng = ScriptEngine();
 	Console.print(eng.eval("let xs = [1, 2, 3, 4]; let s = 0; for (let x in xs) { s = s + x * x; } s;").toString());
 }
@@ -451,13 +451,13 @@ void main() {
 
     def test_step16_round2_safety_regressions(self):
         # BufferPool full-backing check across asBytes/reinterpret slices, Deque 2^62 overflow guard,
-        # WeightedCache overflow-safe eviction, HttpCodec 3-digit status & CTL reasonPhrase,
+        # WeightedCache overflow-safe eviction, HTTPCodec 3-digit status & CTL reasonPhrase,
         # ScriptBytecode captures cap + MakeClosure pre-charge.
         lines = _run("""
 import Library.Core.Memory.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
-import Library.Net.Http;
+import Library.Net.HTTP;
 import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM};
 
 void main() {
@@ -486,13 +486,13 @@ void main() {
 	wc.put("b", 2, 5000000000000000000);
 	bool wcOk = wc.length == 1 && wc.totalWeight == 5000000000000000000 && wc.evictions == 1 && !wc.has("a") && wc.has("b");
 
-	// 4. HttpCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
+	// 4. HTTPCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
 	bool badStatus = false;
-	try { HttpCodec.decodeResponse("HTTP/1.1 0200 OK\\r\\n\\r\\n".toBytes()); } catch (FormatError e) { badStatus = true; }
+	try { HTTPCodec.decodeResponse("HTTP/1.1 0200 OK\\r\\n\\r\\n".toBytes()); } catch (FormatError e) { badStatus = true; }
 	bool badReason = false;
 	try {
-		HttpResponse r = HttpResponse(200, "OK\\r\\nInjected: 1");
-		HttpCodec.encodeResponse(r);
+		HTTPResponse r = HTTPResponse(200, "OK\\r\\nInjected: 1");
+		HTTPCodec.encodeResponse(r);
 	} catch (FormatError e) { badReason = true; }
 
 	// 5. ScriptBytecode verifier rejects > 256 captures; Map rehashes after compact to 0.
