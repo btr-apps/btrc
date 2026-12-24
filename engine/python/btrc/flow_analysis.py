@@ -28,92 +28,34 @@ class Flow(Members):
     """The part of the type checker that follows what tests tell. types.py has the rest."""
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far
-    root_tree = None  # whole declaration syntax tree for closure-mutation analysis
-    closure_mutated_tokens: frozenset[int] | None = None
 
     def is_closure_mutated(self, local: Local) -> bool:
-        """Whether `local` is directly assigned inside an inner closure (never safe to narrow)."""
-        if local.immutable or local.token < 0:
-            return False
-        if self.closure_mutated_tokens is None:
-            mutated: set[int] = set()
-            if self.root_tree is not None:
-                self.scan_closure_mutations(self.root_tree, 0, [{}], mutated)
-            self.closure_mutated_tokens = frozenset(mutated)
-        return local.token in self.closure_mutated_tokens
+        """Whether a closure assigns a variable, so a test of it can stop holding at any call. Only checked code
+        tells what closures assign: jobs.py checks a declaration again if a variable that it relied on is one."""
+        self.relied[local.token] = local.text
+        return local.token in self.mutated
 
-    def assigned_var_name(self, node: list) -> str | None:
-        """Direct variable name targeted by an `@lvalue` parse node, unwrapping single-operand grouping."""
-        while node[0] == NODE:
-            feat = self.language.grammar.patterns[node[1]][0]
-            if feat is self.language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF:
-                return node[4][0][2]
-            if len(feat.parameters) == 1 and feat.parameters[0].takes == "value" and len(node[4]) == 1:
-                node = node[4][0]
-                continue
-            if feat.annotation("lvalue") is not None and any(
-                    p.has("memberOf") and p.takes == "Field" for p in feat.parameters) and node[4]:
-                node = node[4][0]
-                continue
-            return None
-        return None
+    def in_closures(self, node: list) -> set[tuple[str, int]]:
+        """The names that closures in code assign and don't declare, each with where its closure begins: the variable is
+        the last one of that name before it. This is for code with an error, which isn't checked to its end."""
+        found = set().union(*map(self.in_closures, node[1] if node[0] == MANY else node[4] if node[0] == NODE else ()))
+        if node[0] == NODE and self.language.grammar.patterns[node[1]][0].callable in ("expression", "statements"):
+            self.assigned(node, self.root_exp, False, names := set())
+            self.assigned(node, self.root_exp, False, own := set(), "declares")
+            found |= {(name, node[3]) for name in names - own}
+        return found
 
-    def scan_closure_mutations(self, node: list, depth: int, scopes: list[dict], mutated: set[int]) -> None:
-        """Scope-aware scan recording declaration tokens assigned from a deeper closure nesting level."""
-        if node[0] == MANY:
-            for each in node[1]:
-                self.scan_closure_mutations(each, depth, scopes, mutated)
-            return
-        if node[0] != NODE:
-            return
-        feat = self.language.grammar.patterns[node[1]][0]
-        is_lam = (node[1] in self.language.lambda_patterns
-                  or feat.callable in ("expression", "statements"))
-        new_depth = depth + (1 if is_lam else 0)
-        pushed = is_lam or feat.scoped or feat.loops or "Function" in feat.declares
-        if pushed:
-            scopes.append({})
-        pending: list[tuple[str, int]] = []
-        for index, child in zip(feat.order, node[4]):
-            param = feat.parameters[index]
-            if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
-                pending.append((child[2], child[1]))
-                continue
-            if param.has("binds"):
-                bscope = [{}]
-                self.scan_closure_mutations(child, new_depth, bscope, mutated)
-                pending.extend((n, tok) for n, (_, tok) in bscope[0].items())
-                continue
-            if pending and param.takes == "code":
-                for n, tok in pending:
-                    scopes[-1][n] = (new_depth, tok)
-                pending.clear()
-            if param.has("lvalue") and (name := self.assigned_var_name(child)) is not None:
-                found = next((s[name] for s in reversed(scopes) if name in s), None)
-                if found is not None and new_depth > found[0]:
-                    mutated.add(found[1])
-            inner_scope = param.has("scope") or param.has("body")
-            if inner_scope:
-                scopes.append({})
-            self.scan_closure_mutations(child, new_depth, scopes, mutated)
-            if inner_scope:
-                scopes.pop()
-        for n, tok in pending:
-            scopes[-1][n] = (new_depth, tok)
-        if pushed:
-            scopes.pop()
-
-    def facts(self, core, truth: bool) -> frozenset:
-        """The variables that are narrowed where an expression is true, or where it is false."""
+    def facts(self, core, truth: bool, null: bool = False) -> frozenset:
+        """The variables that are narrowed where an expression is true, or where it is false, or those that are null."""
         if not isinstance(core, Core):
             return frozenset()
         feature = core.feature
         if feature.logic == "negation":
-            return self.facts(core.values[0], not truth)
+            return self.facts(core.values[0], not truth, null)
         if feature.logic == ("conjunction" if truth else "disjunction"):
-            return frozenset().union(*(self.facts(value, truth) for value in core.values))
+            return frozenset().union(*(self.facts(value, truth, null) for value in core.values))
         narrows = feature.annotation("narrows")
-        if truth and narrows is not None:
+        if truth is not null and narrows is not None:
             names = [parameter.name for parameter in feature.parameters]
             loc = variable(core.values[names.index(str(narrows.values[0]))])
             if loc is not None and not self.is_closure_mutated(loc):
@@ -166,30 +108,30 @@ class Flow(Members):
         self.assigned(node, expansion, False, names)
         return frozenset(local for local in locals if local.text not in names)
 
-    def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str]) -> None:
-        """The names of the variables that code may assign: every name in what it writes for an
-        @lvalue parameter. `inside` is whether the node is in one."""
+    def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str], role: str = "lvalue") -> None:
+        """The names of the variables that code may assign, which are those that it writes for an @lvalue
+        parameter, or another `role`. A new value for a field of one or an element of one isn't a new value for the
+        variable. `inside` is whether the node is what the code has for such a parameter."""
         if node[0] == NODE:
             feature = self.language.grammar.patterns[node[1]][0]
             for index, child in zip(feature.order, node[4]):
-                self.assigned(child, expansion, inside or feature.parameters[index].has("lvalue"), names)
+                parameter = feature.parameters[index]
+                here = parameter.has(role) or inside and parameter.takes == "Variable"
+                self.assigned(child, expansion, here, names, role)
         elif node[0] == MANY:
             for each in node[1]:
-                self.assigned(each, expansion, inside, names)
+                self.assigned(each, expansion, inside, names, role)
         elif node[0] == LEAF and inside:
             names.add(node[2])
         elif node[0] == PARAMETER:  # in a shorthand's body: what the program wrote for the parameter
             argument = expansion.arguments[node[1]]
             if isinstance(argument, tuple):
-                self.assigned(*argument, inside, names)
+                self.assigned(*argument, inside, names, role)
             elif isinstance(argument, Word):
                 names.update([argument.text] if inside else [])
             else:  # checked already
-                for each in every(argument):
-                    targets = [value for parameter, value in zip(each.feature.parameters, each.values)
-                               if inside or parameter.has("lvalue")]
-                    names.update(value.text for target in targets for inner in every(target)
-                                 for value in inner.values if type(value) is Local)
+                itself = {variable(argument, True)} if inside else set()
+                names.update(each.text for each in reassigned(argument) | itself - {None})
 
     def fresh(self, argument, narrowed: frozenset) -> None:
         """Reports an expression that reads a variable as narrowed where the variable isn't
@@ -252,7 +194,7 @@ class Flow(Members):
         child, expansion = value
         before, items = self.narrowed, child[1] if child[0] == MANY else [child]
         made, afters = self.arms(items, expansion, before, "loop")
-        afters = [self.unassigned(before, each, expansion) if has_break(arm) else after
+        afters = [self.unassigned(before, each, expansion) if escapes(arm, continues=False) else after
                   for each, arm, after in zip(items, made, afters)]
         core.values[index] = made if child[0] == MANY else made[0]
         self.narrowed = meet(afters, before)
@@ -402,10 +344,35 @@ def variable(core, include_weak: bool = False) -> Local | None:
     return None
 
 
+def marked(node: Core, mark: str, takes: str = ""):
+    """What a node has for its first parameter with an annotation."""
+    return next((value for parameter, value in zip(node.feature.parameters, node.values)
+                 if parameter.has(mark) and parameter.takes == (takes or parameter.takes)), None)
+
+
+def steps(node: Core) -> list:
+    """The statements inside a node, such as those of an arm of a switch."""
+    return next((value for parameter, value in zip(node.feature.parameters, node.values)
+                 if parameter.takes == "code" and not parameter.has("binds")), [])
+
+
 def declared(node: Core) -> list[Local]:
     """The variables that a node declares."""
     return [value for parameter, value in zip(node.feature.parameters, node.values)
             if parameter.has("declares") and isinstance(value, Local)]
+
+
+def given(function: Core) -> list[Local]:
+    """The variables for what a function is given."""
+    found = []
+    for parameter, value in zip(function.feature.parameters, function.values):
+        for each in value if isinstance(value, list) else [value]:
+            if parameter.takes != "code" or parameter.has("body") or not isinstance(each, Core):
+                continue
+            while each.feature.closes or each.feature.bounds in ("min", "range"):
+                each = each.values[-1]
+            found += declared(each)
+    return found
 
 
 def every(code) -> list[Core]:
@@ -417,6 +384,34 @@ def every(code) -> list[Core]:
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []
     return found
+
+
+def reassigned(code: Core | list) -> set[Local]:
+    """The variables that some code gives a new value."""
+    places = [value if isinstance(value, Local) else variable(value, True) for node in every(code)
+              for parameter, value in zip(node.feature.parameters, node.values) if parameter.has("lvalue")]
+    return {*places} - {None}
+
+
+def origin(word: Word) -> int:
+    """Source token index in the program file, unwinding any shorthand expansions."""
+    while word.expansion.feature is not None:
+        word = word.expansion.word
+    return word.token
+
+
+def in_order(node: Core) -> list[tuple[Parameter, Core]]:
+    """The expressions of a node in the order that they run in, each with the parameter that it is for. They run as they
+    are written, which named arguments and a feature like `a > b`, for `b < a`, can change, and what a call leaves out
+    comes last."""
+    return sorted(operands(node), key=lambda each: (each[1].feature.default_argument, origin(each[1].word)))
+
+
+def operands(node: Core) -> list[tuple[Parameter, Core]]:
+    """The expressions of a node, in the order of its parameters."""
+    return [(parameter, each) for parameter, value in zip(node.feature.parameters, node.values)
+            if parameter.takes in ("value", "Arguments")
+            for each in (value if isinstance(value, list) else [value]) if isinstance(each, Core)]
 
 
 def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
@@ -452,11 +447,6 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
     return False
 
 
-def has_break(code: Core | list) -> bool:
-    """Whether `code` contains a non-loop @exits targeting the enclosing branch (ignoring nested ones)."""
-    return escapes(code, True, False)
-
-
 def ends(code: Core | list, leaves: str = "") -> bool:
     """Whether no code runs after this code: `""` means leaves the function, `"loop"` means
     leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
@@ -483,3 +473,11 @@ def ends(code: Core | list, leaves: str = "") -> bool:
         inner = "loop" if leaves == "any" else leaves
         return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
+
+
+def catches_all(node: Core) -> bool:
+    """Whether the handlers of a node catch every error."""
+    effect, _, handlers, _ = node.feature.handles
+    return effect == node.feature.language.error_effect and any(
+        each.resolve(parameter.of)[1] == parameter.subtype
+        for each in node.values[handlers] for parameter in each.feature.parameters if parameter.subtype is not None)

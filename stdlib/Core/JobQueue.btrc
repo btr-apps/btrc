@@ -173,7 +173,7 @@ class JobSlots<T> implements IJobSource {
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(4);
 	/// The slot of the most urgent job. Only a thread that has locked this uses the heap.
 	private Mutex<i64> first = Mutex<i64>(NO_SLOT);
-	private AtomicCell<i32> state = Memory.cellOf(QUEUE_OPEN);
+	private AtomicCell<i32> state = @cell(QUEUE_OPEN);
 
 	JobSlots(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
 		if (capacity < 1 || capacity >= SLOT_MASK) {

@@ -1,6 +1,7 @@
 //! ZoomCanvas: pan/zoom 2D canvas built on `ControlKind.Viewport(PanZoom2D)` + `PanZoom`
 //! + `Canvas` + Z-layered split-wipe and crop-rect overlays (100% domain-neutral).
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
@@ -8,16 +9,17 @@ import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const f64 SPLIT_WIPE_WIDTH_PX = 2.0;
 
 /// Pan-and-zoom 2D canvas with optional Z-layered split-wipe comparator and normalized crop rectangle.
 public class ZoomCanvas implements IUiWidget {
-	u64 rootH;
-	u64 canvasH;
-	u64 wipeH;
-	u64 cropH;
+	Handle<View> rootH;
+	Handle<View> canvasH;
+	Handle<View> wipeH;
+	Handle<View> cropH;
 	PanZoom cam;
 	string prefix;
 	f64 contentW;
@@ -29,7 +31,7 @@ public class ZoomCanvas implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `ZoomCanvas` under `parentHandle` with `Viewport(PanZoom2D)`, `Canvas`, wipe, and crop layers.
-	public ZoomCanvas(ControlHost host, u64? parentHandle, string tagPrefix, f64 contentWidth = 1024.0, f64 contentHeight = 768.0) {
+	public ZoomCanvas(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 contentWidth = 1024.0, f64 contentHeight = 768.0) {
 		if (!Math.isFinite(contentWidth) || contentWidth <= 0.0 || !Math.isFinite(contentHeight) || contentHeight <= 0.0) {
 			throw InvalidArgumentError("ZoomCanvas content dimensions must be positive");
 		}
@@ -39,11 +41,11 @@ public class ZoomCanvas implements IUiWidget {
 		self.cam = PanZoom(0.0, 0.0, 1.0);
 		self.cropBox = Rect(0.0, 0.0, 1.0, 1.0);
 
-		u64 vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		u64 stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
-		u64 canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
-		u64 wipe = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "wipe"));
-		u64 crop = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "crop"));
+		Handle<View> vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		Handle<View> stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+		Handle<View> canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
+		Handle<View> wipe = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "wipe"));
+		Handle<View> crop = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "crop"));
 		self.rootH = vp;
 		self.canvasH = canv;
 		self.wipeH = wipe;
@@ -78,12 +80,12 @@ public class ZoomCanvas implements IUiWidget {
 		host.appendChild(stage, canv);
 		host.appendChild(stage, wipe);
 		host.appendChild(stage, crop);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, vp);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	/// Snapshot copy of this canvas's `PanZoom` (use `panBy`, `zoomAround`, `fitToViewport`, `setCamera`, or `setZoomLimits` to mutate).
 	@inline @realtime public PanZoom camera { get => self.cam; }
@@ -99,9 +101,9 @@ public class ZoomCanvas implements IUiWidget {
 		self.cam = PanZoom(self.cam.x, self.cam.y, self.cam.zoom, minZoom, maxZoom);
 		self.pushCameraToTree(host);
 	}
-	@inline @realtime public u64 canvasHandle { get => self.canvasH; }
-	@inline @realtime public u64 wipeHandle { get => self.wipeH; }
-	@inline @realtime public u64 cropHandle { get => self.cropH; }
+	@inline @realtime public Handle<View> canvasHandle { get => self.canvasH; }
+	@inline @realtime public Handle<View> wipeHandle { get => self.wipeH; }
+	@inline @realtime public Handle<View> cropHandle { get => self.cropH; }
 	@inline @realtime public f64 wipeFraction { get => self.wipeFrac; }
 	@inline @realtime public bool isWipeEnabled { get => self.wipeShown; }
 	@inline @realtime public Rect cropRect { get => self.cropBox; }

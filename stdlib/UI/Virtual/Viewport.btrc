@@ -5,9 +5,11 @@
 //! A scroll binds only the items that come into the window, and allocates nothing: the slots of a full window of rows
 //! that are all as high are mounted with the first items.
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
@@ -68,8 +70,8 @@ class FunctionBinder implements ICellBinder {
 
 /// Makes `view` show its items wherever `node`, the scrolling node that its items are in, is scrolled to, at the size
 /// that layout gave the node. Every virtualized view calls this once, when it is made.
-public void followScroll(ControlHost host, u64 node, IVirtualView view) {
-	host.onScroll(node, (u64 scrolled, f64 _deltaX, f64 _deltaY) => {
+public void followScroll(ControlHost host, Handle<View> node, IVirtualView view) {
+	host.onScroll(node, (Handle<View> scrolled, f64 _deltaX, f64 _deltaY) => {
 		ControlHost? live = @weak(host);
 		IVirtualView? shown = @weak(view);
 		if (live == null || shown == null) {
@@ -278,7 +280,7 @@ public class Viewport {
 
 	/// Mounts the slots that a window `extent` long can need wherever it is scrolled to. How many rows of different
 	/// heights fit isn't known before they are shown, so their slots are mounted when they come.
-	private void reserveSlots(ControlHost host, u64 viewportHandle, i64 totalItems, f64 extent) {
+	private void reserveSlots(ControlHost host, Handle<View> viewportHandle, i64 totalItems, f64 extent) {
 		if (!self.idx.isUniform) {
 			return;
 		}
@@ -300,7 +302,7 @@ public class Viewport {
 
 	/// Synchronizes visible cells in `ElementPool` under `viewportHandle`, releasing unpinned invisible slots
 	/// and binding every visible cell in viewport-relative snapped coordinates.
-	public i64 syncVisible(ControlHost host, u64 viewportHandle, i64 totalItems, Function<void(ControlHost, PoolSlot, i64, Rect)> bindCell) {
+	public i64 syncVisible(ControlHost host, Handle<View> viewportHandle, i64 totalItems, Function<void(ControlHost, PoolSlot, i64, Rect)> bindCell) {
 		return self.showCells(host, viewportHandle, totalItems, FunctionBinder(bindCell));
 	}
 
@@ -310,7 +312,7 @@ public class Viewport {
 	/// Mounting, binding and letting go of a cell can run code that shows the cells again. The newer call then shows all of
 	/// them, and the older one stops where it is. After an error, the cells that don't show their item yet are hidden until
 	/// the next call.
-	public i64 showCells(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
+	public i64 showCells(ControlHost host, Handle<View> viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
 		self.shows += 1;
 		i64 show = self.shows;
 		if (!scrolled) {
@@ -336,7 +338,7 @@ public class Viewport {
 		return self.activeCells.length;
 	}
 
-	private void showWindow(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, i64 show) {
+	private void showWindow(ControlHost host, Handle<View> viewportHandle, i64 totalItems, ICellBinder cells, i64 show) {
 		if (totalItems <= 0 || self.idx.itemCount == 0) {
 			self.moveWindow(0, 0);
 			self.slotPool.releaseOutsideWindow(host, 0, 0);

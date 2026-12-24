@@ -8,8 +8,8 @@
 //!
 //! void main() {
 //! 	SignalGraph g = SignalGraph(48000.0);
-//! 	u64 osc = g.addSineOsc(440.0, 0.5);
-//! 	u64 out = g.addOutput();
+//! 	Handle<SignalNode> osc = g.addSineOsc(440.0, 0.5);
+//! 	Handle<SignalNode> out = g.addOutput();
 //! 	g.connect(osc, out);
 //! 	var (l, r) = g.renderOffline(64, 32);
 //! 	Console.print(l.length == 64 && g.digest() != u64(0)); // => true
@@ -23,26 +23,23 @@ import Library.Audio.DSP.GraphPlan;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
 /// Role of a node inside a `SignalGraph`.
 public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, Mixer = 3, Output = 4 }
 
-/// Immutable directed weighted connection from `fromNode` to `toNode`.
+/// A connection from the node `source` to the node `target`, and how loud it is.
 public struct SignalEdge {
-	u64 fromHandle;
-	u64 toHandle;
-	f32 edgeGain;
+	public Handle<SignalNode> source;
+	public Handle<SignalNode> target;
+	public f32 gain;
 
-	@inline @noThrow public SignalEdge(u64 fromNode, u64 toNode, f32 gain = 1.0) {
-		self.fromHandle = fromNode;
-		self.toHandle = toNode;
-		self.edgeGain = gain;
+	@noThrow public SignalEdge(Handle<SignalNode> source, Handle<SignalNode> target, f32 gain = 1.0) {
+		self.source = source;
+		self.target = target;
+		self.gain = gain;
 	}
-
-	@inline @dsp public u64 fromNode { get => self.fromHandle; }
-	@inline @dsp public u64 toNode { get => self.toHandle; }
-	@inline @dsp public f32 gain { get => self.edgeGain; }
 }
 
 /// A node that feeds another one, and how loud.
@@ -56,9 +53,9 @@ struct NodeInput {
 	}
 }
 
-/// A node of the graph. Control thread only: a plan takes copies of what is in it, and shares `gain` and the memory.
-class SignalNode {
-	u64 handle = 0;
+/// A node of a `SignalGraph`. A program knows it by its `Handle<SignalNode>` alone.
+public class SignalNode {
+	Handle<SignalNode> handle = Handle<SignalNode>();
 	SignalNodeKind kind;
 	f64 freqHz = 440.0;
 	f32 amplitude = 0.5;
@@ -144,11 +141,14 @@ public interface ISignalRouting {
 	/// Number of directed edges.
 	@range(min = 0) i64 edgeCount { get; }
 
+	/// The directed edges, those that feed the same node in the order in which they were connected.
+	Vector<SignalEdge> edges();
+
 	/// Whether `nodeHandle` refers to a currently live node.
-	bool hasNode(u64 nodeHandle);
+	bool hasNode(Handle<SignalNode> nodeHandle);
 
 	/// All live node handles, each after the ones that feed it.
-	Vector<u64> topologicalOrder();
+	Vector<Handle<SignalNode>> topologicalOrder();
 
 	/// Differs when the nodes, their connections or their parameters do.
 	u64 digest();
@@ -161,7 +161,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	HandleTable<SignalNode> nodeTable;
 	/// The live nodes in the order they were added.
 	Vector<SignalNode> nodes;
-	i64 edges = 0;
+	i64 edgeTotal = 0;
 	i64 searches = 0;
 	SignalNode? output = null;
 	/// The longest block `prepare` was asked for, or 0 before the first call.
@@ -189,17 +189,17 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 
 	/// Number of directed edges in the graph.
 	@inline @range(min = 0) public i64 edgeCount { get {
-		i64 v = self.edges;
+		i64 v = self.edgeTotal;
 		return v >= 0 ? v : 0;
 	} }
 
 	/// Returns whether `nodeHandle` refers to a currently live node.
-	public bool hasNode(u64 nodeHandle) {
+	public bool hasNode(Handle<SignalNode> nodeHandle) {
 		return self.nodeTable.isValid(nodeHandle);
 	}
 
-	private u64 insertNode(SignalNode node) {
-		u64 handle = self.nodeTable.insert(node);
+	private Handle<SignalNode> insertNode(SignalNode node) {
+		Handle<SignalNode> handle = self.nodeTable.insert(node);
 		node.handle = handle;
 		self.nodes.push(node);
 		self.plans.noteEdit();
@@ -207,7 +207,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds a deterministic sine-wave oscillator node and returns its generational node handle.
-	public u64 addSineOsc(f64 freqHz, f32 amplitude = 0.5) {
+	public Handle<SignalNode> addSineOsc(f64 freqHz, f32 amplitude = 0.5) {
 		if (!Math.isFinite(freqHz) || !Math.isFinite(f64(amplitude))) {
 			throw InvalidArgumentError("SignalGraph.addSineOsc: freqHz and amplitude must be finite");
 		}
@@ -218,7 +218,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds an external stereo buffer input node and returns its generational node handle.
-	public u64 addBufferInput(MemoryRange<f32> left, MemoryRange<f32> right) {
+	public Handle<SignalNode> addBufferInput(MemoryRange<f32> left, MemoryRange<f32> right) {
 		SignalNode node = SignalNode(SignalNodeKind.BufferInput);
 		node.inputL = left;
 		node.inputR = right;
@@ -226,7 +226,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds a pluggable `IAudioProcessor` node and returns its generational node handle.
-	public u64 addProcessor(IAudioProcessor processor) {
+	public Handle<SignalNode> addProcessor(IAudioProcessor processor) {
 		SignalNode node = SignalNode(SignalNodeKind.Processor);
 		node.processor = processor;
 		if (self.blockFrames > 0) {
@@ -237,7 +237,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds a summing mixer bus node with master `gain` and returns its generational node handle.
-	public u64 addMixer(f32 gain = 1.0) {
+	public Handle<SignalNode> addMixer(f32 gain = 1.0) {
 		if (!Math.isFinite(f64(gain))) {
 			throw InvalidArgumentError("SignalGraph.addMixer: gain must be finite");
 		}
@@ -252,7 +252,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Sets the linear gain of a live `Mixer` node. A playing graph uses it from the next block on.
-	public bool setMixerGain(u64 nodeHandle, f32 gain) {
+	public bool setMixerGain(Handle<SignalNode> nodeHandle, f32 gain) {
 		SignalNode? node = self.nodeTable[nodeHandle];
 		if (!Math.isFinite(f64(gain)) || node == null || node.kind != SignalNodeKind.Mixer) {
 			return false;
@@ -262,7 +262,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds (or designates) the stereo output sink node and returns its generational node handle.
-	public u64 addOutput() {
+	public Handle<SignalNode> addOutput() {
 		SignalNode node = SignalNode(SignalNodeKind.Output);
 		self.insertNode(node);
 		self.output = node;
@@ -270,7 +270,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Removes `nodeHandle` and all incident edges, invalidating its generational handle safely.
-	public bool removeNode(u64 nodeHandle) {
+	public bool removeNode(Handle<SignalNode> nodeHandle) {
 		SignalNode? removed = self.nodeTable.remove(nodeHandle);
 		if (removed == null) {
 			return false;
@@ -283,7 +283,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 				self.dropInputs(self.nodes[i], nodeHandle);
 			}
 		}
-		self.edges -= removed.inputs.length;
+		self.edgeTotal -= removed.inputs.length;
 		self.plans.noteEdit();
 		if (self.output === removed) {
 			self.output = null;
@@ -293,7 +293,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 
 	/// Connects `fromNode` -> `toNode` with finite edge `gain`. Rejects stale handles (`InvalidArgumentError`)
 	/// and cycles (`StateError`).
-	public void connect(u64 fromNode, u64 toNode, f32 gain = 1.0) {
+	public void connect(Handle<SignalNode> fromNode, Handle<SignalNode> toNode, f32 gain = 1.0) {
 		if (!Math.isFinite(f64(gain))) {
 			throw InvalidArgumentError("SignalGraph.connect: edge gain must be finite");
 		}
@@ -311,28 +311,38 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 			throw StateError("SignalGraph cycle detected");
 		}
 		target.inputs.push(NodeInput(source, gain));
-		self.edges += 1;
+		self.edgeTotal += 1;
 		self.plans.noteEdit();
 	}
 
 	/// The same as `connect` for two live nodes that make no cycle. It makes no object, so no destructor runs in it.
-	void link(u64 fromNode, u64 toNode) {
+	void link(Handle<SignalNode> fromNode, Handle<SignalNode> toNode) {
 		SignalNode? source = self.nodeTable[fromNode];
 		SignalNode? target = self.nodeTable[toNode];
 		if (source != null && target != null) {
 			target.inputs.push(NodeInput(source, 1.0));
-			self.edges += 1;
+			self.edgeTotal += 1;
 			self.plans.noteEdit();
 		}
 	}
 
+	public Vector<SignalEdge> edges() {
+		Vector<SignalEdge> all = Vector<SignalEdge>(self.edgeTotal);
+		for node in self.nodes {
+			for input in node.inputs {
+				all.push(SignalEdge(input.source.handle, node.handle, input.gain));
+			}
+		}
+		return all;
+	}
+
 	/// Removes all edges connecting `fromNode` -> `toNode`, returning whether any edge was removed.
-	public bool disconnect(u64 fromNode, u64 toNode) {
+	public bool disconnect(Handle<SignalNode> fromNode, Handle<SignalNode> toNode) {
 		SignalNode? target = self.nodeTable[toNode];
 		return target != null && self.dropInputs(target, fromNode);
 	}
 
-	private bool dropInputs(SignalNode node, u64 fromNode) {
+	private bool dropInputs(SignalNode node, Handle<SignalNode> fromNode) {
 		i64 before = node.inputs.length;
 		for (i64 i = before - 1; i >= 0; i -= 1) {
 			if (node.inputs[i].source.handle == fromNode) {
@@ -341,29 +351,34 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		}
 		i64 dropped = before - node.inputs.length;
 		if (dropped > 0) {
-			self.edges -= dropped;
+			self.edgeTotal -= dropped;
 			self.plans.noteEdit();
 		}
 		return dropped > 0;
 	}
 
 	/// Computes and returns the deterministic topological execution order of all live node handles.
-	public Vector<u64> topologicalOrder() {
-		Vector<u64> handles = Vector<u64>(self.nodes.length);
+	public Vector<Handle<SignalNode>> topologicalOrder() {
+		Vector<Handle<SignalNode>> handles = Vector<Handle<SignalNode>>(self.nodes.length);
 		for node in self.sortedNodes() {
 			handles.push(node.handle);
 		}
 		return handles;
 	}
 
+	/// What a digest has of a node: its slot and the use of it. The table's number differs between two graphs that are equal.
+	private static u64 numberOf(SignalNode node) {
+		return (u64(node.handle.generation) << 32) | u64(node.handle.slot);
+	}
+
 	/// Computes a deterministic Merkle-like `Fnv1a64` digest over topology, edges, and node parameters.
 	public u64 digest() {
 		Fnv1a64 h = Fnv1a64();
 		h.updateU64(u64(self.nodes.length));
-		h.updateU64(u64(self.edges));
+		h.updateU64(u64(self.edgeTotal));
 		h.updateU64(Math.f64ToBits(self.rate));
 		for node in self.sortedNodes() {
-			h.updateU64(node.handle);
+			h.updateU64(SignalGraph.numberOf(node));
 			h.updateByte(u8(node.kind));
 			h.updateU64(Math.f64ToBits(node.freqHz));
 			h.updateU64(u64(Math.f32ToBits(node.amplitude)));
@@ -381,8 +396,8 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 				}
 			}
 			for input in node.inputs {
-				h.updateU64(input.source.handle);
-				h.updateU64(node.handle);
+				h.updateU64(SignalGraph.numberOf(input.source));
+				h.updateU64(SignalGraph.numberOf(node));
 				h.updateU64(u64(Math.f32ToBits(input.gain)));
 			}
 		}
@@ -423,7 +438,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	private GraphPlan compileWith(Vector<NodeMemory> memories, i64 blockFrames) {
 		Vector<SignalNode> order = self.sortedNodes();
 		Vector<PlanStep> steps = Vector<PlanStep>(order.length);
-		Vector<PlanInput> inputs = Vector<PlanInput>(self.edges);
+		Vector<PlanInput> inputs = Vector<PlanInput>(self.edgeTotal);
 		PlanStep? sink = null;
 		i64 longest = blockFrames;
 		for node in order {

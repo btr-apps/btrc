@@ -22,16 +22,17 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Atomic;
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
 /// A processor in a chain, for the audio thread. Nothing in it is replaced; the bypass switch is set by any thread.
 class PlanStage {
-	u64 handle;
+	Handle<IAudioProcessor> handle;
 	Atomic<bool> bypassed;
 	/// `null` while the chain has no sample rate.
 	IAudioProcessorState? state;
 
-	PlanStage(u64 handle, Atomic<bool> bypassed, IAudioProcessorState? state) {
+	PlanStage(Handle<IAudioProcessor> handle, Atomic<bool> bypassed, IAudioProcessorState? state) {
 		self.handle = handle;
 		self.bypassed = bypassed;
 		self.state = state;
@@ -54,7 +55,7 @@ class ChainPlan {
 		self.pieceR = MemoryRange.allocate<f32>(blockFrames);
 	}
 
-	@dsp PlanStage? find(u64 handle) {
+	@dsp PlanStage? find(Handle<IAudioProcessor> handle) {
 		Vector<PlanStage> list = self.stages;
 		for (i64 i = 0; i < list.length; i += 1) {
 			PlanStage stage = list[i];
@@ -65,7 +66,7 @@ class ChainPlan {
 		return null;
 	}
 
-	@dsp bool setBypassed(u64 handle, bool bypassed) {
+	@dsp bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
 		PlanStage? stage = self.find(handle);
 		if (stage == null) {
 			return false;
@@ -74,7 +75,7 @@ class ChainPlan {
 		return true;
 	}
 
-	@dsp bool isBypassed(u64 handle) {
+	@dsp bool isBypassed(Handle<IAudioProcessor> handle) {
 		PlanStage? stage = self.find(handle);
 		return stage != null && stage.bypassed.get();
 	}
@@ -118,7 +119,7 @@ class ChainPlan {
 
 /// A processor in a chain. Control thread only; the audio thread has a `PlanStage` for it.
 class ChainStage {
-	u64 handle = 0;
+	Handle<IAudioProcessor> handle;
 	IAudioProcessor processor;
 	Atomic<bool> bypassed;
 	/// What plays the processor here, or `null` until the chain is prepared.
@@ -126,7 +127,8 @@ class ChainStage {
 	/// The longest block `state` was made for.
 	i64 stateFrames = 0;
 
-	ChainStage(IAudioProcessor processor) {
+	ChainStage(Handle<IAudioProcessor> handle, IAudioProcessor processor) {
+		self.handle = handle;
 		self.processor = processor;
 		self.bypassed = Atomic<bool>(false);
 	}
@@ -138,7 +140,7 @@ class ChainStage {
 /// two blocks, and the stages that were there keep their state. Everything marked `@dsp` may be called on the audio thread.
 /// Sound passes through unchanged until `prepare` is called, because no stage can run without a sample rate.
 public class EffectChain {
-	HandleTable<ChainStage> table;
+	HandleTable<IAudioProcessor> table;
 	Vector<ChainStage> activeStages;
 	f64 preparedRate = 0.0;
 	i64 preparedBlock = 0;
@@ -146,7 +148,7 @@ public class EffectChain {
 	Atomic<bool> resetAsked;
 
 	public EffectChain() {
-		self.table = HandleTable<ChainStage>(8);
+		self.table = HandleTable<IAudioProcessor>(8);
 		self.activeStages = Vector<ChainStage>();
 		self.plans = PlanSwitch<ChainPlan>();
 		self.resetAsked = Atomic<bool>(false);
@@ -173,9 +175,8 @@ public class EffectChain {
 	}
 
 	/// Appends `processor` to the end of the chain and returns its generational handle.
-	public u64 add(IAudioProcessor processor) {
-		ChainStage stage = ChainStage(processor);
-		stage.handle = self.table.insert(stage);
+	public Handle<IAudioProcessor> add(IAudioProcessor processor) {
+		ChainStage stage = ChainStage(self.table.insert(processor), processor);
 		if (self.preparedBlock > 0) {
 			try {
 				// Made again when the chain is prepared for another rate meanwhile.
@@ -192,7 +193,7 @@ public class EffectChain {
 	}
 
 	/// Removes stage `handle`, invalidating its handle and compacting execution order.
-	public bool remove(u64 handle) {
+	public bool remove(Handle<IAudioProcessor> handle) {
 		if (self.table.remove(handle) == null) {
 			return false;
 		}
@@ -207,24 +208,23 @@ public class EffectChain {
 	}
 
 	/// Whether `handle` refers to a live stage in this chain.
-	public bool contains(u64 handle) {
+	public bool contains(Handle<IAudioProcessor> handle) {
 		return self.table.isValid(handle);
 	}
 
 	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale. Its parameters are what it shares with the audio thread,
 	/// which runs a state of its own.
-	public IAudioProcessor? get(u64 handle) {
-		ChainStage? st = self.table[handle];
-		return st.processor;
+	public IAudioProcessor? get(Handle<IAudioProcessor> handle) {
+		return self.table[handle];
 	}
 
 	/// Indexed handle lookup: `chain[handle]`.
-	@inline public IAudioProcessor? operator [](u64 handle) {
+	@inline public IAudioProcessor? operator [](Handle<IAudioProcessor> handle) {
 		return self.get(handle);
 	}
 
 	/// Sets bypass state for live stage `handle` without allocating (`@dsp`).
-	@dsp public bool setBypassed(u64 handle, bool bypassed) {
+	@dsp public bool setBypassed(Handle<IAudioProcessor> handle, bool bypassed) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return false;
@@ -235,7 +235,7 @@ public class EffectChain {
 	}
 
 	/// Whether live stage `handle` is currently bypassed (`@dsp`).
-	@dsp public bool isBypassed(u64 handle) {
+	@dsp public bool isBypassed(Handle<IAudioProcessor> handle) {
 		i64? pin = self.plans.enter();
 		if (pin == null) {
 			return false;

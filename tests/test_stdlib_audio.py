@@ -90,6 +90,8 @@ class ParamSnap {
 	public i64 rev;
 	public i64 mirror;
 	public ParamSnap(i64 rev, i64 mirror) { self.rev = rev; self.mirror = mirror; }
+	/// The writer has a staged bank for itself until it publishes it.
+	@send public void fill(i64 rev) { self.rev = rev; self.mirror = rev * 3; }
 }
 
 void pushRange(MpscRing<i64> q, i64 start, i64 count) {
@@ -159,7 +161,7 @@ void main() {
 			while (slot == null) { slot = swStress.tryStage(); }
 			if (slot != null) {
 				ParamSnap? target = swStress.bank(slot);
-				if (target != null) { target.rev = r; target.mirror = r * 3; }
+				if (target != null) { target.fill(r); }
 				swStress.publish(slot);
 			}
 		}

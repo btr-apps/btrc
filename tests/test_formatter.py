@@ -186,7 +186,7 @@ class FormatterTests(unittest.TestCase):
         core = ROOT / "stdlib" / "Core"
         self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Parallel.btrc").read_text(), self.loaded))
         self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
-        self.assertIn("\tstatic Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
+        self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
                       formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
                       formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))

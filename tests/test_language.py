@@ -366,7 +366,7 @@ class Statements(Case):
                                 "i64 MAX_TRACKS = 1;", "Console.print(MAX_TRACKS);", "Console.print(HIDDEN);",
                                 before=self.IMPORT + "const i32 OWN = -5;\n\n", Limits=self.LIMITS)
         self.assertIn("#define Hello__Limits__MAX_TRACKS ((int64_t)128)\n", workspace.c("Hello.Program"))
-        self.assertIn("\tconst int32_t local = 4;\n", workspace.c("Hello.Program"))
+        self.assertIn("\tint32_t const local = 4;\n", workspace.c("Hello.Program"))
 
     def test_a_constant_is_never_assigned(self):
         modules = {"before": self.IMPORT, "Limits": self.LIMITS}

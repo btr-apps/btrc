@@ -527,12 +527,14 @@ void main() {
         lines = self._run(["Library.Core", "Library.Audio"], r"""
 import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, Biquad, Effects, ReverbDelay, SignalGraph, SmoothParam};
 import Library.Audio.{Midi, Transport};
+import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
 
 @dsp bool verifyDspConstructors() {
 	BiquadFilter bf = BiquadFilter();
 	TempoEntry te = TempoEntry(480, 500000, 0.5);
 	MpeVoice mv = MpeVoice();
-	SignalEdge se = SignalEdge(u64(1), u64(2), 0.75);
+	SignalEdge se = SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75);
 	return bf.processSample(1.0) == 1.0 && te.tick == 480 && mv.timbre == 0.5 && se.gain == 0.75;
 }
 
@@ -549,8 +551,8 @@ void main() {
 	bp.processBlock(bpL, bpR, 16);
 	bool bpOk = Math.isFinite(f64(bpL[0])) && Math.isFinite(f64(bpR[0])) && bpL[0] > 0.0 && bpR[0] < 0.0
 		&& TempoEntry(480, 500000, 0.5) == TempoEntry(480, 500000, 0.5)
-		&& SignalEdge(u64(1), u64(2), 0.75) == SignalEdge(u64(1), u64(2), 0.75)
-		&& AutomationPoint(10, 0.5) == AutomationPoint(10, 0.5);
+		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)
+		&& CurvePoint(10.0, 0.5) == CurvePoint(10.0, 0.5);
 	MidiTrack trk = MidiTrack();
 	trk.addEvent(MidiEvent.noteOn(0, 0, 60, 100));
 	trk.addEvent(MidiEvent.endOfTrack(120));
