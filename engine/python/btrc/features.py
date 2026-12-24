@@ -250,7 +250,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         code_names = {p.name for p in feature.parameters if p.takes == "code"}
         if len(rc.words()) != len(rc.values) or any(str(v) not in code_names for v in rc.values):
             raise LanguageError(f"{where}: @referenceCounted on a feature names its code parameters")
-    if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
+    said = feature.annotation("default")
+    if said and (said.named or shorthand or not set(feature.order) <= feature.repeats):
         raise LanguageError(f"{where}: a @default feature is an @irreducible feature that a program can write with "
                             f"nothing in it: each parameter in its pattern repeats")
     for name in ("terminates", "narrows"):

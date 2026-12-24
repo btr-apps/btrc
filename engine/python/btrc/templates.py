@@ -16,7 +16,7 @@ floating-point addition differs from integer addition, and the one without is fo
 import re
 from collections.abc import Callable
 
-from . import layout
+from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
@@ -162,9 +162,10 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name, self.partial = language, name, bool(declaration.all("partial"))
-        self.default = bool(declaration.all("default")) or (not language.pruned_targets and len(language.targets) == 1)
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
+        # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
+        self.foreign = bool(self.extends) and default_of(file) != meta.system()
         (self.base_flags, self.profile_flags, self.base_link_flags,
          self.profile_link_flags, self.line_profiles) = parse_flags(declaration)
         self.flags = self.flags_for("") or []
@@ -482,16 +483,22 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
+def default_of(file: TargetFile) -> str | None:
+    """The system that the target's @default names, "" if it names none, and None without @default."""
+    said = optional_only(file.target, "default")
+    return None if said is None else str(said.named.get("system", ""))
+
+
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
-    """Selects and compiles one target of `language`: `name` if given, the sole target, or the
-    unique `@default` target."""
+    """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
+    for this computer."""
     if not language.targets:
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = [each for each, file in language.targets.items() if file.target.all("default")]
+    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
-        raise LanguageError(f"{language.name}: more than one target has @default")
+        raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:
         raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
     chosen = name or [*defaults, *language.targets][0]
