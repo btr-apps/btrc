@@ -673,10 +673,11 @@ public class CommandDispatcher {
 
 	/// Registers a command specification and its handler.
 	public void register(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+		RegisteredCommand command = RegisteredCommand(spec, handler);
 		if (!self.commands.has(spec.name)) {
 			self.orderedNames.push(spec.name);
 		}
-		self.commands[spec.name] = RegisteredCommand(spec, handler);
+		self.commands[spec.name] = command;
 	}
 
 	/// Whether a command named `name` is registered.
