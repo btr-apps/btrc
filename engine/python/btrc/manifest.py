@@ -1,8 +1,6 @@
 """What a package's `btrc.toml` says, compared with what `spec/manifest.toml` says a manifest can have. An error names
 the line of what is wrong."""
 
-from __future__ import annotations
-
 import os
 import re
 import tomllib

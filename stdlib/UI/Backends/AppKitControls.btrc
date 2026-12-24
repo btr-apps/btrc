@@ -4,6 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.System.Env;
+import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -137,38 +138,73 @@ ObjcSel actionSelector() {
 	return sel_registerName("onUiAction:");
 }
 
-/// The target of each control that has one. It closes them.
-class ActionTargetTable {
-	Map<Handle<View>, ActionTarget> targets = Map<Handle<View>, ActionTarget>();
-	const ObjcSel selector = actionSelector();
+/// What a scroll view has besides itself.
+class ScrollPeer {
+	const NSView document;
+	/// Each read of a scroll view's clip view wraps it anew, so a scroll takes the one kept here.
+	const NSView clip;
+	/// The nodes in it, which stay where they are in the window while it scrolls.
+	Vector<Handle<View>> children = [];
+	/// How large the content is. The document has a limit.
+	Size content = Size();
 
-	ActionTargetTable() {}
-
-	/// Makes `control` call `target` from now on, in place of the one that it called before.
-	void attach(Handle<View> handle, NSView control, @closes UiActionTarget target) {
-		ActionTarget made = ActionTarget(target);
-		try {
-			self.clearHandle(handle);
-			self.targets[handle] = made;
-		} catch (IError error) {
-			made.target.close();
-			throw error;
+	/// Gives `view` an empty document.
+	ScrollPeer(NSView view) {
+		NSView? document = makeFlippedView("BtrcUiFlippedView");
+		if (document == null) {
+			throw PlatformError("AppKit made no document view", -1);
 		}
-		NSControl_setTarget(control, made.target);
-		NSControl_setAction(control, self.selector);
+		NSScrollView_setDocumentView(view, document);
+		NSView? clip = NSScrollView_contentView(view);
+		if (clip == null) {
+			throw PlatformError("NSScrollView.contentView", -1);
+		}
+		self.document = document;
+		self.clip = clip;
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+struct NodePeer {
+	const ControlKind kind;
+	const NSView view;
+	/// What a control calls. Others have none.
+	const ActionTarget? target;
+	const ScrollPeer? scroll;
+
+	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll) {
+		self.kind = kind;
+		self.view = view;
+		self.target = target;
+		self.scroll = scroll;
 	}
 
-	void clearHandle(Handle<View> handle) {
-		ActionTarget? old = self.targets.remove(handle);
-		if (old != null) {
-			old.target.close();
+	/// Takes the view out of its parent, and closes what it calls.
+	void end() {
+		ActionTarget? called = self.target;
+		if (called != null) {
+			try {
+				NSControl_setTarget(self.view, null);
+				NSControl_setAction(self.view, null);
+			} finally {
+				called.target.close();
+			}
+		}
+		if (self.kind != ControlKind.Window) {
+			NSView_removeFromSuperview(self.view);
 		}
 	}
+}
 
-	void clearAll() {
-		for handle in self.targets.keys() {
-			self.clearHandle(handle);
-		}
+/// Where a node is. Each arrange writes it, so it is apart from `NodePeer`, whose objects are counted with every copy.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+
+	@noThrow NodePlace(Handle<View> parent, Rect? rect) {
+		self.parent = parent;
+		self.rect = rect;
 	}
 }
 
@@ -200,20 +236,17 @@ NSImage? nsImageOf(Image image) {
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.
-NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle<View>, NSView> scrollDocs, Handle<View> handle) {
+NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 	switch (kind) {
 		case ControlKind.Window:
 			return windowRoot != null ? windowRoot : makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Viewport:
 			NSView? sv = NSScrollView_new();
-			NSView? doc = makeFlippedView("BtrcUiFlippedView");
-			if (sv != null && doc != null) {
+			if (sv != null) {
 				NSScrollView_setDrawsBackground(sv, false);
 				NSScrollView_setAutohidesScrollers(sv, true);
 				NSScrollView_setHasVerticalScroller(sv, true);
 				NSScrollView_setHasHorizontalScroller(sv, false);
-				NSScrollView_setDocumentView(sv, doc);
-				scrollDocs[handle] = doc;
 			}
 			return sv;
 		case ControlKind.Grid:

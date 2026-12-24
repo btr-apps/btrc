@@ -367,6 +367,10 @@ class SoftwareResourceTable implements ICpuTextures {
 		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
 	}
 
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.storeTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), color);
+	}
+
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
 	@send public void storeTexel2D(i32 slot, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);

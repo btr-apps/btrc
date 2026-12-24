@@ -279,7 +279,8 @@ class Concurrency(Case):
             EFFECT i64 next(i64 x);
         }
         class Doubler implements IVoice {
-            EFFECT public i64 next(i64 x) { return x * 2; }
+            i64 last = 0;
+            EFFECT public i64 next(i64 x) { self.last = x; return x * 2; }
         }
         """
         call = ("IVoice voice = Doubler();", "var task = spawn(() => voice.next(21));", "Console.print(task.join());")
