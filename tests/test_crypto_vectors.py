@@ -639,6 +639,21 @@ class TestSecureChannel(_SharedStoreTestCase):
 	}
 """), ["4", "3", "4"])
 
+    # Today: a channel to a peer that nobody has vouched for sends at once, whether or not a person compared the codes.
+    @unittest.expectedFailure
+    def test_a_stranger_gets_nothing_before_the_user_confirms(self) -> None:
+        self.assertEqual(self.channel("""	Session s = Session();
+	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+	s.run(a, ChannelHandshake.responder(s.bob));
+	End atAlice = End(a);
+	try {
+		atAlice.channel.send("secret".toBytes());
+		Console.print("sent");
+	} catch (StateError e) {
+		Console.print("refused");
+	}
+"""), ["refused"])
+
     def test_frames_open_once_in_order_until_the_last(self) -> None:
         self.assertEqual(self.channel("""	for (i64 fault = 0; fault < 4; fault += 1) {
 		Session s = Session();

@@ -7,9 +7,11 @@ The peers are plain Python sockets on the loopback interface. From the repositor
 from __future__ import annotations
 
 import contextlib
+import select
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -94,24 +96,24 @@ def reads_slowly(conn: socket.socket, done: threading.Event) -> None:
         pass
 
 
-class TestWriteDeadline(unittest.TestCase):
+class LimitsTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls._tmp.cleanup)
         cls.tmp = Path(cls._tmp.name)
 
-    def client(self, name: str, body: str, port: int) -> list[str]:
-        package = self.tmp / name
+    @classmethod
+    def build(cls, name: str, main: str) -> Path:
+        package = cls.tmp / name
         package.mkdir()
         (package / "package.btrd").write_text(
             f"package {name};\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\ndependency Library.Net;\n")
-        (package / "Main.btrc").write_text(CLIENT.replace("PORT", str(port)).replace("BODY", body))
-        result = build(package, self.tmp / "store", jobs=4)
-        self.assertEqual(result.diagnostics, [])
-        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.splitlines()
+        (package / "Main.btrc").write_text(main)
+        result = build(package, cls.tmp / "store", jobs=4)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        return result.executable
 
     def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
         """`serve` behind a TLS 1.3 handshake."""
@@ -130,6 +132,14 @@ class TestWriteDeadline(unittest.TestCase):
                 serve(secured, done)
         return run
 
+
+class TestWriteDeadline(LimitsTestCase):
+    def client(self, name: str, body: str, port: int) -> list[str]:
+        executable = self.build(name, CLIENT.replace("PORT", str(port)).replace("BODY", body))
+        done = subprocess.run([executable], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
+
     def test_tcp_write_to_a_peer_that_never_reads(self) -> None:
         with peer(never_reads) as port:
             self.assertEqual(self.client("TcpNeverReads", TCP, port), ["timed out in time"])
@@ -145,6 +155,161 @@ class TestWriteDeadline(unittest.TestCase):
     def test_tls_write_to_a_slow_peer_has_one_deadline(self) -> None:
         with peer(self.tls(reads_slowly)) as port:
             self.assertEqual(self.client("TlsSlowPeer", TLS, port), ["timed out in time", "refused"])
+
+
+# What a program does that sets no time-out at all. Every step has to end by itself.
+DEFAULTS = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsRecord, Transport};
+import Library.System.{Clock, Error};
+
+/// Turned on, it leaves no room in the connection's buffer before the next write.
+class Stuffing {
+	bool on = false;
+	i64 fullNs = 0;
+}
+
+/// A TCP connection whose buffer can be filled behind the back of the stream above it.
+class StuffedTransport implements ITransport {
+	private TcpStream tcp;
+	private Stuffing stuffing;
+
+	StuffedTransport(@closes TcpStream tcp, Stuffing stuffing) {
+		self.tcp = tcp;
+		self.stuffing = stuffing;
+	}
+
+	private void stuff() {
+		if (self.stuffing.on) {
+			self.stuffing.on = false;
+			// First as much as fits, then a byte at a time until not even one does.
+			Vector<i64> sizes = [16777216, 1];
+			for size in sizes {
+				try {
+					while (true) {
+						self.tcp.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 300000000);
+					}
+				} catch (SystemError e) {}
+			}
+			self.stuffing.fullNs = Clock.monotonicNanos();
+		}
+	}
+
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.tcp.read(buffer);
+	}
+
+	public i64 write(MemoryRange<u8> data) {
+		self.stuff();
+		return self.tcp.write(data);
+	}
+
+	public void writeAll(MemoryRange<u8> data) {
+		self.stuff();
+		self.tcp.writeAll(data);
+	}
+
+	public i64? writeDeadline() {
+		return self.tcp.writeDeadline();
+	}
+
+	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+		self.stuff();
+		self.tcp.writeAllBefore(data, deadlineNs);
+	}
+
+	@realtime public bool isClosed { get => self.tcp.isClosed; }
+
+	@closes @noThrow public void close() {
+		self.tcp.close();
+	}
+}
+
+void main() {
+	string step = Runtime.arg(1);
+	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
+	TlsConfig config = TlsConfig("localhost");
+	config.verifyCertificates = false;
+	try {
+		if (step == "connect") {
+			TcpStream.connect(peer).close();
+		} else if (step == "handshake") {
+			TlsStream.connect(peer, config).close();
+		} else {
+			Stuffing stuffing = Stuffing();
+			TlsStream tls = TlsStream.clientOverTransport(StuffedTransport(TcpStream.connect(peer), stuffing), config);
+			stuffing.on = true;
+			tls.close();
+			i64 tookMs = (Clock.monotonicNanos() - stuffing.fullNs) / 1000000;
+			Console.print(tookMs < 3500 ? "closed in time" : f"closed after {tookMs} ms");
+			return;
+		}
+		Console.print("done");
+	} catch (IError e) {
+		Console.print(e.message().contains("timed out") ? "timed out" : e.message());
+	}
+}
+"""
+
+
+def silent(conn: socket.socket, done: threading.Event) -> None:
+    done.wait(KILL_AFTER)
+
+
+def drips_a_record(conn: socket.socket, done: threading.Event) -> None:
+    """Announces a handshake record of 16 KiB and sends a byte of it every tenth of a second, so that every single read makes progress."""
+    conn.sendall(bytes([22, 3, 3, 0x40, 0]))
+    while not done.wait(0.1):
+        conn.sendall(b"\0")
+
+
+@contextlib.contextmanager
+def full_backlog() -> Iterator[int]:
+    """Yields the port of a listener that accepts nobody and whose queue is full, so that the system leaves the next connection waiting."""
+    with contextlib.ExitStack() as stack, socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(0)
+        for _ in range(600):
+            waiting = stack.enter_context(socket.socket())
+            waiting.setblocking(False)
+            waiting.connect_ex(listener.getsockname())
+            if not select.select([], [waiting], [], 0.3)[1]:
+                break
+        yield listener.getsockname()[1]
+
+
+class TestDefaultDeadlines(LimitsTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.executable = cls.build("Defaults", DEFAULTS)
+
+    def ends(self, step: str, port: int) -> str:
+        done = subprocess.run([self.executable, step, str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    # Today: `connect` without a time-out waits as long as the system does.
+    @unittest.skipUnless(sys.platform == "linux", "macOS itself ends such a connection attempt before the limit")
+    @unittest.expectedFailure
+    def test_connect(self) -> None:
+        with full_backlog() as port:
+            self.assertEqual(self.ends("connect", port), "timed out")
+
+    # Today: a TLS handshake has no limit, neither with a peer that says nothing nor with one that goes on for ever.
+    @unittest.expectedFailure
+    def test_tls_handshake_with_a_silent_peer(self) -> None:
+        with peer(silent) as port:
+            self.assertEqual(self.ends("handshake", port), "timed out")
+
+    @unittest.expectedFailure
+    def test_tls_handshake_with_a_peer_that_drips(self) -> None:
+        with peer(drips_a_record) as port:
+            self.assertEqual(self.ends("handshake", port), "timed out")
+
+    # Today: `close` waits for room for its last record until the system makes some, which Linux never does.
+    @unittest.expectedFailure
+    def test_tls_close_with_a_peer_that_stopped_reading(self) -> None:
+        with peer(self.tls(never_reads)) as port:
+            self.assertEqual(self.ends("close", port), "closed in time")
 
 
 CHANNEL = """import Library.Crypto.{Errors, Keys};
@@ -214,20 +379,11 @@ def drips(conn: socket.socket, done: threading.Event) -> None:
         conn.sendall(b"\0")
 
 
-class TestChannelStream(unittest.TestCase):
+class TestChannelStream(LimitsTestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls._tmp.cleanup)
-        package = Path(cls._tmp.name) / "Talk"
-        package.mkdir()
-        (package / "package.btrd").write_text(
-            "package Talk;\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\ndependency Library.Net;\n")
-        (package / "Main.btrc").write_text(CHANNEL)
-        result = build(package, Path(cls._tmp.name) / "store", jobs=4)
-        if result.diagnostics:
-            raise AssertionError(result.diagnostics)
-        cls.executable = result.executable
+        super().setUpClass()
+        cls.executable = cls.build("Talk", CHANNEL)
 
     def talk(self, change: Callable[[bytes], bytes | None] = lambda sent: sent) -> tuple[list[str], list[str], bytes]:
         """Runs a client and a server with this test as the wire between them, returning what each said and what the client sent.
