@@ -235,7 +235,7 @@ class D3d12Encoder {
 			case GpuCommand.BeginComputePass:
 				self.resetBindings();
 			case GpuCommand.SetComputePipeline(pipelineId):
-				D3d12ComputePipelineEntry? found = self.entries.computePipelines.at(pipelineId);
+				D3d12ComputePipelineEntry? found = self.entries.computePipelines[pipelineId];
 				if (found != null) {
 					D3D12CmdList_setPipelineState(cl, found.pipeline);
 					self.setLayout(found.layout);
@@ -431,7 +431,7 @@ class D3d12Encoder {
 	}
 
 	private void setRenderPipeline(ID3D12GraphicsCommandList cl, Handle<GpuRenderPipeline> pipelineId) {
-		D3d12RenderPipelineEntry? found = self.entries.renderPipelines.at(pipelineId);
+		D3d12RenderPipelineEntry? found = self.entries.renderPipelines[pipelineId];
 		self.renderPipeline = found;
 		self.variantDirty = true;
 		if (found != null) {
@@ -651,7 +651,7 @@ class D3d12Encoder {
 		if (at < 0) {
 			at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < tables.bindings.length; i += 1) {
-				i32? sampler = self.entries.samplers.at(Handle<GpuSampler>(binds.ids[tables.bindings[i]]));
+				i32? sampler = self.entries.samplers[Handle<GpuSampler>(binds.ids[tables.bindings[i]])];
 				if (sampler == null) {
 					throw StateError("the shader's sampler is closed");
 				}
