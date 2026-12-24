@@ -63,7 +63,7 @@ class VkCopyEncoder {
 		self.sync.useBuffer(src.sync, VkUse.copySource());
 		dst.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyBufferToImage(cb, src.buffer, dst.live(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, self.bufferImage);
+		vkCmdCopyBufferToImage(cb, src.buffer, dst.live(), i32(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, self.bufferImage);
 	}
 
 	void textureToBuffer(VkCommandBuffer cb, VkTextureEntry src, u32 aspect, TextureRegion at, i32 width, i32 height, VkBufferEntry dst, i64 offset, i64 rowPitch) {
@@ -71,7 +71,7 @@ class VkCopyEncoder {
 		src.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copySource());
 		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
-		vkCmdCopyImageToBuffer(cb, src.live(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, self.bufferImage);
+		vkCmdCopyImageToBuffer(cb, src.live(), i32(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), dst.buffer, 1, self.bufferImage);
 	}
 
 	void textureToTexture(VkCommandBuffer cb, VkTextureEntry src, TextureRegion from, VkTextureEntry dst, TextureRegion to, i32 width, i32 height) {
@@ -103,7 +103,7 @@ class VkCopyEncoder {
 		r.setDstOffZ(dst.depthOf(to.slice));
 		r.setExtW(u32(width));
 		r.setExtH(u32(height));
-		vkCmdCopyImage(cb, src.live(), srcLayout, dst.live(), dstLayout, 1, r);
+		vkCmdCopyImage(cb, src.live(), i32(srcLayout), dst.live(), i32(dstLayout), 1, r);
 	}
 
 	/// Fills mip levels `1` and up, each by halving the level above it with linear filtering.
@@ -133,7 +133,7 @@ class VkCopyEncoder {
 			b.setDstMaxX(textureMipExtent(tex.width, m));
 			b.setDstMaxY(textureMipExtent(tex.height, m));
 			b.setDstMaxZ(is3d ? textureMipExtent(tex.arrayLayers, m) : 1);
-			vkCmdBlitImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, b, VK_FILTER_LINEAR);
+			vkCmdBlitImage(cb, image, i32(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), image, i32(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1, b, VK_FILTER_LINEAR);
 		}
 	}
 }

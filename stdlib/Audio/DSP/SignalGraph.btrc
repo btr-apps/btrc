@@ -31,9 +31,9 @@ public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, M
 
 /// A connection from the node `source` to the node `target`, and how loud it is.
 public struct SignalEdge {
-	public Handle<SignalNode> source;
-	public Handle<SignalNode> target;
-	public f32 gain;
+	public const Handle<SignalNode> source;
+	public const Handle<SignalNode> target;
+	public const f32 gain;
 
 	@noThrow public SignalEdge(Handle<SignalNode> source, Handle<SignalNode> target, f32 gain = 1.0) {
 		self.source = source;
@@ -504,9 +504,9 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 
 	/// Renders `totalFrames` from sample 0 in chunks of `blockSize`, bit-identical to `processBlock` after `reset`. It plays the
 	/// graph as it is now, edits included, with a state of its own, so an audio thread may play the graph meanwhile.
-	public (MemoryRange<f32>, MemoryRange<f32>) renderOffline(i64 totalFrames, i64 blockSize = 128) {
-		if (totalFrames < 0 || blockSize <= 0) {
-			throw InvalidArgumentError("SignalGraph.renderOffline: invalid frame or block count");
+	@requires(blockSize > 0) public (MemoryRange<f32>, MemoryRange<f32>) renderOffline(i64 totalFrames, i64 blockSize = 128) {
+		if (totalFrames < 0) {
+			throw InvalidArgumentError("SignalGraph.renderOffline: totalFrames can't be negative");
 		}
 		MemoryRange<f32> outL = MemoryRange.allocate<f32>(totalFrames);
 		MemoryRange<f32> outR = MemoryRange.allocate<f32>(totalFrames);

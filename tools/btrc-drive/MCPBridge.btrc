@@ -1,0 +1,259 @@
+//! MCPBridge: passes the messages of an MCP client on standard input and output to the app, one a line or with a
+//! `Content-Length:` header.
+
+import BtrcDrive.Client;
+import Library.Commands.MCPServer;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Data.{JSON, ParseError};
+import Library.System.Terminal;
+
+const i64 MCP_READ_CHUNK_BYTES = 4096;
+const i64 MCP_MAX_MESSAGE_BYTES = 4194304;
+const i64 MCP_MAX_HEADER_LINES = 32;
+const i64 MCP_MAX_HEADER_BYTES = 16384;
+
+/// One message, and whether it came with a `Content-Length:` header, as its answer then does.
+struct MCPFrame {
+	string body;
+	bool useContentLength;
+
+	MCPFrame(string body, bool useContentLength) {
+		self.body = body;
+		self.useContentLength = useContentLength;
+	}
+}
+
+/// Connects an MCP client that started this program to an app that is running.
+public class MCPBridge {
+	private MemoryRange<u8> rxData;
+	private i64 rxPos = 0;
+	private i64 rxLen = 0;
+	private bool eofReached = false;
+
+	/// Creates a bridge that hasn't read anything.
+	public MCPBridge() {
+		self.rxData = MemoryRange.allocate<u8>(MCP_READ_CHUNK_BYTES);
+	}
+
+	private static i64? parseStrictUnsignedI64(string raw) {
+		if (raw.isEmpty) {
+			return null;
+		}
+		for (i64 i = 0; i < raw.length; i += 1) {
+			if (!Ascii.isDigit(raw.byteAt(i))) {
+				return null;
+			}
+		}
+		return raw.parseI64();
+	}
+
+	private void compactRx() {
+		if (self.rxPos == 0) {
+			return;
+		}
+		if (self.rxPos >= self.rxLen) {
+			self.rxPos = 0;
+			self.rxLen = 0;
+			return;
+		}
+		if (self.rxPos >= MCP_READ_CHUNK_BYTES) {
+			i64 rem = self.rxLen - self.rxPos;
+			self.rxData.copyRange(0, self.rxData, self.rxPos, rem);
+			self.rxPos = 0;
+			self.rxLen = rem;
+		}
+	}
+
+	private bool refill() {
+		if (self.eofReached) {
+			return false;
+		}
+		string chunk = Stdio.readStdin(MCP_READ_CHUNK_BYTES);
+		if (chunk.isEmpty) {
+			self.eofReached = true;
+			return false;
+		}
+		MemoryRange<u8> bytes = chunk.toBytes();
+		i64 count = bytes.length;
+		if (self.rxLen > self.rxData.length - count) {
+			if (self.rxPos > 0) {
+				i64 rem = self.rxLen - self.rxPos;
+				if (rem > 0) {
+					self.rxData.copyRange(0, self.rxData, self.rxPos, rem);
+				}
+				self.rxPos = 0;
+				self.rxLen = rem;
+			}
+			if (self.rxLen > self.rxData.length - count) {
+				i64 needed = self.rxLen + count;
+				if (needed > MCP_MAX_MESSAGE_BYTES + MCP_READ_CHUNK_BYTES) {
+					throw FormatError("MCP stdio input exceeds maximum message size");
+				}
+				i64 nextCap = i64(Math.nextPow2(u64(Math.max(MCP_READ_CHUNK_BYTES, needed))));
+				MemoryRange<u8> grown = MemoryRange.allocate<u8>(nextCap);
+				if (self.rxLen > 0) {
+					grown.copyRange(0, self.rxData, 0, self.rxLen);
+				}
+				self.rxData = grown;
+			}
+		}
+		self.rxData.copyRange(self.rxLen, bytes, 0, count);
+		self.rxLen += count;
+		return true;
+	}
+
+	private bool ensureBytes(i64 minCount) {
+		while (self.rxLen - self.rxPos < minCount) {
+			if (!self.refill()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private string? readLine() {
+		while (true) {
+			for (i64 i = self.rxPos; i < self.rxLen; i += 1) {
+				if (self.rxData[i] == '\n') {
+					i64 rawLen = i - self.rxPos;
+					if (rawLen > MCP_MAX_MESSAGE_BYTES) {
+						throw FormatError("MCP input line exceeds maximum message size");
+					}
+					i64 trimLen = (rawLen > 0 && self.rxData[i - 1] == '\r') ? rawLen - 1 : rawLen;
+					string out = string.fromBytes(self.rxData.slice(self.rxPos, trimLen), trimLen);
+					self.rxPos = i + 1;
+					self.compactRx();
+					return out;
+				}
+			}
+			if (self.rxLen - self.rxPos > MCP_MAX_MESSAGE_BYTES) {
+				throw FormatError("MCP input line exceeds maximum message size");
+			}
+			if (!self.refill()) {
+				i64 rem = self.rxLen - self.rxPos;
+				if (rem == 0) {
+					return null;
+				}
+				if (rem > MCP_MAX_MESSAGE_BYTES) {
+					throw FormatError("MCP input line exceeds maximum message size");
+				}
+				i64 trimLen = (rem > 0 && self.rxData[self.rxLen - 1] == '\r') ? rem - 1 : rem;
+				string tail = string.fromBytes(self.rxData.slice(self.rxPos, trimLen), trimLen);
+				self.rxPos = self.rxLen;
+				self.compactRx();
+				return tail;
+			}
+		}
+		return null;
+	}
+
+	private MCPFrame? readMessage() {
+		while (true) {
+			if (!self.ensureBytes(1)) {
+				return null;
+			}
+			u8 peek = self.rxData[self.rxPos];
+			if (Ascii.isSpace(peek)) {
+				self.rxPos += 1;
+				self.compactRx();
+				continue;
+			}
+			if (peek == '{' || peek == '[') {
+				string? line = self.readLine();
+				if (line == null) {
+					return null;
+				}
+				return MCPFrame(line, false);
+			}
+			// Content-Length header block.
+			i64? contentLength = null;
+			bool sawContentLength = false;
+			i64 headerLines = 0;
+			i64 headerBytes = 0;
+			while (true) {
+				string? hdr = self.readLine();
+				if (hdr == null) {
+					throw FormatError("unexpected EOF while reading MCP headers");
+				}
+				if (hdr.trim().isEmpty) {
+					break;
+				}
+				headerLines += 1;
+				headerBytes += hdr.length + 2;
+				if (headerLines > MCP_MAX_HEADER_LINES || headerBytes > MCP_MAX_HEADER_BYTES) {
+					throw FormatError("MCP header block exceeds allowed line or byte limit");
+				}
+				i64 colon = hdr.indexOf(":");
+				if (colon <= 0) {
+					throw FormatError("malformed MCP header line missing ':'");
+				}
+				string key = hdr.slice(0, colon).trim().toLowerAscii();
+				if (key == "content-length") {
+					if (sawContentLength) {
+						throw FormatError("duplicate Content-Length header in MCP message");
+					}
+					sawContentLength = true;
+					string valStr = hdr.slice(colon + 1, hdr.length).trim();
+					i64? parsedLen = MCPBridge.parseStrictUnsignedI64(valStr);
+					if (parsedLen == null || parsedLen <= 0 || parsedLen > MCP_MAX_MESSAGE_BYTES) {
+						throw FormatError("invalid Content-Length value in MCP message");
+					}
+					contentLength = parsedLen;
+				}
+			}
+			if (!sawContentLength || contentLength == null) {
+				throw FormatError("missing Content-Length header in MCP message");
+			}
+			if (!self.ensureBytes(contentLength)) {
+				throw FormatError("unexpected EOF reading Content-Length MCP body");
+			}
+			string body = string.fromBytes(self.rxData.slice(self.rxPos, contentLength), contentLength);
+			self.rxPos += contentLength;
+			self.compactRx();
+			return MCPFrame(body, true);
+		}
+		return null;
+	}
+
+	private static void writeMessage(string payload, bool useContentLength) {
+		if (useContentLength) {
+			Stdio.writeStdout(f"Content-Length: {payload.length}\r\n\r\n{payload}");
+		} else {
+			Stdio.writeStdout(f"{payload}\n");
+		}
+	}
+
+	/// Passes a client's message on to the app, and returns the app's answer. A message without an `id` wants no answer, and the
+	/// app does nothing with one, so it isn't sent.
+	private static string? passOn(DriverClient client, string message) {
+		JSONValue id = JSONValue.Null;
+		try {
+			JSONValue parsed = JSON.parse(message);
+			Map<string, JSONValue>? request = JSON.asObject(parsed);
+			if (request != null && request.has("method") && !request.has("id")) {
+				return null;
+			}
+			id = request != null ? request["id"] || JSONValue.Null : JSONValue.Null;
+			return client.forward(JSON.stringify(parsed));
+		} catch (ParseError wrong) {
+			return MCPServer.refusal(id, RpcError.Parse, wrong.message());
+		} catch (IError failed) {
+			return MCPServer.refusal(id, RpcError.Internal, failed.message());
+		}
+	}
+
+	/// Passes on every message from standard input until it ends, and returns how many there were.
+	public i64 serve(DriverClient client) {
+		i64 passed = 0;
+		MCPFrame? frame = self.readMessage();
+		while (frame != null) {
+			string? answer = MCPBridge.passOn(client, frame.body);
+			if (answer != null) {
+				MCPBridge.writeMessage(answer, frame.useContentLength);
+			}
+			passed += 1;
+			frame = self.readMessage();
+		}
+		return passed;
+	}
+}

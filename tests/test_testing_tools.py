@@ -113,7 +113,7 @@ public string politely(string name) {
         self.assertIn("no test ran", output)
 
     def test_a_program_that_does_not_end_is_stopped(self):
-        text = "import Library.System.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
+        text = "import Library.Core.Time.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
         package, errors = self.package("Endless", {"Program.btrc": text}), io.StringIO()
         with mock.patch.object(cli, "TEST_SECONDS", 1), redirect_stderr(errors):
             self.assertEqual(cli.main(["test", str(package), "--store", str(self.store)]), 1)
@@ -222,7 +222,7 @@ void main() {
 }
 """), ["false true true not measured", "true false false timed", "false true true timed", "false false false not measured"])
 
-    SUITE = """import Library.System.Clock;
+    SUITE = """import Library.Core.Time.Clock;
 import Library.Testing.QaSuite;
 
 class App {
@@ -305,7 +305,7 @@ void main() {
 """), ["0 100", "1000", "true"])
 
     def test_a_stall_is_as_long_as_the_app_was_stuck(self):
-        self.assertEqual(self.lines("""import Library.System.Clock;
+        self.assertEqual(self.lines("""import Library.Core.Time.Clock;
 import Library.Testing.UiWatchdog;
 
 void main() {
@@ -366,8 +366,8 @@ void main() {
 
 UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
-WINDOW = """import Library.Testing.UI.AutoQaHarness;
-import Library.Core.Collections.Handle;
+WINDOW = """import Library.Core.Collections.Handle;
+import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.UiMonkey;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -440,8 +440,6 @@ void main() {
 
     def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
-import Library.Core.Collections.Handle;
-import Library.UI.View.View;
 
 void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	UiSession session = UiSession.headless(640, 400, 120.0);
@@ -601,11 +599,9 @@ void main() {
 
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
-import Library.Core.Collections.Handle;
 import Library.Testing.Goals;
 import Library.Testing.UI.UiDriver;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 string status(AutoQaReport report) {
 	GoalReport? goals = report.goalReport;
@@ -642,10 +638,8 @@ void main() {
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
-import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
-import Library.UI.View.View;
 import Library.UI.Widgets.ListView;
 
 UiInspectNode? shown(UiSession session, string text) {
@@ -694,8 +688,6 @@ void main() {
 
     def test_every_virtualized_view_follows_the_scroll(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
-import Library.Core.Collections.Handle;
-import Library.UI.View.View;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.ListView;
 import Library.UI.Widgets.LogView;
@@ -767,9 +759,7 @@ void main() {
 
     def test_a_click_reaches_the_container_it_is_in(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
-import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, string tag) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -822,12 +812,10 @@ class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
-import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.System.Clock;
-import Library.UI.View.View;
+import Library.Core.Time.Clock;
 
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
@@ -838,7 +826,7 @@ void main() {
 		session.tree.setEnabled(stop, false);
 		ControlHost host = session.host;
 		bool playing = false;
-		Deadline loaded = Clock.deadlineAfter(Duration.fromMillis(300));
+		Deadline loaded = Deadline.after(Duration.fromMillis(300));
 		host.onClick(play, (Handle<View> clicked) => {
 			playing = !playing;
 			host.tree.setTitle(clicked, playing ? "Pause" : "Play");

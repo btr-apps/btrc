@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import Result, build, kept, state_path  # noqa: E402
-from btrc.manifest import FORM  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import declare, here, manifest  # noqa: E402
@@ -295,7 +294,7 @@ class Incremental(unittest.TestCase):
         # only for what it read on the strength of what is still true.
         self.workspace.write("btrc.toml", "[package]\n")
         self.assertEqual(self.workspace.build().diagnostics,
-                         [f"error E0004: btrc.toml: {FORM}"])
+                         ["btrc.toml:1:1: error E0144: 'package' has no 'name'"])
         (self.workspace.package / "btrc.toml").unlink()
         self.assertEqual(self.workspace.build().diagnostics,
                          ["btrc.toml: error E0004: a package needs a btrc.toml"])
@@ -410,7 +409,7 @@ class Parallel(unittest.TestCase):
             ran = subprocess.run([sys.executable, "-c", code, workspace.package, workspace.store, str(used)], text=True,
                                  capture_output=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
             self.assertEqual((ran.stdout, ran.stderr), ("\n", ""))
-            made.append({path.name: path.read_text() for path in sorted((workspace.package / "build" / "c").rglob("*.c"))})
+            made.append({path.name: path.read_text() for path in sorted((workspace.package / "build" / here()).rglob("*.c"))})
         self.assertEqual(*made)
 
     def test_step8_incremental_invalidation_and_parallel_determinism(self):

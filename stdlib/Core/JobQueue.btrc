@@ -255,7 +255,6 @@ class JobSlots<T> implements IJobSource {
 		self.setWord(slot, ORDER, self.ends.add(ORDERS, 1, MemoryOrder.Relaxed));
 		self.setWord(slot, LANE, lane);
 		self.setWord(slot, GENERATION, generation);
-		Pool.countThreads(1);
 		self.countWaiting(1);
 		self.arrive(slot);
 		Pool.ready().wakeOne();
@@ -410,7 +409,6 @@ class JobSlots<T> implements IJobSource {
 		i64 slot = self.takeFirst();
 		while (slot != NO_SLOT) {
 			self.drop(slot);
-			Pool.countThreads(-1);
 			slot = self.takeFirst();
 		}
 	}

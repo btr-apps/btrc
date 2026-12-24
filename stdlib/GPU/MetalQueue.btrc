@@ -11,7 +11,7 @@ import Library.GPU.MetalResources;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
 import Library.GPU.RawUptime;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 MTL_MAX_INLINE_BYTES = 4096;
 /// How many command buffers can be on their way.
@@ -32,8 +32,8 @@ string metalFailure(MtlObject cmdBuf) {
 
 /// A command buffer that was committed, and the ticket of the submission that it belongs to.
 struct MetalSubmission {
-	MtlObject cmdBuf;
-	i64 ticket;
+	const MtlObject cmdBuf;
+	const i64 ticket;
 
 	@inline @noThrow MetalSubmission(MtlObject cmdBuf, i64 ticket) {
 		self.cmdBuf = cmdBuf;

@@ -349,7 +349,7 @@ void main() {
         elf_path.write_bytes(_make_synthetic_elf64())
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.Symbols;

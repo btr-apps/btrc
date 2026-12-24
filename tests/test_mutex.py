@@ -204,7 +204,7 @@ class Waits(Programs):
             Task<i64> late = spawn(() => { Clock.sleepMillis(300); return 5; });
             Console.print(late.waitFor(1000000));
             Console.print(late.waitFor(60000000000));
-            Console.print(late.join());""", before="import Library.System.Clock;\n")
+            Console.print(late.join());""", before="import Library.Core.Time.Clock;\n")
 
     def test_the_time_that_is_left_is_what_is_left_once_the_mutex_is_locked_again(self):
         # Whoever wakes the thread holds the mutex until the limit has passed.
@@ -218,17 +218,17 @@ class Waits(Programs):
                 changed.wakeOne();
                 Clock.sleepMillis(300);
             });
-            Console.print(changed.wait(guard, 200000000));""", before="import Library.System.Clock;\n")
+            Console.print(changed.wait(guard, 200000000));""", before="import Library.Core.Time.Clock;\n")
 
     def test_no_wait_ends_before_its_limit(self):
-        self.prints(["0"], "Console.print(countEarly());", before="import Library.System.Clock;\n" + EARLY)
+        self.prints(["0"], "Console.print(countEarly());", before="import Library.Core.Time.Clock;\n" + EARLY)
 
     def test_no_wake_up_is_lost(self):
         self.prints(["8004000"], *STRESS, before=HANDOFF)
 
     @unittest.skipUnless(sys.platform == "darwin", "only Apple's systems have two kinds of waits")
     def test_an_apple_system_without_the_public_call_wakes_threads_at_once(self):
-        clock = "import Library.System.Clock;\n"
+        clock = "import Library.Core.Time.Clock;\n"
         workspace = self.program((), clock, "Gallery", {})
         runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
         text = runtime.read_text()
@@ -261,7 +261,7 @@ class Waits(Programs):
             guard.unlock();
             for one in all { one.join(); }
             Console.print(after.cpuNanos - before.cpuNanos < 50000000);""",
-                    before="import Library.System.Clock;\nimport Library.System.ProcessMetrics;\n")
+                    before="import Library.Core.Time.Clock;\nimport Library.System.ProcessMetrics;\n")
 
     def test_a_task_can_let_go_of_itself(self):
         self.prints(["true", "ended"], """

@@ -783,10 +783,17 @@ class Errors(Case):
 
     def test_a_package_has_a_package_file(self):
         workspace = self.workspace()
-        for declared in ('version = "0.1.0"\n', "stdlib = [1]\n", "native = 1\n", '[dependencies]\nShapes = "../Shapes"\n',
-                         '[dependencies.Shapes]\npath = "../Shapes"\nversion = "1"\n'):
+        for line, declared, expected in (
+                (3, 'version = "0.1.0"\n', "'package.version' isn't one of its keys, which are name, stdlib, prelude, native"),
+                (3, "stdlib = [1]\n", "'package.stdlib' has to be a text"),
+                (3, "native = 1\n", "'package.native' has to be true or false"),
+                (4, '[dependencies]\nShapes = "../Shapes"\n', "'dependencies.Shapes' has to be a table"),
+                (5, '[dependencies.Shapes]\npath = "../Shapes"\nbranch = "1"\n',
+                 "'dependencies.Shapes.branch' isn't one of its keys, which are path, git, version")):
             workspace.write("btrc.toml", f'[package]\nname = "Hello"\n{declared}')
-            self.assertEqual(workspace.build().diagnostics, [f"error E0004: btrc.toml: {FORM}"])
+            self.assertEqual(workspace.build().diagnostics, [f"btrc.toml:{line}:1: error E0144: {expected}"])
+        workspace.write("btrc.toml", "")
+        self.assertEqual(workspace.build().diagnostics, [f"error E0004: btrc.toml: {FORM}"])
         workspace.write(OLD, "")
         self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
         (workspace.package / OLD).unlink()

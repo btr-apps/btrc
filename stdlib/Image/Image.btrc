@@ -14,23 +14,23 @@ public const i64 IMAGE_MAX_DECODED_BYTES = 536870912;
 /// What a file says about its image, read without decoding the pixels.
 public struct ImageInfo {
 	/// The size as the pixels are stored, before `orientation`.
-	public i64 width;
-	public i64 height;
+	public const i64 width;
+	public const i64 height;
 
 	/// How the file says to turn the picture, 1 to 8, as `Image.orientation` has it.
-	public i64 orientation;
+	public const i64 orientation;
 
 	/// The format of the image that decoding the file gives.
-	public PixelFormat format;
+	public const PixelFormat format;
 
 	/// What the image's values mean as color, or `null` if only the `profile` says, or nothing does.
-	public ColorSpace? colorSpace;
+	public const ColorSpace? colorSpace;
 
 	/// The file's color profile, or `null` if it has none.
-	public ColorProfile? profile;
+	public const ColorProfile? profile;
 
 	/// The file's EXIF data, for `ExifReader.parse`, or `null` if it has none.
-	public MemoryRange<u8>? exifPayload;
+	public const MemoryRange<u8>? exifPayload;
 
 	/// `colorSpace` is that of an image without a `profile`.
 	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
@@ -91,20 +91,21 @@ struct RowBand {
 /// }
 /// ```
 public class Image {
-	i64 imgWidth;
-	i64 imgHeight;
+	/// How many pixels a row has, and how many rows there are.
+	@range(min = 1) public const i64 width;
+	@range(min = 1) public const i64 height;
 
 	/// How a pixel is stored.
-	@send public PixelFormat format { get; private set; }
+	public const PixelFormat format;
 
 	/// What the values mean as color, or `null` if only the `profile` says, or nothing does.
-	@send public ColorSpace? colorSpace { get; private set; }
+	public const ColorSpace? colorSpace;
 
 	/// The color profile that this image was read with or `tagged` with, or `null`.
-	@send public ColorProfile? profile { get; private set; }
+	public const ColorProfile? profile;
 
 	/// The pixels, row after row.
-	@send public MemoryRange<u8> bytes { get; private set; }
+	public const MemoryRange<u8> bytes;
 
 	/// What the file said, or `null` for an image that isn't from a file.
 	i64? statedOrientation = null;
@@ -120,7 +121,7 @@ public class Image {
 			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
 		i64 size = Image.checkedByteSize(width, height, format.bytesPerPixel, I64_MAX);
-		if (bytes.length != size) {
+		if (width < 1 || height < 1 || bytes.length != size) {
 			throw InvalidArgumentError(f"{width} x {height} pixels of {format.name} are {size} bytes, not {bytes.length}");
 		}
 		if (format.bitDepth == 32) {
@@ -128,8 +129,8 @@ public class Image {
 		} else if (format.bitDepth == 16) {
 			bytes.reinterpret<u16>();
 		}
-		self.imgWidth = width;
-		self.imgHeight = height;
+		self.width = width;
+		self.height = height;
 		self.format = format;
 		self.bytes = bytes;
 		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
@@ -168,7 +169,7 @@ public class Image {
 
 	/// This image's pixels, without a copy, with their colors as `profile` says.
 	public Image tagged(ColorProfile profile) {
-		return Image(self.imgWidth, self.imgHeight, self.format, self.bytes, null, profile).madeFrom(self, self.completeRows);
+		return Image(self.width, self.height, self.format, self.bytes, null, profile).madeFrom(self, self.completeRows);
 	}
 
 	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
@@ -178,7 +179,7 @@ public class Image {
 		self.statedOrientation = source.statedOrientation;
 		// An image with a profile asks that one about its problem.
 		self.fileProblem = self.profile == null ? source.problem : source.fileProblem;
-		self.wholeRows = source.completeRows == source.imgHeight ? null : Math.clamp(whole, 0, self.imgHeight);
+		self.wholeRows = source.completeRows == source.height ? null : Math.clamp(whole, 0, self.height);
 		return self;
 	}
 
@@ -216,7 +217,7 @@ public class Image {
 	///
 	/// A copy in another format or color space has as many as the image, and one that was cut has those that are left of them. A
 	/// copy of a damaged image that was turned or resized has 0, since the rows that were whole can be anywhere in it.
-	public i64 completeRows { get => self.wholeRows || self.imgHeight; }
+	public i64 completeRows { get => self.wholeRows || self.height; }
 
 	/// How the pixels have to be turned to show the picture, as EXIF numbers it: 1 for as they are, 2 to mirror them from left
 	/// to right, 3 to turn them by 180 degrees, 4 to mirror them from top to bottom, 6 and 8 to turn them by 90 and 270 degrees
@@ -225,8 +226,8 @@ public class Image {
 
 	/// The picture as it should be shown: this image itself if its `orientation` is 1, or else a copy that is turned.
 	public Image upright() {
-		i64 w = self.imgWidth;
-		i64 h = self.imgHeight;
+		i64 w = self.width;
+		i64 h = self.height;
 		switch (self.orientation) {
 			case 2:
 				return self.flipHorizontal().oriented(1);
@@ -255,20 +256,8 @@ public class Image {
 		return (profile == null ? out : out.tagged(profile)).madeFrom(self, whole);
 	}
 
-	/// How many pixels a row has.
-	@inline @noThrow @realtime @send @range(min = 1) public i64 width { get {
-		i64 v = self.imgWidth;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// How many rows there are.
-	@inline @noThrow @realtime @send @range(min = 1) public i64 height { get {
-		i64 v = self.imgHeight;
-		return v >= 1 ? v : 1;
-	} }
-
 	/// How many bytes a row takes.
-	@inline @noThrow @realtime @send public i64 strideBytes { get => self.imgWidth * self.format.bytesPerPixel; }
+	@inline @noThrow @realtime @send public i64 strideBytes { get => self.width * self.format.bytesPerPixel; }
 
 	/// The channels of an image of 32-bit floats, without a copy.
 	public MemoryRange<f32> floats { get {
@@ -280,10 +269,10 @@ public class Image {
 
 	/// Where the pixel `(x, y)` starts in `bytes`.
 	@inline @send private i64 placeOf(i64 x, i64 y) {
-		if (x < 0 || x >= self.imgWidth || y < 0 || y >= self.imgHeight) {
-			throw IndexError(y * self.imgWidth + x, self.imgWidth * self.imgHeight);
+		if (x < 0 || x >= self.width || y < 0 || y >= self.height) {
+			throw IndexError(y * self.width + x, self.width * self.height);
 		}
-		return (y * self.imgWidth + x) * self.format.bytesPerPixel;
+		return (y * self.width + x) * self.format.bytesPerPixel;
 	}
 
 	/// The red, green, blue and alpha of a pixel as they are stored: from 0 to 1, or any number in a format of floats. Gray is as
@@ -310,13 +299,13 @@ public class Image {
 	/// Reads the row `y` into `pixels`, as `pixelAt` gives them. This is much faster than one pixel after the other.
 	@send public void readRow(i64 y, MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
-		if (pixels.length < self.imgWidth) {
-			throw IndexError(self.imgWidth - 1, pixels.length);
+		if (pixels.length < self.width) {
+			throw IndexError(self.width - 1, pixels.length);
 		}
 		PixelFormat format = self.format;
 		MemoryRange<u8> bytes = self.bytes;
 		i64 size = format.bytesPerPixel;
-		for (i64 x = 0; x < self.imgWidth; x += 1) {
+		for (i64 x = 0; x < self.width; x += 1) {
 			pixels[x] = format.pixelAt(bytes, at + x * size);
 		}
 	}
@@ -324,13 +313,13 @@ public class Image {
 	/// Stores the row `y`, as `setPixelAt` does.
 	@send public void writeRow(i64 y, MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
-		if (pixels.length < self.imgWidth) {
-			throw IndexError(self.imgWidth - 1, pixels.length);
+		if (pixels.length < self.width) {
+			throw IndexError(self.width - 1, pixels.length);
 		}
 		PixelFormat format = self.format;
 		MemoryRange<u8> bytes = self.bytes;
 		i64 size = format.bytesPerPixel;
-		for (i64 x = 0; x < self.imgWidth; x += 1) {
+		for (i64 x = 0; x < self.width; x += 1) {
 			format.setPixelAt(bytes, at + x * size, pixels[x]);
 		}
 	}
@@ -350,12 +339,12 @@ public class Image {
 
 	/// A copy in another format, with the same colors, of at most `maxBytes` bytes.
 	public Image toFormat(PixelFormat format, i64 maxBytes = IMAGE_MAX_BYTES) {
-		Image out = self.sibling(self.imgWidth, self.imgHeight, format, maxBytes, self.completeRows);
+		Image out = self.sibling(self.width, self.height, format, maxBytes, self.completeRows);
 		if (self.format == format) {
 			out.bytes.copyFrom(self.bytes);
 			return out;
 		}
-		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+		parallel for band in RowBand.of(self.width, self.height) {
 			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
 			for (i64 y = band.from; y < band.end; y += 1) {
 				self.readRow(y, row);
@@ -385,7 +374,7 @@ public class Image {
 	/// A copy whose colors look the same and are stored in another color space, of at most `maxBytes` bytes. Throws `FormatError`
 	/// if this image has a profile that btrc can't apply.
 	public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
-		Image out = Image.allocate(self.imgWidth, self.imgHeight, format, space, maxBytes);
+		Image out = Image.allocate(self.width, self.height, format, space, maxBytes);
 		self.convertInto(out);
 		return out;
 	}
@@ -393,11 +382,11 @@ public class Image {
 	/// Converts the pixels to the color space and the format of `target`, an image of the same size. `target` also gets the
 	/// orientation of this one, its `problem` and its `completeRows`.
 	public void convertInto(Image target) {
-		if (self.imgWidth != target.imgWidth || self.imgHeight != target.imgHeight) {
+		if (self.width != target.width || self.height != target.height) {
 			throw InvalidArgumentError("convertInto needs two images of the same size");
 		}
 		ColorConversion conversion = ColorConversion(self, target);
-		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+		parallel for band in RowBand.of(self.width, self.height) {
 			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
 			for (i64 y = band.from; y < band.end; y += 1) {
 				self.readRow(y, row);
@@ -431,7 +420,7 @@ public class Image {
 
 	/// The `width` x `height` pixels from `(x, y)` on, as a copy.
 	public Image crop(i64 x, i64 y, i64 width, i64 height) {
-		if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > self.imgWidth - width || y > self.imgHeight - height) {
+		if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > self.width - width || y > self.height - height) {
 			throw InvalidArgumentError("crop rectangle out of image bounds");
 		}
 		Image out = self.sibling(width, height, self.format, I64_MAX, self.completeRows - y);
@@ -444,35 +433,35 @@ public class Image {
 
 	/// A copy that is mirrored from left to right.
 	public Image flipHorizontal() {
-		Image out = self.turned(self.imgWidth, self.imgHeight, self.imgWidth - 1, -1, self.imgWidth);
+		Image out = self.turned(self.width, self.height, self.width - 1, -1, self.width);
 		return out.madeFrom(self, self.completeRows);
 	}
 
 	/// A copy that is mirrored from top to bottom.
 	public Image flipVertical() {
-		return self.turned(self.imgWidth, self.imgHeight, (self.imgHeight - 1) * self.imgWidth, 1, -self.imgWidth);
+		return self.turned(self.width, self.height, (self.height - 1) * self.width, 1, -self.width);
 	}
 
 	/// A copy turned by 90 degrees clockwise.
 	public Image rotate90CW() {
-		return self.turned(self.imgHeight, self.imgWidth, self.imgHeight - 1, self.imgHeight, -1);
+		return self.turned(self.height, self.width, self.height - 1, self.height, -1);
 	}
 
 	/// A copy turned by 180 degrees.
 	public Image rotate180() {
-		return self.turned(self.imgWidth, self.imgHeight, self.imgWidth * self.imgHeight - 1, -1, -self.imgWidth);
+		return self.turned(self.width, self.height, self.width * self.height - 1, -1, -self.width);
 	}
 
 	/// A copy turned by 270 degrees clockwise.
 	public Image rotate270CW() {
-		return self.turned(self.imgHeight, self.imgWidth, (self.imgWidth - 1) * self.imgHeight, -self.imgHeight, 1);
+		return self.turned(self.height, self.width, (self.width - 1) * self.height, -self.height, 1);
 	}
 
 	/// A copy of `width` x `height` pixels whose pixel `start` is this image's first one. One pixel to the right here is `right`
 	/// pixels on there, and one down here is `down` pixels on there.
 	private Image turned(i64 width, i64 height, i64 start, i64 right, i64 down) {
 		Image out = self.sibling(width, height, self.format, I64_MAX);
-		parallel for band in RowBand.of(self.imgWidth, self.imgHeight) {
+		parallel for band in RowBand.of(self.width, self.height) {
 			switch (self.format.bytesPerPixel) {
 				case 1:
 					self.turn<u8>(out, band, start, right, down);
@@ -500,10 +489,10 @@ public class Image {
 		MemoryRange<T> from = self.bytes.reinterpret<T>();
 		MemoryRange<T> to = out.bytes.reinterpret<T>();
 		for (i64 top = band.from; top < band.end; top += TURN_BLOCK) {
-			for (i64 left = 0; left < self.imgWidth; left += TURN_BLOCK) {
+			for (i64 left = 0; left < self.width; left += TURN_BLOCK) {
 				for (i64 y = top; y < Math.min(top + TURN_BLOCK, band.end); y += 1) {
-					for (i64 x = left; x < Math.min(left + TURN_BLOCK, self.imgWidth); x += 1) {
-						to[start + x * right + y * down] = from[y * self.imgWidth + x];
+					for (i64 x = left; x < Math.min(left + TURN_BLOCK, self.width); x += 1) {
+						to[start + x * right + y * down] = from[y * self.width + x];
 					}
 				}
 			}

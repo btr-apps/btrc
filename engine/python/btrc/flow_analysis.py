@@ -381,7 +381,9 @@ def every(code) -> list[Core]:
     """Each node of some checked code, and every node inside it."""
     found = []
     for each in code if isinstance(code, list) else [code]:
-        if isinstance(each, Core) and each.values is not None:
+        if isinstance(each, list):
+            found += every(each)
+        elif isinstance(each, Core) and each.values is not None:
             found.append(each)
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []

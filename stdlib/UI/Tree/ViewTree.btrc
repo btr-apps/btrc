@@ -10,6 +10,8 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -703,6 +705,30 @@ public class ViewTree {
 			self.store.icons[s] = icon;
 			self.markDirtySlot(s, PROP_BIT_ICON);
 		}
+	}
+
+	/// How the picture of an image fills the node.
+	public ImageFit imageFitOf(Handle<View> handle) {
+		return self.store.imageFits[self.requireSlot(handle)] || ImageFit.Fit;
+	}
+
+	/// Says how the picture of an image fills the node.
+	public void setImageFit(Handle<View> handle, ImageFit fit) {
+		i64 s = self.requireSlot(handle);
+		self.store.imageFits[s] = fit;
+		self.markDirtySlot(s, PROP_BIT_IMAGE);
+	}
+
+	/// The shapes that a canvas shows, or `null` when it shows a picture.
+	public Canvas? drawingOf(Handle<View> handle) {
+		return self.store.drawings[self.requireSlot(handle)];
+	}
+
+	/// Shows the shapes of `drawing` in a canvas. Call it again after the shapes have changed.
+	public void setDrawing(Handle<View> handle, Canvas drawing) {
+		i64 s = self.requireSlot(handle);
+		self.store.drawings[s] = drawing;
+		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
 	/// Attaches or clears an `RgbaFrame` pixel buffer on `handle` (marks `PROP_BIT_IMAGE` dirty).

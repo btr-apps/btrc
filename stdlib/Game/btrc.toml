@@ -1,7 +1,5 @@
-# Declarative game engine foundation: fixed-timestep loop, SIMD 3D math and collision,
-# 2D/3D cameras with frustum culling, generational SoA ECS scene with extensible user
-# component storage, chunked 2D tilemap, user-action gamepad/keyboard/pointer input map,
-# and retained GPU scene renderer.
+# What a game needs above the system, the GPU and the input devices: a loop with fixed steps, a scene of entities, its renderer,
+# tilemaps, a grid that finds what is near, and actions for keys, buttons and pointers.
 [package]
 name = "Library.Game"
-stdlib = ["Library.Core", "Library.System", "Library.GPU", "Library.Hardware"]
+stdlib = ["Library.Core", "Library.System", "Library.Geometry", "Library.GPU", "Library.Hardware"]

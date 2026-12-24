@@ -59,10 +59,15 @@ public class ByteReader {
 	@inline private i64 pass(i64 count) {
 		i64 start = self.at;
 		if (count < 0 || count > self.data.length - start) {
-			throw FormatError(self.tooShort);
+			return self.refuse();
 		}
 		self.at = start + count;
 		return start;
+	}
+
+	/// Throws, and gives nothing. Outside `pass`, so that each read has only the comparison.
+	i64 refuse() {
+		throw FormatError(self.tooShort);
 	}
 
 	public u8 readU8() {

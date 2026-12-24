@@ -16,8 +16,9 @@ from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_par
 
 
 def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls."""
-    return parameter.takes == "Function" and not parameter.has("declares")
+    """Whether a parameter names a function that its feature calls. A parameter with a default value names the
+    function that it is a parameter of."""
+    return parameter.takes == "Function" and not parameter.has("declares") and not parameter.has("defaultValue")
 
 
 def owns(feature: Feature) -> bool:
@@ -196,14 +197,11 @@ def taken(node: Core) -> list[str]:
 
 def flows(types: Types, node: Core) -> list[tuple[str, str]]:
     """Each type whose places can have objects of another type because of a node, with that type:
-    an interface that a class is given as, and a closure for what it captures. An object that a
-    struct or an optional has in it keeps its type when that is unwrapped or passed on."""
+    an interface that a class is given as, and a closure for what it captures. In every other node
+    an object keeps its type, and what a node only reads for its value isn't in that value."""
     if not counted(types, node.type):
         return []
-    feature, given = node.feature, taken(node)
-    if feature.kind == VALUE and not feature.callable and not any(
-            each.takes in ("Field", "Function") for each in feature.parameters):
-        given = [each.type for each in node.values if isinstance(each, Core)]
+    given = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node)
     wanted = objects(types, node.type)
     return [(to, each) for to in wanted for name in given if counted(types, name)
             for each in objects(types, name) if each not in wanted]

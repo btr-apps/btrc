@@ -80,3 +80,18 @@ public string normalizeThemeModeKey(string raw) {
 	}
 	return sb.toString();
 }
+
+/// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
+@realtime public u32 colorOver(u32 top, u32 below) {
+	u32 alpha = top & 0xFF;
+	u32 under = (below & 0xFF) * (255 - alpha) / 255;
+	u32 total = alpha + under;
+	if (total == 0) {
+		return 0;
+	}
+	u32 mixed = 0;
+	for (u32 shift = 24; shift >= 8; shift -= 8) {
+		mixed |= ((((top >> shift) & 0xFF) * alpha + ((below >> shift) & 0xFF) * under + total / 2) / total) << shift;
+	}
+	return mixed | total;
+}

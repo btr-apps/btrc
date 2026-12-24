@@ -12,9 +12,9 @@ const u64 FLAC_SYNC = 0x3FFE;
 const i64 FLAC_MAX_PREDICTOR_ORDER = 32;
 
 /// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
-class FlacChecksums {
-	private MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
-	private MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
+struct FlacChecksums {
+	private const MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
+	private const MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
 
 	public FlacChecksums() {
 		for (i64 value = 0; value < 256; value += 1) {

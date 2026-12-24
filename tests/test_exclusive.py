@@ -277,7 +277,7 @@ def without_wrong(source: str) -> str:
 class Exclusive(Programs):
     def refuses_wrong(self, source: str) -> None:
         """Each `wrong` method has one error, E0148, and no other method has any."""
-        workspace = self.program(("Console.print(1);",), source, "Gallery", {})
+        workspace = self.program(('Console.print("ok");',), source, "Gallery", {})
         found = workspace.build().diagnostics
         lines = (workspace.package / "Program.btrc").read_text().splitlines()
         methods = []
