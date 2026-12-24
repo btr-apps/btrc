@@ -45,7 +45,7 @@ public class AlertDialog implements IUiWidget {
 
 		host.tree.setPreferredSize(dlg, 380.0, 176.0);
 		host.tree.setMaterial(sheet, MaterialKind.Sheet);
-		host.tree.setCornerRadius(sheet, f64(radiusPx(RadiusToken.Lg)));
+		host.tree.setCornerRadius(sheet, f64(radiusPx(Corner.Large)));
 		host.tree.setFlexGrow(sheet, 1.0);
 		host.tree.setPaddingUniform(sheet, f64(spacingPx(SpacingToken.Lg)));
 
@@ -60,11 +60,11 @@ public class AlertDialog implements IUiWidget {
 		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Md)));
 
 		host.tree.setText(titleLbl, title);
-		host.tree.setFontSize(titleLbl, f64(typeScaleSize(TypeScale.Title)));
+		host.tree.setFontSize(titleLbl, f64(typeScaleSize(Font.Title)));
 		host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
 
 		host.tree.setText(msgLbl, message);
-		host.tree.setFontSize(msgLbl, f64(typeScaleSize(TypeScale.Body)));
+		host.tree.setFontSize(msgLbl, f64(typeScaleSize(Font.Body)));
 		host.tree.setGridPlacement(msgLbl, 0, 1, 1, 1);
 
 		Vector<GridTrack> btnCols = Vector<GridTrack>(2);
@@ -106,13 +106,13 @@ public class AlertDialog implements IUiWidget {
 		self.mode = themeMode;
 		host.tree.setBackground(self.sheetH, materialTintRgba(themeMode, MaterialKind.Sheet));
 		host.tree.setBorderColor(self.sheetH, materialBorderRgba(themeMode, MaterialKind.Sheet));
-		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, ColorToken.TextPrimary));
-		host.tree.setForeground(self.messageH, themeColorRgba(themeMode, ColorToken.TextSecondary));
-		host.tree.setBackground(self.cancelH, themeColorRgba(themeMode, ColorToken.Elevated));
-		host.tree.setForeground(self.cancelH, themeColorRgba(themeMode, ColorToken.TextPrimary));
-		ColorToken confirmBg = self.destructive ? ColorToken.Danger : ColorToken.Accent;
+		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, Ink.TextPrimary));
+		host.tree.setForeground(self.messageH, themeColorRgba(themeMode, Ink.TextSecondary));
+		host.tree.setBackground(self.cancelH, themeColorRgba(themeMode, Ink.Elevated));
+		host.tree.setForeground(self.cancelH, themeColorRgba(themeMode, Ink.TextPrimary));
+		Ink confirmBg = self.destructive ? Ink.Danger : Ink.Accent;
 		host.tree.setBackground(self.confirmH, themeColorRgba(themeMode, confirmBg));
-		host.tree.setForeground(self.confirmH, themeColorRgba(themeMode, ColorToken.AccentForeground));
+		host.tree.setForeground(self.confirmH, themeColorRgba(themeMode, Ink.AccentForeground));
 	}
 
 	/// Binds click callbacks to the cancel and confirm buttons.
