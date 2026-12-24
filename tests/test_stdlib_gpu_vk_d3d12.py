@@ -308,8 +308,10 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "LinuxGpuTest", LINUX_VK_CUDA_SRC)
+            # A compiler that refuses every program makes a build on Linux write its C and link nothing, as on other systems.
             with cross_target_sdkroot("linux", tmp) as inc:
-                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux")
+                with mock.patch.dict(os.environ, {"BTRC_CC": build.executable_on_path("false")}):
+                    res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux")
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
@@ -319,7 +321,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 cc = build.executable_on_path("cc") or build.executable_on_path("clang")
                 self.assertIsNotNone(cc)
                 for cf in sorted(c_files):
-                    cmd = [cc, "-std=c11", "-pedantic-errors", "-fsyntax-only"]
+                    cmd = [cc, "-std=c11", "-pedantic-errors", "-D_GNU_SOURCE", "-fsyntax-only"]
                     if inc is not None:
                         cmd.extend(["-isystem", str(inc)])
                     cmd.append(str(cf))
