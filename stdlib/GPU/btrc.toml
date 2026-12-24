@@ -53,7 +53,7 @@ modules = ["D3d12Helpers.btrc", "D3d12Pipelines.btrc", "D3d12Render.btrc", "D3d1
 
 [[platform.modules]]
 os = ["linux", "windows"]
-modules = ["CudaBackend.btrc"]
+modules = ["CudaMemory.btrc", "CudaBackend.btrc", "CudaCompiler.btrc"]
 
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
@@ -800,31 +800,44 @@ module = "Library.GPU.RawCuda"
 os = ["linux", "windows"]
 conventions = "cuda_gpu"
 conventions-file = "cuda_gpu.btrd"
-sdk-header = ["cuda.h", "nvrtc.h"]
+sdk-header = ["cuda.h"]
 symbols = [
-	"cuInit", "cuDeviceGet", "cuDeviceTotalMem_v2", "cuCtxCreate_v2", "cuCtxDestroy_v2", "cuCtxSetCurrent", "cuMemAlloc_v2", "cuMemFree_v2", "cuMemAllocHost_v2", "cuMemFreeHost", "cuMemcpyHtoD_v2", "cuMemcpyDtoH_v2", "cuMemcpyDtoDAsync_v2", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuLaunchKernel",
-	"cuStreamCreate", "cuStreamDestroy_v2", "cuStreamSynchronize", "cuEventCreate", "cuEventDestroy_v2", "cuEventRecord", "cuEventQuery", "cuEventSynchronize", "nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetPTXSize", "nvrtcGetPTX", "nvrtcDestroyProgram",
+	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceTotalMem_v2", "cuCtxCreate_v2", "cuCtxDestroy_v2", "cuCtxSetCurrent", "cuMemAlloc_v2", "cuMemFree_v2", "cuMemAllocHost_v2", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuLaunchKernel",
+	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",
 ]
 handle-arrays = [
 	{ name = "CudaParamArray", handle = "CudaHostSlot", c-type = "void *" },
-	{ name = "NvrtcProgramArray", handle = "NvrtcProgram", c-type = "nvrtcProgram" },
 ]
 
 [native.bindings.overrides]
 cuDeviceGet = { parameters = { device = "out" } }
+cuDeviceGetName = { parameters = { name = "buffer:len" } }
 cuDeviceTotalMem_v2 = { parameters = { bytes = "out" } }
 cuCtxCreate_v2 = { parameters = { pctx = "out" } }
 cuMemAlloc_v2 = { parameters = { dptr = "out" } }
 cuMemAllocHost_v2 = { parameters = { pp = "out_handle:CudaHostSlot" } }
-cuMemcpyHtoD_v2 = { parameters = { srcHost = "buffer:ByteCount" } }
-cuMemcpyDtoH_v2 = { parameters = { dstHost = "buffer:ByteCount" } }
 cuModuleLoadData = { parameters = { module = "out", image = "raw_buffer" } }
 cuModuleGetFunction = { parameters = { hfunc = "out" } }
 cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable", extra = "nullable" } }
 cuStreamCreate = { parameters = { phStream = "out" } }
 cuEventCreate = { parameters = { phEvent = "out" } }
 cuEventQuery = { status = "none" }
+
+[[native.bindings]]
+module = "Library.GPU.RawNvrtc"
+os = ["linux", "windows"]
+conventions = "cuda_gpu"
+conventions-file = "cuda_gpu.btrd"
+sdk-header = ["nvrtc.h"]
+symbols = ["nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetProgramLogSize", "nvrtcGetProgramLog", "nvrtcGetPTXSize", "nvrtcGetPTX", "nvrtcDestroyProgram"]
+handle-arrays = [
+	{ name = "NvrtcProgramArray", handle = "NvrtcProgram", c-type = "nvrtcProgram" },
+]
+
+[native.bindings.overrides]
 nvrtcCreateProgram = { parameters = { prog = "out", headers = "nullable", includeNames = "nullable" } }
-nvrtcCompileProgram = { parameters = { options = "nullable" } }
+nvrtcCompileProgram = { status = "none", parameters = { options = "nullable" } }
+nvrtcGetProgramLogSize = { parameters = { logSizeRet = "out" } }
+nvrtcGetProgramLog = { parameters = { log = "raw_buffer" } }
 nvrtcGetPTXSize = { parameters = { ptxSizeRet = "out" } }
 nvrtcGetPTX = { parameters = { ptx = "raw_buffer" } }

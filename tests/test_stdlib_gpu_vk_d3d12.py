@@ -110,6 +110,7 @@ void main() {
 WINDOWS_ALL_BACKENDS_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.CudaBackend;
+import Library.GPU.CudaCompiler;
 import Library.GPU.D3d12Backend;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -202,12 +203,12 @@ void main() {
 \t\tGpuComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
-\t\t\tShaderModule cuMod = ShaderModule.fromCuda("saxpy", "extern \\"C\\" __global__ void saxpy(float *a) { a[0] = 1.0f; }", 64, 1, 1);
+\t\t\tShaderModule cuMod = compileCudaKernel("saxpy", "extern \\"C\\" __global__ void saxpy(float *a) { a[0] = 1.0f; }", 64, 1, 1);
 \t\t\tcPipe = cu.createComputePipelineFromShader(cuMod, "saxpy.cu");
 \t\t\tGpuCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
 \t\t\tcEnc.setComputePipeline(cPipe.id);
-\t\t\tcEnc.bindBuffer(2, cBuf.id, 0);
+\t\t\tcEnc.bindBuffer(0, cBuf.id, 0);
 \t\t\tcEnc.dispatch(4, 1, 1);
 \t\t\tcEnc.endComputePass();
 \t\t\ti64 ct = cu.queue.submit(cEnc.finish());
@@ -721,7 +722,6 @@ def find_vulkan_loader() -> Path | None:
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
-    @unittest.expectedFailure  # Today the backend links NVRTC, which NVIDIA's driver doesn't have, and passes 0 for a missing argument.
     def test_cuda_gpu_agrees_with_the_software_device(self):
         """The compute scenes of the Vulkan test on CUDA, with only NVIDIA's driver installed."""
         driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)

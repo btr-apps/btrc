@@ -1,15 +1,14 @@
-//! CudaBackend: hardware NVIDIA CUDA Driver API + NVRTC compute `IGpuBackend` for Linux and Windows.
+//! CudaBackend: compute on NVIDIA GPUs through the CUDA driver, on Linux and Windows.
 //!
-//! Uses `Library.GPU.RawCuda` declaratively over `cuda.h` + `nvrtc.h`: linear device buffers
-//! (`cuMemAlloc_v2` / `cuMemcpyHtoD_v2` / `cuMemcpyDtoH_v2` / `cuMemcpyDtoDAsync_v2`), PTX and
-//! NVRTC CUDA C compilation (`cuModuleLoadData` / `cuModuleGetFunction`), zero-alloc preallocated
-//! pinned kernel argument slots (`cuMemAllocHost_v2` + `CudaParamArray` + `cuLaunchKernel`),
-//! and asynchronous `CUevent` timeline fences. Graphics/texture operations fail truthfully because
-//! CUDA is a compute-only backend.
+//! Slot `n` of a dispatch is argument `n` of the kernel: a buffer's address, or the bytes of
+//! `setPushConstants` by value. Kernels are PTX or a cubin; `Library.GPU.CudaCompiler` makes PTX from CUDA C
+//! while the program runs. CUDA has no textures, render passes or swapchains, and asking for one is an error.
 
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
+import Library.GPU.CudaMemory;
+import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -17,178 +16,150 @@ import Library.GPU.RawCuda;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
-const i32 CUDA_SUCCESS = 0;
-const i32 CUDA_ERROR_NOT_READY = 600;
-const i32 CUDA_MAX_BIND_SLOTS = 16;
-const i64 CUDA_PUSH_MAX_BYTES = 128;
-const i64 CUDA_DEFAULT_MAX_BUFFER = 268435456;
+const u32 CUDA_STREAM_NON_BLOCKING = 1;
+const i32 CUDA_ERROR_NO_DEVICE = 100;
+const i32 CUDA_MAX_ARGUMENTS = 16;
+const i64 CUDA_VALUE_BYTES = 128;
+// What an argument is when it isn't the number of a buffer.
+const i64 CUDA_ARGUMENT_MISSING = 0;
+const i64 CUDA_ARGUMENT_VALUE = -1;
 
-/// Live CUDA device buffer entry (`CUdeviceptr` linear allocation).
-class CudaBufferEntry {
-	u64 devicePtr;
+class CudaBuffer {
+	u64 address;
 	i64 byteLength;
-	i64 alignedLength;
-	u32 usage;
-	GpuResourceState state;
+	GpuResourceState state = GpuResourceState.Undefined;
+	// The marks after the last work that uses the buffer, and that may write it.
+	i64 used = 0;
+	i64 written = 0;
 
-	CudaBufferEntry(u64 devicePtr, i64 byteLength, i64 alignedLength, u32 usage) {
-		self.devicePtr = devicePtr;
+	CudaBuffer(u64 address, i64 byteLength) {
+		self.address = address;
 		self.byteLength = byteLength;
-		self.alignedLength = alignedLength;
-		self.usage = usage;
-		self.state = GpuResourceState.Undefined;
 	}
 }
 
-/// Live CUDA compute pipeline (`CUmodule` + `CUfunction` + launch block dimensions).
-class CudaComputePipelineEntry {
-	CUmodule mod;
-	CUfunction func;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
+class CudaKernel {
+	CUmodule code;
+	CUfunction entry;
+	u32 groupX;
+	u32 groupY;
+	u32 groupZ;
+	i64 used = 0;
 
-	CudaComputePipelineEntry(CUmodule mod, CUfunction func, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
-		self.mod = mod;
-		self.func = func;
-		self.workgroupX = workgroupX;
-		self.workgroupY = workgroupY;
-		self.workgroupZ = workgroupZ;
+	CudaKernel(CUmodule code, CUfunction entry, ShaderReflection shader) {
+		self.code = code;
+		self.entry = entry;
+		self.groupX = u32(shader.workgroupX);
+		self.groupY = u32(shader.workgroupY);
+		self.groupZ = u32(shader.workgroupZ);
 	}
 }
 
-/// Compiles CUDA C source text to PTX bytecode using NVRTC (`nvrtc.h`).
-MemoryRange<u8> compileCudaSourceToPtx(string source, string label) {
-	string progName = label.isEmpty ? "kernel.cu" : label;
-	NvrtcProgram? progOpt = nvrtcCreateProgram(source, progName, 0, null, null);
-	if (progOpt == null) {
-		throw StateError("nvrtcCreateProgram returned null program");
+CUstream createCudaStream() {
+	// Not blocking: work in one stream doesn't wait for work in another.
+	CUstream? made = cuStreamCreate(CUDA_STREAM_NON_BLOCKING);
+	if (made == null) {
+		throw StateError("CUDA made no stream");
 	}
-	NvrtcProgramArray holder = NvrtcProgramArray(1);
-	holder.set(0, progOpt);
-	try {
-		nvrtcCompileProgram(progOpt, 0, null);
-		i64 ptxSize = nvrtcGetPTXSize(progOpt);
-		if (ptxSize <= 0) {
-			throw StateError("NVRTC produced empty PTX output");
-		}
-		MemoryRange<i8> ptxRaw = MemoryRange.allocate<i8>(ptxSize);
-		nvrtcGetPTX(progOpt, ptxRaw);
-		MemoryRange<u8> ptx = MemoryRange.allocate<u8>(ptxSize);
-		for (i64 i = 0; i < ptxSize; i += 1) {
-			ptx[i] = u8(ptxRaw[i]);
-		}
-		return ptx;
-	} finally {
-		try {
-			nvrtcDestroyProgram(holder);
-		} catch (IError ignored) {}
-	}
+	return made;
 }
 
-/// Hardware NVIDIA CUDA Driver + NVRTC compute implementation of `IGpuBackend`.
+StateError computeOnly(string what) {
+	return StateError(f"CUDA only computes: it has no {what}");
+}
+
+/// Runs compute work on an NVIDIA GPU.
 public class CudaGpuBackend implements IGpuBackend {
 	CUcontext ctx;
 	CUstream stream;
+	// Reads have a stream of their own, so that they don't wait for work that has nothing to do with them.
+	CUstream reads;
+	CudaTimeline timeline;
+	CudaStaging staging;
+	CudaChunk readback;
 	string devName;
-	string vendName;
-	i64 maxBufLen;
-	Vector<CudaHostSlot> argSlots;
-	CudaHostSlot pushSlot;
-	CudaParamArray paramArr;
-	MemoryRange<i64> boundBufIds;
-	MemoryRange<i64> boundBufOffsets;
+	string vendName = "NVIDIA";
+	i64 memoryBytes;
+	// The memory of each argument, and the pointers to it that a launch takes.
+	Vector<CudaHostSlot> argumentMemory;
+	CudaParamArray arguments;
+	// The buffer in each slot, or one of the values above.
+	MemoryRange<i64> slots;
+	MemoryRange<i64> slotOffsets;
 	bool closedFlag = false;
 	i64 nextResourceId = 1;
-	i64 lastCompletedTicket = 0;
-	i64 lastSubmittedTicket = 0;
 	i64 dispatchesCount = 0;
 	i64 copiesCount = 0;
 	i64 barriersCount = 0;
-	Map<i64, CudaBufferEntry> buffers;
-	Map<i64, CudaComputePipelineEntry> computePipelines;
-	Map<i64, CUevent> pendingEvents;
-	Vector<i64> retireScratch;
+	Map<i64, CudaBuffer> buffers;
+	Map<i64, CudaKernel> kernels;
+	Vector<CudaRetired> retired;
 
-	private CudaGpuBackend(CUcontext ctx, CUstream stream, string devName, i64 maxBufLen, Vector<CudaHostSlot> argSlots, CudaHostSlot pushSlot) {
+	private CudaGpuBackend(CUcontext ctx, string devName, i64 memoryBytes) {
+		CUstream stream = createCudaStream();
+		CudaTimeline timeline = CudaTimeline(stream);
+		Vector<CudaHostSlot> memory = Vector<CudaHostSlot>(i64(CUDA_MAX_ARGUMENTS));
+		CudaParamArray arguments = CudaParamArray(i64(CUDA_MAX_ARGUMENTS));
+		for (i64 i = 0; i < i64(CUDA_MAX_ARGUMENTS); i += 1) {
+			CudaHostSlot one = cuMemAllocHost_v2(CUDA_VALUE_BYTES);
+			memory.push(one);
+			arguments.set(i, one);
+		}
 		self.ctx = ctx;
 		self.stream = stream;
+		self.reads = createCudaStream();
+		self.timeline = timeline;
+		self.staging = CudaStaging(timeline);
+		self.readback = CudaChunk(CUDA_CHUNK_BYTES);
 		self.devName = devName;
-		self.vendName = "NVIDIA";
-		self.maxBufLen = maxBufLen;
-		self.argSlots = argSlots;
-		self.pushSlot = pushSlot;
-		self.paramArr = CudaParamArray(i64(CUDA_MAX_BIND_SLOTS + 1));
-		MemoryRange<i64> bids = MemoryRange.allocate<i64>(i64(CUDA_MAX_BIND_SLOTS));
-		MemoryRange<i64> boffs = MemoryRange.allocate<i64>(i64(CUDA_MAX_BIND_SLOTS));
-		bids.fill(0);
-		boffs.fill(0);
-		self.boundBufIds = bids;
-		self.boundBufOffsets = boffs;
-		self.buffers = Map<i64, CudaBufferEntry>();
-		self.computePipelines = Map<i64, CudaComputePipelineEntry>();
-		self.pendingEvents = Map<i64, CUevent>();
-		self.retireScratch = Vector<i64>();
+		self.memoryBytes = memoryBytes;
+		self.argumentMemory = memory;
+		self.arguments = arguments;
+		self.slots = MemoryRange.allocate<i64>(i64(CUDA_MAX_ARGUMENTS));
+		self.slotOffsets = MemoryRange.allocate<i64>(i64(CUDA_MAX_ARGUMENTS));
+		self.buffers = Map<i64, CudaBuffer>();
+		self.kernels = Map<i64, CudaKernel>();
+		self.retired = Vector<CudaRetired>();
 	}
 
 	/// Opens the first CUDA GPU of this machine for `GpuDevice.fromBackend`.
 	public static OpenedBackend open() {
 		CudaGpuBackend gpu = CudaGpuBackend.create();
-		BackendLimits limits = gpu.maxBufferLength > 0 ? BackendLimits(gpu.maxBufferLength) : BackendLimits();
-		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, limits);
+		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, BackendLimits(gpu.maxBufferLength));
 	}
 
-	/// Initializes CUDA driver device 0, creates a primary compute context, stream, and pinned argument slots.
 	public static CudaGpuBackend create() {
-		cuInit(0);
-		i32 dev = cuDeviceGet(0);
-		i64 totalMem = cuDeviceTotalMem_v2(dev);
-		i64 maxBuf = totalMem > 0 ? totalMem : CUDA_DEFAULT_MAX_BUFFER;
-		CUcontext? ctxOpt = cuCtxCreate_v2(0, dev);
-		if (ctxOpt == null) {
-			throw StateError("cuCtxCreate_v2 returned null context");
-		}
-		CUstream? streamOpt = null;
-		Vector<CudaHostSlot> slots = Vector<CudaHostSlot>(i64(CUDA_MAX_BIND_SLOTS));
-		CudaHostSlot? pushOpt = null;
 		try {
-			streamOpt = cuStreamCreate(0);
-			if (streamOpt == null) {
-				throw StateError("cuStreamCreate returned null stream");
+			cuInit(0);
+		} catch (PlatformError e) {
+			if (e.code == CUDA_ERROR_NO_DEVICE) {
+				throw StateError("CUDA found no GPU");
 			}
-			for (i32 i = 0; i < CUDA_MAX_BIND_SLOTS; i += 1) {
-				slots.push(cuMemAllocHost_v2(8));
-			}
-			CudaHostSlot push = cuMemAllocHost_v2(CUDA_PUSH_MAX_BYTES);
-			pushOpt = push;
-			return CudaGpuBackend(ctxOpt, streamOpt, "NVIDIA CUDA Compute Device", maxBuf, slots, push);
-		} catch (IError err) {
-			if (pushOpt != null) {
-				try {
-					cuMemFreeHost(pushOpt);
-				} catch (IError ignored) {}
-			}
-			for s in slots {
-				try {
-					cuMemFreeHost(s);
-				} catch (IError ignored) {}
-			}
-			if (streamOpt != null) {
-				try {
-					cuStreamDestroy_v2(streamOpt);
-				} catch (IError ignored) {}
-			}
-			try {
-				cuCtxDestroy_v2(ctxOpt);
-			} catch (IError ignored) {}
-			throw err;
+			throw e;
+		}
+		i32 device = cuDeviceGet(0);
+		MemoryRange<i8> name = MemoryRange.allocate<i8>(256);
+		cuDeviceGetName(name, device);
+		StringBuilder text = StringBuilder();
+		for (i64 i = 0; i < name.length && name[i] != 0; i += 1) {
+			text.appendByte(u8(name[i]));
+		}
+		CUcontext? ctx = cuCtxCreate_v2(0, device);
+		if (ctx == null) {
+			throw StateError("CUDA made no context");
+		}
+		try {
+			return CudaGpuBackend(ctx, text.toString(), cuDeviceTotalMem_v2(device));
+		} catch (IError e) {
+			destroyCudaContext(ctx);
+			throw e;
 		}
 	}
 
 	@inline @realtime public string deviceName { get => self.devName; }
 	@inline @realtime public string vendorName { get => self.vendName; }
 	@inline @realtime public bool hasUnifiedMemory { get => false; }
-	@inline @realtime public i64 maxBufferLength { get => self.maxBufLen; }
+	@inline @realtime public i64 maxBufferLength { get => self.memoryBytes; }
 
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Cuda; }
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
@@ -199,123 +170,126 @@ public class CudaGpuBackend implements IGpuBackend {
 
 	private void ensureOpen() {
 		if (self.closedFlag) {
-			throw StateError("CudaGpuBackend is closed");
+			throw StateError("the CUDA device is closed");
 		}
 		cuCtxSetCurrent(self.ctx);
 	}
 
-	private void retireCompletedEvents() {
-		if (self.pendingEvents.isEmpty) {
-			return;
+	private CudaBuffer bufferAt(i64 id) {
+		CudaBuffer? found = self.buffers[id];
+		if (found == null) {
+			throw StateError(f"CUDA has no buffer {id}: it is closed or belongs to another device");
 		}
-		self.retireScratch.clear();
-		for ticket, ev in self.pendingEvents {
-			i32 rc = cuEventQuery(ev);
-			if (rc == CUDA_SUCCESS) {
-				if (ticket > self.lastCompletedTicket) {
-					self.lastCompletedTicket = ticket;
-				}
-				self.retireScratch.push(ticket);
-			} else if (rc != CUDA_ERROR_NOT_READY) {
-				throw PlatformError("cuEventQuery", rc);
+		return found;
+	}
+
+	/// Notes that work added to the stream now uses `buffer`.
+	private void use(CudaBuffer buffer, bool writes) {
+		buffer.used = self.timeline.next;
+		if (writes) {
+			buffer.written = self.timeline.next;
+		}
+		self.timeline.unmarked = true;
+	}
+
+	/// Frees what the GPU has finished with.
+	private void releaseFinished() {
+		for (i64 i = self.retired.length - 1; i >= 0; i -= 1) {
+			CudaRetired old = self.retired[i];
+			if (old.mark <= self.timeline.reached) {
+				self.retired.removeAt(i);
+				old.release();
 			}
 		}
-		for ticket in self.retireScratch {
-			CUevent? ev = self.pendingEvents[ticket];
-			if (ev != null) {
-				try {
-					cuEventDestroy_v2(ev);
-				} catch (IError ignored) {}
-				self.pendingEvents.remove(ticket);
-			}
+		self.staging.trim();
+	}
+
+	/// Frees `old` now if the GPU has finished with it, or else later.
+	private void retire(CudaRetired old) {
+		cuCtxSetCurrent(self.ctx);
+		if (old.mark <= self.timeline.reached) {
+			old.release();
+		} else {
+			self.retired.push(old);
 		}
 	}
 
 	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.ensureOpen();
 		if (byteLength <= 0 || alignedByteLength < byteLength) {
-			throw InvalidArgumentError("CUDA createBuffer requires positive byteLength <= alignedByteLength");
+			throw InvalidArgumentError("a CUDA buffer needs a length above 0 that is at most its aligned length");
 		}
-		u64 dptr = cuMemAlloc_v2(alignedByteLength);
 		i64 id = self.nextResourceId;
 		self.nextResourceId += 1;
-		self.buffers[id] = CudaBufferEntry(dptr, byteLength, alignedByteLength, usage);
+		self.buffers[id] = CudaBuffer(cuMemAlloc_v2(alignedByteLength), byteLength);
 		return id;
 	}
 
+	/// Comes after the work submitted so far and doesn't wait for it.
 	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.ensureOpen();
-		CudaBufferEntry? be = self.buffers[bufferId];
-		if (be == null) {
-			throw StateError("CUDA writeBufferBytes references unknown or closed buffer");
-		}
-		if (dstOffset < 0 || dstOffset > be.byteLength || byteCount > be.byteLength - dstOffset) {
-			throw IndexError(dstOffset, be.byteLength);
-		}
-		cuMemcpyHtoD_v2(be.devicePtr + u64(dstOffset), src.subrange(srcOffset, byteCount));
-	}
-
-	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-		self.ensureOpen();
-		CudaBufferEntry? be = self.buffers[bufferId];
-		if (be == null) {
-			throw StateError("CUDA readBufferInto references unknown or closed buffer");
-		}
-		if (srcOffset < 0 || byteCount < 0 || srcOffset > be.byteLength || byteCount > be.byteLength - srcOffset) {
-			throw IndexError(srcOffset, be.byteLength);
-		}
-		if (dstOffset < 0 || dstOffset > dst.length || byteCount > dst.length - dstOffset) {
-			throw IndexError(dstOffset, dst.length);
-		}
+		CudaBuffer buffer = self.bufferAt(bufferId);
+		requireByteRange(dstOffset, byteCount, buffer.byteLength);
+		requireByteRange(srcOffset, byteCount, src.length);
 		if (byteCount == 0) {
 			return;
 		}
-		cuStreamSynchronize(self.stream);
-		if (dstOffset == 0 && byteCount == dst.length) {
-			cuMemcpyDtoH_v2(dst, be.devicePtr + u64(srcOffset));
-		} else {
-			MemoryRange<u8> tmp = MemoryRange.allocate<u8>(byteCount);
-			cuMemcpyDtoH_v2(tmp, be.devicePtr + u64(srcOffset));
-			for (i64 i = 0; i < byteCount; i += 1) {
-				dst[dstOffset + i] = tmp[i];
-			}
+		CudaChunk chunk = self.staging.take(byteCount);
+		chunk.view.writeBytesRangeAt(chunk.used, src, srcOffset, byteCount);
+		chunk.mark = self.timeline.next;
+		self.use(buffer, true);
+		cuMemcpyAsync(buffer.address + u64(dstOffset), chunk.address + u64(chunk.used), byteCount, self.stream);
+		chunk.used += byteCount;
+	}
+
+	/// Waits for the work that writes the buffer, not for the rest.
+	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		self.ensureOpen();
+		CudaBuffer buffer = self.bufferAt(bufferId);
+		requireByteRange(srcOffset, byteCount, buffer.byteLength);
+		requireByteRange(dstOffset, byteCount, dst.length);
+		self.timeline.waitFor(buffer.written);
+		for (i64 done = 0; done < byteCount; done += CUDA_CHUNK_BYTES) {
+			i64 count = Math.min(byteCount - done, CUDA_CHUNK_BYTES);
+			cuMemcpyAsync(self.readback.address, buffer.address + u64(srcOffset + done), count, self.reads);
+			cuStreamSynchronize(self.reads);
+			self.readback.view.copyBytesRangeAt(0, dst, dstOffset + done, count);
 		}
 	}
 
 	@noThrow public void destroyBuffer(i64 bufferId) {
 		try {
-			CudaBufferEntry? be = self.buffers[bufferId];
-			if (be != null) {
-				cuCtxSetCurrent(self.ctx);
-				cuMemFree_v2(be.devicePtr);
+			CudaBuffer? buffer = self.buffers[bufferId];
+			if (buffer != null) {
 				self.buffers.remove(bufferId);
+				self.retire(CudaRetired(buffer.used, buffer.address, null));
 			}
 		} catch (IError ignored) {}
 	}
 
 	public GpuResourceState? bufferState(i64 bufferId) {
-		CudaBufferEntry? be = self.buffers[bufferId];
-		return be != null ? be.state : null;
+		CudaBuffer? buffer = self.buffers[bufferId];
+		return buffer != null ? buffer.state : null;
 	}
 
 	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) {
-		throw StateError("CUDA backend is compute-only and does not support graphics textures");
+		throw computeOnly("textures");
 	}
 
 	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
-		throw StateError("CUDA backend is compute-only and does not support graphics textures");
+		throw computeOnly("textures");
 	}
 
 	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) {
-		throw StateError("CUDA backend is compute-only and does not support graphics textures");
+		throw computeOnly("textures");
 	}
 
 	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) {
-		throw StateError("CUDA backend is compute-only and does not support graphics textures");
+		throw computeOnly("textures");
 	}
 
 	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) {
-		throw StateError("CUDA backend is compute-only and does not support graphics textures");
+		throw computeOnly("textures");
 	}
 
 	@noThrow public void destroyTexture(i64 textureId) {}
@@ -325,314 +299,270 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	public i64 createSampler(SamplerDesc desc) {
-		throw StateError("CUDA backend is compute-only and does not support texture samplers");
+		throw computeOnly("samplers");
 	}
 
 	@noThrow public void destroySampler(i64 samplerId) {}
 
 	public i64 createRenderPipeline(RenderPipelineDesc desc) {
-		throw StateError("CUDA backend is compute-only and does not support graphics render pipelines");
+		throw computeOnly("render pipelines");
 	}
 
 	@noThrow public void destroyRenderPipeline(i64 pipelineId) {}
 
 	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		throw StateError("CUDA createComputePipeline requires a ShaderFormat.Cuda ShaderModule via createComputePipelineFromShader");
+		throw StateError("a CUDA pipeline needs a shader: use createComputePipelineFromShader");
 	}
 
 	public i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.ensureOpen();
 		if (shader.format != ShaderFormat.Cuda) {
-			throw InvalidArgumentError("CUDA createComputePipelineFromShader requires a ShaderFormat.Cuda ShaderModule");
+			throw InvalidArgumentError("a CUDA pipeline needs a CUDA shader");
 		}
-		MemoryRange<u8>? bin = shader.binaryBytes;
-		string? src = shader.sourceText;
-		MemoryRange<u8> image = MemoryRange.allocate<u8>(1);
-		if (bin != null && !bin.isEmpty) {
-			image = MemoryRange.allocate<u8>(bin.length + 1);
-			for (i64 i = 0; i < bin.length; i += 1) {
-				image[i] = bin[i];
-			}
-			image[bin.length] = 0;
-		} else if (src != null && !src.isEmpty) {
-			image = compileCudaSourceToPtx(src, label);
-		} else {
-			throw InvalidArgumentError("CUDA ShaderModule requires non-empty PTX/cubin binaryBytes or CUDA C sourceText");
+		if (specializationConstants != null && !specializationConstants.isEmpty) {
+			throw InvalidArgumentError("CUDA kernels have no specialization constants: compile a variant of the kernel or pass a value");
 		}
-		CUmodule? modOpt = cuModuleLoadData(image);
-		if (modOpt == null) {
-			throw StateError("cuModuleLoadData returned null module");
+		MemoryRange<u8>? code = shader.binaryBytes;
+		if (code == null || code.isEmpty) {
+			throw InvalidArgumentError("CUDA loads PTX or a cubin: compile CUDA C with compileCudaKernel from Library.GPU.CudaCompiler");
+		}
+		// PTX is text and has to end in a zero.
+		MemoryRange<u8> image = MemoryRange.allocate<u8>(code.length + 1);
+		image.copyRange(0, code, 0, code.length);
+		CUmodule? loaded = cuModuleLoadData(image);
+		if (loaded == null) {
+			throw StateError("CUDA loaded no module");
 		}
 		try {
-			ShaderReflection refl = shader.reflection;
-			CUfunction? funcOpt = cuModuleGetFunction(modOpt, refl.entryPoint);
-			if (funcOpt == null) {
-				throw StateError("cuModuleGetFunction returned null function");
+			CUfunction? entry = cuModuleGetFunction(loaded, shader.entryPoint);
+			if (entry == null) {
+				throw StateError(f"CUDA found no kernel '{shader.entryPoint}'");
 			}
 			i64 id = self.nextResourceId;
 			self.nextResourceId += 1;
-			self.computePipelines[id] = CudaComputePipelineEntry(modOpt, funcOpt, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
+			self.kernels[id] = CudaKernel(loaded, entry, shader.reflection);
 			return id;
-		} catch (IError err) {
-			try {
-				cuModuleUnload(modOpt);
-			} catch (IError ignored) {}
-			throw err;
+		} catch (IError e) {
+			cuModuleUnload(loaded);
+			throw e;
 		}
 	}
 
 	@noThrow public void destroyComputePipeline(i64 pipelineId) {
 		try {
-			CudaComputePipelineEntry? pe = self.computePipelines[pipelineId];
-			if (pe != null) {
-				cuCtxSetCurrent(self.ctx);
-				cuModuleUnload(pe.mod);
-				self.computePipelines.remove(pipelineId);
+			CudaKernel? kernel = self.kernels[pipelineId];
+			if (kernel != null) {
+				self.kernels.remove(pipelineId);
+				self.retire(CudaRetired(kernel.used, 0, kernel.code));
 			}
 		} catch (IError ignored) {}
 	}
 
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		throw StateError("CUDA backend is compute-only and does not support presentation swapchains");
+		throw computeOnly("swapchains");
+	}
+
+	private void setArgument(i32 slot, i64 value, i64 offset, i32 maxBindGroups) {
+		if (slot < 0 || slot >= Math.min(maxBindGroups, CUDA_MAX_ARGUMENTS)) {
+			throw IndexError(i64(slot), i64(Math.min(maxBindGroups, CUDA_MAX_ARGUMENTS)));
+		}
+		self.slots[i64(slot)] = value;
+		self.slotOffsets[i64(slot)] = offset;
+	}
+
+	/// Writes the addresses of the buffers into the arguments, and returns how many arguments there are.
+	private i64 writeArguments() {
+		i64 count = i64(CUDA_MAX_ARGUMENTS);
+		while (count > 0 && self.slots[count - 1] == CUDA_ARGUMENT_MISSING) {
+			count -= 1;
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			i64 bound = self.slots[i];
+			if (bound == CUDA_ARGUMENT_MISSING) {
+				throw StateError(f"CUDA kernel argument {i} is missing: slot n is argument n");
+			}
+			if (bound != CUDA_ARGUMENT_VALUE) {
+				CudaBuffer buffer = self.bufferAt(bound);
+				i64 offset = self.slotOffsets[i];
+				if (offset < 0 || offset >= buffer.byteLength) {
+					throw IndexError(offset, buffer.byteLength);
+				}
+				self.argumentMemory[i].writeU64At(0, buffer.address + u64(offset));
+			}
+		}
+		return count;
+	}
+
+	private void dispatch(CudaKernel kernel, i32 x, i32 y, i32 z) {
+		i64 count = self.writeArguments();
+		kernel.used = self.timeline.next;
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.slots[i] != CUDA_ARGUMENT_VALUE) {
+				// CUDA doesn't say which arguments a kernel writes.
+				self.use(self.bufferAt(self.slots[i]), true);
+			}
+		}
+		self.timeline.unmarked = true;
+		// A launch copies the arguments, so the next dispatch can change them.
+		cuLaunchKernel(kernel.entry, u32(x), u32(y), u32(z), kernel.groupX, kernel.groupY, kernel.groupZ, 0, self.stream, count > 0 ? self.arguments : null, null);
+		self.dispatchesCount += 1;
+	}
+
+	private void copy(i64 srcId, i64 srcOffset, i64 dstId, i64 dstOffset, i64 byteCount) {
+		CudaBuffer src = self.bufferAt(srcId);
+		CudaBuffer dst = self.bufferAt(dstId);
+		requireByteRange(srcOffset, byteCount, src.byteLength);
+		requireByteRange(dstOffset, byteCount, dst.byteLength);
+		if (byteCount > 0) {
+			self.use(src, false);
+			self.use(dst, true);
+			cuMemcpyAsync(dst.address + u64(dstOffset), src.address + u64(srcOffset), byteCount, self.stream);
+		}
+		self.copiesCount += 1;
 	}
 
 	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0) {
 		self.ensureOpen();
-		bool inCompute = false;
-		CudaComputePipelineEntry? activePipe = null;
-		bool hasPush = false;
-		self.boundBufIds.fill(0);
-		self.boundBufOffsets.fill(0);
-
+		CudaKernel? kernel = null;
+		self.slots.fill(CUDA_ARGUMENT_MISSING);
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			GpuCommand cmd = cmdBuf[i];
 			switch (cmd) {
 				case GpuCommand.BeginComputePass:
-					inCompute = true;
-					activePipe = null;
-					hasPush = false;
-					self.boundBufIds.fill(0);
-					self.boundBufOffsets.fill(0);
+					kernel = null;
+					self.slots.fill(CUDA_ARGUMENT_MISSING);
 				case GpuCommand.SetComputePipeline(pipelineId):
-					CudaComputePipelineEntry? pe = self.computePipelines[pipelineId];
-					if (pe == null) {
-						throw StateError("CUDA setComputePipeline references unknown or closed pipeline");
+					kernel = self.kernels[pipelineId];
+					if (kernel == null) {
+						throw StateError(f"CUDA has no compute pipeline {pipelineId}: it is closed or belongs to another device");
 					}
-					activePipe = pe;
 				case GpuCommand.BindBuffer(slot, bufferId, byteOffset):
-					if (slot < 0 || slot >= maxBindGroups || slot >= CUDA_MAX_BIND_SLOTS) {
-						throw IndexError(i64(slot), i64(maxBindGroups));
-					}
-					self.boundBufIds[i64(slot)] = bufferId;
-					self.boundBufOffsets[i64(slot)] = byteOffset;
+					self.setArgument(slot, bufferId, byteOffset, maxBindGroups);
 				case GpuCommand.SetBindGroup(groupIdx, resId):
-					if (groupIdx < 0 || groupIdx >= maxBindGroups || groupIdx >= CUDA_MAX_BIND_SLOTS) {
-						throw IndexError(i64(groupIdx), i64(maxBindGroups));
-					}
-					if (self.buffers[resId] == null) {
-						throw StateError("CUDA setBindGroup only supports bound buffer resources");
-					}
-					self.boundBufIds[i64(groupIdx)] = resId;
-					self.boundBufOffsets[i64(groupIdx)] = 0;
+					self.setArgument(groupIdx, resId, 0, maxBindGroups);
 				case GpuCommand.SetPushConstants(slot, stageMask, payloadIdx):
 					MemoryRange<u8> payload = cmdBuf.pushPayloadAt(payloadIdx);
-					if (payload.length > CUDA_PUSH_MAX_BYTES) {
-						throw InvalidArgumentError("CUDA push constants exceed 128-byte limit");
+					if (payload.isEmpty || payload.length > CUDA_VALUE_BYTES) {
+						throw InvalidArgumentError(f"push constants have {payload.length} bytes: CUDA takes 1 to {CUDA_VALUE_BYTES}");
 					}
-					if (!payload.isEmpty) {
-						self.pushSlot.writeBytesAt(0, payload);
-						hasPush = true;
-					}
+					self.setArgument(slot, CUDA_ARGUMENT_VALUE, 0, maxBindGroups);
+					self.argumentMemory[i64(slot)].writeBytesAt(0, payload);
 				case GpuCommand.Dispatch(gx, gy, gz):
-					if (!inCompute || activePipe == null) {
-						throw StateError("CUDA dispatch requires active compute pass and bound compute pipeline");
+					if (kernel == null) {
+						throw StateError("CUDA dispatch needs a compute pass with a pipeline");
 					}
-					i32 maxSlot = -1;
-					for (i32 s = 0; s < CUDA_MAX_BIND_SLOTS; s += 1) {
-						if (self.boundBufIds[i64(s)] > 0) {
-							maxSlot = s;
-						}
-					}
-					i32 argCount = maxSlot + 1;
-					for (i32 s = 0; s < argCount; s += 1) {
-						i64 bid = self.boundBufIds[i64(s)];
-						CudaHostSlot slotMem = self.argSlots[i64(s)];
-						if (bid > 0) {
-							CudaBufferEntry? be = self.buffers[bid];
-							if (be == null) {
-								throw StateError("CUDA dispatch references unknown or closed buffer");
-							}
-							i64 off = self.boundBufOffsets[i64(s)];
-							if (off < 0 || off >= be.byteLength) {
-								throw IndexError(off, be.byteLength);
-							}
-							slotMem.writeU64At(0, be.devicePtr + u64(off));
-						} else {
-							slotMem.writeU64At(0, 0);
-						}
-						self.paramArr.set(i64(s), slotMem);
-					}
-					if (hasPush) {
-						self.paramArr.set(i64(argCount), self.pushSlot);
-						argCount += 1;
-					}
-					cuLaunchKernel(activePipe.func, u32(gx), u32(gy), u32(gz), u32(activePipe.workgroupX), u32(activePipe.workgroupY), u32(activePipe.workgroupZ), 0, self.stream, argCount > 0 ? self.paramArr : null, null);
-					self.dispatchesCount += 1;
+					self.dispatch(kernel, gx, gy, gz);
 				case GpuCommand.EndComputePass:
-					inCompute = false;
+					kernel = null;
 				case GpuCommand.CopyBufferToBuffer(srcId, srcOff, dstId, dstOff, count):
-					CudaBufferEntry? sb = self.buffers[srcId];
-					CudaBufferEntry? db = self.buffers[dstId];
-					if (sb == null || db == null) {
-						throw StateError("CUDA copyBufferToBuffer references unknown or closed buffer");
-					}
-					cuMemcpyDtoDAsync_v2(db.devicePtr + u64(dstOff), sb.devicePtr + u64(srcOff), count, self.stream);
-					sb.state = GpuResourceState.CopySrc;
-					db.state = GpuResourceState.CopyDst;
-					self.copiesCount += 1;
+					self.copy(srcId, srcOff, dstId, dstOff, count);
 				case GpuCommand.BufferBarrier(bufferId, fromState, toState):
-					CudaBufferEntry? be = self.buffers[bufferId];
-					if (be == null) {
-						throw StateError("CUDA bufferBarrier references unknown or closed buffer");
-					}
-					be.state = toState;
+					self.bufferAt(bufferId).state = toState;
 					self.barriersCount += 1;
 				case GpuCommand.BeginRenderPass(t, lo, so, cr, cg, cb, ca):
-					throw StateError("CUDA backend is compute-only; render passes are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.BeginRenderPassWithDepth(t, lo, so, cr, cg, cb, ca, d, dlo, dso, cd):
-					throw StateError("CUDA backend is compute-only; render passes are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.BeginRenderPassDesc(descIdx):
-					throw StateError("CUDA backend is compute-only; render passes are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetRenderPipeline(pid):
-					throw StateError("CUDA backend is compute-only; render pipelines are unsupported");
+					throw computeOnly("render pipelines");
 				case GpuCommand.SetViewport(x, y, w, h, mn, mx):
-					throw StateError("CUDA backend is compute-only; graphics state is unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetScissor(x, y, w, h):
-					throw StateError("CUDA backend is compute-only; graphics state is unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetBlendColor(r, g, b, a):
-					throw StateError("CUDA backend is compute-only; graphics state is unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetStencilReference(fr, br):
-					throw StateError("CUDA backend is compute-only; graphics state is unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetDepthBias(bi, ss, cl):
-					throw StateError("CUDA backend is compute-only; graphics state is unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.SetVertexBuffer(sl, bi, bo):
-					throw StateError("CUDA backend is compute-only; vertex buffers are unsupported");
+					throw computeOnly("vertex buffers");
 				case GpuCommand.SetIndexBuffer(bi, bo, iu):
-					throw StateError("CUDA backend is compute-only; index buffers are unsupported");
+					throw computeOnly("index buffers");
 				case GpuCommand.Draw(vc, ic, fv, fi):
-					throw StateError("CUDA backend is compute-only; draw commands are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.DrawIndexed(ic, ins, fi, bv, fins):
-					throw StateError("CUDA backend is compute-only; draw commands are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.EndRenderPass:
-					throw StateError("CUDA backend is compute-only; render passes are unsupported");
+					throw computeOnly("render passes");
 				case GpuCommand.BindTexture(sl, tid):
-					throw StateError("CUDA backend is compute-only; texture bindings are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.BindSampler(sl, sid):
-					throw StateError("CUDA backend is compute-only; sampler bindings are unsupported");
+					throw computeOnly("samplers");
 				case GpuCommand.CopyBufferToTexture(bi, bo, bp, ti, ml, x, y, w, h):
-					throw StateError("CUDA backend is compute-only; texture copies are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.CopyBufferToTextureLayer(bi, bo, bp, ti, ml, al, x, y, w, h):
-					throw StateError("CUDA backend is compute-only; texture copies are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.CopyTextureToBuffer(ti, ml, x, y, w, h, bi, bo, bp):
-					throw StateError("CUDA backend is compute-only; texture copies are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.CopyTextureToBufferLayer(ti, ml, al, x, y, w, h, bi, bo, bp):
-					throw StateError("CUDA backend is compute-only; texture copies are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.CopyTextureToTexture(st, sm, sl, sx, sy, dt, dm, dl, dx, dy, w, h):
-					throw StateError("CUDA backend is compute-only; texture copies are unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.GenerateMipmaps(tid):
-					throw StateError("CUDA backend is compute-only; mipmap generation is unsupported");
+					throw computeOnly("textures");
 				case GpuCommand.TextureBarrier(tid, fs, ts):
-					throw StateError("CUDA backend is compute-only; texture barriers are unsupported");
+					throw computeOnly("textures");
 			}
 		}
 
-		i64 ticket = fenceTicket > 0 ? fenceTicket : (self.lastSubmittedTicket + 1);
-		CUevent? evOpt = cuEventCreate(0);
-		if (evOpt == null) {
-			throw StateError("cuEventCreate returned null event");
-		}
-		cuEventRecord(evOpt, self.stream);
-		CUevent? oldEv = self.pendingEvents[ticket];
-		if (oldEv != null) {
-			try {
-				cuEventDestroy_v2(oldEv);
-			} catch (IError ignored) {}
-		}
-		self.pendingEvents[ticket] = evOpt;
-		self.lastSubmittedTicket = ticket;
-		self.retireCompletedEvents();
+		self.timeline.mark(fenceTicket > 0 ? fenceTicket : self.timeline.submittedTicket + 1);
+		self.timeline.poll();
+		self.releaseFinished();
 	}
 
 	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) {
-		throw StateError("CUDA backend is compute-only and does not support swapchain presentation");
+		throw computeOnly("swapchains");
 	}
 
 	public i64 pollCompletedFence() {
-		if (self.closedFlag) {
-			return self.lastSubmittedTicket;
+		if (!self.closedFlag) {
+			cuCtxSetCurrent(self.ctx);
+			self.timeline.poll();
+			self.releaseFinished();
 		}
-		cuCtxSetCurrent(self.ctx);
-		self.retireCompletedEvents();
-		return self.lastCompletedTicket;
+		return self.timeline.completedTicket;
 	}
 
+	/// Not known: only swapchains ask, and CUDA has none.
 	public i64 finishedNs(i64 ticket) {
 		return 0;
 	}
 
 	public void waitForFence(i64 ticket) {
 		self.ensureOpen();
-		if (ticket <= self.lastCompletedTicket) {
-			return;
-		}
-		CUevent? ev = self.pendingEvents[ticket];
-		if (ev != null) {
-			cuEventSynchronize(ev);
-			self.retireCompletedEvents();
-		} else {
-			self.waitUntilIdle();
-		}
+		self.timeline.waitForTicket(ticket);
+		self.releaseFinished();
 	}
 
 	public void waitUntilIdle() {
-		if (self.closedFlag) {
-			return;
-		}
-		cuCtxSetCurrent(self.ctx);
-		cuStreamSynchronize(self.stream);
-		self.retireCompletedEvents();
-		if (self.lastSubmittedTicket > self.lastCompletedTicket) {
-			self.lastCompletedTicket = self.lastSubmittedTicket;
+		if (!self.closedFlag) {
+			cuCtxSetCurrent(self.ctx);
+			self.timeline.waitForAll();
+			self.releaseFinished();
 		}
 	}
 
 	@noThrow public void closeBackend() {
-		if (self.closedFlag) {
-			return;
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			try {
+				self.buffers.clear();
+				self.kernels.clear();
+				self.retired.clear();
+				cuCtxSetCurrent(self.ctx);
+				self.timeline.waitForAll();
+			} catch (IError ignored) {}
+			destroyCudaContext(self.ctx);
 		}
-		self.closedFlag = true;
-		try {
-			cuCtxSetCurrent(self.ctx);
-			cuStreamSynchronize(self.stream);
-			for ticket, ev in self.pendingEvents {
-				cuEventDestroy_v2(ev);
-			}
-			self.pendingEvents.clear();
-			for pid, pe in self.computePipelines {
-				cuModuleUnload(pe.mod);
-			}
-			self.computePipelines.clear();
-			for bid, be in self.buffers {
-				cuMemFree_v2(be.devicePtr);
-			}
-			self.buffers.clear();
-			for slot in self.argSlots {
-				cuMemFreeHost(slot);
-			}
-			self.argSlots.clear();
-			cuMemFreeHost(self.pushSlot);
-			cuStreamDestroy_v2(self.stream);
-			cuCtxDestroy_v2(self.ctx);
-		} catch (IError ignored) {}
 	}
+}
+
+/// Destroys a context with everything made in it: streams, events, modules and memory, the CPU's included.
+@noThrow void destroyCudaContext(CUcontext ctx) {
+	try {
+		cuCtxDestroy_v2(ctx);
+	} catch (IError ignored) {}
 }

@@ -1,8 +1,7 @@
 //! Package-local NVIDIA CUDA Driver API + NVRTC binding convention extending `c`.
 //!
-//! Binds `cuda.h` and `nvrtc.h` declaratively with `CUresult`/`nvrtcResult` non-zero error
-//! checks, opaque CUDA/NVRTC handles, zero-alloc host kernel-param slots (`memory = "readWrite"`),
-//! and `-lcuda -lnvrtc` linker flags.
+//! Binds `cuda.h` and `nvrtc.h` with their error codes, handles and linker flags. A program links NVRTC only
+//! if it imports `Library.GPU.CudaCompiler`.
 
 @extends(c) @reader(c)
 convention cuda_gpu;
