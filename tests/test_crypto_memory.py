@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import hmac
+import os
 import random
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -17,13 +19,13 @@ import threading
 import unittest
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from unittest import mock
 
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
 ALLOCATIONS = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
-import Library.Core.Concurrency.Atomic;
+import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
 import Library.Net.{IPAddr, Socket};
 
 /// Counts what one kind of call allocates, for every length that it is tried with.
@@ -179,17 +181,16 @@ void digests() {
 }
 
 void wipes() {
-	Atomic<u64> fence = Atomic<u64>(0);
 	Count count = Count();
 	for length in lengths() {
 		MemoryRange<u8> bytes = filled(length);
 		MemoryRange<u32> words = MemoryRange.allocate<u32>(length);
 		MemoryRange<u64> longs = MemoryRange.allocate<u64>(length);
 		count.start();
-		ConstantTime.wipeWithFence(bytes, fence);
-		ConstantTime.wipeWithFence(words, fence);
-		ConstantTime.wipeWithFence(longs, fence);
-		ConstantTime.wipeWithFence(bytes, fence);
+		bytes.wipe();
+		words.wipe();
+		longs.wipe();
+		bytes.wipe();
 		count.stop(length);
 	}
 	count.say("wipe");
@@ -229,7 +230,7 @@ void main() {
 
 # Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
 SECRETS = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{ConstantTime, X509Key};
+import Library.Crypto.X509Key;
 import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
 import Library.Core.Time.Clock;
 import Library.System.{File, Terminal};
@@ -252,7 +253,7 @@ X509PrivateKey readKey(string path) {
 		file.close();
 	}
 	X509PrivateKey key = X509PrivateKey.parsePEMBytes(text);
-	ConstantTime.wipe(text);
+	text.wipe();
 	return key;
 }
 
@@ -297,7 +298,7 @@ void echo(string step, bool isServer, i64 length) {
 			filled += stream.read(text.sliceFrom(filled));
 		}
 		stream.writeAll(text);
-		ConstantTime.wipe(text);
+		text.wipe();
 		if (step == "renewed") {
 			stream.requestKeyUpdate();
 			stream.writeText("!");
@@ -339,6 +340,106 @@ void main() {
 """
 
 
+# Makes a key, uses it, and lets go of it as the first argument says. Then it says that it is ready and stays until it is killed.
+FREED = """import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Crypto.Poly1305;
+
+/// The same bytes as `freed_key` in the test. The program doesn't have them before it makes them.
+u8 keyByte(i64 seed, i64 at) {
+	return u8((seed * 97 + at * at * 31 + at * 7) & 0xff);
+}
+
+MemoryRange<u8> made(i64 seed) {
+	MemoryRange<u8> key = MemoryRange.allocate<u8>(32);
+	for (i64 at = 0; at < key.length; at += 1) {
+		key[at] = keyByte(seed, at);
+	}
+	return key;
+}
+
+u64 sum(MemoryRange<u8> bytes) {
+	u64 total = 0;
+	for value in bytes {
+		total = total * 31 + u64(value);
+	}
+	return total;
+}
+
+u64 variable(i64 seed) {
+	u8[32] key = [0; 32];
+	for (i64 at = 0; at < 32; at += 1) {
+		key[at] = keyByte(seed, at);
+	}
+	u64 total = sum(@memoryRange(key));
+	@memoryRange(key).wipe();
+	return total;
+}
+
+/// An object that has the key inside it, and wipes itself when it ends.
+Poly1305 authenticator(i64 seed) {
+	MemoryRange<u8> key = made(seed);
+	Poly1305 mac = Poly1305(key);
+	mac.update(key.slice(0, 5));
+	key.wipe();
+	return mac;
+}
+
+u64 run(string how, i64 seed) {
+	if (how == "variable") {
+		return variable(seed);
+	}
+	if (how == "object") {
+		authenticator(seed);
+		return 0;
+	}
+	MemoryRange<u8> key = made(seed);
+	u64 total = sum(key);
+	if (how == "range") {
+		key.wipe();
+	}
+	return total;
+}
+
+void main() {
+	string how = Runtime.arg(1);
+	i64 seed = Runtime.arg(2).parseI64() || 0;
+	Poly1305? living = how == "living object" ? authenticator(seed) : null;
+	u64 total = living == null ? run(how, seed) : 0;
+	Console.printError(f"ready {total}");
+	Clock.sleepMillis(60000);
+	living?.wipe();
+}
+"""
+
+
+def freed_key(seed: int) -> bytes:
+    return bytes((seed * 97 + at * at * 31 + at * 7) & 0xff for at in range(32))
+
+
+@contextlib.contextmanager
+def memory(command: list[object], stream: str) -> Iterator[bytes]:
+    """What a program has in its memory when it says on `stream` that it is ready."""
+    child = subprocess.Popen([*map(str, command)], **{stream: subprocess.PIPE})
+    try:
+        said = getattr(child, stream).readline()
+        if not said.startswith(b"ready"):
+            raise AssertionError(said)
+        held = b""
+        with open(f"/proc/{child.pid}/mem", "rb") as opened:
+            for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
+                start, end = (int(address, 16) for address in line.split()[0].split("-"))
+                if "rw" in line.split()[1]:
+                    opened.seek(start)
+                    with contextlib.suppress(OSError):
+                        held += opened.read(end - start)
+        yield held
+    finally:
+        child.kill()
+        child.wait()
+        getattr(child, stream).close()
+
+
 def expand(secret: bytes, label: str, length: int) -> bytes:
     """HKDF-Expand-Label of RFC 8446 section 7.1 without a context, for up to one hash."""
     name = b"tls13 " + label.encode()
@@ -363,6 +464,32 @@ class TestAllocations(LimitsTestCase):
 
 
 @unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
+class TestNoCompilerRemovesAWipe(LimitsTestCase):
+    """A C compiler may leave out a write to memory that nothing reads before it is freed, so a key that was overwritten with zeros can
+    still be there. The keys that nobody wipes show that the search finds them."""
+
+    def test_a_wiped_key_is_gone(self) -> None:
+        for compiler, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O3 -flto"), ("clang", "-O2"), ("clang", "-O3")):
+            with self.subTest(compiler=compiler, options=options):
+                if shutil.which(compiler) is None:
+                    self.skipTest(f"needs {compiler}")
+                name = re.sub(r"\W", "", f"Freed{compiler}{options}")
+                script = self.tmp / f"{name}.sh"
+                script.write_text(f'#!/bin/sh\nexec {compiler} "$@" {options}\n')
+                script.chmod(0o755)
+                with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
+                    program = self.build(name, FREED, profile="release")
+                key = freed_key(5)
+                # Poly1305 keeps the second half of its key as four words of 32 bits in numbers of 64.
+                forms = {at: key[at:at + 8] for at in range(0, 32, 8)} | {f"word {at}": key[at:at + 4] + bytes(4) + key[at + 4:at + 8] for at in (16, 24)}
+                left = {}
+                for how in ("kept", "range", "variable", "living object", "object"):
+                    with memory([program, how, 5], "stderr") as held:
+                        left[how] = [form for form, part in forms.items() if part in held]
+                self.assertEqual(left, {"kept": [0, 8, 16, 24], "range": [], "variable": [], "living object": ["word 16", "word 24"], "object": []})
+
+
+@unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
 class TestSecretsAreWiped(LimitsTestCase):
     maxDiff = None
 
@@ -377,25 +504,8 @@ class TestSecretsAreWiped(LimitsTestCase):
     def ossl(self, *arguments: object) -> str:
         return subprocess.run([self.openssl, *map(str, arguments)], check=True, capture_output=True, text=True, timeout=60).stdout
 
-    @contextlib.contextmanager
-    def ready(self, *arguments: object) -> Iterator[bytes]:
-        """What the program has in its memory when it says that it is ready."""
-        child = subprocess.Popen([self.program, *map(str, arguments)], stdout=subprocess.PIPE)
-        try:
-            self.assertEqual(child.stdout.readline(), b"ready\n")
-            held = b""
-            with open(f"/proc/{child.pid}/mem", "rb") as memory:
-                for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
-                    start, end = (int(address, 16) for address in line.split()[0].split("-"))
-                    if "rw" in line.split()[1]:
-                        memory.seek(start)
-                        with contextlib.suppress(OSError):
-                            held += memory.read(end - start)
-            yield held
-        finally:
-            child.kill()
-            child.wait()
-            child.stdout.close()
+    def ready(self, *arguments: object) -> contextlib.AbstractContextManager[bytes]:
+        return memory([self.program, *arguments], "stdout")
 
     def assert_gone(self, wanted: Mapping[str, bytes], held: bytes, step: str) -> None:
         self.assertEqual([what for what, part in wanted.items() if part in held], [], step)

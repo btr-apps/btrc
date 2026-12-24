@@ -40,8 +40,8 @@ public class Ed25519 {
 		try {
 			return Ed25519.multiplyBase(a);
 		} finally {
-			ConstantTime.wipe(h);
-			ConstantTime.wipe(a);
+			h.wipe();
+			a.wipe();
 		}
 	}
 
@@ -54,7 +54,7 @@ public class Ed25519 {
 			sk.copyRange(32, pub, 0, 32);
 			return KeyPair(pub, sk);
 		} finally {
-			ConstantTime.wipe(sk);
+			sk.wipe();
 		}
 	}
 
@@ -64,7 +64,7 @@ public class Ed25519 {
 		try {
 			return Ed25519.keyPairFromSeed(seed);
 		} finally {
-			ConstantTime.wipe(seed);
+			seed.wipe();
 		}
 	}
 
@@ -94,7 +94,7 @@ public class Ed25519 {
 			nonceHash = rHash.finish();
 			MemoryRange<u64> wide = Limbs.fromLittleEndian(nonceHash, 2 * ED25519_SCALAR_LIMBS);
 			order.reduceInto(wide, r);
-			ConstantTime.wipe(wide);
+			wide.wipe();
 			order.leaveInto(r, r);
 			nonce = Limbs.toLittleEndian(r, 32);
 			MemoryRange<u8> rEnc = Ed25519.multiplyBase(nonce);
@@ -106,7 +106,7 @@ public class Ed25519 {
 			order.reduceInto(Limbs.fromLittleEndian(kHash.finish(), 2 * ED25519_SCALAR_LIMBS), k);
 			MemoryRange<u64> plain = Limbs.fromLittleEndian(aBytes, ED25519_SCALAR_LIMBS);
 			a.copyFrom(plain);
-			ConstantTime.wipe(plain);
+			plain.wipe();
 			// s = r + k a; k is in Montgomery form and a isn't, so the product leaves it.
 			order.mulInto(k, a, s);
 			order.addInto(s, r, s);
@@ -116,11 +116,11 @@ public class Ed25519 {
 			sig.copyRange(32, Limbs.toLittleEndian(s, 32), 0, 32);
 			return sig;
 		} finally {
-			ConstantTime.wipe(numbers);
-			ConstantTime.wipe(h);
-			ConstantTime.wipe(aBytes);
-			ConstantTime.wipe(nonceHash);
-			ConstantTime.wipe(nonce);
+			numbers.wipe();
+			h.wipe();
+			aBytes.wipe();
+			nonceHash.wipe();
+			nonce.wipe();
 			order.wipeScratch();
 		}
 	}

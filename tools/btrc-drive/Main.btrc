@@ -15,6 +15,8 @@ import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.SignalTable;
+import Library.System.StdioStream;
+import Library.System.Terminal;
 import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.ImageDiff;
 
@@ -110,7 +112,12 @@ void registerAll(Commands commands, CommandArguments options) {
 		return runManagedApp(args.text("app"), args.has("appArgs") ? args.texts("appArgs") : Vector<string>(), script, options.has("sock") ? options.text("sock") : null, timeoutOf(options));
 	});
 	commands.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
-		MCPBridge().serve(client);
+		StdioStream stream = Stdio.stream();
+		try {
+			MCPBridge(stream).serve(client);
+		} finally {
+			stream.close();
+		}
 		return JSONValue.Null;
 	}));
 	commands.register(Command("diff", description = "Compares two pictures", parameters = [

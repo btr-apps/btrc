@@ -755,12 +755,14 @@ i32 main(Vector<string> args) {
                     _frame_mcp({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect", "arguments": {"tag": "stage_panel"}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "telemetry", "arguments": {}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "layoutAudit", "arguments": {}}}),
+                    b"Content-Length: 2\r\n\r\n\xff\xfe",  # no UTF-8: an error, and the next message is read
                     _frame_mcp({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "undo", "arguments": {}}}),
                 ])
                 mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env=bg_env)
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
-                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5, 6, 7, 8, None, 9])
+                self.assertEqual(cl_msgs.pop(8)["error"]["code"], -32700)
                 expected_tools = {
                     "app.set_accent",
                     "inspect", "screenshot", "click", "drag", "textInput", "keyPress", "resize", "scroll",

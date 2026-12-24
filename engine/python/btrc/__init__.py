@@ -26,6 +26,7 @@ irreducible feature. The compiler's phases read those files and know no language
                        made from fields, and the values of an enum
     derived.py         what a type gets from the values in it: its categories, and whether it can be a key
     rules.py           the checks that need a whole function, such as: every path returns a value
+    workgroups.py      what the threads of a GPU's workgroup do together, and how a CPU runs them in turn
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 

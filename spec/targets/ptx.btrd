@@ -9,6 +9,7 @@
 @partial
 @format(text)
 @separator("_q")
+@entries(gpuEntry)
 @file("; {module}\n(cfg (label \"#0:\") (term \"ret;\" \"bra #1;\" \"{{ .reg .pred %c; mov.pred %c, #3; @%c bra #1; }} bra #2;\") (row 16) (rows none) (lanes 1) (tpl br (ins \"bra #1;\" $dst)) (tpl cbr (ins \"{{ .reg .pred %c; mov.pred %c, #3; @%c bra #1; }} bra #2;\" $t $f $cond)) (tpl ret_void (ins \"ret;\")))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
 	extension = "ptx")
 target ptx;
@@ -20,7 +21,7 @@ target ptx;
 /// new register with the result. A variable is a register that is written again, and an array of them local memory. An
 /// address has 64 bits. `scalar` has what a type needs: its bytes, its register, the register that a load gives and its
 /// name in a load and in a store, how a value comes from memory and goes there, and its zero.
-@emit("", helpers = "(macro get ($r $i *a) (op \".reg .$r #0; $i #0, #*;\" *a))\n(macro plus ($a $b) (get b64 add.s64 $a $b))\n(macro mul ($a $b) (get b64 mul.lo.s64 $a $b))\n(macro number ($n) (seq $n))\n(macro offset ($i $bytes) (get b64 mul.wide.u32 $i $bytes))\n(macro element ($t $buffer $i $bytes) (at (mem buffer $t $buffer) (offset $i $bytes)))\n(macro long ($i) (get b64 cvt.u64.u32 $i))\n(macro low ($v) (get b32 cvt.u32.u64 $v))\n(macro slot ($t) (slot:$t))\n(macro slots ($t $n) (slots:$t $n))\n(macro cell ($p $t $n $i) (cell:$t $p $i))\n(macro data ($name $t $n *v) (data:$t $name $n *v))\n(macro load ($p $t) (load:$t $p))\n(macro store ($p $v $t) (store:$t $p $v))\n(macro load.cell ($p $t) (load.cell:$t $p))\n(macro store.cell ($p $v $t) (store.cell:$t $p $v))\n(macro nil ($t) (nil:$t))\n(macro scalar ($t $bytes $reg $wide $get $put $in $out $zero)\n\t(size $t $bytes $bytes)\n\t(macro nil:$t () (seq $zero))\n\t(macro slot:$t () (op \".reg .$reg #0;\"))\n\t(macro load:$t ($p) (get $reg mov.$reg $p))\n\t(macro store:$t ($p $v) (eff \"mov.$reg #1, #2;\" $p $v))\n\t(macro slots:$t ($n) (op \".local .align $bytes .$put #0_a[$n]; .reg .b64 #0; cvta.local.u64 #0, #0_a;\"))\n\t(macro data:$t ($name $n *v) (def $name symbols globals \".global .align $bytes .$put #0[$n] = {{#*}};\" *v) (get b64 cvta.global.u64 $name))\n\t(macro cell:$t ($p $i) (get b64 mad.lo.s64 $i $bytes $p))\n\t(macro load.cell:$t ($p) ($in (op \".reg .$wide #0; ld.$get #0, [#1];\" $p)))\n\t(macro store.cell:$t ($p $v) (eff \"st.$put [#1], #2;\" $p ($out $v)))\n\t(macro load:buffer:$t ($h $at) ($in (op \".reg .$wide #0; {{ .reg .b64 %a; add.s64 %a, #1, #2; ld.global.$get #0, [%a]; }}\" $h $at)))\n\t(macro lane:buffer:$t ($v) (seq $v))\n\t(macro store:buffer:$t ($h $at $m $v) (eff \"{{ .reg .b64 %a; add.s64 %a, #1, #2; st.global.$put [%a], #3; }}\" $h $at ($out $v)))\n\t(macro load:value:$t ($h $at) ($in (op \".reg .$wide #0; ld.param.$get #0, [p#1+#2];\" $h $at)))\n\t(macro lane:value:$t ($v) (seq $v)))\n(macro flag ($v) (get pred setp.ne.b32 $v 0))\n(macro byte ($v) (get b32 selp.b32 1 0 $v))\n(type %t_void)\n(scalar %t_i1 1 pred b32 u8 b8 flag byte 0)\n(scalar %t_i8 1 b32 b32 s8 b8 seq seq 0)\n(scalar %t_u8 1 b32 b32 u8 b8 seq seq 0)\n(scalar %t_i16 2 b32 b32 s16 b16 seq seq 0)\n(scalar %t_u16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_i32 4 b32 b32 b32 b32 seq seq 0)\n(scalar %t_u32 4 b32 b32 b32 b32 seq seq 0)\n(scalar %t_i64 8 b64 b64 b64 b64 seq seq 0)\n(scalar %t_u64 8 b64 b64 b64 b64 seq seq 0)\n(scalar %t_f16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_bf16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_f32 4 b32 b32 b32 b32 seq seq 0ffl32:0.0)\n(scalar %t_f64 8 b64 b64 b64 b64 seq seq 0dfl64:0.0)")
+@emit("", helpers = "(macro get ($r $i *a) (op \".reg .$r #0; $i #0, #*;\" *a))\n(macro plus ($a $b) (get b64 add.s64 $a $b))\n(macro mul ($a $b) (get b64 mul.lo.s64 $a $b))\n(macro number ($n) (seq $n))\n(macro offset ($i $bytes) (get b64 mul.wide.u32 $i $bytes))\n(macro element ($t $buffer $i $bytes) (at (mem buffer $t $buffer) (offset $i $bytes)))\n(macro long ($i) (get b64 cvt.u64.u32 $i))\n(macro low ($v) (get b32 cvt.u32.u64 $v))\n(macro slot ($t) (slot:$t))\n(macro slots ($t $n) (slots:$t $n))\n(macro cell ($p $t $n $i) (cell:$t $p $i))\n(macro data ($name $t $n *v) (data:$t $name $n *v))\n(macro load ($p $t) (load:$t $p))\n(macro store ($p $v $t) (store:$t $p $v))\n(macro load.cell ($p $t) (load.cell:$t $p))\n(macro store.cell ($p $v $t) (store.cell:$t $p $v))\n(macro nil ($t) (nil:$t))\n(macro scalar ($t $bytes $reg $wide $get $put $in $out $zero)\n\t(size $t $bytes $bytes)\n\t(macro nil:$t () (seq $zero))\n\t(macro slot:$t () (op \".reg .$reg #0;\"))\n\t(macro load:$t ($p) (get $reg mov.$reg $p))\n\t(macro store:$t ($p $v) (eff \"mov.$reg #1, #2;\" $p $v))\n\t(macro slots:$t ($n) (op \".local .align $bytes .$put #0_a[$n]; .reg .b64 #0; cvta.local.u64 #0, #0_a;\"))\n\t(macro data:$t ($name $n *v) (def $name symbols globals \".global .align $bytes .$put #0[$n] = {{#*}};\" *v) (get b64 cvta.global.u64 $name))\n\t(macro cell:$t ($p $i) (get b64 mad.lo.s64 $i $bytes $p))\n\t(macro load.cell:$t ($p) ($in (op \".reg .$wide #0; ld.$get #0, [#1];\" $p)))\n\t(macro store.cell:$t ($p $v) (eff \"st.$put [#1], #2;\" $p ($out $v)))\n\t(macro load:buffer:$t ($h $at) ($in (op \".reg .$wide #0; {{ .reg .b64 %a; add.s64 %a, #1, #2; ld.global.$get #0, [%a]; }}\" $h $at)))\n\t(macro lane:buffer:$t ($v) (seq $v))\n\t(macro store:buffer:$t ($h $at $m $v) (eff \"{{ .reg .b64 %a; add.s64 %a, #1, #2; st.global.$put [%a], #3; }}\" $h $at ($out $v)))\n\t(macro load:shared:$t ($h $at) ($in (op \".reg .$wide #0; {{ .reg .b64 %a; mov.b64 %a, #1; add.s64 %a, %a, #2; ld.shared.$get #0, [%a]; }}\" $h $at)))\n\t(macro lane:shared:$t ($v) (seq $v))\n\t(macro store:shared:$t ($h $at $m $v) (eff \"{{ .reg .b64 %a; mov.b64 %a, #1; add.s64 %a, %a, #2; st.shared.$put [%a], #3; }}\" $h $at ($out $v)))\n\t(macro load:value:$t ($h $at) ($in (op \".reg .$wide #0; ld.param.$get #0, [p#1+#2];\" $h $at)))\n\t(macro lane:value:$t ($v) (seq $v)))\n(macro flag ($v) (get pred setp.ne.b32 $v 0))\n(macro byte ($v) (get b32 selp.b32 1 0 $v))\n(type %t_void)\n(scalar %t_i1 1 pred b32 u8 b8 flag byte 0)\n(scalar %t_i8 1 b32 b32 s8 b8 seq seq 0)\n(scalar %t_u8 1 b32 b32 u8 b8 seq seq 0)\n(scalar %t_i16 2 b32 b32 s16 b16 seq seq 0)\n(scalar %t_u16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_i32 4 b32 b32 b32 b32 seq seq 0)\n(scalar %t_u32 4 b32 b32 b32 b32 seq seq 0)\n(scalar %t_i64 8 b64 b64 b64 b64 seq seq 0)\n(scalar %t_u64 8 b64 b64 b64 b64 seq seq 0)\n(scalar %t_f16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_bf16 2 b32 b32 u16 b16 seq seq 0)\n(scalar %t_f32 4 b32 b32 b32 b32 seq seq 0ffl32:0.0)\n(scalar %t_f64 8 b64 b64 b64 b64 seq seq 0dfl64:0.0)")
 helper ptxValues;
 
 /// Operators by type: `(add:%t_i32 a b)`, on values whose parts are done one by one. An integer of 8 or 16 bits lives in
@@ -49,8 +50,14 @@ helper ptxVectors;
 @emit("", helpers = "(macro place ($d) (op \".reg .b32 #0; {{ .reg .b32 %a, %b, %c; mov.b32 %a, %ctaid.$d; mov.b32 %b, %ntid.$d; mov.b32 %c, %tid.$d; mad.lo.u32 #0, %a, %b, %c; }}\"))\n(lazy %thread (parts (place x) (place y) (place z)))\n(lazy %inGroup (parts (get b32 mov.b32 %tid.x) (get b32 mov.b32 %tid.y) (get b32 mov.b32 %tid.z)))\n(lazy %group (parts (get b32 mov.b32 %ctaid.x) (get b32 mov.b32 %ctaid.y) (get b32 mov.b32 %ctaid.z)))\n(macro buffer ($n) (op \".reg .b64 #0; ld.param.u64 #0, [p$n]; cvta.to.global.u64 #0, #0;\"))\n(macro object ($texture $sampler) (op \".reg .b64 #0; ld.param.u64 #0, [p#1+8*#2];\" $texture $sampler))\n(macro four ($r) (parts (lane 0 $r) (lane 1 $r) (lane 2 $r) (lane 3 $r)))\n(macro lane ($n $r) (op \".reg .b32 #0; mov.b32 #0, #1_$n;\" $r))\n(macro texels2 ($v $o $level $x $y) (four (op \".reg .b32 #0_<4>; tex.level.2d.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4}}], #2;\" $o $level $x $y)))\n(macro texels3 ($g $v $o $level $x $y $z) (four (op \".reg .b32 #0_<4>; tex.level.$g.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4, #5, #5}}], #2;\" $o $level $x $y $z)))\n(macro extent ($what $o $level) (op \".reg .b32 #0; txq.level.$what.b32 #0, [#1], #2;\" $o $level))\n(macro layers ($o) (op \".reg .b32 #0; txq.array_size.b32 #0, [#1];\" $o))\n(macro centre ($i $size) (div:%t_f32 (add:%t_f32 (to.f32.u32 $i) 0ffl32:0.5) (to.f32.u32 $size)))\n(macro column ($o $level $at) (centre (part $at 0) (extent width $o $level)))\n(macro row ($o $level $at) (centre (part $at 1) (extent height $o $level)))\n(macro depth ($o $level $at) (centre (part $at 2) (extent depth $o $level)))\n(macro fetched ($v $t $level $at ($o (object $t $t))) (texels2 $v $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at)))\n(macro fetched.layer ($v $t $level $at $layer ($o (object $t $t))) (texels3 a2d $v $o (to.f32.u32 $level) $layer (column $o $level $at) (row $o $level $at)))\n(macro fetched.3 ($v $t $level $at ($o (object $t $t))) (texels3 3d $v $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at) (depth $o $level $at)))\n(macro size2 ($o $level) (parts (extent width $o $level) (extent height $o $level)))\n(macro size3 ($o $level) (parts (extent width $o $level) (extent height $o $level) (extent depth $o $level)))")
 helper ptxInputs;
 
+/// Memory that a workgroup shares: a variable of the entry point in the address space `shared`, which its threads clear
+/// together. The place of an atomic element is its address space and its address. The driver's order for an `atom` is
+/// relaxed, and that of a `volatile` load or store too.
+@emit("", helpers = "(macro dimension ($r $d) (get b32 mov.b32 %$r.$d))\n(lazy %index (add:%t_u32 (dimension tid x) (mul:%t_u32 (dimension ntid x) (add:%t_u32 (dimension tid y) (mul:%t_u32 (dimension ntid y) (dimension tid z))))))\n(lazy %threads (mul:%t_u32 (dimension ntid x) (mul:%t_u32 (dimension ntid y) (dimension ntid z))))\n(macro shared ($align $bytes $n) (op \".shared .align $align .b8 #0[$n][$bytes];\"))\n(macro within ($t $memory $i $bytes) (at (mem shared $t $memory) (offset $i $bytes)))\n(macro clear ($t $memory $n $bytes) (variable %i %t_u32 %index) (rep () (compare:%t_u32 lt %i $n) ((st %i (add:%t_u32 %i %threads))) ((st (within $t $memory %i $bytes) (zero $t)))))\n(macro address ($symbol $offset) (op \".reg .b64 #0; mov.b64 #0, #1; add.s64 #0, #0, #2;\" $symbol $offset))\n(macro atomic.get ($t $r $p) (atomic.load $t $r (part $p 0) (part $p 1)))\n(macro atomic.load ($t $r $space $at) (op \".reg .$r #0; ld.volatile.$space.$r #0, [#1];\" $at))\n(macro atomic.set ($r $p $v) (atomic.store $r (part $p 0) (part $p 1) $v))\n(macro atomic.store ($r $space $at $v) (eff \"st.volatile.$space.$r [#1], #2;\" $at $v))\n(macro atomic.change ($r $do $p $v) (atomic.do $r $do (part $p 0) (part $p 1) $v))\n(macro atomic.do ($r $do $space $at $v) (op \".reg .$r #0; atom.$space.$do #0, [#1], #2;\" $at $v))\n(macro atomic.trySet ($r $p $old $new) (atomic.cas $r (part $p 0) (part $p 1) $old $new))\n(macro atomic.cas ($r $space $at $old $new) (op \".reg .pred #0; {{ .reg .$r %a, %b; mov.$r %b, #2; atom.$space.cas.$r %a, [#1], %b, #3; setp.eq.$r #0, %a, %b; }}\" $at $old $new))")
+helper ptxShared;
+
 /// All of the above, which an entry point needs.
-@emit("{helper.ptxValues}{helper.ptxMath}{helper.ptxConversions}{helper.ptxVectors}{helper.ptxInputs}")
+@emit("{helper.ptxValues}{helper.ptxMath}{helper.ptxConversions}{helper.ptxVectors}{helper.ptxInputs}{helper.ptxShared}")
 helper ptx;
 
 // Scalar types. `of` is what an instruction calls the type that a number is computed in.
@@ -94,6 +101,9 @@ type Mat4;
 @emit("%t_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}", layouts = "(array %t_{name} {T} {N} {stride})",
 	helpers = "(fn %fn_eq_{name} ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r 1)\n\t(variable %n %t_i32 0)\n\t(rep () (compare:%t_i32 lt %n {N}) ((st %n (add:%t_i32 %n 1)))\n\t\t((variable %a {T} (item %t_{name} %v_a (long %n)))\n\t\t(variable %b {T} (item %t_{name} %v_b (long %n)))\n\t\t(sel {T.equalItem} () ((st %r 0) (exit_loop))))))")
 type FixedArray;
+@when(T, i64, u64) @emit("{T}", reg = "b64", sum = "add.u64") type GpuAtomic;
+@when(T, i32, u32) @emit("{T}", reg = "b32", sum = "add.u32") type GpuAtomic;
+@emit("{T}", reg = "b32", sum = "add.f32") type GpuAtomic;
 @emit("%t_{name}", layouts = "(scalar %t_{name} 8 b64 b64 b64 b64 seq seq 0)") type ReadBuffer;
 @emit("%t_{name}", layouts = "(scalar %t_{name} 8 b64 b64 b64 b64 seq seq 0)") type ReadWriteBuffer;
 @emit("%t_{name}", layouts = "(scalar %t_{name} 8 b64 b64 b64 b64 seq seq 0)") type WriteBuffer;
@@ -130,6 +140,7 @@ type FixedArray;
 @when(T, array) @emit("", declarations = "(lazy %v_{name} (table {type} {value.init}))") irreducible constant;
 @when(T, array) @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} (table {type} {value.init}))") irreducible staticConstant;
 @emit("", declarations = "(lazy %v_{name} {value})", declarationsCleanup = "(lazy %v_{name} (seq {before:\n} {value}))") irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(lazy %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
@@ -181,7 +192,8 @@ irreducible structConstructor;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible function;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible staticMethod;
 
-@emit("{helper.ptx}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(expand %fn_{name})\n\t\"// {name}, written by btrc. Don't edit.\" \".version 6.0\" \".target sm_50\" \".address_size 64\"\n\t(each globals)\n\t\".visible .entry {name}({parameters.place:, })\" \".reqntid {x:|64}, {y:|1}, {z:|1}\" \"{{\" (each body) \"}}\")")
+@emit("{helper.ptx}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(expand %fn_{name})\n\t\"// {name}, written by btrc. Don't edit.\" \".version 6.0\" \".target sm_50\" \".address_size 64\"\n\t(each globals)\n\t\".visible .entry {name}({parameters.place:, })\" \".reqntid {x:|64}, {y:|1}, {z:|1}\" \"{{\" (each body) \"}}\")",
+	sharing = "{helper.ptx}(fn %fn_{name} () (%r {result})\n\t{kept:\n}\n\t(eff \"bar.sync 0;\")\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(expand %fn_{name})\n\t\"// {name}, written by btrc. Don't edit.\" \".version 6.0\" \".target sm_50\" \".address_size 64\"\n\t(each globals)\n\t\".visible .entry {name}({parameters.place:, })\" \".reqntid {x:|64}, {y:|1}, {z:|1}\" \"{{\" (each body) \"}}\")")
 irreducible gpuCompute;
 
 // Statements.
@@ -251,6 +263,7 @@ irreducible forStep;
 @emit("{result}", before = "{first}") irreducible sequenceValue;
 @emit("1") irreducible true;
 @emit("0") irreducible false;
+@when(T, place) @emit("%v_{enclosing}_qs_{name}") irreducible read;
 @emit("%v_{name}") irreducible read;
 @emit("(expand %fn_{function} {arguments: })") irreducible call;
 @emit("(expand %fn_{function} {arguments: })") irreducible callStatic;
@@ -406,6 +419,7 @@ irreducible conditional;
 @emit("(expand %fn_{op} {object} {index})") irreducible indexGet;
 @emit("(expand %fn_{op} {object} {index} {value})") irreducible indexSet;
 @emit("(element {T} {buffer} {index} {T.stride})") irreducible readBufferGet;
+@when(T, place) @emit("(parts global (plus {buffer} (offset {index} {T.stride})))") irreducible rwBufferGet;
 @emit("(element {T} {buffer} {index} {T.stride})") irreducible rwBufferGet;
 @emit("(element {T} {buffer} {index} {T.stride})") irreducible writeBufferSlot;
 @emit("(st (element {T} {buffer} {index} {T.stride}) {value})") irreducible writeBufferSet;
@@ -413,6 +427,22 @@ irreducible conditional;
 @emit("%thread") irreducible gpuGlobalId;
 @emit("%inGroup") irreducible gpuLocalId;
 @emit("%group") irreducible gpuWorkgroupId;
-@emit("(eff \"bar.sync 0;\")") irreducible workgroupBarrier;
+@emit("(eff \"bar.sync 0;\")") irreducible waitForWorkgroup;
+
+@emit("", declarations = "(lazy %v_{enclosing}_qs_{name} (shared {T.align} {T.stride} {N}))", at = "{name}",
+	declared = "(clear {T} %v_{enclosing}_qs_{name} {N} {T.stride})")
+irreducible sharedMemory;
+@when(T, place) @emit("(parts shared (address {memory} (offset {index} {T.stride})))") irreducible sharedElement;
+@emit("(within {T} {memory} {index} {T.stride})") irreducible sharedElement;
+@emit("(atomic.get {T} {GpuAtomic<T>.reg} {place})") irreducible atomicGet;
+@emit("(atomic.set {GpuAtomic<T>.reg} {place} {value})") irreducible atomicSet;
+@emit("(atomic.change {GpuAtomic<T>.reg} exch.{GpuAtomic<T>.reg} {place} {value})") irreducible atomicExchange;
+@emit("(atomic.trySet {GpuAtomic<T>.reg} {place} {values: })") irreducible atomicTrySet;
+@emit("(atomic.change {GpuAtomic<T>.reg} {GpuAtomic<T>.sum} {place} {value})") irreducible atomicAdd;
+@emit("(atomic.change {GpuAtomic<T>.reg} min.{T.of} {place} {value})") irreducible atomicMin;
+@emit("(atomic.change {GpuAtomic<T>.reg} max.{T.of} {place} {value})") irreducible atomicMax;
+@emit("(atomic.change {GpuAtomic<T>.reg} and.{GpuAtomic<T>.reg} {place} {value})") irreducible atomicAnd;
+@emit("(atomic.change {GpuAtomic<T>.reg} or.{GpuAtomic<T>.reg} {place} {value})") irreducible atomicOr;
+@emit("(atomic.change {GpuAtomic<T>.reg} xor.{GpuAtomic<T>.reg} {place} {value})") irreducible atomicXor;
 @when(T, value) @emit("{T.stride}") irreducible sizeOf;
 @when(T, value) @emit("{T.align}") irreducible alignOf;

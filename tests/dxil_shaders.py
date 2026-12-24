@@ -270,10 +270,9 @@ void addTo(ReadWriteBuffer<Inner> to, u32 i, f32 by) { to[i].uv.y += by; to[i].c
 
 @gpu(compute) public void buffers(ReadBuffer<f32> from, ReadWriteBuffer<Inner> to) {
 	u32 i = Gpu.globalId().x;
-	if (i >= 200) { return; }
-	addTo(to, i, readAt(from, 255 - i));
-	workgroupBarrier();
-	to[i].tag = to[i].tag * 2;
+	if (i < 200) { addTo(to, i, readAt(from, 255 - i)); }
+	Gpu.waitForWorkgroup();
+	if (i < 200) { to[i].tag = to[i].tag * 2; }
 }
 
 /// Two threads write the bytes of one word, at once.

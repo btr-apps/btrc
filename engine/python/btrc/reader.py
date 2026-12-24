@@ -40,6 +40,12 @@ class Annotation:
             raise LanguageError(f"{self.where}: the first value of @{self.name} is a string in quotes")
         return self.values[0]
 
+    def follow(self, later: "Annotation") -> None:
+        """Puts the texts of the template after this one where this one's say `{next}`."""
+        self.values = [str.replace(self.text(), "{next}", later.text()), *self.values[1:]]
+        self.named = {name: text.replace("{next}", later.named.get(name, "")) if type(text) is str else text
+                      for name, text in self.named.items()}
+
     def number(self, name: str) -> int | None:
         value = self.named.get(name)
         if value is not None and type(value) is not int:
@@ -142,6 +148,12 @@ class Declaration:
 
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
+
+    def narrows(self, other: "Declaration") -> bool:
+        """Whether this template is only for what the other one is for too, by their @when and @mutating."""
+        mine, others = ([(each.name, *map(str, each.values)) for each in one.annotations
+                         if each.name in ("when", "mutating")] for one in (self, other))
+        return all(any(a[:2] == b[:2] and {*a} <= {*b} for a in mine) for b in others)
 
     def only(self, name: str) -> Annotation:
         """Its annotation of this name, of which it must have exactly one."""

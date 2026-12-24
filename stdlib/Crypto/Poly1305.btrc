@@ -245,7 +245,7 @@ public class Poly1305 {
 	public static bool verify(MemoryRange<u8> key, MemoryRange<u8> data, MemoryRange<u8> expectedTag) {
 		MemoryRange<u8> actual = Poly1305.compute(key, data);
 		bool ok = ConstantTime.equals(actual, expectedTag);
-		ConstantTime.wipe(actual);
+		actual.wipe();
 		return ok;
 	}
 }

@@ -23,9 +23,11 @@ const i64 MAX_ALLOWED_STEPS = 1024;
 /// can't keep up gets slower and doesn't stop.
 public struct FixedTimestepClock {
 	f64 hz;
-	f64 stepSec;
-	f64 maxDtSec;
-	i64 maxSteps;
+
+	/// How long a step is.
+	public f64 fixedStepSec { get; private set; }
+	public const f64 maxDeltaSec;
+	public const i64 maxStepsPerFrame;
 
 	/// The time that waits for the next step.
 	public f64 accumulatorSec = 0.0;
@@ -62,9 +64,9 @@ public struct FixedTimestepClock {
 			throw InvalidArgumentError("FixedTimestepClock maxStepsPerFrame must be in 1..1024");
 		}
 		self.hz = fixedHz;
-		self.stepSec = 1.0 / fixedHz;
-		self.maxDtSec = maxDeltaSec;
-		self.maxSteps = maxStepsPerFrame;
+		self.fixedStepSec = 1.0 / fixedHz;
+		self.maxDeltaSec = maxDeltaSec;
+		self.maxStepsPerFrame = maxStepsPerFrame;
 	}
 
 	/// How many steps there are in a second.
@@ -77,15 +79,9 @@ public struct FixedTimestepClock {
 			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
 		}
 		self.hz = value;
-		self.stepSec = 1.0 / value;
-		self.alpha = Math.clamp(self.accumulatorSec / self.stepSec, 0.0, 1.0);
+		self.fixedStepSec = 1.0 / value;
+		self.alpha = Math.clamp(self.accumulatorSec / self.fixedStepSec, 0.0, 1.0);
 	}
-
-	/// How long a step is.
-	@inline @realtime public f64 fixedStepSec { get => self.stepSec; }
-
-	@inline @realtime public f64 maxDeltaSec { get => self.maxDtSec; }
-	@inline @realtime public i64 maxStepsPerFrame { get => self.maxSteps; }
 
 	/// Sets every time and count back to 0.
 	@mut @inline @realtime public void reset() {
@@ -119,33 +115,33 @@ public struct FixedTimestepClock {
 		}
 		f64 dt = deltaSec;
 		bool clampedThisFrame = false;
-		if (dt > self.maxDtSec) {
-			dt = self.maxDtSec;
+		if (dt > self.maxDeltaSec) {
+			dt = self.maxDeltaSec;
 			clampedThisFrame = true;
 		}
 		self.lastDeltaSec = dt;
 		self.totalElapsedSec += dt;
 		self.accumulatorSec += dt;
 		i64 steps = 0;
-		while (self.accumulatorSec + 1.0e-12 >= self.stepSec && steps < self.maxSteps) {
-			self.accumulatorSec -= self.stepSec;
+		while (self.accumulatorSec + 1.0e-12 >= self.fixedStepSec && steps < self.maxStepsPerFrame) {
+			self.accumulatorSec -= self.fixedStepSec;
 			if (self.accumulatorSec < 0.0) {
 				self.accumulatorSec = 0.0;
 			}
-			self.simulationTimeSec += self.stepSec;
+			self.simulationTimeSec += self.fixedStepSec;
 			steps += 1;
 			if (self.totalSteps < I64_MAX) {
 				self.totalSteps += 1;
 			}
 		}
-		if (self.accumulatorSec >= self.stepSec) {
+		if (self.accumulatorSec >= self.fixedStepSec) {
 			self.accumulatorSec = 0.0;
 			clampedThisFrame = true;
 		}
 		if (clampedThisFrame && self.clampedFrames < I64_MAX) {
 			self.clampedFrames += 1;
 		}
-		self.alpha = Math.clamp(self.accumulatorSec / self.stepSec, 0.0, 1.0);
+		self.alpha = Math.clamp(self.accumulatorSec / self.fixedStepSec, 0.0, 1.0);
 		return steps;
 	}
 
@@ -169,7 +165,9 @@ public class GameLoop {
 	/// The frames of the display, which know its refresh rate.
 	public FrameStream frameStream;
 	i64? lastTickNs = null;
-	bool runningFlag = false;
+
+	/// Whether `start` was called, and `stop` not since.
+	public bool isRunning { get; private set; } = false;
 
 	/// A loop that makes `fixedHz` steps in a second for a display of `displayRefreshHz`, or for `existingStream` if there is one.
 	public GameLoop(f64 fixedHz, i64 displayRefreshHz, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8, FrameStream? existingStream = null) {
@@ -205,9 +203,6 @@ public class GameLoop {
 	@inline @realtime public i64 clampedFrames { get => self.clock.clampedFrames; }
 	@inline @realtime public i64 rejectedDeltas { get => self.clock.rejectedDeltas; }
 
-	/// Whether `start` was called, and `stop` not since.
-	@inline @realtime public bool isRunning { get => self.runningFlag; }
-
 	/// How far the time is between the last step and the next one, from 0 to 1.
 	@inline @realtime public f64 alpha { get => self.clock.alpha; }
 
@@ -225,11 +220,11 @@ public class GameLoop {
 	@inline @realtime public i64 totalFrames { get => self.clock.totalFrames; }
 
 	@inline @realtime public void start() {
-		self.runningFlag = true;
+		self.isRunning = true;
 	}
 
 	@inline @realtime public void stop() {
-		self.runningFlag = false;
+		self.isRunning = false;
 	}
 
 	/// Says that the display now shows `refreshRateHz` frames in a second.

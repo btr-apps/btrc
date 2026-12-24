@@ -209,10 +209,13 @@ def check_packed(checker, word: Word) -> None:
     types, owner = checker.types, checker.types[checker.owner]
     around = checker.language.by_name.get(owner.shape.get("layout"))
     needed = {category for needs, *_ in around.derives for category in needs} if around else set()
-    for type, name, _ in packed(types, checker.owner) if needed else ():
+    parts = packed(types, checker.owner) if needed else []
+    if parts and len(parts) > (most := around.annotation("derives").number("maxFields") or len(parts)):
+        raise CheckError(word, "E0103", f"'{around.label}' is for at most {most} fields, not {len(parts)}")
+    for type, name, _ in parts:
         if not needed <= types[type].categories:
-            raise CheckError(word, "E0103", f"'{around.label}' is for numbers, arrays of them and structs that have it "
-                                            f"too, and '{name}' is {types[type].word}")
+            raise CheckError(word, "E0103", f"'{around.label}' is for {around.annotation('derives').named['fields']}, "
+                                            f"and '{name}' is {types[type].word}")
 
 
 def projected(types, core: Core) -> Core | None:
@@ -238,6 +241,13 @@ def static_init_cat(language: Language, target=None) -> str | None:
             missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
             return None if missing else each.generics.get(value.kind)
     return None
+
+
+def check_static(type: UserType, word: Word, name: str) -> None:
+    """A static field is one value for the whole program, so its class has no type parameters (`E0118`)."""
+    if type.shape["generics"]:
+        raise CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type "
+                                        f"parameters: put it in a class without them")
 
 
 def static_name(types, node: Core) -> tuple:

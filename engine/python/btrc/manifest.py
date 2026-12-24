@@ -105,9 +105,8 @@ def manifest(run, root: str):
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         return {"data": {}, "diagnostics": [[run.display(path), error.lineno, error.colno, "E0144", error.msg]]}
-    fetched = root.startswith(os.path.join(run.store.root, "packages", ""))
     found = [[run.display(path), line, 1, "E0144", why]
-             for line, why in errors(text, data, run.language, run.inputs.language, fetched=fetched)]
+             for line, why in errors(text, data, run.language, run.inputs.language, fetched=run.fetched(root))]
     return {"data": {} if found else data, "diagnostics": found}
 
 

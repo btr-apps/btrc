@@ -14,7 +14,7 @@ from . import (bounds, changes, code_generator, effects, interface as declaratio
 from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location
-from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
+from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
 from .store import key
 from .types import Checker
 
@@ -178,21 +178,6 @@ def bind_overloads(language: loader.Language) -> None:
     language.op_feats = frozenset(f.name for p in language.pattern_operators for f in language.grammar.patterns[p])
 
 
-def body_prelude(language: loader.Language, node, names: set[str], patterns: set[int]) -> None:
-    """Collects @prelude type names and pattern numbers referenced inside a shorthand's body."""
-    if node is None:
-        return
-    if node[0] == LEAF and node[2] in language.prelude:
-        names.add(language.prelude[node[2]])
-    elif node[0] == MANY:
-        for each in node[1]:
-            body_prelude(language, each, names, patterns)
-    elif node[0] == NODE:
-        patterns.add(node[1])
-        for child in node[4]:
-            body_prelude(language, child, names, patterns)
-
-
 def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
     """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
     operator member names any of its overloads or their shorthand bodies may use."""
@@ -204,9 +189,11 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         sig_direct = {name for each in specs if each for name in loader.TYPE_NAME.findall(each) if name in known}
         feature.sig_prelude = tuple(sorted(sig_direct))
         direct, patterns = set(sig_direct), set()
-        for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
-                part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
-            body_prelude(language, each, direct, patterns)
+        for node in [node for tree in lowering.body_nodes(feature) for node in below(tree)]:
+            if node[0] == NODE:
+                patterns.add(node[1])
+            elif node[0] == LEAF and node[2] in language.prelude:
+                direct.add(language.prelude[node[2]])
         setter = language.setters.get(feature.name)
         maybe[feature.name] = {feature.otherwise, *((setter.part, setter.part_call) if setter else ())} - {None}
         patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}

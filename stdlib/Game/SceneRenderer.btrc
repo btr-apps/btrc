@@ -187,13 +187,25 @@ public class SceneRenderer {
 	u64 lastCamRev = 0;
 	GpuLoadOp lastLoadOp = GpuLoadOp.Clear;
 	f32x4 lastClearRgba = f32x4(0.0, 0.0, 0.0, 1.0);
-	i64 visibleCount = 0;
-	i64 culledCount = 0;
-	i64 slotRebuilds = 0;
-	i64 visRebuilds = 0;
-	i64 cmdRebuilds = 0;
-	i64 cacheHits = 0;
-	i64 uploads = 0;
+
+	/// How many of the entities with a `Renderable` the last culling had in view, and how many it hadn't.
+	public i64 visibleSlotCount { get; private set; } = 0;
+	public i64 culledSlotCount { get; private set; } = 0;
+
+	/// How often the entities were read again.
+	public i64 slotRebuildCount { get; private set; } = 0;
+
+	/// How often the visibility of the entities was read again.
+	public i64 visibilityRebuildCount { get; private set; } = 0;
+
+	/// How often a command buffer was recorded.
+	public i64 commandRebuildCount { get; private set; } = 0;
+
+	/// How often the last one could be used again.
+	public i64 cacheHitCount { get; private set; } = 0;
+
+	/// How often the visible entities' world matrices were written to the GPU.
+	public i64 instanceUploadCount { get; private set; } = 0;
 
 	public SceneRenderer() {
 		MemoryRange<SceneCamera> camera = MemoryRange.allocate<SceneCamera>(1);
@@ -218,27 +230,8 @@ public class SceneRenderer {
 	/// How many entities have a `Renderable`.
 	@inline @realtime @range(min = 0) public i64 retainedSlotCount { get => self.slots.length; }
 
-	/// How many of them the last culling had in view, and how many it hadn't.
-	@inline @realtime public i64 visibleSlotCount { get => self.visibleCount; }
-	@inline @realtime public i64 culledSlotCount { get => self.culledCount; }
-
 	/// How many draws the last command buffer has.
 	@inline @realtime @range(min = 0) public i64 batchedDrawCount { get => self.batches.length; }
-
-	/// How often the entities were read again.
-	@inline @realtime public i64 slotRebuildCount { get => self.slotRebuilds; }
-
-	/// How often their visibility was read again.
-	@inline @realtime public i64 visibilityRebuildCount { get => self.visRebuilds; }
-
-	/// How often a command buffer was recorded.
-	@inline @realtime public i64 commandRebuildCount { get => self.cmdRebuilds; }
-
-	/// How often the last one could be used again.
-	@inline @realtime public i64 cacheHitCount { get => self.cacheHits; }
-
-	/// How often the visible entities' world matrices were written to the GPU.
-	@inline @realtime public i64 instanceUploadCount { get => self.uploads; }
 
 	/// Instance buffers that exist: one for each set of world matrices that a view still needs.
 	@inline @realtime @range(min = 0) public i64 instanceBufferCount { get => self.instanceBlocks.length; }
@@ -258,8 +251,8 @@ public class SceneRenderer {
 		self.lastVisRev = 0;
 		self.lastXformRev = 0;
 		self.lastCamRev = 0;
-		self.visibleCount = 0;
-		self.culledCount = 0;
+		self.visibleSlotCount = 0;
+		self.culledSlotCount = 0;
 	}
 
 	private static i64 compareSlots(RenderSlot a, RenderSlot b) {
@@ -339,7 +332,7 @@ public class SceneRenderer {
 				self.states[i].isShown = scene.isRowVisible(self.slots[i].row);
 			}
 			self.lastVisRev = scene.visibilityRevision;
-			self.visRebuilds += 1;
+			self.visibilityRebuildCount += 1;
 		}
 		if (xformDirty) {
 			for (i64 i = 0; i < self.slots.length; i += 1) {
@@ -370,7 +363,7 @@ public class SceneRenderer {
 		self.states.resize(self.slots.length, SlotState());
 		self.boundScene = scene;
 		self.lastRenderRev = scene.renderRevision;
-		self.slotRebuilds += 1;
+		self.slotRebuildCount += 1;
 	}
 
 	/// Finds out which slots `camera` sees, and returns how many.
@@ -388,8 +381,8 @@ public class SceneRenderer {
 			}
 			visible += isInView ? 1 : 0;
 		}
-		self.visibleCount = visible;
-		self.culledCount = states.length - visible;
+		self.visibleSlotCount = visible;
+		self.culledSlotCount = states.length - visible;
 		return visible;
 	}
 
@@ -472,7 +465,7 @@ public class SceneRenderer {
 
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
 	private void uploadInstances(Scene scene, GpuDevice device) {
-		i64 count = self.visibleCount;
+		i64 count = self.visibleSlotCount;
 		if (!self.instancesStale || count == 0) {
 			return;
 		}
@@ -492,7 +485,7 @@ public class SceneRenderer {
 		}
 		self.instances = block;
 		self.instancesStale = false;
-		self.uploads += 1;
+		self.instanceUploadCount += 1;
 	}
 
 	/// A command buffer that no caller still has to submit.
@@ -569,7 +562,7 @@ public class SceneRenderer {
 		bool sameCam = prevCam === camera && self.lastCamRev == camera.revision;
 		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
 		if (cached != null && sameScene && sameCam && sameTarget) {
-			self.cacheHits += 1;
+			self.cacheHitCount += 1;
 			cached.giveOut(self.instances);
 			return cached.commands;
 		}
@@ -629,7 +622,7 @@ public class SceneRenderer {
 		self.lastCamRev = camera.revision;
 		self.lastLoadOp = loadOp;
 		self.lastClearRgba = clearVec;
-		self.cmdRebuilds += 1;
+		self.commandRebuildCount += 1;
 		return view.commands;
 	}
 

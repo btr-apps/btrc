@@ -132,7 +132,7 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares)
+            + ("enclosing",) * ("Variable" in feature.declares) + ("kept",) * bool(feature.annotation("workgroup"))
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
@@ -142,6 +142,8 @@ class Emit:
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
+        # Whether each use has a number of its own, for the names in the lines that it puts before its statement.
+        self.numbered = self.mutating or any(slot.name == "n" for index, each in self.around for slot in each.slots)
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
@@ -174,16 +176,20 @@ class Target:
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
-        self.foreign = bool(self.extends) and default_of(file) != meta.system()
+        self.foreign = bool(self.extends) and meta.default_of(file.target) != meta.system()
         self.stages, self.line_profiles = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
+        entries = optional_only(declaration, "entries")
+        self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
         if raw_ext and not isinstance(raw_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.probe_ext = raw_ext or ""
+        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
             raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
@@ -338,8 +344,12 @@ class Target:
             exact = sum(1 for w in whens if all(str(v) in self.language.types for v in w.values[1:]))
             return (0, -exact, -len(whens) - mut)
 
-        made: list[Emit] = []
-        for each in sorted(written, key=rank):
+        made, ordered = [], sorted(written, key=rank)
+        for at, each in reversed([*enumerate(ordered, 1)]):
+            rest = next((later for later in ordered[at:] if later.all("emit") and each.narrows(later)), None)
+            if rest is not None and each.all("emit"):
+                each.only("emit").follow(rest.only("emit"))
+        for each in ordered:
             made.append(Emit(self, owner, each, list(made), own))
         if (made[-1].when or made[-1].mutating) and not self.partial:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "
@@ -488,12 +498,6 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
-def default_of(file: TargetFile) -> str | None:
-    """The system that the target's @default names, "" if it names none, and None without @default."""
-    said = optional_only(file.target, "default")
-    return None if said is None else str(said.named.get("system", ""))
-
-
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
     """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
     for this computer."""
@@ -501,7 +505,7 @@ def load(language: Language, name: str = "", lazy: bool = False, identifiers: se
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
+    defaults = meta.defaults({each: meta.default_of(file.target) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
         raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:
