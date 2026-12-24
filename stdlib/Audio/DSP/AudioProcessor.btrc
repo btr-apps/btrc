@@ -30,7 +30,7 @@
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// The delay lines, filter memories and envelopes of a processor in one place, and the code that runs them.
 public interface IAudioProcessorState {

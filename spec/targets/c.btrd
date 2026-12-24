@@ -1,7 +1,7 @@
 //! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file and its companion files
-//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`, and
-//! `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the language and the compiler's
-//! Python have none.
+//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`,
+//! `spec/targets/c/shaders.btrd` and `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the
+//! language and the compiler's Python have none.
 //!
 //! spec/schema.btrd explains every annotation used here, and how a template is read.
 
@@ -647,6 +647,8 @@ irreducible destructure;
 irreducible block;
 @emit("{block}")
 irreducible nested;
+@emit("{loop}")
+irreducible provenLoop;
 @emit("if ({condition}) {then}",
 	hoisted = "_Bool if__{n} = {condition};\n{condition.after:\n}", hoistRef = "if__{n}")
 irreducible ifThen;

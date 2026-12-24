@@ -10,13 +10,13 @@ from manifests import manifest
 
 # A module that a test puts into its own copy of Core, because the deque and the seats aren't public.
 PROBE = """
-import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Pools.LineCells;
-import Library.Core.Pools.WorkDeque;
-import Library.Core.Storage;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Concurrency.WorkDeque;
+import Library.Core.Memory.Storage;
 import Library.Core.String;
-import Library.Core.Task;
+import Library.Core.Concurrency.Task;
 import Library.Core.Vector;
 
 public class Probe {

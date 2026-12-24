@@ -1,5 +1,6 @@
 //! TlsKeySchedule: RFC 8446 §7 key schedule, exporters, zero-alloc AEAD record cipher, and `ITlsKeyExchange`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Crypto.AESGCM;
 import Library.Crypto.ChaCha20;

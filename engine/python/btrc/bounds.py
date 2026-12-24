@@ -6,7 +6,7 @@ fast paths (such as unchecked indexing and non-zero division) eliminate throws b
 verification. Delegates the abstract interval/relational domain to `intervals.py`.
 """
 
-from . import layout, lengths, ownership
+from . import layout, lengths, loop_ends, ownership
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
 from .flow_analysis import ends, every, given, marked, steps, variable
 from .inequalities import Env, join, only
@@ -16,6 +16,7 @@ from .intervals import (
     refine, rooted, settled, type_iv, unwrap_expr,
 )
 from .loader import VALUE, split
+from .loop_ends import MOST
 from .releases import called, runs_functions
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
@@ -39,11 +40,9 @@ def growth(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, in
             if n.values[place] is loc:
                 return []
             if variable(n.values[place], True) is loc:
-                rhs = unwrap_expr(n.values[value]) if value is not None else n
-                if rhs.feature.bounds not in ("plus", "minus") or variable(unwrap_expr(rhs.values[0])) is not loc:
+                if (by := loop_ends.added(loc, n if value is None else n.values[value], env, checker)) is None:
                     return []
-                low, high = eval_iv(rhs.values[1], env, checker)
-                found.append((low, high) if rhs.feature.bounds == "plus" else (-high, -low))
+                found.append(by)
     return found
 
 
@@ -112,10 +111,14 @@ def ran(node: Core, cur: Env, checker) -> None:
             made = checker.types.get(in_r.type) if in_r.type != loc.type else None
             concrete = in_r.type if isinstance(made, UserType) and made.heap else (
                 cur.concrete.get(expr_key(rhs, checker)) if in_r.type == loc.type else None)
+        so_far = None if loc is None else cur.iv.get(loop_ends.moves(loc))
+        by = None if so_far is None else loop_ends.added(loc, rhs, view, checker)
         cur.assign(key, None if key is None else value,
                    among(assigned_fields(checker.types, node)) if loc is None else rooted(loc))
         if concrete is not None:
             cur.concrete[loc] = concrete
+        if so_far is not None and by is not None:
+            cur.iv[loop_ends.moves(loc)] = loop_ends.added_up(so_far, by, 1)
     if node.feature.assigns and assigned_fields(checker.types, node) is None:
         forget(cur, None)
 
@@ -175,6 +178,7 @@ def check(checker, declaration: Core) -> None:
     env = seed_env(checker, declaration, fn_node)
     res_rng, language = own.get("result_range"), checker.language
     break_envs: list[list[Env] | None] = []
+    rounds: list[list[Env]] = []  # for each loop around the code, what is known where a round of it ends
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
@@ -280,7 +284,9 @@ def check(checker, declaration: Core) -> None:
                 forget(env, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
-            if "loop" not in lv.words() and break_envs and break_envs[-1] is not None:
+            if "loop" in lv.words():
+                rounds[-1].append(cur.copy())
+            elif break_envs and break_envs[-1] is not None:
                 break_envs[-1].append(cur.copy())
             return cur
         if feat.scrutinee is not None:
@@ -311,6 +317,9 @@ def check(checker, declaration: Core) -> None:
             loop_env.drop(rooted(*assigned - found.keys()))
             loop_env.drop(lambda _: False, {loc: way for loc, (way, *_) in found.items()})
             loop_env.iv.update((loc, ends) for loc, (_, ends, *_) in found.items())
+            for loc, (way, *_) in found.items():  # how far a loop around this one has moved it
+                if (so_far := cur.iv.get(loop_ends.moves(loc))) is not None:
+                    loop_env.iv[loop_ends.moves(loc)] = (so_far[0], MOST) if way > 0 else (-MOST, so_far[1])
             if cond is not None:
                 walk_expr(cond, loop_env)
             body_env = refine(loop_env, cond, True, checker) if cond is not None else loop_env.copy()
@@ -319,12 +328,18 @@ def check(checker, declaration: Core) -> None:
                 body_env.iv[loc] = ((low, high - (high - first) % step) if way > 0
                                     else (low + (first - low) % step, high))
             break_envs.append(None)
-            for p, v in zip(feat.parameters, code.values):
-                if p.has("loop"):
-                    walk_code(v, body_env, ret_min)
-                elif v is not cond:
-                    walk_expr(v, loop_env.copy())
+            rounds.append([])
+            loop_ends.begin(body_env, code, checker)
+            done = walk_code(body := marked(code, "loop"), body_env, ret_min)
             break_envs.pop()
+            last, step = [*rounds.pop(), *([] if ends(body, "any") else [done])], loop_env.copy()
+            loop_ends.carry(last, step)
+            for v in code.values:
+                if v is not body and v is not cond:
+                    walk_expr(v, step)
+            test = next(v for p, v in zip(feat.parameters, code.values) if p.takes == "value" and p.guard is None)
+            if not last or loop_ends.ends(test, step, loop_ends.written(code, checker), checker):
+                checker.bounded.add(code)
             return loop_env
         if feat.condition is not None:
             cond = code.values[feat.order[feat.condition]]
@@ -345,6 +360,10 @@ def check(checker, declaration: Core) -> None:
                     code.values[i] = Core(old.feature, [[]], code.word)
             outs = [(i, env if i is None else walk_code(code.values[i], env, ret_min)) for i, env in taken]
             return join([env for i, env in outs if i is None or not ends(code.values[i], "any")] or [outs[0][1]])
+        if feat.proven == "loop":
+            if (loop := loop_ends.outermost(code)) is None:
+                raise CheckError(code.word, "E0142", f"'{feat.label}' goes before a loop")
+            checker.bounded.add(loop)
         for p, v in zip(feat.parameters, code.values):
             if p.takes == "value" and isinstance(v, Core):
                 walk_expr(v, cur)

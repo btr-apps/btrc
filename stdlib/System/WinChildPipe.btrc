@@ -40,11 +40,11 @@ class WinOwnedHandle {
 	}
 
 	/// The handle, or `null` once it's closed.
-	@noThrow WinProcHandle? raw() {
+	@noThrow @send WinProcHandle? raw() {
 		return self.rawHandle;
 	}
 
-	@noThrow private void closeInternal() {
+	@noThrow @send private void closeInternal() {
 		WinProcHandle? h = self.rawHandle;
 		self.rawHandle = null;
 		if (h != null) {
@@ -54,7 +54,7 @@ class WinOwnedHandle {
 		}
 	}
 
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
 		self.closeInternal();
 	}
 }
@@ -112,7 +112,7 @@ class WinChildPipe {
 	}
 
 	/// Starts to read into `memory`, or to write it.
-	void start(MemoryRange<u8> memory) {
+	@send void start(MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
 			return;
@@ -142,7 +142,18 @@ class WinChildPipe {
 		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 0));
 	}
 
-	@noThrow private void closeInternal() {
+	/// Reads into `memory` or writes a part of it, and waits until that is done. Returns how many bytes.
+	@send i64 move(MemoryRange<u8> memory) {
+		self.start(memory.length > WIN_PIPE_BYTES ? memory.sliceTo(WIN_PIPE_BYTES) : memory);
+		WinProcHandle? pipe = self.pipe.raw();
+		try {
+			return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 1));
+		} finally {
+			self.memory = null;
+		}
+	}
+
+	@noThrow @send private void closeInternal() {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe != null && self.memory != null) {
 			// Both calls also fail if it was finished in the meantime, and then there is nothing left to wait for.
@@ -159,7 +170,7 @@ class WinChildPipe {
 		self.finished.close();
 	}
 
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
 		self.closeInternal();
 	}
 }
@@ -167,11 +178,6 @@ class WinChildPipe {
 /// Opens something that is there, for a child to use.
 WinOwnedHandle openWinFile(string name, u32 access) {
 	return WinOwnedHandle(CreateFileW(utf8ToWideNullTerminated(name), access, u32(FILE_SHARE_READ() | FILE_SHARE_WRITE()), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null));
-}
-
-/// Whether an error says that nobody holds the other end of a pipe any more.
-@inline bool isWinPipeEnd(PlatformError e) {
-	return e.code == i32(ERROR_BROKEN_PIPE()) || e.code == i32(ERROR_NO_DATA());
 }
 
 /// Reads one output stream of a child.
@@ -210,7 +216,7 @@ class WinOutputReader {
 				self.pipe.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
 			}
 		} catch (PlatformError e) {
-			if (!isWinPipeEnd(e)) {
+			if (e.kind != ErrorKind.BrokenPipe) {
 				throw e;
 			}
 			self.isAtEnd = true;

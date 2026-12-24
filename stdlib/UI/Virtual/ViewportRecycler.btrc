@@ -3,8 +3,8 @@
 //! Enforces `activeSlots <= visibleWindow + 2 * overscan` with zero per-scroll heap allocations
 //! and tracks scroll direction from `RingWindow` history for motion-ordered prefetching.
 
-import Library.Core.Pools.RingWindow;
-import Library.Core.Pools.SlotPool;
+import Library.Core.Collections.RingWindow;
+import Library.Core.Memory.SlotPool;
 import Library.UI.Virtual.VirtualIndex;
 
 const i64 DEFAULT_SCROLL_HISTORY_CAPACITY = 16;
