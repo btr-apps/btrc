@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_text
 """
 
+import gzip
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,39 @@ void main() {
       "btrc.toml": '[[native.bindings]]\nmodule = "NulList.Raw"\nconventions = "posix"\nheader = ["t.h"]\n'
                    'symbols = ["count", "peak"]\n'})
         self.assertEqual(lines, ["2", "1500", "true"])
+
+
+class Compressed(Text):
+    @unittest.expectedFailure  # Only the first member comes out, and what follows it is ignored.
+    def test_every_member_of_a_joined_gzip_file_comes_out(self):
+        first, second = gzip.compress(b"first,"), gzip.compress(b"second")
+        damaged = second[:-8] + bytes([second[-8] ^ 1]) + second[-7:]
+        streams = {"one": first, "joined": first + second, "empty": gzip.compress(b"") + second + gzip.compress(b""),
+                   "padded": first + b"\0" * 3 + second + b"\0" * 512, "junk": first + b"junk",
+                   "damaged": first + damaged, "cut": first + second[:-1], "marker": first + second[:1]}
+        calls = "".join(f'\tshow("{name}", "{data.hex()}", null);\n' for name, data in streams.items())
+        calls += "".join(f'\tshow("at most {most}", "{(first + second).hex()}", {most});\n' for most in (12, 11, 6, 5))
+        lines = self.run_program("Joined", f"""
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{{CompressionError, Gzip}};
+
+void show(string name, string hex, i64? most) {{
+	try {{
+		Console.print(f"{{name}}: {{string.fromBytes(Gzip.decompress(Bytes.hexDecode(hex), most))}}");
+	}} catch (CompressionError error) {{
+		Console.print(f"{{name}}: error, {{error.message()}}");
+	}}
+}}
+
+void main() {{
+{calls}}}
+""")
+        large = "error, Deflate output exceeds maximum allowed size"
+        self.assertEqual(lines, [
+            "one: first,", "joined: first,second", "empty: second", "padded: first,second",
+            f"junk: error, byte {len(first)} after the last Gzip member is no padding",
+            "damaged: error, Gzip CRC-32 checksum mismatch", "cut: error, truncated Gzip CRC32/ISIZE trailer",
+            "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
 
 
 if __name__ == "__main__":
