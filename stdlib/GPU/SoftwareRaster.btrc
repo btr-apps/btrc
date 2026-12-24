@@ -58,8 +58,9 @@ public class SoftwareVertexInput {
 	MemoryRange<u32x4> attributeBits;
 	/// The attributes that hold whole numbers, as bits.
 	u32 wholeAttributes = 0;
-	i32 vId = 0;
-	i32 instId = 0;
+	/// The vertex as the draw counts it, after the base vertex is added, and the instance after the first one is.
+	public i32 vertexId = 0;
+	public i32 instanceId = 0;
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
 		self.resources = resources;
@@ -79,9 +80,6 @@ public class SoftwareVertexInput {
 			}
 		}
 	}
-
-	@inline @realtime public i32 vertexId { get => self.vId; }
-	@inline @realtime public i32 instanceId { get => self.instId; }
 
 	@inline @send private void requireAttribute(i32 location) {
 		if (location < 0 || location >= i32(SW_MAX_VERTEX_ATTRIBS)) {
@@ -234,9 +232,10 @@ public class SoftwareFragmentInput {
 	u32 integerTargets = 0;
 	/// The targets that the shader gave whole numbers for.
 	u32 givenBits = 0;
-	f32x4 coord = f32x4(0.0, 0.0, 0.0, 1.0);
-	bool frontFace = true;
-	bool wasDiscarded = false;
+	/// The center of the pixel, its depth, and 1/w.
+	public f32x4 fragCoord = f32x4(0.0, 0.0, 0.0, 1.0);
+	public bool frontFacing = true;
+	public bool discarded = false;
 	/// The samples of this run that need a level of detail, those levels, and the coordinates that they come from, in
 	/// texels, for the four pixels of a block.
 	i64 levelCount = 0;
@@ -268,7 +267,7 @@ public class SoftwareFragmentInput {
 
 	/// Takes the varyings of a shape's vertices.
 	@send void beginShape(SoftwareVertexPool vertices, SoftwareShape shape) {
-		self.frontFace = shape.front;
+		self.frontFacing = shape.front;
 		i64 first = i64(shape.first) * SW_MAX_VARYINGS;
 		i64 second = i64(shape.second) * SW_MAX_VARYINGS;
 		i64 third = i64(shape.third) * SW_MAX_VARYINGS;
@@ -292,7 +291,7 @@ public class SoftwareFragmentInput {
 	/// Forgets what the last run gave. `blockPixel` is 0 to 3 for the pixels of a block of 2 x 2 whose levels of
 	/// detail are looked for.
 	@inline @send void beginPixel(i32 blockPixel) {
-		self.wasDiscarded = false;
+		self.discarded = false;
 		self.givenBits = 0;
 		self.levelCount = 0;
 		self.blockPixel = i64(blockPixel);
@@ -301,9 +300,6 @@ public class SoftwareFragmentInput {
 		}
 	}
 
-	@inline @realtime public f32x4 fragCoord { get => self.coord; }
-	@inline @realtime public bool frontFacing { get => self.frontFace; }
-	@inline @realtime public bool discarded { get => self.wasDiscarded; }
 	@inline public f32x4 outColor { get => self.outColorAt(0); }
 
 	/// A varying at this pixel. One that the vertex shader didn't set is 0.
@@ -338,7 +334,7 @@ public class SoftwareFragmentInput {
 	}
 
 	@inline @realtime public void discard() {
-		self.wasDiscarded = true;
+		self.discarded = true;
 	}
 
 	@inline @send public void emit(f32x4 color) {
@@ -743,8 +739,8 @@ class SoftwareRasterizer {
 			throw InvalidArgumentError("vertex or instance index overflows i32");
 		}
 		SoftwareVertexInput input = self.vertexIn;
-		input.vId = i32(number);
-		input.instId = i32(instanceNumber);
+		input.vertexId = i32(number);
+		input.instanceId = i32(instanceNumber);
 		self.fetch.read(input.attributes, input.attributeBits, number, i64(instance), i64(firstInstance));
 		self.vertexOut.reset();
 		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? shader = pipe.vertexFn;

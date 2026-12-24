@@ -37,7 +37,7 @@ const f64 SW_SRGB_GAMMA = 2.4;
 }
 
 /// The sRGB curve for 8 bits as two tables, so that no texel takes a power. A texture whose format has it owns one.
-class SoftwareSrgbTable {
+struct SoftwareSrgbTable {
 	/// The linear value of each code.
 	MemoryRange<f32> linear;
 	/// The smallest linear value that is stored as each code: where the curve is half a code below it.
@@ -158,12 +158,8 @@ class SoftwareSrgbTable {
 }
 
 /// The bytes of a software buffer.
-class SoftwareBufferData {
+struct SoftwareBufferData {
 	MemoryRange<u8> bytes;
-
-	SoftwareBufferData(MemoryRange<u8> bytes) {
-		self.bytes = bytes;
-	}
 }
 
 /// The texels of a software texture, and where each mip level begins. A texture with several samples for each texel

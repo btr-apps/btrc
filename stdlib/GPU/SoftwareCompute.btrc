@@ -406,8 +406,9 @@ public class SoftwareResourceTable {
 /// Preallocated reusable compute invocation context passed to pure-btrc compute callables.
 public class SoftwareComputeContext {
 	SoftwareResourceTable resources;
-	MemoryRange<f32> sharedF32;
-	MemoryRange<u32> sharedU32;
+	/// The memory that the invocations of a workgroup share. It's 0 when a workgroup begins.
+	public MemoryRange<f32> sharedFloatTile;
+	public MemoryRange<u32> sharedUintTile;
 	i32 gIdX = 0;
 	i32 gIdY = 0;
 	i32 gIdZ = 0;
@@ -426,8 +427,8 @@ public class SoftwareComputeContext {
 
 	SoftwareComputeContext(SoftwareResourceTable resources) {
 		self.resources = resources;
-		self.sharedF32 = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
-		self.sharedU32 = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
+		self.sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
+		self.sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
 	}
 
 	@inline @realtime @range(min = 0) public i32 globalIdX { get => clampMin0I32(self.gIdX); }
@@ -445,8 +446,6 @@ public class SoftwareComputeContext {
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsX { get => clampMin1I32(self.numWgX); }
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsY { get => clampMin1I32(self.numWgY); }
 	@inline @realtime @range(min = 1) public i32 numWorkgroupsZ { get => clampMin1I32(self.numWgZ); }
-	@inline @realtime public MemoryRange<f32> sharedFloatTile { get => self.sharedF32; }
-	@inline @realtime public MemoryRange<u32> sharedUintTile { get => self.sharedU32; }
 
 	public i64 bufferByteLength(i32 slot) {
 		return self.resources.bufferByteLength(slot);
@@ -581,8 +580,8 @@ class SoftwareComputeRunner {
 				c.wgIdY = gy;
 				for (i32 gx = 0; gx < groupsX; gx += 1) {
 					c.wgIdX = gx;
-					c.sharedF32.fill(0.0);
-					c.sharedU32.fill(0);
+					c.sharedFloatTile.fill(0.0);
+					c.sharedUintTile.fill(0);
 					for (i32 lz = 0; lz < pipe.workgroupZ; lz += 1) {
 						c.lIdZ = lz;
 						c.gIdZ = gz * pipe.workgroupZ + lz;

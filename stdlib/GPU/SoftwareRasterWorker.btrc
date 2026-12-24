@@ -405,7 +405,7 @@ class SoftwareRasterWorker {
 		SoftwareFragmentInput input = self.input;
 		input.second = f32(shape.secondOverW.value(atX, atY) / overW);
 		input.third = f32(shape.thirdOverW.value(atX, atY) / overW);
-		input.coord = f32x4(f32(x) + 0.5, f32(y) + 0.5, self.depthAt(shape, atX, atY), f32(overW));
+		input.fragCoord = f32x4(f32(x) + 0.5, f32(y) + 0.5, self.depthAt(shape, atX, atY), f32(overW));
 	}
 
 	/// Runs the shader for the pixel at place `i` of the row's list, and keeps its colors.
@@ -424,7 +424,7 @@ class SoftwareRasterWorker {
 			self.shade(pixel, shape, y, i);
 			return;
 		}
-		if (input.wasDiscarded) {
+		if (input.discarded) {
 			self.covers[i] = 0;
 			return;
 		}

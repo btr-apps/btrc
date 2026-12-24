@@ -229,75 +229,67 @@ f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	return (allowRestart && raw16 == SW_RESTART_U16) ? (true, 0) : (false, i64(raw16) + i64(baseVertex));
 }
 
+/// Where one vertex attribute of a draw is. Without a buffer it's 0.
+struct SoftwareAttributeSource {
+	SoftwareBufferData? buffer;
+	i64 first;
+	i64 stride;
+	/// The instances that share one element, or 0 for an element for each vertex.
+	i64 step;
+	i64 location;
+	VertexFormat format;
+}
+
 /// Where a draw's vertex attributes are. Looked up once for each draw, so that a vertex only reads bytes.
 class SoftwareVertexFetch {
-	Vector<SoftwareBufferData?> sources;
-	MemoryRange<i64> firsts;
-	MemoryRange<i64> strides;
-	/// The instances that share one element, or 0 for an element for each vertex.
-	MemoryRange<i64> steps;
-	Vector<VertexAttributeDesc> attributes;
-	i64 count = 0;
+	Vector<SoftwareAttributeSource> sources;
 
 	SoftwareVertexFetch(i64 mostAttributes) {
-		Vector<SoftwareBufferData?> none = Vector<SoftwareBufferData?>(mostAttributes);
-		for (i64 i = 0; i < mostAttributes; i += 1) {
-			none.push(null);
-		}
-		self.sources = none;
-		self.firsts = MemoryRange.allocate<i64>(mostAttributes);
-		self.strides = MemoryRange.allocate<i64>(mostAttributes);
-		self.steps = MemoryRange.allocate<i64>(mostAttributes);
-		self.attributes = Vector<VertexAttributeDesc>();
+		self.sources = Vector<SoftwareAttributeSource>(mostAttributes);
 	}
 
 	/// Finds the buffers of the pipeline's attributes.
 	void prepare(RenderPipelineDesc desc, Map<i64, SoftwareBufferData> buffers, MemoryRange<i64> boundIds, MemoryRange<i64> boundOffsets) {
-		self.attributes = desc.vertexAttributes;
-		self.count = Math.min(self.attributes.length, self.sources.length);
-		for (i64 i = 0; i < self.count; i += 1) {
-			VertexAttributeDesc attribute = self.attributes[i];
+		self.sources.clear();
+		for attribute in desc.vertexAttributes {
 			i64 slot = i64(attribute.bufferSlot);
 			bool bound = slot >= 0 && slot < boundIds.length;
-			self.sources[i] = bound ? buffers[boundIds[slot]] : null;
-			self.firsts[i] = (bound ? boundOffsets[slot] : 0) + i64(attribute.offset);
-			self.strides[i] = 0;
-			self.steps[i] = 0;
+			i64 stride = 0;
+			i64 step = 0;
 			for layout in desc.vertexLayouts {
 				if (i64(layout.bufferSlot) == slot) {
-					self.strides[i] = i64(layout.stride);
-					self.steps[i] = layout.stepMode == VertexStepMode.PerInstance ? i64(layout.stepRate) : 0;
+					stride = i64(layout.stride);
+					step = layout.stepMode == VertexStepMode.PerInstance ? i64(layout.stepRate) : 0;
 					break;
 				}
 			}
+			self.sources.push(SoftwareAttributeSource(bound ? buffers[boundIds[slot]] : null, (bound ? boundOffsets[slot] : 0) + i64(attribute.offset), stride, step, i64(attribute.location), attribute.format));
 		}
 	}
 
 	/// Reads the attributes of a vertex into `floats` and, where a format holds whole numbers, `bits`. An attribute
 	/// that lies outside its buffer is 0.
 	void read(MemoryRange<f32x4> floats, MemoryRange<u32x4> bits, i64 vertex, i64 instance, i64 firstInstance) {
-		for (i64 i = 0; i < self.count; i += 1) {
-			VertexAttributeDesc attribute = self.attributes[i];
-			i64 at = i64(attribute.location);
+		for source in self.sources {
+			i64 at = source.location;
 			if (at < 0 || at >= floats.length || at >= bits.length) {
 				continue;
 			}
 			floats[at] = f32x4(0.0);
 			bits[at] = u32x4(0);
-			SoftwareBufferData? source = self.sources[i];
-			i64 element = self.steps[i] > 0 ? firstInstance + instance / self.steps[i] : vertex;
-			i64 stride = self.strides[i];
-			if (source == null || element < 0 || (stride > 0 && element > (I64_MAX - self.firsts[i]) / stride)) {
+			SoftwareBufferData? buffer = source.buffer;
+			i64 element = source.step > 0 ? firstInstance + instance / source.step : vertex;
+			if (buffer == null || element < 0 || (source.stride > 0 && element > (I64_MAX - source.first) / source.stride)) {
 				continue;
 			}
-			i64 off = self.firsts[i] + element * stride;
-			if (off < 0 || off > source.bytes.length - i64(vertexFormatByteSize(attribute.format))) {
+			i64 off = source.first + element * source.stride;
+			if (off < 0 || off > buffer.bytes.length - i64(vertexFormatByteSize(source.format))) {
 				continue;
 			}
-			floats[at] = decodeVertexAttribute(source.bytes, off, attribute.format);
-			var (whole, _) = integerAttribute(attribute.format);
+			floats[at] = decodeVertexAttribute(buffer.bytes, off, source.format);
+			var (whole, _) = integerAttribute(source.format);
 			if (whole) {
-				bits[at] = decodeIntegerAttribute(source.bytes, off, attribute.format);
+				bits[at] = decodeIntegerAttribute(buffer.bytes, off, source.format);
 			}
 		}
 	}
