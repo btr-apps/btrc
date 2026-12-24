@@ -522,6 +522,27 @@ class WhatTheCompilerSees(Interop):
             "cannot classify parameter 'who' of 'find'", 'symbols = ["find"]\n',
             "enum who { SELF = 0, CHILDREN = -1 };\nstatic inline void find(enum who *who) { *who = SELF; }\n")
 
+    # Today the whole enum is lost: FIRST isn't found, because LAST doesn't fit in an int.
+    @unittest.expectedFailure
+    def test_a_cast_wraps_a_value_that_the_type_cannot_hold(self):
+        self.prints(
+            ["1 -2147483648 -2005270527 true"], 'symbols = ["FIRST", "LAST", "FAILED", "same"]\n',
+            "#pragma GCC system_header\n#include <stdint.h>\n#include <stdbool.h>\n"
+            "typedef enum { FIRST = 0x1, LAST = (int)0x80000000 } kind;\n#define FAILED ((int)0x887A0001L)\n"
+            "static inline bool same(int32_t first, int32_t last, int32_t failed) {\n"
+            "    return first == FIRST && last == LAST && failed == FAILED;\n}\n",
+            "void main() {\n\ti32 first = i32(FIRST());\n\ti32 last = i32(LAST());\n\ti32 failed = i32(FAILED());\n"
+            '\tConsole.print(f"{first} {last} {failed} {same(first, last, failed)}");\n}\n')
+
+    # Today both branches are read and the last one counts: `count` is an i8 in btrc and an int64_t in C.
+    @unittest.expectedFailure
+    def test_the_branch_of_a_condition_is_the_one_the_compiler_takes(self):
+        self.prints(
+            ["300"], 'symbols = ["next"]\n',
+            "#include <stdint.h>\n#if !defined(NARROW)\ntypedef int64_t count;\n#else\ntypedef int8_t count;\n#endif\n"
+            "static inline count next(count from) { return from + 1; }\n",
+            'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
     def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
         self.prints(
