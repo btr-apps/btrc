@@ -558,10 +558,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "(" * 1500 + "1" + ")" * 1500 + "\nint x;\n#endif\n",
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
-            t0 = time.monotonic()
+            t0 = time.process_time()
             r = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
             r.read_text(src)
-            self.assertLess(time.monotonic() - t0, 0.5, src[:40])
+            self.assertLess(time.process_time() - t0, 0.5, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
@@ -761,10 +761,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                        for t in range(1600)), ("E_1599", "1")),
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
-            t0 = time.monotonic()
+            t0 = time.process_time()
             r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
             r.read_text(src)
-            self.assertLess(time.monotonic() - t0, 0.5, label)
+            self.assertLess(time.process_time() - t0, 0.5, label)
             self.assertEqual(len(r._pending), 0, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
