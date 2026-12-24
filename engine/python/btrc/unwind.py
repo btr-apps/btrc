@@ -152,20 +152,28 @@ class Control:
         if target is not None:
             lines = self.cleanup_lines(target["scopes"], target["stmts"], consume)
             return [self.fill(h_emit.named["unwindGoto"], cleanup=lines, expr=target["catch_label"])]
-        lines = self.cleanup_lines(0, 0, consume)
-        if self.return_type is None:
-            return [self.fill(h_emit.named["unwindVoid"], cleanup=lines)]
-        return [self.fill(h_emit.named["unwindReturn"], cleanup=lines, ret=self.type(self.return_type, None))]
+        self.fails = True
+        way, void = "fail" if self.failing else "unwind", self.return_type is None
+        return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
+            self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
 
-    def hoist_call(self, core: Core, text: str) -> tuple[str, int, str]:
-        """Hoists a potentially-throwing call into `before` with an error check and RC release."""
-        self.temporaries += 1
-        num, h_emit = str(self.temporaries), self.handler_emit()
+    def hoist_call(self, core: Core, text: str, flag: str) -> tuple[str, int, str]:
+        """Puts a call that may throw before its statement, with a test of whether it did: of its own flag,
+        which has the number `flag`, or of the thread's error, unless the function's own declaration
+        in the target says that its code never throws."""
+        self.temporaries += not flag
+        num, h_emit = flag or str(self.temporaries), self.handler_emit()
         self.includes.update(h_emit.includes)
-        void = core.type is None or self.types[core.type].void
-        r_ty = "" if void else self.type(core.type, None)
+        void, function = core.type is None or self.types[core.type].void, releases.called(core)
+        known = function and not core.feature.default_argument and not any(function.get(each) for each in (
+            "virtual", "abstract", "overrides", "inline", "constructor", "names"))
+        name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
+            core.feature.parameters, core.values) if known and v is function), "")
+        check = self.fill(h_emit.named["flagged" if flag else "known" if name else "failed"], n=num, expr=name)
         self.statements[-1][0].append(self.fill(
-            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, ret=r_ty, unwind=self.unwind(False)))
+            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, check=check,
+            ret="" if void else self.type(core.type, None), unwind=self.unwind(False),
+            before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
         return self.hoisted_value(core, h_emit, n=num)
 
     def hoisted_value(self, core: Core, emit: Emit, types: dict | None = None, **values) -> tuple[str, int, str]:

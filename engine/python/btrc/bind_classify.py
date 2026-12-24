@@ -44,7 +44,6 @@ class Classifier:
                              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
                              bool(h.get("abiType") or h.get("_synthetic")), h.get("noTag", "").startswith("t"),
                              h.get("recTag", "")) for h in conv.handles]
-        self._blocking_kinds = frozenset(s.strip() for s in surface.part("host", "blockingKinds").split(",") if s)
         self._infallible = self._rule_words("infallible", "symbols", False)
         self._out_names = self._rule_words("out_name", "names", True)
         self._len_names = self._rule_words("buffer_pair", "lenNames", True)
@@ -173,7 +172,7 @@ class Classifier:
             fn.name if fn.name in self.overrides else "")), {})
         if ov_key:
             self._used_ov.add(ov_key)
-            if (oerr := br.validate_override(sym_key, ov, self._blocking_kinds)) is not None:
+            if (oerr := br.validate_override(sym_key, ov, self.surf)) is not None:
                 raise self._err(oerr)
         if fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"):
             raise self._err(f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
@@ -186,8 +185,9 @@ class Classifier:
         by_name = {**{f"arg{j}": j for j in range(len(raw_params))},
                    **{pnames[j]: j for j in range(len(raw_params))},
                    **{q.name: j for j, q in enumerate(raw_params) if q.name}}
+        left_out = {by_name.get(k) for k, v in p_ov.items() if v == self.surf.part("host", "leftOut")}
         for i, p in enumerate(raw_params):
-            if p.type.sal_count and p.type.sal_count in by_name:
+            if p.type.sal_count and p.type.sal_count in by_name and i not in left_out:
                 lidx = by_name[p.type.sal_count]
                 if lidx == i or lidx in skip or not self._int_len_type(raw_params[lidx]):
                     raise self._err(f"invalid SAL length parameter '{p.type.sal_count}' in '{sym_key}'")
@@ -202,6 +202,9 @@ class Classifier:
             if okey := next((k for k in (p.name, pname, f"arg{i}") if k in p_ov), ""):
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
+            if i in left_out:
+                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i))
+                continue
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):
                 params.append(bv.classify_callback_fn(self, pname, fn_c_type or p.type.raw, po[12:], sym_key, i))

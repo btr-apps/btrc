@@ -15,6 +15,7 @@ The code generator does three things itself, so that no template has to:
                   slots are all empty is left out
 """
 
+import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, ownership
@@ -23,7 +24,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, is_weak_expr, owns, runs_functions
+from .releases import called as called_function, calls, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -47,16 +48,51 @@ class Writer(Control):
                  own: dict | None = None):
         self.target, self.types, self.enclosing = target, types, enclosing
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
-        self.counts, self.includes, self.uses, self.scopes = {}, set(), set(), []
-        self.statements, self.loops, self.needs, self.entries = [([], [])], [(0, 0, False)], {}, {}
-        self.temporaries, self.released, self.item_number, self.return_type = 0, False, "", None
-        self.hoisted, self.handlers = set(), []
-        self.preconditions, self.postconditions, self.pre_done = [], [], False
-        self.pending_locals, self.defer_locals, self.closures = [], False, []
-        self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
-        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_entered = [], {}, [], [], False
-        self.in_inline, self.in_weak, self.own, self.placed = False, False, own or {}, True
+        self.includes, self.uses, self.needs, self.entries = set(), set(), {}, {}
+        self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
+        self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
+        self.fails = False
+        self.begin()
+
+    def begin(self) -> None:
+        """Starts a function, which has its own names, scopes, handlers and contracts."""
+        self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
+        self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, set(), []
+        self.preconditions, self.postconditions, self.pre_done = [], [], False
+        self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
+        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
+        self.fn_entered, self.failing = False, False
+
+    @contextlib.contextmanager
+    def within(self, core: Core, name: str | None = None):
+        """What a node or its named template sets while it is written is as it was before when it ends."""
+        saved = (self.return_type, self.fn_params, self.in_weak, self.fn_entered, self.in_inline, self.failing,
+                 self.scopes, self.current_word, self.struct_info, self.saved_emitted, self.defer_locals,
+                 self.item_number)
+        self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
+        self.current_word, self.struct_info = core.word, layout.struct_info_for(self, core)
+        own = {}
+        if core.values and "Function" in core.feature.declares and any(p.has("body") for p in core.feature.parameters):
+            own, self.saved_emitted = {p: p.emitted for p in self.fn_params}, {}
+        try:
+            yield
+        finally:
+            for p, old in own.items():
+                p.emitted = old
+                self.boxed_active.discard(p)
+            (self.return_type, self.fn_params, self.in_weak, self.fn_entered, self.in_inline, self.failing,
+             self.scopes, self.current_word, self.struct_info, self.saved_emitted, self.defer_locals,
+             self.item_number) = saved
+
+    def nested(self) -> "Writer":
+        """The writer of a closure, which is a function of its own in the same declaration."""
+        inner = Writer(self.target, self.types, self.enclosing, self.borrowed_locals, self.emit_lines, self.profile_tpl,
+                       self.own)
+        inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
+        inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
+        inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
+        return inner
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -71,14 +107,9 @@ class Writer(Control):
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
-        self.temporaries, self.pre_done = 0, False
-        self.hoisted.clear()
-        self.boxed_active.clear()
         sections = {}
         for name in self.target.sections:
-            self.counts.clear()
-            self.fn_hooks.clear()
-            self.fn_leave.clear()
+            self.begin()
             sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
@@ -97,24 +128,19 @@ class Writer(Control):
             return ""
         self.queue_hooks(core)
         emit = self.target.emit(core, self.types)
+        if name.startswith("inline") and self.target.language.error_effect not in self.own.get("forbids", ()):
+            name = name.replace("inline", "failing") if name.replace("inline", "failing") in emit.named else name
         template, main = emit.named.get(name), emit.template
         if template is not None:
-            saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
-            saved_hooks = (self.fn_entered, self.in_inline, self.current_word, self.struct_info)
-            self.current_word, self.struct_info, saved_emitted = core.word, layout.struct_info_for(self, core), {}
-            try:
+            with self.within(core, name):
                 if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
                     return boxed
                 self.includes.update(emit.includes)
                 if core.values is None:  # the type's own code uses this member
                     self.uses.add(core.use)
-                self.in_inline = self.in_inline or name == "inlineHelpers"
-                if feature.weak:
-                    self.in_weak = True
-                is_fn = bool(core.values and "Function" in feature.declares
-                             and any(p.has("body") for p in feature.parameters))
-                self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
-                saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
+                self.failing = self.failing or name == "failingHelpers"
+                self.in_inline = self.in_inline or self.failing or name == "inlineHelpers"
+                self.in_weak = self.in_weak or feature.weak
                 clean_key = f"{name}Cleanup" if f"{name}Cleanup" in emit.named else "cleanup"
                 if (not feature.exits and name != "cleanup" and (clean_key in emit.named or len(self.statements) == 1)
                         and any(feature.parameters[i].takes == "value" for s in template.slots
@@ -132,12 +158,6 @@ class Writer(Control):
                                        if (s.name, s.named, s.prefix, s.separator) in filled else self.slot(core, s)[0])
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return layout.padded_field_text(self, core, text, name) if name in ("paddedField", "padDecl") else text
-            finally:
-                for p, old in saved_emitted.items():
-                    p.emitted = old
-                    self.boxed_active.discard(p)
-                self.return_type, self.fn_params, self.in_weak = saved_ret, saved_params, saved_weak
-                self.fn_entered, self.in_inline, self.current_word, self.struct_info = saved_hooks
         if name == "init":
             return layout.emit_init(self, core)
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
@@ -172,6 +192,9 @@ class Writer(Control):
         template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
         if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
             template = emit.named["calling"]
+        throws, function = self.throws(core), called_function(core)
+        if flags := throws and "failing" in emit.named and function.get("inline") and not function.get("virtual"):
+            template = emit.named["failing"]
         cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         self.queue_hooks(core)
@@ -190,66 +213,42 @@ class Writer(Control):
                                       if isinstance(t, str) and (d := self.value_dep(t))}))
             emit_meta = ("", emit_deps) if emit_deps else None
             saved_lines, self.emit_lines = self.emit_lines, False
-            try:
-                for name, needed in emit.needs:
-                    self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
-            finally:
-                self.emit_lines = saved_lines
-        prev_item = self.item_number
-        if emit.mutating:
-            self.temporaries += 1
-            self.item_number = str(self.temporaries)
-        for index, around in emit.around:  # a line before the statement that the node is in, or one after it
-            self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
-        if core.feature.exits:
-            if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
-                return left
-            err = self.target.language.error_effect
-            if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
-                    and (ret := self.emit_return(core, emit)) is not None):
-                return ret
-        if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
-            filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-            text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
-                                else self.slot(core, s)[0])
-            if self.released:
-                return text, 0, ""
-            return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
-        if template.passthrough:
-            return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
-        saved_ret, saved_params, prev_saved, prev_si = (
-            self.return_type, self.fn_params, self.saved_emitted, self.struct_info)
-        self.struct_info = layout.struct_info_for(self, core)
-        is_fn = bool(core.values and "Function" in core.feature.declares
-                     and any(p.has("body") for p in core.feature.parameters))
-        self.return_type = self.body_return_type(core)
-        self.fn_params = self.declared_params(core)
-        saved_emitted: dict[Local, str] = {}
-        if is_fn:
-            self.saved_emitted = saved_emitted
-        ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
-        scoped = (core.feature.scoped and bool(self.scopes)) or ctor_box
-        prev_defer = self.defer_locals
-        if core.feature.kind != VALUE:
-            self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
-        if scoped:
-            self.scopes.append([])
-        try:
+            for name, needed in emit.needs:
+                self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
+            self.emit_lines = saved_lines
+        with self.within(core):
+            if emit.mutating or flags:
+                self.temporaries += 1
+                self.item_number = str(self.temporaries)
+            for index, around in emit.around:  # a line before the statement that the node is in, or one after it
+                self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
+            if core.feature.exits:
+                if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
+                    return left
+                err = self.target.language.error_effect
+                if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
+                        and (ret := self.emit_return(core, emit)) is not None):
+                    return ret
+            if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
+                filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+                text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
+                                    else self.slot(core, s)[0])
+                if self.released:
+                    return text, 0, ""
+                return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
+            if template.passthrough:
+                return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
+            ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
+            if core.feature.kind != VALUE:
+                self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
+            if core.feature.scoped and self.scopes or ctor_box:
+                self.scopes = [*self.scopes, []]
             text = template.fill(lambda slot: self.slot(core, slot)[0])
             if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
-            if self.throws(core):
-                return self.hoist_call(core, text)
+            if throws:
+                return self.hoist_call(core, text, self.item_number if flags else "")
             return text, template.precedence, template.operator
-        finally:
-            for p, old in saved_emitted.items():
-                p.emitted = old
-                self.boxed_active.discard(p)
-            self.return_type, self.fn_params, self.defer_locals, self.saved_emitted, self.struct_info = (
-                saved_ret, saved_params, prev_defer, prev_saved, prev_si)
-            self.item_number = prev_item
-            if scoped:
-                self.scopes.pop()
 
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
         """What goes in one slot of a node's template."""
@@ -271,6 +270,9 @@ class Writer(Control):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
+            if slot.name == "check":  # new code can take the function's place while a live build runs
+                named = self.handler_emit().named
+                return self.fill(named["failed" if self.fails or self.profile_tpl else "never"]), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []

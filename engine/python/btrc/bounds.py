@@ -8,11 +8,12 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, ownership
 from .flow_analysis import ends, every, variable
+from .inequalities import Env, join
 from .inference import Core
 from .intervals import (
-    Env, assigned_locals, call_parts, changes, checked_index, const_int, drop_local, drop_matching, eval_cond,
-    eval_iv, expr_key, guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
-    type_iv, unwrap_expr,
+    among, assigned_fields, assigned_locals, call_parts, changes, eval_iv, expr_key, forget, form,
+    getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
+    unwrap_expr,
 )
 from .releases import runs_code
 from .rules import returns, within
@@ -34,26 +35,54 @@ def matching_fast_path(owner_t: UserType | None, fn: dict, fast_n: str) -> dict 
     return None
 
 
-def is_unit_step(loc: Local, loop_node: Core, delta: int, checker, nodes: list[Core]) -> bool:
-    """True iff `loc` is assigned exactly once in `loop_node`, not inside a nested loop, by `loc +/- 1`."""
-    count = 0
-    want = "plus" if delta > 0 else "minus"
-    for n in nodes:
+def steps(loc: Local, loop_node: Core, env: Env, checker) -> list[tuple[int, int]]:
+    """The least and the most that each assignment to a variable in a loop adds to it. Empty if one does
+    anything else, or can run more than once in a round."""
+    found = []
+    for n in every(loop_node):
         if n is not loop_node and n.feature.loops and loc in assigned_locals(n):
-            return False
-        if n.feature.assigns and variable(n.values[n.feature.assigns[0][0]], True) is loc:
-            v_i = n.feature.assigns[0][1]
-            if v_i is None or (rhs := unwrap_expr(n.values[v_i])).feature.bounds != want:
-                return False
-            if variable(rhs.values[0]) is not loc or const_int(checker, rhs.values[1]) != abs(delta):
-                return False
-            count += 1
-    return count == 1
+            return []
+        for place, value in n.feature.assigns:
+            if n.values[place] is loc:
+                return []
+            if variable(n.values[place], True) is loc:
+                rhs = unwrap_expr(n.values[value]) if value is not None else n
+                if rhs.feature.bounds not in ("plus", "minus") or variable(unwrap_expr(rhs.values[0])) is not loc:
+                    return []
+                low, high = eval_iv(rhs.values[1], env, checker)
+                found.append((low, high) if rhs.feature.bounds == "plus" else (-high, -low))
+    return found
+
+
+def loop_range(loc: Local, loop_node: Core, cond: Core, start: Env, env: Env, checker) -> tuple | None:
+    """For a variable that a loop only makes higher (1), or only lower (-1), and that can't wrap around:
+    which of them, its range at the start of every round, and what it is a multiple of steps away from,
+    with the step. `env` has what holds in every round without it."""
+    if (limits := type_iv(checker, loc.type)) is None or loc in assigned_locals(cond):
+        return None
+    start.types[loc] = limits
+    moves, first = steps(loc, loop_node, env, checker), start.range((loc,))
+    least, most = sum(min(low, 0) for low, _ in moves), sum(max(high, 0) for _, high in moves)
+    way = 1 if least >= 0 else -1 if most <= 0 else 0
+    if not moves or not way:
+        return None
+
+    def after(limit: int) -> int:
+        """How far a round gets that starts no further than `limit`."""
+        env.iv[loc] = (first[0], limit) if way > 0 else (limit, first[1])
+        return refine(env, cond, True, checker).range((loc,))[way > 0] + (most if way > 0 else least)
+
+    near = after(limits[way > 0] // 2)
+    for limit in (max(first[1], near) if way > 0 else min(first[0], near), limits[way > 0]):
+        if (limit - after(limit)) * way >= 0:
+            step = moves[0][0] if len(moves) == 1 and moves[0][0] == moves[0][1] and first[0] == first[1] else 0
+            return way, env.iv[loc], first[0], abs(step) or 1
+    return None
 
 
 def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, checker) -> dict:
     """Replaces a virtual interface call with its unconstrained `@inline` concrete method when known."""
-    if not fn.get("virtual") or (rl := recv_local(recv)) is None or rl not in env.concrete:
+    if not fn.get("virtual") or not isinstance(rl := expr_key(recv, checker), Local) or rl not in env.concrete:
         return fn
     ct = checker.types.get(env.concrete[rl])
     ifc = checker.types.get(rl.type)
@@ -70,39 +99,27 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
 def apply_assigns(node: Core, cur: Env, checker) -> None:
     """Updates `cur` for every variable declaration, reassignment, or field write on `node`."""
     for p_i, v_i in node.feature.assigns:
-        lhs = node.values[p_i]
-        if (loc := lhs if isinstance(lhs, Local) else variable(lhs, True)) is None:
-            if (root := layout.root_value_local(checker.types, lhs)) is not None:
-                drop_local(cur, root)
-        if loc is not None and loc.module is None and not loc.boxed:
-            rhs = node.values[v_i] if v_i is not None and isinstance(node.values[v_i], Core) else None
-            rhs_iv = eval_iv(rhs, cur, checker) if rhs is not None else None
-            rhs_k = expr_key(rhs) if rhs is not None else None
-            in_r = unwrap_expr(rhs) if rhs is not None else None
-            lt_rhs = None
-            if (in_r is not None and in_r.feature.bounds == "minus"
-                    and (yk := expr_key(in_r.values[0])) is not None and yk is not loc
-                    and (dk := const_int(checker, in_r.values[1])) is not None and dk >= 1):
-                y_iv = eval_iv(in_r.values[0], cur, checker)
-                rt_iv = type_iv(checker, in_r.type)
-                if y_iv is not None and rt_iv is not None and y_iv[0] - dk >= rt_iv[0] and y_iv[1] - dk <= rt_iv[1]:
-                    lt_rhs = yk
-            ct_r = checker.types.get(in_r.type) if in_r is not None and in_r.type and in_r.type != loc.type else None
-            concrete = in_r.type if isinstance(ct_r, UserType) and ct_r.heap else None
-            if concrete is None and isinstance(rhs_k, Local) and rhs_k in cur.concrete and loc.type == rhs_k.type:
-                concrete = cur.concrete[rhs_k]
-            drop_local(cur, loc)
-            if rhs_iv is not None:
-                cur.iv[loc] = rhs_iv
-            if rhs_k is not None and rhs_k is not loc:
-                cur.alias[loc] = rhs_k
-            if lt_rhs is not None:
-                cur.lt |= {(loc, lt_rhs), *({(loc, cur.alias[lt_rhs])}
-                                            if lt_rhs in cur.alias and cur.alias[lt_rhs] is not loc else ())}
-            if concrete is not None:
-                cur.concrete[loc] = concrete
-    if may_mutate_props(node, checker):
-        drop_matching(cur, lambda k: isinstance(k, tuple))
+        place, rhs = node.values[p_i], node.values[v_i] if v_i is not None else None
+        loc = place if isinstance(place, Local) else (
+            variable(place, True) or layout.root_value_local(checker.types, place))
+        view = settled(cur, node.values, checker)
+        key, concrete = expr_key(place, checker), None
+        if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
+            key = None  # the object that had the field may be another by now
+        value = form(rhs, view, checker)
+        if key is not None and value is not None:
+            cur.types[key] = type_iv(checker, place.type)
+        if key is loc is not None and isinstance(rhs, Core) and rhs.type:
+            in_r = unwrap_expr(rhs)
+            made = checker.types.get(in_r.type) if in_r.type != loc.type else None
+            concrete = in_r.type if isinstance(made, UserType) and made.heap else (
+                cur.concrete.get(expr_key(rhs, checker)) if in_r.type == loc.type else None)
+        cur.assign(key, None if key is None else value,
+                   among(assigned_fields(node, checker)) if loc is None else rooted(loc))
+        if concrete is not None:
+            cur.concrete[loc] = concrete
+    if assigned_fields(node, checker) is None or may_mutate_props(node, checker):
+        forget(cur, None)
 
 
 def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
@@ -123,7 +140,7 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
             if t_iv is None or lo < t_iv[0] or top > t_iv[1] or lo > top:
                 raise CheckError(word, "E0142", f"invalid range for {desc}")
             if loc is not None:
-                env.iv[loc] = (lo, top)
+                env.iv[loc] = lo, top
     if (rr := own.get("result_range")) is not None:
         t_iv = type_iv(checker, checker.result)
         if t_iv is None or rr[0] < t_iv[0] or rr[0] > t_iv[1]:
@@ -161,7 +178,8 @@ def check(checker, declaration: Core) -> None:
             return
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
-            sub = Env({c: cur.iv[c] for c in node.closure.get("captures", ()) if not c.boxed and c in cur.iv})
+            sub, captures = cur.copy(), node.closure.get("captures", ())
+            sub.drop(lambda each: each not in captures or each.boxed)
             walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
             return
         if feat.callable in ("reference", "bound"):
@@ -185,78 +203,53 @@ def check(checker, declaration: Core) -> None:
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
                         for loc in assigned_locals(sub_node, checker.types):
-                            drop_local(cur, loc)
-                        if changes(sub_node, checker):
-                            drop_matching(cur, lambda k: isinstance(k, tuple))
+                            cur.drop(rooted(loc))
+                        forget(cur, changes(sub_node, checker))
             return
-        for i, v in enumerate(node.values):
-            if feat is checker.language.temporary and i == len(node.values) - 1:
-                apply_assigns(node, cur, checker)  # its result reads the variable
+        for v in node.values:
             if isinstance(v, (Core, list)):
                 walk_expr(v, cur)
-        if feat.otherwise and not node.checked:
+        if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable == "apply":
-            drop_matching(cur, lambda k: isinstance(k, tuple))
+            forget(cur, None)
         elif (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
             ml = recv if isinstance(recv, Local) else layout.root_value_local(checker.types, recv)
             if fn.get("mutating") and ml is not None:
-                drop_local(cur, ml)
+                cur.drop(rooted(ml))
+            view = settled(cur, node.values, checker)
             for r_idx, lo, hi in fn.get("param_ranges", ()):
-                if r_idx < len(args) and ((a_iv := eval_iv(args[r_idx], cur, checker)) is None
+                if r_idx < len(args) and ((a_iv := eval_iv(args[r_idx], view, checker)) is None
                                           or a_iv[0] < lo or (hi is not None and a_iv[1] > hi)):
                     bound_s = f"[{lo}, {hi}]" if hi is not None else f">= {lo}"
                     raise CheckError(args[r_idx].word, "E0142", f"argument isn't proven {bound_s}")
-            orig_proven, checked = fn.get("proven", ()), None
+            orig_proven = fn.get("proven", ())
             if orig_proven and not fn.get("virtual"):
-                owner_name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}"
-                owner_t = checker.types.generic.get(owner_name) or checker.types.get(owner_name)
+                owner_t = owner(checker.types, fn)
                 for kind, bound_n, fast_n in orig_proven:
-                    ok = (((rl := recv_local(recv)) is not None and bool(args)
-                           and (a_iv := eval_iv(args[0], cur, checker)) is not None and a_iv[0] >= 0
-                           and proves_lt(args[0], ("prop", rl, bound_n), cur, checker)) if kind == "index"
-                          else (len(args) >= 2 and not_eq(args[1], 0, cur, checker)
-                                and (kind != "safeDiv" or not_eq(args[1], -1, cur, checker))))
+                    ok = (((base := expr_key(recv, checker)) is not None and bool(args)
+                           and (a_iv := eval_iv(args[0], view, checker)) is not None and a_iv[0] >= 0
+                           and proves_lt(args[0], getter_key(checker.types, fn, base, bound_n), view, checker))
+                          if kind == "index"
+                          else (len(args) >= 2 and not_eq(args[1], 0, view, checker)
+                                and (kind != "safeDiv" or not_eq(args[1], -1, view, checker))))
                     cand = matching_fast_path(owner_t, fn, fast_n) if ok else None
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-                    if kind == "index" and rl is not None and args and owner_t and owner_t.shape.get("native"):
-                        checked = args[0], ("prop", rl, bound_n)
             if may_mutate_props(node, checker, orig_proven):
-                drop_matching(cur, lambda k: isinstance(k, tuple))
-            if checked is not None:
-                checked_index(cur, *checked, checker)
-        if feat.assigns and feat is not checker.language.temporary:
+                forget(cur, None)
+        if feat.assigns:
             apply_assigns(node, cur, checker)
 
     def walk_code(code, cur: Env, ret_min: int | None) -> Env:
         if isinstance(code, list):
-            out_items = []
-            changed = False
             for item in code:
-                if (isinstance(item, Core) and item.values is not None and item.feature.condition is not None
-                        and not item.feature.loops):
-                    cond = item.values[item.feature.order[item.feature.condition]]
-                    then_i, else_i = guards(item.feature)
-                    if then_i is not None and is_pure_expr(cond, checker) and (
-                            static := eval_cond(cond, cur, checker)) is not None:
-                        dead_i, live_i = (else_i, then_i) if static else (then_i, else_i)
-                        if dead_i is not None:
-                            changed = True
-                            if live_i is not None:
-                                live_v = item.values[live_i]
-                                cur = walk_code(live_v, cur, ret_min)
-                                out_items.extend(live_v if isinstance(live_v, list) else [live_v])
-                            continue
                 cur = walk_code(item, cur, ret_min)
                 if runs_code(checker.types, item):  # what the statement ends goes now
-                    drop_matching(cur, lambda k: isinstance(k, tuple))
-                out_items.append(item)
-            if changed:
-                code[:] = out_items
+                    forget(cur, None)
             return cur
         if not isinstance(code, Core) or code.values is None:
             return cur
@@ -273,8 +266,8 @@ def check(checker, declaration: Core) -> None:
                 part_locs = assigned_locals(part, checker.types)
                 for target_env in (cur, *(b_slot[b_start:b_fin] if idx == 2 and b_slot is not None and part else ())):
                     for loc in part_locs:
-                        drop_local(target_env, loc)
-                    drop_matching(target_env, lambda k: isinstance(k, tuple))
+                        target_env.drop(rooted(loc))
+                    forget(target_env, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
             if "loop" not in lv.words() and break_envs and break_envs[-1] is not None:
@@ -305,33 +298,27 @@ def check(checker, declaration: Core) -> None:
                 outs.append(cur.copy())
             if not outs:
                 return cur
-            merged = outs[0]
-            for nxt in outs[1:]:
-                merged = join_env(merged, nxt)
-            return merged
+            return join(outs)
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
-            all_n = every(code)
-            loop_env = cur.copy()
-            if changes(code, checker):
-                drop_matching(loop_env, lambda k: isinstance(k, tuple))
-            assigned = assigned_locals(code, checker.types)
+            loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)
+            forget(loop_env, changes(code, checker))
+            round_env = loop_env.copy()
             for loc in assigned:
-                old_iv = cur.iv.get(loc)
-                old_lt = {(a, b) for a, b in loop_env.lt if a is loc}
-                t_iv = type_iv(checker, loc.type)
-                drop_local(loop_env, loc)
-                if t_iv is None or cond is None:
-                    continue
-                inside = refine(Env(), cond, True, checker).iv.get(loc, t_iv)
-                if (old_iv and old_iv[0] >= 0 and inside[1] < t_iv[1]  # adding 1 doesn't pass its type's highest
-                        and is_unit_step(loc, code, 1, checker, all_n)):
-                    loop_env.iv[loc] = (old_iv[0], t_iv[1])
-                if t_iv[0] < 0 and old_lt and inside[0] >= 0 and is_unit_step(loc, code, -1, checker, all_n):
-                    loop_env.lt |= old_lt
+                round_env.drop(rooted(loc))
+            found = {loc: made for loc in {variable(each) for each in every(cond or [])} & assigned
+                     if (made := loop_range(loc, code, cond, cur, round_env.copy(), checker)) is not None}
+            for loc in assigned - found.keys():
+                loop_env.drop(rooted(loc))
+            loop_env.drop(lambda _: False, {loc: way for loc, (way, *_) in found.items()})
+            loop_env.iv.update((loc, ends) for loc, (_, ends, *_) in found.items())
             if cond is not None:
                 walk_expr(cond, loop_env)
             body_env = refine(loop_env, cond, True, checker) if cond is not None else loop_env.copy()
+            for loc, (way, _, first, step) in found.items():
+                low, high = body_env.range((loc,))
+                body_env.iv[loc] = ((low, high - (high - first) % step) if way > 0
+                                    else (low + (first - low) % step, high))
             break_envs.append(None)
             try:
                 for p, v in zip(feat.parameters, code.values):
@@ -345,24 +332,17 @@ def check(checker, declaration: Core) -> None:
         if feat.condition is not None:
             cond = code.values[feat.order[feat.condition]]
             walk_expr(cond, cur)
-            then_i, else_i = guards(feat)
-            if (static := eval_cond(cond, cur, checker)) is not None and then_i is not None:
-                dead, live = (else_i, then_i) if static else (then_i, else_i)
-                both_end = else_i is not None and ends(code.values[then_i], "any") and ends(code.values[else_i], "any")
-                if dead is not None and not both_end:
-                    old = code.values[dead]
-                    if isinstance(old, list):
-                        code.values[dead] = []
-                    elif isinstance(old, Core) and len(old.values or ()) == 1 and isinstance(old.values[0], list):
-                        code.values[dead] = Core(old.feature, [[]], code.word)
-                return walk_code(code.values[live], cur, ret_min) if live is not None else cur
-            t_in = refine(cur, cond, True, checker)
-            e_in = refine(cur, cond, False, checker)
-            t_env = walk_code(code.values[then_i], t_in, ret_min) if then_i is not None else t_in
-            e_env = walk_code(code.values[else_i], e_in, ret_min) if else_i is not None else e_in
-            t_e = then_i is not None and ends(code.values[then_i], "any")
-            e_e = else_i is not None and ends(code.values[else_i], "any")
-            return e_env if t_e and not e_e else (t_env if e_e and not t_e else join_env(t_env, e_env))
+            paths = [(i, refine(cur, cond, truth, checker)) for i, truth in zip(guards(feat), (True, False))]
+            taken = [path for path in paths if not path[1].impossible] or paths
+            for i, _ in paths if len(taken) == 1 and not all(
+                    i is not None and ends(code.values[i], "any") for i, _ in paths) else ():
+                old = code.values[i] if i not in (None, taken[0][0]) else None  # what never runs
+                if isinstance(old, list):
+                    code.values[i] = []
+                elif old is not None and len(old.values or ()) == 1 and isinstance(old.values[0], list):
+                    code.values[i] = Core(old.feature, [[]], code.word)
+            outs = [(i, env if i is None else walk_code(code.values[i], env, ret_min)) for i, env in taken]
+            return join([env for i, env in outs if i is None or not ends(code.values[i], "any")] or [outs[0][1]])
         for p, v in zip(feat.parameters, code.values):
             if p.takes == "value" and isinstance(v, Core):
                 walk_expr(v, cur)
@@ -381,5 +361,5 @@ def check(checker, declaration: Core) -> None:
         ownership.elide_box_struct(body, checker)
         walk_code(body, env, res_rng[0] if res_rng is not None else None)
     for node in every(declaration):
-        if node.feature.otherwise and not node.checked:  # outside a body: an initial value, or a parameter's default
+        if node.feature.otherwise:  # one outside a body: an initial value, or a parameter's default
             lengths.check_index(checker, node, Env())

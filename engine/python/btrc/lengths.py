@@ -2,6 +2,7 @@
 value whose type has its length, which is proven to be in range or checked."""
 
 from . import intervals
+from .inequalities import Env, number, only, plus
 from .inference import Core
 from .lexer import unescape
 from .parser import MANY
@@ -28,21 +29,24 @@ def count_of(core: Core, parameter: Parameter) -> Word:
     return Word(text, core.word.token, core.word.expansion)
 
 
-def check_index(checker, node: Core, env: intervals.Env) -> None:
+def check_index(checker, node: Core, env: Env) -> None:
     """Puts an index inside the feature that checks it, unless it is proven to be in range. A length that is
-    a type parameter can be any from 1."""
+    a type parameter can be any from 1. One that is never in range is an error where the code can run, but not in an
+    instance of a generic function, whose length its author doesn't know: there it raises an error when it runs."""
     at = [i for i, p in enumerate(node.feature.parameters) if p.takes == "value"][1]
+    settled, node.checked = node.checked or env.impossible, True
+    if settled:
+        return
     index, length = node.values[at], next(value.text for value in node.values if isinstance(value, Word))
-    size = int(length) if length.isdecimal() else 1
-    (low, high), key = intervals.eval_iv(index, env, checker), intervals.expr_key(index)
-    if high < 0 or (low >= size and length.isdecimal()):
+    env.types[length] = 1, 2**63 - 1
+    place = intervals.form(index, intervals.settled(env, index, checker), checker)
+    past = plus(place, number(int(length)) if length.isdecimal() else only(length), -1)
+    (low, high), beyond = env.ends(place), env.ends(past)
+    if (high < 0 or beyond[0] >= 0) and not checker.table.own.get("types"):
         raise CheckError(index.word, "E0142", f"index {high if high < 0 else low} is out of range for length "
                                              f"{checker.language.spell(length)}")
-    if low < 0 or (high >= size and not intervals.proves_lt(index, length, env, checker)):
+    if low < 0 or beyond[1] >= 0:
         made = Core(checker.language.by_name[node.feature.otherwise], [
             index, Word(length, node.word.token, node.word.expansion)], node.word)
         made.type = made.types[made.feature.result] = index.type
         node.values[at] = checker.commit(made)
-    if key is not None and length.isdecimal():  # the index is in range from here on
-        intervals.tighten(env, key, 0, size - 1, checker)
-    node.checked = True
