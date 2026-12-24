@@ -475,7 +475,8 @@ class Inference(TypeCode):
         if not word.text[0].isdecimal():
             return  # a length that is a type parameter: each instance of the generic function has its number
         value = number(word.text)
-        negative = core.feature.parameters[core.values.index(word)].has("negative")
+        negative = next(parameter for parameter, given in zip(core.feature.parameters, core.values)
+                        if given is word or isinstance(given, list) and word in given).has("negative")
         fits = type.lowest is not None and type.lowest <= (-value if negative else value) <= type.highest
         if isinstance(value, float):
             fits = fits and type.mantissa is not None
