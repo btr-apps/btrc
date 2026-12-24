@@ -568,6 +568,55 @@ class WhatTheCompilerSees(Interop):
                 "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
 
 
+class LeftOut(Interop):
+    """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
+
+    HEADER = (
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef void (*done_fn)(void *context, unsigned low, unsigned high);\n"
+        "typedef union { const int *number; const char *text; } either __attribute__((__transparent_union__));\n"
+        "struct unknown;\n"
+        "static inline int set_timer(int timer, const long long *due, int period, done_fn done, void *context,\n"
+        "                            int resume) {\n"
+        "    return timer + 2 * (due == 0) + 4 * (done == 0) + 8 * (context == 0) + 100 * period + 1000 * resume;\n}\n"
+        "static inline int take_all(const struct unknown *a, struct unknown **b, int (*c)(struct unknown *u, int n),\n"
+        "                           either d, const char e[4], const struct unknown *f) {\n"
+        "    return !a + !b + !c + !d.number + !e + !f;\n}\n"
+        "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
+        "int marked(int *_Nonnull a, int *b);\nint listed(int *a, int *b, int *c) __attribute__((__nonnull__(1, 3)));\n"
+        "__attribute__((nonnull)) int each(int *a);\n")
+
+    @staticmethod
+    def leave_out(symbol: str, *names: str) -> str:
+        pairs = ", ".join(f'{name} = "null"' for name in names)
+        return f'symbols = ["{symbol}"]\n[native.bindings.overrides.{symbol}]\nparameters = {{ {pairs} }}\n'
+
+    # Today "null" is an unknown value.
+    @unittest.expectedFailure
+    def test_c_gets_null(self):
+        more = self.leave_out("take_all", *"abcdef") + BINDING.replace("App.Raw", "App.Timer") + self.leave_out(
+            "set_timer", "due", "arg3", "context") + BINDING.replace("App.Raw", "App.Sum") + self.leave_out("sum", "from")
+        self.prints(["6", "5215", "7"], more, self.HEADER, (
+            "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
+            "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
+
+    @unittest.expectedFailure
+    def test_a_parameter_that_is_never_null_is_refused(self):
+        for symbol, name in (("marked", "a"), ("listed", "a"), ("listed", "c"), ("each", "a")):
+            with self.subTest(symbol=symbol, name=name):
+                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), self.HEADER)
+        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a, _In_opt_ int *b) { return *a + !b; }\n"
+        rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
+        for names, message in (("a", "parameter 'a' of 'read' is never null"), ("b", "")):
+            result = self.package(self.leave_out("read", names), sal, "void main() {}\n", rules)
+            self.assertIn(message, "\n".join(result.diagnostics))
+            self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
+
+    @unittest.expectedFailure
+    def test_a_number_is_refused(self):
+        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
+                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
+
+
 class Constants(Interop):
     SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'
 
