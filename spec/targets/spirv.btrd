@@ -5,7 +5,7 @@
 @partial
 @format(words)
 @separator("_q")
-@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (conv_lval 400) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_conv (ins 400 $ty $cv $val) (ins 62 $ptr $cv)) (tpl ins_lane (ins 82 $vty $upd $val $cur *lanes)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1) (ins 17 4466))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
+@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (conv_lval 400) (index_op 43) (index_type %t_i32) (tpl item (ins 65 $ty $out $ptr *steps)) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_conv (ins 400 $ty $cv $val) (ins 62 $ptr $cv)) (tpl ins_lane (ins 82 $vty $upd $val $cur *lanes)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1) (ins 17 4466))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
 	extension = "spv")
 target spirv;
 
@@ -18,51 +18,59 @@ type void;
 type bool;
 
 @emit("%t_i8", ptrFn = "%pfn_i8", ptrSb = "%psb_i8", ptrUni = "%puni_i8", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:-128) (kon 43 %t_f32 fl32:127)", none = "(kon 43 %t_i8 0)",
 	signed = "%t_i8", unsigned = "%t_u8", stride = "1", align = "1", stride2 = "2", stride3 = "4", stride4 = "4", kMask = "7",
 	types = "(once cap_i8 0 (ins 17 39) (ins 17 4448) (ins 17 4449))\n(once t_i8 6 (ins 21 %t_i8 8 1))\n(once t_u8 6 (ins 21 %t_u8 8 0))\n(once pfn_i8 6 (ins 32 %pfn_i8 7 %t_i8))\n(once psb_i8 6 (ins 32 %psb_i8 12 %t_i8))\n(once puni_i8 6 (ins 32 %puni_i8 2 %t_i8))")
 type i8;
 
 @emit("%t_u8", ptrFn = "%pfn_u8", ptrSb = "%psb_u8", ptrUni = "%puni_u8", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:0) (kon 43 %t_f32 fl32:255)",
 	signed = "%t_i8", unsigned = "%t_u8", stride = "1", align = "1", stride2 = "2", stride3 = "4", stride4 = "4", kMask = "7",
 	types = "(once cap_i8 0 (ins 17 39) (ins 17 4448) (ins 17 4449))\n(once t_i8 6 (ins 21 %t_i8 8 1))\n(once t_u8 6 (ins 21 %t_u8 8 0))\n(once pfn_u8 6 (ins 32 %pfn_u8 7 %t_u8))\n(once psb_u8 6 (ins 32 %psb_u8 12 %t_u8))\n(once puni_u8 6 (ins 32 %puni_u8 2 %t_u8))")
 type u8;
 
 @emit("%t_i16", ptrFn = "%pfn_i16", ptrSb = "%psb_i16", ptrUni = "%puni_i16", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:-32768) (kon 43 %t_f32 fl32:32767)", none = "(kon 43 %t_i16 0)",
 	signed = "%t_i16", unsigned = "%t_u16", stride = "2", align = "2", stride2 = "4", stride3 = "8", stride4 = "8", kMask = "15",
 	types = "(once cap_i16 0 (ins 17 22) (ins 17 4433) (ins 17 4434))\n(once t_i16 6 (ins 21 %t_i16 16 1))\n(once t_u16 6 (ins 21 %t_u16 16 0))\n(once pfn_i16 6 (ins 32 %pfn_i16 7 %t_i16))\n(once psb_i16 6 (ins 32 %psb_i16 12 %t_i16))\n(once puni_i16 6 (ins 32 %puni_i16 2 %t_i16))")
 type i16;
 
 @emit("%t_u16", ptrFn = "%pfn_u16", ptrSb = "%psb_u16", ptrUni = "%puni_u16", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:0) (kon 43 %t_f32 fl32:65535)",
 	signed = "%t_i16", unsigned = "%t_u16", stride = "2", align = "2", stride2 = "4", stride3 = "8", stride4 = "8", kMask = "15",
 	types = "(once cap_i16 0 (ins 17 22) (ins 17 4433) (ins 17 4434))\n(once t_i16 6 (ins 21 %t_i16 16 1))\n(once t_u16 6 (ins 21 %t_u16 16 0))\n(once pfn_u16 6 (ins 32 %pfn_u16 7 %t_u16))\n(once psb_u16 6 (ins 32 %psb_u16 12 %t_u16))\n(once puni_u16 6 (ins 32 %puni_u16 2 %t_u16))")
 type u16;
 
 @emit("%t_i32", ptrFn = "%pfn_i32", ptrSb = "%psb_i32", ptrUni = "%puni_i32", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:-2147483648) (kon 43 %t_f32 fl32:2147483520)", over = "(kon 43 %t_f32 fl32:2147483648)", most = "(kon 43 %t_i32 2147483647)", none = "(kon 43 %t_i32 0)",
 	signed = "%t_i32", unsigned = "%t_u32", stride = "4", align = "4", stride2 = "8", stride3 = "16", stride4 = "16", kMask = "31",
 	types = "(once pfn_i32 6 (ins 32 %pfn_i32 7 %t_i32))\n(once psb_i32 6 (ins 32 %psb_i32 12 %t_i32))\n(once puni_i32 6 (ins 32 %puni_i32 2 %t_i32))")
 type i32;
 
 @emit("%t_u32", ptrFn = "%pfn_u32", ptrSb = "%psb_u32", ptrUni = "%puni_u32", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:0) (kon 43 %t_f32 fl32:4294967040)", over = "(kon 43 %t_f32 fl32:4294967296)", most = "(kon 43 %t_u32 4294967295)",
 	signed = "%t_i32", unsigned = "%t_u32", stride = "4", align = "4", stride2 = "8", stride3 = "16", stride4 = "16", kMask = "31",
 	types = "(once pfn_u32 6 (ins 32 %pfn_u32 7 %t_u32))\n(once psb_u32 6 (ins 32 %psb_u32 12 %t_u32))\n(once puni_u32 6 (ins 32 %puni_u32 2 %t_u32))")
 type u32;
 
 @emit("%t_i64", ptrFn = "%pfn_i64", ptrSb = "%psb_i64", ptrUni = "%puni_i64", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:-9223372036854775808) (kon 43 %t_f32 fl32:9223371487098961920)", over = "(kon 43 %t_f32 fl32:9223372036854775808)", most = "(kon 43 %t_i64 w64:9223372036854775807)", none = "(kon 43 %t_i64 w64:0)",
 	signed = "%t_i64", unsigned = "%t_u64", stride = "8", align = "8", stride2 = "16", stride3 = "32", stride4 = "32", kMask = "w64:63",
 	types = "(once cap_i64 0 (ins 17 11))\n(once t_i64 6 (ins 21 %t_i64 64 1))\n(once t_u64 6 (ins 21 %t_u64 64 0))\n(once pfn_i64 6 (ins 32 %pfn_i64 7 %t_i64))\n(once psb_i64 6 (ins 32 %psb_i64 12 %t_i64))\n(once puni_i64 6 (ins 32 %puni_i64 2 %t_i64))")
 type i64;
 
 @emit("%t_u64", ptrFn = "%pfn_u64", ptrSb = "%psb_u64", ptrUni = "%puni_u64", eqOp = "170",
+	limits = "(kon 43 %t_f32 fl32:0) (kon 43 %t_f32 fl32:18446742974197923840)", over = "(kon 43 %t_f32 fl32:18446744073709551616)", most = "(kon 43 %t_u64 w64:18446744073709551615)",
 	signed = "%t_i64", unsigned = "%t_u64", stride = "8", align = "8", stride2 = "16", stride3 = "32", stride4 = "32", kMask = "w64:63",
 	types = "(once cap_i64 0 (ins 17 11))\n(once t_i64 6 (ins 21 %t_i64 64 1))\n(once t_u64 6 (ins 21 %t_u64 64 0))\n(once pfn_u64 6 (ins 32 %pfn_u64 7 %t_u64))\n(once psb_u64 6 (ins 32 %psb_u64 12 %t_u64))\n(once puni_u64 6 (ins 32 %puni_u64 2 %t_u64))")
 type u64;
 
-@emit("%t_f16", ptrFn = "%pfn_f16", ptrSb = "%psb_f16", ptrUni = "%puni_f16", eqOp = "180",
+@emit("%t_f16", wide = "res 115 %t_f32", ptrFn = "%pfn_f16", ptrSb = "%psb_f16", ptrUni = "%puni_f16", eqOp = "180",
 	stride = "2", align = "2", stride2 = "4", stride3 = "8", stride4 = "8", m3stride = "24", m4stride = "32", zero = "fl16:0",
 	types = "(once cap_f16 0 (ins 17 9) (ins 17 4433) (ins 17 4434))\n(once t_f16 6 (ins 22 %t_f16 16))\n(once pfn_f16 6 (ins 32 %pfn_f16 7 %t_f16))\n(once psb_f16 6 (ins 32 %psb_f16 12 %t_f16))\n(once puni_f16 6 (ins 32 %puni_f16 2 %t_f16))")
 type f16;
 
-@emit("%t_f32", ptrFn = "%pfn_f32", ptrSb = "%psb_f32", ptrUni = "%puni_f32", eqOp = "180",
+@emit("%t_f32", wide = "seq", ptrFn = "%pfn_f32", ptrSb = "%psb_f32", ptrUni = "%puni_f32", eqOp = "180",
 	stride = "4", align = "4", stride2 = "8", stride3 = "16", stride4 = "16", m3stride = "48", m4stride = "64", zero = "fl32:0",
 	types = "(once pfn_f32 6 (ins 32 %pfn_f32 7 %t_f32))\n(once psb_f32 6 (ins 32 %psb_f32 12 %t_f32))\n(once puni_f32 6 (ins 32 %puni_f32 2 %t_f32))")
 type f32;
@@ -102,31 +110,32 @@ type Mat3;
 	layouts = "(once k_u32_4 6 (ins 43 %t_u32 %k_u32_4 4))\n(once t_{name} 6 (ins 28 %t_{name} {Vec4<T>} %k_u32_4))\n(once sba_{name} 6 (ins 28 %sba_{name} {Vec4<T>} %k_u32_4))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.stride4}))\n(once m_{name} 6 (ins 24 %m_{name} {Vec4<T>} 4))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))\n(once puni_m_{name} 6 (ins 32 %puni_m_{name} 2 %m_{name}))")
 type Mat4;
 
-@when(T, matrix, struct)
-@emit("%psb_{name}", elem = "{T.sbTy}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.sbTy}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
+// What a buffer holds of a type: with the places of its parts, which a function's own values don't have.
+@when(T, matrix, struct, array) @emit("{T.sbTy}") helper stored<T>;
+@emit("{T}") helper stored<T>;
+@when(T, gpuElement) @emit("{T.ptrSb}") helper storedPointer<T>;
+@emit("{T.ptrFn}") helper storedPointer<T>;
+@when(T, gpuElement) @emit("{T.stride}") helper storedStride<T>;
+@emit("16") helper storedStride<T>;
+@when(T, struct, array) @emit("(res 57 %t_bool {T.eq} %_a %_b)") helper equalItem<T>;
+@when(T, scalar) @emit("(res {T.eqOp} %t_bool %_a %_b)") helper equalItem<T>;
+@when(T, vector, matrix) @emit("{T.eq}") helper equalItem<T>;
+@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", sbTy = "%sba_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}",
+	item = "{T} {T.stored} {T.ptrFn} {T.storedPointer} %pfn_{name}",
+	layouts = "(once pfn_i32 6 (ins 32 %pfn_i32 7 %t_i32))\n(once k_u32_{N} 6 (ins 43 %t_u32 %k_u32_{N} {N}))\n(once t_{name} 6 (ins 28 %t_{name} {T} %k_u32_{N}))\n(once sba_{name} 6 (ins 28 %sba_{name} {T.stored} %k_u32_{N}))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.storedStride}))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))",
+	helpers = "(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_eq_{name} %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_{name} %v_a) (st (ld %t_{name} %v_a) %p_a)\n\t(var_loc %pfn_{name} %v_b) (st (ld %t_{name} %v_b) %p_b)\n\t(var_loc %pfn_i32 %v_n) (st (ld %t_i32 %v_n) (kon 43 %t_i32 0))\n\t(rep () (res 177 %t_bool (ld %t_i32 %v_n) (kon 43 %t_i32 {N})) ((st (ld %t_i32 %v_n) (res 128 %t_i32 (ld %t_i32 %v_n) (kon 43 %t_i32 1))))\n\t\t((sel (let_tmp %_a (item {T} {T} {T.ptrFn} {T.ptrFn} %pfn_{name} (ld %t_{name} %v_a) (ld %t_i32 %v_n)) (let_tmp %_b (item {T} {T} {T.ptrFn} {T.ptrFn} %pfn_{name} (ld %t_{name} %v_b) (ld %t_i32 %v_n)) {T.equalItem})) () ((retv (kon 42 %t_bool))))))\n\t(retv (kon 41 %t_bool))\n)")
+type FixedArray;
+
+@emit("%psb_{name}", elem = "{T.stored}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
+	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.stored}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
 type ReadBuffer;
 
-@emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
-type ReadBuffer;
-
-@when(T, matrix, struct)
-@emit("%psb_{name}", elem = "{T.sbTy}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.sbTy}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
+@emit("%psb_{name}", elem = "{T.stored}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
+	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.stored}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
 type ReadWriteBuffer;
 
-@emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
-type ReadWriteBuffer;
-
-@when(T, matrix, struct)
-@emit("%psb_{name}", elem = "{T.sbTy}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.sbTy}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
-type WriteBuffer;
-
-@emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
+@emit("%psb_{name}", elem = "{T.stored}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
+	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.stored}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
 type WriteBuffer;
 
 // Shared SPIR-V helpers (GLSL.std.450, built-in globals, bool vectors).
@@ -179,7 +188,7 @@ helper t_i64;
 @partial irreducible staticField;
 @emit("(ld {T} %v_{type.symbol}_q{field})") irreducible readStatic;
 
-@when(T, struct)
+@when(T, struct, array)
 @emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
 	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res 57 %t_bool {T.eq} (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
@@ -202,7 +211,7 @@ irreducible field;
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})", eq = "")
 irreducible field;
-@when(T, struct)
+@when(T, struct, array)
 @emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
 	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res 57 %t_bool {T.eq} (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
 irreducible uninitializedField;
@@ -232,7 +241,7 @@ irreducible structDeclaration;
 @emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)\n(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_{name}_qeq %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_bool %v_eq)\n\t(st (ld %t_bool %v_eq) (kon 41 %t_bool))\n\t{members.eq:\n}\n\t(retv (ld %t_bool %v_eq))\n)",
 	layouts = "(once t_{name} 6 (ins 30 %t_{name} {members.fieldType: }))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))",
 	declarations = "{members.staticDecls:\n}",
-	type = "%t_{name}", symbol = "{name}", ptrFn = "%pfn_{name}",
+	type = "%t_{name}", sbTy = "%t_{name}", symbol = "{name}", ptrFn = "%pfn_{name}",
 	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
 irreducible structDeclaration;
 
@@ -278,7 +287,7 @@ irreducible gpuWriteBufferParam;
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (let_tmp %_r (ld {T.uboTy} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))) {T.fromMat}))")
 irreducible gpuValueParam;
 
-@when(T, struct)
+@when(T, struct, array)
 @emit("",
 	gpuBind = "(once sbp_st_{enclosing}_qb{n} 6 (ins 30 %sbp_st_{enclosing}_qb{n} {T.sbTy}))\n(once dec_sbp_{enclosing}_qb{n} 5 (ins 71 %sbp_st_{enclosing}_qb{n} 2) (ins 72 %sbp_st_{enclosing}_qb{n} 0 35 0))\n(once sbp_pt_{enclosing}_qb{n} 6 (ins 32 %sbp_pt_{enclosing}_qb{n} 12 %sbp_st_{enclosing}_qb{n}))\n(var_glb 8 59 %sbp_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (res 400 {type} (ld {T.sbTy} (res 65 {T.ptrSb} %g_{enclosing}_qb{n} (kon 43 %t_i32 0)))))")
@@ -391,8 +400,11 @@ irreducible forStep;
 @when(From, i64) @when(To, u64) @emit("(res 124 {To} {value})") irreducible narrow;
 @when(From, u64) @when(To, i64) @emit("(res 124 {To} {value})") irreducible narrow;
 @when(From, floating) @when(To, floating) @emit("(res 115 {To} {value})") irreducible narrow;
-@when(From, floating) @when(To, signed) @emit("(res 110 {To} {value})") irreducible narrow;
-@when(From, floating) @when(To, unsigned) @emit("(res 109 {To} {value})") irreducible narrow;
+// Outside the type's range an instruction may give anything, so the number is limited before it. NaN gives the lower limit there.
+@when(From, floating) @when(To, i8, i16) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 180 %t_bool %_x %_x) (res 110 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits})) {To.none}))") irreducible narrow;
+@when(From, floating) @when(To, u8, u16) @emit("(let_tmp %_x ({From.wide} {value}) (res 109 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits})))") irreducible narrow;
+@when(From, floating) @when(To, i32, i64) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 180 %t_bool %_x %_x) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 110 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}))) {To.none}))") irreducible narrow;
+@when(From, floating) @when(To, u32, u64) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 109 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}))))") irreducible narrow;
 @when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") irreducible narrow;
 @when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") irreducible narrow;
 @when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") irreducible narrow;
@@ -549,6 +561,11 @@ irreducible mat4Col;
 
 @emit("(res 81 {T} {object} {fieldIndex})") irreducible member;
 @emit("(res 57 %t_bool {T.eq} {a} {b})") irreducible structEqual;
+@emit("(res 80 {FixedArray<T,N>} {items: })") irreducible arrayLiteral;
+@emit("(fill 80 {FixedArray<T,N>} {length} {value})") irreducible arrayFill;
+@emit("(item {FixedArray<T,N>.item} {values} {index})") irreducible arrayElement;
+@emit("(item {FixedArray<T,N>.item} {values} {index})") irreducible arrayElementI;
+@emit("(res 57 %t_bool {FixedArray<T,N>.eq} {a} {b})") irreducible arrayEqual;
 @mutating @when(R, void)
 @emit("(mut_lval {O.ptrFn} {O} %v_mut_q{n} {object} (res 57 %t_void %fn_{method} %v_mut_q{n} {arguments: }))")
 irreducible callMethod;
@@ -568,13 +585,13 @@ irreducible writeProperty;
 @emit("(mut_lval {O.ptrFn} {O} %v_mut_q{n} {object} (res 57 %t_void %fn_{op} %v_mut_q{n} {index} {value}))")
 irreducible indexSet;
 @emit("(res 57 %t_void %fn_{op} {object} {index} {value})") irreducible indexSet;
-@when(T, matrix, struct) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible readBufferGet;
+@when(T, matrix, struct, array) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible readBufferGet;
 @emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") irreducible readBufferGet;
-@when(T, matrix, struct) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible rwBufferGet;
+@when(T, matrix, struct, array) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible rwBufferGet;
 @emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") irreducible rwBufferGet;
-@when(T, matrix, struct) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible writeBufferSlot;
+@when(T, matrix, struct, array) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible writeBufferSlot;
 @emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") irreducible writeBufferSlot;
-@when(T, matrix, struct) @emit("(st (res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))) {value})") irreducible writeBufferSet;
+@when(T, matrix, struct, array) @emit("(st (res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))) {value})") irreducible writeBufferSet;
 @emit("(st (ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})) {value})") irreducible writeBufferSet;
 
 @emit("(ld {Vec3<u32>} %g_gid)",
@@ -611,19 +628,19 @@ type Texture3D;
 helper samplerPointer;
 @emit("", declarations = "(once cap_imagequery 0 (ins 17 50))") helper imageQuery;
 @emit("",
-	gpuBind = "(var_glb 8 59 {Texture2D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuBind = "(var_glb 8 59 {Texture2D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:16+{n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuTexture2DParam;
 @emit("",
-	gpuBind = "(var_glb 8 59 {Texture2DArray<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuBind = "(var_glb 8 59 {Texture2DArray<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:16+{n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuTexture2DArrayParam;
 @emit("",
-	gpuBind = "(var_glb 8 59 {Texture3D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuBind = "(var_glb 8 59 {Texture3D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:16+{n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuTexture3DParam;
 @emit("",
-	gpuBind = "(var_glb 8 59 {helper.samplerPointer} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuBind = "(var_glb 8 59 {helper.samplerPointer} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:32+{n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuSamplerParam;
 @emit("(res 95 {Vec4<T>} (ld {Texture2D<T>} {texture}) {at} 2 {level})") irreducible load2D;
