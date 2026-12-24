@@ -1,25 +1,4 @@
-# Declarative UI completeness matrices (no `os` filter so 9-backend E0146 checks run on every host),
-# OS-dispatched services & LOD fallbacks, platform module filtering, and macOS AppKit SDK bindings.
-
-[[generate]]
-module = "Library.UI.ControlCatalog"
-schema = ["tables/controls.btrd"]
-template = "tables/controls_emit.btrd"
-
-[[generate]]
-module = "Library.UI.ServiceCatalog"
-schema = ["tables/services.btrd"]
-template = "tables/services_emit.btrd"
-
-[[generate]]
-module = "Library.UI.ThemeCatalog"
-schema = ["tables/theme.btrd"]
-template = "tables/theme_emit.btrd"
-
-[[generate]]
-module = "Library.UI.MaterialCatalog"
-schema = ["tables/materials.btrd"]
-template = "tables/materials_emit.btrd"
+# The icon table, OS-dispatched services & LOD fallbacks, platform module filtering, and macOS AppKit SDK bindings.
 
 [[generate]]
 module = "Library.UI.IconCatalog"

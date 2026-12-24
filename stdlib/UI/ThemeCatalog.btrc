@@ -1,0 +1,291 @@
+//! ThemeCatalog: the colors, type sizes, spacing and corner radii of a theme, and the contrast that its text has.
+
+import Library.UI.ThemeMath;
+
+/// UI appearance theme modes.
+public enum ThemeMode : u8 { Light = 0, Dark = 1, HighContrast = 2 }
+
+/// Semantic color roles mapped across Light, Dark, and HighContrast themes. `Surface` is the background of windows and
+/// panels, `Elevated` that of cards and popovers, and `Canvas` what is behind the content. `AccentForeground` is for text
+/// on `Accent`, and `Border` for hairlines.
+public enum ColorToken : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10 }
+
+/// Dynamic Type typography scale levels.
+public enum TypeScale : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
+
+/// Spacing scale design tokens.
+public enum SpacingToken : u8 { Xs = 0, Sm = 1, Md = 2, Lg = 3, Xl = 4 }
+
+/// Corner-radius design tokens.
+public enum RadiusToken : u8 { Sm = 0, Md = 1, Lg = 2, Full = 3 }
+
+/// Packs RGBA8 channels into `0xRRGGBBAA` with zero heap allocation.
+@inline @realtime public u32 packRgba(u8 r, u8 g, u8 b, u8 a = 255) {
+	return colorPackRgba(r, g, b, a);
+}
+
+/// Extracts the red channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 rgbaR(u32 rgba) {
+	return colorRgbaR(rgba);
+}
+
+/// Extracts the green channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 rgbaG(u32 rgba) {
+	return colorRgbaG(rgba);
+}
+
+/// Extracts the blue channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 rgbaB(u32 rgba) {
+	return colorRgbaB(rgba);
+}
+
+/// Extracts the alpha channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 rgbaA(u32 rgba) {
+	return colorRgbaA(rgba);
+}
+
+/// Immutable 4-byte aligned RGBA8 color value with packed `0xRRGGBBAA` conversion.
+@align(4) public struct ThemeColor implements IFormattable {
+	private u8 redVal;
+	private u8 greenVal;
+	private u8 blueVal;
+	private u8 alphaVal;
+
+	public ThemeColor(u8 r, u8 g, u8 b, u8 a = 255) {
+		self.redVal = r;
+		self.greenVal = g;
+		self.blueVal = b;
+		self.alphaVal = a;
+	}
+
+	/// Unpacks a `0xRRGGBBAA` integer into a `ThemeColor`.
+	@inline @realtime public static ThemeColor fromPacked(u32 rgba) {
+		return ThemeColor(rgbaR(rgba), rgbaG(rgba), rgbaB(rgba), rgbaA(rgba));
+	}
+
+	@inline @realtime public u8 r { get => self.redVal; }
+	@inline @realtime public u8 g { get => self.greenVal; }
+	@inline @realtime public u8 b { get => self.blueVal; }
+	@inline @realtime public u8 a { get => self.alphaVal; }
+	@inline @realtime public u32 packedRgba { get => packRgba(self.redVal, self.greenVal, self.blueVal, self.alphaVal); }
+
+	public string toString() {
+		return f"ThemeColor({self.redVal}, {self.greenVal}, {self.blueVal}, {self.alphaVal})";
+	}
+}
+
+/// Canonical name of `mode` (`"Light"`, `"Dark"`, or `"HighContrast"`).
+@noThrow public string themeModeName(ThemeMode mode) {
+	switch (mode) {
+		case ThemeMode.Light:
+			return "Light";
+		case ThemeMode.Dark:
+			return "Dark";
+		case ThemeMode.HighContrast:
+			return "HighContrast";
+	}
+}
+
+/// Wire/RPC snake_case name of `mode` (`"light"`, `"dark"`, or `"high_contrast"`).
+@noThrow public string themeModeWireName(ThemeMode mode) {
+	switch (mode) {
+		case ThemeMode.Light:
+			return "light";
+		case ThemeMode.Dark:
+			return "dark";
+		case ThemeMode.HighContrast:
+			return "high_contrast";
+	}
+}
+
+/// Parses a `ThemeMode` name (case-insensitive, allowing underscores/hyphens), or `null` if unknown.
+public ThemeMode? parseThemeMode(string name) {
+	string key = normalizeThemeModeKey(name);
+	if (key == "light") {
+		return ThemeMode.Light;
+	}
+	if (key == "dark") {
+		return ThemeMode.Dark;
+	}
+	if (key == "highcontrast") {
+		return ThemeMode.HighContrast;
+	}
+	return null;
+}
+
+/// Minimum WCAG contrast ratio required for `mode` (`4.5` for Light/Dark AA, `7.0` for HighContrast AAA).
+@inline @realtime public f64 themeMinContrast(ThemeMode mode) {
+	switch (mode) {
+		case ThemeMode.Light:
+			return 4.5;
+		case ThemeMode.Dark:
+			return 4.5;
+		case ThemeMode.HighContrast:
+			return 7.0;
+	}
+}
+
+/// One color as each mode has it, as `0xRRGGBBAA`.
+struct ThemedColor {
+	u32 light;
+	u32 dark;
+	u32 highContrast;
+
+	@inline @realtime u32 inMode(ThemeMode mode) {
+		switch (mode) {
+			case ThemeMode.Light:
+				return self.light;
+			case ThemeMode.Dark:
+				return self.dark;
+			case ThemeMode.HighContrast:
+				return self.highContrast;
+		}
+	}
+}
+
+/// `verifyContrast` says whether text in these colors can be read on these surfaces.
+@inline @realtime ThemedColor themedColor(ColorToken token) {
+	switch (token) {
+		case ColorToken.Surface:
+			return ThemedColor(0xF8F9FBFF, 0x181A1EFF, 0x000000FF);
+		case ColorToken.Elevated:
+			return ThemedColor(0xFFFFFFFF, 0x24272EFF, 0x0E0E12FF);
+		case ColorToken.Canvas:
+			return ThemedColor(0xEEF0F4FF, 0x101216FF, 0x000000FF);
+		case ColorToken.TextPrimary:
+			return ThemedColor(0x14181FFF, 0xF2F4F8FF, 0xFFFFFFFF);
+		case ColorToken.TextSecondary:
+			return ThemedColor(0x4A5260FF, 0xA8B0BEFF, 0xE2E8F2FF);
+		case ColorToken.Accent:
+			return ThemedColor(0x0C5CD6FF, 0x4C9AFFFF, 0x78C8FFFF);
+		case ColorToken.AccentForeground:
+			return ThemedColor(0xFFFFFFFF, 0x0C1018FF, 0x000000FF);
+		case ColorToken.Border:
+			return ThemedColor(0xC4CAD4FF, 0x424854FF, 0xFFFFFFFF);
+		case ColorToken.Danger:
+			return ThemedColor(0xB91C1CFF, 0xFF7676FF, 0xFF9494FF);
+		case ColorToken.Warning:
+			return ThemedColor(0x92400EFF, 0xF5B442FF, 0xFFE05CFF);
+		case ColorToken.Success:
+			return ThemedColor(0x15733AFF, 0x54D686FF, 0x76F5A2FF);
+	}
+}
+
+/// Zero-allocation packed `0xRRGGBBAA` semantic color for `(mode, token)`.
+@inline @realtime public u32 themeColorRgba(ThemeMode mode, ColorToken token) {
+	return themedColor(token).inMode(mode);
+}
+
+/// Semantic `ThemeColor` value for `(mode, token)`.
+@inline @realtime public ThemeColor themeColor(ThemeMode mode, ColorToken token) {
+	return ThemeColor.fromPacked(themeColorRgba(mode, token));
+}
+
+/// Point size for Dynamic Type `scale`.
+@inline @realtime @range(min = 1) public i64 typeScaleSize(TypeScale scale) {
+	switch (scale) {
+		case TypeScale.Caption:
+			return 11;
+		case TypeScale.Body:
+			return 13;
+		case TypeScale.Subheadline:
+			return 14;
+		case TypeScale.Headline:
+			return 16;
+		case TypeScale.Title:
+			return 20;
+		case TypeScale.LargeTitle:
+			return 28;
+	}
+}
+
+/// Line height in points for Dynamic Type `scale`.
+@inline @realtime @range(min = 1) public i64 typeScaleLineHeight(TypeScale scale) {
+	switch (scale) {
+		case TypeScale.Caption:
+			return 14;
+		case TypeScale.Body:
+			return 18;
+		case TypeScale.Subheadline:
+			return 20;
+		case TypeScale.Headline:
+			return 22;
+		case TypeScale.Title:
+			return 26;
+		case TypeScale.LargeTitle:
+			return 34;
+	}
+}
+
+/// CSS-compatible font weight (`400..700`) for Dynamic Type `scale`.
+@inline @realtime @range(min = 100) public i64 typeScaleWeight(TypeScale scale) {
+	switch (scale) {
+		case TypeScale.Caption:
+			return 400;
+		case TypeScale.Body:
+			return 400;
+		case TypeScale.Subheadline:
+			return 500;
+		case TypeScale.Headline:
+			return 600;
+		case TypeScale.Title:
+			return 600;
+		case TypeScale.LargeTitle:
+			return 700;
+	}
+}
+
+/// Pixel value for spacing `token`.
+@inline @realtime @range(min = 0) public i64 spacingPx(SpacingToken token) {
+	switch (token) {
+		case SpacingToken.Xs:
+			return 4;
+		case SpacingToken.Sm:
+			return 8;
+		case SpacingToken.Md:
+			return 12;
+		case SpacingToken.Lg:
+			return 16;
+		case SpacingToken.Xl:
+			return 24;
+	}
+}
+
+/// Pixel value for corner-radius `token`.
+@inline @realtime @range(min = 0) public i64 radiusPx(RadiusToken token) {
+	switch (token) {
+		case RadiusToken.Sm:
+			return 4;
+		case RadiusToken.Md:
+			return 8;
+		case RadiusToken.Lg:
+			return 12;
+		case RadiusToken.Full:
+			return 9999;
+	}
+}
+
+/// Zero-allocation WCAG 2.1 relative luminance in `[0.0, 1.0]` for packed `0xRRGGBBAA`.
+@inline @realtime public f64 relativeLuminanceRgba(u32 rgba) {
+	return wcagRelativeLuminanceRgba(rgba);
+}
+
+/// Zero-allocation WCAG 2.1 contrast ratio in `[1.0, 21.0]` between packed `fgRgba` and `bgRgba`.
+@inline @realtime public f64 contrastRatioRgba(u32 fgRgba, u32 bgRgba) {
+	return wcagContrastRatioRgba(fgRgba, bgRgba);
+}
+
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for `color`.
+@inline @realtime public f64 relativeLuminance(ThemeColor color) {
+	return wcagRelativeLuminanceRgba(color.packedRgba);
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between `fg` and `bg`.
+@inline @realtime public f64 contrastRatio(ThemeColor fg, ThemeColor bg) {
+	return wcagContrastRatioRgba(fg.packedRgba, bg.packedRgba);
+}
+
+/// Verifies every semantic foreground/background pair in `mode` meets WCAG AA (`4.5`) or HighContrast AAA (`7.0`).
+@realtime public bool verifyContrast(ThemeMode mode) {
+	return wcagVerifyPaletteContrast(themeMinContrast(mode), themeColorRgba(mode, ColorToken.Surface), themeColorRgba(mode, ColorToken.Elevated), themeColorRgba(mode, ColorToken.Canvas), themeColorRgba(mode, ColorToken.TextPrimary), themeColorRgba(mode, ColorToken.TextSecondary), themeColorRgba(mode, ColorToken.Accent), themeColorRgba(mode, ColorToken.AccentForeground), themeColorRgba(mode, ColorToken.Danger), themeColorRgba(mode, ColorToken.Warning), themeColorRgba(mode, ColorToken.Success));
+}
