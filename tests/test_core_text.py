@@ -615,6 +615,106 @@ i32 main(Vector<string> args) {
                                  "unexpected end of bit stream"])
 
 
+class Searches(Text):
+    # Today: each place compares the needle from its start again, so these take hours.
+    @unittest.expectedFailure
+    def test_a_search_takes_as_long_as_the_texts(self):
+        # Every place in the text has the start of the needle, and only its other end differs.
+        self.run_program("LongSearch", """
+i32 main(Vector<string> args) {
+	if (args.length < 2) { return 0; }
+	string text = "a".repeat(4000000);
+	string pairs = "ab".repeat(2000000);
+	for needle in ["a".repeat(2000000) + "b", "b" + "a".repeat(2000000), "ab".repeat(1000000) + "bb", "aa" + "ab".repeat(1000000)] {
+		for where in [text, pairs] {
+			bool isSame = where.replace(needle, "") == where;
+			Console.print(f"{where.indexOf(needle)} {where.lastIndexOf(needle)} {where.contains(needle)} {where.split(needle).length} {isSame}");
+		}
+	}
+	return 0;
+}
+""")
+        done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout.splitlines(), done.returncode), (["-1 -1 false 1 true"] * 8, 0))
+
+    def test_a_search_finds_what_comparing_at_each_place_finds(self):
+        # All short texts of two letters, and long ones that repeat a word with some letters changed.
+        self.assertEqual(self.run_program("SameSearch", """
+bool isAt(string text, string needle, i64 at) {
+	for (i64 index = 0; index < needle.length; index += 1) {
+		if (text.byteAt(at + index) != needle.byteAt(index)) { return false; }
+	}
+	return true;
+}
+i64 slowFirst(string text, string needle, i64 from) {
+	for (i64 at = from; at + needle.length <= text.length; at += 1) {
+		if (isAt(text, needle, at)) { return at; }
+	}
+	return -1;
+}
+i64 slowLast(string text, string needle) {
+	for (i64 at = text.length - needle.length; at >= 0; at -= 1) {
+		if (isAt(text, needle, at)) { return at; }
+	}
+	return -1;
+}
+string letters(i64 bits, i64 length) {
+	StringBuilder made = StringBuilder();
+	for (i64 index = 0; index < length; index += 1) { made.append(((bits >> index) & 1) == 0 ? "a" : "b"); }
+	return made.toString();
+}
+class Random {
+	u64 state = 1;
+	public i64 below(i64 count) {
+		self.state = self.state * 6364136223846793005 + 1442695040888963407;
+		return i64((self.state >> 33) % u64(count));
+	}
+	/// `word` again and again, with `changes` letters changed.
+	public string repeated(string word, i64 length, i64 changes) {
+		string text = word.repeat(length / word.length + 1).slice(0, length);
+		for (i64 change = 0; change < changes; change += 1) {
+			i64 at = self.below(length);
+			text = text.slice(0, at) + (self.below(2) == 0 ? "a" : "b") + text.slice(at + 1, length);
+		}
+		return text;
+	}
+}
+void main() {
+	i64 wrong = 0;
+	i64 found = 0;
+	for (i64 length = 0; length < 11; length += 1) {
+		for (i64 bits = 0; bits < (1 << length); bits += 1) {
+			string text = letters(bits, length);
+			for (i64 size = 1; size < 6; size += 1) {
+				for (i64 other = 0; other < (1 << size); other += 1) {
+					string needle = letters(other, size);
+					i64 from = (bits + other) % 4;
+					wrong += text.indexOf(needle, from) == slowFirst(text, needle, from) && text.lastIndexOf(needle) == slowLast(text, needle) ? 0 : 1;
+				}
+			}
+		}
+	}
+	Random random = Random();
+	for (i64 round = 0; round < 6000; round += 1) {
+		string word = letters(random.below(64), 1 + random.below(6));
+		string text = random.repeated(word, 500 + random.below(700), random.below(4));
+		i64 size = 100 + random.below(350);
+		string needle = random.repeated(word, size, random.below(3));
+		if (random.below(3) == 0) {
+			i64 start = random.below(text.length - size);
+			needle = text.slice(start, start + size);
+		}
+		i64 from = random.below(3) * random.below(200);
+		i64 first = text.indexOf(needle, from);
+		i64 last = text.lastIndexOf(needle);
+		found += first >= 0 ? 1 : 0;
+		wrong += first == slowFirst(text, needle, from) && last == slowLast(text, needle) ? 0 : 1;
+	}
+	Console.print(f"wrong {wrong}, found and not found {found > 1000 && found < 5000}");
+}
+"""), ["wrong 0, found and not found true"])
+
+
 class Characters(Text):
     def test_split_by_nothing_gives_whole_characters(self):
         self.run_program("SplitByNothing", """
