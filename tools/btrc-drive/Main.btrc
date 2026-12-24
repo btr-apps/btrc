@@ -1,13 +1,12 @@
-//! Main: pure-btrc `btrc-drive` CLI built on `Library.System.CLI`, driving `Library.Testing.UI.UiDriver` apps,
-//! offline PNG diff/crop/filmstrip tools, CUJ scripts, managed app runs, and stdio MCP.
+//! Main: the program `btrc-drive`, which looks at an app and acts on it, plays journeys, and compares pictures.
 
 import BtrcDrive.Client;
 import BtrcDrive.CujRunner;
-import BtrcDrive.McpServer;
+import BtrcDrive.MCPBridge;
+import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.System.CLI;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
@@ -15,256 +14,190 @@ import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.SignalTable;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UI.ImageDiff;
-import Library.Testing.UI.UiDriver;
 
 const i64 MANAGED_POLL_INITIAL_MS = 1;
 const i64 MANAGED_POLL_MAX_MS = 15;
 const i64 MANAGED_POLL_GROWTH_FACTOR = 2;
 const i64 MANAGED_KILL_GRACE_MS = 1000;
 
-/// The exit code when the app refused or didn't answer, or a check failed.
-const i32 REFUSED = 1;
-/// The exit code when the command itself was wrong, and the app wasn't asked.
-const i32 WRONG_COMMAND = 2;
-
 @inline @realtime i64 nextPollSleepMs(i64 currentMs) {
 	return Math.min(currentMs * MANAGED_POLL_GROWTH_FACTOR, MANAGED_POLL_MAX_MS);
 }
 
-CommandDef buildCli() {
-	CommandDef root = CommandDef("btrc-drive", "In-process UI driver CLI, visual CUJ runner, and stdio MCP bridge.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", "0.1.0");
-	root.addOption("sock", "s", "PATH", "AF_UNIX driver socket path (or set BTRC_DRIVER_SOCK)");
-	root.addOption("timeout", "t", "MS", f"Per-call RPC timeout in 1..{CLIENT_MAX_TIMEOUT_MS} ms", f"{CLIENT_DEFAULT_TIMEOUT_MS}");
-
-	CommandDef helpCmd = CommandDef("help", "Show help for btrc-drive or a subcommand");
-	helpCmd.addArg("command", "Optional subcommand name", false);
-	root.addSubcommand(helpCmd);
-
-	root.addSubcommand(CommandDef("ping", "Ping the connected UiDriver"));
-
-	CommandDef inspectCmd = CommandDef("inspect", "Inspect full UI tree or a single node");
-	inspectCmd.addOption("handle", "", "ID", "Target node handle");
-	inspectCmd.addOption("tag", "", "TAG", "Target node tag");
-	root.addSubcommand(inspectCmd);
-
-	CommandDef eventsCmd = CommandDef("events", "Dispatch a JSON array/object or JSON file of synthetic UI events");
-	eventsCmd.addArg("spec", "Inline JSON events payload or path to a JSON file", true);
-	root.addSubcommand(eventsCmd);
-
-	CommandDef commandCmd = CommandDef("command", "Invoke a registered application command");
-	commandCmd.addArg("id", "Command identifier", true);
-	commandCmd.addArg("jsonArgs", "Optional JSON arguments object", false);
-	root.addSubcommand(commandCmd);
-
-	root.addSubcommand(CommandDef("undo", "Undo the latest command in application history"));
-	root.addSubcommand(CommandDef("redo", "Redo the most recently undone command"));
-
-	CommandDef screenshotCmd = CommandDef("screenshot", "Capture framebuffer PNG (optionally writing to path)");
-	screenshotCmd.addArg("out", "Optional output PNG path", false);
-	root.addSubcommand(screenshotCmd);
-
-	CommandDef clickCmd = CommandDef("click", "Click coordinates <x> <y>, --handle <id>, or --tag <tag>");
-	clickCmd.addOption("handle", "", "ID", "Target node handle");
-	clickCmd.addOption("tag", "", "TAG", "Target node tag");
-	clickCmd.addArg("coords", "Optional x y logical coordinates", false, true);
-	root.addSubcommand(clickCmd);
-
-	CommandDef dragCmd = CommandDef("drag", "Synthesize pointer drag gesture");
-	dragCmd.addArg("x0", "Start X", true);
-	dragCmd.addArg("y0", "Start Y", true);
-	dragCmd.addArg("x1", "End X", true);
-	dragCmd.addArg("y1", "End Y", true);
-	dragCmd.addArg("steps", f"Interpolated move steps (default {DRIVER_DEFAULT_DRAG_STEPS})", false);
-	root.addSubcommand(dragCmd);
-
-	CommandDef textCmd = CommandDef("text", "Send TextInput event to focused, --handle, or --tag target");
-	textCmd.addOption("handle", "", "ID", "Target node handle");
-	textCmd.addOption("tag", "", "TAG", "Target node tag");
-	textCmd.addArg("text", "Text payload", true);
-	root.addSubcommand(textCmd);
-
-	CommandDef keyCmd = CommandDef("key", "Send KeyPress shortcut chord");
-	keyCmd.addArg("chord", "Key chord (e.g. Primary+Z, Tab)", true);
-	root.addSubcommand(keyCmd);
-
-	CommandDef resizeCmd = CommandDef("resize", "Resize target viewport");
-	resizeCmd.addArg("width", "Logical width", true);
-	resizeCmd.addArg("height", "Logical height", true);
-	root.addSubcommand(resizeCmd);
-
-	CommandDef scrollCmd = CommandDef("scroll", "Dispatch Scroll event to viewport");
-	scrollCmd.addOption("handle", "", "ID", "Target viewport handle");
-	scrollCmd.addOption("tag", "", "TAG", "Target viewport tag");
-	scrollCmd.addOption("dx", "", "NUM", "Horizontal scroll delta", "0");
-	scrollCmd.addArg("deltaY", "Vertical scroll delta", true);
-	root.addSubcommand(scrollCmd);
-
-	CommandDef themeCmd = CommandDef("set-theme", "Switch target appearance theme (light, dark, high_contrast)");
-	themeCmd.addArg("mode", "Theme mode (light, dark, high_contrast)", true);
-	root.addSubcommand(themeCmd);
-
-	CommandDef scaleCmd = CommandDef("set-scale", "Update target display backing scale factor");
-	scaleCmd.addArg("scale", "Display backing scale factor (e.g. 1.0, 2.0)", true);
-	root.addSubcommand(scaleCmd);
-
-	CommandDef sliderCmd = CommandDef("set-slider", "Set slider value by --handle, --tag, or focused slider");
-	sliderCmd.addOption("handle", "", "ID", "Target slider handle");
-	sliderCmd.addOption("tag", "", "TAG", "Target slider tag");
-	sliderCmd.addOption("commit", "", "BOOL", "Commit slider gesture (true/false)", "true");
-	sliderCmd.addArg("value", "Target numeric value", true);
-	root.addSubcommand(sliderCmd);
-
-	CommandDef switchCmd = CommandDef("toggle-switch", "Toggle a switch by --handle, --tag, or focused switch");
-	switchCmd.addOption("handle", "", "ID", "Target switch handle");
-	switchCmd.addOption("tag", "", "TAG", "Target switch tag");
-	switchCmd.addOption("checked", "", "BOOL", "Optional target checked state (true/false)");
-	root.addSubcommand(switchCmd);
-
-	root.addSubcommand(CommandDef("telemetry", "Fetch process, telemetry, and watchdog snapshot"));
-	root.addSubcommand(CommandDef("audit", "Run live LayoutAudit against the target UI"));
-	root.addSubcommand(CommandDef("goals", "Evaluate registered goals against live metrics"));
-	root.addSubcommand(CommandDef("quit", "Request clean application shutdown"));
-
-	CommandDef diffCmd = CommandDef("diff", "Compare two PNG images offline with optional ROI and pixel-change bounds");
-	diffCmd.addOption("roi", "", "X,Y,W,H", "Restrict diff to region x,y,w,h");
-	diffCmd.addOption("min-changed", "", "N", "Fail if changed pixels < N");
-	diffCmd.addOption("max-changed", "", "N", "Fail if changed pixels > N");
-	diffCmd.addOption("tolerance", "", "T", f"Per-channel tolerance in 0..{DIFF_MAX_CHANNEL_TOLERANCE}", "0");
-	diffCmd.addOption("out", "", "PATH", "Write visual diff PNG to path");
-	diffCmd.addArg("before", "Before PNG path", true);
-	diffCmd.addArg("after", "After PNG path", true);
-	root.addSubcommand(diffCmd);
-
-	CommandDef cropCmd = CommandDef("crop2x", "Crop a region and magnify 2x nearest-neighbor");
-	cropCmd.addArg("input", "Input PNG path", true);
-	cropCmd.addArg("x", "Left X", true);
-	cropCmd.addArg("y", "Top Y", true);
-	cropCmd.addArg("w", "Crop width", true);
-	cropCmd.addArg("h", "Crop height", true);
-	cropCmd.addArg("out", "Output PNG path", true);
-	root.addSubcommand(cropCmd);
-
-	CommandDef filmstripCmd = CommandDef("filmstrip", "Stitch PNG frames into a labeled contact sheet");
-	filmstripCmd.addOption("cols", "", "C", "Columns per row", f"{FILMSTRIP_DEFAULT_COLS}");
-	filmstripCmd.addOption("thumb-w", "", "W", "Thumbnail width", f"{FILMSTRIP_DEFAULT_THUMB_W}");
-	filmstripCmd.addOption("thumb-h", "", "H", "Thumbnail height", f"{FILMSTRIP_DEFAULT_THUMB_H}");
-	filmstripCmd.addArg("out", "Output PNG path", true);
-	filmstripCmd.addArg("frames", "Input frames ([label=]path.png)", true, true);
-	root.addSubcommand(filmstripCmd);
-
-	CommandDef cujCmd = CommandDef("cuj", "Execute a JSON Critical User Journey script against the connected app");
-	cujCmd.addArg("script", "Path to CUJ JSON script", true);
-	root.addSubcommand(cujCmd);
-
-	CommandDef runCmd = CommandDef("run", "Launch an app in background mode, drive an optional CUJ script, and shut down cleanly");
-	runCmd.addOption("cuj", "", "SCRIPT", "Optional CUJ JSON script to execute");
-	runCmd.addArg("app", "Path to target application executable", true);
-	runCmd.addArg("appArgs", "Optional arguments forwarded to the app", false, true);
-	root.addSubcommand(runCmd);
-
-	root.addSubcommand(CommandDef("mcp", "Serve stdio MCP JSON-RPC bridge forwarding to the connected UiDriver"));
-	return root;
+CommandParameter number(string name, string description = "") {
+	return CommandParameter(name, ParameterKind.Number, description = description, positional = true);
 }
 
-f64 parseFiniteF64(string raw, string name) {
-	f64? v = raw.parseF64();
-	if (v == null || !Math.isFinite(v)) {
-		throw InvalidArgumentError(f"invalid number for {name}: '{raw}'");
+CommandParameter whole(string name, string description, i64 standard) {
+	return CommandParameter(name, ParameterKind.Integer, description = description, fallback = JSONValue.Int(standard));
+}
+
+CommandParameter word(string name, string description = "", bool required = true) {
+	return CommandParameter(name, required = required, description = description, positional = true);
+}
+
+/// Everything that `btrc-drive` can do. `options` are those of the command line.
+void registerAll(Commands commands, CommandArguments options) {
+	CommandParameter handle = CommandParameter("handle", ParameterKind.Integer, false, "The node's handle");
+	CommandParameter tag = CommandParameter("tag", ParameterKind.Text, false, "The node's tag");
+	// Each of these is a step of a journey, and has its arguments: a journey and the command line judge an answer alike.
+	Vector<Command> steps = [
+		Command("ping", description = "Tells whether the app answers"),
+		Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]),
+		Command("command", description = "Runs a command of the app", parameters = [word("id", "Its name"), CommandParameter("arguments", ParameterKind.Object, false, "Its arguments as a JSON object", positional = true)]),
+		Command("undo", description = "Undoes the app's last step"),
+		Command("redo", description = "Makes the app's step again that was undone last"),
+		Command("screenshot", description = "Takes a picture of the app", parameters = [word("path", "Where to write it as PNG", false)]),
+		Command("click", description = "Clicks the place x y, or a node", parameters = [
+			CommandParameter("x", ParameterKind.Number, false, positional = true), CommandParameter("y", ParameterKind.Number, false, positional = true), handle, tag
+		]),
+		Command("drag", description = "Drags from one place to another", parameters = [number("x0"), number("y0"), number("x1"), number("y1"),
+			CommandParameter("steps", ParameterKind.Integer, description = "How many moves it makes", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS), positional = true)]),
+		Command("text", description = "Types a text into the field that is named, or that has the focus", parameters = [word("text"), handle, tag]),
+		Command("key", description = "Presses keys such as Primary+Z or Tab", parameters = [word("chord")]),
+		Command("resize", description = "Resizes the window's content", parameters = [number("width"), number("height")]),
+		Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
+			number("deltaY"), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag
+		]),
+		Command("set-theme", description = "Switches the appearance", parameters = [word("mode", "light, dark or high_contrast")]),
+		Command("set-scale", description = "Sets how many pixels of the display a logical pixel has", parameters = [number("scale")]),
+		Command("set-slider", description = "Moves a slider to a value", parameters = [
+			number("value"), CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag
+		]),
+		Command("toggle-switch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]),
+		Command("telemetry", description = "Tells what the app uses, how frames were paced, and whether it stalled"),
+		Command("audit", description = "Looks for faults in the app's layout"),
+		Command("goals", description = "Compares the app's goals with what is measured"),
+		Command("quit", description = "Ends the app")
+	];
+	for step in steps {
+		string op = step.name;
+		commands.register(step, (args) => {
+			Map<string, JSONValue> asked = args.values;
+			if (op == "click" && (args.has("handle") ? 1 : 0) + (args.has("tag") ? 1 : 0) + (args.has("x") && args.has("y") ? 1 : 0) != 1) {
+				throw InvalidArgumentError("click takes <x> <y>, --handle <id> or --tag <tag>");
+			}
+			asked["op"] = JSONValue.Text(op);
+			return withApp(options, (client) => {
+				var (answer, passed) = CujRunner.executeStep(client, asked);
+				return shown(answer, passed);
+			});
+		});
 	}
-	return v;
+	commands.register(Command("events", description = "Does several inputs in their order", parameters = [word("spec", "JSON, or the path of a file with it")]), (args) => {
+		Vector<JSONValue> events = CujRunner.parseEventsSpec(args.text("spec"));
+		return withApp(options, (client) => {
+			var (answer, passed) = CujRunner.executeStep(client, {"op": JSONValue.Text("events"), "events": JSONValue.Array(events)});
+			return shown(answer, passed);
+		});
+	});
+	commands.register(Command("cuj", description = "Plays a journey on the app", parameters = [word("script", "The path of its JSON file")]), (args) => {
+		CujScript script = CujRunner.readCujScript(args.text("script"));
+		return withApp(options, (client) => {
+			var (answers, passed) = CujRunner.runCujScript(client, script);
+			return shown(answers, passed);
+		});
+	});
+	commands.register(Command("run", description = "Starts an app without its window, plays a journey on it if there is one, and ends it", parameters = [
+		CommandParameter("cuj", required = false, description = "The path of a journey"), word("app", "The path of the app"),
+		CommandParameter("appArgs", ParameterKind.List, false, "The app's own arguments: put them after `--`", positional = true)
+	]), (args) => {
+		CujScript? script = args.has("cuj") ? CujRunner.readCujScript(args.text("cuj")) : null;
+		return runManagedApp(args.text("app"), args.has("appArgs") ? args.texts("appArgs") : Vector<string>(), script, options.has("sock") ? options.text("sock") : null, timeoutOf(options));
+	});
+	commands.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
+		MCPBridge().serve(client);
+		return JSONValue.Null;
+	}));
+	commands.register(Command("diff", description = "Compares two pictures", parameters = [
+		CommandParameter("roi", required = false, description = "Only this part: x,y,w,h"),
+		CommandParameter("minChanged", ParameterKind.Integer, false, "Fails when fewer pixels differ"),
+		CommandParameter("maxChanged", ParameterKind.Integer, false, "Fails when more pixels differ"),
+		whole("tolerance", f"How much a channel may differ, 0 to {DIFF_MAX_CHANNEL_TOLERANCE}", 0),
+		CommandParameter("out", required = false, description = "Where to write a picture of the differences"),
+		word("before", "A PNG file"), word("after", "A PNG file")
+	]), (args) => diff(args));
+	commands.register(Command("crop2x", description = "Cuts out a part of a picture and doubles its size", parameters = [
+		word("input", "A PNG file"), CommandParameter("x", ParameterKind.Integer, positional = true), CommandParameter("y", ParameterKind.Integer, positional = true),
+		CommandParameter("w", ParameterKind.Integer, positional = true), CommandParameter("h", ParameterKind.Integer, positional = true), word("out", "Where to write the part")
+	]), (args) => {
+		var (width, height) = CujRunner.crop2xPngFile(args.text("input"), args.integer("x"), args.integer("y"), args.integer("w"), args.integer("h"), args.text("out"));
+		return JSONValue.Object({"width": JSONValue.Int(width), "height": JSONValue.Int(height), "path": JSONValue.Text(args.text("out"))});
+	});
+	commands.register(Command("filmstrip", description = "Puts pictures side by side with their labels", parameters = [
+		whole("cols", "How many in a row", FILMSTRIP_DEFAULT_COLS), whole("thumbW", "The width of each", FILMSTRIP_DEFAULT_THUMB_W), whole("thumbH", "The height of each", FILMSTRIP_DEFAULT_THUMB_H),
+		word("out", "Where to write the strip"), CommandParameter("frames", ParameterKind.List, description = "PNG files, each as `path` or `label=path`", positional = true)
+	]), (args) => filmstrip(args));
 }
 
-i64 parseRequiredI64(string raw, string name) {
-	i64? v = raw.parseI64();
-	if (v == null) {
-		throw InvalidArgumentError(f"invalid integer for {name}: '{raw}'");
+i32 timeoutOf(CommandArguments options) {
+	i64 timeout = options.integer("timeout");
+	if (timeout < 1 || timeout > i64(CLIENT_MAX_TIMEOUT_MS)) {
+		throw InvalidArgumentError(f"--timeout must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
 	}
-	return v;
+	return i32(timeout);
 }
 
-u64? parseOptionalHandle(ParsedArgs sub) {
-	u64? h = sub.optionU64("handle");
-	if (h != null && h > u64(I64_MAX)) {
-		throw InvalidArgumentError(f"handle '{h}' exceeds signed 64-bit range");
+/// Connects to the app and gives `talk` the connection.
+JSONValue withApp(CommandArguments options, Function<JSONValue(DriverClient)> talk) {
+	i32 timeout = timeoutOf(options);
+	string socket = (options.has("sock") ? options.text("sock") : Env.get("BTRC_DRIVER_SOCK") || "").trim();
+	if (socket.isEmpty) {
+		throw InvalidArgumentError("which app? Give the path of its socket with --sock, or in BTRC_DRIVER_SOCK");
 	}
-	return h;
-}
-
-void requireNoPositionals(string cmd, ParsedArgs sub) {
-	Vector<string> pos = sub.positionals();
-	if (!pos.isEmpty) {
-		throw CLIError(f"'{cmd}' does not accept extra argument '{pos[0]}'");
+	DriverClient client = DriverClient.connect(socket, timeout);
+	try {
+		return talk(client);
+	} finally {
+		client.close();
 	}
 }
 
-string resolveSocketPath(string? flagSock) {
-	string? sock = flagSock || Env.get("BTRC_DRIVER_SOCK");
-	if (sock == null || sock.trim().isEmpty) {
-		throw InvalidArgumentError("missing driver socket path (pass --sock <path> or set BTRC_DRIVER_SOCK)");
+/// Returns what the app answered. When that isn't what was asked for, it prints the answer and throws the reason.
+JSONValue shown(JSONValue answer, bool passed) {
+	if (passed) {
+		return answer;
 	}
-	return sock.trim();
+	Console.print(JSON.stringify(answer, sortKeys = true));
+	Map<string, JSONValue> fields = JSON.asObject(answer) || Map<string, JSONValue>();
+	throw StateError(JSON.asString(fields["assertion_error"]) || f"{JSON.asInt(fields["failed_steps"]) || 0} steps of the CUJ script failed");
 }
 
-i32 runDiffCommand(ParsedArgs sub) {
-	string pathA = sub.positional(0) || "";
-	string pathB = sub.positional(1) || "";
-	ImageRegion? roi = null;
-	string? roiSpec = sub.option("roi");
-	if (roiSpec != null) {
-		roi = CujRunner.parseRoiSpec(roiSpec);
-	}
-	i64? minChanged = sub.optionI64("min-changed");
-	if (minChanged != null && minChanged < 1) {
+JSONValue diff(CommandArguments args) {
+	ImageRegion? roi = args.has("roi") ? CujRunner.parseRoiSpec(args.text("roi")) : null;
+	if (args.has("minChanged") && args.integer("minChanged") < 1) {
 		throw InvalidArgumentError("--min-changed must be at least 1: any two pictures differ in 0 pixels or more");
 	}
-	i64? maxChanged = sub.optionI64("max-changed");
-	if (maxChanged != null && maxChanged < 0) {
+	if (args.has("maxChanged") && args.integer("maxChanged") < 0) {
 		throw InvalidArgumentError("--max-changed must be non-negative");
 	}
-	i64 tolRaw = sub.optionI64("tolerance") || 0;
-	if (tolRaw < 0 || tolRaw > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
+	i64 tolerance = args.integer("tolerance");
+	if (tolerance < 0 || tolerance > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
 		throw InvalidArgumentError(f"--tolerance must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 	}
-	string? outPath = sub.option("out");
-	ImageDiffResult res = CujRunner.diffPngFiles(pathA, pathB, roi, i32(tolRaw), outPath);
-	Console.print(res.toJSON());
-	if (minChanged != null && res.changedPixels < minChanged) {
-		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} < min-changed {minChanged}");
-		return REFUSED;
+	ImageDiffResult result = CujRunner.diffPngFiles(args.text("before"), args.text("after"), roi, i32(tolerance), args.has("out") ? args.text("out") : null);
+	i64 changed = result.changedPixels;
+	bool tooFew = args.has("minChanged") && changed < args.integer("minChanged");
+	bool tooMany = args.has("maxChanged") && changed > args.integer("maxChanged");
+	if (tooFew || tooMany) {
+		Console.print(result.toJSON());
+		throw StateError(tooFew ? f"diff assertion failed: changedPixels {changed} < min-changed {args.integer("minChanged")}" : f"diff assertion failed: changedPixels {changed} > max-changed {args.integer("maxChanged")}");
 	}
-	if (maxChanged != null && res.changedPixels > maxChanged) {
-		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} > max-changed {maxChanged}");
-		return REFUSED;
-	}
-	return 0;
+	return result.toJSONValue();
 }
 
-i32 runCrop2xCommand(ParsedArgs sub) {
-	Vector<string> pos = sub.positionals();
-	var (ow, oh) = CujRunner.crop2xPngFile(pos[0], parseRequiredI64(pos[1], "x"), parseRequiredI64(pos[2], "y"), parseRequiredI64(pos[3], "w"), parseRequiredI64(pos[4], "h"), pos[5]);
-	Map<string, JSONValue> obj = {"width": JSONValue.Int(ow), "height": JSONValue.Int(oh), "path": JSONValue.Text(pos[5])};
-	Console.print(JSON.stringify(JSONValue.Object(obj), sortKeys = true));
-	return 0;
-}
-
-i32 runFilmstripCommand(ParsedArgs sub) {
-	Vector<string> pos = sub.positionals();
-	string outPath = pos[0];
-	i64 cols = sub.optionI64("cols") || FILMSTRIP_DEFAULT_COLS;
-	i64 thumbW = sub.optionI64("thumb-w") || FILMSTRIP_DEFAULT_THUMB_W;
-	i64 thumbH = sub.optionI64("thumb-h") || FILMSTRIP_DEFAULT_THUMB_H;
-	Vector<string> labels = Vector<string>(pos.length - 1);
-	Vector<string> paths = Vector<string>(pos.length - 1);
-	for (i64 i = 1; i < pos.length; i += 1) {
-		var (lbl, p) = CujRunner.parseFilmstripEntry(pos[i]);
-		labels.push(lbl);
-		paths.push(p);
+JSONValue filmstrip(CommandArguments args) {
+	Vector<string> labels = [];
+	Vector<string> paths = [];
+	for frame in args.texts("frames") {
+		var (label, path) = CujRunner.parseFilmstripEntry(frame);
+		labels.push(label);
+		paths.push(path);
 	}
-	var (sw, sh) = CujRunner.composeFilmstripFromFiles(outPath, labels, paths, cols, thumbW, thumbH);
-	Map<string, JSONValue> obj = {"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)};
-	Console.print(JSON.stringify(JSONValue.Object(obj), sortKeys = true));
-	return 0;
+	var (width, height) = CujRunner.composeFilmstripFromFiles(args.text("out"), labels, paths, args.integer("cols"), args.integer("thumbW"), args.integer("thumbH"));
+	return JSONValue.Object({"width": JSONValue.Int(width), "height": JSONValue.Int(height), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(args.text("out"))});
 }
 
 @noThrow void restoreEnvVar(string name, string? prev) {
@@ -342,32 +275,7 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
 
-/// Runs `talk`, which asks the app something. An error in it is the app's no, unless an argument of the command was wrong.
-i32 asking(Function<i32()> talk) {
-	try {
-		return talk();
-	} catch (InvalidArgumentError wrong) {
-		throw wrong;
-	} catch (IError refused) {
-		string.printError(f"btrc-drive: {refused.message()}");
-		return REFUSED;
-	}
-}
-
-/// Prints what the app answered, and why that isn't what was asked for.
-i32 shown(JSONValue answer, bool passed) {
-	Console.print(JSON.stringify(answer, sortKeys = true));
-	if (passed) {
-		return 0;
-	}
-	Map<string, JSONValue> fields = JSON.asObject(answer) || Map<string, JSONValue>();
-	i64 failedSteps = JSON.asInt(fields["failed_steps"]) || 0;
-	string reason = JSON.asString(fields["assertion_error"]) || f"{failedSteps} steps of the CUJ script failed";
-	string.printError(f"btrc-drive: {reason}");
-	return REFUSED;
-}
-
-i32 runManagedAppCommand(string appBin, Vector<string> appArgs, CujScript? script, string? flagSock, i32 timeoutMs) {
+JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script, string? flagSock, i32 timeoutMs) {
 	string? tempDir = null;
 	string sockPath = "";
 	if (flagSock != null && !flagSock.trim().isEmpty) {
@@ -438,148 +346,12 @@ i32 runManagedAppCommand(string appBin, Vector<string> appArgs, CujScript? scrip
 	}
 }
 
-/// What the command `cmd` asks of the app, as a step of a journey: a journey and the command line judge an answer alike.
-Map<string, JSONValue> stepOf(string cmd, ParsedArgs sub) {
-	Map<string, JSONValue> step = {"op": JSONValue.Text(cmd)};
-	Vector<string> words = sub.positionals();
-	u64? handle = parseOptionalHandle(sub);
-	string? tag = sub.option("tag");
-	if (handle != null) {
-		step["handle"] = JSONValue.Int(i64(handle));
-	}
-	if (tag != null) {
-		step["tag"] = JSONValue.Text(tag);
-	}
-	if (cmd == "events") {
-		step["events"] = JSONValue.Array(CujRunner.parseEventsSpec(words[0]));
-	} else if (cmd == "screenshot") {
-		if (!words.isEmpty) {
-			step["path"] = JSONValue.Text(words[0]);
-		}
-	} else if (cmd == "click") {
-		if (handle != null && tag != null) {
-			throw CLIError("click accepts either --handle or --tag, not both");
-		}
-		if (words.length != (handle == null && tag == null ? 2 : 0)) {
-			throw CLIError("click requires <x> <y>, --handle <id>, or --tag <tag>");
-		}
-		if (!words.isEmpty) {
-			step["x"] = JSONValue.Number(parseFiniteF64(words[0], "x"));
-			step["y"] = JSONValue.Number(parseFiniteF64(words[1], "y"));
-		}
-	} else if (cmd == "drag") {
-		Vector<string> names = ["x0", "y0", "x1", "y1"];
-		for (i64 i = 0; i < names.length; i += 1) {
-			step[names[i]] = JSONValue.Number(parseFiniteF64(words[i], names[i]));
-		}
-		step["steps"] = JSONValue.Int(words.length == 5 ? parseRequiredI64(words[4], "steps") : DRIVER_DEFAULT_DRAG_STEPS);
-	} else if (cmd == "text") {
-		step["text"] = JSONValue.Text(words[0]);
-	} else if (cmd == "key") {
-		step["chord"] = JSONValue.Text(words[0]);
-	} else if (cmd == "resize") {
-		step["width"] = JSONValue.Number(parseFiniteF64(words[0], "width"));
-		step["height"] = JSONValue.Number(parseFiniteF64(words[1], "height"));
-	} else if (cmd == "scroll") {
-		step["deltaY"] = JSONValue.Number(parseFiniteF64(words[0], "deltaY"));
-		step["deltaX"] = JSONValue.Number(sub.optionF64("dx") || 0.0);
-	} else if (cmd == "set-theme") {
-		step["mode"] = JSONValue.Text(words[0]);
-	} else if (cmd == "set-scale") {
-		step["scale"] = JSONValue.Number(parseFiniteF64(words[0], "scale"));
-	} else if (cmd == "set-slider") {
-		step["value"] = JSONValue.Number(parseFiniteF64(words[0], "value"));
-		bool? commit = sub.optionBool("commit");
-		step["commit"] = JSONValue.Bool(commit != false);
-	} else if (cmd == "command") {
-		step["id"] = JSONValue.Text(words[0]);
-		if (words.length > 1) {
-			step["arguments"] = JSON.parse(words[1]);
-		}
-	} else {
-		requireNoPositionals(cmd, sub);
-		bool? checked = cmd == "toggle-switch" ? sub.optionBool("checked") : null;
-		if (checked != null) {
-			step["checked"] = JSONValue.Bool(checked);
-		}
-	}
-	return step;
-}
-
-i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeoutMs) {
-	if (cmd == "mcp") {
-		requireNoPositionals(cmd, sub);
-	}
-	CujScript? script = cmd == "cuj" ? CujRunner.readCujScript(sub.positional(0) || "") : null;
-	Map<string, JSONValue> step = cmd == "mcp" || cmd == "cuj" ? Map<string, JSONValue>() : stepOf(cmd, sub);
-	return asking(() => {
-		DriverClient client = DriverClient.connect(sockPath, timeoutMs);
-		try {
-			if (cmd == "mcp") {
-				McpServer().serve(client);
-				return 0;
-			}
-			var (answer, passed) = script != null ? CujRunner.runCujScript(client, script) : CujRunner.executeStep(client, step);
-			return shown(answer, passed);
-		} finally {
-			client.close();
-		}
-	});
-}
-
 i32 main(Vector<string> args) {
-	try {
-		CommandDef cli = buildCli();
-		Vector<string> cliArgs = args.length > 1 ? args.slice(1, args.length) : Vector<string>();
-		if (cliArgs.isEmpty) {
-			Console.print(CLIParser.formatHelp(cli));
-			return 0;
-		}
-		ParsedArgs parsed = CLIParser.parse(cli, cliArgs);
-		if (parsed.helpRequested) {
-			Console.print(CLIParser.formatHelpFor(cli, parsed));
-			return 0;
-		}
-		string? cmd = parsed.subcommandName;
-		ParsedArgs? sub = parsed.subcommandArgs;
-		if (cmd == null || sub == null) {
-			Console.print(CLIParser.formatHelp(cli));
-			return 0;
-		}
-		if (cmd == "help") {
-			string? topic = sub.positional(0);
-			if (topic != null) {
-				CommandDef? targetDef = cli.findSubcommand(topic);
-				if (targetDef == null) {
-					throw CLIError(f"unknown subcommand '{topic}'");
-				}
-				Console.print(CLIParser.formatHelp(targetDef));
-				return 0;
-			}
-			Console.print(CLIParser.formatHelp(cli));
-			return 0;
-		}
-		i64 timeoutRaw = parsed.optionI64("timeout") || i64(CLIENT_DEFAULT_TIMEOUT_MS);
-		if (timeoutRaw <= 0 || timeoutRaw > i64(CLIENT_MAX_TIMEOUT_MS)) {
-			throw InvalidArgumentError(f"--timeout must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
-		}
-		i32 timeoutMs = i32(timeoutRaw);
-		string? flagSock = parsed.option("sock");
-		if (cmd == "diff") {
-			return runDiffCommand(sub);
-		} else if (cmd == "crop2x") {
-			return runCrop2xCommand(sub);
-		} else if (cmd == "filmstrip") {
-			return runFilmstripCommand(sub);
-		} else if (cmd == "run") {
-			Vector<string> words = sub.positionals();
-			string? cujPath = sub.option("cuj");
-			CujScript? script = cujPath != null ? CujRunner.readCujScript(cujPath) : null;
-			return asking(() => runManagedAppCommand(words[0], words.slice(1, words.length), script, flagSock, timeoutMs));
-		}
-		return runConnectedCommand(cmd, sub, resolveSocketPath(flagSock), timeoutMs);
-	} catch (IError err) {
-		string.printError(f"btrc-drive: {err.message()}");
-		return WRONG_COMMAND;
-	}
+	Commands commands = Commands();
+	CommandLine line = CommandLine("btrc-drive", commands, "Looks at an app and acts on it, plays journeys, and compares pictures.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", "0.1.0", [
+		CommandParameter("sock", required = false, description = "The path of the app's socket (or set BTRC_DRIVER_SOCK)", letter = "s"),
+		CommandParameter("timeout", ParameterKind.Integer, description = f"How many ms an answer may take, 1 to {CLIENT_MAX_TIMEOUT_MS}", fallback = JSONValue.Int(i64(CLIENT_DEFAULT_TIMEOUT_MS)), letter = "t")
+	]);
+	registerAll(commands, line.options);
+	return line.run(args.length > 1 ? args.slice(1, args.length) : ["--help"]);
 }
