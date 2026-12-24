@@ -302,6 +302,7 @@ public class UiMonkey {
 	}
 
 	/// Runs a deterministic `PCG32` seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
+	/// Fails when the app takes the input of none of the `steps`. A resize is a step without input.
 	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry, IUiWatchdog? watchdog = null) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runSeededMonkey steps must be non-negative");
@@ -335,6 +336,7 @@ public class UiMonkey {
 
 			i64 op = rng.nextRange(0, MONKEY_OP_COUNT);
 			string label = "";
+			bool resizes = false;
 			Vector<UiSyntheticEvent> events = Vector<UiSyntheticEvent>(3); // made before anything is measured
 			if (op == 0 && !interactive.isEmpty) {
 				UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
@@ -376,32 +378,31 @@ public class UiMonkey {
 				f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
 				f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
 				events.push(UiSyntheticEvent.Resize(rw, rh));
+				resizes = true;
 				label = f"resize:{i64(rw)}x{i64(rh)}";
 			}
-			bool handled = false;
+			bool taken = false; // what the last event did: a press alone does nothing yet, and a resize is no input
 			i64? start = Measure.nanos();
 			i64? allocs = Measure.allocations();
 			try {
 				for event in events {
-					if (target.dispatchEvent(event)) {
-						handled = true;
-					}
+					taken = target.dispatchEvent(event);
 				}
 			} catch (IError err) {
 				label = f"error:step_{step}";
 				violations.push(QaViolation(QaSeverity.Error, "monkey_exception", f"seeded monkey threw at step {step}: {err.message()}"));
 			}
 			i64? made = Measure.between(allocs, Measure.allocations());
-			i64 taken = Measure.between(start, Measure.nanos()) || 0;
-			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, made, taken);
-			if (handled) {
+			i64 spent = Measure.between(start, Measure.nanos()) || 0;
+			telemetry.recordFrame(spent, 0, 0, 0, 0, 0, made, spent);
+			if (taken && !resizes) {
 				dispatched += 1;
 			}
 			actions.push(label);
 		}
 
-		if (steps > 0 && dispatched == 0) {
-			violations.push(QaViolation(QaSeverity.Error, "monkey_did_nothing", f"the app took none of the {steps} events of the seeded monkey run"));
+		if (dispatched == 0) {
+			violations.push(QaViolation(QaSeverity.Error, "monkey_did_nothing", f"the app took the input of 0 of {steps} steps"));
 		}
 		i64 rebuildDelta = Math.max(0, target.viewRebuildCount - rebuildsBefore);
 		if (rebuildDelta > 0) {

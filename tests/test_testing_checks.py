@@ -37,7 +37,6 @@ void opened(Function<void(UiSession, u64)> work) {
 class Input(Programs):
     maxDiff = None
 
-    @unittest.expectedFailure  # a release always counts as taken, and input without a target goes to the window
     def test_the_driver_says_when_nothing_took_the_input(self):
         self.assertEqual(self.lines(NODES + """import Library.System.Path;
 import Library.Testing.TestRunner;
@@ -104,7 +103,6 @@ void main() {
            "the app shows 2 nodes that this could be for: name one with 'tag' or 'handle'", "textInput true",
            "|one field|the one with the focus", "false", "true"])
 
-    @unittest.expectedFailure  # the press clicks, wherever it is released, and no key does
     def test_a_click_ends_where_it_began(self):
         self.assertEqual(self.lines(NODES + """
 void press(UiSession session, Vector<u64> path) {
@@ -166,7 +164,6 @@ void main() {
            "released", "loop true", "true true true", "keys", "play", "true", "play", "true", "play", "true", "false",
            "loop false", "true", "false", "false"])
 
-    @unittest.expectedFailure  # each drag and resize counts as something done
     def test_the_monkey_fails_when_the_app_took_nothing(self):
         self.assertEqual(self.lines(NODES + """
 void main() {

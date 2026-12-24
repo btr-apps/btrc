@@ -612,7 +612,7 @@ AutoQaReport check(UiSession session, string metric) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		button(session, window(session, 640.0, 400.0), "play");
+		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (u64 clicked) => {});
 		session.sync();
 		Console.print(status(check(session, "view_rebuilds")));
 		Console.print(status(check(session, "edge_coverage_pct")));
