@@ -168,7 +168,8 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
         if iface.get("access") == "public" or doc:
             sig = (fmt_sig(loaded, decl["label"], iface["parameters"], iface.get("result"))
                    if iface.get("kind") == "Function" else iface.get("kind", "")
-                   if iface.get("kind") == "TypeName" else iface.get("result") or iface.get("kind", ""))
+                   if iface.get("kind") == "TypeName" else source[tokens.starts[decl["first"]]:tokens.ends[tok]]
+                   if iface.get("kind") == "Annotation" else iface.get("result") or iface.get("kind", ""))
             items.append({"name": decl["label"], "kind": iface.get("kind", "declaration"),
                           "header": sig, "line": ln, "doc": doc})
     return {"title": path.stem, "path": str(path), "overview": overview, "items": items, "samples": samples}

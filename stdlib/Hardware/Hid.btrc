@@ -26,10 +26,10 @@ public struct HidReportItem {
 	public u8 tag;
 	/// How many bytes the number has: 0, 1, 2 or 4. A long item can have any.
 	public u8 dataSize;
-	/// Whether this is a long item. Its bytes are skipped, so it has no number.
-	public bool isLongItem = false;
 	public u32 unsignedValue = 0;
 	public i32 signedValue = 0;
+	/// Whether this is a long item. Its bytes are skipped, so it has no number.
+	public bool isLongItem = false;
 }
 
 /// A field of an Input, Output or Feature report: the flags of its main item, and what the global and local items before
@@ -135,7 +135,7 @@ public class HidReportDescriptorParser {
 				u8 length = reader.readU8();
 				u8 longTag = reader.readU8();
 				reader.skip(i64(length));
-				items.push(HidReportItem(HidItemType.Main, longTag, length, true));
+				items.push(HidReportItem(HidItemType.Main, longTag, length, isLongItem = true));
 				continue;
 			}
 			HidReportItem item = HidReportItem(HidReportDescriptorParser.decodeItemType((prefix >> 2) & 0x03), (prefix >> 4) & 0x0F, prefix & 0x03);

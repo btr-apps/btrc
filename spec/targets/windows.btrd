@@ -2,6 +2,7 @@
 //! in ISO C11, with `.exe` output suffix and zero hand-written C shims.
 
 @extends(c)
+@default(system = "Windows_NT")
 @flags("-std=c11", "-pedantic-errors", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN",
 	"-Werror=return-type", "-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare",
 	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",

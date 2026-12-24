@@ -608,7 +608,7 @@ class WithNothingInIt(Containers):
 
     def test_every_change_of_an_empty_container(self):
         self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleTable Collections.Heap
-                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.Bytes""", """
+                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.ByteWriter""", """
 void check<T>(T value) {
 	HandleTable<T> handles = HandleTable<T>();
 	handles.clear();

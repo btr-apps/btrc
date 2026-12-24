@@ -38,11 +38,25 @@ public const u8 COLOR_WRITE_BLUE = 4;
 public const u8 COLOR_WRITE_ALPHA = 8;
 public const u8 COLOR_WRITE_ALL = 15;
 
-/// Programmable shader stage bitmask constants for push constants and binding visibility.
+/// The shader stages that a binding or push constants are for, one bit for each.
 public const u32 SHADER_STAGE_VERTEX = 1;
 public const u32 SHADER_STAGE_PIXEL = 2;
 public const u32 SHADER_STAGE_COMPUTE = 4;
 public const u32 SHADER_STAGE_ALL_GRAPHICS = 3;
+public const u32 SHADER_STAGE_ALL = 7;
+
+// A draw has a vertex and a pixel stage, and a dispatch has one. So the backends keep two lists of what is bound: one
+// for the vertex or the compute stage, and one for the pixel stage.
+
+/// Whether a mask of stages has the vertex or the compute stage.
+@inline @realtime bool hasFirstStage(u32 stages) {
+	return (stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0;
+}
+
+/// Whether a mask of stages has the pixel stage.
+@inline @realtime bool hasPixelStage(u32 stages) {
+	return (stages & SHADER_STAGE_PIXEL) != 0;
+}
 
 /// Maximum simultaneous MRT color attachments supported across backends.
 public const i32 MAX_COLOR_ATTACHMENTS = 8;

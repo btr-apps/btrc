@@ -323,6 +323,8 @@ class IdeWorkspace:
         for mod_p in [real, *scope["visible"]]:
             for fn, flist in sorted((self.query(("signatures", mod_p)) or {"functions": {}})["functions"].items()):
                 add(fn, "Function", fmt_sig(self.prog.language, fn, flist[0]["parameters"], flist[0]["result"]))
+            for word in sorted(self.query(("annotations", mod_p)) or ()):
+                add(word, "Annotation", f"@{word}")
         for tn in sorted(self.query(("types", real)) or ()):
             add(tn, "TypeName", tn)
         for kw in sorted(self.prog.language.keywords):

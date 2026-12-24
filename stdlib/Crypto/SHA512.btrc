@@ -1,7 +1,6 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
 import Library.Core.Bytes.{Bits, Bytes, Hex};
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 
 const i64 SHA512_ROUNDS = 80;
@@ -44,69 +43,51 @@ const u64[80] SHA512_K = [
 
 /// Shared 64-bit FIPS 180-4 compression engine for SHA-512 and SHA-384.
 class SHA512Core {
-	MemoryRange<u64> state;
-	MemoryRange<u8> block;
-	/// The words of a block's schedule.
-	MemoryRange<u64> schedule;
-	Atomic<u64> wipeFence;
-	i64 blockLen = 0;
-	u64 totalLo = 0;
-	u64 totalHi = 0;
-	bool is384;
+	private u64[8] state;
+	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
+	private u64[SHA512_ROUNDS] schedule = [0; SHA512_ROUNDS];
+	/// SHA-512 counts to 2^125 bytes, and nobody gets to the 2^64 of this.
+	private u64 totalBytes = 0;
+	private bool is384;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	SHA512Core(bool is384) {
 		self.is384 = is384;
-		self.state = MemoryRange.allocate<u64>(8);
-		self.block = MemoryRange.allocate<u8>(128);
-		self.schedule = MemoryRange.allocate<u64>(SHA512_ROUNDS);
-		self.wipeFence = Atomic<u64>(0);
-		self.reset();
+		self.state = is384 ? SHA384_START : SHA512_START;
 	}
 
 	~SHA512Core() {
-		ConstantTime.wipeU64WithFence(self.state, self.wipeFence);
-		ConstantTime.wipeWithFence(self.block, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.schedule, self.wipeFence);
+		self.state = [0; 8];
+		self.schedule = [0; SHA512_ROUNDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	@realtime void reset() {
-		MemoryRange<u64> st = self.state;
-		for (i64 i = 0; i < st.length && i < SHA512_START.length; i += 1) {
-			st[i] = self.is384 ? SHA384_START[i] : SHA512_START[i];
-		}
-		self.blockLen = 0;
-		self.totalLo = 0;
-		self.totalHi = 0;
+		self.state = self.is384 ? SHA384_START : SHA512_START;
+		self.totalBytes = 0;
 	}
 
-	private void compress(MemoryRange<u8> src, i64 offset) {
-		MemoryRange<u64> w = self.schedule;
-		MemoryRange<u64> state = self.state;
-		if (w.length < SHA512_ROUNDS || state.length < 8) {
-			throw InvalidArgumentError("SHA512 needs 80 words to work in");
-		}
-		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = Bytes.readU64BE(src, offset + i * 8);
-		}
+	/// Works the block in the first sixteen words of the schedule into the state.
+	private void compress() {
 		for (i64 i = 16; i < SHA512_ROUNDS; i += 1) {
-			u64 early = w[i - 15];
-			u64 late = w[i - 2];
+			u64 early = self.schedule[i - 15];
+			u64 late = self.schedule[i - 2];
 			u64 s0 = Bits.rotr64(early, 1) ^ Bits.rotr64(early, 8) ^ (early >> 7);
 			u64 s1 = Bits.rotr64(late, 19) ^ Bits.rotr64(late, 61) ^ (late >> 6);
-			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+			self.schedule[i] = self.schedule[i - 16] + s0 + self.schedule[i - 7] + s1;
 		}
-		u64 a = state[0];
-		u64 b = state[1];
-		u64 c = state[2];
-		u64 d = state[3];
-		u64 e = state[4];
-		u64 f = state[5];
-		u64 g = state[6];
-		u64 h = state[7];
+		u64 a = self.state[0];
+		u64 b = self.state[1];
+		u64 c = self.state[2];
+		u64 d = self.state[3];
+		u64 e = self.state[4];
+		u64 f = self.state[5];
+		u64 g = self.state[6];
+		u64 h = self.state[7];
 		for (i64 i = 0; i < SHA512_ROUNDS; i += 1) {
 			u64 bigS1 = Bits.rotr64(e, 14) ^ Bits.rotr64(e, 18) ^ Bits.rotr64(e, 41);
 			u64 ch = (e & f) ^ (~e & g);
-			u64 temp1 = h + bigS1 + ch + SHA512_K[i] + w[i];
+			u64 temp1 = h + bigS1 + ch + SHA512_K[i] + self.schedule[i];
 			u64 bigS0 = Bits.rotr64(a, 28) ^ Bits.rotr64(a, 34) ^ Bits.rotr64(a, 39);
 			u64 maj = (a & b) ^ (a & c) ^ (b & c);
 			u64 temp2 = bigS0 + maj;
@@ -119,45 +100,47 @@ class SHA512Core {
 			b = a;
 			a = temp1 + temp2;
 		}
-		state[0] += a;
-		state[1] += b;
-		state[2] += c;
-		state[3] += d;
-		state[4] += e;
-		state[5] += f;
-		state[6] += g;
-		state[7] += h;
+		self.state[0] += a;
+		self.state[1] += b;
+		self.state[2] += c;
+		self.state[3] += d;
+		self.state[4] += e;
+		self.state[5] += f;
+		self.state[6] += g;
+		self.state[7] += h;
 	}
 
+	/// Puts a byte in its place in the block. The first byte of a word clears what the last block left there.
+	@inline private void put(i64 at, u8 byte) {
+		i64 word = (at >> 3) & 15;
+		u64 before = (at & 7) == 0 ? 0 : self.schedule[word];
+		self.schedule[word] = before | (u64(byte) << u64((7 - (at & 7)) * 8));
+	}
+
+	/// Absorbs `data` into the SHA-512 digest state.
 	void update(MemoryRange<u8> data) {
-		i64 len = data.length;
-		if (len == 0) {
-			return;
-		}
-		u64 prevLo = self.totalLo;
-		self.totalLo += u64(len);
-		if (self.totalLo < prevLo) {
-			self.totalHi += 1;
-		}
+		i64 at = i64(self.totalBytes & 127);
+		self.totalBytes += u64(data.length);
 		i64 pos = 0;
-		if (self.blockLen > 0) {
-			i64 take = Math.min(len, 128 - self.blockLen);
-			self.block.copyRange(self.blockLen, data, 0, take);
-			self.blockLen += take;
-			pos += take;
-			if (self.blockLen == 128) {
-				self.compress(self.block, 0);
-				self.blockLen = 0;
+		while (at > 0 && pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at = (at + 1) & 127;
+			if (at == 0) {
+				self.compress();
 			}
 		}
-		while (len - pos >= 128) {
-			self.compress(data, pos);
+		while (pos <= data.length - 128) {
+			for (i64 i = 0; i < 16; i += 1) {
+				self.schedule[i] = Bytes.readU64BE(data, pos + i * 8);
+			}
+			self.compress();
 			pos += 128;
 		}
-		if (pos < len) {
-			i64 tail = len - pos;
-			self.block.copyRange(self.blockLen, data, pos, tail);
-			self.blockLen += tail;
+		while (pos < data.length) {
+			self.put(at, data[pos]);
+			pos += 1;
+			at += 1;
 		}
 	}
 
@@ -166,19 +149,20 @@ class SHA512Core {
 		if (out.length < outBytes) {
 			throw InvalidArgumentError(f"SHA output buffer must be at least {outBytes} bytes");
 		}
-		u64 bitsLo = self.totalLo << 3;
-		u64 bitsHi = (self.totalHi << 3) | (self.totalLo >> 61);
-		self.block[self.blockLen] = 0x80;
-		self.blockLen += 1;
-		if (self.blockLen > 112) {
-			self.block.fillRange(0, self.blockLen, 128 - self.blockLen);
-			self.compress(self.block, 0);
-			self.blockLen = 0;
+		i64 at = i64(self.totalBytes & 127);
+		self.put(at, 0x80);
+		at += 1;
+		while (at != 112) {
+			if (at == 128) {
+				self.compress();
+				at = 0;
+			}
+			self.put(at, 0);
+			at += 1;
 		}
-		self.block.fillRange(0, self.blockLen, 112 - self.blockLen);
-		Bytes.writeU64BE(self.block, 112, bitsHi);
-		Bytes.writeU64BE(self.block, 120, bitsLo);
-		self.compress(self.block, 0);
+		self.schedule[14] = self.totalBytes >> 61;
+		self.schedule[15] = self.totalBytes << 3;
+		self.compress();
 		for (i64 i = 0; i < wordCount; i += 1) {
 			Bytes.writeU64BE(out, i * 8, self.state[i]);
 		}

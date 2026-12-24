@@ -36,10 +36,7 @@ public struct CRC32 {
 		while (length - at >= 16) {
 			u64 low = Bytes.load<u64>(start, at) ^ u64(sum);
 			u64 high = Bytes.load<u64>(start, at + 8);
-			sum = IEEE[15][low & 0xFF] ^ IEEE[14][low >> 8 & 0xFF] ^ IEEE[13][low >> 16 & 0xFF] ^ IEEE[12][low >> 24 & 0xFF]
-				^ IEEE[11][low >> 32 & 0xFF] ^ IEEE[10][low >> 40 & 0xFF] ^ IEEE[9][low >> 48 & 0xFF] ^ IEEE[8][low >> 56]
-				^ IEEE[7][high & 0xFF] ^ IEEE[6][high >> 8 & 0xFF] ^ IEEE[5][high >> 16 & 0xFF] ^ IEEE[4][high >> 24 & 0xFF]
-				^ IEEE[3][high >> 32 & 0xFF] ^ IEEE[2][high >> 40 & 0xFF] ^ IEEE[1][high >> 48 & 0xFF] ^ IEEE[0][high >> 56];
+			sum = IEEE[15][low & 0xFF] ^ IEEE[14][low >> 8 & 0xFF] ^ IEEE[13][low >> 16 & 0xFF] ^ IEEE[12][low >> 24 & 0xFF] ^ IEEE[11][low >> 32 & 0xFF] ^ IEEE[10][low >> 40 & 0xFF] ^ IEEE[9][low >> 48 & 0xFF] ^ IEEE[8][low >> 56] ^ IEEE[7][high & 0xFF] ^ IEEE[6][high >> 8 & 0xFF] ^ IEEE[5][high >> 16 & 0xFF] ^ IEEE[4][high >> 24 & 0xFF] ^ IEEE[3][high >> 32 & 0xFF] ^ IEEE[2][high >> 40 & 0xFF] ^ IEEE[1][high >> 48 & 0xFF] ^ IEEE[0][high >> 56];
 			at += 16;
 		}
 		while (at < length) {
