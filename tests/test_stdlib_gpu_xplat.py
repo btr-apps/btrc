@@ -291,18 +291,40 @@ void main() {
 """
 
 
-def run_gpu_app(name: str, main_src: str) -> list[str]:
-    """Builds a program for this host, runs it, and returns the lines it prints."""
+def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
+    """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE)
+        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE, target=target)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
-        proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        exe = res.executable or tmp / "app"
+        if res.executable is None:
+            cc = build.executable_on_path("cc") or build.executable_on_path("clang")
+            comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)], capture_output=True, text=True)
+            if comp.returncode:
+                raise AssertionError(comp.stderr)
+        proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
         if proc.returncode:
             raise AssertionError(f"exit code {proc.returncode}: {proc.stdout}{proc.stderr}")
         return proc.stdout.splitlines()
 
+
+WEB_DEVICE_SRC = """import Library.GPU.Device;
+import Library.GPU.PipelineState;
+
+void main() {
+\tConsole.print(f"{GpuDevice.nativeBackendKind() == GpuBackendKind.WebGPU}, {GpuDevice.isBackendAvailable(GpuBackendKind.WebGPU)}");
+\ttry {
+\t\tGpuDevice.createNative().close();
+\t} catch (StateError e) {
+\t\tConsole.print(e.message());
+\t}
+\tGpuDevice cpu = GpuDevice.createSoftware(); try {
+\t\tConsole.print(cpu.adapterInfo.isSoftware);
+\t} finally { cpu.close(); }
+}
+"""
 
 UNREGISTERED_SHADER_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -404,6 +426,15 @@ class GpuXplatTests(unittest.TestCase):
             "no software shader is registered as 'nowhere'",
             "no software shader is registered as 'novert'",
             "0 dispatches, 0 draws",
+        ])
+
+    # Today the web device calls WebGPU functions that no browser has, so the program doesn't even link.
+    @unittest.expectedFailure
+    def test_web_device_says_that_there_is_no_webgpu_backend(self):
+        self.assertEqual(run_gpu_app("WebDeviceApp", WEB_DEVICE_SRC, target="web"), [
+            "true, false",
+            "btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web",
+            "true",
         ])
 
     def test_webgpu_backend_full_c11_compile_and_link(self):
