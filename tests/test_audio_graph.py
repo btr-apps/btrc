@@ -327,6 +327,16 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
+    def test_a_block_size_of_the_caller_that_is_wrong_ends_the_program(self):
+        body = "void main() {\n\tSignalGraph graph = SignalGraph(48000.0);\n\tgraph.renderOffline(8, i64(3) - 3);\n}\n"
+        with self.assertRaisesRegex(AssertionError, r"^exit 1\n(.|\n)*precondition failed in SignalGraph.renderOffline: "
+                                                    r"blockSize > 0 \("):
+            _run(body)
+        # How long the render is can come from a user, so that stays an error to catch.
+        self.assertEqual(_run("void main() {\n\ttry {\n\t\tSignalGraph(48000.0).renderOffline(i64(3) - 4);\n"
+                              "\t} catch (InvalidArgumentError e) {\n\t\tConsole.print(e.message());\n\t}\n}\n"),
+                         ["SignalGraph.renderOffline: totalFrames can't be negative"])
+
     def test_a_chain_keeps_state_until_the_rate_changes(self):
         lines = _run(PROBE + """
 f32 peakAfter(EffectChain chain, i64 blocks) {
