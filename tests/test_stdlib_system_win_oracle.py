@@ -54,9 +54,9 @@ import Library.System.Terminal;
 void main() {
 	i64 mono = Clock.monotonicNanos();
 	i64 wall = Clock.realtimeNanos();
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
-	mu.withLock(() => { cv.wakeAll(); });
+	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
 	PowerState ps = PowerState.current();
 	Env.set("BTRC_MINGW", "1");
 	string? v = Env.get("BTRC_MINGW");

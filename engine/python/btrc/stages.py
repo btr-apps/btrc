@@ -31,9 +31,9 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import (bind_lazy, captures, effect_graph, gen_btrd, interface as decls, jobs, manifest, ownership, reader,
+from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, manifest, ownership, reader,
                releases)
-from .build import ENGINE
+from .build import ENGINE, folder_of
 from .constant_rules import Constants
 from .fields import imported, mark
 from .lexer import NAMED, lex, location
@@ -53,6 +53,9 @@ class Stages(Constants, Run):
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
         self.stdlib = manifest.stdlib_packages()
+        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
+        # as the package names it -> which one that is.
+        self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, ".btrd", MANIFEST, "btrc.lock"), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
@@ -68,9 +71,9 @@ class Stages(Constants, Run):
                 uses = manifest.package(file.read(), "", self.stdlib)["uses"]
         except (OSError, reader.LanguageError):
             uses = []
-        for _, path, _ in uses:
-            path = os.path.join(root, path)
-            other = self.places[path] = os.path.realpath(path)
+        self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
+        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
+        for other in self.uses[root]:
             if other not in found:
                 found.append(other)
                 self.packages(other, found)
@@ -102,7 +105,7 @@ class Stages(Constants, Run):
         return parsed
 
     def package_rule(self, root: str):
-        [files] = yield [("files", root)]
+        files, folders = yield [("files", root), ("uses", root)]
         declared, old = os.path.join(root, MANIFEST), [path for path in files if path.endswith(os.sep + OLD)]
         result = {"name": None, "prelude": False, "native": False, "uses": [], "modules": [], "files": files,
                   "diagnostics": []}
@@ -110,7 +113,7 @@ class Stages(Constants, Run):
             why = f"delete this file: {manifest.FORM}" if old else f"a package needs a {MANIFEST}"
             result["diagnostics"].append([self.display((old or [declared])[0]), 0, 0, "E0004", why])
             return result
-        [_, places] = yield [("file", declared), ("places",)]
+        yield [("file", declared)]
         try:
             found = manifest.package(self.read(declared), self.display(declared), self.stdlib)
         except reader.LanguageError as error:
@@ -134,7 +137,7 @@ class Stages(Constants, Run):
                 else:  # and a file that can't name one is no module
                     result["diagnostics"].append([self.display(path), 0, 0, "E0004", "a module is named with names "
                                                   f"of the language, and '{wrong}' isn't one"])
-        uses = [[other, places[os.path.join(root, path)], where] for other, path, where in found["uses"]]
+        uses = [[other, folder, where] for (other, _, where), folder in zip(found["uses"], folders)]
         result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
 
@@ -440,8 +443,7 @@ class Stages(Constants, Run):
     def diagnostics(self, path: str):
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
-            return (yield from gen_btrd.missing_diagnostics(self, path)) or (
-                yield from bind_lazy.missing_diagnostics(self, path))
+            return (yield from bind_lazy.missing_diagnostics(self, path))
         file = self.display(path)
         found = [[file, *diagnostic] for diagnostic in parsed["diagnostics"]]
         if module is None or found:

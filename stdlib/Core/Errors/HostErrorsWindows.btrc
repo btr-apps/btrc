@@ -1,0 +1,8 @@
+//! What an error number means on Windows.
+
+import Library.Core.Errors.ErrorCodes;
+
+/// What `code` means on the system that the program is built for.
+@realtime public ErrorFacts hostErrorFacts(i32 code) {
+	return errorFacts(ErrorPlatform.Windows, code);
+}

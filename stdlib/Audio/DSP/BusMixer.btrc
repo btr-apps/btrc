@@ -23,6 +23,7 @@ import Library.Audio.DSP.MixerPlan;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 
 const i64 MAX_BUS_DEPTH = 64;
@@ -111,18 +112,18 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Returns whether `busHandle` refers to a currently live bus.
 	public bool hasBus(u64 busHandle) {
-		return self.busTable.isValid(busHandle);
+		return self.busTable.isValid(Handle<BusState>(busHandle));
 	}
 
 	/// Name of live bus `busHandle`, or `null` if stale.
 	public string? busName(u64 busHandle) {
-		BusState? b = self.busTable[busHandle];
+		BusState? b = self.busTable[Handle<BusState>(busHandle)];
 		return b.busName;
 	}
 
 	/// Parent bus handle for live `busHandle`, or `null` for root buses or stale handles.
 	public u64? busParent(u64 busHandle) {
-		BusState? b = self.busTable[busHandle];
+		BusState? b = self.busTable[Handle<BusState>(busHandle)];
 		return b.parentHandle;
 	}
 
@@ -144,7 +145,7 @@ public class AudioBusMixer implements IStereoSource {
 
 	private BusState? parentOf(BusState bus) {
 		u64? parent = bus.parentHandle;
-		return parent == null ? null : self.busTable[parent];
+		return parent == null ? null : self.busTable[Handle<BusState>(parent)];
 	}
 
 	private i64 subtreeHeight(u64 rootHandle) {
@@ -159,7 +160,7 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// The node a child of `parentBus` feeds: its sum, or the output for `null`.
 	private u64 sumNodeOf(u64? parentBus) {
-		BusState? parent = parentBus == null ? null : self.busTable[parentBus];
+		BusState? parent = parentBus == null ? null : self.busTable[Handle<BusState>(parentBus)];
 		return parent == null ? self.outputNode : parent.sumNode;
 	}
 
@@ -170,10 +171,10 @@ public class AudioBusMixer implements IStereoSource {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
 		BusState bus = BusState(self.graph, name, defaultGainDb, self.blockCap);
-		bus.handle = self.busTable.insert(bus);
+		bus.handle = self.busTable.insert(bus).bits;
 		self.buses.push(bus);
 		// Looked at only now, because a destructor that ran while the bus was made can have removed the parent.
-		BusState? parent = parentBus == null ? null : self.busTable[parentBus];
+		BusState? parent = parentBus == null ? null : self.busTable[Handle<BusState>(parentBus)];
 		if (parentBus != null && parent == null) {
 			self.drop(bus);
 			throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
@@ -190,7 +191,7 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Removes `busHandle`, reparenting direct children to the removed bus's parent and pruning related ducking rules.
 	public bool removeBus(u64 busHandle) {
-		BusState? removed = self.busTable[busHandle];
+		BusState? removed = self.busTable[Handle<BusState>(busHandle)];
 		if (removed == null) {
 			return false;
 		}
@@ -212,7 +213,7 @@ public class AudioBusMixer implements IStereoSource {
 				self.buses.removeAt(i);
 			}
 		}
-		self.busTable.remove(bus.handle);
+		self.busTable.remove(Handle<BusState>(bus.handle));
 		self.graph.removeNode(bus.sourceNode);
 		self.graph.removeNode(bus.gateNode);
 		self.graph.removeNode(bus.sumNode);
@@ -229,12 +230,12 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Changes the parent routing of `busHandle`, rejecting cycles and depth overflow with `StateError`.
 	public void setBusParent(u64 busHandle, u64? parentBus) {
-		BusState? bus = self.busTable[busHandle];
+		BusState? bus = self.busTable[Handle<BusState>(busHandle)];
 		if (bus == null) {
 			throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale busHandle");
 		}
 		if (parentBus != null) {
-			BusState? parent = self.busTable[parentBus];
+			BusState? parent = self.busTable[Handle<BusState>(parentBus)];
 			if (parent == null) {
 				throw InvalidArgumentError("AudioBusMixer.setBusParent: invalid or stale parentBus handle");
 			}
@@ -270,11 +271,11 @@ public class AudioBusMixer implements IStereoSource {
 		i64 count = self.buses.length;
 		i64 slots = 0;
 		for bus in self.buses {
-			slots = Math.max(slots, HandleTable.handleSlot<BusState>(bus.handle) + 1);
+			slots = Math.max(slots, Handle<BusState>(bus.handle).slot + 1);
 		}
 		MemoryRange<i64> bySlot = MemoryRange.allocate<i64>(slots);
 		for (i64 i = 0; i < count; i += 1) {
-			bySlot[HandleTable.handleSlot<BusState>(self.buses[i].handle)] = i;
+			bySlot[Handle<BusState>(self.buses[i].handle).slot] = i;
 		}
 		// Children as linked lists: `firstChild[p]`, then `sibling` of that, up to -1.
 		MemoryRange<i64> firstChild = MemoryRange.allocate<i64>(count);
@@ -283,7 +284,7 @@ public class AudioBusMixer implements IStereoSource {
 		for (i64 i = count - 1; i >= 0; i -= 1) {
 			u64? parent = self.buses[i].parentHandle;
 			if (parent != null) {
-				i64 above = bySlot[HandleTable.handleSlot<BusState>(parent)];
+				i64 above = bySlot[Handle<BusState>(parent).slot];
 				sibling[i] = firstChild[above];
 				firstChild[above] = i;
 			}
@@ -309,7 +310,7 @@ public class AudioBusMixer implements IStereoSource {
 	public void addBusProcessor(u64 busHandle, IAudioProcessor processor) {
 		u64 node = self.graph.addProcessor(processor);
 		// Looked at only now, because a destructor that ran while the node was made can have removed the bus.
-		BusState? bus = self.busTable[busHandle];
+		BusState? bus = self.busTable[Handle<BusState>(busHandle)];
 		if (bus == null) {
 			self.graph.removeNode(node);
 			throw InvalidArgumentError("AudioBusMixer.addBusProcessor: invalid or stale busHandle");
@@ -323,8 +324,8 @@ public class AudioBusMixer implements IStereoSource {
 
 	/// Adds a sidechain ducking rule reducing `targetBus` whenever `triggerBus` exceeds `thresholdLinear`.
 	public void addDuckingRule(u64 triggerBus, u64 targetBus, f32 duckDb = -12.0, f32 thresholdLinear = 0.05, f32 attackMs = 10.0, f32 releaseMs = 150.0) {
-		BusState? trigger = self.busTable[triggerBus];
-		BusState? target = self.busTable[targetBus];
+		BusState? trigger = self.busTable[Handle<BusState>(triggerBus)];
+		BusState? target = self.busTable[Handle<BusState>(targetBus)];
 		if (trigger == null || target == null) {
 			throw InvalidArgumentError("sidechain ducking requires live triggerBus and targetBus handles");
 		}

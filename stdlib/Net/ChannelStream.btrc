@@ -6,7 +6,6 @@ import Library.Crypto.Errors;
 import Library.Crypto.Keys;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
-import Library.System.Error;
 
 const i64 CHANNEL_LENGTH_BYTES = 4;
 const i64 CHANNEL_FRAME_OVERHEAD = 17;
@@ -103,7 +102,7 @@ public class ChannelStream {
 		while (have < count) {
 			i64 got = transport.readBefore(message.slice(have, count - have), deadlineNs);
 			if (got <= 0) {
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "ChannelStream handshake", "", "the peer ended the connection during the handshake");
+				throw PlatformError("ChannelStream handshake", kind = ErrorKind.BrokenPipe, detail = "the peer ended the connection during the handshake");
 			}
 			have += got;
 			// The peer may send for ever, a little at a time.
@@ -215,8 +214,8 @@ public class ChannelStream {
 			i64 got = 0;
 			try {
 				got = self.transport.read(self.incoming.slice(self.have, count - self.have));
-			} catch (SystemError e) {
-				if (e.kind != SystemErrorKind.TimedOut) {
+			} catch (PlatformError e) {
+				if (e.kind != ErrorKind.TimedOut) {
 					self.abandon();
 				}
 				throw e;
@@ -226,7 +225,7 @@ public class ChannelStream {
 			}
 			if (got == 0) {
 				self.abandon();
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "ChannelStream.receive", "", "the connection ended without the peer closing the channel");
+				throw PlatformError("ChannelStream.receive", kind = ErrorKind.BrokenPipe, detail = "the connection ended without the peer closing the channel");
 			}
 			self.have += got;
 		}

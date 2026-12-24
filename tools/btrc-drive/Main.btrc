@@ -11,7 +11,6 @@ import Library.System.CLI;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
@@ -377,8 +376,8 @@ i32 runManagedAppCommand(string appBin, Vector<string> appArgs, CujScript? scrip
 		try {
 			File.linkInfo(sockPath);
 			alreadyPresent = true;
-		} catch (SystemError se) {
-			if (se.kind != SystemErrorKind.NotFound) {
+		} catch (PlatformError se) {
+			if (se.kind != ErrorKind.NotFound) {
 				throw se;
 			}
 		}

@@ -1,7 +1,7 @@
 //! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
 
+import Library.Core.Errors.ErrorCodes;
 import Library.Interop.Windows.WideString;
-import Library.System.Error;
 import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
 
@@ -100,26 +100,22 @@ void writeWinConsole(WinPseudoHandle h, u32 mode, string text) {
 void writeWinStdStream(i32 fd, string text, string op) {
 	WinPseudoHandle? h = winStdHandleForFd(fd);
 	if (h == null) {
-		throw SystemError(SystemErrorKind.Other, 0, op, "", "standard stream handle is unavailable");
+		throw PlatformError(op, kind = ErrorKind.Other, detail = "standard stream handle is unavailable");
 	}
 	flushConsole();
-	try {
-		u32? mode = winConsoleMode(h);
-		if (mode != null) {
-			writeWinConsole(h, mode, text);
-			return;
+	u32? mode = winConsoleMode(h);
+	if (mode != null) {
+		writeWinConsole(h, mode, text);
+		return;
+	}
+	MemoryRange<u8> bytes = text.toBytes();
+	i64 offset = 0;
+	while (offset < bytes.length) {
+		u32 wrote = WriteFile(h, bytes.slice(offset, Math.min(bytes.length - offset, WIN_STDIO_MAX_CHUNK)), null);
+		if (wrote == 0) {
+			throw PlatformError(op, kind = ErrorKind.Other, detail = "short write to Windows stdio");
 		}
-		MemoryRange<u8> bytes = text.toBytes();
-		i64 offset = 0;
-		while (offset < bytes.length) {
-			u32 wrote = WriteFile(h, bytes.slice(offset, Math.min(bytes.length - offset, WIN_STDIO_MAX_CHUNK)), null);
-			if (wrote == 0) {
-				throw SystemError(SystemErrorKind.Other, 0, op, "", "short write to Windows stdio");
-			}
-			offset += i64(wrote);
-		}
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+		offset += i64(wrote);
 	}
 }
 
@@ -159,9 +155,9 @@ MemoryRange<u8> platformStdioRead(i64 maxBytes) {
 		}
 		return buffer.slice(0, i64(ReadFile(h, buffer, null)));
 	} catch (PlatformError e) {
-		if (SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.BrokenPipe) {
+		if (errorFacts(ErrorPlatform.Windows, e.code).kind == ErrorKind.BrokenPipe) {
 			return buffer.slice(0, 0);
 		}
-		throw SystemError.fromPlatformError(e);
+		throw e;
 	}
 }

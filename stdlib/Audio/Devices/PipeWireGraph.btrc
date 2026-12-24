@@ -17,9 +17,6 @@ import Library.System.Sync;
 const i64 PIPEWIRE_STEP_MS = 1;
 const i64 PIPEWIRE_LONGEST_WAIT_MS = 5000;
 
-/// The daemon's type of a list of settings.
-const string PIPEWIRE_LIST = "PipeWire:Interface:Metadata";
-
 /// The most news that wait for a program that doesn't call `AudioDeviceHost.update`.
 const i64 PIPEWIRE_MOST_NEWS = 8192;
 
@@ -28,6 +25,11 @@ public class PipeWireUnavailableError extends StateError {
 	public PipeWireUnavailableError(string text) {
 		super(text);
 	}
+}
+
+/// The daemon's type of a list of settings.
+string pipeWireListType() {
+	return "PipeWire:Interface:Metadata";
 }
 
 /// The whole numbers in a text such as `48000` or `[ 44100, 48000 ]`.
@@ -265,7 +267,7 @@ abstract class PipeWireAdded implements IPipeWireNews {
 
 	@send PipeWireAdded(u32 number, SpaDictRecView all) {
 		PipeWireProperty? copied = null;
-		for (i64 i = 0; i < i64(all.count()); i += 1) {
+		for (i64 i = 0; i < i64(all.itemCount()); i += 1) {
 			SpaDictItemRecView item = all.items().atOffset(i);
 			copied = PipeWireProperty(copyOf(item.key()), copyOf(item.value()), copied);
 		}
@@ -477,7 +479,7 @@ class PipeWireGraph {
 		PipeWireInbox inbox = PipeWireInbox(mostNews);
 		MemoryRange<u8> node = "PipeWire:Interface:Node".toBytes();
 		MemoryRange<u8> port = "PipeWire:Interface:Port".toBytes();
-		MemoryRange<u8> list = PIPEWIRE_LIST.toBytes();
+		MemoryRange<u8> list = pipeWireListType().toBytes();
 		self.connection = connection;
 		self.inbox = inbox;
 		self.added = PwGlobalAdded((u32 id, u32 permissions, ForeignReadView type, u32 version, SpaDictRecView properties) => {
@@ -558,7 +560,7 @@ class PipeWireGraph {
 		}
 		self.connection.lock();
 		try {
-			PwProxy? list = pw_registry_bind(registry, number, PIPEWIRE_LIST, u32(PW_VERSION_METADATA()), 0);
+			PwProxy? list = pw_registry_bind(registry, number, pipeWireListType(), u32(PW_VERSION_METADATA()), 0);
 			if (list != null) {
 				PipeWireSettings followed = PipeWireSettings(number, list);
 				self.lists.push(followed);

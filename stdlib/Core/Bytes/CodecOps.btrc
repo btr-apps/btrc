@@ -1,7 +1,6 @@
 //! CodecOps: bounds-checked, subtraction-safe little-endian and big-endian primitive readers and writers.
 //!
-//! Used by generated binary packet/header codecs (`@Library.Core:tables/binary_codec_emit.btrd`)
-//! across `Library.GPU`, `Library.Audio`, `Library.Image`, `Library.ML`, `Library.Hardware`, and `Library.System`.
+//! Used by binary packet/header codecs across `Library.GPU`, `Library.Audio`, `Library.Image`, `Library.ML`, `Library.Hardware`, and `Library.System`.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;

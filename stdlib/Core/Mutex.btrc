@@ -32,7 +32,7 @@ const i32 AWAITED = 2;
 /// the condition is known. So `total.lock().value = total.lock().value + 1` waits for ever: the first guard still has the
 /// mutex when the second one asks for it. Give the guard a name, as above.
 public class Mutex<T : plain> {
-	private AtomicCell<i32> state = Memory.cellOf(FREE);
+	private AtomicCell<i32> state = @cell(FREE);
 	T held;
 
 	public Mutex(T value) {
@@ -156,8 +156,8 @@ public class MutexGuard<T : plain> {
 /// }
 /// ```
 public class CondVar {
-	private AtomicCell<i32> wakes = Memory.cellOf(i32(0));
-	private AtomicCell<i32> waiting = Memory.cellOf(i32(0));
+	private AtomicCell<i32> wakes = @cell(i32(0));
+	private AtomicCell<i32> waiting = @cell(i32(0));
 
 	public CondVar() {}
 
