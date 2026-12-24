@@ -12,7 +12,6 @@ from test_testing_tools import UI, WINDOW, Programs
 
 
 class Scrolling(Programs):
-    @unittest.expectedFailure  # A scroll moves only the node it is sent to, and says that a label took it.
     def test_a_scroll_goes_on_to_the_nearest_container_that_can_move(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
 import Library.UI.Inspection;
@@ -27,6 +26,7 @@ u64 inside(UiSession session, u64 parent, ControlKind kind, string tag, f64 widt
 u64 scroller(UiSession session, u64 parent, string tag, ViewportMode mode, f64 content) {
 	u64 made = inside(session, parent, ControlKind.Viewport, tag, 200.0, 100.0);
 	bool sideways = mode == ViewportMode.ScrollX;
+	session.tree.setMaxSize(made, 200.0, 100.0);
 	session.tree.setViewportMode(made, mode);
 	session.tree.setViewportContentSize(made, sideways ? content : 200.0, sideways ? 100.0 : content);
 	session.host.onScroll(made, (u64 _node, f64 x, f64 y) => { Console.print(f"{tag} moved {i64(x)} {i64(y)}"); });

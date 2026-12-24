@@ -114,7 +114,7 @@ PointerMove(f64 x, f64 y, i64 timestampNanos),
 PointerUp(f64 x, f64 y, i64 timestampNanos),
 /// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 KeyPress(string chord),
-/// Scroll delta `(deltaX, deltaY)` targeting `target`.
+/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.
 Scroll(u64 target, f64 deltaX, f64 deltaY),
 /// Viewport resize to logical `(width, height)`.
 Resize(f64 width, f64 height),

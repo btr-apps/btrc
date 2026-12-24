@@ -546,6 +546,7 @@ public class ControlHost {
 		self.requireValidHandle(handle);
 		self.selectHandlers[handle] = handler;
 	}
+	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(u64 handle, Function<void(u64, f64, f64)> handler) {
 		self.requireValidHandle(handle);
 		self.scrollHandlers[handle] = handler;
