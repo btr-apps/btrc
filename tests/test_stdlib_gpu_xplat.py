@@ -299,6 +299,121 @@ void main() {
 """
 
 
+# Data goes to the GPU and back through rings of GPU memory: the lines are the same on every device.
+GPU_MEMORY_SRC = """import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.PipelineState;
+import Library.GPU.ReadbackRing;
+import Library.GPU.TilePyramid;
+import Library.GPU.TileStore;
+import Library.GPU.UploadRing;
+import Library.System.WorkScheduler;
+
+MemoryRange<u8> filled(i64 length, u8 first) {
+\tMemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+\tfor (i64 i = 0; i < length; i += 1) { out[i] = u8((i64(first) + i) & 255); }
+\treturn out;
+}
+
+void buffers(GpuDevice dev) {
+\tUploadRing up = UploadRing(4096, 1024, 2, 8, dev);
+\tReadbackRing back = ReadbackRing(2, 64, dev);
+\tMemoryRange<u8> got = MemoryRange.allocate<u8>(64);
+\tGpuBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+\t\tGpuCommandEncoder enc = dev.createCommandEncoder("buffers");
+\t\tup.beginFrame();
+\t\tbool sent = up.uploadToBuffer(enc, dst, 16, filled(32, 5));
+\t\ti64 ticket = back.requestCopy(enc, dst, 20, 8, 7) || 0;
+\t\tbool early = back.isReady(ticket, I64_MAX) || back.pollNextReady(I64_MAX, got) != null;
+\t\ti64 fence = dev.queue.submit(enc.finish());
+\t\tup.endFrame(fence);
+\t\tback.submitted(fence);
+\t\tbool tooSoon = back.isReady(ticket, fence - 1);
+\t\tdev.queue.waitFor(fence);
+\t\tvar (gotTicket, tag, len) = back.pollNextReady(dev.queue.completedFence, got) || (0, 0, 0);
+\t\tConsole.print(f"{sent} {early} {tooSoon} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
+\t\tup.retireFrame(dev.queue.completedFence);
+\t\tConsole.print(f"{up.usedBytes} bytes in use, {up.buffer != null}");
+\t} finally { dst.close(); }
+}
+
+void tiles(GpuDevice dev) {
+\tWorkScheduler sched = WorkScheduler(1, 4); try {
+\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, 2560, 2); try {
+\tTilePyramidCache cache = TilePyramidCache(4, 65536, 65536, sched, 0, store); try {
+\t\tTileKey a = TileKey(0, 1, 2, 3);
+\t\tTileKey b = TileKey(0, 1, 2, 4);
+\t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
+\t\tcache.beginFrame();
+\t\tbool low = cache.refineTileSync(a, TileLodState.LowRes, filled(16, 1), enc);
+\t\tbool full = cache.refineTileSync(b, TileLodState.FullRes, filled(256, 9), enc);
+\t\tbool noRoom = cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), enc);
+\t\ti64 fence = dev.queue.submit(enc.finish());
+\t\tstore.endFrame(fence);
+\t\tConsole.print(f"{low} {full} {noRoom}");
+\t\tTileEntry? ta = cache.tile(a);
+\t\tTileEntry? tb = cache.tile(b);
+\t\tif (ta != null && tb != null) {
+\t\t\tMemoryRange<u8> pa = store.texture.readMipBytes(ta.mipLevel, i32(ta.slotIndex));
+\t\t\tMemoryRange<u8> pb = store.texture.readMipBytes(tb.mipLevel, i32(tb.slotIndex));
+\t\t\ti64 pitch = pb.length / 8;
+\t\t\tConsole.print(f"mip {ta.mipLevel} {pa[0]} {pa[7]}, mip {tb.mipLevel} {pb[0]} {pb[pitch * 7 + 31]}, {ta.pixels.length} and {tb.pixels.length} bytes on the CPU, {tb.byteSize} for the budget");
+\t\t}
+\t\t// A later frame has room again once the GPU has finished the first.
+\t\tdev.queue.waitFor(fence);
+\t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
+\t\tConsole.print(cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), next));
+\t\tstore.endFrame(dev.queue.submit(next.finish()));
+\t} finally { cache.close(); } } finally { store.close(); } } finally { sched.close(); }
+}
+
+void main() {
+\tGpuDevice cpu = GpuDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
+\tif (GpuDevice.isBackendAvailable(GpuDevice.nativeBackendKind())) {
+\t\tGpuDevice gpu = GpuDevice.createNative(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
+\t}
+}
+"""
+GPU_MEMORY_LINES = [
+    "true false false true 7 8 9 16 0",
+    "0 bytes in use, true",
+    "true true false",
+    "mip 2 1 8, mip 0 9 8, 0 and 0 bytes on the CPU, 256 for the budget",
+    "true",
+]
+
+# Reads a buffer that the GPU has finished with while a much longer submission still runs.
+METAL_READ_SRC = """import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+
+void main() {
+\tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
+\tGpuDevice dev = GpuDevice.createNative(); try {
+\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
+\tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
+\t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
+\t\tcopy.copyBufferToBuffer(busy.id, 0, done.id, 0, 64);
+\t\tdev.queue.waitFor(dev.queue.submit(copy.finish()));
+\t\tGpuCommandEncoder enc = dev.createCommandEncoder("spin");
+\t\tenc.beginComputePass();
+\t\tenc.setComputePipeline(pipe.id);
+\t\tenc.bindBuffer(0, busy.id);
+\t\tenc.dispatch(4);
+\t\tenc.endComputePass();
+\t\ti64 later = dev.queue.submit(enc.finish());
+\t\ti64 read = done.readBytes(0, 64).length;
+\t\tConsole.print(f"{read} bytes, still running: {dev.queue.poll() < later}");
+\t\tbusy.readBytes(0, 4);
+\t\tConsole.print(f"still running: {dev.queue.poll() < later}");
+\t} finally { done.close(); } } finally { busy.close(); } } finally { pipe.close(); } } finally { dev.close(); }
+}
+"""
+
+
 class GpuXplatTests(unittest.TestCase):
     def test_frames_are_timed_by_the_exact_rate_of_the_display(self):
         self.assertEqual(run_gpu_app("FrameTimingApp", FRAME_TIMING_SRC), [
@@ -309,6 +424,19 @@ class GpuXplatTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_a_frame_that_the_gpu_finishes_late_is_late(self):
         self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])
+
+    # Today the upload ring and the tile cache are CPU memory, and a readback request reads at once.
+    @unittest.expectedFailure
+    def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
+        native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
+        target = None if native else "web"
+        self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC, target), GPU_MEMORY_LINES * (2 if native else 1))
+
+    # Today a read of any Metal buffer waits for everything that was submitted.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
+    def test_reading_a_finished_buffer_does_not_wait_for_later_work(self):
+        self.assertEqual(run_gpu_app("MetalReadApp", METAL_READ_SRC), ["64 bytes, still running: true", "still running: false"])
 
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
