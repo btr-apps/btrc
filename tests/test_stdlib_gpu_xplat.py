@@ -306,7 +306,7 @@ void main() {
 \t\tb.draw(3);
 \t\tb.endRenderPass();
 \t\ttry { dev.queue.submit(b.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
-\t\tConsole.print(f"{dev.executedDispatches} dispatches, {dev.executedDraws} draws");
+\t\tConsole.print(f"{dev.executed.dispatches} dispatches, {dev.executed.draws} draws");
 \t} finally { rt.close(); } } finally { rp.close(); } } finally { cp.close(); } } finally { dev.close(); }
 }
 """

@@ -213,14 +213,14 @@ void main() {
 import Library.Hardware.Backends.HardwareTypes;
 
 void main() {
-	HardwareHost host = HardwareHost.withProviders(UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUsbProvider(HardwareBackendKind.AppleMobile, "no USB here"));
+	HardwareHost host = HardwareHost(UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUsbProvider(HardwareBackendKind.AppleMobile, "no USB here"));
 	try {
-		Console.print(host.enumerateHidDevices().length);
+		Console.print(host.hidProvider.enumerateDevices().length);
 	} catch (HardwareUnsupportedError e) {
 		Console.print(e.message());
 	}
 	try {
-		Console.print(host.enumerateUsbDevices().length);
+		Console.print(host.usbProvider.enumerateDevices().length);
 	} catch (HardwareUnsupportedError e) {
 		Console.print(e.message());
 	}

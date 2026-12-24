@@ -57,6 +57,26 @@ bool equalEnum<T : discrete>(T a, T b);
 @irreducible("type(value)")
 To enumToInt<From : discrete, To : integer>(TypeName<To> type, From value);
 
+/// Whether an enum has a value with this number (`@native` only).
+@native @irreducible("@hasVariant(type, value)")
+bool hasVariant<T : discrete, From : integer>(TypeName<T> type, From value);
+
+/// The value of an enum with this number, which `@hasVariant` found there (`@native` only).
+@native @irreducible("@asVariant(type, value)")
+T asVariant<T : discrete, From : integer>(TypeName<T> type, From value);
+
+/// A number as a value of a plain enum: `Color(u8(2))`. It throws an InvalidArgumentError if the enum has no value with
+/// this number, so a `Color` is always one of the enum's own values.
+@reducible("type(value)")
+T intToEnum<T : discrete, From : integer>(TypeName<T> type, From value) {
+	@hasVariant(type, value) ? @asVariant(type, value)
+		: @raised(InvalidArgumentError("this enum has no value with this number"), Error.report)
+}
+
+/// An argument that a function can't take, supplied by the prelude.
+@prelude(Library.Core.Error.InvalidArgumentError)
+type InvalidArgumentError;
+
 /// One branch of a `switch` statement.
 node Case;
 

@@ -143,17 +143,16 @@ void main() {
 	var (loEnd, _) = r.intensitiesAt(1000);
 	Console.print(Math.absFloat(f64(loMid) - 0.8) < 1e-5 && hiMid == f32(0.0) && Math.absFloat(f64(loAtk) - 0.4) < 1e-5 && loEnd == f32(0.0));
 
-	// GamepadManager backed by VirtualGamepadProvider with uniform GamepadBackendKey injection
+	// Pads in memory, whose buttons and axes are named by the keys of their backends
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	GamepadManager mgr = GamepadManager(provider);
 	Handle<GamepadDevice> p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
 	Handle<GamepadDevice> p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
-	GamepadDevice? d1 = mgr.device(p1);
-	Console.print(mgr.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
+	GamepadDevice? d1 = provider.device(p1);
+	Console.print(provider.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
 	Console.print(provider.injectBackendButton(p1, GamepadBackendKey.Code(0x130), true) && provider.injectBackendAxis(p1, GamepadBackendKey.Code(0x00), f32(0.6)));
 	Console.print(provider.injectBackendButton(p2, GamepadBackendKey.Name("buttonX"), true) && provider.injectBackendAxis(p2, GamepadBackendKey.Name("leftTrigger"), f32(0.75)));
-	GamepadState? s1 = mgr.state(p1, f32(0.2), DeadzoneMode.Radial);
-	GamepadState? s2 = mgr.state(p2);
+	GamepadState? s1 = provider.state(p1, f32(0.2), DeadzoneMode.Radial);
+	GamepadState? s2 = provider.state(p2);
 	bool copyStateOk = false;
 	if (d1 != null) {
 		GamepadState snap = d1.state;
@@ -164,11 +163,11 @@ void main() {
 		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.absFloat(f64(snap2.leftX) - 0.6) < 1e-5;
 	}
 	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
-	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && mgr.disconnect(p2) && mgr.deviceCount == 1);
+	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && provider.disconnect(p2) && provider.deviceCount == 1);
 	// The handle of a disconnected pad finds nothing, also when another pad has its place in the table.
 	Handle<GamepadDevice> p3 = provider.connectDevice("Third");
-	Vector<Handle<GamepadDevice>> ids = mgr.connectedIds();
-	Console.print(mgr.device(p2) == null && mgr.state(p2) == null && !mgr.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
+	Vector<Handle<GamepadDevice>> ids = provider.connectedIds();
+	Console.print(provider.device(p2) == null && provider.state(p2) == null && !provider.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
 }
 """)
         self.assertEqual(lines, ["true"] * 33)

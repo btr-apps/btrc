@@ -632,15 +632,9 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.View.View;
 import Library.UI.Widgets.Chrome;
-import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
-import Library.UI.Widgets.ListView;
-import Library.UI.Widgets.LogView;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
 
 Handle<View> part(ControlHost host, Handle<View> parent, string tag) {
 	Handle<View> made = host.createNode(ControlKind.Grid, tag);
@@ -664,7 +658,8 @@ void main() {
 
 	Handle<View> root = host.createNode(ControlKind.Window, "app");
 
-	// Layouts. Splits, layers, zoomed views and pictures are in test_ui_screens.py.
+	// Layouts. Splits, layers, zoomed views, pictures and the command palette are in test_ui_screens.py, and items in
+	// test_ui_items.py.
 	Handle<View> sidebar = part(host, root, "sidebar");
 	Handle<View> stage = part(host, root, "stage");
 	Handle<View> facts = part(host, root, "facts");
@@ -675,33 +670,6 @@ void main() {
 	dlgLight.setThemeMode(host, ThemeMode.Dark);
 	Color darkSheetBg = host.tree.backgroundOf(host.tree.findByTag("dlgL.sheet")) || Color.transparent;
 	bool layoutsOk = lightSheetBg != darkSheetBg && colGrid.maxColumns == 12 && !tray.rootHandle.isNone;
-
-	// Virtualized ListView, GridView, StripView, TreeView, LogView.
-	ListView<string> lv = ListView<string>(host, sidebar, "lv", 28.0, 2, (i64 i, string s) => f"{i}:{s}");
-	Vector<string> lvItems = Vector<string>();
-	for (i64 i = 0; i < 40; i += 1) { lvItems.push(f"item-{i}"); }
-	lv.setItems(host, lvItems, 240.0, 200.0);
-
-	GridView<i64> gv = GridView<i64>(host, stage, "gv", 4, 100.0, 100.0);
-	gv.setItemCount(host, 500, 440.0, 300.0);
-
-	StripView<string> sv = StripView<string>(host, stage, "sv", 80.0, 64.0);
-	sv.setItems(host, lvItems, 400.0);
-
-	TreeView<string> tv = TreeView<string>(host, sidebar, "tv");
-	Vector<TreeNodeItem<string>> tNodes = Vector<TreeNodeItem<string>>();
-	tNodes.push(TreeNodeItem<string>(1, -1, "src", "dir", IconKind.Folder, "2", false));
-	tNodes.push(TreeNodeItem<string>(2, 1, "Main.btrc", "file", IconKind.File, "1KB", false));
-	tv.setNodes(host, tNodes, 240.0, 200.0);
-	i64 beforeExp = tv.visibleRowCount;
-	tv.toggleExpanded(host, 1, 240.0, 200.0);
-	i64 afterExp = tv.visibleRowCount;
-
-	LogView logV = LogView(host, sidebar, "log", 64);
-	logV.append(host, LogLevel.Info, "boot complete", 10);
-	logV.append(host, LogLevel.Error, "disk warning", 20);
-	logV.setFilter(host, "disk");
-	bool virtWidgetsOk = lv.activeRowSlotCount > 0 && gv.activeTileSlotCount > 0 && gv.targetTilePhysicalPixels(2.0) == 200 && sv.activeCellSlotCount > 0 && beforeExp == 1 && afterExp == 2 && logV.storedEntryCount == 2 && logV.visibleEntryCount == 1;
 
 	// CurveEditor.
 	CurveEditor ce = CurveEditor(host, facts, "curve");
@@ -714,7 +682,7 @@ void main() {
 	}
 	bool curveOk = ce.pointCount == 3 && monotonic && Math.absFloat(ce.evaluate(0.5) - 0.8) < 1e-6;
 
-	// Knob, LabeledSlider, Inspector, CommandPalette, StatusBar, StatusCard.
+	// Knob, LabeledSlider, Inspector, StatusBar, StatusCard.
 	Inspector insp = Inspector(host, facts, "insp", cmds);
 	insp.addSectionHeader(host, "Parameters");
 	LabeledSlider ls = insp.addSlider(host, "Gain", 0.0, 100.0, 50.0, "app.gain", "v", "%");
@@ -728,10 +696,7 @@ void main() {
 	insp.addPicker(host, "Mode", "Fast", 0);
 	insp.addTextField(host, "Name", "Track 1", "Enter name");
 
-	CommandPalette pal = CommandPalette(host, root, "pal", cmds);
-	pal.setOpen(host, true);
-	pal.setQuery(host, "export");
-	pal.executeMatch(host, 0);
+	cmds.execute("app.export");
 
 	StatusBar sb = StatusBar(host, root, "sb", 26.0, ThemeMode.Light);
 	sb.addSegment(host, "state", "Ready", 1.0);
@@ -745,10 +710,9 @@ void main() {
 	Color cardBDark = host.tree.backgroundOf(cardB.rootHandle) || Color.transparent;
 	Handle<View> partB = host.tree.findByTag("cardB.grid");
 	bool tagsApart = !partA.isNone && !partB.isNone && partA != partB && host.tree.findByTag("cardA.grid") == partA;
-	bool chromeOk = tagsApart && knobOk && pal.matchCount == 1 && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
+	bool chromeOk = tagsApart && knobOk && cmdRuns >= 2 && sb.segmentCount == 1 && cardALight != cardBDark && cardA.metricCount == 1 && host.tree.nodeCount >= 60;
 
-	// Audit behavioral proofs: ColumnGrid 4->8->12 breakpoints, GridView K-col + non-overlapping tile children,
-	// StripView distinct X cells, CurveEditor compact Reset + positioned handles, LogView O(1) ring eviction.
+	// Audit behavioral proofs: ColumnGrid 4->8->12 breakpoints, CurveEditor compact Reset + positioned handles.
 	ControlHost lh = ControlHost(GpuSdfBackend(1200, 600, ThemeMode.Dark), 128);
 	ColumnGrid cgTest = ColumnGrid(lh, Handle(), "cgT", 0.0, 12, 0.0);
 	Handle<View> cgItem = lh.createNode(ControlKind.Surface, "cgItem");
@@ -762,30 +726,6 @@ void main() {
 	f64 cgW12 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
 	bool cgBpOk = Math.absFloat(cgW4 - 100.0) < 0.6 && Math.absFloat(cgW8 - 100.0) < 0.6 && Math.absFloat(cgW12 - 100.0) < 0.6;
 
-	GridView<i64> gvTest = GridView<i64>(lh, Handle(), "gvT", 3, 100.0, 100.0, 10.0, 0);
-	gvTest.setItemCount(lh, 9, 320.0, 320.0);
-	lh.root = gvTest.rootHandle;
-	lh.syncFrame(320.0, 320.0);
-	PoolSlot? gs0 = gvTest.pool.slotForItem(0);
-	PoolSlot? gs1 = gvTest.pool.slotForItem(1);
-	PoolSlot? gs3 = gvTest.pool.slotForItem(3);
-	Rect? gr0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.rootHandle) : null;
-	Rect? gr1 = gs1 != null ? lh.layout.frame.rectOf(lh.tree, gs1.rootHandle) : null;
-	Rect? gr3 = gs3 != null ? lh.layout.frame.rectOf(lh.tree, gs3.rootHandle) : null;
-	Rect? gi0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.partHandle(0)) : null;
-	Rect? gc0 = gs0 != null ? lh.layout.frame.rectOf(lh.tree, gs0.partHandle(1)) : null;
-	bool gvLayoutOk = gr0 != null && gr1 != null && gr3 != null && gi0 != null && gc0 != null && gr1.x > gr0.x + 90.0 && gr3.y > gr0.y + 90.0 && gc0.y > gi0.y + 40.0;
-
-	StripView<string> svTest = StripView<string>(lh, Handle(), "svT", 80.0, 60.0, 0);
-	svTest.setItems(lh, lvItems, 320.0);
-	lh.root = svTest.rootHandle;
-	lh.syncFrame(320.0, 60.0);
-	PoolSlot? ss0 = svTest.pool.slotForItem(0);
-	PoolSlot? ss1 = svTest.pool.slotForItem(1);
-	Rect? sr0 = ss0 != null ? lh.layout.frame.rectOf(lh.tree, ss0.rootHandle) : null;
-	Rect? sr1 = ss1 != null ? lh.layout.frame.rectOf(lh.tree, ss1.rootHandle) : null;
-	bool svLayoutOk = sr0 != null && sr1 != null && Math.absFloat((sr1.x - sr0.x) - 80.0) < 1.0;
-
 	CurveEditor ceTest = CurveEditor(lh, Handle(), "ceT", 8, 200.0, 200.0);
 	ceTest.addPoint(lh, 0.5, 0.75);
 	lh.root = ceTest.rootHandle;
@@ -795,27 +735,15 @@ void main() {
 	Rect? p1R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(1));
 	bool ceLayoutOk = rstR != null && p0R != null && p1R != null && rstR.width <= 60.0 && p1R.x > p0R.x + 50.0 && p1R.y < p0R.y - 50.0;
 
-	LogView ringLog = LogView(lh, Handle(), "rlT", 16);
-	for (i64 k = 0; k < 24; k += 1) { ringLog.append(lh, LogLevel.Info, f"line-{k}", k); }
-	bool logRingOk = ringLog.storedEntryCount == 16 && ringLog.visibleEntryCount == 16;
-
-	// Round-1 regression checks: cyclic TreeView guard, CurveEditor spacing/order.
-	TreeView<i64> cycTv = TreeView<i64>(lh, Handle(), "cyc");
-	Vector<TreeNodeItem<i64>> cycNodes = Vector<TreeNodeItem<i64>>();
-	cycNodes.push(TreeNodeItem<i64>(1, -1, "root", 1, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(2, 1, "child", 2, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(1, 2, "cycle", 3, IconKind.Folder, "", true));
-	cycNodes.push(TreeNodeItem<i64>(-1, -1, "bad", 4, IconKind.File, "", true));
-	cycTv.setNodes(lh, cycNodes, 200.0, 200.0);
 	i64 dupPt = ceTest.addPoint(lh, 0.501, 0.4);
 	ceTest.movePoint(lh, 1, 0.9999, 0.5);
 	var (cx0, _cy0) = ceTest.pointAt(0); var (cx1, _cy1) = ceTest.pointAt(1); var (cx2, _cy2) = ceTest.pointAt(2);
 	bool curveGuardOk = dupPt == -1 && cx0 < cx1 && cx1 < cx2;
-	bool auditOk = cgBpOk && gvLayoutOk && svLayoutOk && ceLayoutOk && logRingOk && cycTv.visibleRowCount == 2 && curveGuardOk;
-	Console.print(f"{layoutsOk}:{virtWidgetsOk}:{curveOk}:{chromeOk}:{auditOk}");
+	bool auditOk = cgBpOk && ceLayoutOk && curveGuardOk;
+	Console.print(f"{layoutsOk}:{curveOk}:{chromeOk}:{auditOk}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true"])
 
     @live_macos
     def test_macos_live_appkit_backend(self):

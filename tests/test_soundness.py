@@ -894,8 +894,8 @@ class Soundness(Programs):
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
                                 before="import Gallery.Fixed;\n",
-                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
-        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+                                Fixed="public class Fixed { public i64 n = 0; @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 n = 0; public i64 size() { self.n += 1; return 3; } }")
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
 
     # Contracts
