@@ -9,6 +9,7 @@ const i64 ICC_HEADER_SIZE = 128;
 const i64 ICC_TAG_TABLE_OFFSET = 132;
 const i64 ICC_MAX_TAGS = 4096;
 const u32 ICC_TAG_DESC = 0x64657363;
+const u32 ICC_SPACE_LAB = 0x4C616220;
 
 /// Parsed ICC.1 profile header and validated tag table backed by generated `IccProfileHeader` and `IccTagRecord`.
 public class IccProfile {
@@ -50,6 +51,15 @@ public class IccProfile {
 
 	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
 	public string colorSpaceTag { get => IccProfile.fourCC(self.headerVal.colorSpace); }
+
+	/// Whether the profile's colors are L*a*b*, or XYZ. Throws `FormatError` if they are neither.
+	bool connectsThroughLab { get {
+		u32 space = self.headerVal.pcs;
+		if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
+			throw FormatError(f"it connects through {IccProfile.fourCC(space).trim()}, not XYZ or Lab");
+		}
+		return space == ICC_SPACE_LAB;
+	} }
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
 	public static IccProfile parse(MemoryRange<u8> bytes) {

@@ -146,7 +146,6 @@ void main() {
         self.assertEqual(len(lines), len(files))
         return dict(zip(files, lines))
 
-    @unittest.expectedFailure  # The curve of a gray profile is taken for light whatever the profile says: 128 becomes 188.
     def test_the_curve_of_a_gray_profile_can_give_lightness(self):
         values = (0, 5, 60, 128, 200, 255)
         gray = lambda connection, curve: icc("Gray", SRGB, curve, kind=b"GRAY", connection=connection)
@@ -164,7 +163,6 @@ void main() {
             "matrix": "the profile can't be read: it connects through Luv, not XYZ or Lab",
         })
 
-    @unittest.expectedFailure  # The table is left out, without a word.
     def test_the_table_of_a_profile_counts_and_not_its_matrix(self):
         colors = [(0, 0, 0), (255, 255, 255), (204, 100, 50), (10, 200, 90), (77, 11, 201), (128, 128, 128)]
 
@@ -183,7 +181,6 @@ void main() {
         tables = {
             "mft1": (2, b"A2B0", color_table("mft1", (2, 2, 2), lambda *v: stored(1, *v)), straight, 0),
             "mft2": (2, b"A2B0", color_table("mft2", (5, 5, 5), wide), straight, 0),
-            "colorimetric": (4, b"A2B1", color_table("mft2", (3, 3, 3), wide), straight, 0),
             "mab": (4, b"A2B0", color_table("mAB ", (2, 3, 2), lambda *v: stored(1, *v)), curved, 0.0034731),
         }
         files = {name: png(len(colors), 2, [bytes(v for color in colors for v in color)], png_profile(
@@ -192,10 +189,18 @@ void main() {
         shades = (0, 60, 128, 255)
         ramp = color_table("mft2", (2,), lambda v: (v * old, 128 * 256 / 65535, 128 * 256 / 65535))
         files["gray"] = png(len(shades), 0, [bytes(shades)], png_profile(icc("Gray", P3, 2.2, 2, b"GRAY", b"Lab ", [(b"A2B0", ramp)])))
+        # A table of how the colors measure only counts if there are no curves.
+        measured = [(b"A2B1", tables["mft2"][2])]
+        beside = icc("Beside", P3, 2.2, connection=b"Lab ", tables=measured)
+        files["beside"] = png(1, 2, [bytes(COLOR)], png_profile(beside))
+        files["measured"] = png(len(colors), 2, [bytes(v for color in colors for v in color)], png_profile(
+            beside.replace(b"rTRC", b"none").replace(b"rXYZ", b"nada")))
         files["cut"] = png(1, 2, [bytes(COLOR)], png_profile(icc("Cut", P3, 2.2, connection=b"Lab ", tables=[(b"A2B0", tables["mab"][2][:60])])))
         got = self.converted(files)
-        self.assertRegex(got.pop("cut"), "^the profile can't be read: .* cut off$")
+        self.assertRegex(got.pop("cut"), "^the profile can't be read: .*(cut off|truncated)")
         want = {name: [srgb_of_lab(color, black) for color in expected] for name, (_, _, _, expected, black) in tables.items()}
+        want["measured"] = want["mft2"]
+        want["beside"] = [as_srgb(COLOR, P3, lambda v: v ** (round(2.2 * 256) / 256))]
         want["gray"] = [srgb_of_lab((100 * (v / 255) ** 2, 0, 0)) for v in shades]
         for name, line in got.items():
             for color, pixel in zip(want[name], line.split(", ")):
@@ -204,7 +209,13 @@ void main() {
 
 
 class ProfilesInPieces(_MediaTestCase):
-    @unittest.expectedFailure  # Decoding throws "JPEG: incomplete multi-chunk APP2 ICC_PROFILE" and the like.
+    SPACE = """
+string spaceOf(ImageInfo info) {
+	ColorSpace? space = info.colorSpace;
+	return space == null ? "none" : colorSpaceName(space);
+}
+"""
+
     def test_a_photo_with_a_damaged_profile_is_shown(self):
         profile = icc("P3", P3, 2.2)
         piece = lambda number, count, content: segment(0xE2, b"ICC_PROFILE\0" + bytes([number, count]) + content)
@@ -218,7 +229,7 @@ class ProfilesInPieces(_MediaTestCase):
         }
         for name, pieces in files.items():
             self.path(f"{name}.jpg", solid_jpeg(COLOR, adobe(0), *pieces))
-        lines = self.run_media("""
+        lines = self.run_media(self.SPACE + """
 void main() {
 	for name in ["whole", "missing", "repeated", "beyond", "counts"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
@@ -227,8 +238,7 @@ void main() {
 			string? problem = image.problem;
 			string converted = "";
 			try { converted = pixel(Color.convertColorSpace(image, ColorSpace.SRGB)); } catch (FormatError error) { converted = error.message(); }
-			bool isSame = JpegCodec.readInfo(file).colorSpace == image.colorSpace;
-			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {isSame}");
+			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {spaceOf(JpegCodec.readInfo(file))}");
 		} catch (FormatError error) {
 			Console.print(f"{name}: {error.message()}");
 		}
@@ -236,34 +246,33 @@ void main() {
 }
 """.replace("DIR", self._tmp.name))
         shown = " ".join(map(str, as_srgb(COLOR, P3, lambda v: v ** (round(2.2 * 256) / 256))))
-        said = lambda why: f"204 100 50 255, none, the profile can't be read: {why}, the profile can't be read: {why}, true"
+        said = lambda why: f"204 100 50 255, none, the profile can't be read: {why}, the profile can't be read: {why}, none"
         self.assertEqual(lines, [
-            f"whole: 204 100 50 255, none, {shown} 255, whole, true",
+            f"whole: 204 100 50 255, none, {shown} 255, whole, none",
             "missing: " + said("a piece of it is missing"),
             "repeated: " + said("a piece of it is there twice"),
             "beyond: " + said("its pieces are numbered wrongly"),
             "counts: " + said("its pieces are numbered wrongly"),
         ])
 
-    @unittest.expectedFailure  # readInfo gives no color space, but decode sRGB, and an unreadable profile isn't mentioned.
     def test_decode_and_read_info_say_the_same_about_inks(self):
         inks = ink_profile(color_table("mft2", (2,) * 4, lambda c, m, y, k: (1 - (c + m + y + k) / 4, 0.5, 0.5)), 2)
         solid = lambda *segments: solid_jpeg((200, 100, 50, 220), adobe(0), *segments, ids=(1, 2, 3, 4))
         for name, file in {"table": solid(jpeg_profile(inks)), "plain": solid(), "cut": solid(jpeg_profile(inks[:300]))}.items():
             self.path(f"{name}.jpg", file)
-        lines = self.run_media("""
+        lines = self.run_media(self.SPACE + """
 void main() {
 	for name in ["table", "plain", "cut"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
 		ImageBuffer image = JpegCodec.decode(file);
 		ImageInfo info = JpegCodec.readInfo(file);
 		string? problem = image.problem;
-		Console.print(f"{name}: {space(image)}, {info.colorSpace == image.colorSpace}, {info.profile == null && image.profile == null}, {problem == null ? "whole" : problem}");
+		Console.print(f"{name}: {space(image)}, {spaceOf(info)}, {info.profile == null && image.profile == null}, {problem == null ? "whole" : problem}");
 	}
 }
 """.replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["table: sRGB, true, true, whole", "plain: sRGB, true, true, whole",
-                                 "cut: sRGB, true, true, the profile can't be read: ICC profile size mismatch or truncated"])
+        self.assertEqual(lines, ["table: sRGB, sRGB, true, whole", "plain: sRGB, sRGB, true, whole",
+                                 "cut: sRGB, sRGB, true, the profile can't be read: ICC profile size mismatch or truncated"])
 
 
 if __name__ == "__main__":

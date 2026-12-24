@@ -1,12 +1,12 @@
 //! ColorProfile: what an image's stored values mean, from an ICC profile or a file's own color tags, and ICC writing.
 //!
 //! A profile that says the same as a `ColorSpace`, to within half an 8-bit step, has that as its `colorSpace`. Of any
-//! other, `Color.convertColorSpace` applies the curves and the matrix. A profile that btrc can't apply says why in
-//! `problem`, and keeps its bytes, so that an image can still be written with it.
+//! other, `Color.convertColorSpace` applies the curves and the matrix, or the table if the profile has one. A profile that
+//! btrc can't apply says why in `problem`, and keeps its bytes, so that an image can still be written with it.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Core.Text.UTF8;
-import Library.Media.{Color, ColorTables, IccProfile, ImageHeaders};
+import Library.Media.{Color, ColorTables, IccProfile, IccTable, ImageHeaders};
 
 const u32 ICC_SPACE_RGB = 0x52474220;
 const u32 ICC_SPACE_GRAY = 0x47524159;
@@ -30,12 +30,20 @@ const u32 ICC_TAG_COPYRIGHT = 0x63707274;
 /// How far apart two curves may be, as sRGB's curve spaces them, and still be one: half an 8-bit step.
 const f64 CURVE_TOLERANCE = 0.00196;
 
+/// How many places the table of a formula gets.
+const i64 TONE_CURVE_PLACES = 4097;
+
 /// How far apart two matrices may be per entry, in XYZ of white 1, and still be one.
 const f64 MATRIX_TOLERANCE = 0.002;
 
 /// ICC's profile connection space is relative to this white, close to daylight of 5000 K.
 f32x3 iccWhite() {
 	return f32x3(0.9642, 1.0, 0.8249);
+}
+
+/// The way from XYZ for the white of profiles to XYZ for daylight, as the color spaces have it.
+f32x3x3 iccToDaylight() {
+	return Color.bradfordAdapt(iccWhite(), xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7)));
 }
 
 /// The XYZ of a chromaticity `(x, y)` at luminance 1.
@@ -159,12 +167,20 @@ class ToneCurve {
 
 	/// The table of this curve, or one of a formula from 0 to 1.
 	MemoryRange<u16> asTable() {
-		if (self.table.length > 1) {
-			return self.table;
-		}
-		MemoryRange<u16> table = MemoryRange.allocate<u16>(4097);
+		return self.table.length > 1 ? self.table : self.sampled(false);
+	}
+
+	/// The curve to light of one that gives a lightness from 0 to 1, which stands for 0 to 100.
+	ToneCurve fromLightness() {
+		return ToneCurve.through(self.sampled(true));
+	}
+
+	/// The values of the curve, or the light that they stand for if they are a lightness.
+	private MemoryRange<u16> sampled(bool isLightness) {
+		MemoryRange<u16> table = MemoryRange.allocate<u16>(TONE_CURVE_PLACES);
 		for (i64 i = 0; i < table.length; i += 1) {
-			table[i] = u16(Math.round(Math.clamp(self.toLinear(f64(i) / f64(table.length - 1)), 0.0, 1.0) * 65535.0));
+			f64 v = Math.clamp(self.toLinear(f64(i) / f64(table.length - 1)), 0.0, 1.0);
+			table[i] = u16(Math.round((isLightness ? IccTable.lightOfLightness(v * 100.0) : v) * 65535.0));
 		}
 		return table;
 	}
@@ -228,9 +244,11 @@ void writeFixed(ByteBuffer out, f64 v) {
 	out.writeI32BE(i32(Math.round(v * 65536.0)));
 }
 
-/// What an image's stored values mean: a curve per channel and a matrix, or the reason that btrc can't tell.
+/// What an image's stored values mean: a curve per channel and a matrix, or a table, or the reason that btrc can't tell.
 public class ColorProfile {
 	string nameText;
+	/// The profile's table, which gives XYZ. The matrix only goes to daylight then, and the curves aren't used.
+	IccTable? table = null;
 	ToneCurve red;
 	ToneCurve green;
 	ToneCurve blue;
@@ -355,7 +373,7 @@ public class ColorProfile {
 	private static f32x3 colorant(IccProfile icc, u32 signature) {
 		MemoryRange<u8>? tag = icc.tagBytes(signature);
 		if (tag == null || tag.length < 20 || CodecOps.readU32BE(tag, 0) != ICC_TYPE_XYZ) {
-			throw FormatError("an RGB profile has no matrix, and btrc doesn't apply lookup tables");
+			throw FormatError("an RGB profile has neither a matrix nor a table");
 		}
 		return f32x3(f32(f64(CodecOps.readI32BE(tag, 8)) / 65536.0), f32(f64(CodecOps.readI32BE(tag, 12)) / 65536.0), f32(f64(CodecOps.readI32BE(tag, 16)) / 65536.0));
 	}
@@ -376,17 +394,26 @@ public class ColorProfile {
 				return ColorProfile(icc.description, coded.red, coded.green, coded.blue, coded.matrix, bytes, false, null, coded.space);
 			}
 		}
-		if (icc.header.colorSpace == ICC_SPACE_GRAY) {
-			// A gray profile only has a curve: every gray is a shade of white, which is the same with any primaries.
-			ToneCurve gray = ColorProfile.curve(icc, ICC_TAG_GRAY_CURVE);
-			return ColorProfile.matched(icc.description, gray, gray, gray, Color.matrixToXyzD65(ColorSpace.SRGB), bytes, true);
-		}
-		if (icc.header.colorSpace != ICC_SPACE_RGB) {
+		bool isGray = icc.header.colorSpace == ICC_SPACE_GRAY;
+		if (!isGray && icc.header.colorSpace != ICC_SPACE_RGB) {
 			return ColorProfile.unusable(f"the profile is for {icc.colorSpaceTag.trim()} values, not RGB or gray", icc.description, bytes);
 		}
+		bool isLab = icc.connectsThroughLab;
+		IccTable? table = IccTable.of(icc, isGray ? 1 : 3, icc.findTag(isGray ? ICC_TAG_GRAY_CURVE : ICC_TAG_RED_CURVE) != null);
+		if (table != null) {
+			ToneCurve none = ToneCurve.formula(1.0);
+			ColorProfile out = ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null);
+			out.table = table;
+			return out;
+		}
+		if (isGray) {
+			// A gray profile without a table only has a curve: every gray is a shade of white, which is the same with any primaries.
+			ToneCurve stated = ColorProfile.curve(icc, ICC_TAG_GRAY_CURVE);
+			ToneCurve gray = isLab ? stated.fromLightness() : stated;
+			return ColorProfile.matched(icc.description, gray, gray, gray, Color.matrixToXyzD65(ColorSpace.SRGB), bytes, true);
+		}
 		f32x3x3 toIcc = f32x3x3(ColorProfile.colorant(icc, ICC_TAG_RED), ColorProfile.colorant(icc, ICC_TAG_GREEN), ColorProfile.colorant(icc, ICC_TAG_BLUE));
-		f32x3 daylight = xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7));
-		f32x3x3 matrix = Color.bradfordAdapt(iccWhite(), daylight) * toIcc;
+		f32x3x3 matrix = iccToDaylight() * toIcc;
 		return ColorProfile.matched(icc.description, ColorProfile.curve(icc, ICC_TAG_RED_CURVE), ColorProfile.curve(icc, ICC_TAG_GREEN_CURVE), ColorProfile.curve(icc, ICC_TAG_BLUE_CURVE), matrix, bytes, false);
 	}
 
@@ -411,8 +438,13 @@ public class ColorProfile {
 		return ColorProfile(name, red, green, blue, matrix, bytes, isGray, null, found);
 	}
 
-	/// The linear light of stored values, relative to the profile's own primaries.
+	/// The linear light of stored values, relative to the profile's own primaries, or as XYZ if it has a table. `matrix` takes it
+	/// from there to XYZ for daylight.
 	f32x3 toLinear(f32x3 stored) {
+		IccTable? table = self.table;
+		if (table != null) {
+			return table.colorOf(stored);
+		}
 		return f32x3(f32(self.red.toLinear(f64(stored.x))), f32(self.green.toLinear(f64(stored.y))), f32(self.blue.toLinear(f64(stored.z))));
 	}
 
@@ -427,6 +459,9 @@ public class ColorProfile {
 		}
 		if (self.space == ColorSpace.Rec2020PQ || self.space == ColorSpace.Rec2020HLG) {
 			throw InvalidArgumentError(f"an ICC profile of a matrix and curves can't describe {self.nameText}");
+		}
+		if (self.table != null) {
+			throw InvalidArgumentError(f"the profile '{self.nameText}' has a table for {self.fileIsGray ? "gray" : "RGB"} images only");
 		}
 		if (gray && !(self.red.matches(self.green) && self.red.matches(self.blue))) {
 			throw InvalidArgumentError(f"the profile '{self.nameText}' has a curve for each channel, so a gray image can't have it");

@@ -53,6 +53,9 @@ public struct ImageInfo {
 /// Cameras store many pictures sideways or upside down, and say so in the file. A decoded image has its pixels as they are
 /// stored, and `orientation` says how to turn them. `upright` gives the picture as it should be shown. All other methods work
 /// on the pixels as they are stored, and keep the orientation.
+///
+/// A file that was cut off or damaged after its beginning still gives a picture, as far as it goes. `problem` says what is
+/// wrong, and `completeRows` how much of the picture is there.
 public class ImageBuffer {
 	i64 imgWidth;
 	i64 imgHeight;
@@ -66,6 +69,10 @@ public class ImageBuffer {
 
 	/// What the file said, or `null` for an image that isn't from a file.
 	i64? statedOrientation = null;
+
+	/// What was wrong with the file's data, and how many rows are whole, or `null` if nothing was wrong.
+	string? fileProblem = null;
+	i64? wholeRows = null;
 
 	/// Creates a validated `ImageBuffer`, verifying dimensions, byte stride, and backing storage lengths.
 	/// With a `profile`, the color space is the profile's.
@@ -165,6 +172,8 @@ public class ImageBuffer {
 	public ImageBuffer tagged(ColorProfile profile) {
 		ImageBuffer out = ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile);
 		out.statedOrientation = self.statedOrientation;
+		out.fileProblem = self.fileProblem;
+		out.wholeRows = self.wholeRows;
 		return out;
 	}
 
@@ -173,6 +182,26 @@ public class ImageBuffer {
 		self.statedOrientation = orientation;
 		return self;
 	}
+
+	/// This image, whose file has a `problem`, so that only the first `rows` rows are whole.
+	ImageBuffer damaged(string problem, i64 rows) {
+		self.fileProblem = rows == self.imgHeight ? problem : f"{problem}, so only {rows} of {self.imgHeight} rows are whole";
+		self.wholeRows = rows;
+		return self;
+	}
+
+	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or else
+	/// its color profile can't be used.
+	public string? problem { get {
+		string? found = self.fileProblem;
+		ColorProfile? profile = self.imgProfile;
+		return found != null || profile == null ? found : profile.problem;
+	} }
+
+	/// How many rows, from the top, have all that the file should have for them: all of them unless there is a `problem`. The
+	/// rows below are empty, with 0 for every value, or have less detail if the file is a progressive JPEG or an interlaced PNG.
+	/// A copy of a damaged image that was turned, cut or resized has 0, since the rows that were whole can be anywhere in it.
+	public i64 completeRows { get => self.wholeRows || self.imgHeight; }
 
 	/// How the pixels have to be turned to show the picture, as EXIF numbers it: 1 for as they are, 2 to mirror them from left
 	/// to right, 3 to turn them by 180 degrees, 4 to mirror them from top to bottom, 6 and 8 to turn them by 90 and 270 degrees
@@ -205,6 +234,10 @@ public class ImageBuffer {
 	private ImageBuffer sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes) {
 		ImageBuffer out = ImageBuffer.allocate(width, height, format, self.imgColorSpace, maxBytes);
 		out.statedOrientation = self.statedOrientation;
+		out.fileProblem = self.fileProblem;
+		if (self.completeRows < self.imgHeight) {
+			out.wholeRows = 0;
+		}
 		ColorProfile? profile = self.imgProfile;
 		return profile == null ? out : out.tagged(profile);
 	}

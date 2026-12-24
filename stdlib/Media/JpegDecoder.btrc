@@ -33,6 +33,10 @@ class JpegDecoder {
 	Map<i64, MemoryRange<u8>> iccChunks = Map<i64, MemoryRange<u8>>();
 	i64 iccExpectedTotal = 0;
 	i64 iccTotalBytes = 0;
+	/// What is wrong with the pieces of the color profile, or `null` if nothing is so far.
+	string? iccDamage = null;
+	/// Why the profile of a CMYK image isn't used, or `null` if it is or there is none.
+	string? inkProblem = null;
 	bool isJfif = false;
 	i32 adobeTransform = -1;
 	bool isProgressive = false;
@@ -308,20 +312,19 @@ class JpegDecoder {
 		} else if (marker == JPEG_APP2 && length >= JPEG_ICC_HEADER_LEN && self.startsWith(start, length, "ICC_PROFILE")) {
 			i64 seqNo = i64(self.bytes[start + JPEG_ICC_ID_LEN]);
 			i64 totalChunks = i64(self.bytes[start + JPEG_ICC_ID_LEN + 1]);
-			if (totalChunks < 1 || seqNo < 1 || seqNo > totalChunks) {
-				throw FormatError("JPEG: invalid APP2 ICC_PROFILE chunk sequence header");
-			}
+			i64 chunkLen = length - JPEG_ICC_HEADER_LEN;
 			if (self.iccExpectedTotal == 0) {
 				self.iccExpectedTotal = totalChunks;
-			} else if (self.iccExpectedTotal != totalChunks) {
-				throw FormatError("JPEG: inconsistent APP2 ICC_PROFILE total chunk count");
 			}
-			if (self.iccChunks.has(seqNo)) {
-				throw FormatError("JPEG: duplicate APP2 ICC_PROFILE sequence chunk");
+			if (seqNo < 1 || seqNo > totalChunks || totalChunks != self.iccExpectedTotal) {
+				self.iccDamage = "its pieces are numbered wrongly";
+			} else if (self.iccChunks.has(seqNo)) {
+				self.iccDamage = "a piece of it is there twice";
+			} else if (chunkLen > JPEG_MAX_ICC_BYTES - self.iccTotalBytes) {
+				self.iccDamage = f"it has more than {JPEG_MAX_ICC_BYTES} bytes";
 			}
-			i64 chunkLen = length - JPEG_ICC_HEADER_LEN;
-			if (chunkLen > JPEG_MAX_ICC_BYTES - self.iccTotalBytes) {
-				throw OutOfMemory(self.iccTotalBytes + chunkLen);
+			if (self.iccDamage != null) {
+				return;
 			}
 			MemoryRange<u8> chunk = MemoryRange.allocate<u8>(chunkLen);
 			chunk.copyRange(0, self.bytes, start + JPEG_ICC_HEADER_LEN, chunkLen);
@@ -334,23 +337,28 @@ class JpegDecoder {
 		}
 	}
 
-	/// The color profile from its segments, or `null` if the file has none.
-	MemoryRange<u8>? iccProfile() {
-		if (self.iccExpectedTotal <= 0) {
-			return null;
+	/// Why the color profile can't be put together from its pieces, or `null` if it can or there is none.
+	private string? iccProblem() {
+		string? damage = self.iccDamage;
+		if (damage == null && self.iccChunks.length < self.iccExpectedTotal) {
+			damage = "a piece of it is missing";
 		}
-		if (self.iccChunks.length != self.iccExpectedTotal) {
-			throw FormatError("JPEG: incomplete multi-chunk APP2 ICC_PROFILE");
+		return damage == null ? null : f"the profile can't be read: {damage}";
+	}
+
+	/// The color profile from its pieces, or `null` if the file has none or not all of it.
+	MemoryRange<u8>? iccProfile() {
+		if (self.iccExpectedTotal == 0 || self.iccProblem() != null) {
+			return null;
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.iccTotalBytes);
 		i64 off = 0;
 		for (i64 seq = 1; seq <= self.iccExpectedTotal; seq += 1) {
 			MemoryRange<u8>? part = self.iccChunks[seq];
-			if (part == null) {
-				throw FormatError("JPEG: missing sequence chunk in APP2 ICC_PROFILE");
+			if (part != null) {
+				out.copyRange(off, part, 0, part.length);
+				off += part.length;
 			}
-			out.copyRange(off, part, 0, part.length);
-			off += part.length;
 		}
 		return out;
 	}
@@ -369,8 +377,16 @@ class JpegDecoder {
 		return isRgb ? JpegColors.Rgb : JpegColors.YCbCr;
 	}
 
-	/// The colors that the file says it has: its profile's, or Adobe RGB if a camera marked it so in EXIF. `null` means sRGB.
-	ColorProfile? colors() {
+	/// The colors that the decoded image has: those of the file's profile, or Adobe RGB if a camera marked it so in EXIF. `null`
+	/// means sRGB, which inks always become.
+	ColorProfile? colors(JpegFrame frame) {
+		if (frame.components.length == 4) {
+			return null;
+		}
+		string? damage = self.iccProblem();
+		if (damage != null) {
+			return ColorProfile.unusable(damage, "", MemoryRange.allocate<u8>(0));
+		}
 		MemoryRange<u8>? icc = self.iccProfile();
 		if (icc != null) {
 			return ColorProfile.fromIcc(icc);
@@ -388,8 +404,20 @@ class JpegDecoder {
 
 	/// The colors of the inks of a CMYK image, or `null` if the file has no profile for them that can be read.
 	private InkTable? inks(JpegFrame frame) {
-		MemoryRange<u8>? icc = frame.components.length == 4 ? self.iccProfile() : null;
-		return icc == null ? null : InkTable.fromIcc(icc);
+		if (frame.components.length != 4) {
+			return null;
+		}
+		self.inkProblem = self.iccProblem();
+		MemoryRange<u8>? icc = self.iccProfile();
+		if (icc == null) {
+			return null;
+		}
+		try {
+			return InkTable.fromIcc(icc);
+		} catch (FormatError error) {
+			self.inkProblem = f"the profile can't be read: {error.message()}";
+			return null;
+		}
 	}
 
 	/// Decodes a lossless image to its samples, in at most `maxBytes` bytes.
@@ -472,14 +500,19 @@ class JpegDecoder {
 			dim *= 2;
 		}
 		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes);
+		InkTable? inks = self.inks(frame);
 		if (!self.isProgressive && self.header.parts.length == frame.components.length) {
 			JpegScan scan = self.startScan(frame);
-			JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes).decode(scan, workers, priority);
+			JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes).decode(scan, workers, priority);
 		} else {
 			JpegBlocks blocks = self.collect(frame, dim, maxBytes);
-			JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes).draw(blocks, workers, priority);
+			JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes).draw(blocks, workers, priority);
 		}
-		ColorProfile? colors = frame.components.length == 4 ? null : self.colors();
+		string? inkProblem = self.inkProblem;
+		if (inkProblem != null) {
+			image.damaged(inkProblem, image.height);
+		}
+		ColorProfile? colors = self.colors(frame);
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}

@@ -18,7 +18,7 @@ public struct JpegMetadata {
 	/// Raw TIFF/EXIF payload extracted from `APP1` (`Exif\0\0`) without the 6-byte `Exif\0\0` prefix, or `null` if absent.
 	@inline @realtime public MemoryRange<u8>? exifPayload { get => self.exifBytes; }
 
-	/// Reassembled ICC color profile extracted from `APP2` (`ICC_PROFILE\0`) segments, or `null` if absent.
+	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
 	@inline @realtime public MemoryRange<u8>? iccProfile { get => self.iccBytes; }
 
 	@noThrow private static bool optionalBytesEqual(MemoryRange<u8>? a, MemoryRange<u8>? b) {
@@ -61,12 +61,13 @@ public class JpegCodec {
 	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		JpegDecoder decoder = JpegDecoder(bytes);
 		JpegFrame frame = decoder.requireImage();
-		return ImageInfo(frame.width, frame.height, ExifReader.orientationOf(decoder.exifPayload), PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
+		return ImageInfo(frame.width, frame.height, ExifReader.orientationOf(decoder.exifPayload), PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(frame), decoder.exifPayload);
 	}
 
 	/// Decodes a JPEG into an `RGBA8` `ImageBuffer` with the file's colors, as libjpeg does with its defaults. Baseline, extended
 	/// and progressive files of 8 bits are read: gray, YCbCr, RGB, and CMYK, which becomes sRGB
-	/// through the file's profile. Without one that can be read, a color is the light that its ink and black both let through.
+	/// through the file's profile. Without one that can be read, a color is the light that its ink and black both let through, and
+	/// the image's `problem` says why the profile wasn't used.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
