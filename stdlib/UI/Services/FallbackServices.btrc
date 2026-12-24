@@ -1,17 +1,17 @@
 //! FallbackServices: portable non-macOS implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 
-string? fallbackClipboardReadText(string? boardName) {
+string? platformClipboardReadText(string? boardName) {
 	return null;
 }
 
-bool fallbackClipboardWriteText(string text, string? boardName) {
+bool platformClipboardWriteText(string text, string? boardName) {
 	return false;
 }
 
-void fallbackClipboardClear(string? boardName) {}
+void platformClipboardClear(string? boardName) {}
 
 /// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
-class FallbackMenuPeer {
+class PlatformMenuPeer {
 	string menuTitle;
 	Function<void(string)>? invokeCb;
 	Vector<string> ids;
@@ -19,7 +19,7 @@ class FallbackMenuPeer {
 	Map<string, bool> enabledMap;
 	bool closedFlag = false;
 
-	FallbackMenuPeer(string title, Function<void(string)> onInvoke) {
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
 		self.menuTitle = title;
 		self.invokeCb = onInvoke;
 		self.ids = Vector<string>();
@@ -46,7 +46,7 @@ class FallbackMenuPeer {
 		return index >= 0 && index < self.isSep.length && self.isSep[index];
 	}
 
-	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, FallbackMenuPeer? submenu) {
+	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
 		self.ids.push(id);
 		self.isSep.push(false);
 		if (submenu == null && !id.isEmpty) {
@@ -80,23 +80,23 @@ class FallbackMenuPeer {
 	}
 }
 
-(bool, Vector<string>) fallbackFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	return (false, Vector<string>());
 }
 
-(bool, string?) fallbackFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	return (false, null);
 }
 
 /// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
-class FallbackTrayPeer {
+class PlatformTrayPeer {
 	string curTitle;
 	string curTooltip;
 	string curIcon;
 	bool menuAttached = false;
 	bool closedFlag = false;
 
-	FallbackTrayPeer(string title, string tooltip, string symbolIcon) {
+	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
 		self.curTitle = title;
 		self.curTooltip = tooltip;
 		self.curIcon = symbolIcon;
@@ -121,7 +121,7 @@ class FallbackTrayPeer {
 		self.curIcon = sfSymbol;
 	}
 
-	void setMenu(FallbackMenuPeer? menu) {
+	void setMenu(PlatformMenuPeer? menu) {
 		self.menuAttached = menu != null;
 	}
 

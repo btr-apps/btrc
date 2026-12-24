@@ -86,7 +86,7 @@ NSPasteboard resolvePasteboard(string? boardName) {
 	return pb;
 }
 
-string? appkitClipboardReadText(string? boardName) {
+string? platformClipboardReadText(string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	SvcObj? val = NSPasteboard_stringForType(pb, makeSvcString("public.utf8-plain-text"));
 	if (val == null) {
@@ -95,13 +95,13 @@ string? appkitClipboardReadText(string? boardName) {
 	return svcToString(val);
 }
 
-bool appkitClipboardWriteText(string text, string? boardName) {
+bool platformClipboardWriteText(string text, string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	NSPasteboard_clearContents(pb);
 	return NSPasteboard_setString_forType(pb, makeSvcString(text), makeSvcString("public.utf8-plain-text"));
 }
 
-void appkitClipboardClear(string? boardName) {
+void platformClipboardClear(string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	NSPasteboard_clearContents(pb);
 }
@@ -153,7 +153,7 @@ class MenuTargetNode {
 }
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuTarget`.
-class AppKitMenuPeer {
+class PlatformMenuPeer {
 	SvcObj menuObj;
 	Function<void(string)>? invokeCb;
 	MenuTargetNode? targets = null;
@@ -163,7 +163,7 @@ class AppKitMenuPeer {
 	ObjcSel actionSel;
 	bool closedFlag = false;
 
-	AppKitMenuPeer(string title, Function<void(string)> onInvoke) {
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
 		bootstrapAppKitApplication();
 		ObjcClass? cls = objc_lookUpClass("NSMenu");
 		if (cls == null) {
@@ -232,7 +232,7 @@ class AppKitMenuPeer {
 		return item != null && NSMenuItem_isSeparatorItem(item);
 	}
 
-	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, AppKitMenuPeer? submenu) {
+	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
 		if (self.closedFlag) {
 			return;
 		}
@@ -338,7 +338,7 @@ class AppKitMenuPeer {
 		self.closeInternal();
 	}
 
-	~AppKitMenuPeer() {
+	~PlatformMenuPeer() {
 		self.closeInternal();
 	}
 }
@@ -376,7 +376,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	}
 }
 
-(bool, Vector<string>) appkitFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	if (!canChooseFiles && !canChooseDirectories) {
 		throw InvalidArgumentError("FilePicker open requires canChooseFiles or canChooseDirectories");
 	}
@@ -418,7 +418,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	return (!out.isEmpty, out);
 }
 
-(bool, string?) appkitFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	bootstrapAppKitApplication();
 	NSSavePanel? panel = NSSavePanel_savePanel();
 	if (panel == null) {
@@ -444,12 +444,12 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 }
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
-class AppKitTrayPeer {
+class PlatformTrayPeer {
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool closedFlag = false;
 
-	AppKitTrayPeer(string title, string tooltip, string symbolIcon) {
+	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
 		bootstrapAppKitApplication();
 		NSStatusBar? bar = NSStatusBar_systemStatusBar();
 		if (bar == null) {
@@ -548,7 +548,7 @@ class AppKitTrayPeer {
 		}
 	}
 
-	void setMenu(AppKitMenuPeer? menu) {
+	void setMenu(PlatformMenuPeer? menu) {
 		NSStatusItem? st = self.item;
 		if (self.closedFlag || st == null) {
 			throw StateError("TrayItem is closed");
@@ -581,7 +581,7 @@ class AppKitTrayPeer {
 		self.closeInternal();
 	}
 
-	~AppKitTrayPeer() {
+	~PlatformTrayPeer() {
 		self.closeInternal();
 	}
 }
