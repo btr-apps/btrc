@@ -8,7 +8,6 @@ import Library.Core.Bytes.Bits;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
-import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.MetalBlit;
@@ -34,10 +33,8 @@ class MetalEncoder {
 	MetalObjects objects;
 	MetalCommandBatch batch;
 	MetalPassTargets targets;
-	// The encoder of the open render pass, and the size of its targets.
+	// The encoder of the open render pass.
 	MtlObject? pass = null;
-	i32 passWidth = 0;
-	i32 passHeight = 0;
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
 	GpuStageBinds first;
 	GpuStageBinds pixel;
@@ -166,7 +163,7 @@ class MetalEncoder {
 			case GpuCommand.SetViewport(x, y, width, height, near, far):
 				self.bridge.invokeSetViewport(self.encoder(), f64(x), f64(y), f64(width), f64(height), f64(near), f64(far));
 			case GpuCommand.SetScissor(x, y, width, height):
-				self.setScissor(x, y, width, height);
+				self.bridge.invokeSetScissorRect(self.encoder(), u64(x), u64(y), u64(width), u64(height));
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), r, g, b, a);
 			case GpuCommand.SetStencilReference(front, back):
@@ -224,21 +221,11 @@ class MetalEncoder {
 	}
 
 	private void color(GpuTextureId id, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
-		MetalTextureEntry entry = self.objects.texture(id);
-		self.targets.color(self.bridge, entry, mipLevel, layer, loadOp, storeOp, r, g, b, a);
-		self.noteSize(entry, mipLevel);
+		self.targets.color(self.bridge, self.objects.texture(id), mipLevel, layer, loadOp, storeOp, r, g, b, a);
 	}
 
 	private void depth(DepthStencilAttachmentDesc desc) {
-		MetalTextureEntry entry = self.objects.texture(desc.textureId);
-		self.targets.depthStencil(entry, desc);
-		self.noteSize(entry, desc.mipLevel);
-	}
-
-	/// All attachments have the same size.
-	private void noteSize(MetalTextureEntry entry, i32 mipLevel) {
-		self.passWidth = textureMipExtent(entry.desc.width, mipLevel);
-		self.passHeight = textureMipExtent(entry.desc.height, mipLevel);
+		self.targets.depthStencil(self.objects.texture(desc.textureId), desc);
 	}
 
 	private void startPass() {
@@ -399,16 +386,6 @@ class MetalEncoder {
 			case MetalFunctionKind.Kernel:
 				MTLComputeCommandEncoder_setSamplerState_atIndex(enc, sampler, slot);
 		}
-	}
-
-	/// Sets the part of the rectangle that lies inside the targets, which is all that Metal allows.
-	private void setScissor(i32 x, i32 y, i32 width, i32 height) {
-		i64 left = Math.clamp(i64(x), 0, i64(self.passWidth));
-		i64 top = Math.clamp(i64(y), 0, i64(self.passHeight));
-		i64 right = Math.clamp(i64(x) + i64(width), left, i64(self.passWidth));
-		i64 bottom = Math.clamp(i64(y) + i64(height), top, i64(self.passHeight));
-		bool empty = right == left || bottom == top;
-		self.bridge.invokeSetScissorRect(self.encoder(), empty ? 0 : u64(left), empty ? 0 : u64(top), empty ? 0 : u64(right - left), empty ? 0 : u64(bottom - top));
 	}
 
 	private void drawIndexed(GpuCommandBuffer cmdBuf, i32 indexes, i32 instances, i32 firstIndex, i32 baseVertex, i32 firstInstance) {
