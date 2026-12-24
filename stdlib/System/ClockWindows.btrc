@@ -1,13 +1,13 @@
-//! Zero-allocation Windows monotonic/wall clock and sleep provider backed by by-value QPC, `GetSystemTimePreciseAsFileTime`, and `Sleep`.
+//! The clocks of Windows, which don't allocate, and waiting on a timer, whose handle is one allocation.
 
 import Interop.Windows.Win32;
 import Library.Core.Time.Duration;
 import Library.System.Error;
 import Library.System.RawWinFs;
+import Library.System.RawWinPseudo;
 
 const u64 WIN32_EPOCH_DIFF_100NS = 116444736000000000;
 const i64 WIN32_NANOS_PER_100NS = 100;
-const i64 WIN32_MAX_SLEEP_CHUNK_MS = 4294967294;
 
 /// Overflow-safe conversion of QPC `ticks` at `freq` ticks/sec into nanoseconds.
 @inline i64 qpcTicksToNanos(i64 ticks, i64 freq) {
@@ -58,14 +58,39 @@ i64 platformRealtimeNanos() {
 	return filetimeToUnixNanos(ft.low, ft.high);
 }
 
-/// Suspends the calling thread for at least `nanos` nanoseconds. `Sleep` counts in ticks of the system, so it may return a little
-/// before its time as well as after it.
+/// Waits once for `nanos` nanoseconds, on a timer that ends within about half a millisecond of its time. Windows before
+/// version 1803 refuses that kind, and its other timers end with a tick of the system, of which there are 64 in a second.
+void waitOnTimer(i64 nanos) {
+	u32 access = u32(TIMER_MODIFY_STATE() | SYNCHRONIZE());
+	WinPseudoHandle? precise = CreateWaitableTimerExW(u32(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION()), access);
+	WinPseudoHandle? timer = precise != null ? precise : CreateWaitableTimerExW(0, access);
+	if (timer == null) {
+		throw SystemError.fromWin32("CreateWaitableTimerExW", i32(GetLastError()));
+	}
+	try {
+		// A time below zero counts from now.
+		WinDueTime due = WinDueTime();
+		due.hundredNanos = -((nanos - 1) / WIN32_NANOS_PER_100NS + 1);
+		SetWaitableTimer(timer, due, 0, 0);
+		if (WaitForSingleObject(timer, u32(INFINITE())) != u32(WAIT_OBJECT_0())) {
+			throw SystemError.fromWin32("WaitForSingleObject", i32(GetLastError()));
+		}
+	} finally {
+		CloseHandle(timer);
+	}
+}
+
+/// Suspends the calling thread for at least `nanos` nanoseconds. A timer and the clock may disagree a little, so it asks the clock.
 void platformSleepNanos(i64 nanos) {
 	i64 deadline = Math.satAdd(platformMonotonicNanos(), nanos);
 	i64 left = nanos;
-	while (left > 0) {
-		sleepMillis(u32(Math.min((left - 1) / NANOS_PER_MILLI + 1, WIN32_MAX_SLEEP_CHUNK_MS)));
-		left = deadline - platformMonotonicNanos();
+	try {
+		while (left > 0) {
+			waitOnTimer(left);
+			left = deadline - platformMonotonicNanos();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
 	}
 }
 
@@ -74,8 +99,7 @@ void platformSleepNanos(i64 nanos) {
 	if (millis <= 0) {
 		return;
 	}
-	i64 clamped = Math.min(millis, WIN32_MAX_SLEEP_CHUNK_MS);
 	try {
-		sleepMillis(u32(clamped));
+		waitOnTimer(Math.satMul(millis, NANOS_PER_MILLI));
 	} catch (IError ignored) {}
 }

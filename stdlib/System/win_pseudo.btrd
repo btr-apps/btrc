@@ -4,7 +4,7 @@
 convention win_pseudo;
 
 @map(pattern = "^HANDLE$", name = "WinPseudoHandle", ownership = "borrowed",
-	rawType = "Address<u8>", cType = "HANDLE")
+	rawType = "Address<u8>", cType = "HANDLE", send = "true")
 handle win_pseudo_handle;
 
 @map(kind = "link_flags", prefix = "psapi.h", flags = "-lpsapi")

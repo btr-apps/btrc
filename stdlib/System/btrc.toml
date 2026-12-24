@@ -850,8 +850,15 @@ symbols = [
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
 	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
+	"CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject", "CloseHandle",
+	"CREATE_WAITABLE_TIMER_HIGH_RESOLUTION", "TIMER_MODIFY_STATE", "INFINITE", "WAIT_OBJECT_0",
 ]
 
+[native.bindings.overrides.CreateWaitableTimerExW]
+status = "none"
+parameters = { lpTimerAttributes = "null", lpTimerName = "null" }
+[native.bindings.overrides.SetWaitableTimer]
+parameters = { pfnCompletionRoutine = "null", lpArgToCompletionRoutine = "null" }
 [native.bindings.overrides.GetProcessTimes.parameters]
 arg1 = "out"
 arg2 = "out"
@@ -889,6 +896,12 @@ fields = [
 	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
 	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
 ]
+
+[[native.bindings.records]]
+name = "WinDueTime"
+c-type = "LARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "hundredNanos", type = "i64", c-type = "LONGLONG" }]
 
 [[native.bindings.records]]
 name = "WinProcFileTime"

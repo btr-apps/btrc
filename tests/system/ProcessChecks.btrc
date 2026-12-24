@@ -173,6 +173,14 @@ public void checkProcesses(Checks check, string own, string top) {
 	}
 	check.that(openFiles() == before, f"files left open: {openFiles() - before}");
 
+	// A system may be busy now and then, but a sleep that waits for its next tick, every 16 ms, never takes this little.
+	i64 shortest = I64_MAX;
+	for (i32 i = 0; i < 20; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		Clock.sleepMillis(1);
+		shortest = Math.min(shortest, Clock.monotonicNanos() - start);
+	}
+	check.that(shortest < 4000000, f"1 ms takes {shortest} ns");
 	Vector<i64> times = [1, 500000, 2000000, 20000000];
 	for nanos in times {
 		i64 start = Clock.monotonicNanos();
