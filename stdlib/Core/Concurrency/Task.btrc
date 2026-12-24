@@ -1,17 +1,39 @@
 //! Task: work on a thread of its own, whose end, value and error another thread can wait for.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
-import Library.Core.Memory.Memory;
 import Library.Core.Concurrency.Mutex;
-import Library.Core.Memory.Storage;
 import Library.Core.Concurrency.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+import Library.Core.String;
+
+/// What a task has behind it, as bits of one number.
+const i32 TASK_ENDED = 1;
+const i32 TASK_DROPPED = 2;
+
+/// How many cells `OWN_TASKS` has. The first is the count of the tasks, and the others are for names.
+const i64 TASK_CELLS = 16;
 
 /// The thread of a task and the error that ended its work.
 class TaskThread {
 	private Ending ending = Ending();
-	private IError? error = null;
+	/// Room for the error, which is there once the work has ended with one.
+	private Storage<IError> error = Storage.withRoom<IError>(1);
+	private AtomicCell<i32> state = @cell(i32(0));
+	/// 1 once a `join` has thrown the error, or the program has said that nobody needs to hear of the task.
+	private AtomicCell<i32> isSettled = @cell(i32(0));
+	/// The name of the function that started the task.
+	private Address<u8> startedIn;
+	/// Whether the program names the task if it ends first, and the cell that has the name, or 0 if none was free.
+	private bool isNamed = false;
+	private i64 nameCell = 0;
+
+	TaskThread(Address<u8> startedIn) {
+		self.startedIn = startedIn;
+	}
 
 	/// Starts the thread with `body`, which calls `run`.
 	@blocking(spawn) @allocates @send void start(@send Function<void()> body) {
@@ -26,7 +48,83 @@ class TaskThread {
 		try {
 			work();
 		} catch (IError thrown) {
-			self.error = thrown;
+			self.error.begin(thrown);
+		}
+		if ((self.add(TASK_ENDED) & TASK_DROPPED) != 0) {
+			self.finish();
+		}
+	}
+
+	/// Says that nothing can join the task any more. It goes on, and the program knows of it until it has ended.
+	@noThrow @send void drop() {
+		if (Memory.atomicLoad(self.isSettled, i32(MemoryOrder.Relaxed)) == 0) {
+			self.remember();
+		}
+		if ((self.add(TASK_DROPPED) & TASK_ENDED) != 0) {
+			self.finish();
+		}
+	}
+
+	/// Says that nobody needs to hear of the task any more.
+	@noThrow @realtime @send void settle() {
+		Memory.atomicStore(self.isSettled, 1, i32(MemoryOrder.Relaxed));
+	}
+
+	/// What follows when the task has both ended and been dropped, on the thread that did the second of the two.
+	@noThrow @send private void finish() {
+		if (self.isNamed) {
+			self.forget();
+			self.report();
+		}
+	}
+
+	/// Adds a bit to the state, and returns what the state was. So the one that comes second sees the other's.
+	@noThrow @send private i32 add(i32 bit) {
+		return Memory.atomicFetchAdd(self.state, bit, i32(MemoryOrder.AcquireRelease));
+	}
+
+	@noThrow @send private void remember() {
+		self.isNamed = true;
+		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
+		Memory.atomicFetchAdd(Memory.read(cells, 0), i64(1), i32(MemoryOrder.Relaxed));
+		i64 name = i64(@addressInt(self.startedIn));
+		for (i64 at = 1; at < TASK_CELLS; at += 1) {
+			if (Memory.atomicCompareExchange(Memory.read(cells, at), i64(0), name, i32(MemoryOrder.Relaxed))) {
+				self.nameCell = at;
+				return;
+			}
+		}
+	}
+
+	@noThrow @send private void forget() {
+		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
+		if (self.nameCell != 0) {
+			Memory.atomicStore(Memory.read(cells, self.nameCell), i64(0), i32(MemoryOrder.Relaxed));
+		}
+		Memory.atomicFetchAdd(Memory.read(cells, 0), i64(-1), i32(MemoryOrder.Relaxed));
+	}
+
+	/// The error of work that has ended, for the only one that can still ask: nothing can join the task, and no `join` has
+	/// thrown the error.
+	@exclusive @noThrow @send private IError takeError() {
+		return Memory.take(self.error.start, 0);
+	}
+
+	/// Prints the error that ended the work.
+	@noThrow @send private void report() {
+		if (self.error.count == 0) {
+			return;
+		}
+		i64 length = 0;
+		while (Memory.read(self.startedIn, length) != 0) {
+			length += 1;
+		}
+		IError thrown = self.takeError();
+		try {
+			string name = string.literal(self.startedIn, length);
+			string.printError(f"unhandled error in a task that '{name}' started: {thrown.message()}");
+		} catch (IError ignored) {
+			string.printError("unhandled error in a task, and an error in its message()");
 		}
 	}
 
@@ -37,27 +135,28 @@ class TaskThread {
 	/// Waits until the work has ended, and throws the error that ended it. A task that asks for its own end gets no answer.
 	@blocking(threadWait) @send void join() {
 		if (self.ending.wait(I64_MAX)) {
-			IError? thrown = self.error;
-			if (thrown != null) {
-				throw thrown;
+			if (self.error.count > 0) {
+				self.settle();
+				throw Memory.read(self.error.start, 0);
 			}
 		}
 	}
 }
 
-/// Starts `work` on a new thread.
-@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work) {
-	TaskThread made = TaskThread();
+/// Starts `work` on a new thread, for the function with this name.
+@blocking(spawn) @allocates TaskThread threadFor(@send Function<void()> work, Address<u8> startedIn) {
+	TaskThread made = TaskThread(startedIn);
 	made.start(() => {
 		made.run(work);
 	});
 	return made;
 }
 
-/// Work on a thread of its own that produces a value of type `T`. `box` has room for the value, which the task's thread
-/// puts there.
+/// Work on a thread of its own that produces a value of type `T`. `join` waits for it, or `take`. What happens to a task
+/// that nothing joins says `VoidTask`.
 public class Task<T> {
 	private TaskThread thread;
+	/// Room for the value, which the task's thread puts there.
 	private Storage<T> box;
 	private Mutex<bool> isTaken = Mutex<bool>(false);
 
@@ -66,23 +165,29 @@ public class Task<T> {
 		self.box = box;
 	}
 
-	/// Waits until the task is over, unless the task itself lets go of this.
+	/// Lets the task go on by itself.
 	public ~Task() {
-		self.thread.wait(I64_MAX);
+		self.thread.drop();
 	}
 
-	/// Starts `entry` on a new background thread.
-	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry) {
+	/// Starts `entry` on a new background thread, for the function with this name. Programs write `spawn(entry)`.
+	@blocking(spawn) @allocates public static Task<T> start(@send Function<T()> entry, Address<u8> startedIn) {
 		Storage<T> box = Storage.withRoom<T>(1);
 		return Task<T>(threadFor(() => {
 			box.begin(entry());
-		}), box);
+		}, startedIn), box);
 	}
 
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over: `join` returns at
 	/// once then.
 	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
 		return self.thread.wait(nanos);
+	}
+
+	/// Says that nobody needs the task any more, such as a question whose answer comes too late. Then its error isn't printed,
+	/// and it isn't among the tasks that the program names at its end.
+	@noThrow @realtime @send public void detach() {
+		self.thread.settle();
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value. Each call
@@ -124,6 +229,19 @@ public class Task<T> {
 }
 
 /// Work on a thread of its own that returns no value.
+///
+/// A task that nothing joins goes on by itself, and nothing waits for it. What it uses lives until it has ended. An error
+/// that ends it is printed with the name of the function that started it. When `main` returns, the program ends, and a
+/// task that still runs stops wherever it is, in the middle of a file too: the program prints how many there were, and
+/// which functions started them. So join a task whose work has to be complete, and `detach` one that nobody needs:
+///
+/// ```btrc
+/// void main() {
+/// 	Vector<i64> numbers = [1, 2, 3];
+/// 	VoidTask printing = spawn(() => { Console.print(numbers.length); });
+/// 	printing.join(); // => 3
+/// }
+/// ```
 public class VoidTask {
 	private TaskThread thread;
 
@@ -131,19 +249,25 @@ public class VoidTask {
 		self.thread = thread;
 	}
 
-	/// Waits until the task is over, unless the task itself lets go of this.
+	/// Lets the task go on by itself.
 	public ~VoidTask() {
-		self.thread.wait(I64_MAX);
+		self.thread.drop();
 	}
 
-	/// Starts `entry` on a new background thread.
-	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry) {
-		return VoidTask(threadFor(entry));
+	/// Starts `entry` on a new background thread, for the function with this name. Programs write `spawn(entry)`.
+	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry, Address<u8> startedIn) {
+		return VoidTask(threadFor(entry, startedIn));
 	}
 
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over.
 	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
 		return self.thread.wait(nanos);
+	}
+
+	/// Says that nobody needs the task any more. Then its error isn't printed, and it isn't among the tasks that the program
+	/// names at its end.
+	@noThrow @realtime @send public void detach() {
+		self.thread.settle();
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread.
