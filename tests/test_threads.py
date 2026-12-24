@@ -76,20 +76,21 @@ class Threads(Programs):
                     + "Vector<i64> all() { return [1, 3, 2]; }\n" + COUNTER)
 
     def test_a_task_cannot_change_what_another_thread_has(self):
-        for lines in (("spawn(() => { counter.add(); });",),
-                      ("ICounts counts = counter;", "spawn(() => { counts.add(); });"),
-                      ("Holder holder = Holder(counter);", "spawn(() => { holder.counter.add(); });"),
-                      ("Holder holder = Holder(counter);",
-                       "spawn(() => { Counter mine = holder.counter; mine.add(); });"),
-                      ("Function<void()> add = () => { counter.add(); };", "spawn(() => { add(); });"),
-                      ("Vector<i64> all = [1];", "spawn(() => { all.push(2); });"),
-                      ("spawn(() => { change(counter); });",),
-                      ("Slot<Counter> slot = Slot<Counter>(counter);", "spawn(() => { slot.get().add(); });"),
-                      ("Slot<Counter> slot = Slot<Counter>(counter);",
-                       "spawn(() => { Counter mine = Counter(); slot.set(mine); mine.add(); });")):
-            found = self.reports_code("E0136", "Counter counter = Counter();", *lines,
-                                      before=COUNTER + "void change(Counter counter) { counter.add(); }")
-            self.assertRegex(found, "the closure has a '|call to 'ICounts.add' can't guarantee avoiding 'sharedMut'")
+        for name, *lines in (("counter", "spawn(() => { counter.add(); });"),
+                             ("counts", "ICounts counts = counter;", "spawn(() => { counts.add(); });"),
+                             ("holder", "Holder holder = Holder(counter);", "spawn(() => { holder.counter.add(); });"),
+                             ("holder", "Holder holder = Holder(counter);",
+                              "spawn(() => { Counter mine = holder.counter; mine.add(); });"),
+                             ("add", "Function<void()> add = () => { counter.add(); };", "spawn(() => { add(); });"),
+                             ("all", "Vector<i64> all = [1];", "spawn(() => { all.push(2); });"),
+                             ("counter", "spawn(() => { change(counter); });"),
+                             ("slot", "Slot<Counter> slot = Slot<Counter>(counter);", "spawn(() => { slot.get().add(); });"),
+                             ("slot", "Slot<Counter> slot = Slot<Counter>(counter);",
+                              "spawn(() => { Counter mine = Counter(); slot.set(mine); mine.add(); });")):
+            with self.subTest(lines[-1]):
+                self.assertIn(f"another thread can use '{name}' too, so leave that to an Atomic, or to @send code", self.reports_code(
+                    "E0136", "Counter counter = Counter();", *lines,
+                    before=COUNTER + "void change(Counter counter) { counter.add(); }"))
 
     def test_a_task_can_call_what_implements_an_interface(self):
         sized = """
@@ -233,7 +234,7 @@ class Threads(Programs):
                                 before="import Gallery.Fixed;\n",
                                 Fixed="public class Fixed { @send public i64 size() { return 3; } }")
         workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
-        self.assertIn("sharedMut", str(workspace.build().diagnostics))
+        self.assertIn("another thread can use 'three' too", str(workspace.build().diagnostics))
 
     def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
         work = ("class Work {\n\ti64 n = 0;\n\tpublic void step() { self.n += 1; }\n"
