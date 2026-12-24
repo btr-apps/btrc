@@ -8,7 +8,6 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.MappedBuffer;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
@@ -36,7 +35,7 @@ class VkBufferEntry {
 	bool cached;
 	VkSyncTrack sync;
 	// What the ranges over the memory hold, while there are any.
-	@weak GpuMappedBuffer? ranges = null;
+	@weak VkOpenRanges? ranges = null;
 
 	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
@@ -49,8 +48,8 @@ class VkBufferEntry {
 	}
 
 	/// The buffer's memory, for as long as somebody has the range.
-	MemoryRange<u8> bytes(VkMemory memory) {
-		GpuMappedBuffer owner = self.ranges || GpuMappedBuffer(memory);
+	MemoryRange<u8> bytes() {
+		VkOpenRanges owner = self.ranges || VkOpenRanges();
 		self.ranges = owner;
 		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
 	}
@@ -478,7 +477,7 @@ class VkObjects {
 /// Handles of one closed resource, destroyed once submission `serial` has finished and no range over it is open.
 struct VkRetired {
 	i64 serial;
-	WeakRef<GpuMappedBuffer>? ranges = null;
+	WeakRef<VkOpenRanges>? ranges = null;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
 	VkPlace? place = null;
@@ -493,7 +492,7 @@ struct VkRetired {
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<GpuMappedBuffer>? open = self.ranges;
+		WeakRef<VkOpenRanges>? open = self.ranges;
 		return open != null && open.isAlive;
 	}
 
@@ -532,9 +531,10 @@ struct VkRetired {
 		if (at == null) {
 			return;
 		}
-		if (self.isMapped()) {
+		VkOpenRanges? open = self.ranges?.value;
+		if (open != null) {
 			// Only a backend that closes comes here with an open range.
-			memory.leaveOpen(at);
+			memory.leaveTo(open, at);
 		} else {
 			memory.free(at);
 		}
@@ -544,9 +544,9 @@ struct VkRetired {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
 		r.place = entry.place;
-		GpuMappedBuffer? open = entry.ranges;
+		VkOpenRanges? open = entry.ranges;
 		if (open != null) {
-			r.ranges = WeakRef<GpuMappedBuffer>(open);
+			r.ranges = WeakRef<VkOpenRanges>(open);
 		}
 		return r;
 	}

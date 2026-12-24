@@ -111,7 +111,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
 		self.requireOpen();
-		return self.objects.buffer(bufferId).bytes(self.gpu.memory);
+		return self.objects.buffer(bufferId).bytes();
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -381,10 +381,11 @@ public class VulkanGpuBackend implements IGpuBackend {
 			// A lost device has no work left to wait for, and its objects still have to go.
 		}
 		try {
+			self.gpu.memory.startClosing(self.gpu.instance);
 			self.submits.destroyAll();
 			self.objects.destroyAll(self.gpu.memory);
 			self.layouts.destroyAll(self.gpu.device);
+			self.gpu.memory.finishClosing();
 		} catch (IError ignored) {}
-		self.gpu.memory.close(self.gpu.instance);
 	}
 }

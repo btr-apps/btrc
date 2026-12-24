@@ -5,8 +5,6 @@
 //! so does one for which the driver asks it, such as many render targets.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Concurrency.Atomic;
-import Library.GPU.MappedBuffer;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
@@ -132,18 +130,48 @@ class VkBlocks implements IGpuBlockSource {
 	}
 }
 
+/// What is left of a device that has closed: the memory over which a range is open, and the device that it needs. It ends
+/// when nothing holds this any more, on the thread that let go last.
+class VkLeftMemory {
+	VkDevice device;
+	VkInstance instance;
+	Vector<VkDeviceMemory> blocks;
+
+	VkLeftMemory(VkDevice device, VkInstance instance) {
+		self.device = device;
+		self.instance = instance;
+		self.blocks = Vector<VkDeviceMemory>();
+	}
+
+	~VkLeftMemory() {
+		try {
+			for memory in self.blocks {
+				vkFreeMemory(self.device, memory, null);
+			}
+			vkDestroyDevice(self.device, null);
+			vkDestroyInstance(self.instance, null);
+		} catch (IError ignored) {}
+	}
+}
+
+/// What all ranges over the memory of one buffer hold. The backend has a weak reference to it, which is null once the last
+/// range has ended, on whatever thread that was. Then the device's own thread can give the memory to another buffer.
+class VkOpenRanges {
+	// Set when the backend closes before that.
+	VkLeftMemory? left = null;
+
+	VkOpenRanges() {}
+}
+
 /// The memory of one device.
-class VkMemory implements IGpuMappedMemory {
+class VkMemory {
 	VkDevice device;
 	VkBlocks blocks;
 	GpuMemoryAllocator allocator;
 	// Whether every image has memory of its own.
 	bool imagesAlone;
-	private Atomic<i64> users = Atomic<i64>(1);
-	// The places of the buffers that had an open range when the backend closed.
-	private Vector<VkPlace> left;
-	// Set when the backend closes. It goes after the device.
-	private VkInstance? instance = null;
+	// Set while the backend closes.
+	private VkLeftMemory? left = null;
 
 	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceProperties2 props) {
 		VkMemoryTypes types = VkMemoryTypes(told);
@@ -158,7 +186,6 @@ class VkMemory implements IGpuMappedMemory {
 		self.device = device;
 		self.blocks = blocks;
 		self.imagesAlone = coarse;
-		self.left = Vector<VkPlace>();
 		self.allocator = GpuMemoryAllocator(blocks, sizes, coarse ? 1 : i64(granularity), most);
 	}
 
@@ -258,36 +285,36 @@ class VkMemory implements IGpuMappedMemory {
 		}
 	}
 
-	/// Keeps the place of a buffer with an open range, when the backend closes.
-	void leaveOpen(VkPlace at) {
-		self.left.push(at);
+	/// The backend closes: it destroys every resource next, and then calls `finishClosing`.
+	void startClosing(VkInstance instance) {
+		self.left = VkLeftMemory(self.device, instance);
 	}
 
-	/// The backend has closed and destroyed every resource. The device goes now, or with the last open range.
-	@noThrow void close(VkInstance instance) {
-		self.instance = instance;
-		self.leave();
-	}
-
-	@noThrow public void enter() {
-		self.users.add(1);
-	}
-
-	@noThrow public void leave() {
-		if (self.users.add(-1) != 1) {
+	/// Leaves the memory of a buffer to the `open` ranges over it, because the backend closes.
+	void leaveTo(VkOpenRanges open, VkPlace at) {
+		VkLeftMemory? left = self.left;
+		if (left == null) {
 			return;
 		}
-		try {
-			for at in self.left {
-				self.free(at);
+		open.left = left;
+		if (at.placement.isAlone) {
+			left.blocks.push(at.block.memory);
+		}
+	}
+
+	/// Ends the device, or leaves that to the last range that is open.
+	void finishClosing() {
+		VkLeftMemory? left = self.left;
+		if (left == null) {
+			return;
+		}
+		self.allocator.trim();
+		for block in self.blocks.blocks {
+			if (block != null) {
+				left.blocks.push(block.memory);
 			}
-			self.left.clear();
-			self.allocator.trim();
-			vkDestroyDevice(self.device, null);
-			VkInstance? last = self.instance;
-			if (last != null) {
-				vkDestroyInstance(last, null);
-			}
-		} catch (IError ignored) {}
+		}
+		self.blocks.blocks.clear();
+		self.left = null;
 	}
 }

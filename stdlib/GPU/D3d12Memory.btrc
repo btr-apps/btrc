@@ -4,9 +4,7 @@
 //! have memory of their own. A large resource has that, and so does every render target and depth texture: in a heap
 //! they would have to be cleared before anything else, and there are few of them.
 
-import Library.Core.Concurrency.Atomic;
 import Library.GPU.D3d12Helpers;
-import Library.GPU.MappedBuffer;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.RawD3d12;
 
@@ -101,14 +99,27 @@ class D3d12Placed {
 	}
 }
 
+/// What all ranges over the memory of one buffer hold. The backend has a weak reference to it, which is null once the last
+/// range has ended, on whatever thread that was. Then the device's own thread can give the memory to another buffer.
+class D3d12OpenRanges {
+	// Set when the backend closes before that: the buffer, and the heap that it lies in. The buffer goes first.
+	ID3D12Resource? resource = null;
+	ID3D12Heap? heap = null;
+
+	D3d12OpenRanges() {}
+
+	/// Keeps the memory of a buffer, because the backend closes.
+	void keep(D3d12Placed placed) {
+		self.resource = placed.resource;
+		self.heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
+	}
+}
+
 /// The memory of one device.
-class D3d12Memory implements IGpuMappedMemory {
+class D3d12Memory {
 	ID3D12Device device;
 	D3d12Heaps heaps;
 	GpuMemoryAllocator allocator;
-	private Atomic<i64> users = Atomic<i64>(1);
-	// The buffers that had an open range when the backend closed.
-	private Vector<D3d12Placed> left;
 
 	/// `gpuBytes` is how much memory the GPU has.
 	D3d12Memory(ID3D12Device device, i64 gpuBytes) {
@@ -118,24 +129,6 @@ class D3d12Memory implements IGpuMappedMemory {
 		self.device = device;
 		self.heaps = made;
 		self.allocator = GpuMemoryAllocator(made, [large, small, small, large], 1, D3D12_MOST_BLOCKS);
-		self.left = Vector<D3d12Placed>();
-	}
-
-	/// Keeps a buffer with an open range, when the backend closes.
-	void leaveOpen(D3d12Placed placed) {
-		self.left.push(placed);
-	}
-
-	@noThrow public void enter() {
-		self.users.add(1);
-	}
-
-	@noThrow public void leave() {
-		if (self.users.add(-1) == 1) {
-			try {
-				self.left.clear();
-			} catch (IError ignored) {}
-		}
 	}
 
 	/// Makes a buffer of `byteLength` bytes, whose first state is `state`.

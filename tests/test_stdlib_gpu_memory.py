@@ -332,12 +332,58 @@ void picture(GpuDevice dev) {
 	} finally { pic.close(); } } finally { store.close(); }
 }
 
+/// Closes the store, and the device too if `all`, while a worker still has the memory of a tile and writes it afterwards.
+/// That memory stays its own: buffers made after the store has closed don't get it.
+void closes(GpuDevice dev, bool all) {
+	JobGroup jobs = JobGroup(1, 4);
+	BlockingQueue<i64> gate = BlockingQueue<i64>();
+	BlockingQueue<i64> started = BlockingQueue<i64>();
+	BlockingQueue<i64> written = BlockingQueue<i64>();
+	Atomic<i64> isFirst = Atomic<i64>(1);
+	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, 3);
+	TilePyramid pic = TilePyramid(store, 1000, 600, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+		if (isFirst.trySet(1, 0)) {
+			started.push(1);
+			gate.pop();
+			into.fill(9);
+			i64 wrong = 0;
+			for (i64 i = 0; i < into.length; i += 1) { wrong += into[i] == 9 ? 0 : 1; }
+			written.push(wrong);
+		}
+	}, 2);
+	frame(dev, pic, 0.0, 0.0, 120.0, 80.0, 1.0);
+	started.pop();
+	store.close();
+	Vector<GpuBuffer> others = Vector<GpuBuffer>();
+	if (all) {
+		dev.close();
+	} else {
+		MemoryRange<u8> sevens = MemoryRange.allocate<u8>(65536);
+		sevens.fill(7);
+		dev.queue.waitFor(submitEmpty(dev));
+		for (i64 i = 0; i < 16; i += 1) {
+			GpuBuffer other = dev.createBuffer(sevens.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+			other.writeBytes(0, sevens);
+			others.push(other);
+		}
+	}
+	gate.push(1);
+	i64 wrong = written.pop();
+	for other in others {
+		MemoryRange<u8> got = other.readBytes(0, other.byteLength);
+		for (i64 i = 0; i < got.length; i += 1) { wrong += got[i] == 7 ? 0 : 1; }
+		other.close();
+	}
+	pic.close();
+	Console.print(f"{wrong} wrong bytes after closing, {dev.isClosed}");
+}
+
 void main() {
 	uploads();
 	readbacks();
-	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
+	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); picture(cpu); closes(cpu, false); closes(cpu, true); } finally { cpu.close(); }
 	if (isBackendAvailable(nativeBackendKind())) {
-		GpuDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
+		GpuDevice native = openNativeDevice(); try { rows(native); picture(native); closes(native, false); closes(native, true); } finally { native.close(); }
 	}
 }
 """
@@ -362,6 +408,8 @@ ROW_LINES = [
     "ended: the frame of this UploadSlice has ended, and the GPU may be reading it",
     "0 wrong bytes",
     "0 wrong parts, complete true, 20 drawn, 0 blurred again, 0 made again",
+    "0 wrong bytes after closing, false",
+    "0 wrong bytes after closing, true",
 ]
 
 CACHE_SRC = SLOW_GPU_SRC + """

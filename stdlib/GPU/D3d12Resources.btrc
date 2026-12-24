@@ -11,7 +11,6 @@ import Library.GPU.D3d12Sync;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.MappedBuffer;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
@@ -108,7 +107,7 @@ class D3d12BufferEntry {
 	i64 allocated;
 	D3d12Track sync;
 	// What the ranges over the memory hold, while there are any.
-	@weak GpuMappedBuffer? ranges = null;
+	@weak D3d12OpenRanges? ranges = null;
 
 	D3d12BufferEntry(ID3D12Resource resource, D3d12Placed placed, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
 		self.resource = resource;
@@ -127,15 +126,15 @@ class D3d12BufferEntry {
 		if (view == null || self.heap != D3D12_HEAP_TYPE_UPLOAD) {
 			return null;
 		}
-		GpuMappedBuffer owner = self.ranges || GpuMappedBuffer(self.placed.memory);
+		D3d12OpenRanges owner = self.ranges || D3d12OpenRanges();
 		self.ranges = owner;
 		return view.asRange(owner).sliceTo(self.byteLength);
 	}
 
 	/// For what waits until no range is open: a reference to what they hold, or null if there is none.
-	WeakRef<GpuMappedBuffer>? openRanges() {
-		GpuMappedBuffer? open = self.ranges;
-		return open == null ? null : WeakRef<GpuMappedBuffer>(open);
+	WeakRef<D3d12OpenRanges>? openRanges() {
+		D3d12OpenRanges? open = self.ranges;
+		return open == null ? null : WeakRef<D3d12OpenRanges>(open);
 	}
 
 	/// Prepares the buffer for a use in state `want`. In CPU memory it has one state, which `chooseD3d12Heap` made sure
@@ -446,9 +445,9 @@ struct D3d12Retired {
 	D3d12Placed? placed;
 	ID3D12PipelineState? pipeline;
 	ID3D12DescriptorHeap? heap;
-	WeakRef<GpuMappedBuffer>? ranges;
+	WeakRef<D3d12OpenRanges>? ranges;
 
-	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<GpuMappedBuffer>? ranges = null) {
+	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<D3d12OpenRanges>? ranges = null) {
 		self.serial = serial;
 		self.placed = placed;
 		self.pipeline = pipeline;
@@ -458,7 +457,7 @@ struct D3d12Retired {
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<GpuMappedBuffer>? open = self.ranges;
+		WeakRef<D3d12OpenRanges>? open = self.ranges;
 		return open != null && open.isAlive;
 	}
 }
