@@ -115,10 +115,11 @@ alloc = false
 [[native.bindings]]
 module = "Library.Interop.Windows.RawPath"
 os = ["windows"]
-conventions = "win_path"
-conventions-file = "win_path.btrd"
 sdk-header = ["windows.h"]
 symbols = ["GetFullPathNameW", "GetSystemDirectoryW", "GetTempPathW"]
+
+[native.bindings.resources]
+WinNamePart = { types = ["LPWSTR *"], ownership = "borrowed" }
 
 [native.bindings.overrides.GetFullPathNameW.parameters]
 arg0 = "wide_text"

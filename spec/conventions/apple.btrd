@@ -180,6 +180,8 @@ handle apple_iopm_assertion;
 handle apple_io_object;
 
 // Apple Create/Copy vs Get ownership rules (C/CF word-boundary vs ObjC leading selector prefix).
+@map(kind = "buffer_pair", lenNames = "reportLength,inDataSize")
+rule apple_buffer_pair;
 @map(kind = "out_name", names = "error")
 rule apple_out_error;
 @map(kind = "ownership_name", target = "c_fn", match = "word", owned = "Create,Copy,Retain,New", borrowed = "Get")
@@ -211,7 +213,7 @@ rule apple_fw_cf;
 rule apple_fw_iokit;
 @map(kind = "link_flags", prefix = "Foundation/", flags = "-framework,Foundation,-lobjc")
 rule apple_fw_foundation;
-@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation")
+@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation,-lobjc")
 rule apple_fw_metal;
 @map(kind = "link_flags", prefix = "AppKit/", flags = "-framework,AppKit")
 rule apple_fw_appkit;
@@ -227,3 +229,5 @@ rule apple_fw_sec;
 rule apple_fw_ct;
 @map(kind = "link_flags", prefix = "QuartzCore/", flags = "-framework,QuartzCore")
 rule apple_fw_qc;
+@map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")
+rule apple_fw_avfaudio;

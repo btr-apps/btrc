@@ -60,11 +60,12 @@ include-dirs = ["{path}"]
 [native.libraries.defines]
 "*" = "{text}"
 
-# A module that btrc writes from the declarations of a library.
+# A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
+# system's own headers.
 [[native.bindings]]
 "module!" = "{module}"
 os = ["{targets}"]
-"conventions!" = "{text}"
+conventions = "{text}"
 conventions-file = "{text}"
 sdk-header = ["{text}"]
 header = ["{text}"]
@@ -78,6 +79,9 @@ infallible = ["{text}"]
 [native.bindings.errors]
 "*" = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 
+# Which class holds a library's objects, and what ends one: `release` alone if an object has one owner, `retain` and
+# `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
+# name of the C type. What isn't said is as the system's own convention has it for these types.
 [native.bindings.resources."*"]
 types = ["{text}"]
 prefixes = ["{text}"]

@@ -550,6 +550,7 @@ surface module;
 
 @surface("{os}",
 	targets = "macos,linux,windows,ios,ipados,android,web",
+	conventions = "macos:apple,ios:apple,ipados:apple,windows:windows,linux:posix,android:posix,web:web,java:android",
 	darwin = "macos",
 	linux = "linux",
 	win32 = "windows",
