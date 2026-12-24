@@ -84,15 +84,6 @@ public struct HidParsedDescriptor {
 		}
 		return bits;
 	}
-
-	/// Total bit width of Input report fields.
-	@inline public u64 totalInputBits { get => self.totalBitsForKind(HidReportKind.Input); }
-
-	/// Total bit width of Output report fields.
-	@inline public u64 totalOutputBits { get => self.totalBitsForKind(HidReportKind.Output); }
-
-	/// Total bit width of Feature report fields.
-	@inline public u64 totalFeatureBits { get => self.totalBitsForKind(HidReportKind.Feature); }
 }
 
 struct HidGlobalState {
