@@ -3,6 +3,7 @@ files can use. The loader checks each annotation it reads against this, so a lan
 what the compiler reads.
 """
 
+import os
 import re
 from pathlib import Path
 
