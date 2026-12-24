@@ -437,8 +437,8 @@ irreducible reinterpretAddress;
 
 @when(T, plain)
 @emit("btrc__load__{T}__({address}, {index})",
-	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\tmemcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\t__builtin_memcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h")
 irreducible loadElement;
 @when(T, referenceCounted) @emit("{T.keep}({address}[{index}])")
 irreducible loadElement;
@@ -447,8 +447,8 @@ irreducible loadElement;
 
 @when(T, plain)
 @emit("btrc__store__{T}__({address}, {index}, {value})",
-	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\tmemcpy(b__, &v__, sizeof({T}));\n\tmemcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
-@include("stddef.h", "stdint.h", "string.h")
+	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\t__builtin_memcpy(b__, &v__, sizeof({T}));\n\t__builtin_memcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
+@include("stddef.h", "stdint.h")
 irreducible storeElement;
 @when(T, referenceCounted) @emit("{T.store}(&{address}[{index}], {T.keep}({value}))")
 irreducible storeElement;
