@@ -80,14 +80,14 @@ Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChoo
 }
 
 /// Configuration options for native file and directory open/save dialogs.
-public class FilePickerOptions {
-	public string title;
-	public bool canChooseFiles;
-	public bool canChooseDirectories;
-	public bool allowsMultipleSelection;
-	public Vector<string> allowedExtensions;
-	public string defaultFileName;
-	public string initialDirectory;
+public struct FilePickerOptions {
+	public const string title;
+	public const bool canChooseFiles;
+	public const bool canChooseDirectories;
+	public const bool allowsMultipleSelection;
+	public const Vector<string> allowedExtensions;
+	public const string defaultFileName;
+	public const string initialDirectory;
 
 	public FilePickerOptions(string title = "", bool canChooseFiles = true, bool canChooseDirectories = false, bool allowsMultipleSelection = false, Vector<string>? allowedExtensions = null, string defaultFileName = "", string initialDirectory = "") {
 		Vector<string> srcExts = allowedExtensions != null ? allowedExtensions : Vector<string>();

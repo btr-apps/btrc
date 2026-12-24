@@ -3,6 +3,7 @@
     python3 -m unittest tests.test_package_cache
 """
 
+import io
 import os
 import shutil
 import subprocess
@@ -10,12 +11,14 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import cli  # noqa: E402
 from btrc.build import build  # noqa: E402
 from btrc.manifest import OLD  # noqa: E402
 
@@ -123,7 +126,7 @@ class PackageCache(unittest.TestCase):
         new = self.publish(self.shapes, {"Rooms.btrc": ROOM % 7}, "v1")
         self.prints("1")
         shutil.rmtree(self.store)
-        self.refuses(f"v1 of file://{self.shapes} isn't what it was: its commit is {new}, and btrc.lock says {old}")
+        self.refuses(f"Shapes isn't what it was: the commit of v1 of file://{self.shapes} is {new}, and btrc.lock says {old}")
         self.assertEqual((self.app / "btrc.lock").read_text(), lock)
         # Whoever wants the new files says so, by taking the package out of the lock.
         (self.app / "btrc.lock").unlink()
@@ -133,9 +136,11 @@ class PackageCache(unittest.TestCase):
         self.prints("1")
         file, right = self.app / "btrc.lock", self.lock()[0]["sha256"]
         file.write_text(file.read_text().replace(right, "0" * 64))
-        self.refuses(f"its sha256 is {right}, and btrc.lock says {'0' * 64}")
+        self.refuses(f"Shapes isn't what it was: the sha256 of v1 of file://{self.shapes} is {right}, and btrc.lock says {'0' * 64}")
         file.write_text(file.read_text().replace("0" * 64, "../../elsewhere"))
         self.refuses("btrc.lock:8: '../../elsewhere' in 'packages.sha256' isn't a SHA-256 hash")
+        file.write_text('[bindings]\n"App.Raw" = "0"\n')
+        self.refuses("error E0145: btrc.lock:1: ")
         file.write_text("[[packages]\n")
         self.refuses("error E0145: btrc.lock:1: ")
 
@@ -170,6 +175,58 @@ class PackageCache(unittest.TestCase):
         self.uses("Shapes", commit)
         self.prints("2")
         self.assertEqual([(each["version"], each["commit"]) for each in self.lock()], [(commit, commit)])
+
+    def command(self, *words: str) -> tuple[int, str]:
+        """What `btrc-build` prints for a command about the app."""
+        said = io.StringIO()
+        with redirect_stdout(said), redirect_stderr(said):
+            code = cli.main([words[0], str(self.app), *words[1:], "--store", str(self.store)])
+        return code, said.getvalue().strip()
+
+    def test_commands_add_a_dependency_and_update_it(self):
+        for version, value in (("v1.2", 2), ("v1.10", 10), ("next", 3)):
+            self.publish(self.shapes, {"Rooms.btrc": ROOM % value}, version)
+        head = '# mine\n[package]\nname = "App"\nstdlib = ["Library.Core"]\n'
+        self.write(self.app, {"btrc.toml": head})
+        address = f"file://{self.shapes}"
+        said = "btrc-build: Shapes can't be fetched: fatal: couldn't find remote ref refs/tags/v9"
+        self.assertEqual(self.command("add", address, "v9"), (1, said.replace("Shapes", address)))
+        self.assertEqual((self.app / "btrc.toml").read_text(), head)
+        for words, version, value in (
+                (("add", address, "v1"), "v1", 1), (("update", "Shapes", "v1.2"), "v1.2", 2), (("update",), "v1.10", 10),
+                (("update", "Shapes", "next"), "next", 3), (("update", "Shapes"), "v1.10", 10)):
+            with self.subTest(words):
+                commit = self.git(self.shapes, "rev-parse", version)
+                self.assertEqual(self.command(*words), (0, f"Shapes {version}, commit {commit}"))
+                self.assertEqual((self.app / "btrc.toml").read_text(), (
+                    f'{head}\n[dependencies]\nShapes = {{ git = "{address}", version = "{version}" }}\n'))
+                self.assertEqual([(each["version"], each["commit"]) for each in self.lock()], [(version, commit)])
+                self.prints(str(value))
+        self.assertEqual(self.command("update"), (0, "nothing new"))
+        # A tag that moved is new only for whoever asks for it.
+        self.command("update", "Shapes", "next")
+        commit = self.publish(self.shapes, {"Rooms.btrc": ROOM % 4}, "next")
+        self.assertEqual(self.command("update"), (0, "nothing new"))
+        self.prints("3")
+        self.assertEqual(self.command("update", "Shapes", "next"), (0, f"Shapes next, commit {commit}"))
+        self.prints("4")
+        for words, wrong in ((("update", "Shapes", "v9"), said),
+                             (("update", "Doors"), "btrc-build: btrc.toml has no 'Doors' from a repository"),
+                             (("add", address), "btrc-build: btrc.toml has 'Shapes' already, and `update` gives it another "
+                                                "version"),
+                             (("add", "ext::sh -c x"), "btrc-build: 'ext::sh -c x' isn't a folder or the address of a git "
+                                                       "repository")):
+            with self.subTest(words):
+                self.assertEqual(self.command(*words), (1, wrong))
+        self.prints("4")
+
+    def test_a_command_adds_the_package_of_a_folder(self):
+        self.write(self.root / "Mine", {"btrc.toml": '[package]\nname = "Mine.Own"\n'})
+        self.prints("1")
+        self.assertEqual(self.command("add", str(self.root / "Mine")), (0, "Mine.Own in ../Mine"))
+        said = tomllib.loads((self.app / "btrc.toml").read_text())["dependencies"]
+        self.assertEqual((said.pop("Shapes")["version"], said), ("v1", {"Mine.Own": {"path": "../Mine"}}))
+        self.assertEqual(self.command("add", str(self.root / "Mine"), "v1"), (1, "btrc-build: a folder has no versions"))
 
     def test_two_packages_that_need_each_other(self):
         more = "[dependencies]\n"

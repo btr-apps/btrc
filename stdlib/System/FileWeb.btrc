@@ -4,7 +4,7 @@ import Library.System.File;
 
 /// Placeholder `@closes` handle on WebAssembly where synchronous OS file handles are unavailable.
 class PlatformFileHandle {
-	private bool closedFlag = true;
+	const bool isClosed = true;
 
 	PlatformFileHandle() {}
 
@@ -31,8 +31,6 @@ class PlatformFileHandle {
 	static PlatformFileHandle createNew(string path, u32 mode) {
 		throw PlatformError("File.createNew", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
-
-	@inline @realtime bool isClosed { get => self.closedFlag; }
 
 	i64 read(MemoryRange<u8> buffer) {
 		throw PlatformError("File.read", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
@@ -70,9 +68,7 @@ class PlatformFileHandle {
 		throw PlatformError("File.fileId", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	@closes @noThrow void close() {
-		self.closedFlag = true;
-	}
+	@closes @noThrow void close() {}
 }
 
 void platformCopyMark(string from, PlatformFileHandle to) {

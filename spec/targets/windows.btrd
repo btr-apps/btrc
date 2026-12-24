@@ -66,6 +66,12 @@
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
 
+// The C runtime's own. Its header declares it only behind a macro.
+@emit("btrc__random__",
+	helpers = "extern int rand_s(unsigned int *number__);\n\nstatic inline void btrc__random__(uint64_t *number__) {{\n\tunsigned int low__ = 0U;\n\tunsigned int high__ = 0U;\n\tif (rand_s(&low__) != 0 || rand_s(&high__) != 0) {{\n\t\tabort();\n\t}}\n\t*number__ = (uint64_t)high__ << 32 | low__;\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
 // device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
 @emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
@@ -76,7 +82,7 @@ helper gpuShaders;
 helper freeObj;
 
 @emit("btrc__try_alloc__",
-	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, {helper.one});\n\tobj__->class__ = cls__;\n\treturn obj__;\n}}")
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t room__ = {helper.room}(use_align__);\n\tsize_t whole__ = room__ + (size__ > 0 ? size__ : use_align__);\n\tvoid *memory__ = whole__ < size__ ? NULL : _aligned_malloc(whole__, use_align__);\n\tif (memory__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(memory__, 0, whole__);\n\t{helper.object} *object = {helper.bear}(memory__, room__);\n\tatomic_init(&object->references__, {helper.one});\n\tobject->class__ = cls__;\n\treturn object;\n}}")
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
@@ -143,7 +149,7 @@ helper liveImpl;
 // Windows has a program's arguments as UTF-16, and `main` would get them in the code page of the system. An argument
 // with half a surrogate pair, which a file name can have, keeps it as three bytes. Output is what the program wrote:
 // C would write "\r\n" for each "\n".
-@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;",
+@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;\n\t{helper.reportAtEnd}();",
 	helpers = "static char **btrc__utf8_args__(int count__, wchar_t **args__) {{\n\tchar **out__ = calloc((size_t)count__ + 1, sizeof(char *));\n\tif (out__ == NULL) {{\n\t\tabort();\n\t}}\n\tfor (int i__ = 0; i__ < count__; i__++) {{\n\t\tconst wchar_t *from__ = args__[i__];\n\t\tchar *to__ = malloc(wcslen(from__) * 3 + 1);\n\t\tif (to__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tout__[i__] = to__;\n\t\twhile (*from__ != 0) {{\n\t\t\tuint32_t code__ = *from__++;\n\t\t\tif (code__ >= 0xD800 && code__ < 0xDC00 && *from__ >= 0xDC00 && *from__ < 0xE000) {{\n\t\t\t\tcode__ = 0x10000 + ((code__ - 0xD800) << 10) + (uint32_t)(*from__++ - 0xDC00);\n\t\t\t}}\n\t\t\tint more__ = (code__ >= 0x80) + (code__ >= 0x800) + (code__ >= 0x10000);\n\t\t\t*to__++ = (char)((more__ == 0 ? 0 : (0xFF00 >> (more__ + 1)) & 0xFF) | (int)(code__ >> (6 * more__)));\n\t\t\twhile (more__-- > 0) {{\n\t\t\t\t*to__++ = (char)(0x80 | ((code__ >> (6 * more__)) & 0x3F));\n\t\t\t}}\n\t\t}}\n\t\t*to__ = 0;\n\t}}\n\treturn out__;\n}}")
 @include("fcntl.h", "io.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "wchar.h")
 helper entryStart;

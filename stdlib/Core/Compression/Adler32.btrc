@@ -58,8 +58,7 @@ public struct Adler32 {
 	@mut @realtime void updateRange(MemoryRange<u8> data, i64 start, i64 end) {
 		u32 a = self.s1;
 		u32 b = self.s2;
-		i64 at = start;
-		while (at < end) {
+		for (i64 at = start; at < end; at += ADLER32_NMAX) {
 			i64 stop = Math.min(end, at + ADLER32_NMAX);
 			for (i64 i = at; i >= 0 && i < stop && i < data.length; i += 1) {
 				a += u32(data[i]);
@@ -67,7 +66,6 @@ public struct Adler32 {
 			}
 			a = adler32Reduce(a);
 			b = adler32Reduce(b);
-			at = stop;
 		}
 		self.s1 = a;
 		self.s2 = b;

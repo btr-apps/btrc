@@ -38,7 +38,7 @@ class NumberWriter {
 	@realtime private static i64 countDigits(u64 value) {
 		i64 count = 1;
 		u64 rest = value / 10;
-		while (rest != 0) {
+		@proven("each round takes a digit away") while (rest != 0) {
 			count += 1;
 			rest /= 10;
 		}
@@ -99,7 +99,7 @@ class NumberWriter {
 		significand >>= u64(ownExponent - exponent);
 		bool closerBelow = significand == u64(1) << u64(format.precision - 1) && ownExponent > format.minExponent;
 		var (digits, power) = NumberWriter.shortest(significand, ownExponent, closerBelow);
-		while (digits % 10 == 0) {
+		@proven("the number isn't 0, and each round takes a zero away") while (digits % 10 == 0) {
 			digits /= 10;
 			power += 1;
 		}

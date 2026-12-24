@@ -340,9 +340,10 @@ def named_twice(types: Types, core: Core, owner: Core) -> bool:
 
 def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
     """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
-    address or reads a part of it, or the operand is a cell."""
+    address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as `cross(a, b).y`,
+    is read from a copy."""
     return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
-            or value is layout.projected(types, core))
+            or value is layout.projected(types, core) and value.feature.annotation("lvalue") is not None)
 
 
 def values(types: Types, core: Core) -> list[tuple[Parameter, Core]]:

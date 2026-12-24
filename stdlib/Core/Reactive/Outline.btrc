@@ -1,0 +1,148 @@
+//! Outline: a tree that is shown as rows, such as the folders of a project.
+
+import Library.Core.Collections.{FlatIntMap, Handle};
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Set;
+import Library.Core.Vector;
+
+/// Who belongs to whom. Each number is a place in the list of nodes, or -1 for none.
+class Branches {
+	i64 firstRoot = -1;
+	Vector<i64> firstChild = [];
+	Vector<i64> next = [];
+	Vector<i64> parent = [];
+}
+
+/// The nodes that are shown, from the top down.
+class OutlineRows {
+	Vector<i64> places = [];
+	Vector<i64> depths = [];
+	/// The row of each node, or -1 when a node above it is closed.
+	Vector<i64> rowOf = [];
+}
+
+/// The nodes of a tree as rows: each one under its parent, if all above it are open. `StateList.outline` makes one.
+///
+/// The nodes are in one list, in any order. Each has a number, and knows the number of its parent. Opening a node takes as
+/// long as there are rows to show, and not longer for a larger tree.
+public class Outline<T> implements IItems<T> {
+	private StateList<T> nodes;
+	private Selection opened;
+	private Computed<Branches> branches;
+	private Computed<OutlineRows> rows;
+
+	Outline(StateList<T> nodes, Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+		self.nodes = nodes;
+		self.opened = opened;
+		Computed<Branches> branches = Computed(() => Outline.branchesOf<T>(nodes, numberOf, parentOf));
+		self.branches = branches;
+		self.rows = Computed(() => Outline.rowsOf<T>(nodes, branches.value, opened));
+	}
+
+	private static Branches branchesOf(StateList<T> nodes, Function<i64(T)> numberOf, Function<i64(T)> parentOf) {
+		i64 count = nodes.length;
+		FlatIntMap placeOf = FlatIntMap();
+		placeOf.reserve(count);
+		Branches made = Branches();
+		made.firstChild.resize(count, -1);
+		made.next.resize(count, -1);
+		made.parent.resize(count, -1);
+		for (i64 i = 0; i < count; i += 1) {
+			i64 number = numberOf(nodes.items[i]);
+			if (number >= 0 && !placeOf.has(number)) {
+				placeOf.put(number, i);
+			}
+		}
+		// From the last one, so that the children of a node are in the order of the list.
+		for (i64 i = count - 1; i >= 0; i -= 1) {
+			// A second node with the same number, or one without any, isn't in the tree.
+			if (placeOf.getOr(numberOf(nodes.items[i]), -1) != i) {
+				continue;
+			}
+			i64 parent = placeOf.getOr(parentOf(nodes.items[i]), -1);
+			made.parent[i] = parent;
+			if (parent >= 0) {
+				made.next[i] = made.firstChild[parent];
+				made.firstChild[parent] = i;
+			} else {
+				made.next[i] = made.firstRoot;
+				made.firstRoot = i;
+			}
+		}
+		return made;
+	}
+
+	/// Goes from the first root down and to the side. Nodes that are in each other are never reached.
+	private static OutlineRows rowsOf(StateList<T> nodes, Branches tree, Selection opened) {
+		Set<u64> open = opened.followed();
+		OutlineRows made = OutlineRows();
+		made.rowOf.resize(tree.next.length, -1);
+		i64 at = tree.firstRoot;
+		i64 depth = 0;
+		while (at >= 0) {
+			made.rowOf[at] = made.places.length;
+			made.places.push(at);
+			made.depths.push(depth);
+			if (tree.firstChild[at] >= 0 && open.has(nodes.keys[at].bits)) {
+				at = tree.firstChild[at];
+				depth += 1;
+				continue;
+			}
+			while (at >= 0 && tree.next[at] < 0) {
+				at = tree.parent[at];
+				depth -= 1;
+			}
+			at = at >= 0 ? tree.next[at] : -1;
+		}
+		return made;
+	}
+
+	/// How many rows there are.
+	@range(min = 0) public i64 length { get => self.rows.value.places.length; }
+
+	public bool isEmpty { get => self.length == 0; }
+
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	public T get(i64 index) {
+		return self.nodes.get(self.rows.value.places[index]);
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		return self.nodes.keyAt(self.rows.value.places[index]);
+	}
+
+	public i64 revisionAt(i64 index) {
+		return self.nodes.revisionAt(self.rows.value.places[index]);
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		i64 place = self.nodes.placeOf(key);
+		return place >= 0 ? self.rows.value.rowOf[place] : -1;
+	}
+
+	/// How many nodes are above the one in row `index`. A row that isn't there has 0.
+	public i64 depthAt(i64 index) {
+		Vector<i64> depths = self.rows.value.depths;
+		return index >= 0 && index < depths.length ? depths[index] : 0;
+	}
+
+	/// Whether there are nodes under this one.
+	public bool hasChildren(Handle<T> key) {
+		i64 place = self.nodes.placeOf(key);
+		return place >= 0 && self.branches.value.firstChild[place] >= 0;
+	}
+
+	public bool isOpen(Handle<T> key) {
+		return self.opened.has<T>(key);
+	}
+
+	/// Opens a node, or closes it. One without children stays as it is.
+	public void toggle(Handle<T> key) {
+		if (self.hasChildren(key)) {
+			self.opened.toggle<T>(key);
+		}
+	}
+}
