@@ -496,6 +496,7 @@ class Idle implements IUiDriverTarget {
 	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
 	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public u64? pressedNode { get => null; }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	public string invokeMcpJson(string requestJson) { return ""; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }

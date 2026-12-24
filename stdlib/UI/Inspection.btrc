@@ -196,6 +196,10 @@ public interface IUiDriverTarget {
 	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
 	bool dispatchEvent(UiSyntheticEvent ev);
 
+	/// The node that was pressed and hasn't been released, or `null`. A node that is removed, disabled or hidden isn't
+	/// pressed any more.
+	u64? pressedNode { get; }
+
 	/// Executes an MCP JSON-RPC 2.0 request against the application's `CommandDispatcher`.
 	string invokeMcpJson(string requestJson);
 

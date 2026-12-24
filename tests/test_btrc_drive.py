@@ -453,11 +453,11 @@ void main() {
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
 				OverlayLayout hudLayer = OverlayLayout(ses.host, stage, "dev_ov", MaterialKind.Overlay, LayoutAlign.End, 360.0, 280.0);
 				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudLayer.hudHandle, "tel_hud", "Perf HUD", ThemeMode.Dark);
-				Expect.equalText(tree.textOf(hud.fpsLabelHandle), "FPS --");
+				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
 				hud.updateFromTelemetry(ses.host, liveTel, true);
-				Expect.contains(tree.textOf(hud.fpsLabelHandle), "144.0Hz");
+				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
 				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
@@ -563,14 +563,14 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 			case UiSyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
 			case UiSyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
 			case UiSyntheticEvent.ToggleSwitch(t):
-				if (self.rejectToggle) { return false; }
-				self.lastTargetHandle = t; self.toggleCount += 1; return true;
+				if (!self.rejectToggle) { self.lastTargetHandle = t; self.toggleCount += 1; } return !self.rejectToggle;
 			default: return false;
 		}
 	}
 	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
 	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
+	public u64? pressedNode { get => null; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => self.activeScale; }
 	public ThemeMode themeMode { get => self.activeTheme; }
@@ -706,7 +706,7 @@ void main() {
             ["filmstrip", "out.png", "--bogus", "a.png"],
         ):
             r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
-            self.assertEqual(r.returncode, 1, f"expected rc=1 for {bad_args}: {r.stdout}")
+            self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
         app_pkg = self._pkg("""import Library.Core.Commands.Commands;
@@ -875,7 +875,7 @@ i32 main(Vector<string> args) {
                 self.assertTrue(sw1["checked"] and sw1["toggled"] and sw2["checked"] and not sw2["toggled"])
                 resz = json.loads(drive("resize", "640", "400").stdout)
                 self.assertTrue(resz["dispatched"] and resz["view_rebuilds"] == 0)
-                drive("key", "Primary+Z")
+                self.assertTrue(json.loads(drive("redo").stdout) and json.loads(drive("key", "Primary+Z").stdout)["dispatched"])
                 crop_out = json.loads(drive("crop2x", str(after_png), "0", "0", "40", "30", str(crop_png)).stdout)
                 self.assertEqual((crop_out["width"], crop_out["height"]), (80, 60))
                 eq_dir = td / "k=v"
@@ -943,7 +943,7 @@ i32 main(Vector<string> args) {
                 self.assertTrue(cl_msgs[7]["result"]["result"]["passed"])
                 self.assertTrue(cl_msgs[8]["result"]["result"])
                 for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
-                    drive(*bad_conn, expect_rc=1)
+                    drive(*bad_conn, expect_rc=2)
 
                 # Mock driver: (a) response missing 'result' fails McpServer (-32603); (b) failing goals fails CUJ (passed=False, rc=1)
                 for mname, reply, run_fn in (

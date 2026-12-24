@@ -45,6 +45,7 @@ class Input(Programs):
 
     def test_the_driver_says_when_nothing_took_the_input(self):
         self.assertEqual(self.lines(NODES + """import Library.System.Path;
+import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 
 void ask(UiDriver driver, string method, Map<string, JSONValue> params) {
@@ -53,6 +54,9 @@ void ask(UiDriver driver, string method, Map<string, JSONValue> params) {
 	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
 	Map<string, JSONValue> result = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
 	Console.print(JSON.asString(error["message"]) || f"{method} {JSON.asBool(result["dispatched"]) == true}");
+	if (result.has("reason")) {
+		Console.print(JSON.asString(result["reason"]) || "no text");
+	}
 }
 
 void main() {
@@ -94,6 +98,18 @@ void main() {
 				Console.print(f"{session.tree.textOf(root)}|{session.tree.textOf(first)}|{session.tree.textOf(second)}");
 				Console.print(session.dispatchEvent(UiSyntheticEvent.Blur(first)));
 				Console.print(session.dispatchEvent(UiSyntheticEvent.Blur(second)));
+				u64 slider = node(session, root, ControlKind.Slider, "slider", 200.0, 30.0);
+				session.sync();
+				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
+				Map<string, JSONValue> along = {"x0": JSONValue.Number(at.x + 20.0), "y0": JSONValue.Number(at.y + 15.0), "x1": JSONValue.Number(at.x + 120.0), "y1": JSONValue.Number(at.y + 15.0)};
+				ask(driver, "drag", along);
+				session.host.onSliderChanged(slider, (u64 moved, f64 value, bool done) => { session.host.destroySubtree(moved); });
+				ask(driver, "drag", along);
+				u64 play = button(session, root, "play");
+				session.host.onClick(play, (u64 clicked) => { Console.print("play"); });
+				session.sync();
+				Rect from = Expect.notNull(session.inspectNode(play)).frame;
+				ask(driver, "drag", {"x0": JSONValue.Number(from.x + 3.0), "y0": JSONValue.Number(from.y + 3.0), "x1": x, "y1": y});
 			} finally {
 				driver.close();
 			}
@@ -107,7 +123,9 @@ void main() {
            "the app shows no TextField or SearchField", "the app shows no Slider", "the app shows no Switch",
            "the app shows no Viewport", "textInput true",
            "the app shows 2 nodes that this could be for: name one with 'tag' or 'handle'", "textInput true",
-           "|one field|the one with the focus", "false", "true"])
+           "|one field|the one with the focus", "false", "true", "drag true", "drag false",
+           "the target went away before the release: it was removed, disabled or hidden", "drag false",
+           "the release was over something else than the press"])
 
     def test_a_click_ends_where_it_began(self):
         self.assertEqual(self.lines(NODES + """
@@ -325,6 +343,7 @@ class Picture implements IUiDriverTarget {
 	public Picture(bool blank) { self.blank = blank; }
 	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public u64? pressedNode { get => null; }
 	public bool dispatchEvent(UiSyntheticEvent ev) { return false; }
 	public string invokeMcpJson(string requestJson) { return ""; }
 	public void captureFrame(FrameBuffer into) {
@@ -587,7 +606,6 @@ void main() {
 class Drive(Player):
     maxDiff = None
 
-    @unittest.expectedFailure  # everything but an error is 0, and every error is 1
     def test_the_exit_code_says_what_happened(self):
         self.assertEqual(self.tool.diagnostics + self.app.diagnostics, [])
         folder = Path(self.folder.name)
@@ -626,7 +644,6 @@ class Drive(Player):
         self.assertEqual(drive("ping", sock=folder / "nobody.sock").returncode, 1)
         self.assertIn("Exit codes:", drive("help").stdout)
 
-    @unittest.expectedFailure  # a difference without a limit always passes
     def test_a_difference_needs_a_limit(self):
         script, shot = Path(self.folder.name) / "diff.json", str(Path(self.folder.name) / "shot.png")
         for limit in ({}, {"minChanged": 0}):
@@ -651,7 +668,6 @@ void main() {
 
 
 class Overlay(Programs):
-    @unittest.expectedFailure  # no frame shows as 0.0 ms and a green 0, and work of 1 ms as 1000 frames a second
     def test_the_overlay_shows_what_was_measured(self):
         self.assertEqual(self.lines(NODES + """import Library.Testing.UI.DevOverlays;
 import Library.UI.ThemeCatalog;
@@ -668,7 +684,7 @@ void main() {
 			}
 			overlay.updateFromTelemetry(session.host, telemetry, false);
 			u64 hitches = overlay.hitchesLabelHandle;
-			Console.print(f"{session.tree.textOf(overlay.fpsLabelHandle)}, {session.tree.textOf(overlay.frameTimeLabelHandle)}, "
+			Console.print(f"{session.tree.textOf(overlay.meanLabelHandle)}, {session.tree.textOf(overlay.frameTimeLabelHandle)}, "
 				+ f"{session.tree.textOf(hitches)} {session.tree.foregroundOf(hitches) == good}");
 		}
 	});

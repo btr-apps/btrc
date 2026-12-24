@@ -209,21 +209,21 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return true;
 	}
 
-	/// The node that is pressed now, or `0`.
-	private u64 pressedNode() {
+	/// The node that is pressed now, or `null`.
+	public u64? pressedNode { get {
 		u64 pressed = self.gestureMachine.isActive ? self.gestureMachine.activeTarget : 0;
-		return self.uiHost.capturedHandle == pressed && self.uiHost.pressedBy(pressed) != null ? pressed : 0;
-	}
+		return self.uiHost.capturedHandle == pressed && self.uiHost.pressedBy(pressed) != null ? pressed : null;
+	} }
 
 	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
 	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click. A press ends early,
 	/// without one, when its node is removed, hidden or disabled.
 	private bool release(f64 x, f64 y, i64 timestampNanos) {
 		ControlHost host = self.uiHost;
-		u64 pressed = self.pressedNode();
+		u64? pressed = self.pressedNode;
 		GestureActionKind ended = self.gestureMachine.pointerUp(x, y, timestampNanos);
 		host.capturedHandle = null;
-		if (pressed == 0) {
+		if (pressed == null) {
 			host.endSliderGesture();
 			return false;
 		}
@@ -296,8 +296,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.PointerDown(x, y, ts):
 				return self.press(x, y, ts);
 			case UiSyntheticEvent.PointerMove(x, y, ts):
-				u64 active = self.pressedNode();
-				if (active == 0) {
+				u64? active = self.pressedNode;
+				if (active == null) {
 					return false;
 				}
 				GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
