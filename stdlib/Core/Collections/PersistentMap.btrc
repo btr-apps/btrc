@@ -81,11 +81,6 @@ struct PNode<K : IKey, V> {
 	public const PLeaf<K, V>? leaf;
 	public const PBranch<K, V>? branch;
 
-	public PNode(PLeaf<K, V>? leaf, PBranch<K, V>? branch) {
-		self.leaf = leaf;
-		self.branch = branch;
-	}
-
 	/// This node with `value` for `key`.
 	public PNode<K, V> with(u64 hash, K key, V value, i64 shift) {
 		PLeaf<K, V>? leaf = self.leaf;

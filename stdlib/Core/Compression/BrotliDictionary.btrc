@@ -14,16 +14,9 @@ enum BrotliChange { Nothing, UpperFirst, UpperAll, DropFirst, DropLast }
 struct BrotliTransform {
 	string before;
 	string after;
-	BrotliChange change;
+	BrotliChange change = BrotliChange.Nothing;
 	/// How many bytes to drop.
-	i64 count;
-
-	BrotliTransform(string before, string after, BrotliChange change = BrotliChange.Nothing, i64 count = 0) {
-		self.before = before;
-		self.after = after;
-		self.change = change;
-		self.count = count;
-	}
+	i64 count = 0;
 }
 
 /// The dictionary. A stream names a word by its length, its number and a transform.

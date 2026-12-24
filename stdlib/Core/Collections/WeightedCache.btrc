@@ -11,11 +11,6 @@ import Library.Core.Memory.Storage;
 struct CacheEntry<K, V> {
 	K key;
 	V value;
-
-	CacheEntry(K key, V value) {
-		self.key = key;
-		self.value = value;
-	}
 }
 
 /// The weight of an entry, the hash of its key, and the entries next to it in the order of use. For an entry that is

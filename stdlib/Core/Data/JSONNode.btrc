@@ -17,13 +17,7 @@ public struct JSONNode {
 	/// The value, or the closest one above it that the document has.
 	i64 at;
 	/// The first key on the way that the document doesn't have.
-	string? missing;
-
-	JSONNode(JSONTape tape, i64 at, string? missing = null) {
-		self.tape = tape;
-		self.at = at;
-		self.missing = missing;
-	}
+	string? missing = null;
 
 	/// The field `key` of this object, the last one if the object has it twice.
 	public JSONNode operator [](string key) {
