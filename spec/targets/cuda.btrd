@@ -27,8 +27,8 @@ target cuda;
 @emit("uint64_t", math = "uint64_t", bits = "64", suffix = "ULL") type u64;
 @emit("__half", suffix = "f") @include("cuda_fp16.h") type f16;
 @emit("__nv_bfloat16", suffix = "f") @include("cuda_bf16.h") type bf16;
-@emit("float", suffix = "f") type f32;
-@emit("double", suffix = "") type f64;
+@emit("float", suffix = "f", add = "__fadd_rn", sub = "__fsub_rn", mul = "__fmul_rn") type f32;
+@emit("double", suffix = "", add = "__dadd_rn", sub = "__dsub_rn", mul = "__dmul_rn") type f64;
 
 // Aligned CUDA vector, matrix, and device buffer types.
 
@@ -170,6 +170,18 @@ irreducible gpuCompute;
 @when(To, bf16) @emit("__double2bfloat16((double){value})") irreducible narrow;
 @emit("({To}){value}") irreducible narrow;
 
+// Two roundings for `a * b + c`, as on the CPU: NVIDIA's compiler fuses `*` with `+`, and never these.
+
+@when(T, f32, f64) @emit("{T.mul}({a}, {b})") irreducible multiply;
+@when(T, floating) @emit("{a} * {b}") irreducible multiply;
+@emit("({T})(({T.math}){a} * ({T.math}){b})") irreducible multiply;
+@when(T, f32, f64) @emit("{T.add}({a}, {b})") irreducible add;
+@when(T, floating) @emit("{a} + {b}") irreducible add;
+@emit("({T})(({T.math}){a} + ({T.math}){b})") irreducible add;
+@when(T, f32, f64) @emit("{T.sub}({a}, {b})") irreducible subtract;
+@when(T, floating) @emit("{a} - {b}") irreducible subtract;
+@emit("({T})(({T.math}){a} - ({T.math}){b})") irreducible subtract;
+
 // CUDA vector, matrix, swizzle, and compute intrinsics (array-backed lanes: zero pointer UB).
 
 @emit("{Vec2<T>}{{ {{ {a}, {b} }} }}") irreducible vec2Of;
@@ -192,22 +204,31 @@ irreducible lane3;
 	helpers = "static __device__ inline {Vec4<T>} btrc_qsw4_q{V}({V} v_q, int a_q, int b_q, int c_q, int d_q) {{ return {Vec4<T>}{{ {{ v_q.lane[a_q], v_q.lane[b_q], v_q.lane[c_q], v_q.lane[d_q] }} }}; }}")
 irreducible lane4;
 
+@when(T, f32, f64) @emit("btrc_qadd2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qadd2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ {T.add}(a_q.lane[0], b_q.lane[0]), {T.add}(a_q.lane[1], b_q.lane[1]) }} }}; }}") irreducible vec2Add;
 @when(T, floating) @emit("btrc_qadd2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qadd2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ a_q.lane[0] + b_q.lane[0], a_q.lane[1] + b_q.lane[1] }} }}; }}") irreducible vec2Add;
 @emit("btrc_qadd2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qadd2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ ({T})(({T.math})a_q.lane[0] + ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] + ({T.math})b_q.lane[1]) }} }}; }}") irreducible vec2Add;
+@when(T, f32, f64) @emit("btrc_qadd3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qadd3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ {T.add}(a_q.lane[0], b_q.lane[0]), {T.add}(a_q.lane[1], b_q.lane[1]), {T.add}(a_q.lane[2], b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Add;
 @when(T, floating) @emit("btrc_qadd3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qadd3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ a_q.lane[0] + b_q.lane[0], a_q.lane[1] + b_q.lane[1], a_q.lane[2] + b_q.lane[2], ({T})0 }} }}; }}") irreducible vec3Add;
 @emit("btrc_qadd3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qadd3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ ({T})(({T.math})a_q.lane[0] + ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] + ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] + ({T.math})b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Add;
+@when(T, f32, f64) @emit("btrc_qadd4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qadd4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ {T.add}(a_q.lane[0], b_q.lane[0]), {T.add}(a_q.lane[1], b_q.lane[1]), {T.add}(a_q.lane[2], b_q.lane[2]), {T.add}(a_q.lane[3], b_q.lane[3]) }} }}; }}") irreducible vec4Add;
 @when(T, floating) @emit("btrc_qadd4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qadd4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ a_q.lane[0] + b_q.lane[0], a_q.lane[1] + b_q.lane[1], a_q.lane[2] + b_q.lane[2], a_q.lane[3] + b_q.lane[3] }} }}; }}") irreducible vec4Add;
 @emit("btrc_qadd4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qadd4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ ({T})(({T.math})a_q.lane[0] + ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] + ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] + ({T.math})b_q.lane[2]), ({T})(({T.math})a_q.lane[3] + ({T.math})b_q.lane[3]) }} }}; }}") irreducible vec4Add;
+@when(T, f32, f64) @emit("btrc_qsub2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qsub2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ {T.sub}(a_q.lane[0], b_q.lane[0]), {T.sub}(a_q.lane[1], b_q.lane[1]) }} }}; }}") irreducible vec2Sub;
 @when(T, floating) @emit("btrc_qsub2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qsub2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ a_q.lane[0] - b_q.lane[0], a_q.lane[1] - b_q.lane[1] }} }}; }}") irreducible vec2Sub;
 @emit("btrc_qsub2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qsub2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ ({T})(({T.math})a_q.lane[0] - ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] - ({T.math})b_q.lane[1]) }} }}; }}") irreducible vec2Sub;
+@when(T, f32, f64) @emit("btrc_qsub3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qsub3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ {T.sub}(a_q.lane[0], b_q.lane[0]), {T.sub}(a_q.lane[1], b_q.lane[1]), {T.sub}(a_q.lane[2], b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Sub;
 @when(T, floating) @emit("btrc_qsub3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qsub3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ a_q.lane[0] - b_q.lane[0], a_q.lane[1] - b_q.lane[1], a_q.lane[2] - b_q.lane[2], ({T})0 }} }}; }}") irreducible vec3Sub;
 @emit("btrc_qsub3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qsub3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ ({T})(({T.math})a_q.lane[0] - ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] - ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] - ({T.math})b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Sub;
+@when(T, f32, f64) @emit("btrc_qsub4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qsub4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ {T.sub}(a_q.lane[0], b_q.lane[0]), {T.sub}(a_q.lane[1], b_q.lane[1]), {T.sub}(a_q.lane[2], b_q.lane[2]), {T.sub}(a_q.lane[3], b_q.lane[3]) }} }}; }}") irreducible vec4Sub;
 @when(T, floating) @emit("btrc_qsub4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qsub4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ a_q.lane[0] - b_q.lane[0], a_q.lane[1] - b_q.lane[1], a_q.lane[2] - b_q.lane[2], a_q.lane[3] - b_q.lane[3] }} }}; }}") irreducible vec4Sub;
 @emit("btrc_qsub4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qsub4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ ({T})(({T.math})a_q.lane[0] - ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] - ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] - ({T.math})b_q.lane[2]), ({T})(({T.math})a_q.lane[3] - ({T.math})b_q.lane[3]) }} }}; }}") irreducible vec4Sub;
+@when(T, f32, f64) @emit("btrc_qmul2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qmul2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ {T.mul}(a_q.lane[0], b_q.lane[0]), {T.mul}(a_q.lane[1], b_q.lane[1]) }} }}; }}") irreducible vec2Mul;
 @when(T, floating) @emit("btrc_qmul2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qmul2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ a_q.lane[0] * b_q.lane[0], a_q.lane[1] * b_q.lane[1] }} }}; }}") irreducible vec2Mul;
 @emit("btrc_qmul2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qmul2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ ({T})(({T.math})a_q.lane[0] * ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] * ({T.math})b_q.lane[1]) }} }}; }}") irreducible vec2Mul;
+@when(T, f32, f64) @emit("btrc_qmul3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qmul3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ {T.mul}(a_q.lane[0], b_q.lane[0]), {T.mul}(a_q.lane[1], b_q.lane[1]), {T.mul}(a_q.lane[2], b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Mul;
 @when(T, floating) @emit("btrc_qmul3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qmul3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ a_q.lane[0] * b_q.lane[0], a_q.lane[1] * b_q.lane[1], a_q.lane[2] * b_q.lane[2], ({T})0 }} }}; }}") irreducible vec3Mul;
 @emit("btrc_qmul3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qmul3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ {{ ({T})(({T.math})a_q.lane[0] * ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] * ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] * ({T.math})b_q.lane[2]), ({T})0 }} }}; }}") irreducible vec3Mul;
+@when(T, f32, f64) @emit("btrc_qmul4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qmul4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ {T.mul}(a_q.lane[0], b_q.lane[0]), {T.mul}(a_q.lane[1], b_q.lane[1]), {T.mul}(a_q.lane[2], b_q.lane[2]), {T.mul}(a_q.lane[3], b_q.lane[3]) }} }}; }}") irreducible vec4Mul;
 @when(T, floating) @emit("btrc_qmul4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qmul4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ a_q.lane[0] * b_q.lane[0], a_q.lane[1] * b_q.lane[1], a_q.lane[2] * b_q.lane[2], a_q.lane[3] * b_q.lane[3] }} }}; }}") irreducible vec4Mul;
 @emit("btrc_qmul4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qmul4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ {{ ({T})(({T.math})a_q.lane[0] * ({T.math})b_q.lane[0]), ({T})(({T.math})a_q.lane[1] * ({T.math})b_q.lane[1]), ({T})(({T.math})a_q.lane[2] * ({T.math})b_q.lane[2]), ({T})(({T.math})a_q.lane[3] * ({T.math})b_q.lane[3]) }} }}; }}") irreducible vec4Mul;
 @emit("btrc_qdiv2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qdiv2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ {{ a_q.lane[0] / b_q.lane[0], a_q.lane[1] / b_q.lane[1] }} }}; }}") irreducible vec2Div;
@@ -231,6 +252,20 @@ irreducible lane4;
 @when(T, f16) @emit("hsqrt({x})") irreducible sqrtScalar;
 @when(T, bf16) @emit("__float2bfloat16(sqrtf(__bfloat162float({x})))") irreducible sqrtScalar;
 @emit("sqrt({x})") irreducible sqrtScalar;
+@when(T, f16, bf16) @partial irreducible fusedMultiplyAdd;
+@when(T, f32) @emit("fmaf({a}, {b}, {c})") irreducible fusedMultiplyAdd;
+@emit("fma({a}, {b}, {c})") irreducible fusedMultiplyAdd;
+@emit("__float_as_uint({value})") irreducible float32Bits;
+@emit("__uint_as_float({bits})") irreducible fromFloat32Bits;
+@emit("fabsf({x})") irreducible absF32;
+@emit("floorf({x})") irreducible floorF32;
+@emit("ceilf({x})") irreducible ceilF32;
+@emit("truncf({x})") irreducible truncF32;
+@emit("rintf({x})") irreducible roundF32;
+@emit("(uint32_t)__popc({x})") irreducible countOnesU32;
+@emit("(uint32_t)__clz({x})") irreducible countLeadingU32;
+@emit("(uint32_t)__clz(__brev({x}))") irreducible countTrailingU32;
+@emit("__brev({x})") irreducible reverseU32;
 @emit("btrc_qm3v_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qm3v_q{Mat3<T>}({Mat3<T>} m_q, {Vec3<T>} v_q) {{ return {Vec3<T>}{{ {{ m_q.col[0].lane[0] * v_q.lane[0] + m_q.col[1].lane[0] * v_q.lane[1] + m_q.col[2].lane[0] * v_q.lane[2], m_q.col[0].lane[1] * v_q.lane[0] + m_q.col[1].lane[1] * v_q.lane[1] + m_q.col[2].lane[1] * v_q.lane[2], m_q.col[0].lane[2] * v_q.lane[0] + m_q.col[1].lane[2] * v_q.lane[1] + m_q.col[2].lane[2] * v_q.lane[2], ({T})0 }} }}; }}") irreducible mat3MulVec;
 @emit("btrc_qm4v_q{Mat4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qm4v_q{Mat4<T>}({Mat4<T>} m_q, {Vec4<T>} v_q) {{ return {Vec4<T>}{{ {{ m_q.col[0].lane[0] * v_q.lane[0] + m_q.col[1].lane[0] * v_q.lane[1] + m_q.col[2].lane[0] * v_q.lane[2] + m_q.col[3].lane[0] * v_q.lane[3], m_q.col[0].lane[1] * v_q.lane[0] + m_q.col[1].lane[1] * v_q.lane[1] + m_q.col[2].lane[1] * v_q.lane[2] + m_q.col[3].lane[1] * v_q.lane[3], m_q.col[0].lane[2] * v_q.lane[0] + m_q.col[1].lane[2] * v_q.lane[1] + m_q.col[2].lane[2] * v_q.lane[2] + m_q.col[3].lane[2] * v_q.lane[3], m_q.col[0].lane[3] * v_q.lane[0] + m_q.col[1].lane[3] * v_q.lane[1] + m_q.col[2].lane[3] * v_q.lane[2] + m_q.col[3].lane[3] * v_q.lane[3] }} }}; }}") irreducible mat4MulVec;
 @emit("btrc_qm3m_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline {Mat3<T>} btrc_qm3m_q{Mat3<T>}({Mat3<T>} a_q, {Mat3<T>} b_q) {{ {Mat3<T>} r_q; for (int c_q = 0; c_q < 3; c_q = c_q + 1) {{ for (int i_q = 0; i_q < 3; i_q = i_q + 1) {{ r_q.col[c_q].lane[i_q] = a_q.col[0].lane[i_q] * b_q.col[c_q].lane[0] + a_q.col[1].lane[i_q] * b_q.col[c_q].lane[1] + a_q.col[2].lane[i_q] * b_q.col[c_q].lane[2]; }} r_q.col[c_q].lane[3] = ({T})0; }} return r_q; }}") irreducible mat3MulMat;

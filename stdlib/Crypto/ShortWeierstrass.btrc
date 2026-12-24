@@ -1,0 +1,290 @@
+//! ShortWeierstrass: points of a curve `y^2 = x^3 - 3x + b` over a prime field, for `NistCurve`.
+//!
+//! They use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Coordinates and scalars
+//! stay in fixed-width limbs: they decide no branch and no memory address, and the working memory is wiped after use.
+
+import Library.Crypto.BigInt;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.Limbs;
+
+const i64 CURVE_WORK_NUMBERS = 6;
+
+/// A point `(X : Y : Z)` with coordinates in Montgomery form; `Z == 0` is the point at infinity.
+class CurvePoint {
+	MemoryRange<u64> limbs;
+	MemoryRange<u64> x;
+	MemoryRange<u64> y;
+	MemoryRange<u64> z;
+
+	CurvePoint(i64 n) {
+		MemoryRange<u64> all = MemoryRange.allocate<u64>(3 * n);
+		self.limbs = all;
+		self.x = all.slice(0, n);
+		self.y = all.slice(n, n);
+		self.z = all.slice(2 * n, n);
+	}
+
+	@noThrow void wipe() {
+		ConstantTime.wipeU64(self.limbs);
+	}
+}
+
+/// The arithmetic of one curve with its working memory, so each thread needs its own.
+class ShortWeierstrass {
+	private i64 n;
+	private MontgomeryContext field;
+	private MemoryRange<u64> b;
+	/// Two tables of 16 points for multiples of the base point, as `tables/nist_points.btrd` says.
+	private MemoryRange<u64> base;
+	private MemoryRange<u64> work;
+	private MemoryRange<u64> t0;
+	private MemoryRange<u64> t1;
+	private MemoryRange<u64> t2;
+	private MemoryRange<u64> t3;
+	private MemoryRange<u64> t4;
+	private MemoryRange<u64> t5;
+
+	/// `basePoint` gives the limbs of the base point's multiples.
+	ShortWeierstrass(BigInt prime, BigInt b, Function<u64(i64, i64)> basePoint) {
+		MontgomeryContext field = MontgomeryContext(prime);
+		i64 n = field.n;
+		MemoryRange<u64> base = MemoryRange.allocate<u64>(2 * LIMB_CHOICES * 3 * n);
+		for (i64 at = 0; at < 2 * LIMB_CHOICES; at += 1) {
+			for (i64 limb = 0; limb < 2 * n; limb += 1) {
+				base[at * 3 * n + limb] = basePoint(at, limb);
+			}
+			// The first point of each table is the one at infinity, (0 : 1 : 0). The others have a Z of 1.
+			base.copyRange((at * 3 + ((at & 15) == 0 ? 1 : 2)) * n, field.one, 0, n);
+		}
+		MemoryRange<u64> work = MemoryRange.allocate<u64>(CURVE_WORK_NUMBERS * n);
+		self.n = n;
+		self.field = field;
+		self.b = field.toMont(b);
+		self.base = base;
+		self.work = work;
+		self.t0 = work.slice(0, n);
+		self.t1 = work.slice(n, n);
+		self.t2 = work.slice(2 * n, n);
+		self.t3 = work.slice(3 * n, n);
+		self.t4 = work.slice(4 * n, n);
+		self.t5 = work.slice(5 * n, n);
+	}
+
+	/// Wipes the working memory; every operation on a secret ends with it.
+	@noThrow void wipeWork() {
+		ConstantTime.wipeU64(self.work);
+		self.field.wipeScratch();
+	}
+
+	/// `out = p + q` for any two points (algorithm 4); `out` is neither of them.
+	private void addInto(CurvePoint p, CurvePoint q, CurvePoint out) {
+		MontgomeryContext f = self.field;
+		MemoryRange<u64> px = p.x;
+		MemoryRange<u64> py = p.y;
+		MemoryRange<u64> pz = p.z;
+		MemoryRange<u64> qx = q.x;
+		MemoryRange<u64> qy = q.y;
+		MemoryRange<u64> qz = q.z;
+		MemoryRange<u64> b = self.b;
+		MemoryRange<u64> t0 = self.t0;
+		MemoryRange<u64> t1 = self.t1;
+		MemoryRange<u64> t2 = self.t2;
+		MemoryRange<u64> t3 = self.t3;
+		MemoryRange<u64> t4 = self.t4;
+		MemoryRange<u64> t5 = self.t5;
+		MemoryRange<u64> x3 = out.x;
+		MemoryRange<u64> y3 = out.y;
+		MemoryRange<u64> z3 = out.z;
+		f.mulInto(px, qx, t0);
+		f.mulInto(py, qy, t1);
+		f.mulInto(pz, qz, t2);
+		f.addInto(px, py, t3);
+		f.addInto(qx, qy, t4);
+		f.mulInto(t3, t4, t5);
+		f.addInto(t0, t1, t4);
+		f.subInto(t5, t4, t3);
+		f.addInto(py, pz, t4);
+		f.addInto(qy, qz, x3);
+		f.mulInto(t4, x3, t5);
+		f.addInto(t1, t2, x3);
+		f.subInto(t5, x3, t4);
+		f.addInto(px, pz, x3);
+		f.addInto(qx, qz, y3);
+		f.mulInto(x3, y3, t5);
+		f.addInto(t0, t2, y3);
+		f.subInto(t5, y3, y3);
+		f.mulInto(b, t2, z3);
+		f.subInto(y3, z3, x3);
+		f.addInto(x3, x3, z3);
+		f.addInto(x3, z3, x3);
+		f.subInto(t1, x3, z3);
+		f.addInto(t1, x3, x3);
+		f.mulInto(b, y3, t5);
+		f.addInto(t2, t2, t1);
+		f.addInto(t1, t2, t2);
+		f.subInto(t5, t2, y3);
+		f.subInto(y3, t0, y3);
+		f.addInto(y3, y3, t1);
+		f.addInto(t1, y3, y3);
+		f.addInto(t0, t0, t1);
+		f.addInto(t1, t0, t0);
+		f.subInto(t0, t2, t0);
+		f.mulInto(t4, y3, t1);
+		f.mulInto(t0, y3, t2);
+		f.mulInto(x3, z3, y3);
+		f.addInto(y3, t2, y3);
+		f.mulInto(t3, x3, t5);
+		f.subInto(t5, t1, x3);
+		f.mulInto(t4, z3, t5);
+		f.mulInto(t3, t0, t1);
+		f.addInto(t5, t1, z3);
+	}
+
+	/// `out = 2 p` for any point (algorithm 6); `out` is not `p`.
+	private void doubleInto(CurvePoint p, CurvePoint out) {
+		MontgomeryContext f = self.field;
+		MemoryRange<u64> px = p.x;
+		MemoryRange<u64> py = p.y;
+		MemoryRange<u64> pz = p.z;
+		MemoryRange<u64> b = self.b;
+		MemoryRange<u64> t0 = self.t0;
+		MemoryRange<u64> t1 = self.t1;
+		MemoryRange<u64> t2 = self.t2;
+		MemoryRange<u64> t3 = self.t3;
+		MemoryRange<u64> t5 = self.t5;
+		MemoryRange<u64> x3 = out.x;
+		MemoryRange<u64> y3 = out.y;
+		MemoryRange<u64> z3 = out.z;
+		f.mulInto(px, px, t0);
+		f.mulInto(py, py, t1);
+		f.mulInto(pz, pz, t2);
+		f.mulInto(px, py, t3);
+		f.addInto(t3, t3, t3);
+		f.mulInto(px, pz, z3);
+		f.addInto(z3, z3, z3);
+		f.mulInto(b, t2, y3);
+		f.subInto(y3, z3, y3);
+		f.addInto(y3, y3, x3);
+		f.addInto(x3, y3, y3);
+		f.subInto(t1, y3, x3);
+		f.addInto(t1, y3, y3);
+		f.mulInto(x3, y3, y3);
+		f.mulInto(x3, t3, x3);
+		f.addInto(t2, t2, t3);
+		f.addInto(t2, t3, t2);
+		f.mulInto(b, z3, t5);
+		f.subInto(t5, t2, z3);
+		f.subInto(z3, t0, z3);
+		f.addInto(z3, z3, t3);
+		f.addInto(z3, t3, z3);
+		f.addInto(t0, t0, t3);
+		f.addInto(t3, t0, t0);
+		f.subInto(t0, t2, t0);
+		f.mulInto(t0, z3, t5);
+		f.addInto(y3, t5, y3);
+		f.mulInto(py, pz, t0);
+		f.addInto(t0, t0, t0);
+		f.mulInto(t0, z3, t5);
+		f.subInto(x3, t5, x3);
+		f.mulInto(t0, t1, z3);
+		f.addInto(z3, z3, z3);
+		f.addInto(z3, z3, z3);
+	}
+
+	/// The multiples of `p` from 0 to 15, for `combineInto`.
+	private MemoryRange<u64> multiples(CurvePoint p) {
+		i64 width = 3 * self.n;
+		MemoryRange<u64> table = MemoryRange.allocate<u64>(LIMB_CHOICES * width);
+		CurvePoint last = CurvePoint(self.n);
+		CurvePoint next = CurvePoint(self.n);
+		last.y.copyFrom(self.field.one);
+		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
+			table.copyRange(i * width, last.limbs, 0, width);
+			self.addInto(last, p, next);
+			last.limbs.copyFrom(next.limbs);
+		}
+		return table;
+	}
+
+	/// `out = a G + b p` for the base point `G`, in time that only the width of the scalars decides. Null leaves out either product.
+	///
+	/// Four bits of `b` choose a multiple of `p` for every fourth doubling. Of `a`, whose bits lie evenly spread in two tables of sums, eight
+	/// are used at each of the last doublings, so that `a G` alone takes an eighth of them (the comb of Lim and Lee).
+	void combineInto(MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint? p, CurvePoint out) {
+		i64 bits = self.n * LIMB_BITS;
+		i64 comb = bits >> 3;
+		MemoryRange<u64>? table = p == null ? null : self.multiples(p);
+		CurvePoint sum = CurvePoint(self.n);
+		CurvePoint next = CurvePoint(self.n);
+		CurvePoint chosen = CurvePoint(self.n);
+		sum.y.copyFrom(self.field.one);
+		try {
+			for (i64 i = (table == null ? comb : bits) - 1; i >= 0; i -= 1) {
+				self.doubleInto(sum, next);
+				sum.limbs.copyFrom(next.limbs);
+				if (a != null && i < comb) {
+					for (i64 side = 0; side < 2; side += 1) {
+						u64 choice = 0;
+						for (i64 j = 0; j < 4; j += 1) {
+							choice |= Limbs.bit(a, i + comb * (side + 2 * j)) << u64(j);
+						}
+						Limbs.pickInto(self.base, side * LIMB_CHOICES * 3 * self.n, choice, chosen.limbs);
+						self.addInto(sum, chosen, next);
+						sum.limbs.copyFrom(next.limbs);
+					}
+				}
+				if (b != null && table != null && (i & 3) == 0) {
+					Limbs.pickInto(table, 0, Limbs.digit(b, i >> 2), chosen.limbs);
+					self.addInto(sum, chosen, next);
+					sum.limbs.copyFrom(next.limbs);
+				}
+			}
+			out.limbs.copyFrom(sum.limbs);
+		} finally {
+			sum.wipe();
+			next.wipe();
+			chosen.wipe();
+		}
+	}
+
+	/// Whether `p` is the point at infinity; only the answer is public.
+	bool isInfinity(CurvePoint p) {
+		return Limbs.isZero(p.z) == 1;
+	}
+
+	/// Replaces `X` and `Y` with the plain affine coordinates of a point other than infinity.
+	void makeAffine(CurvePoint p) {
+		if (self.isInfinity(p)) {
+			throw InvalidKeyError("the point at infinity has no affine coordinates");
+		}
+		self.field.invertInto(p.z, p.z);
+		self.field.mulInto(p.x, p.z, p.x);
+		self.field.mulInto(p.y, p.z, p.y);
+		self.field.leaveInto(p.x, p.x);
+		self.field.leaveInto(p.y, p.y);
+	}
+
+	/// The point `(x, y)`, or null if a coordinate isn't below the prime or the point isn't on the curve.
+	CurvePoint? pointAt(MemoryRange<u64> x, MemoryRange<u64> y) {
+		MontgomeryContext f = self.field;
+		if (Limbs.isLess(x, f.modulus) == 0 || Limbs.isLess(y, f.modulus) == 0) {
+			return null;
+		}
+		CurvePoint p = CurvePoint(self.n);
+		f.reduceInto(x, p.x);
+		f.reduceInto(y, p.y);
+		p.z.copyFrom(self.field.one);
+		// y^2 == (x^2 - 3) x + b
+		MemoryRange<u64> left = MemoryRange.allocate<u64>(self.n);
+		MemoryRange<u64> right = MemoryRange.allocate<u64>(self.n);
+		f.mulInto(p.y, p.y, left);
+		f.mulInto(p.x, p.x, right);
+		for (i64 i = 0; i < 3; i += 1) {
+			f.subInto(right, p.z, right);
+		}
+		f.mulInto(right, p.x, right);
+		f.addInto(right, self.b, right);
+		return Limbs.isEqual(left, right) == 1 ? p : null;
+	}
+}

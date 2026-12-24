@@ -78,10 +78,11 @@ def check_capture_by_ref(declaration: Core) -> None:
 
 
 def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
-    """The method that a call of `fn` of a base type or an interface runs for an object of `type`."""
+    """The method that a call of `fn` of a base type or an interface runs for an object of `type`: with `entry`, as
+    the object's table has it."""
     if set(fn.get("generics", ())) - set(base.arguments):
         return None
-    return next((f for f in type.functions.get(fn["name"].rpartition(".")[2], ())
+    return next(({**f, "entry": True} for f in type.functions.get(fn["name"].rpartition(".")[2], ())
                  if f.get("accessor", "") == fn.get("accessor", "") and not f.get("constraints")
                  and not (set(f.get("generics", ())) - set(type.arguments))
                  and type.signature(f) == base.signature(fn)), None)

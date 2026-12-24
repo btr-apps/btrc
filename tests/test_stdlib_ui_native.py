@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos, live_session  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
@@ -986,7 +987,7 @@ void main() {
 }
 """
         for target in ("windows", "web"):
-            with self.subTest(target=target):
+            with self.subTest(target=target), real_headers.for_target(target, self):
                 td, res = self._build_prog(cross_code, target=target, check_only=True)
                 try:
                     self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")

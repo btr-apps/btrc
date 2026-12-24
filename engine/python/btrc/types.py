@@ -23,7 +23,7 @@ from .lexer import unescape
 from .loader import TYPE, VALUE, Language, split
 from .reader import Feature, Parameter
 from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
-from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics
+from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics, shadows_callee
 
 
 class Checker(Flow):
@@ -62,6 +62,7 @@ class Checker(Flow):
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
         if node[0] == PARAMETER:
             return self.substitute(node, expansion)
+        node = closures.own_call(self, node, expansion)
         overloads, orders = self.language.grammar.patterns[node[1]], self.language.grammar.orders[node[1]]
         first, word = overloads[0], Word("", node[2], expansion)
         if node[0] == MEMBER:  # checked by itself: here it is only a member of the type being declared
@@ -214,7 +215,7 @@ class Checker(Flow):
             prelude = self.language.prelude[callee.text]
             owner = self.types.generic.get(prelude) or self.types.get(prelude)
             functions = owner.shape["constructors"] if owner and owner.shape else []
-        elif callee is not None and closures.shadows_callee(self, callee):
+        elif callee is not None and shadows_callee(self, callee):
             functions = []
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [

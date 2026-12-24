@@ -16,12 +16,17 @@ import Library.Game.GameTables;
 import Library.Game.Math3D;
 
 const f64 CAM_EPSILON = 1.0e-7;
+/// How far past the near or far plane, as a part of its distance, a point on that plane can land by rounding.
+const f32 PLANE_ROUNDING = 1.0e-5;
+/// Below this an `f32` is subnormal: it has fewer bits, and a CPU that flushes subnormals reads it as 0.
+const f64 F32_SMALLEST_NORMAL = 1.1754943508222875e-38;
 const f32 MIN_FOV_DEG = 0.01;
 const f32 MAX_FOV_DEG = 179.99;
 const f32 MIN_CAM2D_ZOOM = 0.001;
 const f32 MAX_CAM2D_ZOOM = 10000.0;
 
 /// 2D camera supporting pan, zoom, rotation, optional world-bounds viewport clamping, and exact screen/world transforms.
+/// World y points up, as in `Camera3D` and `Tilemap`; screen pixels count down from the top left corner.
 public struct Camera2D {
 	f32x2 pos = f32x2(0.0, 0.0);
 	f32 zoomVal = 1.0;
@@ -73,7 +78,7 @@ public struct Camera2D {
 		self.applyBoundsClamp();
 	}
 
-	/// Camera rotation in radians (`@inline @realtime` read; setting throws `InvalidArgumentError` on non-finite input).
+	/// Camera rotation in radians (counterclockwise; `@inline @realtime` read; setting clamps to world bounds or throws `InvalidArgumentError` on non-finite input).
 	@get @inline @realtime public f32 rotation() {
 		return self.rotRad;
 	}
@@ -83,6 +88,7 @@ public struct Camera2D {
 			throw InvalidArgumentError("Camera2D.rotation requires finite radians");
 		}
 		self.rotRad = value;
+		self.applyBoundsClamp();
 	}
 	@inline @realtime public f32 viewportWidth { get => self.viewW; }
 	@inline @realtime public f32 viewportHeight { get => self.viewH; }
@@ -93,8 +99,11 @@ public struct Camera2D {
 		if (!self.clampEnabled) {
 			return;
 		}
-		f32 halfW = (self.viewW * f32(0.5)) / self.zoomVal;
-		f32 halfH = (self.viewH * f32(0.5)) / self.zoomVal;
+		// Half the size of the world-aligned box around the turned viewport.
+		f32 c = f32(Math.absFloat(Math.cos(f64(self.rotRad))));
+		f32 s = f32(Math.absFloat(Math.sin(f64(self.rotRad))));
+		f32 halfW = (self.viewW * c + self.viewH * s) * f32(0.5) / self.zoomVal;
+		f32 halfH = (self.viewW * s + self.viewH * c) * f32(0.5) / self.zoomVal;
 		f32 loX = self.clampMin.x + halfW;
 		f32 hiX = self.clampMax.x - halfW;
 		f32 loY = self.clampMin.y + halfH;
@@ -156,7 +165,7 @@ public struct Camera2D {
 		self.clampMax = f32x2(0.0, 0.0);
 	}
 
-	/// Converts a world-space 2D point into viewport pixel coordinates (`@inline @realtime`).
+	/// Converts a world-space 2D point into the viewport pixel that `viewProjectionMatrix` draws it at (`@inline @realtime`).
 	@inline @realtime public f32x2 worldToScreen(f32x2 worldPos) {
 		if (!isFiniteVec2(worldPos)) {
 			return f32x2(self.viewW * f32(0.5), self.viewH * f32(0.5));
@@ -166,7 +175,7 @@ public struct Camera2D {
 		f32 s = f32(Math.sin(f64(-self.rotRad)));
 		f32 rx = d.x * c - d.y * s;
 		f32 ry = d.x * s + d.y * c;
-		return f32x2(rx * self.zoomVal + self.viewW * f32(0.5), ry * self.zoomVal + self.viewH * f32(0.5));
+		return f32x2(self.viewW * f32(0.5) + rx * self.zoomVal, self.viewH * f32(0.5) - ry * self.zoomVal);
 	}
 
 	/// Converts viewport pixel coordinates into world space (`@inline @realtime`, exact inverse of `worldToScreen`).
@@ -175,7 +184,7 @@ public struct Camera2D {
 			return self.pos;
 		}
 		f32 lx = (screenPos.x - self.viewW * f32(0.5)) / self.zoomVal;
-		f32 ly = (screenPos.y - self.viewH * f32(0.5)) / self.zoomVal;
+		f32 ly = (self.viewH * f32(0.5) - screenPos.y) / self.zoomVal;
 		f32 c = f32(Math.cos(f64(self.rotRad)));
 		f32 s = f32(Math.sin(f64(self.rotRad)));
 		return f32x2(lx * c - ly * s + self.pos.x, lx * s + ly * c + self.pos.y);
@@ -212,7 +221,8 @@ public struct Camera2D {
 	} }
 }
 
-/// 96-byte 6-plane culling frustum (`plain`, `bitwise`, `gpuElement`) extracted from a `viewProjection` matrix.
+/// 96-byte 6-plane culling frustum (`plain`, `bitwise`, `gpuElement`) extracted from a `viewProjection` matrix
+/// whose clip depth runs from 0 at the near plane to `w` at the far plane, as Metal, Vulkan, Direct3D and WebGPU clip.
 public struct Frustum implements IFormattable {
 	private f32x4 pLeft;
 	private f32x4 pRight;
@@ -246,7 +256,7 @@ public struct Frustum implements IFormattable {
 		f32x4 r1 = rows[1];
 		f32x4 r2 = rows[2];
 		f32x4 r3 = rows[3];
-		return Frustum(Frustum.normalizePlane(r3 + r0), Frustum.normalizePlane(r3 - r0), Frustum.normalizePlane(r3 + r1), Frustum.normalizePlane(r3 - r1), Frustum.normalizePlane(r3 + r2), Frustum.normalizePlane(r3 - r2));
+		return Frustum(Frustum.normalizePlane(r3 + r0), Frustum.normalizePlane(r3 - r0), Frustum.normalizePlane(r3 + r1), Frustum.normalizePlane(r3 - r1), Frustum.normalizePlane(r2), Frustum.normalizePlane(r3 - r2));
 	}
 
 	@inline @realtime public f32x4 left { get => self.pLeft; }
@@ -348,7 +358,7 @@ public struct Frustum implements IFormattable {
 }
 
 /// Right-handed 3D camera supporting perspective & orthographic projection, 6-plane `Frustum` culling,
-/// and exact `project`/`unproject` round-trips.
+/// and exact `project`/`unproject` round-trips. Clip depth runs from 0 at the near plane to `w` at the far plane.
 public class Camera3D {
 	private f32x3 eyePos = f32x3(0.0, 0.0, 5.0);
 	private f32x3 targetPos = f32x3(0.0, 0.0, 0.0);
@@ -403,8 +413,8 @@ public class Camera3D {
 		f64 py64 = 1.0 / tanHalf;
 		f32 py = f32(py64);
 		f32 px = f32(py64 / f64(aspect));
-		f32 a = f32(-(f64(farPlane) + f64(nearPlane)) / span);
-		f32 b = f32((-2.0 * f64(farPlane) * f64(nearPlane)) / span);
+		f32 a = f32(-f64(farPlane) / span);
+		f32 b = f32(-(f64(farPlane) * f64(nearPlane)) / span);
 		if (!isFiniteVec4(f32x4(px, py, a, b)) || Math.absFloat(f64(px)) <= CAM_EPSILON || Math.absFloat(f64(py)) <= CAM_EPSILON || Math.absFloat(f64(b)) <= CAM_EPSILON) {
 			return false;
 		}
@@ -412,7 +422,7 @@ public class Camera3D {
 		f32 invPy = f32(1.0 / f64(py));
 		f32 invB = f32(1.0 / f64(b));
 		f32 aOverB = f32(f64(a) / f64(b));
-		return isFiniteVec4(f32x4(invPx, invPy, invB, aOverB));
+		return isFiniteVec4(f32x4(invPx, invPy, invB, aOverB)) && Math.absFloat(f64(invB)) >= F32_SMALLEST_NORMAL;
 	}
 
 	@inline @realtime private static bool isValidOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
@@ -432,8 +442,8 @@ public class Camera3D {
 		}
 		f32 invW = f32(1.0 / f64(w));
 		f32 invH = f32(1.0 / f64(orthoHalfHeight));
-		f32 c = f32(-2.0 / span);
-		f32 d = f32(-(f64(farPlane) + f64(nearPlane)) / span);
+		f32 c = f32(-1.0 / span);
+		f32 d = f32(-f64(nearPlane) / span);
 		if (!isFiniteVec4(f32x4(invW, invH, c, d)) || Math.absFloat(f64(c)) <= 0.0) {
 			return false;
 		}
@@ -545,16 +555,16 @@ public class Camera3D {
 			f32 w = f32(f64(h) * f64(self.aspectVal));
 			f32 invW = f32(1.0 / f64(w));
 			f32 invH = f32(1.0 / f64(h));
-			f32 c = f32(-2.0 / span);
-			f32 d = f32(-(f64(self.farVal) + f64(self.nearVal)) / span);
+			f32 c = f32(-1.0 / span);
+			f32 d = f32(-f64(self.nearVal) / span);
 			self.cachedProj = f32x4x4(f32x4(invW, 0.0, 0.0, 0.0), f32x4(0.0, invH, 0.0, 0.0), f32x4(0.0, 0.0, c, 0.0), f32x4(0.0, 0.0, d, 1.0));
 			invProj = f32x4x4(f32x4(w, 0.0, 0.0, 0.0), f32x4(0.0, h, 0.0, 0.0), f32x4(0.0, 0.0, f32(1.0 / f64(c)), 0.0), f32x4(0.0, 0.0, f32(-f64(d) / f64(c)), 1.0));
 		} else {
 			f64 py64 = 1.0 / Math.tan(f64(self.fovYRad) * 0.5);
 			f32 py = f32(py64);
 			f32 px = f32(py64 / f64(self.aspectVal));
-			f32 a = f32(-(f64(self.farVal) + f64(self.nearVal)) / span);
-			f32 b = f32((-2.0 * f64(self.farVal) * f64(self.nearVal)) / span);
+			f32 a = f32(-f64(self.farVal) / span);
+			f32 b = f32(-(f64(self.farVal) * f64(self.nearVal)) / span);
 			self.cachedProj = f32x4x4(f32x4(px, 0.0, 0.0, 0.0), f32x4(0.0, py, 0.0, 0.0), f32x4(0.0, 0.0, a, -1.0), f32x4(0.0, 0.0, b, 0.0));
 			invProj = f32x4x4(f32x4(f32(1.0 / f64(px)), 0.0, 0.0, 0.0), f32x4(0.0, f32(1.0 / f64(py)), 0.0, 0.0), f32x4(0.0, 0.0, 0.0, f32(1.0 / f64(b))), f32x4(0.0, 0.0, -1.0, f32(f64(a) / f64(b))));
 		}
@@ -655,6 +665,11 @@ public class Camera3D {
 		if (!isFiniteVec3(worldPos) || !Math.isFinite(f64(viewportWidth)) || !Math.isFinite(f64(viewportHeight)) || viewportWidth <= 0.0 || viewportHeight <= 0.0) {
 			return null;
 		}
+		// Measured along the view, because perspective squeezes everything far away into depths next to 1.
+		f32 distance = -(self.cachedView * f32x4(worldPos.x, worldPos.y, worldPos.z, 1.0)).z;
+		if (distance < self.nearVal - Math.abs(self.nearVal) * PLANE_ROUNDING || distance > self.farVal + Math.abs(self.farVal) * PLANE_ROUNDING) {
+			return null;
+		}
 		f32x4 clip = self.cachedViewProj * f32x4(worldPos.x, worldPos.y, worldPos.z, 1.0);
 		if (!isFiniteVec4(clip)) {
 			return null;
@@ -672,13 +687,9 @@ public class Camera3D {
 		if (!Math.isFinite(f64(ndcX)) || !Math.isFinite(f64(ndcY)) || !Math.isFinite(f64(ndcZ))) {
 			return null;
 		}
-		if (ndcZ < -1.0001 || ndcZ > 1.0001) {
-			return null;
-		}
 		f32 sx = (ndcX * f32(0.5) + f32(0.5)) * viewportWidth;
 		f32 sy = (f32(1.0) - (ndcY * f32(0.5) + f32(0.5))) * viewportHeight;
-		f32 depth01 = ndcZ * f32(0.5) + f32(0.5);
-		return f32x3(sx, sy, depth01);
+		return f32x3(sx, sy, Math.clamp01(ndcZ));
 	}
 
 	/// Unprojects screen coordinates `(screenX, screenY, depth01)` back to world space (`@realtime`).
@@ -688,8 +699,7 @@ public class Camera3D {
 		}
 		f32 ndcX = (screenPosDepth.x / viewportWidth) * f32(2.0) - f32(1.0);
 		f32 ndcY = (f32(1.0) - (screenPosDepth.y / viewportHeight)) * f32(2.0) - f32(1.0);
-		f32 ndcZ = screenPosDepth.z * f32(2.0) - f32(1.0);
-		f32x4 world = self.cachedInvViewProj * f32x4(ndcX, ndcY, ndcZ, 1.0);
+		f32x4 world = self.cachedInvViewProj * f32x4(ndcX, ndcY, screenPosDepth.z, 1.0);
 		if (!isFiniteVec4(world) || Math.absFloat(f64(world.w)) <= CAM_EPSILON) {
 			return null;
 		}

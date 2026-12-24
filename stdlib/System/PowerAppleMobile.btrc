@@ -4,6 +4,6 @@ import Interop.Apple.Foundation;
 import Library.System.PowerTypes;
 
 /// Queries `NSProcessInfo.lowPowerModeEnabled` on iOS/iPadOS (`isSupported = false` without `UIDevice` battery monitoring).
-(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
 	return (BatteryStatus.Unknown, null, false, nsLowPowerModeEnabled(), false);
 }

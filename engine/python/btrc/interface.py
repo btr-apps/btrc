@@ -187,6 +187,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
                        for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
                  if is_effect_wrap else "")
+    if is_effect_wrap:
+        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for p, c in parameters[:-1]
+                                                if p.kind in language.effect_kinds and c[0] == NODE)
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
@@ -411,6 +414,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
     first = language.grammar.patterns[node[1]][0]
+    if node[1] in language.grammar.word_calls:
+        found.setdefault("Function", set()).add(language.grammar.word_calls[node[1]])
     if first.scrutinee is not None:
         found.setdefault("Exhaustive", set()).add("1")
     if first.forbids or any(p.has("forbids") for p in first.parameters):

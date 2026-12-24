@@ -1,0 +1,126 @@
+//! Windows live host environment, hostname, and page-size provider via Win32 Unicode APIs (`GetEnvironmentStringsW` / `FreeEnvironmentStringsW`, `GetEnvironmentVariableW`, `SetEnvironmentVariableW`, `GetComputerNameW`, `GetSystemInfo`).
+
+import Interop.Windows.WideString;
+import Library.System.Error;
+import Library.System.RawWinFs;
+import Library.System.WinProcessFormat;
+
+const i64 WIN_ENV_INITIAL_CAP = 512;
+const i64 WIN_HOST_INITIAL_CAP = 256;
+const i64 WIN_HOST_MAX_CAP = 4096;
+const i64 WIN_DEFAULT_PAGE_SIZE = 4096;
+
+/// Reads one live Windows process environment variable via `GetEnvironmentVariableW`: `""` when it is set but empty, `null` only when Windows reports `ERROR_ENVVAR_NOT_FOUND`.
+string? lookupHostEnv(string name) {
+	if (name.isEmpty || name.contains("=") || stringContainsNul(name)) {
+		return null;
+	}
+	MemoryRange<u16> wideName = utf8ToWideNullTerminated(name);
+	i64 cap = WIN_ENV_INITIAL_CAP;
+	while (true) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		SetLastError(0);
+		i64 written = i64(GetEnvironmentVariableW(wideName, buf));
+		if (written == 0) {
+			i32 err = i32(GetLastError());
+			if (err == 0) {
+				return "";
+			}
+			if (err == i32(ERROR_ENVVAR_NOT_FOUND())) {
+				return null;
+			}
+			throw SystemError.fromWin32("GetEnvironmentVariableW", err, name);
+		}
+		if (written < cap) {
+			return wideToUtf8(buf.slice(0, written));
+		}
+		// The value did not fit: `written` is the size it needs, and another thread may change it before the next call.
+		cap = written + 1;
+	}
+	return null;
+}
+
+/// Sets a live Windows process environment variable via `SetEnvironmentVariableW`.
+void setHostEnv(string name, string value) {
+	if (name.isEmpty || name.contains("=")) {
+		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
+	}
+	if (stringContainsNul(name) || stringContainsNul(value)) {
+		throw InvalidArgumentError("environment variable name and value must not contain NUL bytes");
+	}
+	try {
+		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), utf8ToWideNullTerminated(value));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Removes a live Windows process environment variable via `SetEnvironmentVariableW(name, NULL)`.
+void unsetHostEnv(string name) {
+	if (name.isEmpty || name.contains("=")) {
+		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
+	}
+	if (stringContainsNul(name)) {
+		throw InvalidArgumentError("environment variable name must not contain NUL bytes");
+	}
+	try {
+		SetEnvironmentVariableW(utf8ToWideNullTerminated(name), null);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Snapshots the entire live Windows process environment via `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`.
+Vector<string> readHostEnvironment() {
+	Vector<string> out = Vector<string>();
+	try {
+		WinEnvBlock block = GetEnvironmentStringsW();
+		try {
+			// Each entry ends with a NUL and an empty entry ends the block, which Windows does not limit in size.
+			i64 unitOffset = 0;
+			while (true) {
+				MemoryRange<u16> entry = block.readWideStringAt(unitOffset, I32_MAX);
+				if (entry.isEmpty) {
+					break;
+				}
+				unitOffset += entry.length + 1;
+				string decoded = wideToUtf8(entry);
+				// Skip hidden per-drive Windows CWD entries such as `=C:=C:\Users` (leading `=`).
+				if (decoded.indexOf("=") > 0) {
+					out.push(decoded);
+				}
+			}
+		} finally {
+			block.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+	return out;
+}
+
+/// Returns the Windows machine name via `GetComputerNameW` (`inout_buffer` count).
+string hostMachineName() {
+	i64 cap = WIN_HOST_INITIAL_CAP;
+	while (cap <= WIN_HOST_MAX_CAP) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		try {
+			u32 written = GetComputerNameW(buf);
+			i64 count = Math.min(i64(written), buf.length);
+			return wideToUtf8(buf.slice(0, count));
+		} catch (PlatformError e) {
+			if (e.code == i32(ERROR_BUFFER_OVERFLOW())) {
+				cap *= 2;
+				continue;
+			}
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+	throw SystemError(SystemErrorKind.InvalidPath, i32(ERROR_BUFFER_OVERFLOW()), "GetComputerNameW", "", "computer name exceeds buffer limit");
+}
+
+/// Returns the Windows virtual memory page size via `GetSystemInfo`.
+i64 hostPageSize() {
+	u32 sz = GetSystemInfo().pageSize;
+	return sz > 0 ? i64(sz) : WIN_DEFAULT_PAGE_SIZE;
+}

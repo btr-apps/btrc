@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 
 def _make_synthetic_elf64() -> bytes:
@@ -698,11 +699,12 @@ void main() {
         self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
 
         # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
-        res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
-        self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-        win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
-        self.assertIn("return false;", win_plat_c)
-        self.assertNotIn("return true;", win_plat_c)
+        with self.subTest(target="windows"), real_headers.for_target("windows", self):
+            res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
+            self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
+            win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
+            self.assertIn("return false;", win_plat_c)
+            self.assertNotIn("return true;", win_plat_c)
 
         # Also verify host target builds & executes cleanly
         res_host = build(cross_pkg, Path(self._tmp.name) / "store_host", jobs=2)
