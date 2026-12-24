@@ -58,6 +58,7 @@ public class MetalDriver implements IGpuBackend {
 	string devName;
 	bool unifiedFlag;
 	GpuLimits limitsVal;
+	MetalFormats? formats = null;
 	GpuResourceTable table;
 	MetalObjects objects;
 	Vector<MtlObject> libraries;
@@ -139,12 +140,15 @@ public class MetalDriver implements IGpuBackend {
 	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
 
 	public GpuFormatSupport formatSupport(GpuFormat format) {
-		MtlObject dev = self.requireOpen("ask for a format").device;
-		u32 samples = 0;
-		for (u32 count = 1; count <= EVERY_SAMPLE_COUNT; count *= 2) {
-			samples |= MTLDevice_supportsTextureSampleCount(dev, u64(count)) ? count : 0;
+		MetalEncoder open = self.requireOpen("ask for a format");
+		PoolRef? pool = self.poolHelper.pushPool();
+		try {
+			MetalFormats known = self.formats || MetalFormats(open.device, open.bridge);
+			self.formats = known;
+			return known.of(format);
+		} finally {
+			self.poolHelper.drainPool(pool);
 		}
-		return GpuFormatSupport(everyFormatSupport(format).usages, samples, true, true, true);
 	}
 
 	private MetalEncoder requireOpen(string what) {

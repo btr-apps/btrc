@@ -1,8 +1,10 @@
 //! MetalResources: the Metal objects of a device's open resources, and what Metal tells of a pipeline's bindings.
 
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
+import Library.GPU.MetalBlit;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -19,6 +21,111 @@ const u64 MTL_STORAGE_MODE_PRIVATE = 2;
 /// Vertex buffer slot `s` is Metal's buffer index `30 - s`, so the indexes below 23 are free for the shaders' buffers.
 const u64 MTL_VB_BASE_INDEX = 30;
 const u64 MTL_FIRST_VERTEX_BUFFER_INDEX = 23;
+
+// `MTLGPUFamily`: Apple's families follow this number. Metal 3 and the Macs without an Apple GPU have others.
+const u64 MTL_FAMILY_APPLE = 1000;
+const u64 MTL_FAMILY_MAC2 = 2002;
+const u64 MTL_FAMILY_METAL3 = 5001;
+// Instead of a family, where Metal has a question for it.
+const i32 ASK_FILTERING = -1;
+const i32 ASK_SAMPLES = -2;
+const i32 ASK_BOTH = -3;
+const i32 NO_FAMILY = 1000;
+
+/// The first family of Apple's GPUs that can store to a texture of `format` from a shader, draw on it with several
+/// samples, filter it, and resolve it. The rows are those of Apple's Metal Feature Set Tables of October 23, 2026,
+/// "Texture capabilities by pixel format", which begin with family 2. Every family draws on all of these formats, and
+/// blends those that aren't integers.
+(i32, i32, i32, i32) metalFormatFamilies(GpuFormat format) {
+	switch (format) {
+		case GpuFormat.R8Unorm:
+			return (2, 2, 2, 2);
+		case GpuFormat.RG8Unorm:
+			return (2, 2, 2, 2);
+		case GpuFormat.RGBA8Unorm:
+			return (2, 2, 2, 2);
+		case GpuFormat.RGBA8UnormSrgb:
+			return (2, 2, 2, 2);
+		case GpuFormat.BGRA8Unorm:
+			return (2, 2, 2, 2);
+		case GpuFormat.BGRA8UnormSrgb:
+			return (2, 2, 2, 2);
+		case GpuFormat.R16Float:
+			return (2, 2, 2, 2);
+		case GpuFormat.RG16Float:
+			return (2, 2, 2, 2);
+		case GpuFormat.RGBA16Float:
+			return (2, 2, 2, 2);
+		case GpuFormat.R32Float:
+			return (2, 2, ASK_FILTERING, ASK_BOTH);
+		case GpuFormat.RG32Float:
+			return (2, 7, ASK_FILTERING, ASK_BOTH);
+		case GpuFormat.RGBA32Float:
+			return (2, 7, ASK_FILTERING, ASK_BOTH);
+		case GpuFormat.R32Uint:
+			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
+		case GpuFormat.RG32Uint:
+			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
+		case GpuFormat.RGBA32Uint:
+			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
+		case GpuFormat.RGB10A2Unorm:
+			return (3, 2, 2, 2);
+		case GpuFormat.D32Float:
+			return (NO_FAMILY, 2, ASK_FILTERING, 3);
+		// Metal's Depth32Float_Stencil8 holds both of these.
+		case GpuFormat.D24PlusStencil8:
+			return (NO_FAMILY, 2, 9, 3);
+		case GpuFormat.D32FloatStencil8:
+			return (NO_FAMILY, 2, 9, 3);
+		case GpuFormat.R16Unorm:
+			return (2, 2, 2, 4);
+		case GpuFormat.RGBA16Unorm:
+			return (2, 2, 2, 4);
+		case GpuFormat.R16Uint:
+			return (2, 2, NO_FAMILY, NO_FAMILY);
+		case GpuFormat.R32Sint:
+			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
+	}
+}
+
+/// What a GPU can do with texture formats. To make one, Metal needs an autorelease pool.
+class MetalFormats {
+	i32 family;
+	bool filtersFloats;
+	bool samples32Bits;
+	u32 sampleCounts;
+
+	MetalFormats(MtlObject device, MetalInvocationBridge bridge) {
+		i32 family = 0;
+		while (bridge.deviceSays(device, "supportsFamily:", MTL_FAMILY_APPLE + u64(family) + 1)) {
+			family += 1;
+		}
+		if (family < 7 && (bridge.deviceSays(device, "supportsFamily:", MTL_FAMILY_METAL3) || bridge.deviceSays(device, "supportsFamily:", MTL_FAMILY_MAC2))) {
+			// Apple promises the column of family 7 to all of these.
+			family = 7;
+		}
+		u32 counts = 0;
+		for (u32 count = 1; count <= EVERY_SAMPLE_COUNT; count *= 2) {
+			counts |= MTLDevice_supportsTextureSampleCount(device, u64(count)) ? count : 0;
+		}
+		self.family = family;
+		self.filtersFloats = bridge.deviceSays(device, "supports32BitFloatFiltering");
+		self.samples32Bits = bridge.deviceSays(device, "supports32BitMSAA");
+		self.sampleCounts = counts;
+	}
+
+	private bool can(i32 since) {
+		bool filters = self.filtersFloats || since == ASK_SAMPLES;
+		bool samples = self.samples32Bits || since == ASK_FILTERING;
+		return since < 0 ? filters && samples : self.family >= since;
+	}
+
+	GpuFormatSupport of(GpuFormat format) {
+		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
+		u32 without = self.can(stores) ? 0 : GPU_TEXTURE_USAGE_STORAGE;
+		return GpuFormatSupport(everyFormatSupport(format).usages & ~without, self.can(samples) ? self.sampleCounts : 1, self.can(filters), true, self.can(resolves));
+	}
+}
 
 /// The Metal buffer index of vertex buffer slot `slot`.
 @inline @realtime u64 metalVertexBufferIndex(i32 slot) {

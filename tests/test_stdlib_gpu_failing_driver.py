@@ -21,8 +21,9 @@ from typing import NamedTuple
 from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
+from gpu_rule_scenes import RULES_SRC
 from test_stdlib_gpu_faults import library_with_headless_surfaces
-from test_stdlib_gpu_rules import METAL_MAIN, RULES_SRC
+from test_stdlib_gpu_rules import METAL_MAIN
 from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
 
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
@@ -555,14 +556,19 @@ def metal_changes() -> Changed:
     return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED)
 
 
+METAL_CC = [build.executable_on_path("cc") or "cc", "-D_DARWIN_C_SOURCE"]
 METAL_LINK = ["-lm", "-lpthread", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", "-framework", "CoreGraphics", "-lobjc"]
 
 
-def failing_app(tmp: Path, name: str, main: str) -> Path:
-    """Writes the program `name`, with a copy of `Library.GPU` that also tells how many resources are open."""
+def failing_app(tmp: Path, name: str, rules_main: str, opened: str) -> Path:
+    """Writes the program `name`, which gets its shaders like `rules_main` and its devices from the expression
+    `opened`. Its copy of `Library.GPU` also tells how many resources are open."""
     gpu = library_with_headless_surfaces(tmp)
     (gpu / "OpenResources.btrc").write_text(OPEN_RESOURCES_SRC)
-    source = "import Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\n" + RULES_SRC + FAILING_SRC + main
+    shaders, _, rest = rules_main.partition("void main()")
+    kernels = re.search(r"runRules\(dev, other, (Kernels\(.*?\n\t*\))\);", rest, re.DOTALL)[1]
+    main = f"Kernels kernels() {{\n\treturn {kernels};\n}}\n\nvoid main() {{\n\tfailAndCount(() => {opened}, () => kernels());\n}}\n"
+    source = "import Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\n" + RULES_SRC + FAILING_SRC + shaders + main
     with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
         return make_gpu_app(tmp, name, source)
 
@@ -575,31 +581,18 @@ class MetalFailureTests(unittest.TestCase):
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            app = failing_app(tmp, "FailingMetal", METAL_MAIN.partition("void main()")[0] + """
-Kernels kernels() {
-	return Kernels(
-		metal("pulled", GpuShaderStage.Vertex), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
-		metal("copyWords", GpuShaderStage.Compute, copyBindings()), metal("paint", GpuShaderStage.Compute, paintBindings()),
-		metal("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z)
-	);
-}
-
-void main() {
-	failAndCount(() => createForBackend(GpuBackendKind.Metal), () => kernels());
-}
-""")
+            app = failing_app(tmp, "FailingMetal", METAL_MAIN, "createForBackend(GpuBackendKind.Metal)")
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             changed = metal_changes()
             own = Changed("FailingMetal.Main", {"driver": "return gpu_test_driver(what, number);"})
-            cc = [build.executable_on_path("cc") or "cc", "-D_DARWIN_C_SOURCE"]
-            program = rebuild(app, METAL_DRIVER_C, [changed, own], cc, METAL_LINK)
-            checked = {
-                "BTRC_GUI_BACKGROUND": "1", "MTL_DEBUG_LAYER": "1", "MTL_DEBUG_LAYER_WARNING_MODE": "ignore",
-                "NSZombieEnabled": "YES", "MallocScribble": "1", "OBJC_DEBUG_MISSING_POOLS": "YES",
-            }
-            cls.output, cls.said = run_tool([str(program)], timeout=300, env={**os.environ, **checked})
+            program = rebuild(app, METAL_DRIVER_C, [changed, own], METAL_CC, METAL_LINK)
+            checked = {**os.environ, "BTRC_GUI_BACKGROUND": "1", "MTL_DEBUG_LAYER": "1", "MTL_DEBUG_LAYER_WARNING_MODE": "ignore"}
+            cls.output, _ = run_tool([str(program)], timeout=300, env={**checked, "MallocScribble": "1"})
+            # Once more, and an object that's used after it ended stops the program. With these two switches some of the
+            # GPU's memory stays allocated, so the first run counts the bytes.
+            _, cls.said = run_tool([str(program)], timeout=300, env={**checked, "NSZombieEnabled": "YES", "OBJC_DEBUG_MISSING_POOLS": "YES"})
         cls.runs = runs_of(cls.output, list(METAL_FAILURES))
 
     def test_every_failing_call_is_an_error(self):
@@ -613,8 +606,6 @@ void main() {
             with self.subTest(operation=operation, function=function):
                 self.assertEqual(found[operation, function], error)
 
-    # Today: a swapchain that showed a frame leaves one drawable's memory when it closes.
-    @unittest.expectedFailure
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
@@ -626,6 +617,116 @@ void main() {
         thread = re.search(r"^thread (\S+)$", self.said, re.MULTILINE)[1]
         leaked = re.findall(rf"MISSING POOLS: \({thread}\) Object \S+ of class (\S+)", self.said)
         self.assertEqual(sorted(set(leaked)), [])
+
+
+# A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
+# that it needs.
+DRAWS_SRC = """import Library.Core.Bytes.CodecOps;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.Handles;
+import Library.GPU.NativeDevice;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+const i32 SIDE = 64;
+
+/// The test replaces the body: how many Metal calls there were.
+i64 calls() {
+	return 0;
+}
+
+string source() {
+	return "#include <metal_stdlib>\\nusing namespace metal;\\nstruct V { float4 at [[position]]; float2 uv; };\\nstruct P { float2 at [[attribute(0)]]; };\\nstruct Place { float2 at; float2 size; };\\nvertex V place(P p [[stage_in]], constant Place &q [[buffer(0)]]) { V v; v.at = float4(q.at + p.at * q.size, 0, 1); v.uv = p.at; return v; }\\nfragment float4 shade(V v [[stage_in]], texture2d<float> t [[texture(1)]], sampler s [[sampler(2)]]) { return t.sample(s, v.uv); }";
+}
+
+void recordDraws(GpuCommandEncoder enc, GpuTextureId target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
+	enc.reset();
+	enc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	for (i32 i = 0; i < draws; i += 1) {
+		enc.setRenderPipeline(pipe.id);
+		enc.setVertexBuffer(0, corners.id);
+		enc.setIndexBuffer(order.id);
+		enc.bindBuffer(0, places.id, i64(i) * 256);
+		enc.bindTexture(1, image.id);
+		enc.bindSampler(2, sampler.id);
+		enc.drawIndexed(6);
+	}
+	enc.endRenderPass();
+}
+
+/// Metal calls and allocations of one frame, once the rings are full.
+void countDraws(GpuDevice dev, IGpuSwapchain chain, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	GpuCommandBuffer cmd = GpuCommandBuffer.empty("draws");
+	i64 called = 0;
+	i64 allocated = 0;
+	for (i32 f = 0; f < 20; f += 1) {
+		i64 beforeCalls = calls();
+		i64 before = Runtime.allocationCount();
+		SwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.poll());
+		if (frame == null) {
+			throw StateError("no frame");
+		}
+		recordDraws(enc, frame.textureId, draws, pipe, corners, order, places, image, sampler);
+		enc.finishInto(cmd);
+		i64 ticket = dev.queue.submitAndPresent(cmd, chain, frame);
+		called = calls() - beforeCalls;
+		allocated = Runtime.allocationCount() - before;
+		dev.queue.waitFor(ticket);
+	}
+	Console.print(f"{draws} {called} {allocated}");
+}
+
+void main() {
+	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
+	ShaderModule vert = ShaderModule(ShaderFormat.Msl, ShaderReflection("place", GpuShaderStage.Vertex), source());
+	ShaderModule frag = ShaderModule(ShaderFormat.Msl, ShaderReflection("shade", GpuShaderStage.Pixel), source());
+	GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("draws", vert, frag, [VertexBufferLayoutDesc(0, 8)], [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2)], [ColorTargetState(GpuFormat.BGRA8Unorm)])); try {
+	GpuBuffer corners = dev.createBuffer(32, BUFFER_USAGE_VERTEX); try {
+	GpuBuffer order = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
+	GpuBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {
+	GpuTexture image = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
+	GpuSampler sampler = dev.createSampler(); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE, 60.0)); try {
+		countDraws(dev, chain, 1, pipe, corners, order, places, image, sampler);
+		countDraws(dev, chain, 1000, pipe, corners, order, places, image, sampler);
+	} finally { chain.close(); } } finally { sampler.close(); } } finally { image.close(); } } finally { places.close(); }
+	} finally { order.close(); } } finally { corners.close(); } } finally { pipe.close(); } } finally { dev.close(); }
+}
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+class MetalFrameTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app = make_gpu_app(tmp, "DrawsMetal", DRAWS_SRC)
+            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            if built.diagnostics:
+                raise AssertionError("\n".join(map(str, built.diagnostics)))
+            text = (app / "build" / "c" / "Library.GPU.RawMetal.c").read_text()
+            raw = sorted(set(re.findall(r"^[\w *]*\bLibrary__GPU__RawMetal__(raw_\w+)\([^;{}]*\) \{$", text, re.MULTILINE)))
+            counted = Changed("Library.GPU.RawMetal", {name: "gpu_test_fails(0);" for name in raw})
+            own = Changed("DrawsMetal.Main", {"calls": "return gpu_test_driver(3, 0);"})
+            program = rebuild(app, METAL_DRIVER_C, [counted, own], METAL_CC, METAL_LINK)
+            output, _ = run_tool([str(program)], timeout=120, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        cls.frames = {int(draws): (int(calls), int(allocated)) for draws, calls, allocated in map(str.split, output.splitlines())}
+
+    # Today: every draw sends all of its bindings again, to both functions, and its pipeline.
+    @unittest.expectedFailure
+    def test_a_draw_sends_only_what_changed(self):
+        """One call for the place in the buffer, and one for the draw."""
+        self.assertEqual((self.frames[1000][0] - self.frames[1][0]) / 999, 2)
+
+    def test_draws_allocate_nothing(self):
+        self.assertEqual(self.frames[1000][1], self.frames[1][1])
 
 
 if __name__ == "__main__":

@@ -182,13 +182,20 @@ class MetalInvocationBridge {
 		return owner == null ? null : NSObject_valueForKey(owner, MetalInvocationBridge.makeNSString(name));
 	}
 
-	/// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method.
-	private MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes) {
+	/// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method. A smaller result fills
+	/// the first bytes.
+	private MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes, u64? argument = null) {
 		MtlObject? cls = NSObject_valueForKey(obj, MetalInvocationBridge.makeNSString("class"));
-		if (cls == null || !class_respondsToSelector(cls, sel_registerName(name))) {
+		if (cls == null) {
+			throw StateError(f"Metal gave no class to ask for {name}");
+		}
+		if (!class_respondsToSelector(cls, sel_registerName(name))) {
 			return null;
 		}
 		NSInvocation inv = MetalInvocationBridge.makeInvocation(objcTypes, name);
+		if (argument != null) {
+			self.setU64Arg(inv, OBJC_ARG_0, argument);
+		}
 		NSInvocation_setTarget(inv, obj);
 		try {
 			NSInvocation_invoke(inv);
@@ -199,6 +206,12 @@ class MetalInvocationBridge {
 		} finally {
 			NSInvocation_setTarget(inv, null);
 		}
+	}
+
+	/// Whether `device` answers yes to the question `name`. One that's older than the question answers no.
+	bool deviceSays(MtlObject device, string name, u64? argument = null) {
+		MemoryRange<u8>? answer = self.numberProperty(device, name, argument == null ? "B@:" : "B@:Q", argument);
+		return answer != null && answer[0] != 0;
 	}
 
 	/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer

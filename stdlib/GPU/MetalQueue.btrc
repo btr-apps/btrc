@@ -199,11 +199,7 @@ class MetalQueueTracker {
 	}
 }
 
-enum MetalEncoderKind {
-	Render,
-	Compute,
-	Blit
-}
+enum MetalEncoderKind { Render, Compute, Blit }
 
 /// Collects commands in one Metal command buffer, with one encoder open at a time. Whoever begins one ends it with
 /// `commit`, `commitAndWait` or `abort`, since Metal stops the program when an open encoder goes away.
