@@ -242,7 +242,8 @@ class JpegPixels {
 	/// `blocks` too then, unless it was the last one added.
 	@send void add(JpegBlocks blocks, i64 row) {
 		i64 behind = self.isLineBehind ? 1 : 0;
-		if (row != self.nextRow && behind > 0) {
+		// Bands don't come in order here if several threads take them: the first row can come after others, and has none before it.
+		if (row > 0 && row != self.nextRow && behind > 0) {
 			for plane in self.planes {
 				plane.transformRow(blocks, row - 1, plane.component.vSamp - 1);
 			}
