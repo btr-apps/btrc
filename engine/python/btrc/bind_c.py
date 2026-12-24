@@ -84,33 +84,20 @@ class CReader:
         return None if (res := self._eval_typed(expr)) is None else res[0]
 
     def _record_macros(self) -> None:
-        """Works out what each macro is worth after the last line, where a program uses it. A macro that another names
-        comes first, and stays a name in the other if it is one operand."""
-        unit, left, known = self.unit, dict(self.pp.shown), dict(self.enum_vals)
+        """Works out what each macro is worth after the last line, where a program uses it."""
+        unit = self.unit
         unit.consts, unit.sized = dict(self.consts), {}
         texts = {name: kind for name, kind in self._c_macros.items() if self.pp.macros.get(name, ((),))[0] is not None}
-        todo, seen = [(name, False) for name in left], set()
-        while todo:
-            name, ready = todo.pop()
-            if not ready and name in left and name not in seen:
-                seen.add(name)
-                todo += [(name, True), *((tok, False) for tok in left[name][1])]
-            if not ready or left[name][0] is not None or left[name][1] == [name] or not left[name][2]:
+        for name, (params, body, header, real) in self.pp.shown.items():
+            if params is not None or body == [name] or not header:
                 continue
-            _, body, header, real = left[name]
-            toks = bind_pp.expand(body, left, hidden=frozenset((name,)))
+            toks = bind_pp.expand(body, self.pp.shown, hidden=frozenset((name,)), values=self.pp.values)
             const = partial(RawConst, name, header=header, nullable=False, is_macro=True, header_path=real)
             unit.consts.pop(name, None)
-            tv = bind_eval.eval_int_typed(toks, known, *self._casts)
-            one = toks[:1] == ["("] and bind_scan.matched_close(toks, 0, "(", ")") == len(toks)
+            tv = bind_eval.eval_int_typed(toks, self.enum_vals, *self._casts)
             if bind_pp.LIMIT in toks or len(toks) > bind_eval.MAX_TOKENS:
                 unit.consts[name] = const("", bind_pp.LIMIT)
-            elif one and tv is None:
-                left[name] = None, ["(", ")"], "", None  # what names it has no value either
             elif tv is not None:
-                if one or len(toks) == 1:
-                    known[name] = tv
-                    del left[name]
                 if tv[0] is None:
                     unit.sized[name] = const(" ".join(body), self.conv.syntax["wide_int"][tv[1] == 3])
                 else:

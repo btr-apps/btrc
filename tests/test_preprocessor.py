@@ -325,6 +325,22 @@ class ValuesOfMacros(unittest.TestCase):
                          [reader.unit.consts[f"QUOTED_{i}"].value for i in range(len(quoted))])
 
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_macro_in_a_joined_name_or_a_text_is_expanded_first(self):
+        """The name of a constant isn't its text, and a macro without a value still has one."""
+        source = ("#define JOIN_(a, b) a##b\n#define JOIN(a, b) JOIN_(a, b)\n#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n"
+                  "#define MAJOR 3\n#define MINOR (4)\n#define LIMIT_3 7\n#define LIMIT_MAJOR 100\n#define WHO \"a\"\n#define NAME (WHO)\n"
+                  "#define WORTH_LIMIT JOIN(LIMIT_, MAJOR)\n#define WORTH_SUM (JOIN(LIMIT_, MAJOR) + MINOR)\n"
+                  "#define QUOTED_NAME TEXT(NAME)\n#define QUOTED_VERSION TEXT(MAJOR) \".\" TEXT(MINOR)\n")
+        reader = self.readers()()
+        reader.read_text(source)
+        values = {name: each.value for name, each in reader.unit.consts.items()}
+        self.assertEqual(["7", "11"], [values["WORTH_LIMIT"], values["WORTH_SUM"]])
+        checks = "".join(f'_Static_assert({name} == {values[name]}, "");\n' for name in ("WORTH_LIMIT", "WORTH_SUM"))
+        checks += "".join(f"_Static_assert(!__builtin_strcmp({name}, {values[name]}), \"\");\n" for name in ("QUOTED_NAME", "QUOTED_VERSION"))
+        ran = subprocess.run(["cc", "-std=c11", "-fsyntax-only", "-x", "c", "-"], input=source + checks, capture_output=True, text=True)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
     def test_the_compiler_has_the_same_values(self):
         checks = "".join(f'_Static_assert({name} == {value}, "");\n' for name, value in self.WORTH.items())
         ran = subprocess.run(["cc", "-std=c11", "-fsyntax-only", "-x", "c", "-"], input=self.SOURCE + checks,
