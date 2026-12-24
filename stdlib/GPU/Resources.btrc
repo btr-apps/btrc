@@ -233,7 +233,7 @@ class GpuResourceTable {
 	Vector<GpuPipelineFacts?> computePipelines;
 
 	GpuResourceTable() {
-		i64 device = newIdDevice();
+		i64 device = IdDevices.next();
 		self.bufferIds = IdSlots(device);
 		self.textureIds = IdSlots(device);
 		self.samplerIds = IdSlots(device);
