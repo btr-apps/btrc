@@ -75,6 +75,10 @@ class SoftwarePixelTextures implements ICpuTextures {
 		return self.resources.size(slot, level);
 	}
 
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.resources.store(slot, at, color);
+	}
+
 	/// Begins a run for a pixel, which is number `blockPixel` of a block whose levels are looked for.
 	@inline @send void begin(i32 blockPixel) {
 		self.levelCount = 0;

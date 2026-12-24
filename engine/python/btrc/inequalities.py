@@ -10,8 +10,6 @@ A variable is a `Local`, or a tuple for something that is read through one, as `
 numbers here have no limits: intervals.py makes a sum only of code that can't wrap around.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable, Iterable, Iterator
 
 Sum = tuple[dict[tuple, int], int, int]

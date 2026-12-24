@@ -109,7 +109,7 @@ class MetalEncoder {
 			case GpuCommand.SetRenderPipeline(id):
 				self.setRenderPipeline(id);
 			case GpuCommand.SetComputePipeline(id):
-				MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(id);
+				MetalComputePipelineEntry? pipe = self.objects.computePipelines[id];
 				if (pipe != null && self.pipelineId != id.bits) {
 					self.pipelineId = id.bits;
 					self.kernel = pipe.kernel;
@@ -236,7 +236,7 @@ class MetalEncoder {
 	}
 
 	private void setRenderPipeline(Handle<GpuRenderPipeline> id) {
-		MetalRenderPipelineEntry? pipe = self.objects.renderPipelines.at(id);
+		MetalRenderPipelineEntry? pipe = self.objects.renderPipelines[id];
 		if (pipe == null) {
 			throw StateError("the render pipeline is closed");
 		}

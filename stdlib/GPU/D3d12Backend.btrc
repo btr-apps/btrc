@@ -97,7 +97,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		D3d12BufferEntry entry = createD3d12Buffer(d3d.gpu.memory, chooseD3d12Heap(usage), byteLength, usage);
 		d3d.submits.clear(entry);
 		Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
-		d3d.entries.buffers.put(id, entry);
+		d3d.entries.buffers[id] = entry;
 		return id;
 	}
 
@@ -176,8 +176,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		try {
-			D3d12BufferEntry? entry = d3d.entries.buffers.at(bufferId);
-			d3d.entries.buffers.drop(bufferId);
+			D3d12BufferEntry? entry = d3d.entries.buffers[bufferId];
+			d3d.entries.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
 				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
@@ -193,7 +193,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		}
 		D3d12TextureEntry entry = createD3d12Texture(d3d.gpu.memory, d3d.heaps, desc, mips);
 		Handle<GpuTexture> id = self.resources.addTexture(desc);
-		d3d.entries.textures.put(id, entry);
+		d3d.entries.textures[id] = entry;
 		return (id, totalBytes);
 	}
 
@@ -261,8 +261,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		try {
-			D3d12TextureEntry? entry = d3d.entries.textures.at(textureId);
-			d3d.entries.textures.drop(textureId);
+			D3d12TextureEntry? entry = d3d.entries.textures[textureId];
+			d3d.entries.textures.remove(textureId);
 			self.resources.removeTexture(textureId);
 			if (entry != null) {
 				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
@@ -277,7 +277,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		i32 index = d3d.heaps.samplers.take();
 		D3D12Device_createSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
 		Handle<GpuSampler> id = self.resources.addSampler();
-		d3d.entries.samplers.put(id, index);
+		d3d.entries.samplers[id] = index;
 		return id;
 	}
 
@@ -287,8 +287,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		try {
-			i32? index = d3d.entries.samplers.at(samplerId);
-			d3d.entries.samplers.drop(samplerId);
+			i32? index = d3d.entries.samplers[samplerId];
+			d3d.entries.samplers.remove(samplerId);
 			self.resources.removeSampler(samplerId);
 			if (index != null) {
 				d3d.heaps.samplers.give(index);
@@ -301,7 +301,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 		D3d12RenderPipelineEntry entry = buildD3d12RenderPipeline(d3d.gpu.device, d3d.submits, d3d.layouts, desc, facts);
 		Handle<GpuRenderPipeline> id = self.resources.addRenderPipeline(facts);
-		d3d.entries.renderPipelines.put(id, entry);
+		d3d.entries.renderPipelines[id] = entry;
 		return id;
 	}
 
@@ -311,8 +311,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		try {
-			D3d12RenderPipelineEntry? entry = d3d.entries.renderPipelines.at(pipelineId);
-			d3d.entries.renderPipelines.drop(pipelineId);
+			D3d12RenderPipelineEntry? entry = d3d.entries.renderPipelines[pipelineId];
+			d3d.entries.renderPipelines.remove(pipelineId);
 			self.resources.removeRenderPipeline(pipelineId);
 			if (entry != null) {
 				for pipeline in entry.pipelines {
@@ -332,7 +332,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
 		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, facts);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
-		d3d.entries.computePipelines.put(id, entry);
+		d3d.entries.computePipelines[id] = entry;
 		return id;
 	}
 
@@ -342,8 +342,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		try {
-			D3d12ComputePipelineEntry? entry = d3d.entries.computePipelines.at(pipelineId);
-			d3d.entries.computePipelines.drop(pipelineId);
+			D3d12ComputePipelineEntry? entry = d3d.entries.computePipelines[pipelineId];
+			d3d.entries.computePipelines.remove(pipelineId);
 			self.resources.removeComputePipeline(pipelineId);
 			if (entry != null) {
 				d3d.submits.retire(d3d.submits.lastSerial, null, entry.pipeline);
@@ -359,7 +359,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	/// to submit.
 	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
 		D3d12Objects d3d = self.live();
-		D3d12SwapchainState? target = frame == null ? null : d3d.entries.swapchains.at(frame.textureId);
+		D3d12SwapchainState? target = frame == null ? null : d3d.entries.swapchains[frame.textureId];
 		D3d12SubmitSlot slot = d3d.submits.begin();
 		try {
 			GpuCounts counts = d3d.encoder.encode(slot, d3d.submits.recording, cmdBuf);
@@ -407,8 +407,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 			return;
 		}
 		// Swapchains first: they still need the queue.
-		for state in d3d.entries.swapchains.items {
-			state?.close();
+		for (i64 slot = 0; slot < d3d.entries.swapchains.slotCount; slot += 1) {
+			d3d.entries.swapchains.valueAt(slot)?.close();
 		}
 		try {
 			d3d.submits.waitIdle();
@@ -417,7 +417,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 		}
 		try {
 			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
-			for entry in d3d.entries.buffers.items {
+			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {
+				D3d12BufferEntry? entry = d3d.entries.buffers.valueAt(slot);
 				if (entry != null) {
 					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
 				}
