@@ -1,8 +1,7 @@
 //! PngDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
 import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
-import Library.Core.Compression.{Adler32, CompressionError, Deflate};
-import Library.Media.{ColorProfile, ColorTables, Exif, Image, ImageHeaders, PixelTables, PngChunks};
+import Library.Media.{ColorProfile, ColorTables, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
 
 /// Every `stepX`th pixel of every `stepY`th row, from column `x` and row `y` on: an interlaced image is sent as seven of these.
 struct PngPass {
@@ -30,23 +29,6 @@ class PngDecoder {
 		PngSignature.decode(bytes, 0);
 		self.bytes = bytes;
 		self.pos = PngSignature.byteSize();
-	}
-
-	@inline @realtime private static PngWireFilter? wireFilterFromByte(u8 code) {
-		switch (code) {
-			case 0:
-				return PngWireFilter.None;
-			case 1:
-				return PngWireFilter.Sub;
-			case 2:
-				return PngWireFilter.Up;
-			case 3:
-				return PngWireFilter.Average;
-			case 4:
-				return PngWireFilter.Paeth;
-			default:
-				return null;
-		}
 	}
 
 	@inline @realtime private static PngColorType? colorTypeFromByte(u8 code) {
@@ -190,11 +172,9 @@ class PngDecoder {
 		return ImageInfo(self.width, self.height, ExifReader.orientationOf(self.exifPayload), self.format, ColorSpace.SRGB, self.color.colors(), self.exifPayload);
 	}
 
-	/// The compressed image, from the data chunks in a row at the reader's position. Reads on to the end of the file.
-	private MemoryRange<u8> takeImageData() {
-		MemoryRange<u8> first = self.takeChunk(PngChunkHeader.decode(self.bytes, self.pos));
-		ByteBuffer joined = ByteBuffer();
-		bool isJoined = false;
+	/// The parts of the compressed image, from the data chunks in a row at the reader's position. Reads on to the end of the file.
+	private Vector<MemoryRange<u8>> takeImageData() {
+		Vector<MemoryRange<u8>> parts = [self.takeChunk(PngChunkHeader.decode(self.bytes, self.pos))];
 		bool ended = false;
 		while (self.pos < self.bytes.length) {
 			PngChunkHeader header = PngChunkHeader.decode(self.bytes, self.pos);
@@ -203,11 +183,7 @@ class PngDecoder {
 				if (ended) {
 					throw FormatError("PNG: non-contiguous IDAT chunk");
 				}
-				if (!isJoined) {
-					joined.writeBytes(first);
-					isJoined = true;
-				}
-				joined.writeBytes(content);
+				parts.push(content);
 				continue;
 			}
 			ended = true;
@@ -223,75 +199,10 @@ class PngDecoder {
 				if (!content.isEmpty) {
 					throw FormatError("PNG: IEND chunk must be empty");
 				}
-				return isJoined ? joined.toMemoryRange() : first;
+				return parts;
 			}
 		}
 		throw FormatError("PNG: missing required IHDR, IDAT, or IEND chunk");
-	}
-
-	private static MemoryRange<u8> decompressZlibBounded(MemoryRange<u8> zbytes, i64 maxOutputBytes) {
-		if (zbytes.length < 6) {
-			throw FormatError("PNG: truncated Zlib IDAT stream");
-		}
-		u8 cmf = zbytes[0];
-		u8 flg = zbytes[1];
-		if ((cmf & 0x0F) != 8 || (cmf >> 4) > 7 || ((u32(cmf) * 256 + u32(flg)) % 31) != 0) {
-			throw FormatError("PNG: invalid Zlib header");
-		}
-		if ((flg & ZLIB_FLAG_FDICT) != 0) {
-			throw FormatError("PNG: preset Zlib dictionary not supported");
-		}
-		MemoryRange<u8> payload = zbytes.slice(2, zbytes.length - 6);
-		MemoryRange<u8> plain = MemoryRange.allocate<u8>(0);
-		i64 consumed = 0;
-		try {
-			var (dec, used) = Deflate.decompressWithConsumed(payload, maxOutputBytes);
-			plain = dec;
-			consumed = used;
-		} catch (CompressionError e) {
-			throw FormatError(f"PNG: {e.message()}");
-		}
-		i64 trailerOff = 2 + consumed;
-		if (trailerOff > zbytes.length - 4) {
-			throw FormatError("PNG: truncated Zlib Adler-32 trailer");
-		}
-		u32 expected = CodecOps.readU32BE(zbytes, trailerOff);
-		u32 actual = Adler32.compute(plain);
-		if (actual != expected) {
-			throw FormatError("PNG: Zlib Adler-32 checksum mismatch");
-		}
-		return plain;
-	}
-
-	/// Undoes a row's filter in place. `at` is the row's first byte after its filter's, and `prev` the same of the row above.
-	private static void unfilterRow(PngWireFilter filterType, MemoryRange<u8> raw, i64 at, i64 prev, bool hasPrev, i64 rowBytes, i64 bpp) {
-		switch (filterType) {
-			case PngWireFilter.None:
-				{}
-			case PngWireFilter.Sub:
-				for (i64 i = bpp; i < rowBytes; i += 1) {
-					raw[at + i] = u8((i32(raw[at + i]) + i32(raw[at + i - bpp])) & 0xFF);
-				}
-			case PngWireFilter.Up:
-				if (hasPrev) {
-					for (i64 i = 0; i < rowBytes; i += 1) {
-						raw[at + i] = u8((i32(raw[at + i]) + i32(raw[prev + i])) & 0xFF);
-					}
-				}
-			case PngWireFilter.Average:
-				for (i64 i = 0; i < rowBytes; i += 1) {
-					i32 left = i >= bpp ? i32(raw[at + i - bpp]) : 0;
-					i32 up = hasPrev ? i32(raw[prev + i]) : 0;
-					raw[at + i] = u8((i32(raw[at + i]) + ((left + up) >> 1)) & 0xFF);
-				}
-			case PngWireFilter.Paeth:
-				for (i64 i = 0; i < rowBytes; i += 1) {
-					u8 left = i >= bpp ? raw[at + i - bpp] : u8(0);
-					u8 up = hasPrev ? raw[prev + i] : u8(0);
-					u8 upLeft = (hasPrev && i >= bpp) ? raw[prev + i - bpp] : u8(0);
-					raw[at + i] = u8((i32(raw[at + i]) + i32(pngPaeth(left, up, upLeft))) & 0xFF);
-				}
-		}
 	}
 
 	/// Decodes the image into at most `maxBytes` bytes of pixels.
@@ -312,33 +223,35 @@ class PngDecoder {
 		if (self.isInterlaced) {
 			passes = [PngPass(0, 0, 8, 8), PngPass(4, 0, 8, 8), PngPass(0, 4, 4, 8), PngPass(2, 0, 4, 4), PngPass(0, 2, 2, 4), PngPass(1, 0, 2, 2), PngPass(0, 1, 1, 2)];
 		}
-		i64 rawLength = 0;
+		i64 stored = 0;
 		for pass in passes {
 			i64 columns = PngDecoder.taken(self.width, pass.x, pass.stepX);
 			if (columns > 0) {
-				rawLength += PngDecoder.taken(self.height, pass.y, pass.stepY) * ((columns * bitsPerPixel + 7) / 8 + 1);
+				stored += PngDecoder.taken(self.height, pass.y, pass.stepY) * ((columns * bitsPerPixel + 7) / 8 + 1);
 			}
 		}
-		MemoryRange<u8> raw = PngDecoder.decompressZlibBounded(self.takeImageData(), rawLength);
-		if (raw.length != rawLength) {
-			throw FormatError("PNG: decompressed byte count does not match IHDR dimensions");
-		}
+		i64 widest = (self.width * bitsPerPixel + 7) / 8;
+		PngRows source = PngRows(self.takeImageData(), stored, widest, Math.max(bitsPerPixel / 8, 1));
 		ImageBuffer image = ImageBuffer.allocate(self.width, self.height, self.format, ColorSpace.SRGB, maxBytes);
-		i64 at = 0;
-		for pass in passes {
-			i64 columns = PngDecoder.taken(self.width, pass.x, pass.stepX);
-			i64 rows = columns > 0 ? PngDecoder.taken(self.height, pass.y, pass.stepY) : 0;
-			i64 rowBytes = (columns * bitsPerPixel + 7) / 8;
-			for (i64 row = 0; row < rows; row += 1) {
-				PngWireFilter? filter = PngDecoder.wireFilterFromByte(raw[at]);
-				if (filter == null) {
-					throw FormatError("PNG: unsupported scanline filter type");
+		if (!self.isInterlaced && self.depth == 8 && self.colorType != PngColorType.Indexed && self.channels == outBpp) {
+			// The rows are stored as the image has them.
+			for (i64 row = 0; row < self.height; row += 1) {
+				source.read(image.bytes, row * widest, widest, row == 0 ? null : (row - 1) * widest);
+			}
+		} else {
+			MemoryRange<u8> two = MemoryRange.allocate<u8>(widest * 2);
+			for pass in passes {
+				i64 columns = PngDecoder.taken(self.width, pass.x, pass.stepX);
+				i64 rows = columns > 0 ? PngDecoder.taken(self.height, pass.y, pass.stepY) : 0;
+				i64 rowBytes = (columns * bitsPerPixel + 7) / 8;
+				for (i64 row = 0; row < rows; row += 1) {
+					i64 at = row % 2 * widest;
+					source.read(two, at, rowBytes, row == 0 ? null : widest - at);
+					self.putRow(two.slice(at, rowBytes), columns, pass, pass.y + row * pass.stepY, image);
 				}
-				PngDecoder.unfilterRow(filter, raw, at + 1, at - rowBytes, row > 0, rowBytes, Math.max(bitsPerPixel / 8, 1));
-				self.putRow(raw.slice(at + 1, rowBytes), columns, pass, pass.y + row * pass.stepY, image);
-				at += rowBytes + 1;
 			}
 		}
+		source.finish();
 		ColorProfile? colors = self.color.colors();
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
@@ -366,10 +279,6 @@ class PngDecoder {
 		i64 bpp = pixelFormatBytesPerPixel(image.format);
 		i64 to = (y * self.width + pass.x) * bpp;
 		i64 channels = self.channels;
-		if (self.depth == 8 && pass.stepX == 1 && self.colorType != PngColorType.Indexed && channels == bpp) {
-			out.copyRange(to, row, 0, columns * bpp);
-			return;
-		}
 		bool isColor = self.colorType == PngColorType.RGB || self.colorType == PngColorType.RGBA;
 		bool hasAlpha = self.colorType == PngColorType.GrayAlpha || self.colorType == PngColorType.RGBA;
 		i32 largest = (1 << i32(self.depth)) - 1;

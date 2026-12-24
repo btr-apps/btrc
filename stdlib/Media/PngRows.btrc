@@ -1,0 +1,132 @@
+//! PngRows: the rows of a PNG's image data, decompressed one at a time and without their filters.
+
+import Library.Core.Compression.{CompressionError, Inflater};
+import Library.Media.{ColorTables, PixelTables, PngChunks};
+
+/// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
+const i64 DEFLATE_MAX_RATIO = 1032;
+
+/// Reads the rows of one PNG, from the first to the last.
+class PngRows {
+	Inflater stream;
+	/// How many bytes there are from a value to the same one of the next pixel, or 1 if a byte has several pixels.
+	i64 step;
+	/// The filter of the current row and its bytes as they are stored.
+	MemoryRange<u8> stored;
+	/// What is above the first row.
+	MemoryRange<u8> nothing;
+
+	/// For the compressed data that `parts` hold one after the other, which must give `total` bytes in rows of at most `widest`
+	/// bytes and their filters.
+	PngRows(Vector<MemoryRange<u8>> parts, i64 total, i64 widest, i64 step) {
+		i64 length = 0;
+		for part in parts {
+			length += part.length;
+		}
+		if (length < total / DEFLATE_MAX_RATIO) {
+			throw FormatError("PNG: its data is too short for the size of the image");
+		}
+		self.stream = PngRows.open(parts);
+		self.step = step;
+		self.stored = MemoryRange.allocate<u8>(widest + 1);
+		self.nothing = MemoryRange.allocate<u8>(widest);
+	}
+
+	private static Inflater open(Vector<MemoryRange<u8>> parts) {
+		try {
+			return Inflater.zlib(parts);
+		} catch (CompressionError error) {
+			throw FormatError(f"PNG: {error.message()}");
+		}
+	}
+
+	private static PngWireFilter filterOf(u8 code) {
+		switch (code) {
+			case 0:
+				return PngWireFilter.None;
+			case 1:
+				return PngWireFilter.Sub;
+			case 2:
+				return PngWireFilter.Up;
+			case 3:
+				return PngWireFilter.Average;
+			case 4:
+				return PngWireFilter.Paeth;
+			default:
+				throw FormatError("PNG: unsupported scanline filter type");
+		}
+	}
+
+	private void inflate(i64 count) {
+		i64 found = 0;
+		try {
+			found = self.stream.read(self.stored, 0, count);
+		} catch (CompressionError error) {
+			throw FormatError(f"PNG: {error.message()}");
+		}
+		if (found < count) {
+			throw FormatError("PNG: its data ends before the image does");
+		}
+	}
+
+	/// Reads the next row, of `count` bytes, into `out` from `to` on. The row above it, if there is one, is there from `above` on.
+	void read(MemoryRange<u8> out, i64 to, i64 count, i64? above) {
+		self.inflate(count + 1);
+		if (above == null) {
+			self.undo(out, to, count, self.nothing, 0);
+		} else {
+			self.undo(out, to, count, out, above);
+		}
+	}
+
+	/// Checks that nothing follows the last row.
+	void finish() {
+		MemoryRange<u8> more = MemoryRange.allocate<u8>(1);
+		try {
+			if (self.stream.read(more, 0, 1) == 0) {
+				return;
+			}
+		} catch (CompressionError error) {
+			throw FormatError(f"PNG: {error.message()}");
+		}
+		throw FormatError("PNG: its data has more bytes than the image");
+	}
+
+	/// Undoes the filter of the current row. `above` has the row above from `up` on.
+	private void undo(MemoryRange<u8> out, i64 to, i64 count, MemoryRange<u8> above, i64 up) {
+		MemoryRange<u8> stored = self.stored;
+		i64 step = self.step;
+		if (step < 1 || count < step || count >= stored.length || to < 0 || to > out.length - count || up < 0 || up > above.length - count) {
+			throw IndexError(to, out.length);
+		}
+		switch (PngRows.filterOf(stored[0])) {
+			case PngWireFilter.None:
+				out.copyRange(to, stored, 1, count);
+			case PngWireFilter.Sub:
+				for (i64 i = 0; i < step; i += 1) {
+					out[to + i] = stored[1 + i];
+				}
+				for (i64 i = step; i < count; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + i32(out[to + i - step])) & 0xFF);
+				}
+			case PngWireFilter.Up:
+				for (i64 i = 0; i < count; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + i32(above[up + i])) & 0xFF);
+				}
+			case PngWireFilter.Average:
+				for (i64 i = 0; i < step; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + (i32(above[up + i]) >> 1)) & 0xFF);
+				}
+				for (i64 i = step; i < count; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + ((i32(out[to + i - step]) + i32(above[up + i])) >> 1)) & 0xFF);
+				}
+			case PngWireFilter.Paeth:
+				for (i64 i = 0; i < step; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + i32(above[up + i])) & 0xFF);
+				}
+				for (i64 i = step; i < count; i += 1) {
+					out[to + i] = u8((i32(stored[1 + i]) + i32(pngPaeth(out[to + i - step], above[up + i], above[up + i - step]))) & 0xFF);
+				}
+		}
+	}
+}

@@ -8,7 +8,6 @@ import Library.Media.{ColorProfile, ColorTables, Image, ImageHeaders, PixelTable
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
 const u32 PNG_SIG_HI = 0x89504E47;
 const u32 PNG_SIG_LO = 0x0D0A1A0A;
-const u8 ZLIB_FLAG_FDICT = 0x20;
 
 /// PNG IHDR color type codes.
 public enum PngColorType : u8 { Gray = 0, RGB = 2, Indexed = 3, GrayAlpha = 4, RGBA = 6 }
