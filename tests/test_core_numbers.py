@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_numbers
 """
 
+import itertools
 import math
 import random
 import struct
@@ -12,7 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from decimal import Decimal, getcontext
+from collections.abc import Callable
+from decimal import Decimal, getcontext, localcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -73,6 +75,36 @@ i32 main(Vector<string> args) {
 		} else {
 			Console.print(Math.f64ToBits(name == "Math.sqrt" ? Math.sqrt(x) : sqrt(x)));
 		}
+	}
+	return 0;
+}
+"""
+
+# The first argument names a function of `Math`; the others are the bits of two numbers for each call.
+ELEMENTARY = """
+f64 call(string name, f64 x, f64 y) {
+	if (name == "exp") { return Math.exp(x); }
+	if (name == "log") { return Math.log(x); }
+	if (name == "log2") { return Math.log2(x); }
+	if (name == "log10") { return Math.log10(x); }
+	if (name == "sin") { return Math.sin(x); }
+	if (name == "cos") { return Math.cos(x); }
+	if (name == "tan") { return Math.tan(x); }
+	if (name == "asin") { return Math.asin(x); }
+	if (name == "acos") { return Math.acos(x); }
+	if (name == "atan") { return Math.atan(x); }
+	if (name == "cbrt") { return Math.cbrt(x); }
+	if (name == "atan2") { return Math.atan2(x, y); }
+	if (name == "hypot") { return Math.hypot(x, y); }
+	if (name == "pow") { return Math.pow(x, y); }
+	return Math.ldexp(x, i64(y));
+}
+
+i32 main(Vector<string> args) {
+	for (i64 index = 2; index < args.length; index += 2) {
+		f64 x = Math.f64FromBits(args[index].parseU64() || 0);
+		f64 y = Math.f64FromBits(args[index + 1].parseU64() || 0);
+		Console.print(Math.f64ToBits(call(args[1], x, y)));
 	}
 	return 0;
 }
@@ -273,6 +305,174 @@ class Functions(unittest.TestCase):
         for name in ("Math.sqrt", "sqrt"):
             for value, expected in given:
                 self.assertEqual(self.program.lines(name, bits(value)), [str(expected)], f"{name}({value})")
+
+
+def arctangent(x: Decimal) -> Decimal:
+    """Half angles until the series is quick."""
+    halvings = 0
+    while abs(x) > Decimal("0.05"):
+        x, halvings = x / (1 + (1 + x * x).sqrt()), halvings + 1
+    return x and series(x, x * x, lambda index: Decimal(index * 2 - 1) / (index * 2 + 1)) * 2 ** halvings
+
+
+def series(first: Decimal, square: Decimal, ratio: Callable[[int], Decimal]) -> Decimal:
+    """`first`, then every term the one before it times `-square * ratio(index)`."""
+    total, term, index = first, first, 1
+    while abs(term) > abs(total).scaleb(-getcontext().prec):
+        term *= -square * ratio(index)
+        total, index = total + term, index + 1
+    return total
+
+
+class Angles:
+    """Angles with as many digits of PI as the largest `f64` needs."""
+
+    with localcontext(prec=420):
+        PI = 4 * (4 * arctangent(Decimal(1) / 5) - arctangent(Decimal(1) / 239))
+        HALF = PI / 2
+
+    @classmethod
+    def sine_and_cosine(cls, x: float) -> tuple[Decimal, Decimal]:
+        with localcontext(prec=420):
+            turns = (Decimal(x) / cls.HALF).to_integral_value()
+            rest = Decimal(x) - turns * cls.HALF
+        rest = +rest
+        sine = rest and series(rest, rest * rest, lambda index: Decimal(1) / (2 * index * (2 * index + 1)))
+        cosine = series(Decimal(1), rest * rest, lambda index: Decimal(1) / (2 * index * (2 * index - 1)))
+        return ((sine, cosine), (cosine, -sine), (-sine, -cosine), (-cosine, sine))[int(turns) % 4]
+
+    @classmethod
+    def of_point(cls, y: Decimal, x: Decimal) -> Decimal:
+        angle = 2 * arctangent(abs(y) / ((x * x + y * y).sqrt() + abs(x)))
+        return (cls.PI - angle if x < 0 else angle).copy_sign(y)
+
+
+EXACT: dict[str, Callable[[float, float], Decimal]] = {
+    "exp": lambda x, _: Decimal(x).exp(),
+    "log": lambda x, _: Decimal(x).ln(),
+    "log2": lambda x, _: Decimal(x).ln() / Decimal(2).ln(),
+    "log10": lambda x, _: Decimal(x).log10(),
+    "pow": lambda x, y: (Decimal(x).ln() * Decimal(y)).exp(),
+    "sin": lambda x, _: Angles.sine_and_cosine(x)[0],
+    "cos": lambda x, _: Angles.sine_and_cosine(x)[1],
+    "tan": lambda x, _: Angles.sine_and_cosine(x)[0] / Angles.sine_and_cosine(x)[1],
+    "atan": lambda x, _: arctangent(Decimal(x)),
+    "atan2": lambda y, x: Angles.of_point(Decimal(y), Decimal(x)),
+    "asin": lambda x, _: Angles.of_point(Decimal(x), (1 - Decimal(x) ** 2).sqrt()),
+    "acos": lambda x, _: Angles.of_point((1 - Decimal(x) ** 2).sqrt(), Decimal(x)),
+    "cbrt": lambda x, _: (abs(Decimal(x)).ln() / 3).exp().copy_sign(Decimal(x)),
+    "hypot": lambda x, y: (Decimal(x) ** 2 + Decimal(y) ** 2).sqrt(),
+}
+
+
+class Elementary(unittest.TestCase):
+    """Every function is less than one unit in the last place off, wherever its argument is."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.program = Program(cls, "Elementary", ELEMENTARY)
+        cls.source = random.Random(7)
+
+    def call(self, name: str, pairs: list[tuple[float, float]]) -> list[float]:
+        lines = self.program.lines(name, *(bits(value) for pair in pairs for value in pair))
+        return [struct.unpack("<d", struct.pack("<Q", int(line)))[0] for line in lines]
+
+    def assert_close(self, name: str, pairs: list[tuple[float, float]]) -> None:
+        for pair, found in zip(pairs, self.call(name, pairs), strict=True):
+            exact = EXACT[name](*pair)
+            self.assertLess(abs(Decimal(found) - exact), Decimal(math.ulp(float(exact))), f"{name}{pair}: {found}")
+
+    def anything(self) -> float:
+        return struct.unpack("<d", struct.pack("<Q", self.source.randrange(1, 2047 << 52)))[0]
+
+    def near_one(self) -> float:
+        return 1 + self.source.uniform(-1, 1) * 2.0 ** -self.source.randrange(1, 52)
+
+    def signed(self, value: float) -> float:
+        return value * self.source.choice((-1, 1))
+
+    @unittest.expectedFailure  # up to 303 units off near sqrt(2), and log10 of a power of ten isn't whole
+    def test_logarithms(self):
+        numbers = [5e-324, 2.2e-308, 1.7976931348623157e308, 1.413955153550519, 0.9999999999999999, 1.0000000000000002]
+        for _ in range(150):
+            numbers += [self.anything(), self.near_one(), self.source.uniform(0, 100)]
+        for name in ("log", "log2", "log10"):
+            self.assert_close(name, [(x, 0.0) for x in numbers if x != 1])
+        powers = [(2.0 ** exponent, 0.0) for exponent in range(-1074, 1024)]
+        self.assertEqual(self.call("log2", powers), [float(exponent) for exponent in range(-1074, 1024)])
+        self.assertEqual(self.call("log10", [(float(10 ** e), 0.0) for e in range(23)]), [float(e) for e in range(23)])
+
+    @unittest.expectedFailure  # pow is up to 150,000 units off
+    def test_powers(self):
+        self.assert_close("exp", [(self.source.uniform(-745, 709.7), 0.0) for _ in range(200)]
+                          + [(self.signed(self.anything() % 1), 0.0) for _ in range(100)])
+        pairs = [(1.4129048186583744, -1990.099424472112), (0.9999999999999999, 6e18), (10.0, 22.0), (3.0, 40.0)]
+        while len(pairs) < 500:
+            x = self.source.choice((self.anything(), self.near_one(), self.source.uniform(0, 10)))
+            if x != 1:
+                exponents = self.source.uniform(-745, 709) / math.log(x), self.source.uniform(-5, 5)
+                pairs += [(x, y) for y in exponents if -745 < y * math.log(x) < 709.7]
+        self.assert_close("pow", pairs)
+
+    @unittest.expectedFailure  # up to 6.6e8 units off near multiples of PI / 2
+    def test_angles(self):
+        numbers = [728.849495632832, 45.553093477052, 6381956970095103.0 * 2.0 ** 797, 1e-9, 1.7976931348623157e308]
+        numbers += [float(Angles.HALF * turns) for turns in range(1, 200)]
+        for _ in range(100):
+            turns = self.source.randrange(1, 2 ** self.source.randrange(10, 60))
+            numbers += [self.source.uniform(-10, 10), self.signed(self.anything()), float(Angles.HALF * turns)]
+        for name in ("sin", "cos", "tan"):
+            self.assert_close(name, [(x, 0.0) for x in numbers])
+
+    @unittest.expectedFailure  # asin and acos are up to 1.6e7 units off near 1
+    def test_angles_of_a_point(self):
+        near = [math.copysign(1 - abs(self.near_one() - 1), self.signed(1.0)) for _ in range(150)]
+        unit = [x for x in near + [self.source.uniform(-1, 1) for _ in range(150)] if abs(x) < 1]
+        for name in ("asin", "acos", "atan"):
+            self.assert_close(name, [(x, 0.0) for x in unit])
+        self.assert_close("atan", [(self.signed(self.anything()), 0.0) for _ in range(100)])
+        self.assert_close("atan2", self.pairs())
+
+    def pairs(self) -> list[tuple[float, float]]:
+        """Two numbers of any size that are at most 2^60 times each other, and two small ones."""
+        found = []
+        for _ in range(150):
+            x = self.anything()
+            y = min(max(x * 2.0 ** self.source.uniform(-60, 60), 5e-324), 1.7e308)
+            found += [(self.signed(x), self.signed(y)), (self.source.uniform(-9, 9), self.source.uniform(-9, 9))]
+        return found
+
+    @unittest.expectedFailure  # cbrt is up to 2.6 units off, hypot 1.8, and ldexp rounds a subnormal result twice
+    def test_roots_and_scaling(self):
+        self.assert_close("cbrt", [(self.signed(self.anything()), 0.0) for _ in range(300)])
+        fit = [(x, y) for x, y in self.pairs() if max(abs(x), abs(y)) < 1.2e308]
+        self.assert_close("hypot", fit)
+        scaled = [(self.source.random(), -float(self.source.randrange(1000, 1080))) for _ in range(500)]
+        self.assertEqual(self.call("ldexp", scaled), [math.ldexp(x, int(y)) for x, y in scaled])
+
+    @unittest.expectedFailure  # pow(-2, 3) is -7.999999999999998
+    def test_special_values_are_those_of_ieee_754(self):
+        inf, nan, right = math.inf, math.nan, math.pi / 2
+        for name, x, y, expected in [
+                ("exp", -inf, 0.0, 0.0), ("exp", inf, 0.0, inf), ("exp", -0.0, 0.0, 1.0), ("exp", 709.8, 0.0, inf),
+                ("log", -0.0, 0.0, -inf), ("log", inf, 0.0, inf), ("log", -1.0, 0.0, nan), ("log", 1.0, 0.0, 0.0),
+                ("log2", 0.0, 0.0, -inf), ("log10", -inf, 0.0, nan), ("log10", nan, 0.0, nan),
+                ("pow", nan, 0.0, 1.0), ("pow", 1.0, nan, 1.0), ("pow", -2.0, 3.0, -8.0), ("pow", -2.0, 0.5, nan),
+                ("pow", -0.0, -3.0, -inf), ("pow", 0.0, -2.0, inf), ("pow", 2.0, 1e300, inf), ("pow", 2.0, -1e300, 0.0),
+                ("pow", 0.5, inf, 0.0), ("pow", -1.0, inf, 1.0), ("pow", -inf, 3.0, -inf), ("pow", inf, -1.0, 0.0),
+                ("sin", -0.0, 0.0, -0.0), ("sin", inf, 0.0, nan), ("cos", 0.0, 0.0, 1.0), ("tan", -0.0, 0.0, -0.0),
+                ("atan", -0.0, 0.0, -0.0), ("atan", inf, 0.0, right), ("atan", -inf, 0.0, -right), ("atan", nan, 0.0, nan),
+                ("asin", 1.0, 0.0, right), ("asin", -1.0, 0.0, -right), ("asin", 1.5, 0.0, nan), ("asin", -0.0, 0.0, -0.0),
+                ("acos", 1.0, 0.0, 0.0), ("acos", -1.0, 0.0, math.pi), ("acos", 0.0, 0.0, right), ("acos", -1.5, 0.0, nan),
+                ("cbrt", -27.0, 0.0, -3.0), ("cbrt", -0.0, 0.0, -0.0), ("cbrt", -inf, 0.0, -inf), ("hypot", 3.0, 4.0, 5.0),
+                ("hypot", nan, -inf, inf), ("hypot", nan, 1.0, nan), ("hypot", 0.0, -0.0, 0.0), ("hypot", 1.7e308, 1.7e308, inf)]:
+            self.assert_same(name, x, y, expected)
+        ends = (-inf, -1.0, -0.0, 0.0, 1.0, inf, nan)
+        for y, x in itertools.product(ends, ends):
+            self.assert_same("atan2", y, x, math.atan2(y, x))
+
+    def assert_same(self, name: str, x: float, y: float, expected: float) -> None:
+        self.assertEqual(repr(self.call(name, [(x, y)])[0]), repr(expected), f"{name}({x}, {y})")
 
 
 class Locale(unittest.TestCase):
