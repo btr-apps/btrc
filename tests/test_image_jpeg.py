@@ -72,7 +72,7 @@ void main() {
         lines = self.run_media("""
 void decode(string name, i64 most) {
 	try {
-		Console.print(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).byteLength);
+		Console.print(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).bytes.length);
 	} catch (OutOfMemory error) {
 		Console.print("too large");
 	}
@@ -122,11 +122,11 @@ void main() {
 		try {
 			Image image = JpegCodec.decode(File.readBytes(f"DIR/damaged-{name}.jpg"));
 			string line = f"{image.completeRows} rows, {image.problem || "whole"}|";
-			for (i64 block = 0; block < image.pixelCount / 64; block += 1) {
+			for (i64 block = 0; block < image.width * image.height / 64; block += 1) {
 				i64 wrong = 0;
 				for (i64 i = 0; i < 64; i += 1) {
-					var (got, _, _, _) = image.getPixelRGBA8(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8);
-					var (want, _, _, _) = whole.getPixelRGBA8(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8);
+					Color atGot = image.colorAt(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8); u8 got = atGot.r;
+					Color atWant = whole.colorAt(block * 8 % image.width + i % 8, block * 8 / image.width * 8 + i / 8); u8 want = atWant.r;
 					wrong += got == want ? 0 : 1;
 				}
 				if (wrong > 0) { line = f"{line} {block}"; }
@@ -311,8 +311,8 @@ void main() {
 	Image wide = JpegCodec.decodeScaled(File.readBytes("DIR/wide.jpg"), 16, 8);
 	Console.print(f"{wide.width} x {wide.height}: {pixel(wide, 4)}, {pixel(wide, 5)}");
 	Image tall = JpegCodec.decodeScaled(File.readBytes("DIR/tall.jpg"), 8, 16);
-	var (_, above, _, _) = tall.getPixelRGBA8(3, 4);
-	var (_, below, _, _) = tall.getPixelRGBA8(3, 5);
+	Color atAbove = tall.colorAt(3, 4); u8 above = atAbove.g;
+	Color atBelow = tall.colorAt(3, 5); u8 below = atBelow.g;
 	Console.print(f"{tall.width} x {tall.height}: {above}, {below}");
 }
 """.replace("DIR", self._tmp.name))

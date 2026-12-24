@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
-import Library.Image.{Color, ColorProfile, ColorTables, Image, PixelTables, TiffTables};
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TiffTables};
 
 /// About how many bytes of pixels go into one strip, which a reader unpacks as a whole.
 const i64 TIFF_STRIP_BYTES = 262144;
@@ -82,8 +82,8 @@ public class TiffWriter {
 		if (rows.format == PixelFormat.BGRA8) {
 			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
 		}
-		Image img = Color.forFile(rows);
-		MemoryRange<u8>? icc = Color.profileFor(img, "TIFF", pixelFormatChannels(img.format) == 1);
+		Image img = rows.forFile();
+		MemoryRange<u8>? icc = img.profileFor("TIFF", img.format.channels == 1);
 		if (self.rowsTaken == 0) {
 			self.format = img.format;
 			self.profileBytes = icc;
@@ -127,9 +127,9 @@ public class TiffWriter {
 
 	/// Each sample less the one before it in its row, which compresses better. Floats are split into high to low bytes first.
 	private MemoryRange<u8> differences(MemoryRange<u8> pixels) {
-		i64 channels = pixelFormatChannels(self.format);
-		i64 size = pixelFormatBitDepth(self.format) / 8;
-		bool isFloat = pixelFormatIsFloat(self.format);
+		i64 channels = self.format.channels;
+		i64 size = self.format.bitDepth / 8;
+		bool isFloat = self.format.isFloat;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(pixels.length);
 		for (i64 start = 0; start < pixels.length; start += self.rowBytes) {
 			if (isFloat) {
@@ -166,13 +166,13 @@ public class TiffWriter {
 			return self.out.take();
 		}
 		self.isFinished = true;
-		i64 channels = pixelFormatChannels(self.format);
-		bool isFloat = pixelFormatIsFloat(self.format);
+		i64 channels = self.format.channels;
+		bool isFloat = self.format.isFloat;
 		bool packed = self.compression != TiffCompression.None;
 		TiffDirectory directory = TiffDirectory();
 		directory.add(TiffTag.ImageWidth, 4, [self.width]);
 		directory.add(TiffTag.ImageLength, 4, [self.height]);
-		directory.add(TiffTag.BitsPerSample, 3, TiffDirectory.forEach(channels, pixelFormatBitDepth(self.format)));
+		directory.add(TiffTag.BitsPerSample, 3, TiffDirectory.forEach(channels, self.format.bitDepth));
 		directory.add(TiffTag.Compression, 3, [i64(u16(self.compression))]);
 		directory.add(TiffTag.Photometric, 3, [channels == 1 ? TIFF_BLACK_IS_ZERO : TIFF_RGB]);
 		directory.add(TiffTag.StripOffsets, 4, self.offsets);

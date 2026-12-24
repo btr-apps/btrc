@@ -1,45 +1,138 @@
-"""What a package's `btrc.toml` says about the package, in `[package]` and `[dependencies]`."""
+"""What a package's `btrc.toml` says, compared with what `spec/manifest.toml` says a manifest can have. An error names
+the line of what is wrong."""
+
+from __future__ import annotations
 
 import os
 import re
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 
+from . import conventions
 from .build import stdlib_files
 from .reader import LanguageError
 
 MANIFEST, OLD = "btrc.toml", "package.btrd"
-KINDS = {"name": str, "stdlib": list, "prelude": bool, "native": bool}
 FORM = ("a package has `[package]` with a `name` in its btrc.toml. If it needs them, that also has `prelude = true`, "
         "`native = true` and `stdlib`, a list of packages that come with btrc. For a package in a folder there is "
         "`[dependencies]` with `Name = { path = \"../Folder\" }`")
+KIND = re.compile(r"\{([a-zA-Z-]+)\}")
+SHARED = (list, dict)  # what `on.<system>` can add to
+SHOWN = {bool: "true or false", int: "a whole number", str: "a text", list: "a list", dict: "a table"}
+
+
+def line_of(text: str, at: tuple) -> int:
+    """The first line that says something about the deepest part of `at`, a path of keys and places in lists."""
+    inside, last, best = (), {}, (0, 0)
+    for number, line in enumerate(text.splitlines(), 1):
+        if not (found := re.match(r"\s*(\[*)((?:[\s.]*(?:[\w-]+|\"[^\"]*\"))+)\s*[]=]", line)):
+            continue
+        path = () if found[1] else inside
+        parts = re.findall(r"[\w-]+|(?<=\")[^\"]+(?=\")", found[2])
+        for part in parts:
+            path += (part,)
+            if part is parts[-1] and found[1] == "[[":
+                last[path] = last.get(path, -1) + 1
+            path += (last[path],) if path in last and found[1] else ()
+        inside = path if found[1] else inside
+        same = next((n for n, (a, b) in enumerate(zip(path, at)) if a != b), min(len(path), len(at)))
+        best = max(best, (same, -number))
+    return -best[1]
+
+
+def wrong(value, takes, kinds: dict, at: tuple = ()):
+    """Each part of a manifest that isn't what its description says: where it is, and why."""
+    named = ".".join(f"{each}" for each in at if isinstance(each, str))
+    if takes == "{literal}" and type(value) in (int, float):
+        return
+    if type(value) is not type(takes) or type(value) is int and value < 0:
+        yield at, f"'{named}' has to be {SHOWN[type(takes)]}"
+    elif isinstance(value, list):
+        for n, each in enumerate(value if takes else ()):
+            yield from wrong(each, takes[0], kinds, (*at, n))
+    elif isinstance(value, dict):
+        if "os" in takes or "os!" in takes:
+            more = {key.rstrip("!"): each for key, each in takes.items() if type(each) in SHARED and key[:2] != "os"}
+            systems = value["os"] if type(value.get("os")) is list else kinds["targets"][0].split("|")
+            takes = {**takes, "on": {f"{each}": more for each in systems}}
+        for key, each in value.items():
+            if fits := {key, f"{key}!", "*"} & takes.keys():
+                yield from wrong(each, takes[min(fits, key="*".__eq__)], kinds, (*at, key))
+            else:
+                part = "tables" if type(each) in SHARED and not at[1:] else "keys"
+                yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}"
+                                   + (", which are " + shown("|".join(each.rstrip("!") for each in takes), kinds)
+                                      if takes else ""))
+        for key in takes:
+            if key[-1] == "!" and key[:-1] not in value:
+                yield at, f"'{named}' has no '{key[:-1]}'"
+    elif isinstance(value, str) and not pattern(takes, kinds).fullmatch(value):
+        yield at, f"'{value}' in '{named}' isn't " + (
+            kinds.get(takes[1:-1], ("", ""))[1] or f"one of {shown(takes, kinds)}")
+
+
+def pattern(takes: str, kinds: dict) -> re.Pattern:
+    return re.compile(KIND.sub(lambda found: f"(?:{kinds[found[1]][0]})", takes))
+
+
+def shown(takes: str, kinds: dict) -> str:
+    """The values that a pattern allows, as an error lists them."""
+    return KIND.sub(lambda found: found[0] if kinds[found[1]][1] else kinds[found[1]][0], takes).strip("|").replace(
+        "|", ", ")
+
+
+@lru_cache(maxsize=4)
+def described(text: str) -> dict:
+    return tomllib.loads(text)
+
+
+def errors(text: str, data: dict, language, folder: str | Path) -> list[tuple[int, str]]:
+    """The line and the reason of each part of a btrc.toml that isn't as `folder` describes it."""
+    takes = {**described(Path(folder, "manifest.toml").read_text())}
+    host = conventions.load_surface(language).templates["host"][1]
+    kinds = takes.pop("kinds") | {name: (part.replace(",", "|"), "") for name, part in host.items()}
+    return [(line_of(text, at), why) for at, why in wrong(data, takes, kinds)]
+
+
+def manifest(run, root: str):
+    """A package's `btrc.toml` as data, or what is wrong with it."""
+    [there] = yield [("file", path := os.path.join(root, MANIFEST))]
+    text = run.read(path) if there else ""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        return {"data": {}, "diagnostics": [[run.display(path), error.lineno, error.colno, "E0144", error.msg]]}
+    found = [[run.display(path), line, 1, "E0144", why]
+             for line, why in errors(text, data, run.language, run.inputs.language)]
+    return {"data": {} if found else data, "diagnostics": found}
+
+
+def declared(run, text: str, file: str) -> dict | None:
+    """What a package says it is, as `package` returns it. None if that has mistakes, which `manifest` reports."""
+    try:
+        said = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    own = {name: said[name] for name in ("package", "dependencies") if name in said}
+    return None if errors(text, own, run.language, run.inputs.language) else package(text, file, run.stdlib)
 
 
 def package(text: str, file: str, stdlib: dict[str, str]) -> dict:
     """The package's name, whether it is a prelude, whether it can declare what the target supplies, and each package
     that it uses, as its name, its folder and the line that names it. `stdlib` has the folders of btrc's own."""
-    try:
-        said = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise LanguageError(f"{file}: {error}") from None
-    own, folders = said.get("package"), said.get("dependencies", {})
-    if not (isinstance(own, dict) and "name" in own and all(type(own[key]) is KINDS.get(key) for key in own)
-            and all(isinstance(each, str) for each in own.get("stdlib", ())) and isinstance(folders, dict)
-            and all(isinstance(each, dict) and [*map(type, each.values())] == [str] and "path" in each
-                    for each in folders.values())):
+    said, uses = tomllib.loads(text), []
+    if "name" not in said.get("package", ()):
         raise LanguageError(f"{file}: {FORM}")
-
-    def where(name: str) -> str:
-        named = re.search(rf"^[^#\n]*(?<![\w.]){re.escape(name)}(?![\w.])", text, re.M)
-        return f"{file}:{text.count('\n', 0, named.start()) + 1 if named else 1}"
-
-    for name in own.get("stdlib", ()):
+    for n, name in enumerate(said["package"].get("stdlib", ())):
+        where = f"{file}:{line_of(text, ('package', 'stdlib', n))}"
         if name not in stdlib:
-            raise LanguageError(f"{where(name)}: no package '{name}' comes with btrc")
-    uses = {**{name: stdlib[name] for name in own.get("stdlib", ())},
-            **{name: each["path"] for name, each in folders.items()}}
-    return {"prelude": False, "native": False, **own, "where": where(own["name"]),
-            "uses": [[name, path, where(name)] for name, path in uses.items()]}
+            raise LanguageError(f"{where}: no package '{name}' comes with btrc")
+        uses.append([name, stdlib[name], where])
+    uses += [[name, wants["path"], f"{file}:{line_of(text, ('dependencies', name))}"]
+             for name, wants in said.get("dependencies", {}).items()]
+    return {"prelude": False, "native": False, **said["package"], "uses": uses,
+            "where": f"{file}:{line_of(text, ('package', 'name'))}"}
 
 
 def stdlib_packages() -> dict[str, str]:
@@ -48,6 +141,6 @@ def stdlib_packages() -> dict[str, str]:
     for file in filter(os.path.isfile, stdlib_files()):
         try:
             found[tomllib.loads(Path(file).read_text())["package"]["name"]] = os.path.realpath(os.path.dirname(file))
-        except (tomllib.TOMLDecodeError, KeyError):
+        except (tomllib.TOMLDecodeError, KeyError, TypeError):
             pass  # a package that uses it says that there's none of its name
     return found

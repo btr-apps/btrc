@@ -22,9 +22,9 @@ What runs no other code, so that everything stays as it is:
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
   type, such as Math.min, since such a package calls no library of the program's.
-- A function that calls nothing, has no effect and is given only numbers, if it has no object, or a structure of
-  numbers, and names nothing else of the program's than that one's fields, and it forbids allocation or can make no
-  object: fields.py. A @mut one changes the fields of those names, in every structure.
+- A function that calls nothing but such functions of a @native type, has no effect and is given only numbers, if it
+  has no object, or a structure of numbers, and names nothing else of the program's than that one's fields, and it
+  forbids allocation or can make no object: fields.py. A @mut one changes the fields of those names, in every structure.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
 - A structure or a case of an enum that is made from its parts.
 
@@ -114,10 +114,11 @@ def runs_other_code(types: Types, node: Core) -> bool:
 
 
 def number(types: Types, name: str) -> bool:
-    """Whether a value of this type is a number, or some of them, with no methods of the program's."""
+    """Whether a value of this type is a number, or some of them, with no methods of the program's: an enum that is
+    stored as a number has none."""
     type = types[name]
     return not (type.reference_counted or type.heap or type.native or type.abstract or isinstance(
-        type, UserType)) and all(number(types, each) for each in releases.inside(type))
+        type, UserType) and not type.shape.get("underlying")) and all(number(types, each) for each in releases.inside(type))
 
 
 def replaces(types: Types, code: Core | list) -> bool:

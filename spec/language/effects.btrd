@@ -87,6 +87,10 @@ ForbiddenEffect forbidArena();
 @irreducible("@blocking") @effect(blocks)
 ForbiddenEffect forbidBlocking();
 
+/// Only these kinds: `@blocking(io)`.
+@irreducible("@blocking(first[[, rest]] ...)") @effect(blocks)
+ForbiddenEffect forbidBlockingKinds(BlockingKind first, BlockingKind rest);
+
 /// An effect that the program declares.
 @irreducible("@name")
 ForbiddenEffect forbidNamed(Annotation name);
@@ -130,7 +134,8 @@ Member effectMember(Effect effect, Member member);
 @irreducible("effect signature")
 Signature effectSignature(Effect effect, Signature signature);
 
-/// Precondition checked at function entry.
+/// A precondition, for a mistake of the caller. It is checked where the function starts, in every build, release too.
+/// One that doesn't hold ends the program, so what comes from outside, like a file, is an error that is thrown instead.
 @irreducible("@requires(condition) declaration") @contract(precondition)
 Declaration requiresDeclaration(bool condition, Declaration declaration);
 

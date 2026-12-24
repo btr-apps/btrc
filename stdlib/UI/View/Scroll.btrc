@@ -1,0 +1,136 @@
+//! Scroll: a view of a content that is larger than the view. The system scrolls it, and the content stays mounted. For many
+//! items there is `UI.items`, which mounts only those that are seen.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.{PanZoom, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.View.Axis;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// No limit for a size.
+const f64 ANY_SIZE = 1000000.0;
+
+ViewportMode scrollMode(Axis axis) {
+	switch (axis) {
+		case Axis.Horizontal:
+			return ViewportMode.ScrollX;
+		case Axis.Vertical:
+			return ViewportMode.ScrollY;
+		case Axis.Both:
+			return ViewportMode.PanZoom2D;
+	}
+}
+
+/// Keeps the content of one scroll view at its place.
+class ScrolledContent {
+	/// The scrolling node, and the one with the content in it. They are none before the mount.
+	Handle<View> view = Handle();
+	Handle<View> held = Handle();
+	Axis axis;
+	/// What part of the content is shown, when the app decides that too. Then the content has the size `full` at zoom 1.
+	State<PanZoom>? camera;
+	Size full;
+
+	ScrolledContent(Axis axis, State<PanZoom>? camera, Size full) {
+		self.axis = axis;
+		self.camera = camera;
+		self.full = full;
+	}
+
+	/// Tells the app where a person has scrolled to.
+	void follow(f64 x, f64 y) {
+		State<PanZoom>? camera = self.camera;
+		if (camera != null) {
+			PanZoom now = camera.peek();
+			now.moveTo(x, y);
+			camera.value = now;
+		}
+	}
+
+	/// Places the content for the size of the view, its own size and how far it is scrolled.
+	void place(ControlHost host) {
+		Handle<View> view = self.view;
+		Handle<View> held = self.held;
+		if (!host.tree.isValid(view) || !host.tree.isValid(held)) {
+			return;
+		}
+		Rect? shown = host.layout.frame.rectOf(host.tree, view);
+		if (shown == null) {
+			return;
+		}
+		State<PanZoom>? camera = self.camera;
+		if (camera != null) {
+			f64 zoom = camera.peek().zoom;
+			f64 width = self.full.width * zoom;
+			f64 height = self.full.height * zoom;
+			host.tree.setMinSize(held, width, height);
+			host.tree.setMaxSize(held, width, height);
+			host.tree.setViewportContentSize(view, self.full.width, self.full.height);
+			host.tree.setLocalPosition(held, -host.tree.viewportScrollXOf(view) * zoom, -host.tree.viewportScrollYOf(view) * zoom);
+			return;
+		}
+		bool sideways = self.axis != Axis.Vertical;
+		bool down = self.axis != Axis.Horizontal;
+		// Where it can't be scrolled, the content is as large as the view. Elsewhere it is at least that large.
+		host.tree.setMinSize(held, shown.width, shown.height);
+		host.tree.setMaxSize(held, sideways ? ANY_SIZE : shown.width, down ? ANY_SIZE : shown.height);
+		Rect? content = host.layout.frame.rectOf(host.tree, held);
+		if (content != null) {
+			host.tree.setViewportContentSize(view, content.width, content.height);
+		}
+		host.tree.setLocalPosition(held, -host.tree.viewportScrollXOf(view), -host.tree.viewportScrollYOf(view));
+	}
+}
+
+/// A view that scrolls `content`. With a `camera`, the content is `full` large at zoom 1, and larger at a larger zoom.
+View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size full = Size()) {
+	if (camera != null && full.isEmpty) {
+		throw InvalidArgumentError("a content that can be zoomed needs a size");
+	}
+	ScrolledContent scrolled = ScrolledContent(axis, camera, full);
+	Function<void(ControlHost)> place = (host) => {
+		scrolled.place(host);
+	};
+	// The holder's limits are set here, so those of the content stay as the app gave them.
+	View holder = View(ControlKind.Grid, [content.grow()]).with((host, node) => {
+		scrolled.held = node;
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		placeOnResize(host, node, place);
+	});
+	View view = View(ControlKind.Viewport, [holder]).grow().with((host, node) => {
+		scrolled.view = node;
+		host.tree.setViewportMode(node, scrollMode(axis));
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		placeOnResize(host, node, place);
+		host.onScroll(node, (moved, _deltaX, _deltaY) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return;
+			}
+			scrolled.follow(live.tree.viewportScrollXOf(moved), live.tree.viewportScrollYOf(moved));
+			scrolled.place(live);
+		});
+	});
+	if (camera != null) {
+		State<PanZoom> shown = camera;
+		view.bind<PanZoom>(() => shown.value, (host, node, now) => {
+			host.tree.setViewportCamera(node, now.x, now.y, now.zoom);
+			scrolled.place(host);
+		});
+	}
+	return view;
+}
+
+/// Calls `place` when `node` gets another size, and for its first one.
+void placeOnResize(ControlHost host, Handle<View> node, Function<void(ControlHost)> place) {
+	host.onResized(node, (_node, _size) => {
+		ControlHost? live = @weak(host);
+		if (live != null) {
+			place(live);
+		}
+	});
+}
