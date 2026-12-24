@@ -184,6 +184,7 @@ public class SignalGraph implements IStereoSource {
 		u64 handle = self.nodeTable.insert(node);
 		node.handle = handle;
 		self.nodes.push(node);
+		self.plans.noteEdit();
 		return handle;
 	}
 
@@ -245,8 +246,9 @@ public class SignalGraph implements IStereoSource {
 	/// Adds (or designates) the stereo output sink node and returns its generational node handle.
 	public u64 addOutput() {
 		SignalNode node = SignalNode(SignalNodeKind.Output);
+		self.insertNode(node);
 		self.output = node;
-		return self.insertNode(node);
+		return node.handle;
 	}
 
 	/// Removes `nodeHandle` and all incident edges, invalidating its generational handle safely.
@@ -255,15 +257,16 @@ public class SignalGraph implements IStereoSource {
 		if (removed == null) {
 			return false;
 		}
-		Vector<SignalNode> kept = Vector<SignalNode>(self.nodes.length);
-		for node in self.nodes {
-			if (node.handle != nodeHandle) {
-				self.dropInputs(node, nodeHandle);
-				kept.push(node);
+		// In place: making another list could run a destructor that finds the node half gone.
+		for (i64 i = self.nodes.length - 1; i >= 0; i -= 1) {
+			if (self.nodes[i] === removed) {
+				self.nodes.removeAt(i);
+			} else {
+				self.dropInputs(self.nodes[i], nodeHandle);
 			}
 		}
-		self.nodes = kept;
 		self.edges -= removed.inputs.length;
+		self.plans.noteEdit();
 		if (self.output === removed) {
 			self.output = null;
 		}
@@ -276,6 +279,8 @@ public class SignalGraph implements IStereoSource {
 		if (!Math.isFinite(f64(gain))) {
 			throw InvalidArgumentError("SignalGraph.connect: edge gain must be finite");
 		}
+		// Made first, so that no destructor can remove a node after the checks.
+		Vector<SignalNode> open = Vector<SignalNode>(self.nodes.length);
 		SignalNode? source = self.nodeTable[fromNode];
 		SignalNode? target = self.nodeTable[toNode];
 		if (source == null || target == null) {
@@ -284,11 +289,23 @@ public class SignalGraph implements IStereoSource {
 		if (fromNode == toNode) {
 			throw StateError("SignalGraph cycle detected (self-loop)");
 		}
-		if (self.isFedBy(source, target)) {
+		if (self.isFedBy(source, target, open)) {
 			throw StateError("SignalGraph cycle detected");
 		}
 		target.inputs.push(NodeInput(source, gain));
 		self.edges += 1;
+		self.plans.noteEdit();
+	}
+
+	/// The same as `connect` for two live nodes that make no cycle. It makes no object, so no destructor runs in it.
+	void link(u64 fromNode, u64 toNode) {
+		SignalNode? source = self.nodeTable[fromNode];
+		SignalNode? target = self.nodeTable[toNode];
+		if (source != null && target != null) {
+			target.inputs.push(NodeInput(source, 1.0));
+			self.edges += 1;
+			self.plans.noteEdit();
+		}
 	}
 
 	/// Removes all edges connecting `fromNode` -> `toNode`, returning whether any edge was removed.
@@ -298,16 +315,16 @@ public class SignalGraph implements IStereoSource {
 	}
 
 	private bool dropInputs(SignalNode node, u64 fromNode) {
-		Vector<NodeInput> kept = Vector<NodeInput>();
-		for input in node.inputs {
-			if (input.source.handle != fromNode) {
-				kept.push(input);
+		i64 before = node.inputs.length;
+		for (i64 i = before - 1; i >= 0; i -= 1) {
+			if (node.inputs[i].source.handle == fromNode) {
+				node.inputs.removeAt(i);
 			}
 		}
-		i64 dropped = node.inputs.length - kept.length;
+		i64 dropped = before - node.inputs.length;
 		if (dropped > 0) {
-			node.inputs = kept;
 			self.edges -= dropped;
+			self.plans.noteEdit();
 		}
 		return dropped > 0;
 	}
@@ -361,12 +378,13 @@ public class SignalGraph implements IStereoSource {
 			throw InvalidArgumentError("SignalGraph.prepare: maxBlockFrames must be positive");
 		}
 		self.blockFrames = Math.max(self.blockFrames, maxBlockFrames);
+		self.plans.noteEdit();
 		self.publish();
 	}
 
 	/// Makes the edits since the last `prepare` or `publish` audible, all at once, from the next block on.
 	public void publish() {
-		self.plans.publish(self.compile());
+		self.plans.rebuild(() => self.compile());
 	}
 
 	/// The graph as it is now, compiled for the audio thread.
@@ -374,11 +392,13 @@ public class SignalGraph implements IStereoSource {
 		if (self.blockFrames <= 0) {
 			throw StateError("SignalGraph.publish: call prepare first to set the block size");
 		}
-		Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
-		for node in self.nodes {
-			memories.push(node.memory);
-		}
-		return self.compileWith(memories, self.blockFrames);
+		return self.plans.whole(() => {
+			Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
+			for node in self.nodes {
+				memories.push(node.memory);
+			}
+			return self.compileWith(memories, self.blockFrames);
+		});
 	}
 
 	/// Compiles the graph for blocks of up to `blockFrames`, with the memory at its place in `memories` for each node.
@@ -455,20 +475,23 @@ public class SignalGraph implements IStereoSource {
 		if (totalFrames < 0 || blockSize <= 0) {
 			throw InvalidArgumentError("SignalGraph.renderOffline: invalid frame or block count");
 		}
-		Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
-		for (i64 i = 0; i < self.nodes.length; i += 1) {
-			memories.push(NodeMemory());
-		}
 		MemoryRange<f32> outL = MemoryRange.allocate<f32>(totalFrames);
 		MemoryRange<f32> outR = MemoryRange.allocate<f32>(totalFrames);
-		self.compileWith(memories, blockSize).render(outL, outR, 0, totalFrames);
+		GraphPlan plan = self.plans.whole(() => {
+			Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
+			for (i64 i = 0; i < self.nodes.length; i += 1) {
+				memories.push(NodeMemory());
+			}
+			return self.compileWith(memories, blockSize);
+		});
+		plan.render(outL, outR, 0, totalFrames);
 		return (outL, outR);
 	}
 
-	/// Whether `target` is `node` or feeds it, directly or through others.
-	private bool isFedBy(SignalNode node, SignalNode target) {
+	/// Whether `target` is `node` or feeds it, directly or through others. `open` is an empty list to work with.
+	private bool isFedBy(SignalNode node, SignalNode target, Vector<SignalNode> open) {
 		self.searches += 1;
-		Vector<SignalNode> open = [node];
+		open.push(node);
 		while (true) {
 			SignalNode? next = open.pop();
 			if (next == null) {
@@ -490,6 +513,10 @@ public class SignalGraph implements IStereoSource {
 	/// The live nodes, each after the ones that feed it; nodes that could go in either order stay in the order they were added
 	/// or became ready.
 	private Vector<SignalNode> sortedNodes() {
+		return self.plans.whole(() => self.sortOnce());
+	}
+
+	private Vector<SignalNode> sortOnce() {
 		i64 count = self.nodes.length;
 		MemoryRange<i64> waiting = MemoryRange.allocate<i64>(count);
 		// The nodes that node `i` feeds are `fed[firstFed[i]..firstFed[i + 1]]`.

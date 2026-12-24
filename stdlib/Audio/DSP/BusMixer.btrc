@@ -32,21 +32,20 @@ class BusState {
 	BusSignal signal;
 	u64 handle = 0;
 	string busName;
-	u64? parentHandle;
+	u64? parentHandle = null;
 	u64 sourceNode;
 	u64 gateNode;
 	u64 sumNode;
 	u64 faderNode;
 	Vector<u64> processorNodes;
 
-	/// Adds the nodes of a bus to `graph`: voices, gate, sum and fader, in a row.
-	BusState(SignalGraph graph, string name, u64? parentBus, f32 defaultGainDb, i64 maxBlockFrames) {
+	/// Adds the nodes of a bus to `graph`: voices, gate, sum and fader, in a row. The fader isn't connected yet.
+	BusState(SignalGraph graph, string name, f32 defaultGainDb, i64 maxBlockFrames) {
 		SignalNode gate = graph.addMixerNode();
 		SignalNode fader = graph.addMixerNode();
 		BusSignal signal = BusSignal(gate.gain, fader.gain, defaultGainDb, maxBlockFrames);
 		self.signal = signal;
 		self.busName = name;
-		self.parentHandle = parentBus;
 		self.gateNode = gate.handle;
 		self.faderNode = fader.handle;
 		self.processorNodes = Vector<u64>();
@@ -170,19 +169,21 @@ public class AudioBusMixer implements IStereoSource {
 		if (!Math.isFinite(f64(defaultGainDb))) {
 			throw InvalidArgumentError("AudioBusMixer.createBus: defaultGainDb must be finite");
 		}
-		if (parentBus != null) {
-			BusState? parent = self.busTable[parentBus];
-			if (parent == null) {
-				throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
-			}
-			if (self.depthOf(parent) + 1 >= MAX_BUS_DEPTH) {
-				throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
-			}
-		}
-		BusState bus = BusState(self.graph, name, parentBus, defaultGainDb, self.blockCap);
-		self.graph.connect(bus.faderNode, self.sumNodeOf(parentBus));
+		BusState bus = BusState(self.graph, name, defaultGainDb, self.blockCap);
 		bus.handle = self.busTable.insert(bus);
 		self.buses.push(bus);
+		// Looked at only now, because a destructor that ran while the bus was made can have removed the parent.
+		BusState? parent = parentBus == null ? null : self.busTable[parentBus];
+		if (parentBus != null && parent == null) {
+			self.drop(bus);
+			throw InvalidArgumentError("AudioBusMixer.createBus: invalid or stale parentBus handle");
+		}
+		if (parent != null && self.depthOf(parent) + 1 >= MAX_BUS_DEPTH) {
+			self.drop(bus);
+			throw StateError("AudioBusMixer hierarchy exceeded maximum depth");
+		}
+		bus.parentHandle = parentBus;
+		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
 		self.publish();
 		return bus.handle;
 	}
@@ -193,33 +194,37 @@ public class AudioBusMixer implements IStereoSource {
 		if (removed == null) {
 			return false;
 		}
-		Vector<BusState> kept = Vector<BusState>(self.buses.length);
 		for bus in self.buses {
-			if (bus.handle != busHandle) {
-				if (bus.parentHandle == busHandle) {
-					self.route(bus, removed.parentHandle);
-				}
-				kept.push(bus);
+			if (bus.parentHandle == busHandle) {
+				self.route(bus, removed.parentHandle);
 			}
 		}
-		self.buses = kept;
-		self.busTable.remove(busHandle);
-		self.graph.removeNode(removed.sourceNode);
-		self.graph.removeNode(removed.gateNode);
-		self.graph.removeNode(removed.sumNode);
-		for node in removed.processorNodes {
-			self.graph.removeNode(node);
-		}
-		self.graph.removeNode(removed.faderNode);
-		Vector<SidechainDuckRule> rules = Vector<SidechainDuckRule>(self.duckRules.length);
-		for rule in self.duckRules {
-			if (rule.trigger !== removed.signal && rule.target !== removed.signal) {
-				rules.push(rule);
-			}
-		}
-		self.duckRules = rules;
+		self.drop(removed);
 		self.publish();
 		return true;
+	}
+
+	/// Takes `bus`, which has no children, out of everything. Like `route` it makes no object, so that no destructor can run
+	/// halfway and find a mixer that is neither the old one nor the new one.
+	private void drop(BusState bus) {
+		for (i64 i = self.buses.length - 1; i >= 0; i -= 1) {
+			if (self.buses[i] === bus) {
+				self.buses.removeAt(i);
+			}
+		}
+		self.busTable.remove(bus.handle);
+		self.graph.removeNode(bus.sourceNode);
+		self.graph.removeNode(bus.gateNode);
+		self.graph.removeNode(bus.sumNode);
+		for node in bus.processorNodes {
+			self.graph.removeNode(node);
+		}
+		self.graph.removeNode(bus.faderNode);
+		for (i64 i = self.duckRules.length - 1; i >= 0; i -= 1) {
+			if (self.duckRules[i].trigger === bus.signal || self.duckRules[i].target === bus.signal) {
+				self.duckRules.removeAt(i);
+			}
+		}
 	}
 
 	/// Changes the parent routing of `busHandle`, rejecting cycles and depth overflow with `StateError`.
@@ -251,12 +256,17 @@ public class AudioBusMixer implements IStereoSource {
 	/// Moves the output of `bus` from its parent to another one.
 	private void route(BusState bus, u64? parentBus) {
 		self.graph.disconnect(bus.faderNode, self.sumNodeOf(bus.parentHandle));
-		self.graph.connect(bus.faderNode, self.sumNodeOf(parentBus));
+		self.graph.link(bus.faderNode, self.sumNodeOf(parentBus));
 		bus.parentHandle = parentBus;
 	}
 
-	/// Compiles the buses and makes them what the next block plays.
+	/// Makes the buses as they are now what the next block plays. Call it after each edit.
 	private void publish() {
+		self.plans.noteEdit();
+		self.plans.rebuild(() => self.compile());
+	}
+
+	private MixerPlan compile() {
 		i64 count = self.buses.length;
 		i64 slots = 0;
 		for bus in self.buses {
@@ -292,19 +302,21 @@ public class AudioBusMixer implements IStereoSource {
 				indices.push(child);
 			}
 		}
-		self.plans.publish(MixerPlan(self.rate, self.blockCap, ordered, slots, self.duckRules.clone(), self.graph.compile()));
+		return MixerPlan(self.rate, self.blockCap, ordered, slots, self.duckRules.clone(), self.graph.compile());
 	}
 
 	/// Inserts a pluggable `IAudioProcessor` on `busHandle`, after the ones it has.
 	public void addBusProcessor(u64 busHandle, IAudioProcessor processor) {
+		u64 node = self.graph.addProcessor(processor);
+		// Looked at only now, because a destructor that ran while the node was made can have removed the bus.
 		BusState? bus = self.busTable[busHandle];
 		if (bus == null) {
+			self.graph.removeNode(node);
 			throw InvalidArgumentError("AudioBusMixer.addBusProcessor: invalid or stale busHandle");
 		}
-		u64 node = self.graph.addProcessor(processor);
 		self.graph.disconnect(bus.lastNode(), bus.faderNode);
-		self.graph.connect(bus.lastNode(), node);
-		self.graph.connect(node, bus.faderNode);
+		self.graph.link(bus.lastNode(), node);
+		self.graph.link(node, bus.faderNode);
 		bus.processorNodes.push(node);
 		self.publish();
 	}
@@ -328,8 +340,12 @@ public class AudioBusMixer implements IStereoSource {
 		if (!Math.isFinite(f64(attackMs)) || attackMs <= 0.0 || !Math.isFinite(f64(releaseMs)) || releaseMs <= 0.0) {
 			throw InvalidArgumentError("sidechain attackMs and releaseMs must be finite and positive");
 		}
-		self.duckRules.push(SidechainDuckRule(trigger.signal, target.signal, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs));
-		self.publish();
+		SidechainDuckRule rule = SidechainDuckRule(trigger.signal, target.signal, thresholdLinear, dbToLinear(duckDb), attackMs, releaseMs);
+		// A destructor that ran while the rule was made can have removed a bus, and its rules with it.
+		if (self.hasBus(triggerBus) && self.hasBus(targetBus)) {
+			self.duckRules.push(rule);
+			self.publish();
+		}
 	}
 
 	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles, `@dsp`).

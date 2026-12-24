@@ -844,25 +844,36 @@ public class EffectChain {
 	/// Number of live stages in the chain.
 	@inline @range(min = 0) public i64 length { get => self.activeStages.length; }
 
-	/// Gives the audio thread the stages as they are now.
+	/// Gives the audio thread the stages as they are now. Call it after each edit.
 	private void publish() {
+		self.plans.noteEdit();
+		self.plans.rebuild(() => self.compile());
+	}
+
+	private ChainPlan compile() {
 		i64 frames = self.preparedBlock;
 		Vector<PlanStage> planned = Vector<PlanStage>(self.activeStages.length);
 		for stage in self.activeStages {
 			frames = Math.min(frames, stage.stateFrames);
 			planned.push(PlanStage(stage.handle, stage.bypassed, stage.state));
 		}
-		self.plans.publish(ChainPlan(planned, frames));
+		return ChainPlan(planned, frames);
 	}
 
 	/// Appends `processor` to the end of the chain and returns its generational handle.
 	public u64 add(IAudioProcessor processor) {
 		ChainStage stage = ChainStage(processor);
+		stage.handle = self.table.insert(stage);
 		if (self.preparedBlock > 0) {
-			stage.state = processor.newState(self.preparedRate, self.preparedBlock);
+			try {
+				// Made again when the chain is prepared for another rate meanwhile.
+				stage.state = self.plans.whole(() => processor.newState(self.preparedRate, self.preparedBlock));
+			} catch (IError refused) {
+				self.table.remove(stage.handle);
+				throw refused;
+			}
 			stage.stateFrames = self.preparedBlock;
 		}
-		stage.handle = self.table.insert(stage);
 		self.activeStages.push(stage);
 		self.publish();
 		return stage.handle;
@@ -873,13 +884,12 @@ public class EffectChain {
 		if (self.table.remove(handle) == null) {
 			return false;
 		}
-		Vector<ChainStage> kept = Vector<ChainStage>(self.activeStages.length);
-		for stage in self.activeStages {
-			if (stage.handle != handle) {
-				kept.push(stage);
+		// In place: making another list could run a destructor that finds the stage half gone.
+		for (i64 i = self.activeStages.length - 1; i >= 0; i -= 1) {
+			if (self.activeStages[i].handle == handle) {
+				self.activeStages.removeAt(i);
 			}
 		}
-		self.activeStages = kept;
 		self.publish();
 		return true;
 	}
@@ -931,10 +941,13 @@ public class EffectChain {
 		}
 		if (sampleRate != self.preparedRate) {
 			// All of them first, so that a processor that can't run at this rate leaves the chain as it is.
-			Vector<IAudioProcessorState> states = Vector<IAudioProcessorState>(self.activeStages.length);
-			for stage in self.activeStages {
-				states.push(stage.processor.newState(sampleRate, maxBlockSize));
-			}
+			Vector<IAudioProcessorState> states = self.plans.whole(() => {
+				Vector<IAudioProcessorState> made = Vector<IAudioProcessorState>(self.activeStages.length);
+				for stage in self.activeStages {
+					made.push(stage.processor.newState(sampleRate, maxBlockSize));
+				}
+				return made;
+			});
 			for (i64 i = 0; i < states.length; i += 1) {
 				self.activeStages[i].state = states[i];
 				self.activeStages[i].stateFrames = maxBlockSize;

@@ -3,6 +3,10 @@
 //! A plan is an object built ahead of time that holds all an audio thread needs for a block. One control thread publishes
 //! plans in one atomic step; audio threads pin the current one for the length of a block. Neither side waits for the other,
 //! and a plan is freed on the control thread, after every audio thread has left it.
+//!
+//! Making objects can start the cycle collector, and a destructor that it runs can edit the very thing that a plan is being
+//! made from. So whoever makes plans from something that has edits calls `noteEdit` at each of them and publishes with
+//! `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
 //! ```btrc ignore
 //! import Library.Audio.Realtime.PlanSwitch;
 //!
@@ -37,18 +41,70 @@ class PlanSlot<T> {
 public class PlanSwitch<T> {
 	/// One published, one that a block in progress may still use, and one to fill.
 	BankSwitch<PlanSlot<T>> banks;
+	/// What a bank without a plan holds.
+	PlanSlot<T> empty;
+	/// The edits of what the plans are made from, and how many of them have been asked to be published.
+	i64 edits = 0;
+	i64 asked = 0;
+	bool isRebuilding = false;
 
 	/// Starts with no plan.
 	public PlanSwitch() {
-		self.banks = BankSwitch<PlanSlot<T>>([PlanSlot<T>(null), PlanSlot<T>(null), PlanSlot<T>(null)], false);
+		PlanSlot<T> empty = PlanSlot<T>(null);
+		self.empty = empty;
+		self.banks = BankSwitch<PlanSlot<T>>([empty, empty, empty], false);
+	}
+
+	/// Says that what the plans are made from has changed. Control thread only, as everything that isn't marked `@dsp`.
+	public void noteEdit() {
+		self.edits += 1;
+	}
+
+	/// What `make` returns. When an edit came in between it is called again, because what it made may miss the edit, and an error
+	/// may only come from lists that changed under it.
+	public TMade whole<TMade>(Function<TMade()> make) {
+		i64 before = self.edits;
+		try {
+			TMade made = make();
+			if (before == self.edits) {
+				return made;
+			}
+		} catch (IError failed) {
+			if (before == self.edits) {
+				throw failed;
+			}
+		}
+		return self.whole(make);
+	}
+
+	/// Makes a plan and publishes it. A call from a destructor that runs meanwhile returns at once, and the call that is already
+	/// at it makes another plan, so that the newest one is published last.
+	public void rebuild(Function<T()> make) {
+		self.asked += 1;
+		if (self.isRebuilding) {
+			return;
+		}
+		self.isRebuilding = true;
+		try {
+			i64 done = 0;
+			while (done != self.asked) {
+				T plan = self.whole(make);
+				done = self.asked;
+				self.publish(plan);
+			}
+		} finally {
+			self.isRebuilding = false;
+		}
 	}
 
 	/// Makes `plan` the one the next block uses, and frees the ones no block is using. Control thread only.
 	public void publish(T plan) {
+		// Made before a bank is chosen: a destructor that publishes a plan meanwhile would choose the same one.
+		PlanSlot<T> slot = PlanSlot<T>(plan);
 		while (true) {
 			i64? spare = self.banks.tryStage();
 			if (spare != null) {
-				self.banks.setStagingBank(spare, PlanSlot<T>(plan));
+				self.banks.setStagingBank(spare, slot);
 				self.banks.publish(spare);
 				self.freeReplaced();
 				return;
@@ -59,10 +115,11 @@ public class PlanSwitch<T> {
 
 	/// Frees the replaced plans that no block is using.
 	private void freeReplaced() {
-		i64? current = self.banks.publishedBank;
 		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
+			// Looked at each time, since a plan's destructor can publish another one.
+			i64? current = self.banks.publishedBank;
 			if (current == null || i != current) {
-				self.banks.setStagingBank(i, PlanSlot<T>(null));
+				self.banks.setStagingBank(i, self.empty);
 			}
 		}
 	}
