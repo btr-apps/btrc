@@ -27,7 +27,8 @@ from manifests import manifest
 KILL_AFTER = 20
 
 CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, Transport};
-import Library.System.{Clock, Process};
+import Library.Core.Time.Clock;
+import Library.System.Process;
 
 /// Writes 16 MiB at a time until no more fits, and says how it ended and whether it kept to one limit; then writes once more. Windows takes
 /// the first of them into its buffers whole.
@@ -173,7 +174,8 @@ class TestWriteDeadline(LimitsTestCase):
 # One step for each program run, with a peer that doesn't do its part.
 DEFAULTS = """import Library.Crypto.Keys;
 import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, Transport};
-import Library.System.{Clock, File};
+import Library.Core.Time.Clock;
+import Library.System.File;
 
 /// Turned on, it leaves no room in the connection's buffer before the next write.
 class Stuffing {
@@ -404,7 +406,7 @@ class TestDefaultDeadlines(LimitsTestCase):
 
 CHANNEL = """import Library.Crypto.{Channel, Errors, Keys};
 import Library.Net.{ChannelStream, IpAddr, Socket, Tcp};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 Ed25519SigningKey identity(u8 number) {
 	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);

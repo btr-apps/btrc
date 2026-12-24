@@ -20,14 +20,10 @@ from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_pp, b
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
-from .bind_report import finalize_report, validate_override
-from .conventions import ENTRY_KEYS, BindingError
+from .bind_report import finalize_report
+from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
-
-LISTS = ("native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
-TABLES = ("package", "dependencies")  # those that it has once
-ONE_PER_ENTRY = {"module", "os", "conventions", "conventions-file", "on"}
 
 
 def bind_dir(run, root: str) -> str:
@@ -43,62 +39,23 @@ def active_os(surf: conventions.Surface, target_name: str = "") -> str:
     return surf.part("host", sys.platform) if surf.has_part("host", sys.platform) else sys.platform
 
 
-def _valid_entry(entry, surf: conventions.Surface) -> str | None:
-    if not isinstance(entry, dict):
-        return "binding entry must be a table"
-    if extra := sorted(set(entry) - ENTRY_KEYS):
-        return f"unknown binding field '{extra[0]}'"
-    for k in ("module", "conventions", "conventions-file"):
-        if k in entry and not isinstance(entry[k], str):
-            return f"binding field '{k}' must be a string"
-    for k in ("os", "sdk-header", "header", "jar", "sdk-jar", "idl", "include-dirs", "symbols"):
-        if k in entry and (not isinstance(entry[k], list) or not all(isinstance(x, str) for x in entry[k])):
-            return f"binding field '{k}' must be a list of strings"
-    if "overrides" in entry:
-        if not isinstance(ovs := entry["overrides"], dict):
-            return "binding field 'overrides' must be a table"
-        for sym, ov in ovs.items():
-            if (err := validate_override(sym, ov, surf)) is not None:
-                return err
-    if err := bind_cb.validate_entry(entry):
-        return err
-    if not isinstance(on := entry.get("on", {}), dict):
-        return "binding field 'on' must be a table"
-    module, systems = entry.get("module", ""), entry.get("os") or surf.part("host", "targets").split(",")
-    for system, more in on.items():
-        if system not in systems:
-            return f"'{module}' has 'on.{system}', but it isn't bound for that system"
-        if (err := _valid_entry(more, surf)) is not None:
-            return err
-        if extra := sorted(more.keys() & ONE_PER_ENTRY):
-            return f"'{module}' has '{extra[0]}' in 'on.{system}': an entry has one for all its systems"
-        for k, part in more.items():
-            if twice := sorted(_names(part) & _names(entry.get(k, ()))):
-                return f"'{module}' has '{twice[0]}' in '{k}' and again in 'on.{system}'"
-    return None
-
-
 def _names(part) -> set[str]:
     return {each.get("name", "") if isinstance(each, dict) else each for each in part}
 
 
-def _entry_on(entry: dict, system: str) -> dict:
-    """The entry for one system. What `[native.bindings.on.<system>]` lists comes after the rest."""
+def entry_on(entry: dict, system: str) -> dict:
+    """The entry for one system. What `on.<system>` lists comes after the rest."""
     out = {k: v for k, v in entry.items() if k != "on"}
     for k, more in entry.get("on", {}).get(system, {}).items():
         out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more]
     return out
 
 
-def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf: conventions.Surface,
+def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: conventions.Surface,
                    pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], dict[str, str],
                                                                list[str], list]:
-    """Parses `btrc.toml` (`[[native.bindings]]`, `[[platform.modules]]`) and optional `btrc.lock`. The third
+    """Reads `[[native.bindings]]` and `[[platform.modules]]` of a manifest, and optional `btrc.lock`. The third
     result has the platform files whose module isn't named after them: "" is a file for other systems."""
-    try:
-        data = tomllib.loads(toml_text)
-    except ValueError as err:
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"]]
     locks: dict[str, str] = {}
     if lock_text:
         try:
@@ -110,28 +67,18 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
             locks = dict(raw_locks)
         except ValueError as err:
             return [], {}, {}, [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
-    tables = {".".join(filter(None, (name, part))): inner for name, value in data.items()
-              if name not in TABLES or not isinstance(value, dict)
-              for part, inner in (value.items() if isinstance(value, dict) else [("", value)])}
-    if wrong := [name for name in sorted(tables) if name not in LISTS or not isinstance(tables[name], list)]:
-        return [], {}, {}, [], [["btrc.toml", 0, 0, "E0144",
-                                 f"invalid btrc.toml: '{wrong[0]}' isn't one of its tables, "
-                                 + "which are " + ", ".join([f"[{name}]" for name in TABLES]
-                                                            + [f"[[{name}]]" for name in LISTS])]]
-    raw_bs, raw_pm = tables.get("native.bindings", []), tables.get("platform.modules", [])
     active, diags, names, own, absent_pm = [], [], {}, set(), []
-    for e in raw_bs:
-        if (err := _valid_entry(e, surf)) is not None:
-            diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
-        elif not e.get("os") or host_os in e.get("os", ()):
-            active.append(_entry_on(e, host_os))
+    for e in data.get("native", {}).get("bindings", ()):
+        diags += [["btrc.toml", 0, 0, "E0144", f"'{e.get('module')}' has '{each}' in '{k}' and again in 'on.{system}'"]
+                  for system, more in e.get("on", {}).items() for k, part in more.items()
+                  for each in sorted(_names(part) & _names(e.get(k, ())))]
+        if host_os in (e.get("os") or [host_os]):
+            active.append(entry_on(e, host_os))
     root_res = Path(root).resolve()
-    for pm in raw_pm:
+    for pm in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
-        files = pm.get("modules", [pm.get("file")]) if isinstance(pm, dict) else None
-        if (not files or not isinstance(files, list) or not isinstance(systems := pm.get("os"), list) or not systems
-                or set(pm) not in ({"os", "modules"}, {"os", "module", "file"})
-                or not all(isinstance(each, str) for each in (*files, *systems, pm.get("module", "")))):
+        files, systems = pm.get("modules", [pm.get("file")]), pm["os"]
+        if not files or not systems or set(pm) not in ({"os", "modules"}, {"os", "module", "file"}):
             diags.append(["btrc.toml", 0, 0, "E0144",
                           "invalid btrc.toml: [[platform.modules]] needs 'os' and "
                           "'modules' string lists, or 'os', a 'module' name and its 'file'"])
@@ -419,16 +366,18 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
             "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None}
 
 
-def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None):
+def bindings(run, root: str, lock_path: str, lock_d: str | None):
     """Query generator dispatching active `[[native.bindings]]` (eager for root, lazy for deps)."""
     empty = {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
              "absent": [], "names": {}, "diagnostics": []}
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
-    toml_text = run.read(toml_path)
-    pkg_files = ({str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in toml_text else None)
+    [found] = yield [("manifest", root)]
+    data = found["data"]
+    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in data else None
     entries, locks, names, absent_pm, diags = parse_manifest(
-        root, toml_text, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
+        root, data, run.read(lock_path) if lock_d else "", host, surf, pkg_files)
+    diags += found["diagnostics"]
     diags += [["btrc.toml", 0, 0, "E0144", f"invalid platform module name '{name}'"]
               for name in names.values() if name and run.unnamed(name.split(".")) is not None]
     if diags or not entries:

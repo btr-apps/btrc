@@ -1,6 +1,6 @@
-//! Windows platform backend for `Library.Testing` (reports real background thread support and delegates clock to `Library.System.Clock`).
+//! Windows platform backend for `Library.Testing` (reports real background thread support and delegates clock to `Library.Core.Time.Clock`).
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 WIN_WATCH_MAX_SLEEP_MS = 500;
 
@@ -11,7 +11,7 @@ class TestingPlatformBackend {
 		return false;
 	}
 
-	/// Monotonic clock reading in nanoseconds via `Library.System.Clock`.
+	/// Monotonic clock reading in nanoseconds via `Library.Core.Time.Clock`.
 	static i64 monotonicNanos() {
 		return Clock.monotonicNanos();
 	}
@@ -24,7 +24,7 @@ class TestingPlatformBackend {
 	/// Watchdog clock close no-op (no descriptor allocated).
 	@inline @realtime @noThrow @send static void watchClockClose(i32 fd) {}
 
-	/// Sleeps one watchdog poll slice via `Library.System.Clock.waitMillis`.
+	/// Sleeps one watchdog poll slice via `Library.Core.Time.Clock.waitMillis`.
 	@send static u64 watchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {
 		if (sliceMs > 0) {
 			i64 step = Math.min(sliceMs, WIN_WATCH_MAX_SLEEP_MS);

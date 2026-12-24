@@ -11,6 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+import Library.UI.ThemeMath;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 

@@ -154,10 +154,6 @@ const i64 PLACES_END = 3;
 /// wakes the next one as soon as it has a piece, so that one wakes too many at the end and finds nothing.
 ///
 /// A thread that finds no piece looks for a job. The jobs of all queues are done in one order, the lowest score first.
-///
-/// The cycle collector doesn't start while there is work, because the thread that started a loop counts as one that runs
-/// beside the first, and so does each job from the time it is given. The pool's own threads don't count: without work they
-/// change nothing but cells.
 class Pool {
 	private i64 helperCount;
 	private i64 seatCount;
@@ -235,7 +231,6 @@ class Pool {
 		i64 level = Memory.read(self.levels.start, seat);
 		i64 number = seat * LOOP_LEVELS + level;
 		Memory.initialize(self.levels.start, seat, level + 1);
-		Pool.countThreads(1);
 		IError? thrown = null;
 		try {
 			PoolLoop loop = Memory.read(self.loops.start, number);
@@ -251,7 +246,6 @@ class Pool {
 			}
 			thrown = loop.end();
 		} finally {
-			Pool.countThreads(-1);
 			Memory.initialize(self.levels.start, seat, level);
 			if (own < 0) {
 				self.leaveSeat(seat);
@@ -260,11 +254,6 @@ class Pool {
 		if (thrown != null) {
 			throw thrown;
 		}
-	}
-
-	/// Counts threads that run beside the first one, or work that needs one.
-	@inline @noThrow @realtime @send static void countThreads(i64 more) {
-		Memory.atomicFetchAdd(Memory.read(Memory.own<AtomicCell<i64>>(OWN_THREADS), 0), more, i32(MemoryOrder.AcquireRelease));
 	}
 
 	/// The number of a free seat, which is this thread's own from now on, or -1. There is none only if as many threads as
@@ -374,7 +363,6 @@ class Pool {
 		} catch (IError withoutMemory) {
 			return false;
 		}
-		Pool.countThreads(-1);
 		return true;
 	}
 
@@ -514,9 +502,6 @@ class Pool {
 		bool hasRun = Memory.read(self.sources.start, place).runFirst();
 		Memory.initialize(self.busyWith.start, seat, before);
 		self.leave(place);
-		if (hasRun) {
-			Pool.countThreads(-1);
-		}
 		return hasRun;
 	}
 

@@ -228,7 +228,8 @@ void main() {
 # Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
 SECRETS = """import Library.Crypto.{ConstantTime, X509Key};
 import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, TlsWireTable};
-import Library.System.{Clock, File, Terminal};
+import Library.Core.Time.Clock;
+import Library.System.{File, Terminal};
 
 void stay() {
 	Stdio.writeStdout("ready\\n");
