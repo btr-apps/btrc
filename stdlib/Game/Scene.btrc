@@ -1,7 +1,7 @@
 //! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
 //! parent/child transform hierarchy with cycle detection, monotonic revision counters,
 //! and zero-allocation `@realtime` queries and physics integration.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Scene;
 //!
 //! void main() {
@@ -508,11 +508,12 @@ public class Scene {
 			parentXform = self.transforms[pRow];
 			parentRaw = parent.raw;
 		}
+		Transform transform = Transform(parentXform);
 		i64 row = self.entities.length;
 		u64 raw = self.handleToRow.insert(row);
 		EntityId eid = EntityId(raw);
 		self.entities.push(eid);
-		self.transforms.push(Transform(parentXform));
+		self.transforms.push(transform);
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));

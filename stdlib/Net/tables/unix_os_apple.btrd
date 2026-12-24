@@ -1,4 +1,0 @@
-//! Thin Apple POSIX Unix socket hooks dispatch shim (`UnixOsApple`).
-
-@render("file", body = "//! Generated Apple POSIX Unix socket hooks dispatch shim. Do not edit.\n\nimport Library.Net.UnixOsApple;\n\nvoid posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {{ appleConfigureSocketNoSigpipe(fd, allowPeerReset); }}\n@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {{ return appleWriteSocketNoSigpipe(fd, data); }}\n")
-render file;

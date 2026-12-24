@@ -1,24 +1,3 @@
-[[generate]]
-module = "Library.GPU.Formats"
-schema = ["tables/formats.btrd"]
-template = "tables/formats_emit.btrd"
-
-[[generate]]
-module = "Library.GPU.PipelineState"
-schema = ["tables/pipeline_state.btrd"]
-template = "tables/pipeline_state_emit.btrd"
-from-targets = ["metal", "wgsl", "cuda", "spirv", "dxil"]
-
-[[generate]]
-module = "Library.GPU.Commands"
-schema = ["tables/gpu_ops.btrd"]
-template = "tables/gpu_ops_emit.btrd"
-
-[[generate]]
-module = "Library.GPU.ContainerHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"
 os = ["macos", "ios", "ipados"]
@@ -671,6 +650,7 @@ com-calls = [
 	{ name = "D3D12CmdList_setGraphicsRootSig", handle = "ID3D12GraphicsCommandList", slot = 30, c-result = "void", params = [{ name = "sig", role = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }] },
 	{ name = "D3D12CmdList_setComputeRootDescTable", handle = "ID3D12GraphicsCommandList", slot = 31, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "base", role = "value", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE", type = "D3d12GpuHandle" }] },
 	{ name = "D3D12CmdList_setGraphicsRootDescTable", handle = "ID3D12GraphicsCommandList", slot = 32, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "base", role = "value", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE", type = "D3d12GpuHandle" }] },
+	{ name = "D3D12CmdList_setGraphicsRootConstant", handle = "ID3D12GraphicsCommandList", slot = 34, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "value", role = "value", c-type = "UINT", type = "u32" }, { name = "at", role = "value", c-type = "UINT", type = "u32" }] },
 	{ name = "D3D12CmdList_setComputeRootCbv", handle = "ID3D12GraphicsCommandList", slot = 37, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "address", role = "value", c-type = "D3D12_GPU_VIRTUAL_ADDRESS", type = "u64" }] },
 	{ name = "D3D12CmdList_setGraphicsRootCbv", handle = "ID3D12GraphicsCommandList", slot = 38, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "address", role = "value", c-type = "D3D12_GPU_VIRTUAL_ADDRESS", type = "u64" }] },
 	{ name = "D3D12CmdList_iaSetIndexBuffer", handle = "ID3D12GraphicsCommandList", slot = 43, c-result = "void", params = [{ name = "view", role = "handle", handle = "D3d12IndexBufferView", c-type = "const D3D12_INDEX_BUFFER_VIEW *" }] },
@@ -811,7 +791,9 @@ name = "D3d12RootParameter"
 c-type = "D3D12_ROOT_PARAMETER"
 array = true
 fields = [
-	{ name = "ParameterType", type = "u32", c-type = "D3D12_ROOT_PARAMETER_TYPE" }, { name = "DescriptorTable.NumDescriptorRanges", btrc = "tableRangeCount", type = "u32", c-type = "UINT" }, { name = "Descriptor.ShaderRegister", btrc = "rootRegister", type = "u32", c-type = "UINT" }, { name = "Descriptor.RegisterSpace", btrc = "rootSpace", type = "u32", c-type = "UINT" }, { name = "DescriptorTable.pDescriptorRanges", btrc = "tableRanges", kind = "handle", handle = "D3d12DescriptorRangeArray", c-type = "const D3D12_DESCRIPTOR_RANGE *" }, { name = "ShaderVisibility", type = "u32", c-type = "D3D12_SHADER_VISIBILITY" },
+	{ name = "ParameterType", type = "u32", c-type = "D3D12_ROOT_PARAMETER_TYPE" }, { name = "DescriptorTable.NumDescriptorRanges", btrc = "tableRangeCount", type = "u32", c-type = "UINT" }, { name = "Descriptor.ShaderRegister", btrc = "rootRegister", type = "u32", c-type = "UINT" }, { name = "Descriptor.RegisterSpace", btrc = "rootSpace", type = "u32", c-type = "UINT" },
+	{ name = "Constants.ShaderRegister", btrc = "constantsRegister", type = "u32", c-type = "UINT" }, { name = "Constants.RegisterSpace", btrc = "constantsSpace", type = "u32", c-type = "UINT" }, { name = "Constants.Num32BitValues", btrc = "constantsCount", type = "u32", c-type = "UINT" },
+	{ name = "DescriptorTable.pDescriptorRanges", btrc = "tableRanges", kind = "handle", handle = "D3d12DescriptorRangeArray", c-type = "const D3D12_DESCRIPTOR_RANGE *" }, { name = "ShaderVisibility", type = "u32", c-type = "D3D12_SHADER_VISIBILITY" },
 ]
 [[native.bindings.records]]
 name = "D3d12RootSignatureDesc"

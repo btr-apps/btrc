@@ -1,9 +1,0 @@
-//! Thin macOS `PowerBackend` dispatch shim forwarding to `Library.System.PowerMac`.
-
-@render("file",
-	body = "//! Generated macOS PowerBackend dispatch shim. Do not edit.\n\nimport Library.System.PowerMac;\nimport Library.System.PowerTypes;\n\n{@fn}\n")
-render file;
-
-@render("fn",
-	body = "@inline (BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {{\n\treturn queryPlatformPowerState();\n}}")
-render fn;

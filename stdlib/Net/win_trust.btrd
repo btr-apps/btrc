@@ -1,0 +1,16 @@
+//! Package-local Windows certificate convention extending `windows`.
+
+@extends(windows) @reader(c)
+convention win_trust;
+
+@syntax("MIDL_PASS", "__midl")
+syntax pp_false;
+
+@syntax("PASCAL", "__MINGW_EXTENSION")
+syntax bare_ignored;
+
+@map(foreign = "HCRYPTPROV_LEGACY", to = "u64")
+typeMap w_hcryptprov_legacy;
+
+@map(pattern = "^HCERTCHAINENGINE$", name = "WinChainEngine", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "HCERTCHAINENGINE")
+handle win_chain_engine;

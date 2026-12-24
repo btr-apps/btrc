@@ -1,0 +1,429 @@
+//! X509Name: RFC 5280 §4.2.1.10 `NameConstraints`, RFC 5280 §7.1 canonical DN normalization, and RFC 6125 hostname/IP matching.
+
+import Library.Core.Bytes.{Ascii, Hex};
+import Library.Crypto.Asn1;
+import Library.Crypto.X509Oids;
+
+const u8 X509_GN_MAIL_TAG = 0x81;
+const u8 X509_GN_DNS_TAG = 0x82;
+/// X.509 `GeneralName` context-specific tag for `directoryName` (`[4]`).
+public const u8 X509_GN_DIRECTORY_NAME_TAG = 0xA4;
+const u8 X509_GN_IP_TAG = 0x87;
+const u8 X509_NC_PERMITTED_TAG = 0xA0;
+const u8 X509_NC_EXCLUDED_TAG = 0xA1;
+const i64 X509_IPV4_BYTES = 4;
+const i64 X509_IPV6_BYTES = 16;
+const i64 X509_IPV4_CIDR_BYTES = 8;
+const i64 X509_IPV6_CIDR_BYTES = 32;
+
+/// RFC 5280 §4.2.1.10 X.509 `NameConstraints` (DNS, IP, and `directoryName` permitted/excluded subtrees).
+public class X509NameConstraints {
+	/// Permitted DNS name subtrees (empty means unrestricted).
+	public Vector<string> permittedDns;
+	/// Excluded DNS name subtrees.
+	public Vector<string> excludedDns;
+	/// Permitted IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
+	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp;
+	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
+	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp;
+	/// Permitted `directoryName` subtrees in canonical DN form (empty means unrestricted).
+	public Vector<string> permittedDirectoryNames;
+	/// Excluded `directoryName` subtrees in canonical DN form.
+	public Vector<string> excludedDirectoryNames;
+	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (a certificate with a SAN of that type is rejected).
+	public Vector<u8> constrainedUnsupportedTags;
+
+	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
+		self.permittedDns = permittedDns;
+		self.excludedDns = excludedDns;
+		self.permittedIp = permittedIp;
+		self.excludedIp = excludedIp;
+		self.permittedDirectoryNames = permittedDirectoryNames;
+		self.excludedDirectoryNames = excludedDirectoryNames;
+		self.constrainedUnsupportedTags = constrainedUnsupportedTags;
+	}
+
+	/// How many constraints there are that a name can be held against.
+	i64 length { get => self.permittedDns.length + self.excludedDns.length + self.permittedIp.length + self.excludedIp.length + self.permittedDirectoryNames.length + self.excludedDirectoryNames.length; }
+
+	private static string stripTrailingDot(string s) {
+		string out = s.toLowerAscii();
+		if (out.endsWith(".")) {
+			out = out.slice(0, out.length - 1);
+		}
+		return out;
+	}
+
+	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
+	public static void validateContiguousCidrMask(MemoryRange<u8> mask) {
+		bool sawZero = false;
+		for (i64 i = 0; i < mask.length; i += 1) {
+			u8 b = mask[i];
+			for (i64 bit = 7; bit >= 0; bit -= 1) {
+				bool isOne = ((b >> u32(bit)) & 1) != 0;
+				if (isOne) {
+					if (sawZero) {
+						throw FormatError("non-contiguous IP CIDR mask in X.509 NameConstraints");
+					}
+				} else {
+					sawZero = true;
+				}
+			}
+		}
+	}
+
+	/// RFC 5280 §4.2.1.10 DNS subtree match (`"example.com"` matches exact and subdomains; `".example.com"` matches subdomains only; trailing dots normalized).
+	public static bool dnsMatchesSubtree(string dnsName, string constraint) {
+		string name = X509NameConstraints.stripTrailingDot(dnsName);
+		string pat = X509NameConstraints.stripTrailingDot(constraint);
+		if (pat.isEmpty) {
+			return true;
+		}
+		if (name.isEmpty) {
+			return false;
+		}
+		if (pat.startsWith(".")) {
+			return name.length > pat.length && name.endsWith(pat);
+		}
+		if (name == pat) {
+			return true;
+		}
+		if (name.length > pat.length + 1 && name.endsWith(pat)) {
+			return name.byteAt(name.length - pat.length - 1) == '.';
+		}
+		return false;
+	}
+
+	/// Returns `true` if a wildcard DNS SAN (e.g. `*.example.com`) overlaps an excluded DNS constraint (e.g. `secret.example.com` or `.sub.example.com`).
+	private static bool dnsWildcardOverlapsExcluded(string dnsName, string excludedConstraint) {
+		string name = X509NameConstraints.stripTrailingDot(dnsName);
+		if (!name.startsWith("*.")) {
+			return false;
+		}
+		string ex = X509NameConstraints.stripTrailingDot(excludedConstraint);
+		if (ex.isEmpty) {
+			return true;
+		}
+		if (ex.startsWith(".")) {
+			ex = ex.slice(1, ex.length);
+		}
+		string base = name.slice(2, name.length);
+		if (base.isEmpty || ex.isEmpty) {
+			return true;
+		}
+		return ex == base || (ex.length > base.length + 1 && ex.endsWith(base) && ex.byteAt(ex.length - base.length - 1) == '.');
+	}
+
+	/// RFC 5280 §4.2.1.10 IP CIDR subtree match (`(ip & mask) == (net & mask)` for matching address family).
+	public static bool ipMatchesSubtree(MemoryRange<u8> ipBytes, MemoryRange<u8> netBytes, MemoryRange<u8> maskBytes) {
+		if (ipBytes.length != netBytes.length || ipBytes.length != maskBytes.length) {
+			return false;
+		}
+		for (i64 i = 0; i < ipBytes.length; i += 1) {
+			if ((ipBytes[i] & maskBytes[i]) != (netBytes[i] & maskBytes[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Checks whether `dnsName` satisfies DNS name constraints (rejecting wildcard SANs overlapping any excluded subtree).
+	public bool allowsDns(string dnsName) {
+		for ex in self.excludedDns {
+			if (X509NameConstraints.dnsMatchesSubtree(dnsName, ex) || X509NameConstraints.dnsWildcardOverlapsExcluded(dnsName, ex)) {
+				return false;
+			}
+		}
+		if (!self.permittedDns.isEmpty) {
+			bool matched = false;
+			for pm in self.permittedDns {
+				if (X509NameConstraints.dnsMatchesSubtree(dnsName, pm)) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies IP name constraints.
+	public bool allowsIp(MemoryRange<u8> ipBytes) {
+		for ex in self.excludedIp {
+			var (net, mask) = ex;
+			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
+				return false;
+			}
+		}
+		if (!self.permittedIp.isEmpty) {
+			bool matched = false;
+			for pm in self.permittedIp {
+				var (net, mask) = pm;
+				if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Whether `canonicalName` satisfies the `directoryName` constraints. Each RDN of a canonical DN is length-prefixed,
+	/// so a constraint's RDNs start `canonicalName` exactly when its string does.
+	public bool allowsDirectoryName(string canonicalName) {
+		for ex in self.excludedDirectoryNames {
+			if (canonicalName.startsWith(ex)) {
+				return false;
+			}
+		}
+		if (self.permittedDirectoryNames.isEmpty) {
+			return true;
+		}
+		for pm in self.permittedDirectoryNames {
+			if (canonicalName.startsWith(pm)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
+		Vector<Asn1Element> subtrees = seq.children();
+		if (subtrees.isEmpty) {
+			throw FormatError("empty GeneralSubtrees in NameConstraints");
+		}
+		for sub in subtrees {
+			sub.expectTag(ASN1_TAG_SEQUENCE);
+			Vector<Asn1Element> parts = sub.children();
+			if (parts.isEmpty) {
+				throw FormatError("empty GeneralSubtree in NameConstraints");
+			}
+			if (parts.length > 1) {
+				throw FormatError("unsupported minimum/maximum bounds in NameConstraints GeneralSubtree");
+			}
+			Asn1Element gn = parts[0];
+			if (gn.tag == X509_GN_DNS_TAG) {
+				dnsOut.push(gn.asIa5Text().toLowerAscii());
+			} else if (gn.tag == X509_GN_IP_TAG) {
+				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
+					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
+					X509NameConstraints.validateContiguousCidrMask(mask4);
+					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), mask4));
+				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
+					MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
+					X509NameConstraints.validateContiguousCidrMask(mask6);
+					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), mask6));
+				} else {
+					throw FormatError("invalid IP CIDR length in NameConstraints");
+				}
+			} else if (gn.tag == X509_GN_DIRECTORY_NAME_TAG) {
+				dirOut.push(X509DistinguishedName.ofGeneralName(gn).canonical);
+			} else if (!unsupportedTags.contains(gn.tag)) {
+				unsupportedTags.push(gn.tag);
+			}
+		}
+	}
+
+	/// Strictly parses an X.509 `NameConstraints` extension value (`2.5.29.30`).
+	public static X509NameConstraints parseDer(MemoryRange<u8> extVal) {
+		Asn1Element seq = Asn1.parseExact(extVal);
+		seq.expectTag(ASN1_TAG_SEQUENCE);
+		Vector<Asn1Element> parts = seq.children();
+		if (parts.isEmpty) {
+			throw FormatError("empty NameConstraints extension");
+		}
+		Vector<string> permDns = Vector<string>();
+		Vector<string> exclDns = Vector<string>();
+		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<string> permDir = Vector<string>();
+		Vector<string> exclDir = Vector<string>();
+		Vector<u8> unsupportedTags = Vector<u8>();
+		bool sawPerm = false;
+		bool sawExcl = false;
+		for item in parts {
+			if (item.tag == X509_NC_PERMITTED_TAG) {
+				if (sawPerm || sawExcl) {
+					throw FormatError("duplicate or out-of-order permittedSubtrees in NameConstraints");
+				}
+				sawPerm = true;
+				X509NameConstraints.parseSubtrees(item, permDns, permIp, permDir, unsupportedTags);
+			} else if (item.tag == X509_NC_EXCLUDED_TAG) {
+				if (sawExcl) {
+					throw FormatError("duplicate excludedSubtrees in NameConstraints");
+				}
+				sawExcl = true;
+				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, exclDir, unsupportedTags);
+			} else {
+				throw FormatError("unexpected tag in NameConstraints");
+			}
+		}
+		return X509NameConstraints(permDns, exclDns, permIp, exclIp, permDir, exclDir, unsupportedTags);
+	}
+}
+
+/// A certificate's issuer or subject: an X.501 `Name` in the form in which RFC 5280 §7.1 compares two of them.
+class X509DistinguishedName {
+	/// The name as text that is the same exactly for names that are equal. Every part has its length before it, so no value can look like the
+	/// start of another attribute.
+	string canonical;
+	/// The last common name, or `""`.
+	string commonName = "";
+	/// Whether there is an `emailAddress` in it.
+	bool hasMailAddress = false;
+
+	/// Reads the `Name` in `name`.
+	X509DistinguishedName(Asn1Element name) {
+		name.expectTag(ASN1_TAG_SEQUENCE);
+		StringBuilder canonical = StringBuilder(64);
+		string commonName = "";
+		bool hasMail = false;
+		for relative in name.children() {
+			relative.expectTag(ASN1_TAG_SET);
+			Vector<string> attributes = Vector<string>();
+			for attribute in relative.children() {
+				attribute.expectTag(ASN1_TAG_SEQUENCE);
+				Vector<Asn1Element> pair = attribute.children();
+				if (pair.length != 2) {
+					throw FormatError("malformed X.509 AttributeTypeAndValue");
+				}
+				string kind = pair[0].asOidString();
+				hasMail = hasMail || kind == oidEmailAddress();
+				string value = "";
+				if (pair[1].isText) {
+					string text = pair[1].asTextString();
+					if (kind == oidCommonName()) {
+						commonName = text;
+					}
+					string folded = X509DistinguishedName.normalized(text);
+					value = f"s:{folded.length}:{folded}";
+				} else {
+					string hex = Hex.encode(pair[1].content);
+					value = f"b:{pair[1].tag}:{hex.length}:{hex}";
+				}
+				attributes.push(f"{kind.length}:{kind}={value}");
+			}
+			attributes.sort();
+			canonical.append(f"[{attributes.length}:");
+			for entry in attributes {
+				canonical.append(f"{entry.length}:{entry};");
+			}
+			canonical.appendByte(']');
+		}
+		self.canonical = canonical.toString();
+		self.commonName = commonName;
+		self.hasMailAddress = hasMail;
+	}
+
+	/// Reads a `GeneralName` that is a `directoryName` (`[4] EXPLICIT Name`).
+	static X509DistinguishedName ofGeneralName(Asn1Element name) {
+		Vector<Asn1Element> names = name.children();
+		if (names.length != 1) {
+			throw FormatError("malformed X.509 directoryName GeneralName");
+		}
+		return X509DistinguishedName(names[0]);
+	}
+
+	/// `raw` in small letters, with the space around it gone and any inside it made one blank.
+	private static string normalized(string raw) {
+		string trimmed = raw.trim().toLowerAscii();
+		StringBuilder out = StringBuilder(trimmed.length);
+		bool afterSpace = false;
+		for (i64 i = 0; i < trimmed.length; i += 1) {
+			u8 character = trimmed.byteAt(i);
+			bool space = Ascii.isSpace(character);
+			if (!space || !afterSpace) {
+				out.appendByte(space ? ' ' : character);
+			}
+			afterSpace = space;
+		}
+		return out.toString();
+	}
+}
+
+/// Whom a certificate has to be for: a DNS name, or an IP address as its 4 or 16 bytes in network order. An address written out as text is
+/// no DNS name and matches nothing.
+public enum X509Host { Dns(string name), Ip(MemoryRange<u8> address) }
+
+/// `host` as an error shows it.
+string x509HostText(X509Host host) {
+	switch (host) {
+		case X509Host.Dns(name):
+			return name;
+		case X509Host.Ip(address):
+			return address.length == X509_IPV4_BYTES ? f"{address[0]}.{address[1]}.{address[2]}.{address[3]}" : f"IP address {Hex.encode(address)}";
+	}
+}
+
+/// Compares DNS names as certificates hold them.
+class X509NameUtil {
+	/// Returns `true` when `name` has non-empty dot-separated DNS labels (rejects leading `.`, trailing `.`, and empty `..` labels).
+	private static bool hasValidDnsLabels(string name) {
+		if (name.isEmpty || name.startsWith(".") || name.endsWith(".")) {
+			return false;
+		}
+		bool prevDot = false;
+		for (i64 i = 0; i < name.length; i += 1) {
+			u8 ch = name.byteAt(i);
+			if (ch == '.') {
+				if (prevDot) {
+					return false;
+				}
+				prevDot = true;
+			} else {
+				prevDot = false;
+			}
+		}
+		return true;
+	}
+
+	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL, `*`, leading/trailing dots, and empty `..` labels).
+	static bool matchDnsPattern(string pattern, string hostname) {
+		string p = pattern.toLowerAscii();
+		string h = hostname.toLowerAscii();
+		if (p.endsWith(".")) {
+			p = p.slice(0, p.length - 1);
+		}
+		if (h.endsWith(".")) {
+			h = h.slice(0, h.length - 1);
+		}
+		if (!X509NameUtil.hasValidDnsLabels(p) || !X509NameUtil.hasValidDnsLabels(h)) {
+			return false;
+		}
+		for (i64 i = 0; i < h.length; i += 1) {
+			u8 ch = h.byteAt(i);
+			if (ch == 0 || ch == '*') {
+				return false;
+			}
+		}
+		if (!p.contains("*")) {
+			return p == h;
+		}
+		if (!p.startsWith("*.")) {
+			return false;
+		}
+		string suffix = p.slice(1, p.length);
+		if (suffix.contains("*")) {
+			return false;
+		}
+		i64 suffixDotCount = 0;
+		for (i64 i = 0; i < suffix.length; i += 1) {
+			if (suffix.byteAt(i) == '.') {
+				suffixDotCount += 1;
+			}
+		}
+		if (suffixDotCount < 2) {
+			return false;
+		}
+		i64 firstDot = h.indexOf(".");
+		if (firstDot <= 0) {
+			return false;
+		}
+		return h.slice(firstDot, h.length) == suffix;
+	}
+}

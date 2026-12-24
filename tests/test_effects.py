@@ -4,9 +4,9 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_effects.py
 """
 
-import subprocess
 import unittest
 
+from test_build import run_program
 from test_language import Case
 
 
@@ -17,7 +17,7 @@ class Effects(Case):
         workspace = self.program(lines, before, corpus, modules)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
-        proc = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10)
+        proc = run_program(result.executable)
         return workspace, proc
 
     def test_valid_effects_and_contextual_words(self):
@@ -186,6 +186,13 @@ class Effects(Case):
             "Console.print(i64(1));",
             before="interface IFast { @realtime i64 f(); }\n"
                    "class Slow implements IFast { public i64 f() { return 1; } }\n\n",
+            corpus="Gallery")
+        # E0137: what forbids the same as @realtime isn't realtime code.
+        self.reports(
+            "Program.btrc:2:7: error E0137: 'f' must be '@realtime', as in 'IFast'",
+            "Console.print(i64(1));",
+            before="interface IFast { @realtime i64 f(); }\n"
+                   "class Slow implements IFast { @noThrow @alloc(none) @ui public i64 f() { return 1; } }\n\n",
             corpus="Gallery")
         self.reports(
             "Program.btrc:3:7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'",

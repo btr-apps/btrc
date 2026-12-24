@@ -76,6 +76,8 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	i64 dispatches;
 	i64 copies;
 	i64 barriers;
+	i64 lastTicket = 0;
+	i64 timesSubmitted = 0;
 
 	GpuCommandBuffer(Vector<GpuCommand> ops, PassDescList passDescs, MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops = ops;
@@ -98,6 +100,17 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 
 	/// Diagnostic label assigned when this command buffer was created.
 	@inline @realtime public string label { get => self.nameLabel; }
+
+	/// The queue's ticket of the latest submission since this was recorded, or 0.
+	@inline @realtime public i64 submittedTicket { get => self.lastTicket; }
+
+	/// How often this has been submitted since it was recorded.
+	@inline @realtime public i64 submissionCount { get => self.timesSubmitted; }
+
+	@realtime void markSubmitted(i64 ticket) {
+		self.lastTicket = ticket;
+		self.timesSubmitted += 1;
+	}
 
 	/// Number of recorded commands in this command buffer.
 	@inline @realtime @range(min = 0) public i64 length { get => self.ops.length; }
@@ -180,6 +193,8 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		self.dispatches = dispatches;
 		self.copies = copies;
 		self.barriers = barriers;
+		self.lastTicket = 0;
+		self.timesSubmitted = 0;
 	}
 }
 

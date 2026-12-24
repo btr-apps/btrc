@@ -28,6 +28,10 @@ def _write_cache(cache: Path, data: bytes) -> None:
     os.replace(tmp, cache)
 
 
+NOTHING = {"definition": "", "includes": [], "uses": [], "needs": {},  # what a check has without code
+           "forward": {"sections": {}, "includes": [], "uses": [], "needs": {}}}
+
+
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
     parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
@@ -331,9 +335,7 @@ class Declarations:
             return first + (table[token] if table else token)
 
         for token, message in interface.pop("errors"):
-            item = [*location(self.source, starts[at(token)]), "E0122", message]
-            if item not in self.diagnostics:
-                self.diagnostics.append(item)
+            self.report(at(token), "E0122", message)
         names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         declarations.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
@@ -359,17 +361,14 @@ class Declarations:
                 generics.append([name, category])
             else:
                 self.again(name, label, at(token))
-        if raw_cons := interface.pop("constraints", None):
-            owner_gens = {g for g, _ in (outer["declares"]["generics"] if outer else ())}
-            kept = []
-            for tn, cn, tok in raw_cons:
-                if tn in owner_gens:
-                    kept.append([tn, cn])
-                else:
-                    self.diagnostics.append([*location(self.source, starts[at(tok)]), "E0122",
-                                             f"'{tn}' isn't a type parameter of '{word or label}'"])
-            if kept:
-                interface["constraints"] = kept
+        constraints, kept = interface.pop("constraints", None) or (), []
+        for name, category, token in constraints:
+            if outer and any(name == known for known, _ in outer["declares"]["generics"]):
+                kept.append([name, category])
+            else:
+                self.report(at(token), "E0122", f"'{name}' isn't a type parameter of '{word or label}'")
+        if kept:
+            interface["constraints"] = kept
         layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
         interface["fields"], interface["generics"] = fields, generics
         contracts = {token: self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
@@ -380,9 +379,13 @@ class Declarations:
                                   "owner": owner, "tokens": table, **({"contracts": contracts} if contracts else {})})
         return self.declarations[-1]
 
+    def report(self, token: int, code: str, message: str) -> None:
+        item = [*location(self.source, self.tokens.starts[token]), code, message]
+        if item not in self.diagnostics:
+            self.diagnostics.append(item)
+
     def again(self, name: str, inside: str, token: int) -> None:
-        where = location(self.source, self.tokens.starts[token])
-        self.diagnostics.append([*where, "E0111", f"'{name}' is already declared in '{inside}'"])
+        self.report(token, "E0111", f"'{name}' is already declared in '{inside}'")
 
 
 def numbers(node: list, found: set[int]) -> set[int]:
@@ -448,24 +451,20 @@ def check(job: dict) -> bytes:
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
         extra = {"effects": eff} if eff else {}
+        extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if const_static is not None:
-            extra["static_ok"] = const_static[0]
-            if const_static[1]:
-                extra["const_refs"] = const_static[1]
+            extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
-            return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
-                           "diagnostics": [], **extra})
+            return encode({**NOTHING, "diagnostics": [], **extra})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
-        definition, forward, needs, entries = writer.declaration(checked)
+        definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
             owner_type = checker.types[checker.owner]
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        if entries:
-            extra["entries"] = entries
+        extra |= {"entries": runs} if runs else {}
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),

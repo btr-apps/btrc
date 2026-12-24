@@ -23,15 +23,10 @@ public class HandleTable<T> {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
-		self.freeSlots = Vector<i64>();
-		Storage<T?> vals = capacity == 0 ? Storage<T?>(0) : Storage.filled<T?>(capacity, null);
-		Storage<u32> gens = Storage<u32>(capacity);
-		gens.count = capacity;
-		Storage<bool> alv = Storage<bool>(capacity);
-		alv.count = capacity;
-		self.values = vals;
-		self.generations = gens;
-		self.alive = alv;
+		self.freeSlots = Vector<i64>(capacity);
+		self.values = Storage.filled<T?>(capacity, null);
+		self.generations = Storage.zeroed<u32>(capacity);
+		self.alive = Storage.zeroed<bool>(capacity);
 	}
 
 	/// Number of live handles currently stored.
@@ -143,8 +138,8 @@ public class HandleTable<T> {
 			nextGen = 1;
 		}
 		Memory.write(self.generations.start, slot, nextGen);
-		self.freeSlots.push(slot);
 		self.liveCount -= 1;
+		self.freeSlots.push(slot);
 		return old;
 	}
 
@@ -173,17 +168,17 @@ public class HandleTable<T> {
 
 	private void grow() {
 		i64 newCap = Math.max(8, self.values.capacity * 2);
+		// There is room for every slot in the list of free ones, so `remove` and `clear` allocate nothing and can't fail.
+		self.freeSlots.reserve(newCap);
 		Storage<T?> nextVals = Storage.filled<T?>(newCap, null);
-		Storage<u32> nextGens = Storage<u32>(newCap);
-		nextGens.count = newCap;
-		Storage<bool> nextAlive = Storage<bool>(newCap);
-		nextAlive.count = newCap;
-		for (i64 i = 0; i < self.slotCount; i += 1) {
-			Memory.write(nextGens.start, i, Memory.read(self.generations.start, i));
-			Memory.write(nextAlive.start, i, Memory.read(self.alive.start, i));
+		Storage<u32> nextGens = Storage.zeroed<u32>(newCap);
+		Storage<bool> nextAlive = Storage.zeroed<bool>(newCap);
+		if (self.slotCount > 0) {
+			Memory.move(nextGens.start, self.generations.start, self.slotCount);
+			Memory.move(nextAlive.start, self.alive.start, self.slotCount);
+			Memory.move(nextVals.start, self.values.start, self.slotCount);
+			self.values.count = 0;
 		}
-		Memory.move(nextVals.start, self.values.start, self.slotCount);
-		self.values.count = 0;
 		self.values = nextVals;
 		self.generations = nextGens;
 		self.alive = nextAlive;

@@ -160,8 +160,7 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
     return checks
 
 
-def report(named: list[str]) -> str:
-    checks = measured()
+def report(checks: dict, named: list[str]) -> str:
     rows = [f"{'check':<44}{'limit':>7}{'today':>7}"]
     rows += [f"{name:<44}{limit:>7}{now:>7}{'   OVER' if now > limit else ''}"
              for name, (now, limit, _) in checks.items() if now > limit or not name.startswith("file ")]
@@ -178,4 +177,6 @@ class Limits(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    print(report(sys.argv[1:]))
+    today = measured()
+    print(report(today, sys.argv[1:]))
+    sys.exit(any(now > limit for now, limit, _ in today.values()))

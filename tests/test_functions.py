@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import subprocess
 import unittest
 
-from test_build import Workspace
+from test_build import Workspace, run_program
 from test_language import Case
 
 
@@ -447,7 +446,7 @@ class VectorFunctionalAndInline(FunctionCase):
         )
         res = ws.build()
         self.assertEqual(res.diagnostics, [])
-        out = subprocess.run([str(res.executable)], capture_output=True, text=True, check=True, timeout=10)
+        out = run_program(res.executable, check=True)
         self.assertEqual(out.stdout.splitlines(), ["15", "12", "7"])
 
     def test_incremental_nothrow_toggle_and_parallel_determinism(self):

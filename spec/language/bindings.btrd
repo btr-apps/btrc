@@ -264,6 +264,10 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// nothing, also when a later callback has the slot. A thread that calls a `realtime` callback never releases its
 /// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
 /// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
+///
+/// A call from C to one that isn't `realtime` can wait on a thread that the program didn't start: while the program looks
+/// for cycles, until it has found them. That takes up to 25 milliseconds for 100,000 objects that it reaches. So where C
+/// says that a callback must not block, the callback should only pass on that something happened.
 @extern @effect(allocates) @irreducible("@externCbNew(closure, extRefs, realtime)")
 Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
 

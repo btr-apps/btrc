@@ -1,4 +1,0 @@
-//! Thin Web CSPRNG dispatch shim (`RandomWeb`).
-
-@render("file", body = "//! Generated Web CSPRNG dispatch shim. Do not edit.\n\nimport Library.Crypto.RandomWeb;\n\nvoid fillPlatformRandom(MemoryRange<u8> out) {{ webFillRandom(out); }}\n")
-render file;

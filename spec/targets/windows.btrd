@@ -7,18 +7,27 @@
 	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
+@flags("-Wl,--gc-sections", stage = link, profile = release)
 @flags("-municode", stage = link, profile = live, replace)
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
+@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ NULL, NULL, 0U }} }};")
+helper gpuShaders;
 
 @emit("_aligned_free")
 @include("malloc.h")
 helper freeObj;
 
-@emit("btrc__alloc__",
-	helpers = "static inline void *btrc__alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+@emit("btrc__try_alloc__",
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
-helper alloc;
+helper tryAlloc;
+
+@emit("btrc__nap__", helpers = "static inline void btrc__nap__(void) {{\n\tSleep(1);\n}}")
+@include("windows.h")
+helper nap;
 
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
@@ -46,18 +55,10 @@ helper cpuCountImpl;
 @include("windows.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
 helper liveImpl;
 
-@emit("btrc__allocate__({count}, sizeof({T}), _Alignof({T}))",
-	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__, size_t align__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t total__ = count__ * size__;\n\t{helper.allocations} += 1;\n\tif (total__ == 0) {{\n\t\ttotal__ = align__ > 0 ? align__ : 1;\n\t}}\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tvoid *p__ = _aligned_malloc(total__, use_align__);\n\tif (p__ != NULL) {{\n\t\tmemset(p__, 0, total__);\n\t}}\n\treturn p__;\n}}")
-@include("malloc.h", "stddef.h", "stdint.h", "string.h")
-native Library.Core.Memory.Memory.allocateZeroed;
-
-@emit("_aligned_free({start})") @include("malloc.h")
-native Library.Core.Memory.Memory.free;
-
 // Windows has a program's arguments as UTF-16, and `main` would get them in the code page of the system. An argument
 // with half a surrogate pair, which a file name can have, keeps it as three bytes. Output is what the program wrote:
 // C would write "\r\n" for each "\n".
-@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);",
+@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;",
 	helpers = "static char **btrc__utf8_args__(int count__, wchar_t **args__) {{\n\tchar **out__ = calloc((size_t)count__ + 1, sizeof(char *));\n\tif (out__ == NULL) {{\n\t\tabort();\n\t}}\n\tfor (int i__ = 0; i__ < count__; i__++) {{\n\t\tconst wchar_t *from__ = args__[i__];\n\t\tchar *to__ = malloc(wcslen(from__) * 3 + 1);\n\t\tif (to__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tout__[i__] = to__;\n\t\twhile (*from__ != 0) {{\n\t\t\tuint32_t code__ = *from__++;\n\t\t\tif (code__ >= 0xD800 && code__ < 0xDC00 && *from__ >= 0xDC00 && *from__ < 0xE000) {{\n\t\t\t\tcode__ = 0x10000 + ((code__ - 0xD800) << 10) + (uint32_t)(*from__++ - 0xDC00);\n\t\t\t}}\n\t\t\tint more__ = (code__ >= 0x80) + (code__ >= 0x800) + (code__ >= 0x10000);\n\t\t\t*to__++ = (char)((more__ == 0 ? 0 : (0xFF00 >> (more__ + 1)) & 0xFF) | (int)(code__ >> (6 * more__)));\n\t\t\twhile (more__-- > 0) {{\n\t\t\t\t*to__++ = (char)(0x80 | ((code__ >> (6 * more__)) & 0x3F));\n\t\t\t}}\n\t\t}}\n\t\t*to__ = 0;\n\t}}\n\treturn out__;\n}}")
 @include("fcntl.h", "io.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "wchar.h")
 helper entryStart;

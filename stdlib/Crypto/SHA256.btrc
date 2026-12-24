@@ -5,10 +5,13 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.SHA256Table;
 
+const i64 SHA256_ROUNDS = 64;
+
 /// Streaming FIPS 180-4 SHA-256 hasher with preallocated state and zero-allocation `reset()`.
 public class SHA256 implements IDigest {
 	private MemoryRange<u32> state;
 	private MemoryRange<u8> block;
+	/// The words of a block's schedule, and behind them the constants of the rounds.
 	private MemoryRange<u32> schedule;
 	private Atomic<u64> wipeFence;
 	private i64 blockLen = 0;
@@ -16,9 +19,13 @@ public class SHA256 implements IDigest {
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {
+		MemoryRange<u32> words = MemoryRange.allocate<u32>(2 * SHA256_ROUNDS);
+		for (i64 i = 0; i < SHA256_ROUNDS; i += 1) {
+			words[SHA256_ROUNDS + i] = sha256K(i);
+		}
 		self.state = MemoryRange.allocate<u32>(8);
 		self.block = MemoryRange.allocate<u8>(64);
-		self.schedule = MemoryRange.allocate<u32>(64);
+		self.schedule = words;
 		self.wipeFence = Atomic<u64>(0);
 		self.reset();
 	}
@@ -47,26 +54,32 @@ public class SHA256 implements IDigest {
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.schedule;
+		MemoryRange<u32> state = self.state;
+		if (w.length < 2 * SHA256_ROUNDS || state.length < 8) {
+			throw InvalidArgumentError("SHA256 needs 128 words to work in");
+		}
 		for (i64 i = 0; i < 16; i += 1) {
 			w[i] = CodecOps.readU32BE(src, offset + i * 4);
 		}
-		for (i64 i = 16; i < 64; i += 1) {
-			u32 s0 = Bits.rotr32(w[i - 15], 7) ^ Bits.rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-			u32 s1 = Bits.rotr32(w[i - 2], 17) ^ Bits.rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+		for (i64 i = 16; i < SHA256_ROUNDS; i += 1) {
+			u32 early = w[i - 15];
+			u32 late = w[i - 2];
+			u32 s0 = Bits.rotr32(early, 7) ^ Bits.rotr32(early, 18) ^ (early >> 3);
+			u32 s1 = Bits.rotr32(late, 17) ^ Bits.rotr32(late, 19) ^ (late >> 10);
 			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 		}
-		u32 a = self.state[0];
-		u32 b = self.state[1];
-		u32 c = self.state[2];
-		u32 d = self.state[3];
-		u32 e = self.state[4];
-		u32 f = self.state[5];
-		u32 g = self.state[6];
-		u32 h = self.state[7];
-		for (i64 i = 0; i < 64; i += 1) {
+		u32 a = state[0];
+		u32 b = state[1];
+		u32 c = state[2];
+		u32 d = state[3];
+		u32 e = state[4];
+		u32 f = state[5];
+		u32 g = state[6];
+		u32 h = state[7];
+		for (i64 i = 0; i < SHA256_ROUNDS; i += 1) {
 			u32 bigS1 = Bits.rotr32(e, 6) ^ Bits.rotr32(e, 11) ^ Bits.rotr32(e, 25);
 			u32 ch = (e & f) ^ (~e & g);
-			u32 temp1 = h + bigS1 + ch + sha256K(i) + w[i];
+			u32 temp1 = h + bigS1 + ch + w[SHA256_ROUNDS + i] + w[i];
 			u32 bigS0 = Bits.rotr32(a, 2) ^ Bits.rotr32(a, 13) ^ Bits.rotr32(a, 22);
 			u32 maj = (a & b) ^ (a & c) ^ (b & c);
 			u32 temp2 = bigS0 + maj;
@@ -79,14 +92,14 @@ public class SHA256 implements IDigest {
 			b = a;
 			a = temp1 + temp2;
 		}
-		self.state[0] += a;
-		self.state[1] += b;
-		self.state[2] += c;
-		self.state[3] += d;
-		self.state[4] += e;
-		self.state[5] += f;
-		self.state[6] += g;
-		self.state[7] += h;
+		state[0] += a;
+		state[1] += b;
+		state[2] += c;
+		state[3] += d;
+		state[4] += e;
+		state[5] += f;
+		state[6] += g;
+		state[7] += h;
 	}
 
 	/// Absorbs `data` into the SHA-256 digest state.
