@@ -228,6 +228,39 @@ def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
     }
 
 
+def _generate_directory_name_pki(ossl: str, d: Path) -> dict[str, Path]:
+    """A root and an intermediate whose NameConstraints permit `C=US,O=Acme` and exclude `C=US,O=Acme,OU=Blocked`, with certificates under it."""
+    d.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Path] = {}
+    ca = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
+    leaf = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
+    dns, names = "subjectAltName=DNS:localhost\n", "[inside]\nC=US\nO=Acme\nCN=alt\n[outside]\nC=US\nO=Other\n"
+
+    def issue(name: str, subject: str, ext: str, issuer: str = "") -> None:
+        key, csr, conf, out[name] = d / f"{name}.key", d / f"{name}.csr", d / f"{name}.ext", d / f"{name}.pem"
+        conf.write_text(ext)
+        _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key))
+        _run_ossl(ossl, d, "req", "-new", "-key", str(key), "-subj", subject, "-out", str(csr))
+        signer = ["-CA", str(out[issuer]), "-CAkey", str(d / f"{issuer}.key"), "-CAcreateserial"] if issuer else ["-key", str(key)]
+        _run_ossl(ossl, d, "x509", "-req", "-in", str(csr), *signer, "-sha256", "-days", "365", "-extfile", str(conf), "-out", str(out[name]))
+
+    issue("root", "/CN=Directory Root", ca)
+    issue("ca", "/C=US/O=Acme/CN=Constrained CA", ca + "nameConstraints=critical,permitted;dirName:acme,excluded;dirName:blocked\n"
+          "[acme]\nC=US\nO=Acme\n[blocked]\nC=US\nO=Acme\nOU=Blocked\n", "root")
+    issue("ok", "/C=US/O=Acme/CN=localhost", leaf + dns, "ca")
+    issue("ok_san", "/C=US/O=Acme/CN=localhost", leaf + "subjectAltName=DNS:localhost,dirName:inside\n" + names, "ca")
+    issue("ok_empty", "/", leaf + "subjectAltName=critical,DNS:localhost\n", "ca")
+    issue("bad_value_prefix", "/C=US/O=Acme Evil/CN=localhost", leaf + dns, "ca")
+    issue("bad_parent", "/C=US/CN=localhost", leaf + dns, "ca")
+    issue("bad_excluded", "/C=US/O=Acme/OU=Blocked/CN=localhost", leaf + dns, "ca")
+    issue("bad_san", "/C=US/O=Acme/CN=localhost", leaf + "subjectAltName=DNS:localhost,dirName:outside\n" + names, "ca")
+    issue("bad_sub_ca", "/C=US/O=Other/CN=Sub CA", ca, "ca")
+    issue("under_bad_sub_ca", "/C=US/O=Acme/CN=localhost", leaf + dns, "bad_sub_ca")
+    issue("ok_sub_ca", "/C=US/O=Acme/CN=Sub CA", ca, "ca")
+    issue("under_ok_sub_ca", "/C=US/O=Acme/CN=localhost", leaf + dns, "ok_sub_ca")
+    return out
+
+
 def _hkdf_expand_label_py(hash_cls, secret: bytes, label: bytes, context: bytes, length: int) -> bytes:
     full_label = b"tls13 " + label
     info = struct.pack(">H", length) + bytes([len(full_label)]) + full_label + bytes([len(context)]) + context
@@ -662,6 +695,74 @@ void main() {
 """
         self.assertEqual(self._run(["Library.Core", "Library.System", "Library.Net"], ts_code, env=env_bad), ["FAIL_CLOSED"])
         self.assertEqual(self._run(["Library.Core", "Library.System", "Library.Net"], ts_code, env=env_dir), ["LOADED:2"])
+
+
+    def test_directory_name_constraints_and_distrusted_certificates(self):
+        """Checks RFC 5280 directoryName constraints on every certificate below the constrained CA, and distrust at each chain position."""
+        ossl = _find_openssl3()
+        self.assertIsNotNone(ossl)
+        pki = _generate_directory_name_pki(ossl, Path(self._tmp.name) / "directory_pki")
+        lines = self._run(
+            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+            r"""
+import Library.Crypto.{X509, X509Chain, X509Key};
+import Library.Net.{TlsKeySchedule, TrustStore};
+import Library.System.{Clock, File};
+
+X509Certificate load(string name) {
+	return X509Certificate.parsePem(File.readText(f"{Runtime.arg(1)}/{name}.pem"));
+}
+
+string statusOf(Vector<string> names) {
+	Vector<X509Certificate> chain = Vector<X509Certificate>();
+	for name in names {
+		chain.push(load(name));
+	}
+	X509VerifyStatus status = X509Chain.verify(chain, [load("root")], "localhost", Clock.unixSeconds()).status;
+	return status == X509VerifyStatus.Valid ? "valid" : (status == X509VerifyStatus.NameConstraintsViolation ? "constraint" : "other");
+}
+
+string trustOf(Vector<string> distrusted, bool distrustFirst) {
+	TrustStore store = TrustStore();
+	if (!distrustFirst) {
+		store.addRoot(load("root"));
+	}
+	store.addDistrustedDer("not a certificate".toBytes());
+	for name in distrusted {
+		store.addDistrustedDer(load(name).rawDer);
+	}
+	if (distrustFirst) {
+		store.addRoot(load("root"));
+	}
+	try {
+		store.verifyPeerChain([load("ok").rawDer, load("ca").rawDer], "localhost");
+		return "trusted";
+	} catch (TlsCertificateError e) {
+		return e.verifyStatus == X509VerifyStatus.ExtendedKeyUsageViolation ? "distrusted" : "other";
+	}
+}
+
+void main() {
+	for name in ["ok", "ok_san", "ok_empty", "bad_value_prefix", "bad_parent", "bad_excluded", "bad_san"] {
+		Console.print(f"{name}={statusOf([name, "ca"])}");
+	}
+	Console.print(f"under_ok_sub_ca={statusOf(["under_ok_sub_ca", "ok_sub_ca", "ca"])}");
+	Console.print(f"under_bad_sub_ca={statusOf(["under_bad_sub_ca", "bad_sub_ca", "ca"])}");
+	Console.print(f"none={trustOf(Vector<string>(), false)}");
+	for name in ["ok", "ca", "root"] {
+		Console.print(f"{name}={trustOf([name], false)},{trustOf([name], true)}");
+	}
+}
+""",
+            args=[str(Path(self._tmp.name) / "directory_pki")],
+        )
+        self.assertEqual(sorted(pki), sorted(f.stem for f in (Path(self._tmp.name) / "directory_pki").glob("*.pem")))
+        self.assertEqual(lines, [
+            "ok=valid", "ok_san=valid", "ok_empty=valid",
+            "bad_value_prefix=constraint", "bad_parent=constraint", "bad_excluded=constraint", "bad_san=constraint",
+            "under_ok_sub_ca=valid", "under_bad_sub_ca=constraint",
+            "none=trusted", "ok=distrusted,distrusted", "ca=distrusted,distrusted", "root=distrusted,distrusted",
+        ])
 
 
 if __name__ == "__main__":

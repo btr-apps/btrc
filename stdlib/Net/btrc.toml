@@ -725,7 +725,6 @@ symbols = [
 	"CertOpenSystemStoreW",
 	"CertEnumCertificatesInStore",
 	"CertCloseStore",
-	"CertFreeCertificateContext",
 ]
 
 [native.bindings.overrides.CertOpenSystemStoreW]
@@ -734,7 +733,7 @@ status = "nullWin"
 arg1 = "wide_text"
 
 [native.bindings.overrides.CertEnumCertificatesInStore]
-status = "none"
+status = "nullWin"
 [native.bindings.overrides.CertEnumCertificatesInStore.parameters]
 arg1 = "nullable_consumed"
 
@@ -760,7 +759,7 @@ symbols = [
 	"GetFileAttributesW",
 	"CreateFileW",
 	"ReadFile",
-	"CloseHandle",
+	"GetLastError",
 ]
 
 [native.bindings.overrides.GetEnvironmentVariableW]
@@ -788,6 +787,9 @@ arg1 = "buffer:arg2"
 arg3 = "out"
 arg4 = "nullable"
 
+[native.bindings.overrides.GetLastError]
+status = "none"
+
 [[native.bindings.records]]
 name = "WinSecurityAttributes"
 c-type = "SECURITY_ATTRIBUTES"
@@ -809,7 +811,6 @@ sdk-header = ["windows.h"]
 symbols = [
 	"FindFirstFileW",
 	"FindNextFileW",
-	"FindClose",
 ]
 
 [native.bindings.overrides.FindFirstFileW]

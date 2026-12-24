@@ -375,27 +375,10 @@ public class TlsStream implements ITransport {
 						}
 						X509Certificate? leafCert = null;
 						if (config.verifyCertificates) {
-							ICertificateVerifier? customVer = config.certificateVerifier;
-							if (customVer != null) {
-								leafCert = customVer.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
-							} else {
-								TrustStore? cfgStore = config.trustStore;
-								if (cfgStore != null) {
-									leafCert = cfgStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
-								} else {
-									TrustStore sysStore = TrustStore.system();
-									if (!sysStore.isEmpty) {
-										leafCert = sysStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
-									} else {
-										ICertificateVerifier? osVer = TrustStore.platformVerifier();
-										if (osVer != null) {
-											leafCert = osVer.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
-										} else {
-											leafCert = sysStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
-										}
-									}
-								}
+							if (effectiveServerName.isEmpty) {
+								throw TlsCertificateError("TLS server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch, TlsAlertDescription.BadCertificate);
 							}
+							leafCert = config.peerVerifier().verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
 						} else {
 							leafCert = X509Certificate.parseDer(certMsg.certsDer[0]);
 						}

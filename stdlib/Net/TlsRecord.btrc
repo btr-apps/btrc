@@ -8,7 +8,6 @@ import Library.Crypto.X509Key;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireCodec;
 import Library.Net.TlsWireTable;
-import Library.Net.TlsWireTypes;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
 
@@ -34,7 +33,7 @@ public class TlsConfig {
 	public Vector<TlsNamedGroup> supportedGroups;
 	/// Optional ALPN protocol labels in client preference order.
 	public Vector<string> alpnProtocols;
-	/// Optional explicit `TrustStore` (`null` loads `TrustStore.system()` when `verifyCertificates` is `true`).
+	/// Optional explicit `TrustStore` (`null` uses the OS verifier, or `TrustStore.system()` where the OS has none).
 	public TrustStore? trustStore = null;
 	/// Optional custom `ICertificateVerifier` overriding `trustStore` when non-null.
 	public ICertificateVerifier? certificateVerifier = null;
@@ -54,6 +53,7 @@ public class TlsConfig {
 	public i32 readTimeoutMs = -1;
 	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
 	public i32 writeTimeoutMs = -1;
+	SystemTrustCache systemTrust = SystemTrustCache();
 
 	/// Creates a default RFC 8446 TLS 1.3 client configuration targeting `serverName` (preferring ChaCha20-Poly1305 for software speed).
 	public TlsConfig(string serverName = "") {
@@ -82,6 +82,19 @@ public class TlsConfig {
 		}
 		self.clientCertChainDer = ders;
 		self.clientPrivateKey = X509PrivateKey.parsePem(privateKeyPem);
+	}
+
+	/// The verifier for the server's certificate: `certificateVerifier`, else `trustStore`, else the OS's own trust.
+	ICertificateVerifier peerVerifier() {
+		ICertificateVerifier? custom = self.certificateVerifier;
+		if (custom != null) {
+			return custom;
+		}
+		TrustStore? pinned = self.trustStore;
+		if (pinned != null) {
+			return pinned;
+		}
+		return self.systemTrust.verifier();
 	}
 }
 

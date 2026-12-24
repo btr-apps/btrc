@@ -5,9 +5,9 @@
 render file;
 
 @render("hooks",
-	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return Vector<MemoryRange<u8>>(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return appleDefaultCertVerifier(); }}\nVector<string> osResolveHostIps(string host) {{ return posixResolveHostIps(host); }}\n{@fs_hooks}")
+	body = "Vector<MemoryRange<u8>> osSystemAnchorDers() {{ return Vector<MemoryRange<u8>>(); }}\nVector<MemoryRange<u8>> osDistrustedDers() {{ return Vector<MemoryRange<u8>>(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return appleDefaultCertVerifier(); }}\nVector<string> osResolveHostIps(string host) {{ return posixResolveHostIps(host); }}\n{@fs_hooks}")
 render hooks;
 
 @render("fs_hooks",
-	body = "string? osEnvGet(string name) {{ return posixEnvGet(name); }}\nstring osPathListSep() {{ return posixPathListSep(); }}\nbool osFileExists(string path) {{ return posixFileExists(path); }}\nstring? osReadTextFile(string path) {{ return posixReadTextFile(path); }}\nstring osReadTextFileStrict(string path) {{ return posixReadTextFileStrict(path); }}\nVector<MemoryRange<u8>> osReadCertDirFiles(string dirPath, i64 maxFileBytes) {{ return posixReadCertDirFiles(dirPath, maxFileBytes); }}")
+	body = "string? osEnvGet(string name) {{ return posixEnvGet(name); }}\nstring osPathListSep() {{ return posixPathListSep(); }}\nbool osFileExists(string path) {{ return posixFileExists(path); }}\nVector<string> osCertBundlePaths() {{ return posixCertBundlePaths(); }}\nVector<string> osCertDirPaths() {{ return posixCertDirPaths(); }}\nstring? osReadTextFile(string path) {{ return posixReadTextFile(path); }}\nstring osReadTextFileStrict(string path) {{ return posixReadTextFileStrict(path); }}\nVector<MemoryRange<u8>> osReadCertDirFiles(string dirPath, i64 maxFileBytes) {{ return posixReadCertDirFiles(dirPath, maxFileBytes); }}")
 render fs_hooks;

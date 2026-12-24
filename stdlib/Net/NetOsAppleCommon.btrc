@@ -103,6 +103,9 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 		if (certChainDer.isEmpty) {
 			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
 		}
+		if (requireServerAuth && serverName.isEmpty) {
+			throw TlsCertificateError("server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch, TlsAlertDescription.BadCertificate);
+		}
 		if (!serverName.isEmpty) {
 			MemoryRange<u8> snBytes = serverName.toBytes();
 			for (i64 i = 0; i < snBytes.length; i += 1) {

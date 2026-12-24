@@ -135,10 +135,12 @@ public class TrustStore implements ICertificateVerifier {
 			return TrustStore.loadStrictEnvDir("SSL_CERT_DIR", sslDir);
 		}
 
+		return TrustStore.loadOsStore();
+	}
+
+	private static TrustStore loadOsStore() {
 		TrustStore store = TrustStore();
-		// Standard macOS / BSD / Debian / Fedora / Alpine / NixOS root CA bundle locations.
-		Vector<string> fileCandidates = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"];
-		for path in fileCandidates {
+		for path in osCertBundlePaths() {
 			string? pemText = osReadTextFile(path);
 			if (pemText != null) {
 				try {
@@ -149,35 +151,34 @@ public class TrustStore implements ICertificateVerifier {
 				} catch (IError ignored) {}
 			}
 		}
-		// Merge native OS system anchors (e.g. macOS Security.framework SecTrustCopyAnchorCertificates, Windows CryptoAPI ROOT), deduplicated by DER.
-		Vector<MemoryRange<u8>> osAnchors = osSystemAnchorDers();
-		for anchorDer in osAnchors {
+		// Merge the OS's own anchors (macOS `SecTrustCopyAnchorCertificates`, Windows `ROOT`), deduplicated by DER.
+		for anchorDer in osSystemAnchorDers() {
 			try {
 				store.addRootDer(anchorDer);
 			} catch (IError ignored) {}
 		}
-		if (!store.isEmpty) {
-			return store;
-		}
-		// Android Conscrypt / legacy Android / POSIX hashed cert directories.
-		Vector<string> dirCandidates = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
-		for dirPath in dirCandidates {
-			if (osFileExists(dirPath)) {
-				try {
-					TrustStore.loadCertDir(store, dirPath);
-					if (!store.isEmpty) {
-						return store;
-					}
-				} catch (IError ignored) {}
+		if (store.isEmpty) {
+			for dirPath in osCertDirPaths() {
+				if (osFileExists(dirPath)) {
+					try {
+						TrustStore.loadCertDir(store, dirPath);
+						if (!store.isEmpty) {
+							break;
+						}
+					} catch (IError ignored) {}
+				}
 			}
+		}
+		for der in osDistrustedDers() {
+			store.addDistrustedDer(der);
 		}
 		return store;
 	}
 
-	/// Number of trusted root CA certificates loaded in this store.
+	/// Number of certificates loaded in this store, counting those added by `addDistrustedDer`.
 	@inline @realtime @range(min = 0) public i64 length { get => self.roots.length; }
 
-	/// Whether zero root CAs are currently loaded.
+	/// Whether no certificates are loaded.
 	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
 
 	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDer` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
@@ -198,6 +199,17 @@ public class TrustStore implements ICertificateVerifier {
 	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
 	public void addRootDer(MemoryRange<u8> der) {
 		self.addRoot(X509Certificate.parseDer(der, true));
+	}
+
+	/// Rejects every chain that uses the certificate `der`, whether as leaf, intermediate or root.
+	public void addDistrustedDer(MemoryRange<u8> der) {
+		try {
+			X509Certificate cert = X509Certificate.parseDer(der, true);
+			cert.distrust();
+			self.addRoot(cert);
+		} catch (FormatError ignored) {
+			// A certificate that does not parse here does not parse in a peer's chain either, which rejects that chain.
+		} catch (InvalidKeyError ignored) {} catch (InvalidArgumentError ignored) {}
 	}
 
 	/// Parses and adds all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks from `pemText` as trust anchors.
@@ -284,5 +296,30 @@ public class TrustStore implements ICertificateVerifier {
 			throw TlsCertificateError(res.detail, res.status, TrustStore.alertForVerifyStatus(res.status));
 		}
 		return chain[0];
+	}
+}
+
+/// The OS's own trust for connections whose config names no verifier, parsed once and shared by the connections of one client.
+class SystemTrustCache {
+	private TrustStore? store = null;
+
+	/// The OS verifier where there is one, else the parsed OS store. An active environment override replaces both and is never cached.
+	ICertificateVerifier verifier() {
+		if (TrustStore.hasEnvOverride()) {
+			return TrustStore.system();
+		}
+		ICertificateVerifier? platform = TrustStore.platformVerifier();
+		if (platform != null) {
+			return platform;
+		}
+		TrustStore? known = self.store;
+		if (known != null) {
+			return known;
+		}
+		TrustStore loaded = TrustStore.system();
+		if (!loaded.isEmpty) {
+			self.store = loaded;
+		}
+		return loaded;
 	}
 }

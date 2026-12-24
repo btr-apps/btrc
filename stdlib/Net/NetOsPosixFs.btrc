@@ -1,8 +1,7 @@
-//! NetOsPosixFs: POSIX/Apple/Android filesystem and environment helpers for `TrustStore` and `Dns`.
+//! NetOsPosixFs: POSIX/Apple/Android filesystem and environment helpers for `TrustStore`.
 
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 
 /// Returns environment variable `name` or `null` when unset.
@@ -18,6 +17,16 @@ string posixPathListSep() {
 /// Returns `true` when `path` exists on the filesystem.
 bool posixFileExists(string path) {
 	return File.exists(path);
+}
+
+/// CA bundle files of macOS, BSD, Debian, Fedora, Alpine and NixOS, in the order `TrustStore.system()` tries them.
+Vector<string> posixCertBundlePaths() {
+	return ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"];
+}
+
+/// CA certificate directories of Android and of Linux systems without a bundle file.
+Vector<string> posixCertDirPaths() {
+	return ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
 }
 
 /// Reads UTF-8 text from `path`, returning `null` if missing or unreadable.

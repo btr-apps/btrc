@@ -8,14 +8,20 @@ import Library.Net.RawWinFs;
 import Library.Net.SocketWindows;
 import Library.Net.TlsKeySchedule;
 import Library.System.Error;
+import Library.System.ErrorTable;
 
 const u32 WIN_CERT_CLOSE_STORE_FLAGS = 0;
 const u32 WIN_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
 const u32 WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
 const u32 WIN_FILE_ATTRIBUTE_NORMAL = 0x00000080;
 const u32 WIN_GENERIC_READ = 0x80000000;
-const u32 WIN_FILE_SHARE_READ = 0x00000001;
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` (`0x01 | 0x02 | 0x04`).
+const u32 WIN_FILE_SHARE_ALL = 0x00000007;
 const u32 WIN_OPEN_EXISTING = 3;
+const u32 WIN_ERROR_ENVVAR_NOT_FOUND = 203;
+const i32 WIN_ERROR_NO_MORE_FILES = 18;
+/// `CRYPT_E_NOT_FOUND` (`0x80092004`) as the signed code a `PlatformError` carries.
+const i32 WIN_CRYPT_E_NOT_FOUND = -2146885628;
 const i64 WIN_ENV_INIT_CHARS = 512;
 const i64 WIN_ENV_MAX_CHARS = 32768;
 const i64 WIN_FILE_CHUNK_BYTES = 16384;
@@ -52,35 +58,60 @@ class WinCertStoreGuard {
 	}
 }
 
-/// Extracts DER-encoded trusted root CA certificates from the Windows `ROOT` system certificate store.
-Vector<MemoryRange<u8>> winSystemAnchorDers() {
-	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
-	WinCertStoreGuard? guard = null;
+SystemError winStoreError(PlatformError e, string storeName) {
+	return SystemError(SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code), e.code, e.operation, storeName, SystemError.messageFromPlatform(ErrorPlatform.Win32, e.code));
+}
+
+WinCertStoreGuard winOpenSystemStore(string storeName) {
 	try {
-		CertStore rawStore = CertOpenSystemStoreW(u64(0), utf8ToWideNullTerminated("ROOT"));
-		guard = WinCertStoreGuard(rawStore);
+		return WinCertStoreGuard(CertOpenSystemStoreW(u64(0), utf8ToWideNullTerminated(storeName)));
+	} catch (PlatformError e) {
+		throw winStoreError(e, storeName);
+	}
+}
+
+/// Enumerates all DER-encoded certificates of the Windows CryptoAPI system store `storeName`, throwing when it cannot be read to its end.
+Vector<MemoryRange<u8>> winEnumSystemStoreDers(string storeName) {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	WinCertStoreGuard guard = winOpenSystemStore(storeName);
+	try {
 		CertStore? h = guard.handle();
 		if (h == null) {
-			return out;
+			throw SystemError(SystemErrorKind.Other, 0, "CertEnumCertificatesInStore", storeName, "certificate store is closed");
 		}
-		WinCertContext? cur = CertEnumCertificatesInStore(h, null);
+		WinCertContext? cur = null;
 		try {
-			while (cur != null) {
+			while (true) {
+				WinCertContext? prev = cur;
+				cur = null;
+				cur = CertEnumCertificatesInStore(h, prev);
 				MemoryRange<u8>? der = cur.certEncoded();
 				if (der != null && der.length > 0) {
 					out.push(der);
 				}
-				WinCertContext prev = cur;
-				cur = null;
-				cur = CertEnumCertificatesInStore(h, prev);
+			}
+		} catch (PlatformError e) {
+			// The end of the store is reported as an error too.
+			if (e.code != WIN_CRYPT_E_NOT_FOUND && e.code != WIN_ERROR_NO_MORE_FILES) {
+				throw winStoreError(e, storeName);
 			}
 		} finally {
 			cur?.close();
 		}
-	} catch (IError ignored) {} finally {
-		guard?.close();
+	} finally {
+		guard.close();
 	}
 	return out;
+}
+
+/// DER-encoded trusted root CA certificates of the Windows `ROOT` system store.
+Vector<MemoryRange<u8>> winSystemAnchorDers() {
+	return winEnumSystemStoreDers("ROOT");
+}
+
+/// DER-encoded certificates of the Windows `DISALLOWED` system store, which no chain may use.
+Vector<MemoryRange<u8>> winDistrustedDers() {
+	return winEnumSystemStoreDers("DISALLOWED");
 }
 
 /// Returns `null` on Windows so `TrustStore` verifies chains in pure btrc against the loaded Windows `ROOT` anchors.
@@ -93,7 +124,7 @@ Vector<string> winResolveHostIps(string host) {
 	return windowsResolveHostIps(host);
 }
 
-/// Reads Windows process environment variable `name` via `GetEnvironmentVariableW`, or `null` when unset.
+/// Reads Windows process environment variable `name` via `GetEnvironmentVariableW`, distinguishing unset (`null`) from empty (`""`).
 string? winEnvGet(string name) {
 	MemoryRange<u16> wName = utf8ToWideNullTerminated(name);
 	i64 cap = WIN_ENV_INIT_CHARS;
@@ -101,12 +132,15 @@ string? winEnvGet(string name) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
 		u32 written = GetEnvironmentVariableW(wName, buf);
 		if (written == 0) {
-			return null;
+			if (GetLastError() == WIN_ERROR_ENVVAR_NOT_FOUND) {
+				return null;
+			}
+			return "";
 		}
 		if (i64(written) < cap) {
 			return wideToUtf8(buf.slice(0, i64(written)));
 		}
-		cap = i64(written) + 1;
+		cap = i64(written);
 	}
 	return null;
 }
@@ -123,7 +157,7 @@ bool winFileExists(string path) {
 
 /// Reads raw bytes from `path` via `CreateFileW`/`ReadFile`, capping total size at `maxBytes`.
 MemoryRange<u8> winReadFileBytesStrict(string path, i64 maxBytes) {
-	WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), WIN_GENERIC_READ, WIN_FILE_SHARE_READ, null, WIN_OPEN_EXISTING, WIN_FILE_ATTRIBUTE_NORMAL, null);
+	WinHandle h = CreateFileW(utf8ToWideNullTerminated(path), WIN_GENERIC_READ, WIN_FILE_SHARE_ALL, null, WIN_OPEN_EXISTING, WIN_FILE_ATTRIBUTE_NORMAL, null);
 	try {
 		ByteBuffer out = ByteBuffer(WIN_FILE_CHUNK_BYTES);
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(WIN_FILE_CHUNK_BYTES);
@@ -155,12 +189,12 @@ string? winReadTextFile(string path) {
 	}
 }
 
-/// Reads UTF-8 text from `path`, propagating `SystemError` on failure.
+/// Reads UTF-8 text from `path`, propagating a Win32-mapped `SystemError` on failure.
 string winReadTextFileStrict(string path) {
 	try {
 		return string.fromBytes(winReadFileBytesStrict(path, WIN_MAX_TEXT_FILE_BYTES));
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+		throw SystemError(SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code), e.code, e.operation, path, SystemError.messageFromPlatform(ErrorPlatform.Win32, e.code));
 	}
 }
 
