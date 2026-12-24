@@ -24,7 +24,6 @@ from pathlib import Path
 from btrc import build
 
 TOOL = r"""import Library.System.Directory;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
@@ -101,15 +100,15 @@ void run(string command, string a, string b) {
 	}
 }
 
-string kindName(SystemErrorKind kind) {
+string kindName(ErrorKind kind) {
 	switch (kind) {
-		case SystemErrorKind.NotFound:
+		case ErrorKind.NotFound:
 			return "NotFound";
-		case SystemErrorKind.PermissionDenied:
+		case ErrorKind.PermissionDenied:
 			return "PermissionDenied";
-		case SystemErrorKind.IsDirectory:
+		case ErrorKind.IsDirectory:
 			return "IsDirectory";
-		case SystemErrorKind.InvalidPath:
+		case ErrorKind.InvalidPath:
 			return "InvalidPath";
 		default:
 			return f"of kind {i32(kind)}";
@@ -120,7 +119,7 @@ i32 main() {
 	Vector<string> args = Runtime.args();
 	try {
 		run(args[1], args[2], args.length > 3 ? args[3] : "");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print(f"error {kindName(e.kind)}{args[1] == "walk" ? " " + e.path : ""}");
 		return 2;
 	} catch (OutOfMemory e) {

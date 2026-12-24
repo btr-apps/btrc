@@ -1,0 +1,11 @@
+//! What an error number means in a browser.
+
+import Library.Core.Error;
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.String;
+
+/// What `code` means on the system that the program is built for. WASI numbers its errors in its own way (EINTR is 27), and nothing on
+/// the web gives such a number to a program, so none has a meaning here.
+@realtime public ErrorFacts hostErrorFacts(i32 code) {
+	return ErrorFacts(ErrorKind.Other, "UNKNOWN", "system error");
+}

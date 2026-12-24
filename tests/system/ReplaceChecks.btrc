@@ -13,7 +13,7 @@ public void checkReplacing(Checks check, string own, string top) {
 	try {
 		i32 bad = replaceWhileRead(own, path, Path.join(top, "stop"), READERS);
 		check.that(bad == 0, f"{bad} of {READERS} readers found something else than one whole content");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		check.that(false, f"replacing a file while others read it: {e.message()}");
 	}
 }

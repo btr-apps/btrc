@@ -55,7 +55,6 @@ import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.Path;
@@ -254,7 +253,6 @@ import Library.System.AppDirs;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.PlatformTable;
@@ -270,8 +268,8 @@ import Library.System.WorkScheduler;
 bool isUnsupported(Function<void()> action) {
 	try {
 		action();
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.Unsupported;
 	}
 	return false;
 }
@@ -319,8 +317,8 @@ void main() {
 	bool envSetUnsupported = false;
 	try {
 		Env.set("BTRC_WEB_KEY", "ok");
-	} catch (SystemError e) {
-		envSetUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		envSetUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool envBadName = false;
 	try {
@@ -336,26 +334,26 @@ void main() {
 		File f = File.openRead("demo.txt");
 		f.close();
 		fileUnsupported = false;
-	} catch (SystemError e) {
-		fileUnsupported = fileUnsupported && e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		fileUnsupported = fileUnsupported && e.kind == ErrorKind.Unsupported;
 	}
 	bool dirUnsupported = false;
 	try {
 		Directory.list("/");
-	} catch (SystemError e) {
-		dirUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		dirUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool procUnsupported = false;
 	try {
 		Process.run("echo");
-	} catch (SystemError e) {
-		procUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		procUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool exeUnsupported = false;
 	try {
 		Process.executablePath();
-	} catch (SystemError e) {
-		exeUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		exeUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 	bool shellWordsOk = ShellWords.quote("a b") == "'a b'";
 
@@ -363,8 +361,8 @@ void main() {
 	try {
 		MappedFile mf = MappedFile.openReadOnly("demo.bin");
 		mf.close();
-	} catch (SystemError e) {
-		mmapUnsupported = e.kind == SystemErrorKind.Unsupported;
+	} catch (PlatformError e) {
+		mmapUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
@@ -493,8 +491,8 @@ void main() {
 		try {
 			MappedFile bad = MappedFile.openReadOnly(dir);
 			bad.close();
-		} catch (SystemError e) {
-			dirErrOk = e.kind == SystemErrorKind.IsDirectory;
+		} catch (PlatformError e) {
+			dirErrOk = e.kind == ErrorKind.IsDirectory;
 		}
 
 		Console.print(f"{lenOk}:{byteOk}:{sliceOk}:{copyOk}:{oobOk}:{negCountOk}:{emptyOk}:{dirErrOk}");

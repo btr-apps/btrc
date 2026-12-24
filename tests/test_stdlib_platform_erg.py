@@ -151,7 +151,6 @@ void main() {
             sub.mkdir()
             sub_real = str(sub.resolve())
             lines = self._run(["Library.Core", "Library.System"], f"""
-import Library.System.Error;
 import Library.System.Process;
 
 void main() {{
@@ -190,26 +189,26 @@ void main() {{
 	ProcessOutput earlyExit = Process.run("/bin/sh", ["-c", "exit 0"], null, null, bigIn);
 	Console.print(earlyExit.isSuccess);
 
-	// 8. timeoutMs succeeds when fast, throws SystemError(TimedOut) when exceeded (even with large unread stdinData!), and rejects < 0
+	// 8. timeoutMs succeeds when fast, throws PlatformError(TimedOut) when exceeded (even with large unread stdinData!), and rejects < 0
 	ProcessOutput fastOk = Process.run("/bin/sh", ["-c", "printf 'fast'"], null, null, null, 2000);
 	bool timedOutOk = false;
 	try {{
 		Process.run("sleep", ["5"], null, null, null, 80);
-	}} catch (SystemError e) {{
-		timedOutOk = e.kind == SystemErrorKind.TimedOut;
+	}} catch (PlatformError e) {{
+		timedOutOk = e.kind == ErrorKind.TimedOut;
 	}}
 	bool bigStdinTimedOutOk = false;
 	try {{
 		Process.run("sleep", ["5"], null, null, bigIn, 80);
-	}} catch (SystemError e) {{
-		bigStdinTimedOutOk = e.kind == SystemErrorKind.TimedOut;
+	}} catch (PlatformError e) {{
+		bigStdinTimedOutOk = e.kind == ErrorKind.TimedOut;
 	}}
 	// Grandchild holding stdio open in background must be killed promptly with the process group (no 30s hang!)
 	bool grandchildTimedOutOk = false;
 	try {{
 		Process.run("/bin/sh", ["-c", "sleep 30 & sleep 30"], null, null, null, 80);
-	}} catch (SystemError e) {{
-		grandchildTimedOutOk = e.kind == SystemErrorKind.TimedOut;
+	}} catch (PlatformError e) {{
+		grandchildTimedOutOk = e.kind == ErrorKind.TimedOut;
 	}}
 	bool negRejected = false;
 	try {{
@@ -448,7 +447,6 @@ void main() {{
             sub_dir.mkdir()
 
             lines = self._run(["Library.Core", "Library.System"], f"""
-import Library.System.Error;
 import Library.System.MappedFile;
 
 void main() {{
@@ -506,15 +504,15 @@ void main() {{
 	try {{
 		MappedFile bad = MappedFile.openReadOnly("{missing_path}");
 		bad.close();
-	}} catch (SystemError e) {{
-		missingOk = e.kind == SystemErrorKind.NotFound;
+	}} catch (PlatformError e) {{
+		missingOk = e.kind == ErrorKind.NotFound;
 	}}
 	bool dirOk = false;
 	try {{
 		MappedFile badDir = MappedFile.openReadOnly("{sub_dir}");
 		badDir.close();
-	}} catch (SystemError e) {{
-		dirOk = e.kind == SystemErrorKind.IsDirectory;
+	}} catch (PlatformError e) {{
+		dirOk = e.kind == ErrorKind.IsDirectory;
 	}}
 	Console.print(missingOk && dirOk);
 }}
@@ -548,14 +546,13 @@ void main() {{
             port_pkg.mkdir()
             (port_pkg / "package.btrd").write_text("package MappedCrossApp;\ndependency Library.Core;\ndependency Library.System;\n")
             (port_pkg / "Main.btrc").write_text(
-                "import Library.System.Error;\n"
                 "import Library.System.MappedFile;\n\n"
                 "void main() {\n"
                 "\ttry {\n"
                 "\t\tMappedFile mf = MappedFile.openReadOnly(\"demo.bin\");\n"
                 "\t\ttry { Console.print(mf.length); } finally { mf.close(); }\n"
-                "\t} catch (SystemError e) {\n"
-                "\t\tConsole.print(e.kind == SystemErrorKind.Unsupported);\n"
+                "\t} catch (PlatformError e) {\n"
+                "\t\tConsole.print(e.kind == ErrorKind.Unsupported);\n"
                 "\t}\n"
                 "}\n"
             )

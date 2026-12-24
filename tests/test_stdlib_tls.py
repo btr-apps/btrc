@@ -840,8 +840,8 @@ void main() {
 			bool timedOut = false;
 			try {
 				t.read(MemoryRange.allocate<u8>(16));
-			} catch (SystemError e) {
-				timedOut = e.kind == SystemErrorKind.TimedOut;
+			} catch (PlatformError e) {
+				timedOut = e.kind == ErrorKind.TimedOut;
 			}
 			Console.print(timedOut ? "CLI_OK" : "CLI_FAIL");
 		} finally {

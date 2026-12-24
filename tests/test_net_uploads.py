@@ -46,8 +46,8 @@ void main() {
 		HttpResponse got = HttpClient(config).post(Runtime.arg(1), data);
 		string said = got.body.length < 100 ? got.bodyText() : got.body == data ? "the same" : f"{got.body.length} other bytes";
 		Console.print(f"{got.statusCode} {said}");
-	} catch (SystemError e) {
-		Console.print(SystemError.kindLabel(e.kind));
+	} catch (PlatformError e) {
+		Console.print(PlatformError.kindLabel(e.kind));
 	} catch (IError e) {
 		Console.print(e.message());
 	}

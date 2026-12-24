@@ -128,8 +128,8 @@ string nameOf(IError error) {
 		return f"told {tlsAlertName(e.wireAlertCode)}";
 	} catch (TlsError e) {
 		return tlsAlertName(u8(e.alert));
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message();
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.TimedOut ? "timed out" : e.message();
 	} catch (StateError e) {
 		return "refused";
 	} catch (IError e) {

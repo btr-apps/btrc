@@ -2,7 +2,6 @@
 
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 
 /// Returns environment variable `name` or `null` when unset.
@@ -30,10 +29,10 @@ Vector<string> osCertDirPaths() {
 	return ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
 }
 
-/// Reads the file `path`, or throws a `SystemError` if it can't be read or has more than `maxBytes`.
+/// Reads the file `path`, or throws a `PlatformError` if it can't be read or has more than `maxBytes`.
 MemoryRange<u8> osReadFile(string path, i64 maxBytes) {
 	if (File.info(path).size > maxBytes) {
-		throw SystemError(SystemErrorKind.Other, 0, "read", path, f"the file has more than {maxBytes} bytes");
+		throw PlatformError("read", path = path, kind = ErrorKind.Other, detail = f"the file has more than {maxBytes} bytes");
 	}
 	return File.readBytes(path);
 }

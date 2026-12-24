@@ -86,8 +86,8 @@ void send(string url, string options) {
 	try {
 		HttpResponse got = options.contains("post") ? HttpClient(config).post(url, "body".toBytes(), headers) : HttpClient(config).get(url, headers);
 		Console.print(f"{got.statusCode} {got.bodyText()}");
-	} catch (SystemError e) {
-		Console.print(f"{SystemError.kindLabel(e.kind)}");
+	} catch (PlatformError e) {
+		Console.print(f"{PlatformError.kindLabel(e.kind)}");
 	} catch (IError e) {
 		Console.print(e.message());
 	}
@@ -159,8 +159,8 @@ void handOver() {
 	Console.print(over(HttpMethod.Get, f"{interim.repeat(17)}HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok"));
 	try {
 		HttpClient().send(HttpMethod.Connect, "http://127.0.0.1:1/");
-	} catch (SystemError e) {
-		Console.print(SystemError.kindLabel(e.kind));
+	} catch (PlatformError e) {
+		Console.print(PlatformError.kindLabel(e.kind));
 	}
 }
 

@@ -1,14 +1,14 @@
 //! ChainVerifierWindows: asks Windows whether it trusts a certificate chain.
 
 import Library.Core.Bytes.{Bytes, Hex};
+import Library.Core.Errors.ErrorCodes;
 import Library.Crypto.X509;
 import Library.Crypto.X509Oids;
-import Library.Net.SystemTrust;
 import Library.Net.RawWinCrypt;
+import Library.Net.SystemTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.ErrorTable;
 
 /// Seconds from the epoch of `FILETIME` (1601) to Unix's, and how many of its ticks a second has.
@@ -107,7 +107,7 @@ public class WindowsChainVerifier implements ICertificateVerifier {
 				others.close();
 			}
 		} catch (PlatformError e) {
-			string text = SystemError.messageFromPlatform(ErrorPlatform.Win32, e.code);
+			string text = errorFacts(ErrorPlatform.Windows, e.code).text;
 			throw TlsCertificateError(f"{e.operation} failed for the peer's certificate chain: {text} (code {e.code})", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.InternalError);
 		}
 		if (errors != 0) {
