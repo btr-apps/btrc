@@ -417,7 +417,6 @@ class Soundness(Case):
 
     # Programs that crashed the compiler or gave C that doesn't compile
 
-    @unittest.expectedFailure  # E0900: 'Type' object has no attribute 'private_names'
     def test_a_type_without_members_says_so(self):
         for line, type, name in (('Console.print(i64.parse("5"));', "i64", "parse"), ("Console.print(i64.top);", "i64", "top"),
                                  ("Console.print(f64.top());", "f64", "top"), ("bool.top = 1;", "bool", "top")):
@@ -432,7 +431,6 @@ class Soundness(Case):
             with self.subTest(asked):
                 self.assertIn(f"'R' has no member '{name}'", self.reports_code("E0101", before=generic % asked))
 
-    @unittest.expectedFailure  # E0900: the C compiler rejected Gallery.Program
     def test_a_closure_can_be_a_call_that_returns_nothing(self):
         self.prints(["hello", "3", "42"], "Counter counter = Counter();", "run(() => hello());",
                     "run(() => counter.add());", "each((n) => counter.add());", "each((n) => Console.print(n));",
