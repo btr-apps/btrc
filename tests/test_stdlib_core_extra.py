@@ -257,7 +257,7 @@ void main() {
         big_b = (1 << 40) + 1234567890123
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Fnv1a64, Hex};
+import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Hash, Hex};
 import Library.Core.Math.{Int128, Random};
 
 void main() {
@@ -312,10 +312,10 @@ void main() {
 
 	// CRC32C Castagnoli official test vector ("123456789" -> 0xE3069283 = 3808858755)
 	Console.print(f"crc32c:{CRC32.computeCString(\"123456789\")}");
-	// FNV-1a 64-bit incremental vs one-shot
-	Fnv1a64 fnv = Fnv1a64();
-	fnv.updateString("foo"); fnv.updateString("bar");
-	Console.print(f"fnv:{fnv.finish() == Fnv1a64.hashString(\"foobar\")}:{Fnv1a64.hashString(\"foobar\")}");
+	// A hash of parts and of the whole
+	Hash hash = Hash();
+	hash.addText("foo"); hash.addText("bar");
+	Console.print(f"fnv:{hash.value == Hash.of(\"foobar\")}:{Hash.of(\"foobar\")}");
 
 	// Int128 / UInt128 arithmetic vs Python
 	UInt128 a = UInt128.one().shl(100) + UInt128.fromU64(9876543210123456789);

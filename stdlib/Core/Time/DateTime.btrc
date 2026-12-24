@@ -1,6 +1,7 @@
 //! DateTime: Howard Hinnant O(1) proleptic Gregorian civil calendar with pre-1970 Euclidean floor and ISO-8601.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
@@ -8,7 +9,6 @@ import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Time.Duration;
 
-const u64 DATETIME_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
 const u32 DT_SECOND_MASK = 0x3F;
 const u32 DT_MINUTE_SHIFT = 6;
 const u32 DT_MINUTE_MASK = 0x3F;
@@ -237,7 +237,7 @@ public struct DateTime implements IFormattable, IHashable {
 
 	/// 64-bit hash code.
 	@realtime public u64 hashCode() {
-		return (u64(self.toUnixSeconds()) * DATETIME_HASH_GOLDEN_RATIO) ^ u64(self.nanosecond);
+		return Hash.combine(u64(self.toUnixSeconds()), u64(self.nanosecond));
 	}
 
 	private static void appendPadded(StringBuilder sb, i64 val, i64 width) {

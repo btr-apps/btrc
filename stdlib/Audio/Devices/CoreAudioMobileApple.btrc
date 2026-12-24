@@ -14,7 +14,7 @@ import Library.Audio.Devices.Apple.RawAppleMobileAudio;
 import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Bytes.Hash;
 
 /// The session's preferences are requests: the caller reads the value that came of them, so a refusal isn't an error here.
 AppleRef audioSession() {
@@ -193,7 +193,7 @@ class CoreAudioPlatformDevices {
 		u64 hash = Math.f64ToBits(AVAudioSession_sampleRate(session));
 		hash = (hash ^ u64(AVAudioSession_maximumInputNumberOfChannels(session))) * 1099511628211;
 		hash = (hash ^ u64(AVAudioSession_maximumOutputNumberOfChannels(session))) * 1099511628211;
-		hash ^= Fnv1a64.hashString(routeName(session, false) + "|" + routeName(session, true));
+		hash ^= Hash.of(routeName(session, false) + "|" + routeName(session, true));
 		return i64(hash >> 1);
 	}
 

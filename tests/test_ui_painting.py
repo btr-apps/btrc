@@ -4,7 +4,7 @@ import unittest
 
 from test_testing_tools import UI, Programs
 
-PAINTER = """import Library.Core.Bytes.Fnv1a64;
+PAINTER = """import Library.Core.Bytes.Hash;
 import Library.Core.Math.Random;
 import Library.System.ProcessMetrics;
 import Library.UI.Backends.GpuSdfBackend;
@@ -81,7 +81,7 @@ void main() {
 	Vector<f64> scales = [1.0, 2.0, 1.5, 0.75, 1.37];
 	FrameBuffer into = FrameBuffer();
 	for (i64 group = 0; group < 25; group += 1) {
-		Fnv1a64 sum = Fnv1a64();
+		Hash sum = Hash();
 		for (i64 i = 0; i < 16; i += 1) {
 			i64 width = random.nextRange(i == 0 ? 1 : 40, 73);
 			i64 height = random.nextRange(i == 0 ? 1 : 30, 57);
@@ -97,9 +97,9 @@ void main() {
 			host.syncFrame(f64(width), f64(height));
 			painter.bindScene(host.tree, host.layout);
 			painter.captureFrame(into);
-			sum.update(into.frame.bytes);
+			sum.addBytes(into.frame.bytes);
 		}
-		Console.print(f"{sum.finish()}");
+		Console.print(f"{sum.value}");
 	}
 }
 """, UI), """
