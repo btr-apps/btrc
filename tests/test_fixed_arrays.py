@@ -76,6 +76,10 @@ class Programs(unittest.TestCase):
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
         return package.name
 
+    def code(self, name: str) -> str:
+        """The C of the main module of a package that `prints` built."""
+        return "".join(path.read_text() for path in (self.folder / name / "build").rglob("*Main*.c"))
+
     def reports(self, source: str, expected: list[str]) -> None:
         result = build(self.package(source), self.folder / "store", check_only=True)
         self.assertEqual([each.replace("error ", "") for each in result.diagnostics], expected)
@@ -472,7 +476,7 @@ void main() {
 	Console.print(f"{sum}");
 }
 """, ["10 0 40", "made", "74"])
-        code = "".join(path.read_text() for path in (self.folder / name / "build").rglob("*Main*.c"))
+        code = self.code(name)
         self.assertIn(f"{name}__Main__Span span = {name}__Main__SPANS.items[index];", code)
         self.assertNotIn(f"= {name}__Main__SPANS;", code)
 
@@ -513,6 +517,90 @@ void main() { Holder.KEYS[0] = 1; }
                 ("const i32[5] CODES = [\n1,2, 3,\n    4,5];\n", table),
                 ("const i32[3] CODES = [1,\n\t2, 3];\n", "const i32[3] CODES = [1, 2, 3];\n")):
             self.assertEqual(format_source(source, language), expected)
+
+
+class Checks(Programs):
+    """An index that isn't proven to be in range is checked once, before what it is for."""
+
+    def test_a_check_in_a_condition_says_nothing_about_what_follows_a_loop(self):
+        self.prints("""import Library.Core.Error;
+
+void after(i32[4] a) {
+	i32 i = 0;
+	while (a[i] != 9) { i = 50; break; }
+	Console.print(i < 4 ? "less than 4" : f"{i}");
+	a[i] = 77;
+}
+
+void step(i32[4] a) {
+	i32 n = 0;
+	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } }
+}
+
+void cleared(Vector<i32> v) {
+	i64 i = 3;
+	while (v[i] != 9) { v.clear(); break; }
+	Console.print(f"{v[i]}");
+}
+
+void main() {
+	try { after([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+	try { step([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+	try { cleared([1, 2, 3, 4]); } catch (IndexError e) { Console.print(e.message()); }
+}
+""", ["50", "index 50 out of range for length 4", "index 5000 out of range for length 4",
+      "index 3 out of range for length 0"])
+
+    def test_a_changed_element_is_checked_once(self):
+        name = self.prints("""class Ring {
+	public i32[4] slots = [0, 1, 0, 0];
+	public string[2] names = ["a", "b"];
+	public i32 at = 1;
+	public void hit() { self.slots[self.at] += 2; }
+	public void name() { self.names[self.at] += "x"; }
+}
+
+void main() {
+	var ring = Ring();
+	ring.hit();
+	ring.hit();
+	ring.name();
+	i32[2][3] rows = [[1, 2, 3], [4, 5, 6]];
+	i32 at = 0;
+	var next = () => { at += 1; };
+	next();
+	rows[at][at] += 10;
+	Console.print(f"{ring.slots[1]} {ring.names[1]} {rows[1][1]}");
+}
+""", ["5 bx 15"])
+        text = self.code(name)
+        hit = text[text.index("Ring__hit__direct__(void *self__) {"):]
+        self.assertEqual(hit[:hit.index("\n}")].count("self->at"), 1)
+
+    def test_an_index_that_never_runs_is_no_error(self):
+        self.prints("""import Library.Core.Error;
+
+const i32 TAPS = 1;
+
+T sum<T : number, N : Number>(T[N] values) {
+	T total = values[0];
+	for (i64 i = 1; i < values.length; i += 1) { total += values[i]; }
+	return total;
+}
+
+i32 third<N : Number>(i32[N] a) { return a[2]; }
+
+void main() {
+	i32[1] one = [4];
+	i32[2] two = [1, 2];
+	i32[3] three = [1, 2, 3];
+	i32[TAPS] taps = [7];
+	for (i32 i = 1; i < TAPS; i += 1) { taps[i] = 1; }
+	bool equal = two.length > 2 && two[2] == 3;
+	Console.print(f"{sum(one)} {sum(two)} {taps[0]} {equal} {third(three)}");
+	try { Console.print(f"{third(two)}"); } catch (IndexError e) { Console.print(e.message()); }
+}
+""", ["4 3 7 false 3", "index 2 out of range for length 2"])
 
 
 class Ranges(Programs):

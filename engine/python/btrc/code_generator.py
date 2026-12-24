@@ -59,6 +59,7 @@ class Writer(Control):
         """Starts a function, which has its own names, scopes, handlers and contracts."""
         self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
         self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, set(), []
+        self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
@@ -166,14 +167,21 @@ class Writer(Control):
         return self.named(inner, name) if isinstance(inner, Core) else ""
 
     def emit(self, core: Core) -> tuple[str, int, str]:
-        """A node's code, its precedence, and its operator."""
+        """A node's code, its precedence, and its operator. `a[next()] += 1` reads the place that it assigns to: what that
+        place needs before the statement is there once."""
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
-        prev_word, self.current_word = self.current_word, core.word
+        kept, before = self.kept.get(core), self.statements[-1][0] if self.statements else []
+        if kept is not None and any(each[0] is kept[0] for each in self.statements):
+            return kept[1]
+        prev_word, self.current_word, lines = self.current_word, core.word, len(before)
         try:
-            return self.emit_core(core)
+            made = self.emit_core(core)
         finally:
             self.current_word = prev_word
+        if len(before) > lines and core.feature.annotation("lvalue") is None:
+            self.kept[core] = before, made
+        return made
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
         called = self.target.calls.get(core.feature.name)
