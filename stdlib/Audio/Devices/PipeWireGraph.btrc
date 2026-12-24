@@ -233,7 +233,7 @@ class PipeWireInbox {
 	}
 
 	/// Passes on what PipeWire's thread heard, without waiting for room.
-	@send void tell(IPipeWireNews news) {
+	@send void tell(@exclusive IPipeWireNews news) {
 		if (!self.waiting.tryPush(news)) {
 			self.isOverfull.set(true, MemoryOrder.Release);
 		}
@@ -251,7 +251,7 @@ class PipeWireInbox {
 	}
 
 	/// The next news that wait, or `null`.
-	IPipeWireNews? next() {
+	@exclusive IPipeWireNews? next() {
 		return self.waiting.tryPop();
 	}
 

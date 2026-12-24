@@ -526,8 +526,8 @@ void main() {
 
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
-import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, Biquad, Effects, ReverbDelay, SignalGraph, SmoothParam};
-import Library.Audio.{Midi, Transport};
+import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, BiquadFilter, Effects, ReverbDelay, SignalGraph, SmoothParam};
+import Library.Audio.{AudioTransport, Midi};
 import Library.Core.Collections.Handle;
 import Library.Core.Math.Curve;
 
