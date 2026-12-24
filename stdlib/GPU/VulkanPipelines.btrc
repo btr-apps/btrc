@@ -151,9 +151,9 @@ u32 vkDescriptorType(ShaderBindingKind kind) {
 
 /// Every distinct layout the device's pipelines use. Pipelines whose stages have the same bindings
 /// share one, and stages with the same bindings share descriptor sets.
-class VkLayoutCache {
-	Vector<VkStageLayout> stages;
-	Vector<VkLayoutEntry> pipelines;
+struct VkLayoutCache {
+	const Vector<VkStageLayout> stages;
+	const Vector<VkLayoutEntry> pipelines;
 
 	VkLayoutCache() {
 		self.stages = Vector<VkStageLayout>();
