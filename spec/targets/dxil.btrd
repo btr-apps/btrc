@@ -201,6 +201,7 @@ type FixedArray;
 @when(T, array) @emit("", declarations = "(lazy %v_{name} (table {type} {value.init}))") irreducible constant;
 @when(T, array) @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} (table {type} {value.init}))") irreducible staticConstant;
 @emit("", declarations = "(lazy %v_{name} {value})", declarationsCleanup = "(lazy %v_{name} (seq {before:\n} {value}))") irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(lazy %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
