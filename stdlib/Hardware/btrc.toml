@@ -157,6 +157,21 @@ symbols = [
 	"CFUUIDGetConstantUUIDWithBytes",
 	"CFUUIDGetUUIDBytes",
 	"kCFStringEncodingUTF8",
+	"usbDevice",
+	"usbInterface",
+	"IOUSBDeviceInterface182_Release",
+	"IOUSBDeviceInterface182_USBDeviceOpen",
+	"IOUSBDeviceInterface182_USBDeviceClose",
+	"IOUSBDeviceInterface182_GetConfigurationDescriptorPtr",
+	"IOUSBDeviceInterface182_SetConfiguration",
+	"IOUSBInterfaceInterface190_Release",
+	"IOUSBInterfaceInterface190_USBInterfaceOpen",
+	"IOUSBInterfaceInterface190_USBInterfaceClose",
+	"IOUSBInterfaceInterface190_GetNumEndpoints",
+	"IOUSBInterfaceInterface190_GetPipeProperties",
+	"IOUSBInterfaceInterface190_ClearPipeStallBothEnds",
+	"IOUSBInterfaceInterface190_ReadPipeTO",
+	"IOUSBInterfaceInterface190_WritePipeTO",
 ]
 infallible = ["IODestroyPlugInInterface"]
 
@@ -165,8 +180,8 @@ IoKitRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
 IoServiceConn = { types = ["io_connect_t"], release = "IOServiceClose", closes = true }
 IoObject = { types = ["io_object_t", "io_service_t", "io_iterator_t", "io_registry_entry_t"] }
 IoPlugInHandle = { types = ["IOCFPlugInInterface **"], release = "IODestroyPlugInInterface", closes = true }
-IoUsbInterface = { types = ["IOUSBInterfaceInterface", "IOUSBInterfaceInterface100"], ownership = "borrowed" }
-IoUsbDevice = { types = ["IOUSBDeviceInterface", "IOUSBDeviceInterface182"], ownership = "borrowed" }
+IoUsbInterface = { types = ["IOUSBInterfaceInterface190 **"], ownership = "borrowed" }
+IoUsbDevice = { types = ["IOUSBDeviceInterface182 **"], ownership = "borrowed" }
 
 [native.bindings.overrides.IOServiceGetMatchingServices]
 parameters = { arg1 = "consumed", arg2 = "out" }
@@ -185,6 +200,16 @@ parameters = { arg0 = "nullable" }
 
 [native.bindings.overrides.IOCreatePlugInInterfaceForService]
 parameters = { arg3 = "out", arg4 = "raw_buffer" }
+
+# In a method, arg0 is the object.
+[native.bindings.overrides]
+usbDevice = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbDevice" } }
+usbInterface = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbInterface" } }
+IOUSBDeviceInterface182_GetConfigurationDescriptorPtr = { parameters = { arg2 = "out_view:ForeignReadView" } }
+IOUSBInterfaceInterface190_GetNumEndpoints = { parameters = { arg1 = "out" } }
+IOUSBInterfaceInterface190_GetPipeProperties = { parameters = { arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out", arg6 = "out" } }
+IOUSBInterfaceInterface190_ReadPipeTO = { parameters = { arg2 = "inout_buffer:arg3" } }
+IOUSBInterfaceInterface190_WritePipeTO = { parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings.records]]
 name = "CfUuidBytes"
@@ -208,163 +233,6 @@ fields = [
 	{ name = "byte14", type = "u8", c-type = "UInt8" },
 	{ name = "byte15", type = "u8", c-type = "UInt8" },
 ]
-
-[[native.bindings.com-calls]]
-name = "ioPlugInQueryUsbDevice"
-handle = "IoPlugInHandle"
-slot = 1
-c-result = "HRESULT"
-result = "i32"
-status = "negative"
-params = [
-	{ name = "iid", role = "value", type = "CfUuidBytes" },
-	{ name = "ppv", role = "out_handle", handle = "IoUsbDevice", c-type = "void **" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbDevRelease"
-handle = "IoUsbDevice"
-slot = 3
-c-result = "ULONG"
-result = "u32"
-
-[[native.bindings.com-calls]]
-name = "usbDevOpen"
-handle = "IoUsbDevice"
-slot = 8
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-
-[[native.bindings.com-calls]]
-name = "usbDevClose"
-handle = "IoUsbDevice"
-slot = 9
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-
-[[native.bindings.com-calls]]
-name = "usbDevGetConfigDescPtr"
-handle = "IoUsbDevice"
-slot = 21
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [
-	{ name = "configIndex", c-type = "UInt8", type = "u8" },
-	{ name = "desc", role = "out_view", view = "ForeignReadView", c-type = "const void **" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbDevSetConfiguration"
-handle = "IoUsbDevice"
-slot = 23
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [{ name = "configNum", c-type = "UInt8", type = "u8" }]
-
-[[native.bindings.com-calls]]
-name = "ioPlugInQueryUsbInterface"
-handle = "IoPlugInHandle"
-slot = 1
-c-result = "HRESULT"
-result = "i32"
-status = "negative"
-params = [
-	{ name = "iid", role = "value", type = "CfUuidBytes" },
-	{ name = "ppv", role = "out_handle", handle = "IoUsbInterface", c-type = "void **" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbIntfRelease"
-handle = "IoUsbInterface"
-slot = 3
-c-result = "ULONG"
-result = "u32"
-
-[[native.bindings.com-calls]]
-name = "usbIntfOpen"
-handle = "IoUsbInterface"
-slot = 8
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-
-[[native.bindings.com-calls]]
-name = "usbIntfClose"
-handle = "IoUsbInterface"
-slot = 9
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-
-[[native.bindings.com-calls]]
-name = "usbIntfGetNumEndpoints"
-handle = "IoUsbInterface"
-slot = 19
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [{ name = "numEndpoints", role = "out_scalar", type = "u8", c-type = "UInt8 *" }]
-
-[[native.bindings.com-calls]]
-name = "usbIntfGetPipeProps"
-handle = "IoUsbInterface"
-slot = 26
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [
-	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
-	{ name = "direction", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
-	{ name = "number", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
-	{ name = "transferType", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
-	{ name = "maxPacketSize", role = "out_scalar", type = "u16", c-type = "UInt16 *" },
-	{ name = "interval", role = "out_scalar", type = "u8", c-type = "UInt8 *" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbIntfClearPipeStallBothEnds"
-handle = "IoUsbInterface"
-slot = 45
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [{ name = "pipeRef", c-type = "UInt8", type = "u8" }]
-
-[[native.bindings.com-calls]]
-name = "usbIntfReadPipeTimeout"
-handle = "IoUsbInterface"
-slot = 39
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [
-	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
-	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
-	{ name = "size", role = "buffer", elem = "u32", c-type = "UInt32 *" },
-	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
-	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbIntfWritePipeTimeout"
-handle = "IoUsbInterface"
-slot = 40
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [
-	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
-	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
-	{ name = "size", c-type = "UInt32", type = "u32" },
-	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
-	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
-]
-
-# --- Linux hidraw & usbfs (`linux`, `android`) ---
 
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawKernelHw"

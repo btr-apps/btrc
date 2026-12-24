@@ -344,7 +344,10 @@ class AlsaStream extends DeviceStream {
 	}
 
 	@noThrow private void joinWorker() {
-		self.pump?.running.set(false, MemoryOrder.Release);
+		AlsaPump? driven = self.pump;
+		if (driven != null) {
+			driven.running.set(false, MemoryOrder.Release);
+		}
 		VoidTask? ending = self.worker;
 		self.pump = null;
 		self.worker = null;

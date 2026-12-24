@@ -444,8 +444,8 @@ class PipeWireLink {
 		return format.finish();
 	}
 
-	/// Makes the node, which is for `device` and for no other one later. Call it under the connection's lock.
-	PwStream make(PwProxy core, DeviceRequest request, AudioDevice device, string group) {
+	/// Makes `stream`, which is for `device` and for no other one later. Call it under the connection's lock.
+	void make(PwProxy core, DeviceRequest request, AudioDevice device, string group) {
 		Map<string, JSONValue> properties = Map<string, JSONValue>();
 		properties["media.type"] = JSONValue.Text("Audio");
 		properties["media.category"] = JSONValue.Text(self.isInput ? "Capture" : "Playback");
@@ -480,7 +480,6 @@ class PipeWireLink {
 		}
 		listenForProcess(self.process, made, self.processHook);
 		listenForState(self.changed, made, self.changedHook);
-		return made;
 	}
 
 	/// Puts the node into the graph. Call it under the connection's lock.
@@ -528,8 +527,14 @@ class PipeWireNodes {
 		self.links.push(records);
 		self.connection.lock();
 		try {
-			PwStream? sink = output == null ? null : plays.make(core, request, output, group);
-			PwStream? source = input == null ? null : records.make(core, request, input, group);
+			if (output != null) {
+				plays.make(core, request, output, group);
+			}
+			if (input != null) {
+				records.make(core, request, input, group);
+			}
+			PwStream? sink = plays.stream;
+			PwStream? source = records.stream;
 			PipeWireCycle silence = PipeWireCycle(sink, source, output == null ? 0 : output.outputs.count, input == null ? 0 : input.inputs.count, request.sampleRate);
 			self.gate.open(silence);
 			if (output != null && sink != null) {

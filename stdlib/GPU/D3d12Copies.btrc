@@ -72,7 +72,7 @@ class D3d12CopyEncoder {
 	void bufferToBuffer(ID3D12GraphicsCommandList cl, D3d12BufferEntry src, i64 srcOffset, D3d12BufferEntry dst, i64 dstOffset, i64 count) {
 		if (src !== dst) {
 			self.prepareBuffers(cl, src, dst);
-			D3D12CmdList_copyBufferRegion(cl, dst.resource, u64(dstOffset), src.resource, u64(srcOffset), u64(count));
+			ID3D12GraphicsCommandList_CopyBufferRegion(cl, dst.resource, u64(dstOffset), src.resource, u64(srcOffset), u64(count));
 			return;
 		}
 		// One buffer can't be the source and the target of a copy.
@@ -122,9 +122,9 @@ class D3d12CopyEncoder {
 			rows.setFpHeight(u32(rowsAtOnce));
 			rows.setFpRowPitch(u32(aligned ? rowPitch : d3d12AlignUp(i64(skipped + width) * texel, D3D12_ROW_PITCH_ALIGNMENT)));
 			if (toTexture) {
-				D3D12CmdList_copyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), rows, whole ? null : self.boxAt(skipped, 0, 0, width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), rows, whole ? null : self.boxAt(skipped, 0, 0, width, rowsAtOnce));
 			} else {
-				D3D12CmdList_copyTextureRegion(cl, rows, u32(skipped), 0, 0, image, whole ? null : self.boxAt(at.x, at.y + y, z, width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, rows, u32(skipped), 0, 0, image, whole ? null : self.boxAt(at.x, at.y + y, z, width, rowsAtOnce));
 			}
 		}
 	}
@@ -144,7 +144,7 @@ class D3d12CopyEncoder {
 		self.sync.nextCommand();
 		self.prepareBuffers(cl, src, level);
 		for (i64 y = 0; y < i64(height); y += 1) {
-			D3D12CmdList_copyBufferRegion(cl, level.resource, u64((i64(at.y) + y) * levelPitch + i64(at.x) * 4), src.resource, u64(offset + y * rowPitch), u64(i64(width) * 4));
+			ID3D12GraphicsCommandList_CopyBufferRegion(cl, level.resource, u64((i64(at.y) + y) * levelPitch + i64(at.x) * 4), src.resource, u64(offset + y * rowPitch), u64(i64(width) * 4));
 		}
 		self.sync.nextCommand();
 		self.copyLevel(cl, true, level, levelPitch, dst, at);
@@ -161,7 +161,7 @@ class D3d12CopyEncoder {
 		self.sync.nextCommand();
 		self.prepareBuffers(cl, level, dst);
 		for (i64 y = 0; y < i64(height); y += 1) {
-			D3D12CmdList_copyBufferRegion(cl, dst.resource, u64(offset + y * rowPitch), level.resource, u64((i64(at.y) + y) * levelPitch + i64(at.x) * 4), u64(i64(width) * 4));
+			ID3D12GraphicsCommandList_CopyBufferRegion(cl, dst.resource, u64(offset + y * rowPitch), level.resource, u64((i64(at.y) + y) * levelPitch + i64(at.x) * 4), u64(i64(width) * 4));
 		}
 	}
 
@@ -193,7 +193,7 @@ class D3d12CopyEncoder {
 		for (i64 plane = 0; plane < src.planes; plane += 1) {
 			self.srcTexture.setSubresourceIndex(u32(src.subresource(from.mipLevel, from.slice) + plane * src.planeStride));
 			self.dstTexture.setSubresourceIndex(u32(dst.subresource(to.mipLevel, to.slice) + plane * dst.planeStride));
-			D3D12CmdList_copyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.slice)), self.srcTexture, box);
+			ID3D12GraphicsCommandList_CopyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.slice)), self.srcTexture, box);
 		}
 	}
 
