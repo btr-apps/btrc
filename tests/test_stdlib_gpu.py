@@ -35,6 +35,7 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
+from test_stdlib_gpu_xplat import host_gpu_sdk  # noqa: E402
 
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
@@ -51,6 +52,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     return td, build(pkg, root / "store", jobs=2)
 
 
+@host_gpu_sdk()
 def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
     td, res = _build_gpu_prog(code, extra_deps)
     try:
@@ -235,8 +237,11 @@ import Library.GPU.Commands;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
 
 void main() {
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
@@ -282,7 +287,11 @@ void main() {
 	try { GpuLimits(0); limErrs = false; } catch (InvalidArgumentError e) {}
 	try { GpuLimits(1024, 16, 1, 300); limErrs = false; } catch (InvalidArgumentError e) {}
 
-	GpuDevice dev = GpuDevice.createSoftware();
+	SoftwareGpuBackend cpu = SoftwareGpuBackend();
+	cpu.registerVertexShader("outsideVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
+	cpu.registerPixelShader("whiteFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
+	cpu.registerComputeShader("mipDownsample2x2", (SoftwareComputeContext ctx) => {});
+	GpuDevice dev = GpuDevice.create(cpu, GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	bool execOk = false;
 	bool guardsOk = true;
 	GpuBuffer? leakedRef = null;
@@ -334,7 +343,7 @@ void main() {
 					bool descDefaultsEmpty = rpDesc.vertexEntry == "" && rpDesc.pixelEntry == "";
 					i64 closedRpId = 0;
 					i64 closedCpId = 0;
-					GpuRenderPipeline rp = dev.createRenderPipeline(rpDesc);
+					GpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc("ui", null, null, "outsideVert", "whiteFrag", null, null, GpuFormat.RGBA8Unorm));
 					try {
 					closedRpId = rp.id;
 					GpuComputePipeline cp = dev.createComputePipeline("mipDownsample2x2", 64, 1, 1, "mip");

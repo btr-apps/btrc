@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_stdlib_gpu_xplat import cross_target_sdkroot, host_gpu_sdk  # noqa: E402
 
 
 
@@ -45,6 +46,7 @@ def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
     return td, build(pkg, root / "store", jobs=2)
 
 
+@host_gpu_sdk()
 def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
     td, res = _build_game_prog(code, extra_deps)
     try:
@@ -648,11 +650,14 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
+import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineState;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareRaster;
 import Library.Game.Camera;
 import Library.Game.GameTables;
 import Library.Game.InputMap;
@@ -674,14 +679,17 @@ import Library.Game.Tilemap;
 }
 
 void main() {
-	GpuDevice dev = GpuDevice.createSoftware();
+	SoftwareGpuBackend cpu = SoftwareGpuBackend();
+	cpu.registerVertexShader("sceneVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
+	cpu.registerPixelShader("sceneFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
+	GpuDevice dev = GpuDevice.create(cpu, GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	bool ok = false;
 	try {
 		GpuTexture rt = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 		try {
 			GpuBuffer vb = dev.createBuffer(256, BUFFER_USAGE_VERTEX);
 			try {
-				GpuBuffer ib = dev.createBuffer(128, BUFFER_USAGE_INDEX);
+				GpuBuffer ib = dev.createBuffer(144, BUFFER_USAGE_INDEX);
 				try {
 					GpuPipelineDesc pDesc = GpuPipelineDesc("scene", GpuFormat.RGBA8Unorm, null, GpuTopology.TriangleList, GpuCullMode.None, false, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, GpuCompareOp.Less, false, "sceneVert", "sceneFrag");
 					GpuRenderPipeline pipe = dev.createRenderPipeline(pDesc);
@@ -893,14 +901,14 @@ void main() {
                     td.cleanup()
 
     def test_game_cross_target_windows_web_and_apple_check_only(self):
-        """Verifies Library.Game compiles with 0 diagnostics on macos, ios, ipados, windows, and web."""
+        """Library.Game compiles with 0 diagnostics on every target whose system headers this computer has. Only a Mac has Apple's."""
         import shutil
         with tempfile.TemporaryDirectory(prefix="btrc-game-xtarget-") as raw:
             td = Path(raw)
             game_copy = td / "GameCopy"
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
-            for tgt in ("macos", "ios", "ipados", "windows", "web"):
-                with self.subTest(target=tgt):
+            for tgt in (("macos", "ios", "ipados") if sys.platform == "darwin" else ("linux", "android")) + ("windows", "web"):
+                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
                     res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")
             self.assertFalse((ROOT / "stdlib" / "Game" / "build").exists())
