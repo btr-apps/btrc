@@ -14,8 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import real_headers
-from test_stdlib_system_net import _run_prog
+from tests import real_headers
+from tests.test_stdlib_system_net import _run_prog
 
 SYSTEM = Path(__file__).parents[1] / "stdlib" / "System"
 HERE = "darwin" if sys.platform == "darwin" else "linux"

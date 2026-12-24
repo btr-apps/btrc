@@ -67,14 +67,20 @@ ErrorFacts linuxError(i32 code) {
 	switch (code) {
 		case 11:
 			return ErrorFacts(SystemErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
+		case 26:
+			return ErrorFacts(SystemErrorKind.Other, "ETXTBSY", "the program in this file is running");
 		case 35:
 			return ErrorFacts(SystemErrorKind.Other, "EDEADLK", "resource deadlock avoided");
 		case 36:
 			return ErrorFacts(SystemErrorKind.InvalidPath, "ENAMETOOLONG", "file name too long");
+		case 38:
+			return ErrorFacts(SystemErrorKind.Unsupported, "ENOSYS", "function not implemented");
 		case 39:
 			return ErrorFacts(SystemErrorKind.Other, "ENOTEMPTY", "directory not empty");
 		case 40:
 			return ErrorFacts(SystemErrorKind.InvalidPath, "ELOOP", "too many levels of symbolic links");
+		case 95:
+			return ErrorFacts(SystemErrorKind.Unsupported, "EOPNOTSUPP", "operation not supported");
 		case 98:
 			return ErrorFacts(SystemErrorKind.AlreadyExists, "EADDRINUSE", "address already in use");
 		case 99:
@@ -103,6 +109,8 @@ ErrorFacts appleError(i32 code) {
 	switch (code) {
 		case 11:
 			return ErrorFacts(SystemErrorKind.Other, "EDEADLK", "resource deadlock avoided");
+		case 26:
+			return ErrorFacts(SystemErrorKind.Other, "ETXTBSY", "the program in this file is running");
 		case 35:
 			return ErrorFacts(SystemErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
 		case 36:
@@ -111,6 +119,8 @@ ErrorFacts appleError(i32 code) {
 			return ErrorFacts(SystemErrorKind.InvalidPath, "EDESTADDRREQ", "destination address required");
 		case 40:
 			return ErrorFacts(SystemErrorKind.Other, "EMSGSIZE", "message too long");
+		case 45:
+			return ErrorFacts(SystemErrorKind.Unsupported, "ENOTSUP", "operation not supported");
 		case 48:
 			return ErrorFacts(SystemErrorKind.AlreadyExists, "EADDRINUSE", "address already in use");
 		case 49:
@@ -133,6 +143,10 @@ ErrorFacts appleError(i32 code) {
 			return ErrorFacts(SystemErrorKind.Other, "EHOSTUNREACH", "no route to host");
 		case 66:
 			return ErrorFacts(SystemErrorKind.Other, "ENOTEMPTY", "directory not empty");
+		case 78:
+			return ErrorFacts(SystemErrorKind.Unsupported, "ENOSYS", "function not implemented");
+		case 102:
+			return ErrorFacts(SystemErrorKind.Unsupported, "EOPNOTSUPP", "operation not supported on socket");
 		default:
 			return posixError(code);
 	}

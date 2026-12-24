@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_stdlib_system_net import _run_prog
+from tests.test_stdlib_system_net import _run_prog
 
 COUNT = 1000
 TEXT = b"\0" + b"a" * 20_000 + b"\0"
