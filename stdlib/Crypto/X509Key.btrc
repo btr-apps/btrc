@@ -614,6 +614,25 @@ public class X509PrivateKey {
 		throw FormatError("no supported private key PEM block found");
 	}
 
+	/// Whether `publicKey` is the public half of this key.
+	public bool belongsTo(X509PublicKey publicKey) {
+		if (self.kind != publicKey.kind) {
+			return false;
+		}
+		switch (self.kind) {
+			case X509PublicKeyKind.Rsa:
+				RSAPrivateKey? mine = self.rsaKey;
+				RSAPublicKey? theirs = publicKey.rsaKey;
+				return mine != null && theirs != null && mine.n == theirs.n && mine.e == theirs.e;
+			case X509PublicKeyKind.EcdsaP256:
+				return ConstantTime.equals(ECDH.publicKeyP256(self.rawSecret), publicKey.rawBytes);
+			case X509PublicKeyKind.EcdsaP384:
+				return ConstantTime.equals(P384.publicKey(self.rawSecret), publicKey.rawBytes);
+			case X509PublicKeyKind.Ed25519:
+				return ConstantTime.equals(self.rawSecret.sliceFrom(X509_ED25519_KEY_BYTES), publicKey.rawBytes);
+		}
+	}
+
 	/// Signs `message` under `algo` (DER-encoded `Ecdsa-Sig-Value` for ECDSA, raw 64B for Ed25519, modulus-len for RSA).
 	public MemoryRange<u8> sign(X509SignatureAlgorithm algo, MemoryRange<u8> message) {
 		switch (algo) {

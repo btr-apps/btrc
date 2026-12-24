@@ -214,7 +214,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Parses and adds all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks from `pemText` as trust anchors.
 	public void addPem(string pemText) {
-		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(pemText, true);
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(pemText, true, Vector<string>());
 		for cert in parsed {
 			self.addRoot(cert);
 		}
@@ -238,7 +238,7 @@ public class TrustStore implements ICertificateVerifier {
 			case X509VerifyStatus.UntrustedRoot:
 				return TlsAlertDescription.UnknownCa;
 			case X509VerifyStatus.BadSignature:
-				return TlsAlertDescription.DecryptError;
+				return TlsAlertDescription.BadCertificate;
 			case X509VerifyStatus.NotCa:
 				return TlsAlertDescription.BadCertificate;
 			case X509VerifyStatus.PathLengthExceeded:

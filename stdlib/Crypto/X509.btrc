@@ -424,8 +424,9 @@ public class X509Certificate {
 		throw FormatError("no CERTIFICATE PEM block found");
 	}
 
-	/// Parses all supported `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks in `pemText`, skipping unsupported/malformed entries.
-	public static Vector<X509Certificate> parsePemBundle(string pemText, bool forTrustAnchor = false) {
+	/// Parses all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks in `pemText`. One that is malformed or uses something unsupported
+	/// throws, unless there is a list of `problems`: then it is left out and the list gets the reason.
+	public static Vector<X509Certificate> parsePemBundle(string pemText, bool forTrustAnchor = false, Vector<string>? problems = null) {
 		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for blk in blocks {
@@ -438,7 +439,12 @@ public class X509Certificate {
 				} else {
 					out.push(X509Certificate.parseDer(blk.der, forTrustAnchor));
 				}
-			} catch (FormatError ignored) {} catch (InvalidKeyError ignored) {} catch (InvalidArgumentError ignored) {}
+			} catch (IError e) {
+				if (problems == null) {
+					throw e;
+				}
+				problems.push(e.message());
+			}
 		}
 		return out;
 	}
