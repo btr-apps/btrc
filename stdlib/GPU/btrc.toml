@@ -19,6 +19,24 @@ module = "Library.GPU.ContainerHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
+[[generate]]
+module = "Library.GPU.NativeBackend"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/gpu_backend.btrd"]
+template = "tables/gpu_backend_apple.btrd"
+
+[[generate]]
+module = "Library.GPU.NativeBackend"
+os = ["web"]
+schema = ["tables/gpu_backend.btrd"]
+template = "tables/gpu_backend_web.btrd"
+
+[[generate]]
+module = "Library.GPU.NativeBackend"
+os = ["linux", "android", "windows"]
+schema = ["tables/gpu_backend.btrd"]
+template = "tables/gpu_backend_fallback.btrd"
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
 modules = [
@@ -30,7 +48,16 @@ modules = [
 	"MetalRender.btrc",
 	"MetalSwapchain.btrc",
 	"MetalEncoder.btrc",
+	"MetalDriver.btrc",
 	"MetalBackend.btrc",
+]
+
+[[platform.modules]]
+os = ["web"]
+modules = [
+	"WebGpuRender.btrc",
+	"WebGpuSwapchain.btrc",
+	"WebGpuBackend.btrc",
 ]
 
 [[native.bindings]]
@@ -266,3 +293,48 @@ symbols = [
 status = "nullErrno"
 [native.bindings.overrides.fmemopen.parameters]
 arg0 = "borrowed"
+
+[[native.bindings]]
+module = "Library.GPU.RawWebGpu"
+os = ["web"]
+conventions = "web"
+idl = ["tables/webgpu.webidl"]
+symbols = [
+	"WebGPU.requestAdapter", "WebGPU.getCanvasContext",
+	"WebGPU.newRenderPipelineDesc", "WebGPU.newComputePipelineDesc",
+	"WebGPU.newRenderPassDesc", "WebGPU.newBindGroupBuilder",
+	"GPUAdapter.name", "GPUAdapter.vendor", "GPUAdapter.isUnifiedMemory",
+	"GPUAdapter.maxBufferSize", "GPUAdapter.requestDevice",
+	"GPUDevice.queue", "GPUDevice.createBuffer", "GPUDevice.createTexture",
+	"GPUDevice.createSampler", "GPUDevice.createShaderModule",
+	"GPUDevice.createRenderPipeline", "GPUDevice.createComputePipeline",
+	"GPUDevice.createBindGroup", "GPUDevice.createCommandEncoder", "GPUDevice.destroy",
+	"GPUQueue.writeBuffer", "GPUQueue.writeTexture",
+	"GPUQueue.submit", "GPUQueue.onSubmittedWorkDone",
+	"GPUBuffer.size", "GPUBuffer.usage", "GPUBuffer.mapAsync",
+	"GPUBuffer.readMappedRange", "GPUBuffer.writeMappedRange",
+	"GPUBuffer.unmap", "GPUBuffer.destroy",
+	"GPUTexture.width", "GPUTexture.height", "GPUTexture.depthOrArrayLayers",
+	"GPUTexture.mipLevelCount", "GPUTexture.sampleCount",
+	"GPUTexture.createView", "GPUTexture.destroy",
+	"GPURenderPipelineDesc.addVertexBuffer", "GPURenderPipelineDesc.addVertexAttribute",
+	"GPURenderPipelineDesc.addColorTarget", "GPURenderPipelineDesc.setDepthStencil",
+	"GPURenderPipelineDesc.setConstant",
+	"GPUComputePipelineDesc.setConstant",
+	"GPUBindGroupBuilder.addBuffer", "GPUBindGroupBuilder.addTextureView",
+	"GPUBindGroupBuilder.addSampler",
+	"GPURenderPassDesc.addColorAttachment", "GPURenderPassDesc.setDepthStencilAttachment",
+	"GPUCommandEncoder.beginRenderPass", "GPUCommandEncoder.beginComputePass",
+	"GPUCommandEncoder.copyBufferToBuffer", "GPUCommandEncoder.copyBufferToTexture",
+	"GPUCommandEncoder.copyTextureToBuffer", "GPUCommandEncoder.copyTextureToTexture",
+	"GPUCommandEncoder.finish",
+	"GPURenderPassEncoder.setPipeline", "GPURenderPassEncoder.setBindGroup",
+	"GPURenderPassEncoder.setVertexBuffer", "GPURenderPassEncoder.setIndexBuffer",
+	"GPURenderPassEncoder.setViewport", "GPURenderPassEncoder.setScissorRect",
+	"GPURenderPassEncoder.setBlendConstant", "GPURenderPassEncoder.setStencilReference",
+	"GPURenderPassEncoder.draw", "GPURenderPassEncoder.drawIndexed", "GPURenderPassEncoder.end",
+	"GPUComputePassEncoder.setPipeline", "GPUComputePassEncoder.setBindGroup",
+	"GPUComputePassEncoder.dispatchWorkgroups", "GPUComputePassEncoder.end",
+	"GPUCanvasContext.configure", "GPUCanvasContext.getCurrentTexture",
+	"GPUCanvasContext.unconfigure",
+]

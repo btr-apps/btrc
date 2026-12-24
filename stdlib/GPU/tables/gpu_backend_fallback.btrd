@@ -1,0 +1,31 @@
+//! Generates `Library.GPU.NativeBackend` fallback (`Software`) on targets awaiting Pillar 3 native GPU bindings.
+
+@render("file", body = "{@hdr}\n\n{@kind_fn}\n\n{@avail_fn}\n\n{@open_fn}\n")
+render file;
+
+@render("hdr",
+	body = "//! Generated cross-platform fallback GPU dispatch (`Software`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\n\nconst i64 FALLBACK_DEFAULT_MAX_BUFFER = 268435456;")
+render hdr;
+
+@render("kind_fn",
+	body = "@inline @realtime GpuBackendKind defaultNativeBackendKind() {{\n\treturn GpuBackendKind.Software;\n}}")
+render kind_fn;
+
+@render("avail_fn",
+	body = "@inline @realtime bool isBackendSupportedOnHost(GpuBackendKind kind) {{\n\tswitch (kind) {{\n\t\tcase GpuBackendKind.Software:\n\t\t\treturn true;\n\t\tcase GpuBackendKind.Metal:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.Vulkan:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.D3D12:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.Cuda:\n\t\t\treturn false;\n\t}}\n}}")
+render avail_fn;
+
+@render("open_fn",
+	body = "(IGpuBackend, string, string, bool, i64) openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
+render open_fn;
+
+@render("open_cases", body = "{@open_sw}\n{@open_unavail}")
+render open_cases;
+
+@render("open_sw",
+	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn (sw, \"btrc Software Reference GPU\", \"btrc\", true, FALLBACK_DEFAULT_MAX_BUFFER);")
+render open_sw;
+
+@render("open_unavail",
+	body = "\t\tcase GpuBackendKind.Metal:\n\t\t\tthrow StateError(\"Metal backend is not supported on this target\");\n\t\tcase GpuBackendKind.Vulkan:\n\t\t\tthrow StateError(\"Vulkan backend is not yet bound on this target\");\n\t\tcase GpuBackendKind.D3D12:\n\t\t\tthrow StateError(\"D3D12 backend is not yet bound on this target\");\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\tthrow StateError(\"WebGPU backend is not supported on this target\");\n\t\tcase GpuBackendKind.Cuda:\n\t\t\tthrow StateError(\"CUDA backend is not yet bound on this target\");")
+render open_unavail;

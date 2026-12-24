@@ -1,0 +1,281 @@
+//! WebGpuSwapchain: W3C WebGPU `GPUCanvasContext` swapchain implementing `IGpuSwapchain`
+//! paced by `FrameStream` with runtime display `refreshRateHz` and zero per-frame allocations.
+
+import Library.GPU.Backend;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawWebGpu;
+import Library.GPU.WebGpuRender;
+
+const i32 WGPU_MAX_SWAPCHAIN_DIM = 16384;
+
+/// Backing state for `WebGpuSwapchain` coordinating `GPUCanvasContext` and `FrameStream`.
+class WebGpuSwapchainState {
+	IGpuBackend ownerBackend;
+	GPUDevice device;
+	GPUCanvasContext? canvasCtx;
+	Map<i64, WebGpuTextureEntry> backendTextures;
+	Map<i64, WebGpuSwapchainState> swapchainRegistry;
+	FrameStream stream;
+	Vector<SwapchainFrame> frames;
+	Vector<FrameSlot?> slotFrameSlots;
+	Vector<WebGpuTextureEntry> slotEntries;
+	MemoryRange<i64> slotTexIds;
+	i32 curW;
+	i32 curH;
+	GpuFormat fmt;
+	GpuPresentMode mode;
+	GpuColorSpace space;
+	bool fbOnly;
+	bool opaqueFlag;
+	i64 presentedDrawables = 0;
+	bool closedFlag = false;
+
+	WebGpuSwapchainState(IGpuBackend ownerBackend, GPUDevice device, Map<i64, WebGpuTextureEntry> backendTextures, Map<i64, WebGpuSwapchainState> swapchainRegistry, MemoryRange<i64> slotTexIds, SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		if (desc.width > WGPU_MAX_SWAPCHAIN_DIM || desc.height > WGPU_MAX_SWAPCHAIN_DIM) {
+			throw InvalidArgumentError("WebGpuSwapchain dimensions exceed maximum WebGPU texture dimension");
+		}
+		GPUCanvasContext? ctx = nativeSurfaceHandle != 0 ? WebGPU_getCanvasContext(nativeSurfaceHandle) : null;
+		u32 usage = desc.framebufferOnly ? WGPU_TEX_RENDER_ATTACHMENT : (WGPU_TEX_RENDER_ATTACHMENT | WGPU_TEX_COPY_SRC | WGPU_TEX_TEXTURE_BINDING);
+		if (ctx != null) {
+			GPUCanvasContext_configure(ctx, device, webgpuFormatName(desc.format), usage, webgpuColorSpace(desc.colorSpace), desc.opaque ? "opaque" : "premultiplied", u32(desc.width), u32(desc.height));
+		}
+		i32 count = desc.bufferCount;
+		Vector<SwapchainFrame> initFrames = Vector<SwapchainFrame>(i64(count));
+		Vector<FrameSlot?> initFrameSlots = Vector<FrameSlot?>(i64(count));
+		Vector<WebGpuTextureEntry> initEntries = Vector<WebGpuTextureEntry>(i64(count));
+		for (i32 i = 0; i < count; i += 1) {
+			initEntries.push(WebGpuSwapchainState.makeSlotEntry(device, ctx == null, desc.width, desc.height, desc.format, usage));
+			initFrames.push(SwapchainFrame(i, slotTexIds[i64(i)], desc.width, desc.height, desc.format));
+			initFrameSlots.push(null);
+		}
+		self.ownerBackend = ownerBackend;
+		self.device = device;
+		self.canvasCtx = ctx;
+		self.backendTextures = backendTextures;
+		self.swapchainRegistry = swapchainRegistry;
+		self.stream = FrameStream(desc.refreshRateHz, count);
+		self.frames = initFrames;
+		self.slotFrameSlots = initFrameSlots;
+		self.slotEntries = initEntries;
+		self.slotTexIds = slotTexIds;
+		self.curW = desc.width;
+		self.curH = desc.height;
+		self.fmt = desc.format;
+		self.mode = desc.presentMode;
+		self.space = desc.colorSpace;
+		self.fbOnly = desc.framebufferOnly;
+		self.opaqueFlag = desc.opaque;
+		for (i32 i = 0; i < count; i += 1) {
+			i64 tid = slotTexIds[i64(i)];
+			backendTextures[tid] = initEntries[i64(i)];
+			swapchainRegistry[tid] = self;
+		}
+	}
+
+	private static WebGpuTextureEntry makeSlotEntry(GPUDevice dev, bool allocateOffscreen, i32 width, i32 height, GpuFormat format, u32 usage) {
+		i64? pitchOpt = rowPitch(format, i64(width), WGPU_COPY_ROW_ALIGN);
+		if (pitchOpt == null) {
+			throw InvalidArgumentError("WebGpuSwapchain rowPitch overflow");
+		}
+		i64 pitch = pitchOpt;
+		i64 mipBytes = checkedMulPositive(pitch, i64(height), "WebGpuSwapchain drawable surface");
+		Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(1);
+		mips.push(MipLevelLayout(0, pitch, mipBytes));
+		GPUTexture? tex = allocateOffscreen ? GPUDevice_createTexture(dev, u32(width), u32(height), 1, 1, 1, "2d", webgpuFormatName(format), usage, "wgpu-swapchain-offscreen") : null;
+		return WebGpuTextureEntry(tex, null, width, height, 1, 1, format, mips, GpuResourceState.Present);
+	}
+
+	@inline @realtime bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
+		if (self.isClosed) {
+			throw StateError("cannot acquireNextDrawable on closed WebGpuSwapchain");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
+		}
+		self.stream.retireCompleted(completedFence);
+		if (self.stream.inFlightCount >= i64(self.stream.bufferCount)) {
+			self.stream.recordDroppedFrame();
+			return null;
+		}
+		GPUTexture? liveTex = null;
+		GPUCanvasContext? ctx = self.canvasCtx;
+		if (ctx != null) {
+			liveTex = GPUCanvasContext_getCurrentTexture(ctx);
+			if (liveTex == null) {
+				self.stream.recordDroppedFrame();
+				return null;
+			}
+		}
+		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, nowNs);
+		if (slot == null) {
+			return null;
+		}
+		i32 idx = slot.slotIndex;
+		WebGpuTextureEntry entry = self.slotEntries[i64(idx)];
+		if (liveTex != null) {
+			entry.texture = liveTex;
+			entry.defaultView = null;
+		}
+		entry.state = GpuResourceState.RenderTarget;
+		self.slotFrameSlots[i64(idx)] = slot;
+		SwapchainFrame frame = self.frames[i64(idx)];
+		frame.beginAcquire(slot.frameIndex, self.slotTexIds[i64(idx)], self.curW, self.curH, slot.acquireNs);
+		return frame;
+	}
+
+	(i32, FrameSlot) preparePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		if (self.isClosed) {
+			throw StateError("cannot present on closed WebGpuSwapchain");
+		}
+		if (submittedFence <= 0) {
+			throw InvalidArgumentError("submittedFence must be positive");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("present timestamp must be non-negative");
+		}
+		i32 idx = frame.slotIndex;
+		if (idx < 0 || i64(idx) >= self.frames.length || self.frames[i64(idx)] !== frame) {
+			throw StateError("SwapchainFrame does not belong to this WebGpuSwapchain");
+		}
+		if (!frame.isAcquired) {
+			throw StateError("SwapchainFrame is not currently acquired");
+		}
+		FrameSlot? fs = self.slotFrameSlots[i64(idx)];
+		if (fs == null || fs.state != FrameSlotState.Recording) {
+			throw StateError("SwapchainFrame has no live Recording WebGPU slot");
+		}
+		return (idx, fs);
+	}
+
+	void finalizePresentedSlot(i32 idx, SwapchainFrame frame, FrameSlot fs, i64 submittedFence, i64? nowNs) {
+		self.stream.present(fs, submittedFence, nowNs);
+		if (self.canvasCtx != null) {
+			self.slotEntries[i64(idx)].texture = null;
+			self.slotEntries[i64(idx)].defaultView = null;
+		}
+		self.slotEntries[i64(idx)].state = GpuResourceState.Present;
+		self.slotFrameSlots[i64(idx)] = null;
+		self.presentedDrawables += 1;
+		frame.markPresented();
+	}
+
+	void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
+		var (idx, fs) = self.preparePresent(frame, submittedFence, nowNs);
+		self.finalizePresentedSlot(idx, frame, fs, submittedFence, nowNs);
+	}
+
+	void resize(i32 width, i32 height) {
+		if (self.isClosed) {
+			throw StateError("cannot resize closed WebGpuSwapchain");
+		}
+		if (width <= 0 || height <= 0 || width > WGPU_MAX_SWAPCHAIN_DIM || height > WGPU_MAX_SWAPCHAIN_DIM) {
+			throw InvalidArgumentError("WebGpuSwapchain resize dimensions out of valid bounds");
+		}
+		if (width == self.curW && height == self.curH) {
+			return;
+		}
+		for (i64 i = 0; i < self.frames.length; i += 1) {
+			if (self.frames[i].isAcquired) {
+				throw StateError("cannot resize WebGpuSwapchain while a drawable is still acquired");
+			}
+		}
+		u32 usage = self.fbOnly ? WGPU_TEX_RENDER_ATTACHMENT : (WGPU_TEX_RENDER_ATTACHMENT | WGPU_TEX_COPY_SRC | WGPU_TEX_TEXTURE_BINDING);
+		GPUCanvasContext? ctx = self.canvasCtx;
+		if (ctx != null) {
+			GPUCanvasContext_configure(ctx, self.device, webgpuFormatName(self.fmt), usage, webgpuColorSpace(self.space), self.opaqueFlag ? "opaque" : "premultiplied", u32(width), u32(height));
+		}
+		for (i64 i = 0; i < self.slotTexIds.length; i += 1) {
+			WebGpuTextureEntry old = self.slotEntries[i];
+			GPUTexture? oldTex = old.texture;
+			if (ctx == null && oldTex != null) {
+				GPUTexture_destroy(oldTex);
+			}
+			WebGpuTextureEntry next = WebGpuSwapchainState.makeSlotEntry(self.device, ctx == null, width, height, self.fmt, usage);
+			self.slotEntries[i] = next;
+			self.backendTextures[self.slotTexIds[i]] = next;
+		}
+		self.curW = width;
+		self.curH = height;
+	}
+
+	@noThrow void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		try {
+			GPUCanvasContext? ctx = self.canvasCtx;
+			if (ctx != null) {
+				GPUCanvasContext_unconfigure(ctx);
+			}
+			for (i64 i = 0; i < self.slotTexIds.length; i += 1) {
+				if (i < self.frames.length) {
+					self.frames[i].markPresented();
+				}
+				if (i < self.slotFrameSlots.length) {
+					self.slotFrameSlots[i] = null;
+				}
+				if (i < self.slotEntries.length) {
+					GPUTexture? t = self.slotEntries[i].texture;
+					if (ctx == null && t != null) {
+						GPUTexture_destroy(t);
+					}
+					self.slotEntries[i].texture = null;
+					self.slotEntries[i].defaultView = null;
+				}
+				i64 tid = self.slotTexIds[i];
+				if (tid > 0) {
+					self.backendTextures.remove(tid);
+					self.swapchainRegistry.remove(tid);
+					self.slotTexIds[i] = 0;
+				}
+			}
+		} catch (IError ignored) {}
+		self.canvasCtx = null;
+	}
+}
+
+/// W3C WebGPU `GPUCanvasContext` swapchain implementing `IGpuSwapchain`.
+public class WebGpuSwapchain implements IGpuSwapchain {
+	WebGpuSwapchainState state;
+
+	WebGpuSwapchain(WebGpuSwapchainState state) {
+		self.state = state;
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.curW); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.curH); }
+	@inline @realtime public GpuFormat format { get => self.state.fmt; }
+	@inline @realtime @range(min = 1) public i64 refreshRateHz { get => clampMin1I64(self.state.stream.refreshRateHz); }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.stream.bufferCount); }
+	@inline @realtime public GpuPresentMode presentMode { get => self.state.mode; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.state.space; }
+	@inline @realtime public bool isClosed { get => self.state.isClosed; }
+	@inline @realtime public FrameStream frameStream { get => self.state.stream; }
+
+	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
+		return self.state.acquireNextDrawable(completedFence, nowNs);
+	}
+
+	public void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null) {
+		self.state.present(frame, submittedFence, nowNs);
+	}
+
+	public void resize(i32 width, i32 height) {
+		self.state.resize(width, height);
+	}
+
+	@closes @noThrow public void close() {
+		self.state.closeInternal();
+	}
+
+	~WebGpuSwapchain() {
+		self.state.closeInternal();
+	}
+}

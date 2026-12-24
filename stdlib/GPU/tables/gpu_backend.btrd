@@ -1,0 +1,7 @@
+//! Marker schema for OS-dispatched hardware GPU backend selection (`Library.GPU.NativeBackend`).
+
+@schema(fields = "os_group", required = "os_group")
+schema gpu_native_dispatch;
+
+@row("gpu_native_dispatch", os_group = "host")
+row active;

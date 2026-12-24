@@ -5,6 +5,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.NativeBackend;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -676,6 +677,30 @@ public class GpuDevice {
 		GpuLimits lim = customLimits || GpuLimits();
 		GpuAdapterInfo info = GpuAdapterInfo(name, "btrc", GpuBackendKind.Software, true, true, lim);
 		return GpuDevice.create(SoftwareGpuBackend(), info);
+	}
+
+	/// Default hardware `GpuBackendKind` selected on this target OS (`Metal`, `Vulkan`, `D3D12`, or `WebGPU`).
+	@inline @realtime public static GpuBackendKind nativeBackendKind() {
+		return defaultNativeBackendKind();
+	}
+
+	/// Returns `true` when `kind` is compiled and supported on the active target OS.
+	@inline @realtime public static bool isBackendAvailable(GpuBackendKind kind) {
+		return isBackendSupportedOnHost(kind);
+	}
+
+	/// Creates a `GpuDevice` backed by the requested `GpuBackendKind` on the active target OS.
+	public static GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
+		var (impl, name, vendor, unified, maxBuf) = openNativeBackend(kind);
+		i64 maxBytes = maxBuf > 0 ? maxBuf : 268435456;
+		GpuLimits lim = customLimits || GpuLimits(maxBytes);
+		GpuAdapterInfo info = GpuAdapterInfo(name, vendor, impl.kind, impl.kind == GpuBackendKind.Software, unified, lim);
+		return GpuDevice.create(impl, info);
+	}
+
+	/// Creates a `GpuDevice` backed by this OS target's primary hardware GPU backend.
+	public static GpuDevice createNative(GpuLimits? customLimits = null) {
+		return GpuDevice.createForBackend(defaultNativeBackendKind(), customLimits);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }

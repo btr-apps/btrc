@@ -1,0 +1,35 @@
+//! Generates `Library.GPU.NativeBackend` for Apple targets (`macos`, `ios`, `ipados` -> Metal).
+
+@render("file", body = "{@hdr}\n\n{@kind_fn}\n\n{@avail_fn}\n\n{@open_fn}\n")
+render file;
+
+@render("hdr",
+	body = "//! Generated Apple GPU native backend dispatch (`MetalDriver`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.MetalDriver;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\n\nconst i64 APPLE_DEFAULT_MAX_BUFFER = 268435456;")
+render hdr;
+
+@render("kind_fn",
+	body = "@inline @realtime GpuBackendKind defaultNativeBackendKind() {{\n\treturn GpuBackendKind.Metal;\n}}")
+render kind_fn;
+
+@render("avail_fn",
+	body = "@inline @realtime bool isBackendSupportedOnHost(GpuBackendKind kind) {{\n\tswitch (kind) {{\n\t\tcase GpuBackendKind.Software:\n\t\t\treturn true;\n\t\tcase GpuBackendKind.Metal:\n\t\t\treturn true;\n\t\tcase GpuBackendKind.Vulkan:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.D3D12:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.Cuda:\n\t\t\treturn false;\n\t}}\n}}")
+render avail_fn;
+
+@render("open_fn",
+	body = "(IGpuBackend, string, string, bool, i64) openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
+render open_fn;
+
+@render("open_cases", body = "{@open_sw}\n{@open_hw}\n{@open_unavail}")
+render open_cases;
+
+@render("open_sw",
+	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn (sw, \"btrc Software Reference GPU\", \"btrc\", true, APPLE_DEFAULT_MAX_BUFFER);")
+render open_sw;
+
+@render("open_hw",
+	body = "\t\tcase GpuBackendKind.Metal:\n\t\t\tMetalDriver drv = MetalDriver.createDriver();\n\t\t\tIGpuBackend hw = drv;\n\t\t\ti64 maxBytes = drv.maxBufferLength > 0 ? drv.maxBufferLength : APPLE_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, drv.deviceName, \"Apple\", drv.hasUnifiedMemory, maxBytes);")
+render open_hw;
+
+@render("open_unavail",
+	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tthrow StateError(\"Vulkan backend is not supported on Apple targets\");\n\t\tcase GpuBackendKind.D3D12:\n\t\t\tthrow StateError(\"D3D12 backend is not supported on Apple targets\");\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\tthrow StateError(\"WebGPU backend is not supported on Apple targets\");\n\t\tcase GpuBackendKind.Cuda:\n\t\t\tthrow StateError(\"CUDA backend is not supported on Apple targets\");")
+render open_unavail;
