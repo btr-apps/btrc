@@ -20,13 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from native_macos import live_macos, live_session  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
-
-
-def _in_sandbox() -> bool:
-    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
 
 
 class TestStdlibUiNative(unittest.TestCase):
@@ -460,7 +457,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true:true:true:true:true:true:true:true"])
 
-    @unittest.skipUnless(sys.platform == "darwin", "AppKitBackend requires macOS")
+    @live_macos
     def test_live_macos_appkit_controls_actions_events_and_capture(self):
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
@@ -716,7 +713,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true:true:true:true:true"])
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS OS services require unsandboxed macOS session")
+    @live_session
     def test_live_macos_os_services(self):
         """Verifies live macOS Clipboard (named pasteboard), Menu (real NSMenuItem separator & CommandDispatcher), FilePicker panels, and TrayItem."""
         lines = self._run_prog("""
@@ -885,7 +882,7 @@ void main() { AppKitBackend b = AppKitBackend(); }
             with self.subTest(case=name):
                 td, res = self._build_prog(code, check_only=True)
                 try:
-                    self.assertTrue(any("E0141" in d for d in res.diagnostics), f"{name}: expected E0141, got {res.diagnostics}")
+                    self.assertTrue(res.diagnostics and all("E0141" in d for d in res.diagnostics), f"{name}: expected only E0141, got {res.diagnostics}")
                 finally:
                     td.cleanup()
 

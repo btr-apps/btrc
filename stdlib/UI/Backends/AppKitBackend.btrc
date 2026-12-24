@@ -4,7 +4,7 @@
 //! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
 //! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
 //! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
-//! positions views via preallocated `NSInvocation` + `CgRect` inside `CATransaction` (zero Auto
+//! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
 
 import Library.System.Env;
@@ -62,8 +62,6 @@ public class AppKitWindow {
 	private NSView? win;
 	private UiViewController? controller;
 	private NSView? rootContainer;
-	private CgRect sizeScratch;
-	private NSInvocation invSetContentSize;
 	private bool bgMode;
 	private bool closedFlag = false;
 
@@ -71,8 +69,6 @@ public class AppKitWindow {
 		self.win = window;
 		self.controller = controller;
 		self.rootContainer = rootView;
-		self.sizeScratch = CgRect();
-		self.invSetContentSize = makeAppKitInvocation("v@:{CGSize=dd}", "setContentSize:");
 		self.bgMode = backgroundMode;
 	}
 
@@ -173,10 +169,7 @@ public class AppKitWindow {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError(f"AppKitWindow contentSize must be finite and in 1..{UI_MAX_SURFACE_DIM}");
 		}
-		self.sizeScratch.setX(width);
-		self.sizeScratch.setY(height);
-		NSInvocation_setArgument_atIndex(self.invSetContentSize, self.sizeScratch, OBJC_INVOCATION_FIRST_ARG);
-		NSInvocation_invokeWithTarget(self.invSetContentSize, w);
+		NSWindow_setContentSize(w, CgSize(width, height));
 	}
 
 	/// Flushes pending display passes on the window and root container view.
@@ -242,23 +235,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	u64 windowNodeHandle = 0;
 	ThemeMode mode;
 	f64? scaleOverride = null;
-	CgRect rectScratch;
-	NSInvocation invSetFrame;
-	NSInvocation invGetFrame;
-	NSInvocation invDocVisRect;
-	NSInvocation invScrollToPoint;
-	NSInvocation invSetSize;
-	NSInvocation invSetCornerRadius;
-	NSInvocation invSetBorderWidth;
-	ObjcSel selSetBackgroundColor;
-	ObjcSel selSetBorderColor;
 	ObjcSel selRenderInContext;
 	NSString runLoopDefaultModeStr;
 	i64 batchDepth = 0;
 	i64 directFrameWrites = 0;
 	bool closedFlag = false;
 
-	/// Creates an `AppKitBackend` preallocating `CgRect` scratch, `NSInvocation` bridges, and hot ObjC selectors once.
+	/// Creates an `AppKitBackend` using direct by-value `CGRect`/`CGSize`/`CGPoint` AppKit messaging.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
 		self.views = Map<u64, NSView>();
@@ -276,16 +259,6 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.hostWindow = null;
 		self.eventHost = null;
 		self.mode = theme;
-		self.rectScratch = CgRect();
-		self.invSetFrame = makeAppKitInvocation("v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "setFrame:");
-		self.invGetFrame = makeAppKitInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "frame");
-		self.invDocVisRect = makeAppKitInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "documentVisibleRect");
-		self.invScrollToPoint = makeAppKitInvocation("v@:{CGPoint=dd}", "scrollToPoint:");
-		self.invSetSize = makeAppKitInvocation("v@:{CGSize=dd}", "setSize:");
-		self.invSetCornerRadius = makeAppKitInvocation("v@:d", "setCornerRadius:");
-		self.invSetBorderWidth = makeAppKitInvocation("v@:d", "setBorderWidth:");
-		self.selSetBackgroundColor = sel_registerName("setBackgroundColor:");
-		self.selSetBorderColor = sel_registerName("setBorderColor:");
 		self.selRenderInContext = sel_registerName("renderInContext:");
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 	}
@@ -413,22 +386,16 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
-		self.rectScratch.setX(x);
-		self.rectScratch.setY(y);
-		self.rectScratch.setWidth(width);
-		self.rectScratch.setHeight(height);
-		NSInvocation_setArgument_atIndex(self.invSetFrame, self.rectScratch, OBJC_INVOCATION_FIRST_ARG);
-		NSInvocation_invokeWithTarget(self.invSetFrame, view);
+		NSView_setFrame(view, CgRect(CgPoint(x, y), CgSize(width, height)));
 		self.directFrameWrites += 1;
 	}
 
 	private Rect readViewFrame(NSView view) {
-		NSInvocation_invokeWithTarget(self.invGetFrame, view);
-		NSInvocation_getReturnValue(self.invGetFrame, self.rectScratch);
-		return Rect(self.rectScratch.x(), self.rectScratch.y(), Math.max(0.0, self.rectScratch.width()), Math.max(0.0, self.rectScratch.height()));
+		CgRect r = NSView_frame(view);
+		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
 	}
 
-	/// Reads the live native `NSView.frame` in parent-relative coordinates via `NSInvocation`, or `null`.
+	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
 	public Rect? nativeFrameOf(u64 handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
@@ -533,9 +500,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (sv == null) {
 			return null;
 		}
-		NSInvocation_invokeWithTarget(self.invDocVisRect, sv);
-		NSInvocation_getReturnValue(self.invDocVisRect, self.rectScratch);
-		return Rect(self.rectScratch.x(), self.rectScratch.y(), Math.max(0.0, self.rectScratch.width()), Math.max(0.0, self.rectScratch.height()));
+		CgRect r = NSScrollView_documentVisibleRect(sv);
+		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
 	}
 
 	/// Scrolls a native `NSScrollView` `Viewport` to `(x, y)` via `NSClipView.scrollToPoint:` + `reflectScrolledClipView:`.
@@ -552,17 +518,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (clip == null) {
 			return false;
 		}
-		self.rectScratch.setX(x);
-		self.rectScratch.setY(y);
-		NSInvocation_setArgument_atIndex(self.invScrollToPoint, self.rectScratch, OBJC_INVOCATION_FIRST_ARG);
-		NSInvocation_invokeWithTarget(self.invScrollToPoint, clip);
+		NSClipView_scrollToPoint(clip, CgPoint(x, y));
 		NSScrollView_reflectScrolledClipView(sv, clip);
 		Vector<u64>? kids = self.scrollChildren[handle];
 		if (kids != null && !kids.isEmpty) {
-			NSInvocation_invokeWithTarget(self.invDocVisRect, sv);
-			NSInvocation_getReturnValue(self.invDocVisRect, self.rectScratch);
-			f64 visX = self.rectScratch.x();
-			f64 visY = self.rectScratch.y();
+			CgRect vis = NSScrollView_documentVisibleRect(sv);
+			f64 visX = vis.origin.x;
+			f64 visY = vis.origin.y;
 			f64 px = self.worldX[handle] || 0.0;
 			f64 py = self.worldY[handle] || 0.0;
 			for c in kids {
@@ -795,7 +757,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (v == null) {
 			return;
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode, self.invSetSize, self.invSetCornerRadius, self.invSetBorderWidth, self.rectScratch, self.selSetBackgroundColor, self.selSetBorderColor);
+		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode);
 		if (kind == ControlKind.Viewport && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode vm = tree.viewportModeOf(handle);
 			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
@@ -851,10 +813,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			if (self.scrollDocs.has(parentHandle)) {
 				NSView? parentSv = self.views[parentHandle];
 				if (parentSv != null) {
-					NSInvocation_invokeWithTarget(self.invDocVisRect, parentSv);
-					NSInvocation_getReturnValue(self.invDocVisRect, self.rectScratch);
-					relX += self.rectScratch.x();
-					relY += self.rectScratch.y();
+					CgRect vis = NSScrollView_documentVisibleRect(parentSv);
+					relX += vis.origin.x;
+					relY += vis.origin.y;
 				}
 			}
 			self.applyFrame(v, relX, relY, width, height);

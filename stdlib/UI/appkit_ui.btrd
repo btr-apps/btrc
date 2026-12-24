@@ -23,7 +23,7 @@ syntax bare_ignored;
 @map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
 handle appkit_objc_class;
 
-@map(pattern = "^(NSResponder|NSWindow|NSView|NSClipView|NSButton|NSTextField|NSSearchField|NSSlider|NSSwitch|NSPopUpButton|NSSegmentedControl|NSProgressIndicator|NSLevelIndicator|NSImageView|NSImage|NSImageRep|NSBitmapImageRep|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|CALayer)\\s*\\*$",
+@map(pattern = "^(NSResponder|NSWindow|NSView|NSClipView|NSButton|NSTextField|NSSearchField|NSSlider|NSSwitch|NSPopUpButton|NSSegmentedControl|NSProgressIndicator|NSLevelIndicator|NSImageView|NSImage|NSImageRep|NSBitmapImageRep|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|CALayer|NSNumber)\\s*\\*$",
 	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_view;
@@ -33,7 +33,7 @@ handle appkit_unified_view;
 	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_cg_obj;
 
-@map(pattern = "^id$",
+@map(pattern = "^(id|ObjectType)$",
 	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_id;
@@ -52,12 +52,6 @@ handle appkit_bitmap_planes;
 	name = "CgDecodePtr", ownership = "borrowed", nullable = "true",
 	rawType = "Address<u8>", cType = "const CGFloat *", recTag = "*")
 handle appkit_cg_decode;
-
-// Scoped to `NSInvocation.{setArgument:atIndex:, getReturnValue:}` struct/scalar passing (`NSData` byte buffers match `len_pair` before handles; OS services live in `appkit_svc.btrd` with zero `void *` mapping).
-@map(pattern = "^void\\s*\\*$",
-	name = "CgRect", ownership = "borrowed", rawType = "Address<u8>", cType = "void *",
-	unify = "true", recTag = "*")
-handle appkit_cgrect_voidptr;
 
 @map(kind = "enum_scalar", foreign = "NSEventMask", to = "u64")
 rule appkit_enum_event_mask;

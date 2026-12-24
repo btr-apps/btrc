@@ -19,7 +19,6 @@ const u64 APPKIT_IMAGE_POS_ONLY = 1;
 const u64 APPKIT_IMAGE_POS_LEADING = 7;
 const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
-const i64 OBJC_INVOCATION_FIRST_ARG = 2;
 const f64 RGBA_CHANNEL_MAX = 255.0;
 const i64 RGBA_BITS_PER_COMPONENT = 8;
 const i64 RGBA_BITS_PER_PIXEL = 32;
@@ -50,21 +49,6 @@ NSApplication ensureAppKitApplication() {
 /// Void wrapper around `ensureAppKitApplication()` for sibling macOS modules (e.g. `AppKitServices`).
 void bootstrapAppKitApplication() {
 	ensureAppKitApplication();
-}
-
-/// Preallocates an `NSInvocation` bound to `selectorName` and Objective-C type encoding `objCTypes`.
-NSInvocation makeAppKitInvocation(string objCTypes, string selectorName) {
-	NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes(objCTypes);
-	if (sig == null) {
-		throw PlatformError("NSMethodSignature.signatureWithObjCTypes:", -1);
-	}
-	NSInvocation? inv = NSInvocation_invocationWithMethodSignature(sig);
-	if (inv == null) {
-		throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-	}
-	ObjcSel sel = sel_registerName(selectorName);
-	NSInvocation_setSelector(inv, sel);
-	return inv;
 }
 
 /// Ensures top-left-origin flipped `NSView` and `NSVisualEffectView` dynamic subclasses are registered.
@@ -221,7 +205,7 @@ class ActionTargetTable {
 }
 
 /// Uploads an `RGBA8` `RgbaFrame` into a native `NSImage` backed by `NSBitmapImageRep` (`CGImageCreate`).
-NSView? rgbaFrameToNsImage(RgbaFrame frame, NSInvocation invSetSize, CgRect sizeScratch) {
+NSView? rgbaFrameToNsImage(RgbaFrame frame) {
 	NSData? data = NSData_dataWithBytes_length(frame.bytes);
 	if (data == null) {
 		return null;
@@ -269,10 +253,7 @@ NSView? rgbaFrameToNsImage(RgbaFrame frame, NSInvocation invSetSize, CgRect size
 	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
 		return null;
 	}
-	sizeScratch.setX(lw);
-	sizeScratch.setY(lh);
-	NSInvocation_setArgument_atIndex(invSetSize, sizeScratch, OBJC_INVOCATION_FIRST_ARG);
-	NSInvocation_invokeWithTarget(invSetSize, img);
+	NSImage_setSize(img, CgSize(lw, lh));
 	return img;
 }
 
@@ -359,7 +340,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<u64, N
 }
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode, NSInvocation invSetSize, NSInvocation invSetCornerRadius, NSInvocation invSetBorderWidth, CgRect sizeScratch, ObjcSel selSetBackgroundColor, ObjcSel selSetBorderColor) {
+void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}
@@ -476,25 +457,28 @@ void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView 
 			NSView_setWantsLayer(v, true);
 			NSView? layer = NSView_layer(v);
 			if (layer != null) {
-				NSApplication? app = NSApplication_sharedApplication();
-				f64 rad = tree.cornerRadiusOf(handle);
-				sizeScratch.setX(rad);
-				NSInvocation_setArgument_atIndex(invSetCornerRadius, sizeScratch, OBJC_INVOCATION_FIRST_ARG);
-				NSInvocation_invokeWithTarget(invSetCornerRadius, layer);
-				if (bg != null && app != null) {
-					NSView? cgBg = rgbaToCgColor(bg);
-					if (cgBg != null) {
-						NSApplication_sendAction_to_from(app, selSetBackgroundColor, layer, cgBg);
+				NSArray? layerArr = NSArray_arrayWithObject(layer);
+				if (layerArr != null) {
+					NSView? radNum = NSNumber_numberWithDouble(tree.cornerRadiusOf(handle));
+					if (radNum != null) {
+						NSArray_setValue_forKey(layerArr, radNum, makeAppKitString("cornerRadius"));
 					}
-				}
-				if (bdr != null && app != null) {
-					NSView? cgBdr = rgbaToCgColor(bdr);
-					if (cgBdr != null) {
-						NSApplication_sendAction_to_from(app, selSetBorderColor, layer, cgBdr);
+					if (bg != null) {
+						NSView? cgBg = rgbaToCgColor(bg);
+						if (cgBg != null) {
+							NSArray_setValue_forKey(layerArr, cgBg, makeAppKitString("backgroundColor"));
+						}
 					}
-					sizeScratch.setX(tree.borderWidthOf(handle));
-					NSInvocation_setArgument_atIndex(invSetBorderWidth, sizeScratch, OBJC_INVOCATION_FIRST_ARG);
-					NSInvocation_invokeWithTarget(invSetBorderWidth, layer);
+					if (bdr != null) {
+						NSView? cgBdr = rgbaToCgColor(bdr);
+						if (cgBdr != null) {
+							NSArray_setValue_forKey(layerArr, cgBdr, makeAppKitString("borderColor"));
+						}
+						NSView? bwNum = NSNumber_numberWithDouble(tree.borderWidthOf(handle));
+						if (bwNum != null) {
+							NSArray_setValue_forKey(layerArr, bwNum, makeAppKitString("borderWidth"));
+						}
+					}
 				}
 			}
 		}
@@ -516,7 +500,7 @@ void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView 
 	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		RgbaFrame? frame = tree.imageOf(handle);
 		if (frame != null) {
-			NSView? uploaded = rgbaFrameToNsImage(frame, invSetSize, sizeScratch);
+			NSView? uploaded = rgbaFrameToNsImage(frame);
 			if (uploaded != null) {
 				NSImageView_setImage(v, uploaded);
 			}
