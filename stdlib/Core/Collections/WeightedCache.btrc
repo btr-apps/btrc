@@ -50,7 +50,8 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 	i64 head = -1;
 	i64 tail = -1;
 	i64 free = -1;
-	i64 budget;
+	/// Maximum allowed combined weight.
+	@range(min = 0) public const i64 maxWeight;
 	i64 usedWeight = 0;
 	i64 evictionCount = 0;
 	/// Entries that a `put` evicted and that nobody has heard of yet. Empty, with its room kept, between calls.
@@ -64,7 +65,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		if (maxWeight < 0) {
 			throw InvalidArgumentError("maxWeight must be non-negative");
 		}
-		self.budget = maxWeight;
+		self.maxWeight = maxWeight;
 		self.numbers = Storage.withRoom<i64>(0);
 		self.values = Storage.withRoom<V>(0);
 		self.links = Storage.withRoom<CacheLink>(0);
@@ -79,9 +80,6 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 
 	/// Combined weight of all live entries.
 	@inline @realtime @range(min = 0) public i64 totalWeight { get => self.usedWeight; }
-
-	/// Maximum allowed combined weight.
-	@inline @realtime @range(min = 0) public i64 maxWeight { get => self.budget; }
 
 	/// Total number of entries evicted to stay within `maxWeight`.
 	@inline @realtime @range(min = 0) public i64 evictions { get => self.evictionCount; }
@@ -141,7 +139,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 		for (i64 attempt = 0; attempt < KEY_TABLE_ATTEMPTS; attempt += 1) {
 			var (slot, hash) = self.find(key);
 			i64 number = self.numberAt(slot);
-			if (weight > self.budget) {
+			if (weight > self.maxWeight) {
 				if (number >= 0) {
 					self.takeEntry(slot, number);
 				}
@@ -152,8 +150,8 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 				self.moveToFront(number);
 				added -= Memory.read(self.links.start, number).weight;
 			}
-			if (added > self.budget - self.usedWeight) {
-				while (added > self.budget - self.usedWeight) {
+			if (added > self.maxWeight - self.usedWeight) {
+				while (added > self.maxWeight - self.usedWeight) {
 					self.evictLast();
 				}
 				continue;

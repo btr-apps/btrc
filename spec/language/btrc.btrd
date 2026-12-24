@@ -185,8 +185,11 @@ T omittedArgument<T>(Function<T> owner, Number index);
 /// A constant of the module: a name for a value that is known when the program is built.
 ///
 ///     const i64 MAX_TRACKS = 128;
+///     const string NAME = "kick";
+///
+/// Arrays and structs of numbers and texts can be constants too. All of it is in the program, so reading one makes nothing.
 @irreducible("const type name = value;")
-Declaration constant<T : value>(Type<T> type, @declares @immutable Variable<T> name, T value);
+Declaration constant<T>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
 // Classes.
 

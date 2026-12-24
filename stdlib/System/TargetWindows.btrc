@@ -2,6 +2,6 @@
 
 import Library.System.PlatformTable;
 
-@inline @realtime TargetOS currentTargetOs() {
+@inline @realtime TargetOS currentTargetOS() {
 	return TargetOS.Windows;
 }

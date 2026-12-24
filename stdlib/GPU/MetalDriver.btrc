@@ -91,11 +91,9 @@ public class MetalDriver implements IGpuBackend {
 	/// Takes the system's GPU, and tells its name, whether it shares its memory with the CPU, and its limits.
 	static (MetalEncoder, string, bool, GpuLimits) acquireMetalHardware() {
 		MetalAutoreleaseHelper pools = MetalAutoreleaseHelper();
-		// The device comes from a layer, which would stay without the transaction.
-		CATransaction_begin();
 		PoolRef? pool = pools.pushPool();
 		try {
-			MtlObject? device = MetalInvocationBridge.acquireSystemDefaultDevice();
+			MtlObject? device = MTLCreateSystemDefaultDevice();
 			if (device == null) {
 				throw StateError("no Metal GPU device available on this host");
 			}
@@ -110,7 +108,6 @@ public class MetalDriver implements IGpuBackend {
 			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, gpu));
 		} finally {
 			pools.drainPool(pool);
-			CATransaction_commit();
 		}
 	}
 
@@ -324,10 +321,9 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
+	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		self.requireOpen("map a buffer");
-		MetalBufferEntry entry = self.objects.buffer(bufferId);
-		return ArrayPin<u8>(() => entry.memory.rawHandleRt(), entry.byteLength).range();
+		return null;
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {

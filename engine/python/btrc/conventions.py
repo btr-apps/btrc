@@ -170,6 +170,7 @@ class RawFunc:
     header_path: Path | None = None
     never_null: frozenset[int] = frozenset()
     symbol: str = ""  # its name in the library, where a macro gives it another one
+    returns_own: bool = False  # `instancetype`: its result is of the class that gets the message
 
 
 @dataclass
@@ -214,7 +215,8 @@ class RawUnit:
     consts: dict[str, RawConst] = field(default_factory=dict)
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
-    protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
+    protocols: set[str] = field(default_factory=set)
+    extends: dict[str, list[str]] = field(default_factory=dict)  # a class's protocols, and its superclass at the end
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
@@ -226,6 +228,28 @@ class RawUnit:
     def not_in_c(self, path: Path | None) -> bool:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
         return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
+
+    def message(self, name: str) -> RawFunc | None:
+        """The method `Class.selector` as that class has it: its own, or the one of a protocol or a superclass. A class
+        and its objects can each have one by the same name, which are `+Class.selector` and `-Class.selector`."""
+        kind = name[:1] if name[:1] in ("+", "-") else ""
+        owner, _, selector = name.removeprefix(kind).partition(".")
+        ask, seen = [owner], set()
+        while ask:
+            if (each := ask.pop()) in seen:
+                continue
+            seen.add(each)
+            key = f"{each}.{selector}"
+            fn = self.functions.get(kind + key) or self.functions.get(key)
+            if fn is None or kind and fn.is_static != (kind == "+"):
+                ask += reversed(self.extends.get(each, ()))
+                continue
+            if not kind and f"+{key}" in self.functions:
+                raise BindingError("E0144", f"the class and its objects both have a method '{name}': "
+                                            f"bind '+{name}' or '-{name}'")
+            own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
+            return replace(fn, owner=owner, result=own)
+        return None
 
 
 def _macros(row: Annotation) -> list[str]:
