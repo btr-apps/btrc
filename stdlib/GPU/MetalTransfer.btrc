@@ -3,7 +3,6 @@
 import Library.Core.Bytes.Bytes;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
 import Library.GPU.MetalQueue;
 import Library.GPU.MetalResources;
 import Library.GPU.PipelineState;
