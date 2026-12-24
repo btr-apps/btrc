@@ -13,19 +13,21 @@ const u32 ICC_SPACE_LAB = 0x4C616220;
 
 /// Parsed ICC.1 profile header and validated tag table.
 public class IccProfile {
-	IccProfileHeader headerVal;
-	Vector<IccTagRecord> tagList;
-	string descText;
-	MemoryRange<u8> fileBytes;
+	/// The first 40 bytes of the profile, up to its signature.
+	public const IccProfileHeader header;
+	private const Vector<IccTagRecord> tags;
+	const MemoryRange<u8> fileBytes;
+	/// What the profile calls itself, or an empty text.
+	public const string description;
 
 	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, MemoryRange<u8> bytes) {
-		self.headerVal = header;
-		self.tagList = tags;
+		self.header = header;
+		self.tags = tags;
 		self.fileBytes = bytes;
-		self.descText = "";
+		self.description = "";
 		MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
 		if (text != null && text.length >= 12) {
-			self.descText = IccProfile.descriptionOf(text);
+			self.description = IccProfile.descriptionOf(text);
 		}
 	}
 
@@ -35,26 +37,20 @@ public class IccProfile {
 		return buf.toString();
 	}
 
-	/// The first 40 bytes of the ICC profile header, up to its signature.
-	@inline @realtime public IccProfileHeader header { get => self.headerVal; }
-
-	/// Profile description string extracted from the `'desc'` tag, if present.
-	@inline @realtime public string description { get => self.descText; }
-
 	/// Number of parsed tag records in this ICC profile.
-	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tagList.length; }
+	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tags.length; }
 
 	/// Returns tag record at `index`.
 	public IccTagRecord tagAt(i64 index) {
-		return self.tagList[index];
+		return self.tags[index];
 	}
 
 	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
-	public string colorSpaceTag { get => IccProfile.fourCC(self.headerVal.colorSpace); }
+	public string colorSpaceTag { get => IccProfile.fourCC(self.header.colorSpace); }
 
 	/// Whether the profile's colors are L*a*b*, or XYZ. Throws `FormatError` if they are neither.
 	bool connectsThroughLab { get {
-		u32 space = self.headerVal.pcs;
+		u32 space = self.header.pcs;
 		if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
 			throw FormatError(f"it connects through {IccProfile.fourCC(space).trim()}, not XYZ or Lab");
 		}
@@ -138,7 +134,7 @@ public class IccProfile {
 
 	/// Looks up a tag record by 32-bit big-endian FourCC signature.
 	@noThrow public IccTagRecord? findTag(u32 signature) {
-		for e in self.tagList {
+		for e in self.tags {
 			if (e.signature == signature) {
 				return e;
 			}
@@ -153,7 +149,7 @@ public class IccProfile {
 		if (measured.problem == null) {
 			return measured.colorSpace;
 		}
-		string low = self.descText.toLowerAscii();
+		string low = self.description.toLowerAscii();
 		if (low.contains("display p3")) {
 			return ColorSpace.DisplayP3;
 		}

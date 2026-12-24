@@ -1,24 +1,23 @@
-//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file
-//! and its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`,
-//! `spec/targets/c/vectors.btrd`, and `spec/targets/c/bindings.btrd` are the only files with C in
-//! them: the rest of the language and the compiler's Python have none.
+//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file and its companion files
+//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`, and
+//! `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the language and the compiler's
+//! Python have none.
 //!
 //! spec/schema.btrd explains every annotation used here, and how a template is read.
 
-/// C11. Integer math is done in an unsigned type, where C defines overflow, so it wraps. Two things
-/// that C leaves to the compiler are relied on, and every C compiler does them the same way: a
-/// number too large for a signed type wraps around when it is converted to it, and a negative
-/// number keeps its sign when it is shifted right. `-ffp-contract=off` keeps the compiler from
-/// merging a multiplication and an addition into one rounding, so floating-point math gives the
-/// same result on every machine.
+/// C11. Integer math is done in an unsigned type, where C defines overflow, so it wraps. Two things that C leaves to
+/// the compiler are relied on, and every C compiler does them the same way: a number too large for a signed type
+/// wraps around when it is converted to it, and a negative number keeps its sign when it is shifted right.
+/// `-ffp-contract=off` keeps the compiler from merging a multiplication and an addition into one rounding, so
+/// floating-point math gives the same result on every machine.
 ///
-/// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
-/// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
-/// a variable compared with itself, a function that always calls itself.
+/// A warning is an error only where the C is wrong or undefined, which a mistake in a template can cause and no
+/// program can. What a C compiler finds suspicious in a valid program is no error: a variable compared with itself, a
+/// function that always calls itself.
 ///
-/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a
-/// thread that runs out of stack stops at the page after it. The compilers for Apple's systems and for
-/// Windows always do that, and ignore the option.
+/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a thread
+/// that runs out of stack stops at the page after it. The compilers for Apple's systems and for Windows always do
+/// that, and ignore the option.
 @flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-Werror=return-type",
 	"-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow",
 	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off", "-fstack-clash-protection")
@@ -28,6 +27,15 @@
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
 @flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
+@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", profile = static)
+@flags("-O2", "-fPIC", profile = shared)
+@flags("-shared", stage = link, profile = shared)
+@flags("qcs", stage = archive, profile = static)
+@flags("lib{name}.a", stage = name, profile = static)
+@flags("lib{name}.so", stage = name, profile = shared)
+@flags("-l{name}", stage = system)
+@flags("-O2", "-fPIC", stage = source)
+@flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
@@ -220,11 +228,6 @@ helper abstract;
 
 // Declarations.
 
-@emit("")
-irreducible import;
-@emit("")
-irreducible importSeveral;
-
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -282,12 +285,9 @@ irreducible ensuresMember;
 
 // The program's own `main` defines the thread-local error/realtime state, process args, and the memory's state.
 @emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
-
-@emit("")
-irreducible typeParameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",

@@ -3,9 +3,9 @@
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Image.Image;
+import Library.System.File;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.PlatformBridge;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
@@ -75,7 +75,7 @@ public class FilmstripJourneyResult {
 	public i64 writePng(string path) {
 		validateDriverOutputPath(path);
 		MemoryRange<u8> png = self.encodePng();
-		platformWriteBytes(path, png);
+		File.writeBytes(path, png);
 		return png.length;
 	}
 

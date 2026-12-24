@@ -1,4 +1,4 @@
-//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and PTX.
 
 /// The sizes of a product of two matrices: the first has `rows` rows of `inner` numbers, and the second `inner` rows of
 /// `columns`.

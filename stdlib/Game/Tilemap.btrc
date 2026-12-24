@@ -1,6 +1,5 @@
-//! Tilemap: chunked 16x16 2D tile storage over flat `MemoryRange<u32>`, user-defined 16-bit
-//! tile masks, animated tile frame resolution, zero-allocation camera frustum chunk culling,
-//! and swept AABB collision.
+//! Tilemap: a plane of tiles without borders, stored in chunks of 16 by 16, with bits for each tile, animated tiles, the chunks
+//! that a camera sees, and boxes that move until a tile stops them.
 //! ```btrc
 //! import Library.Game.Tilemap;
 //!
@@ -12,8 +11,7 @@
 //! ```
 
 import Library.Core.Collections.FlatIntMap;
-import Library.Game.Camera;
-import Library.Game.Math3D;
+import Library.Geometry.{Bounds, Camera2D, Vectors};
 
 /// Width and height of one square `TileChunk` in tiles (`16`).
 public const i32 TILE_CHUNK_SIZE = 16;
@@ -34,17 +32,17 @@ const f32 SWEEP_SKIN = 0.0005;
 const i64 MAX_TILE_HASH_BUCKETS = 1073741824;
 const i64 MAX_TILE_CHUNKS = 536870912; // MAX_TILE_HASH_BUCKETS / 2 (load factor <= 0.5)
 
-/// Packs a 16-bit `tileId` and 16-bit `flags` bitmask into one `u32` chunk cell (`@inline @realtime`).
+/// Packs a 16-bit `tileId` and 16-bit `flags` bitmask into one `u32` chunk cell.
 @inline @realtime public u32 packTileCell(u16 tileId, u32 flags) {
 	return u32(tileId) | ((flags & 0xFFFF) << 16);
 }
 
-/// Extracts the 16-bit tile ID from a packed cell (`@inline @realtime`).
+/// Extracts the 16-bit tile ID from a packed cell.
 @inline @realtime public u16 unpackTileId(u32 cell) {
 	return u16(cell & 0xFFFF);
 }
 
-/// Extracts the 16-bit user metadata bitmask from a packed cell (`@inline @realtime`).
+/// Extracts the 16-bit user metadata bitmask from a packed cell.
 @inline @realtime public u32 unpackTileFlags(u32 cell) {
 	return (cell >> 16) & 0xFFFF;
 }
@@ -100,7 +98,7 @@ public class TileChunk {
 	@inline @realtime public bool isEmpty { get => self.filledCount == 0; }
 	@inline @realtime public u64 revision { get => self.rev; }
 
-	/// Reads the raw packed `u32` cell at local `(localX, localY)` in `0..15` (`0` if out of range, `@inline @realtime`).
+	/// Reads the raw packed `u32` cell at local `(localX, localY)` in `0..15` (`0` if out of range).
 	@inline @realtime public u32 cellAt(i32 localX, i32 localY) {
 		if (localX < 0 || localX >= TILE_CHUNK_SIZE || localY < 0 || localY >= TILE_CHUNK_SIZE) {
 			return 0;
@@ -113,17 +111,17 @@ public class TileChunk {
 		return buf[idx];
 	}
 
-	/// Reads the 16-bit tile ID at `(localX, localY)` (`@inline @realtime`).
+	/// Reads the 16-bit tile ID at `(localX, localY)`.
 	@inline @realtime public u16 tileIdAt(i32 localX, i32 localY) {
 		return unpackTileId(self.cellAt(localX, localY));
 	}
 
-	/// Reads the 16-bit user metadata bitmask at `(localX, localY)` (`@inline @realtime`).
+	/// Reads the 16-bit user metadata bitmask at `(localX, localY)`.
 	@inline @realtime public u32 flagsAt(i32 localX, i32 localY) {
 		return unpackTileFlags(self.cellAt(localX, localY));
 	}
 
-	/// Writes a packed `u32` cell at `(localX, localY)` (`@realtime`, zero alloc).
+	/// Writes a packed `u32` cell at `(localX, localY)`.
 	@realtime public bool setCell(i32 localX, i32 localY, u32 packedCell) {
 		if (localX < 0 || localX >= TILE_CHUNK_SIZE || localY < 0 || localY >= TILE_CHUNK_SIZE) {
 			return false;
@@ -185,7 +183,7 @@ public class AnimatedTileDef {
 	} }
 	@inline @realtime public f64 frameDurationSec { get => self.frameDurSec; }
 
-	/// Resolves the active tile ID at `elapsedSec` (`@realtime`, guards NaN/Inf/negative time).
+	/// The tile to show after `elapsedSec` seconds. A time that isn't finite or isn't above 0 gives the first one.
 	@realtime public u16 frameAt(f64 elapsedSec) {
 		MemoryRange<u16> buf = self.frameIds;
 		u16 first = self.firstId;
@@ -210,7 +208,7 @@ public class AnimatedTileDef {
 	}
 }
 
-/// Sparse infinite-coordinate 2D tilemap of 16x16 chunks with flat O(1) `@realtime` lookup, culling, and collision.
+/// A plane of tiles without borders. Only the chunks of 16 by 16 tiles that have one take memory.
 public class Tilemap {
 	f32 tileW;
 	f32 tileH;
@@ -237,7 +235,7 @@ public class Tilemap {
 	@inline @realtime public f32 tileHeight { get => self.tileH; }
 	@inline @realtime @range(min = 0) public i64 chunkCount { get => self.chunkList.length; }
 
-	/// Returns the chunk stored at dense index `idx`, or `null` if out of range (`@inline @realtime`).
+	/// Returns the chunk stored at dense index `idx`, or `null` if out of range.
 	@inline @realtime public TileChunk? chunkAtIndex(i64 idx) {
 		Vector<TileChunk> arr = self.chunkList;
 		if (idx < 0 || idx >= arr.length) {
@@ -250,7 +248,7 @@ public class Tilemap {
 		return self.chunkIndices.get(packChunkKey(cx, cy));
 	}
 
-	/// Looks up chunk `(cx, cy)` in O(1) without allocating (`@inline @realtime`).
+	/// Looks up chunk `(cx, cy)` in O(1) without allocating.
 	@inline @realtime public TileChunk? findChunk(i32 cx, i32 cy) {
 		i64? idx = self.findChunkIndex(cx, cy);
 		if (idx == null) {
@@ -284,34 +282,34 @@ public class Tilemap {
 		self.chunkIndices.put(packChunkKey(cx, cy), newIdx);
 	}
 
-	/// Reads the packed cell at world tile `(tileX, tileY)` in O(1) (`@inline @realtime`).
+	/// Reads the packed cell at world tile `(tileX, tileY)` in O(1).
 	@inline @realtime public u32 cellAt(i32 tileX, i32 tileY) {
 		i32 cx = floorDiv16(tileX);
 		i32 cy = floorDiv16(tileY);
 		return self.findChunk(cx, cy)?.cellAt(tileX - cx * TILE_CHUNK_SIZE, tileY - cy * TILE_CHUNK_SIZE) || u32(0);
 	}
 
-	/// Reads the 16-bit tile ID at `(tileX, tileY)` (`@inline @realtime`).
+	/// Reads the 16-bit tile ID at `(tileX, tileY)`.
 	@inline @realtime public u16 tileIdAt(i32 tileX, i32 tileY) {
 		return unpackTileId(self.cellAt(tileX, tileY));
 	}
 
-	/// Reads the 16-bit user metadata bitmask at `(tileX, tileY)` (`@inline @realtime`).
+	/// Reads the 16-bit user metadata bitmask at `(tileX, tileY)`.
 	@inline @realtime public u32 tileFlagsAt(i32 tileX, i32 tileY) {
 		return unpackTileFlags(self.cellAt(tileX, tileY));
 	}
 
-	/// Whether `(tileX, tileY)` carries any bit in user `mask` (`@inline @realtime`).
+	/// Whether `(tileX, tileY)` carries any bit in user `mask`.
 	@inline @realtime public bool hasMaskAt(i32 tileX, i32 tileY, u32 mask) {
 		return (self.tileFlagsAt(tileX, tileY) & mask) != 0;
 	}
 
-	/// Whether `(tileX, tileY)` carries every bit in user `mask` (`@inline @realtime`).
+	/// Whether `(tileX, tileY)` carries every bit in user `mask`.
 	@inline @realtime public bool hasAllMaskAt(i32 tileX, i32 tileY, u32 mask) {
 		return mask != 0 && (self.tileFlagsAt(tileX, tileY) & mask) == mask;
 	}
 
-	/// Whether `(tileX, tileY)` matches `solidMask` (default `TILE_MASK_SOLID`, `@inline @realtime`).
+	/// Whether `(tileX, tileY)` matches `solidMask` (default `TILE_MASK_SOLID`).
 	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY, u32 solidMask = TILE_MASK_SOLID) {
 		return self.hasMaskAt(tileX, tileY, solidMask);
 	}
@@ -328,7 +326,7 @@ public class Tilemap {
 		self.animations.push(def);
 	}
 
-	/// Resolves animated tile ID at `(tileX, tileY)` for `elapsedSec` (`@realtime`, zero alloc).
+	/// Resolves animated tile ID at `(tileX, tileY)` for `elapsedSec`.
 	/// When `animatedMask != 0`, only cells carrying at least one bit in `animatedMask` are resolved.
 	@realtime public u16 resolvedTileIdAt(i32 tileX, i32 tileY, f64 elapsedSec, u32 animatedMask = TILE_MASK_ANIMATED) {
 		u32 cell = self.cellAt(tileX, tileY);
@@ -348,18 +346,18 @@ public class Tilemap {
 		return baseId;
 	}
 
-	/// Writes dense indices of chunks intersecting `camera`'s frustum into `outIndices` with ZERO allocations (`@realtime`).
+	/// Writes dense indices of chunks intersecting `camera`'s frustum into `outIndices`.
 	@realtime @range(min = 0) public i64 queryVisibleChunksInto(Camera2D camera, MemoryRange<i32> outIndices) {
 		if (self.chunkList.isEmpty || outIndices.length <= 0) {
 			return 0;
 		}
-		var (lo, hi) = camera.visibleWorldMinMax();
+		Bounds2D seen = camera.visibleWorld;
 		f64 chunkW = f64(self.tileW) * f64(TILE_CHUNK_SIZE);
 		f64 chunkH = f64(self.tileH) * f64(TILE_CHUNK_SIZE);
-		i64 minCx = clampFloorI32AsI64(f64(lo.x) / chunkW);
-		i64 maxCx = clampFloorI32AsI64(f64(hi.x) / chunkW);
-		i64 minCy = clampFloorI32AsI64(f64(lo.y) / chunkH);
-		i64 maxCy = clampFloorI32AsI64(f64(hi.y) / chunkH);
+		i64 minCx = clampFloorI32AsI64(f64(seen.min.x) / chunkW);
+		i64 maxCx = clampFloorI32AsI64(f64(seen.max.x) / chunkW);
+		i64 minCy = clampFloorI32AsI64(f64(seen.min.y) / chunkH);
+		i64 maxCy = clampFloorI32AsI64(f64(seen.max.y) / chunkH);
 		i64 spanX = maxCx - minCx + 1;
 		i64 spanY = maxCy - minCy + 1;
 		i64 written = 0;
@@ -401,13 +399,13 @@ public class Tilemap {
 		return written >= 0 ? written : 0;
 	}
 
-	/// Returns whether any tile overlapped by world-space `box` carries any bit in `mask` (`@realtime`).
-	@realtime public bool overlapsMask(Aabb2D box, u32 mask) {
+	/// Returns whether any tile overlapped by world-space `box` carries any bit in `mask`.
+	@realtime public bool overlapsMask(Bounds2D box, u32 mask) {
 		return self.overlapsRangeMask(box.min.x, box.min.y, box.max.x, box.max.y, mask);
 	}
 
-	/// Returns whether any tile matching `solidMask` (default `TILE_MASK_SOLID`) overlaps world-space `box` (`@inline @realtime`).
-	@inline @realtime public bool overlapsSolid(Aabb2D box, u32 solidMask = TILE_MASK_SOLID) {
+	/// Returns whether any tile matching `solidMask` (default `TILE_MASK_SOLID`) overlaps world-space `box`.
+	@inline @realtime public bool overlapsSolid(Bounds2D box, u32 solidMask = TILE_MASK_SOLID) {
 		return self.overlapsMask(box, solidMask);
 	}
 
@@ -566,7 +564,7 @@ public class Tilemap {
 	/// Moves `box` by `delta`, first along x and then along y, until tiles with a bit in `solidMask` stop it. Tiles with a bit
 	/// in `oneWayMask` stop it too, but only on its way to lower y. Returns the move that is left, and for each axis whether a
 	/// tile stopped the box there. A move of any length ends at the first such tile.
-	@realtime public (f32x2, bool, bool) sweepAabb(Aabb2D box, f32x2 delta, u32 solidMask = TILE_MASK_SOLID, u32 oneWayMask = 0) {
+	@realtime public (f32x2, bool, bool) sweepAabb(Bounds2D box, f32x2 delta, u32 solidMask = TILE_MASK_SOLID, u32 oneWayMask = 0) {
 		if (!isFiniteVec2(delta)) {
 			return (f32x2(0.0, 0.0), false, false);
 		}

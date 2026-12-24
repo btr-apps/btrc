@@ -26,7 +26,7 @@ irreducible feature. The compiler's phases read those files and know no language
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
-    manifest.py        what a package's btrc.toml says about the package
+    manifest.py        a package's btrc.toml and btrc.lock, checked against spec/manifest.toml
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
@@ -43,4 +43,6 @@ The build, which knows no language either:
     scheduler.py       runs jobs on this thread and on workers it starts when they pay off
     store.py           the content-addressed cache, shared by every package and branch
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
+    packages.py        the packages that a package uses, from folders, the stdlib and git repositories
+    libraries.py       the libraries that a program is linked with, and a package built as one
 """

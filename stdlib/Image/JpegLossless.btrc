@@ -5,18 +5,18 @@ import Library.Image.{JpegReader, JpegScan};
 const u8 JPEG_SOF3 = 0xC3;
 
 /// The samples of a lossless JPEG of 2 to 16 bits, as the raw files of cameras have them.
-public class JpegSamples {
-	public i64 width;
-	public i64 height;
+public struct JpegSamples {
+	public const i64 width;
+	public const i64 height;
 
 	/// How many samples each pixel has, 1 to 4.
-	public i64 components;
+	public const i64 components;
 
 	/// How many bits the file says a sample has.
-	public i64 precision;
+	public const i64 precision;
 
 	/// Sample `c` of the pixel at (x, y) is at `(y * width + x) * components + c`.
-	public MemoryRange<u16> samples;
+	public const MemoryRange<u16> samples;
 
 	JpegSamples(i64 width, i64 height, i64 components, i64 precision) {
 		self.width = width;

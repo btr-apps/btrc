@@ -1,85 +1,50 @@
-//! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
-//! parent/child transform hierarchy with cycle detection, monotonic revision counters,
-//! and zero-allocation `@realtime` queries and physics integration.
+//! Scene: the entities of a game, where they are, and what each of them has.
 //! ```btrc
+//! import Library.Core.Collections.Handle;
 //! import Library.Game.Scene;
 //!
 //! void main() {
 //! 	Scene scene = Scene();
-//! 	EntityId e = scene.spawn("Hero");
-//! 	Console.print(scene.isAlive(e) && scene.entityCount == 1); // => true
+//! 	Handle<Entity> hero = scene.spawn("Hero");
+//! 	scene.setPosition(hero, f32x3(1.0, 2.0, 3.0));
+//! 	Console.print(scene.isAlive(hero) && scene.entityCount == 1); // => true
 //! }
 //! ```
 
-import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
-import Library.Core.Collections.HandleTable;
 import Library.GPU.Device;
-import Library.Game.GameTables;
-import Library.Game.Math3D;
+import Library.Game.Collider;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 
-/// Built-in component presence bitmask flags stored per entity row in `Scene` (bits 0..4).
+/// What an entity has, as bits of `Scene.componentMaskAt`.
 public const u32 COMP_TRANSFORM = 1;
 public const u32 COMP_BOUNDS = 2;
 public const u32 COMP_RENDERABLE = 4;
 public const u32 COMP_COLLIDER = 8;
 public const u32 COMP_VELOCITY = 16;
 
-/// Bitmask covering bits 5..31 reserved for user-defined component/tag flags on `Scene`.
+/// The bits that a program uses as it likes.
 public const u32 COMP_USER_MASK = 0xFFFFFFE0;
 
 const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
 
-/// Validated generational entity identifier: the `bits` of a `Handle`, so the ID of an entity that has ended is refused.
-public struct EntityId implements IFormattable, IHashable {
-	u64 rawHandle;
-
-	EntityId(u64 raw) {
-		self.rawHandle = raw;
-	}
-
-	/// Raw packed 64-bit generational handle (`0` is always invalid).
-	@inline @realtime public u64 raw { get => self.rawHandle; }
-
-	/// The slot of the entity.
-	@inline @realtime @range(min = 0) public i64 slot { get {
-		return Handle<i64>(self.rawHandle).slot;
-	} }
-
-	/// Which use of the slot this is, from 1.
-	@inline @realtime public u32 generation { get => u32(Handle<i64>(self.rawHandle).generation); }
-
-	/// Whether this handle has a non-zero generation.
-	@inline @realtime public bool isValid { get => self.rawHandle != 0; }
-
-	/// Deterministic total ordering by packed generational handle.
-	@inline @realtime public bool operator <(EntityId other) {
-		return self.rawHandle < other.rawHandle;
-	}
-
-	/// 64-bit hash code for map/set storage.
-	@inline @realtime public u64 hashCode() {
-		return Hash.mix(self.rawHandle);
-	}
-
-	/// Formats this handle as `"EntityId(slot:generation)"`.
-	public string toString() {
-		return f"EntityId({self.slot}:{self.generation})";
-	}
-}
-
-/// Immutable validated GPU renderable component attached to a `Scene` entity.
+/// What draws an entity.
 public struct Renderable {
-	Handle<GpuRenderPipeline> pipeId;
-	Handle<GpuBuffer> vbId;
-	Handle<GpuBuffer> ibId;
-	Handle<GpuBuffer> slotBufId;
-	i32 vertCount;
-	i32 idxCount;
-	i32 sortOrder;
-	u32 maskBits;
+	public Handle<GpuRenderPipeline> pipelineId;
+	public Handle<GpuBuffer> vertexBufferId;
+	public Handle<GpuBuffer> indexBufferId;
 
-	/// Creates a renderable that a pipeline draws, with `slotBufferId` in the shaders' buffer slot 0 if there is one.
+	/// The buffer in the shaders' slot 0, if there is one.
+	public Handle<GpuBuffer> slotBufferId;
+	public i32 vertexCount;
+	public i32 indexCount;
+
+	/// What has a lower key is drawn first.
+	public i32 sortKey;
+	public u32 layerMask;
+
+	/// Vertices, or indices if there are any, for a pipeline to draw. Without a pipeline or without a count this is an
+	/// `InvalidArgumentError`.
 	public Renderable(Handle<GpuRenderPipeline> pipelineId, i32 vertexCount, Handle<GpuBuffer> vertexBufferId = Handle<GpuBuffer>(), Handle<GpuBuffer> indexBufferId = Handle<GpuBuffer>(), i32 indexCount = 0, Handle<GpuBuffer> slotBufferId = Handle<GpuBuffer>(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
 		if (pipelineId.isNone) {
 			throw InvalidArgumentError("Renderable needs a pipeline");
@@ -93,556 +58,375 @@ public struct Renderable {
 		if (indexCount > 0 && indexBufferId.isNone) {
 			throw InvalidArgumentError("Renderable with indexCount > 0 requires an index buffer");
 		}
-		self.pipeId = pipelineId;
-		self.vbId = vertexBufferId;
-		self.ibId = indexBufferId;
-		self.slotBufId = slotBufferId;
-		self.vertCount = vertexCount;
-		self.idxCount = indexCount;
-		self.sortOrder = sortKey;
-		self.maskBits = layerMask;
+		self.pipelineId = pipelineId;
+		self.vertexBufferId = vertexBufferId;
+		self.indexBufferId = indexBufferId;
+		self.slotBufferId = slotBufferId;
+		self.vertexCount = vertexCount;
+		self.indexCount = indexCount;
+		self.sortKey = sortKey;
+		self.layerMask = layerMask;
 	}
 
-	@inline @realtime public Handle<GpuRenderPipeline> pipelineId { get => self.pipeId; }
-	@inline @realtime public Handle<GpuBuffer> vertexBufferId { get => self.vbId; }
-	@inline @realtime public Handle<GpuBuffer> indexBufferId { get => self.ibId; }
-	@inline @realtime public Handle<GpuBuffer> slotBufferId { get => self.slotBufId; }
-	@inline @realtime @range(min = 0) public i32 vertexCount { get {
-		i32 v = self.vertCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i32 indexCount { get {
-		i32 v = self.idxCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public i32 sortKey { get => self.sortOrder; }
-	@inline @realtime public u32 layerMask { get => self.maskBits; }
-	@inline @realtime public bool isIndexed { get => self.idxCount > 0; }
+	@inline @realtime public bool isIndexed { get => self.indexCount > 0; }
 }
 
-/// Immutable validated collision component (32 B packed) attached to a `Scene` entity using user-defined 32-bit layer bitmasks.
-public struct ColliderComponent {
-	f32x3 extentsVec;
-	f32 radVal;
-	u32 layerBits;
-	u32 maskBits;
-	ColliderShape shapeKind;
-	bool triggerFlag;
+/// What a scene keeps for an entity beside its place, its box and its velocity. A program knows it by its `Handle<Entity>`.
+public struct Entity {
+	string tag;
+	Handle<Entity> parent;
 
-	public ColliderComponent(ColliderShape shape, u32 layerMask = 1, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32 collisionMask = 0xFFFFFFFF, bool isTrigger = false) {
-		if (!isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
-			throw InvalidArgumentError("ColliderComponent halfExtents must be finite and non-negative");
-		}
-		if (!Math.isFinite(f64(radius)) || radius < 0.0) {
-			throw InvalidArgumentError("ColliderComponent radius must be finite and non-negative");
-		}
-		self.extentsVec = halfExtents;
-		self.radVal = radius;
-		self.layerBits = layerMask;
-		self.maskBits = collisionMask;
-		self.shapeKind = shape;
-		self.triggerFlag = isTrigger;
-	}
+	/// How many entities have this one as their parent.
+	i64 childCount = 0;
+	bool isVisible = true;
+	Renderable? renderable = null;
+	ColliderComponent? collider = null;
 
-	@inline @realtime public ColliderShape shape { get => self.shapeKind; }
-	@inline @realtime public u32 layerMask { get => self.layerBits; }
-	@inline @realtime public u32 collisionMask { get => self.maskBits; }
-	@inline @realtime public f32x3 halfExtents { get => self.extentsVec; }
-	@inline @realtime public f32 radius { get => self.radVal; }
-	@inline @realtime public bool isTrigger { get => self.triggerFlag; }
-
-	/// Whether this collider's layer/mask pair can interact with `other`.
-	@inline @realtime public bool canCollideWith(ColliderComponent other) {
-		return (self.maskBits & other.layerBits) != 0 && (other.maskBits & self.layerBits) != 0;
+	Entity(string tag, Handle<Entity> parent) {
+		self.tag = tag;
+		self.parent = parent;
 	}
 }
 
-/// Dense SoA ECS scene with generational `EntityId` safety, cycle-checked parenting, revision tracking,
-/// and user-defined 32-bit layer & component bitmasks (pair with `ComponentStore<T>` for arbitrary typed user components).
+/// The entities of a game. A `Handle<Entity>` stands for one of them, and is refused when that has ended. `Handle<Entity>()` is
+/// no entity: the parent of one that has none.
+///
+/// The living entities are in rows from 0 to `entityCount - 1` without gaps, so what goes through all of them goes through
+/// dense lists. When an entity ends, the last row takes its place. A `ComponentStore<T>` keeps a program's own values for them.
+///
+/// A method that changes an entity which has ended is a `StateError`, and one that reads it returns null.
 public class Scene {
-	HandleTable<i64> handleToRow;
-	Vector<EntityId> entities;
+	HandleAllocator<Entity> ids;
+
+	/// The row of the entity in each slot of `ids`.
+	Vector<i32> rows;
+
+	// One of each for a row.
+	Vector<Handle<Entity>> handles;
+	Vector<Entity> entities;
 	Vector<Transform> transforms;
-	Vector<f32x3> localBoundsMin;
-	Vector<f32x3> localBoundsMax;
+	Vector<Bounds3D> bounds;
 	Vector<f32x3> velocities;
-	Vector<Renderable?> renderables;
-	Vector<ColliderComponent> colliders;
-	Vector<string> tags;
 	Vector<u32> layerMasks;
-	Vector<bool> localVisible;
-	Vector<u64> parentHandles;
-	Vector<u32> compMasks;
+	Vector<u32> masks;
 	u64 compRev = 1;
 	u64 lookRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
 
-	/// Creates an empty scene with optional initial `capacity`.
+	/// A scene without entities, with room for `capacity`.
 	public Scene(i64 capacity = 16) {
-		i64 cap = Math.max(capacity, 0);
-		self.handleToRow = HandleTable<i64>(cap);
-		self.entities = Vector<EntityId>(cap);
-		self.transforms = Vector<Transform>(cap);
-		self.localBoundsMin = Vector<f32x3>(cap);
-		self.localBoundsMax = Vector<f32x3>(cap);
-		self.velocities = Vector<f32x3>(cap);
-		self.renderables = Vector<Renderable?>(cap);
-		self.colliders = Vector<ColliderComponent>(cap);
-		self.tags = Vector<string>(cap);
-		self.layerMasks = Vector<u32>(cap);
-		self.localVisible = Vector<bool>(cap);
-		self.parentHandles = Vector<u64>(cap);
-		self.compMasks = Vector<u32>(cap);
+		i64 room = Math.max(capacity, 0);
+		self.ids = HandleAllocator<Entity>(room);
+		self.rows = Vector<i32>(room);
+		self.handles = Vector<Handle<Entity>>(room);
+		self.entities = Vector<Entity>(room);
+		self.transforms = Vector<Transform>(room);
+		self.bounds = Vector<Bounds3D>(room);
+		self.velocities = Vector<f32x3>(room);
+		self.layerMasks = Vector<u32>(room);
+		self.masks = Vector<u32>(room);
 	}
 
-	/// Number of currently live entities in the dense SoA storage.
-	@inline @realtime @range(min = 0) public i64 entityCount { get => self.entities.length; }
+	/// How many entities live.
+	@inline @realtime @range(min = 0) public i64 entityCount { get => self.handles.length; }
 
-	/// Whether the scene contains zero live entities.
-	@inline @realtime public bool isEmpty { get => self.entities.isEmpty; }
+	@inline @realtime public bool isEmpty { get => self.handles.isEmpty; }
 
-	/// Monotonic revision bumped whenever entities or component memberships change.
+	/// Goes up with every entity that comes or goes, and with everything that one gets or loses.
 	@inline @realtime public u64 componentRevision { get => self.compRev; }
 
 	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
 	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
 	@inline @realtime public u64 renderRevision { get => self.lookRev; }
 
-	/// Monotonic revision bumped whenever local visibility or hierarchy ancestry changes.
+	/// Goes up when an entity could have become visible or invisible.
 	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
 
-	/// Monotonic revision bumped whenever transforms or bounds are updated through the scene.
+	/// Goes up when an entity or its box could have moved.
 	@inline @realtime public u64 transformRevision { get => self.xformRev; }
 
-	/// Returns whether `id` refers to a currently live entity (`@inline @realtime`).
-	@inline @realtime public bool isAlive(EntityId id) {
-		return self.handleToRow.isValid(Handle<i64>(id.raw));
+	@inline @realtime public bool isAlive(Handle<Entity> id) {
+		return self.ids.isValid(id);
 	}
 
-	/// Maps a live `EntityId` to its current dense SoA row index, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public i64? denseIndexOf(EntityId id) {
-		return self.handleToRow[Handle<i64>(id.raw)];
+	/// The row of `id`, or -1 if it doesn't live here.
+	@inline @realtime private i64 rowOf(Handle<Entity> id) {
+		i64 slot = self.ids.slotOf(id);
+		Vector<i32> rows = self.rows;
+		return slot >= 0 && slot < rows.length ? i64(rows[slot]) : -1;
 	}
 
-	/// Returns the live `EntityId` at `denseIndex`, or `null` if out of bounds (`@inline @realtime`).
-	@inline @realtime public EntityId? entityAt(i64 denseIndex) {
-		Vector<EntityId> arr = self.entities;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
-			return null;
-		}
-		return arr[denseIndex];
+	/// The row of `id`, or `StateError` if it doesn't live here.
+	private i64 requireRow(Handle<Entity> id) {
+		return i64(self.rows[self.ids.requireSlot(id, "the entity")]);
 	}
 
-	/// Refreshes the internal transform at `denseIndex` and returns its world revision (`0` if out of bounds, `@realtime`).
-	@realtime public u64 refreshTransformAt(i64 denseIndex) {
-		Vector<Transform> arr = self.transforms;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
-			return 0;
-		}
-		return arr[denseIndex].refresh();
+	/// The row of `id`. It stays the same until an entity ends.
+	@inline @realtime public i64? denseIndexOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		return row < 0 ? null : row;
 	}
 
-	/// Returns the local position for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public f32x3? localPositionOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<Transform> arr = self.transforms;
-		if (r < 0 || r >= arr.length) {
-			return null;
-		}
-		return arr[r].position;
+	/// The entity in a row, or none if there is no such row.
+	@inline @realtime public Handle<Entity> entityAt(i64 row) {
+		Vector<Handle<Entity>> handles = self.handles;
+		return row >= 0 && row < handles.length ? handles[row] : Handle<Entity>();
 	}
 
-	/// Returns the local unit quaternion `(x, y, z, w)` for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public f32x4? localRotationOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<Transform> arr = self.transforms;
-		if (r < 0 || r >= arr.length) {
-			return null;
-		}
-		return arr[r].rotationComponents;
+	/// Calculates the matrices of the entity in a row if it or a parent has moved, and returns their revision. It is 0 if there is
+	/// no such row.
+	@realtime public u64 refreshTransformAt(i64 row) {
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].refresh() : u64(0);
 	}
 
-	/// Returns the local scale for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public f32x3? localScaleOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<Transform> arr = self.transforms;
-		if (r < 0 || r >= arr.length) {
-			return null;
-		}
-		return arr[r].scale;
+	/// Where `id` is inside of its parent.
+	@inline @realtime public f32x3? localPositionOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].position : null;
 	}
 
-	/// Returns the world position at `denseIndex`, or `null` if out of bounds (`@realtime`).
-	@realtime public f32x3? worldPositionAt(i64 denseIndex) {
-		Vector<Transform> arr = self.transforms;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
-			return null;
-		}
-		return arr[denseIndex].worldPosition;
+	/// How `id` is turned inside of its parent.
+	@inline @realtime public Quaternion? localRotationOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].rotation : null;
 	}
 
-	/// Returns the world position for live entity `id`, or `null` if stale (`@realtime`).
-	@realtime public f32x3? worldPositionOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		return self.worldPositionAt(rowOpt);
+	/// The scale of `id` inside of its parent.
+	@inline @realtime public f32x3? localScaleOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].scale : null;
 	}
 
-	/// Returns the world `f32x4x4` matrix at `denseIndex`, or `null` if out of bounds (`@realtime`).
-	@realtime public f32x4x4? worldMatrixAt(i64 denseIndex) {
-		Vector<Transform> arr = self.transforms;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
-			return null;
-		}
-		return arr[denseIndex].worldMatrix;
+	/// Where the entity in a row is in the world.
+	@realtime public f32x3? worldPositionAt(i64 row) {
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].worldPosition : null;
 	}
 
-	/// Returns the world `f32x4x4` matrix for live entity `id`, or `null` if stale (`@realtime`).
-	@realtime public f32x4x4? worldMatrixOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		return self.worldMatrixAt(rowOpt);
+	/// Where `id` is in the world.
+	@realtime public f32x3? worldPositionOf(Handle<Entity> id) {
+		return self.worldPositionAt(self.rowOf(id));
 	}
 
-	/// Returns a detached copy of `id`'s local transform (mutating it does not affect this `Scene`).
-	public Transform? localTransformSnapshotOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		if (r < 0 || r >= self.transforms.length) {
-			return null;
-		}
-		return self.transforms[r].cloneLocalDetached();
+	/// The matrix from the entity in a row to the world.
+	@realtime public f32x4x4? worldMatrixAt(i64 row) {
+		Vector<Transform> transforms = self.transforms;
+		return row >= 0 && row < transforms.length ? transforms[row].worldMatrix : null;
 	}
 
-	/// Returns the `Renderable` at `denseIndex`, or `null` if absent or out of bounds (`@inline @realtime`).
-	@inline @realtime public Renderable? renderableAt(i64 denseIndex) {
-		Vector<u32> masks = self.compMasks;
-		Vector<Renderable?> arr = self.renderables;
-		if (denseIndex < 0 || denseIndex >= masks.length || denseIndex >= arr.length) {
-			return null;
-		}
-		if ((masks[denseIndex] & COMP_RENDERABLE) == 0) {
-			return null;
-		}
-		return arr[denseIndex];
+	/// The matrix from `id` to the world.
+	@realtime public f32x4x4? worldMatrixOf(Handle<Entity> id) {
+		return self.worldMatrixAt(self.rowOf(id));
 	}
 
-	/// Returns the `ColliderComponent` at `denseIndex`, or `null` if absent or out of bounds (`@inline @realtime`).
-	@inline @realtime public ColliderComponent? colliderAt(i64 denseIndex) {
-		Vector<u32> masks = self.compMasks;
-		Vector<ColliderComponent> arr = self.colliders;
-		if (denseIndex < 0 || denseIndex >= masks.length || denseIndex >= arr.length) {
-			return null;
-		}
-		if ((masks[denseIndex] & COMP_COLLIDER) == 0) {
-			return null;
-		}
-		return arr[denseIndex];
+	/// A copy of the transform of `id` without its parent. Changing it doesn't change the entity.
+	public Transform? localTransformSnapshotOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		return row < 0 ? null : self.transforms[row].cloneLocalDetached();
 	}
 
-	/// Returns the component presence bitmask at `denseIndex` (`0` if out of bounds, `@inline @realtime`).
-	@inline @realtime public u32 componentMaskAt(i64 denseIndex) {
-		Vector<u32> arr = self.compMasks;
-		if (denseIndex < 0 || denseIndex >= arr.length) {
-			return 0;
-		}
-		return arr[denseIndex];
+	/// What draws the entity in a row.
+	@inline @realtime public Renderable? renderableAt(i64 row) {
+		Vector<Entity> entities = self.entities;
+		return row >= 0 && row < entities.length ? entities[row].renderable : null;
 	}
 
-	/// Returns the velocity vector for live entity `id`, or `null` if stale or without velocity (`@inline @realtime`).
-	@inline @realtime public f32x3? velocityOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<u32> masks = self.compMasks;
-		Vector<f32x3> vels = self.velocities;
-		if (r < 0 || r >= masks.length || r >= vels.length) {
-			return null;
-		}
-		if ((masks[r] & COMP_VELOCITY) == 0) {
-			return null;
-		}
-		return vels[r];
+	/// How the entity in a row collides.
+	@inline @realtime public ColliderComponent? colliderAt(i64 row) {
+		Vector<Entity> entities = self.entities;
+		return row >= 0 && row < entities.length ? entities[row].collider : null;
 	}
 
-	/// Returns the tag for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public string? tagOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<string> arr = self.tags;
-		if (r < 0 || r >= arr.length) {
-			return null;
-		}
-		return arr[r];
+	/// What the entity in a row has, as the `COMP_` bits and the program's own. It is 0 if there is no such row.
+	@inline @realtime public u32 componentMaskAt(i64 row) {
+		Vector<u32> masks = self.masks;
+		return row >= 0 && row < masks.length ? masks[row] : u32(0);
 	}
 
-	/// Returns the user-defined 32-bit layer bitmask for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public u32? layerMaskOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<u32> arr = self.layerMasks;
-		if (r < 0 || r >= arr.length) {
-			return null;
-		}
-		return arr[r];
+	/// The velocity of `id`, or null if it was never given one.
+	@inline @realtime public f32x3? velocityOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		bool isMoving = (self.componentMaskAt(row) & COMP_VELOCITY) != 0;
+		Vector<f32x3> velocities = self.velocities;
+		return isMoving && row >= 0 && row < velocities.length ? velocities[row] : null;
 	}
 
-	/// Returns user-defined component/tag flags (`bits 5..31`) for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public u32? userFlagsOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<u32> masks = self.compMasks;
-		if (r < 0 || r >= masks.length) {
-			return null;
-		}
-		return masks[r] & COMP_USER_MASK;
+	/// The tag that `id` was spawned with.
+	@inline @realtime public string? tagOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<Entity> entities = self.entities;
+		return row >= 0 && row < entities.length ? entities[row].tag : null;
 	}
 
-	/// Returns the parent `EntityId` of `id`, or `null` if root or stale (`@inline @realtime`).
-	@inline @realtime public EntityId? parentOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
-			return null;
-		}
-		i64 r = rowOpt;
-		Vector<u64> parents = self.parentHandles;
-		if (r < 0 || r >= parents.length) {
-			return null;
-		}
-		u64 pRaw = parents[r];
-		if (pRaw == 0) {
-			return null;
-		}
-		i64? pRow = self.handleToRow[Handle<i64>(pRaw)];
-		if (pRow == null) {
-			return null;
-		}
-		return self.entityAt(pRow);
+	/// The layers that `id` is in.
+	@inline @realtime public u32? layerMaskOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<u32> layerMasks = self.layerMasks;
+		return row >= 0 && row < layerMasks.length ? layerMasks[row] : null;
 	}
 
-	private i64 requireRow(EntityId id) {
-		i64? row = self.handleToRow[Handle<i64>(id.raw)];
-		if (row == null) {
-			throw StateError("stale or invalid EntityId");
-		}
-		return row;
+	/// The program's own bits of `id`.
+	@inline @realtime public u32? userFlagsOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<u32> masks = self.masks;
+		return row >= 0 && row < masks.length ? masks[row] & COMP_USER_MASK : null;
 	}
 
-	private i64 ancestorDepth(u64 startRaw) {
-		u64 cur = startRaw;
+	/// The parent of `id`, or none if it has none or doesn't live here.
+	@inline @realtime public Handle<Entity> parentOf(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		Vector<Entity> entities = self.entities;
+		return row >= 0 && row < entities.length ? entities[row].parent : Handle<Entity>();
+	}
+
+	/// How many parents are above `id`.
+	private i64 depthOf(Handle<Entity> id) {
 		i64 depth = 0;
-		while (cur != 0) {
-			i64? rOpt = self.handleToRow[Handle<i64>(cur)];
-			if (rOpt == null) {
-				break;
-			}
-			u64 pRaw = self.parentHandles[rOpt];
-			if (pRaw == 0) {
-				break;
-			}
+		Handle<Entity> above = self.parentOf(id);
+		while (!above.isNone) {
 			depth += 1;
-			if (depth > MAX_SCENE_HIERARCHY_DEPTH) {
-				return depth;
-			}
-			cur = pRaw;
+			above = self.parentOf(above);
 		}
 		return depth;
 	}
 
-	private i64 subtreeHeight(u64 rootRaw) {
-		i64 maxRelDepth = 0;
-		for ent in self.entities {
-			u64 cur = ent.raw;
-			i64 steps = 0;
-			while (cur != 0 && cur != rootRaw && steps <= MAX_SCENE_HIERARCHY_DEPTH) {
-				i64? rOpt = self.handleToRow[Handle<i64>(cur)];
-				if (rOpt == null) {
-					cur = 0;
-					break;
+	/// How many entities are inside each other below `top`. This looks at every entity if `top` has children.
+	private i64 heightOf(Handle<Entity> top) {
+		i64 height = 0;
+		if (self.entities[self.requireRow(top)].childCount > 0) {
+			for id in self.handles {
+				i64 steps = 0;
+				Handle<Entity> above = id;
+				while (!above.isNone && above != top) {
+					steps += 1;
+					above = self.parentOf(above);
 				}
-				cur = self.parentHandles[rOpt];
-				steps += 1;
-			}
-			if (cur == rootRaw) {
-				maxRelDepth = Math.max(maxRelDepth, steps);
+				height = above == top ? Math.max(height, steps) : height;
 			}
 		}
-		return maxRelDepth;
+		return height;
 	}
 
-	/// Makes room for one more row in every list, so that none of the twelve can fail once the first of them has the row.
-	/// They start with the same room, none gives any back, and `compMasks` grows last: when it has room, all have.
+	/// Makes room for one more row in every list, so that none of them can fail once the first of them has the row. They start
+	/// with the same room, none gives any back, and `masks` grows last: when it has room, all have.
 	private void makeRoom() {
-		i64 count = self.entities.length;
-		if (count < self.compMasks.capacity) {
+		// There can be more slots than rows, because a slot that was used too often rests.
+		if (self.rows.length == self.rows.capacity) {
+			self.rows.reserve(Math.max(8, self.rows.length * 2));
+		}
+		i64 count = self.handles.length;
+		if (count < self.masks.capacity) {
 			return;
 		}
 		i64 room = Math.max(8, count * 2);
+		self.handles.reserve(room);
 		self.entities.reserve(room);
 		self.transforms.reserve(room);
-		self.localBoundsMin.reserve(room);
-		self.localBoundsMax.reserve(room);
+		self.bounds.reserve(room);
 		self.velocities.reserve(room);
-		self.renderables.reserve(room);
-		self.colliders.reserve(room);
-		self.tags.reserve(room);
 		self.layerMasks.reserve(room);
-		self.localVisible.reserve(room);
-		self.parentHandles.reserve(room);
-		self.compMasks.reserve(room);
+		self.masks.reserve(room);
 	}
 
-	/// Spawns a new entity with optional `tag`, 32-bit `layerMask`, and `parent` in this scene.
-	public EntityId spawn(string tag = "", u32 layerMask = 1, EntityId? parent = null) {
-		Transform? parentXform = null;
-		u64 parentRaw = 0;
-		if (parent != null) {
-			i64 pRow = self.requireRow(parent);
-			if (self.ancestorDepth(parent.raw) + 1 > MAX_SCENE_HIERARCHY_DEPTH) {
-				throw StateError("Scene hierarchy exceeded maximum depth");
-			}
-			parentXform = self.transforms[pRow];
-			parentRaw = parent.raw;
-		}
-		Transform transform = Transform(parentXform);
+	/// A new entity in the last row, inside of `parent` if there is one. More than 256 inside each other are a `StateError`.
+	public Handle<Entity> spawn(string tag = "", u32 layerMask = 1, Handle<Entity> parent = Handle<Entity>()) {
+		i64 parentRow = parent.isNone ? -1 : self.requireRow(parent);
+		Transform transform = Transform(parentRow < 0 ? null : self.transforms[parentRow]);
 		self.makeRoom();
-		i64 row = self.entities.length;
-		u64 raw = self.handleToRow.insert(row).bits;
-		EntityId eid = EntityId(raw);
-		self.entities.push(eid);
+		Bounds3D bounds = Bounds3D(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, 0.0));
+		// This is the last that can fail.
+		Handle<Entity> id = self.ids.allocate();
+		i32 row = i32(self.handles.length);
+		if (id.slot == self.rows.length) {
+			self.rows.push(row);
+		} else {
+			self.rows[id.slot] = row;
+		}
+		self.handles.push(id);
+		self.entities.push(Entity(tag, parent));
 		self.transforms.push(transform);
-		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
-		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
+		self.bounds.push(bounds);
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
-		self.renderables.push(null);
-		self.colliders.push(ColliderComponent(ColliderShape.Aabb3D));
-		self.tags.push(tag);
 		self.layerMasks.push(layerMask);
-		self.localVisible.push(true);
-		self.parentHandles.push(parentRaw);
-		self.compMasks.push(COMP_TRANSFORM);
+		self.masks.push(COMP_TRANSFORM);
+		if (parentRow >= 0) {
+			self.entities[parentRow].childCount += 1;
+		}
 		self.compRev += 1;
 		self.visRev += 1;
 		self.xformRev += 1;
-		return eid;
+		return id;
 	}
 
-	/// Destroys entity `id`, detaching any direct children (O(N) scan) and swap-removing its dense SoA row (O(1)).
-	public bool destroy(EntityId id) {
-		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
-		if (rowOpt == null) {
+	/// Ends `id`, and returns whether it lived. Its children stay, without a parent. Only for one that has children this looks at
+	/// every entity.
+	public bool destroy(Handle<Entity> id) {
+		i64 row = self.rowOf(id);
+		if (row < 0) {
 			return false;
 		}
-		i64 row = rowOpt;
-		u64 removedRaw = id.raw;
-		// Detach any direct children so no entity holds a stale parent reference.
-		for (i64 i = 0; i < self.parentHandles.length; i += 1) {
-			if (self.parentHandles[i] == removedRaw) {
-				self.parentHandles[i] = 0;
-				self.transforms[i].parent = null;
+		if (self.entities[row].childCount > 0) {
+			for (i64 i = 0; i < self.entities.length; i += 1) {
+				if (self.entities[i].parent == id) {
+					self.entities[i].parent = Handle<Entity>();
+					self.transforms[i].parent = null;
+				}
 			}
 		}
-		i64 lastRow = self.entities.length - 1;
-		if (((self.compMasks[row] | self.compMasks[lastRow]) & COMP_RENDERABLE) != 0) {
+		i64 parentRow = self.rowOf(self.entities[row].parent);
+		if (parentRow >= 0) {
+			self.entities[parentRow].childCount -= 1;
+		}
+		i64 last = self.handles.length - 1;
+		if (((self.masks[row] | self.masks[last]) & COMP_RENDERABLE) != 0) {
 			self.lookRev += 1;
 		}
-		EntityId moved = self.entities[lastRow];
+		self.rows[self.handles[last].slot] = i32(row);
+		self.ids.release(id);
+		self.handles.swapRemove(row);
 		self.entities.swapRemove(row);
 		self.transforms.swapRemove(row);
-		self.localBoundsMin.swapRemove(row);
-		self.localBoundsMax.swapRemove(row);
+		self.bounds.swapRemove(row);
 		self.velocities.swapRemove(row);
-		self.renderables.swapRemove(row);
-		self.colliders.swapRemove(row);
-		self.tags.swapRemove(row);
 		self.layerMasks.swapRemove(row);
-		self.localVisible.swapRemove(row);
-		self.parentHandles.swapRemove(row);
-		self.compMasks.swapRemove(row);
-		if (row != lastRow) {
-			self.handleToRow.set(Handle<i64>(moved.raw), row);
-		}
-		self.handleToRow.remove(Handle<i64>(removedRaw));
+		self.masks.swapRemove(row);
 		self.compRev += 1;
 		self.visRev += 1;
 		self.xformRev += 1;
 		return true;
 	}
 
-	/// Sets or clears `child`'s parent entity, rejecting cycles and stale entities with `StateError`.
-	public void setParent(EntityId child, EntityId? parent) {
-		i64 childRow = self.requireRow(child);
-		if (parent == null) {
-			self.parentHandles[childRow] = 0;
-			self.transforms[childRow].parent = null;
-			self.visRev += 1;
-			self.xformRev += 1;
-			return;
-		}
-		i64 parentRow = self.requireRow(parent);
-		u64 cursorRaw = parent.raw;
-		i64 parentDepth = 0;
-		while (cursorRaw != 0) {
-			if (cursorRaw == child.raw) {
-				throw StateError("Scene hierarchy cycle detected");
-			}
-			i64? cRow = self.handleToRow[Handle<i64>(cursorRaw)];
-			if (cRow == null) {
-				break;
-			}
-			u64 nextParent = self.parentHandles[cRow];
-			if (nextParent == 0) {
-				break;
-			}
-			parentDepth += 1;
-			if (parentDepth > MAX_SCENE_HIERARCHY_DEPTH) {
+	/// Puts `child` inside of `parent`, or of none. A parent that is inside of `child` itself, or more than 256 inside each other,
+	/// are a `StateError`.
+	public void setParent(Handle<Entity> child, Handle<Entity> parent) {
+		i64 row = self.requireRow(child);
+		i64 parentRow = parent.isNone ? -1 : self.requireRow(parent);
+		if (parentRow < 0) {
+			self.transforms[row].parent = null;
+		} else {
+			if (self.depthOf(parent) + 1 + self.heightOf(child) > MAX_SCENE_HIERARCHY_DEPTH) {
 				throw StateError("Scene hierarchy exceeded maximum depth");
 			}
-			cursorRaw = nextParent;
+			// This refuses a cycle.
+			self.transforms[row].parent = self.transforms[parentRow];
+			self.entities[parentRow].childCount += 1;
 		}
-		i64 childHeight = self.subtreeHeight(child.raw);
-		if (parentDepth + 1 + childHeight > MAX_SCENE_HIERARCHY_DEPTH) {
-			throw StateError("Scene hierarchy exceeded maximum depth");
+		i64 previous = self.rowOf(self.entities[row].parent);
+		if (previous >= 0) {
+			self.entities[previous].childCount -= 1;
 		}
-		self.transforms[childRow].parent = self.transforms[parentRow];
-		self.parentHandles[childRow] = parent.raw;
+		self.entities[row].parent = parent;
 		self.visRev += 1;
 		self.xformRev += 1;
 	}
 
-	/// Sets local position of `id` and bumps `transformRevision`.
-	public void setPosition(EntityId id, f32x3 pos) {
+	/// Moves `id` to `pos` inside of its parent.
+	public void setPosition(Handle<Entity> id, f32x3 pos) {
 		i64 row = self.requireRow(id);
 		if (!isFiniteVec3(pos)) {
 			throw InvalidArgumentError("Scene.setPosition requires finite coordinates");
@@ -651,15 +435,14 @@ public class Scene {
 		self.xformRev += 1;
 	}
 
-	/// Sets local rotation of `id` and bumps `transformRevision`.
-	public void setRotation(EntityId id, Quaternion rotation) {
-		i64 row = self.requireRow(id);
-		self.transforms[row].rotation = rotation;
+	/// Turns `id` to `rotation` inside of its parent.
+	public void setRotation(Handle<Entity> id, Quaternion rotation) {
+		self.transforms[self.requireRow(id)].rotation = rotation;
 		self.xformRev += 1;
 	}
 
-	/// Sets local scale of `id` and bumps `transformRevision`.
-	public void setScale(EntityId id, f32x3 scale) {
+	/// Gives `id` a scale inside of its parent.
+	public void setScale(Handle<Entity> id, f32x3 scale) {
 		i64 row = self.requireRow(id);
 		if (!isFiniteVec3(scale)) {
 			throw InvalidArgumentError("Scene.setScale requires finite coordinates");
@@ -668,209 +451,156 @@ public class Scene {
 		self.xformRev += 1;
 	}
 
-	/// Attaches or replaces local-space AABB bounds on `id`.
-	public void setBounds(EntityId id, Aabb3D localBounds) {
+	/// Says which box around its own origin `id` fills. An entity without one is always drawn.
+	public void setBounds(Handle<Entity> id, Bounds3D localBounds) {
 		i64 row = self.requireRow(id);
-		self.localBoundsMin[row] = localBounds.min;
-		self.localBoundsMax[row] = localBounds.max;
-		self.compMasks[row] |= COMP_BOUNDS;
+		self.bounds[row] = localBounds;
+		self.masks[row] |= COMP_BOUNDS;
 		self.compRev += 1;
 		self.lookRev += 1;
 		self.xformRev += 1;
 	}
 
-	/// Attaches or detaches a `Renderable` component on `id`.
-	public void setRenderable(EntityId id, Renderable? renderable) {
+	/// Says what draws `id`, or with null that nothing does.
+	public void setRenderable(Handle<Entity> id, Renderable? renderable) {
 		i64 row = self.requireRow(id);
-		if (renderable != null) {
-			self.renderables[row] = renderable;
-			self.compMasks[row] |= COMP_RENDERABLE;
-		} else {
-			self.compMasks[row] &= ~COMP_RENDERABLE;
-		}
+		self.entities[row].renderable = renderable;
+		self.masks[row] = renderable == null ? self.masks[row] & ~COMP_RENDERABLE : self.masks[row] | COMP_RENDERABLE;
 		self.compRev += 1;
 		self.lookRev += 1;
 	}
 
-	/// Attaches or detaches a `ColliderComponent` on `id`.
-	public void setCollider(EntityId id, ColliderComponent? collider) {
+	/// Says how `id` collides, or with null that it doesn't. An entity is in the layers of its collider.
+	public void setCollider(Handle<Entity> id, ColliderComponent? collider) {
 		i64 row = self.requireRow(id);
+		self.entities[row].collider = collider;
 		if (collider != null) {
-			self.colliders[row] = collider;
-			self.compMasks[row] |= COMP_COLLIDER;
+			self.masks[row] |= COMP_COLLIDER;
 			self.layerMasks[row] = collider.layerMask;
 		} else {
-			self.compMasks[row] &= ~COMP_COLLIDER;
+			self.masks[row] &= ~COMP_COLLIDER;
 		}
 		self.compRev += 1;
 	}
 
-	/// Updates the user-defined 32-bit layer bitmask for `id`.
-	public void setLayerMask(EntityId id, u32 layerMask) {
-		i64 row = self.requireRow(id);
-		self.layerMasks[row] = layerMask;
+	/// Puts `id` in the layers of `layerMask`, and takes it out of the others.
+	public void setLayerMask(Handle<Entity> id, u32 layerMask) {
+		self.layerMasks[self.requireRow(id)] = layerMask;
 		self.compRev += 1;
 	}
 
-	/// Sets user-defined component/tag flags (`flags & COMP_USER_MASK`) on `id`, preserving built-in component bits.
-	public void setUserFlags(EntityId id, u32 flags) {
+	/// Gives `id` those of the program's own bits that `flags` has, and takes the others away.
+	public void setUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
-		self.compMasks[row] = (self.compMasks[row] & (~COMP_USER_MASK)) | (flags & COMP_USER_MASK);
+		self.masks[row] = (self.masks[row] & (~COMP_USER_MASK)) | (flags & COMP_USER_MASK);
 		self.compRev += 1;
 	}
 
-	/// Adds user-defined component/tag flag bits (`flags & COMP_USER_MASK`) on `id`.
-	public void addUserFlags(EntityId id, u32 flags) {
+	/// Gives `id` the program's own bits that `flags` has, too.
+	public void addUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
-		self.compMasks[row] |= flags & COMP_USER_MASK;
+		self.masks[row] |= flags & COMP_USER_MASK;
 		self.compRev += 1;
 	}
 
-	/// Clears user-defined component/tag flag bits (`flags & COMP_USER_MASK`) on `id`.
-	public void removeUserFlags(EntityId id, u32 flags) {
+	/// Takes the program's own bits that `flags` has away from `id`.
+	public void removeUserFlags(Handle<Entity> id, u32 flags) {
 		i64 row = self.requireRow(id);
-		self.compMasks[row] &= ~(flags & COMP_USER_MASK);
+		self.masks[row] &= ~(flags & COMP_USER_MASK);
 		self.compRev += 1;
 	}
 
-	/// Sets linear velocity on `id` and enables `COMP_VELOCITY`.
-	public void setVelocity(EntityId id, f32x3 velocity) {
+	/// Says how far `id` moves in a second, inside of its parent. `integrateVelocities` moves it.
+	public void setVelocity(Handle<Entity> id, f32x3 velocity) {
 		i64 row = self.requireRow(id);
 		if (!isFiniteVec3(velocity)) {
 			throw InvalidArgumentError("Scene.setVelocity requires finite coordinates");
 		}
 		self.velocities[row] = velocity;
-		self.compMasks[row] |= COMP_VELOCITY;
+		self.masks[row] |= COMP_VELOCITY;
 		self.compRev += 1;
 	}
 
-	/// Updates local visibility of `id`, bumping `visibilityRevision` only when changed.
-	public void setVisible(EntityId id, bool visible) {
+	/// Shows or hides `id` and everything inside of it.
+	public void setVisible(Handle<Entity> id, bool visible) {
 		i64 row = self.requireRow(id);
-		if (self.localVisible[row] == visible) {
-			return;
+		if (self.entities[row].isVisible != visible) {
+			self.entities[row].isVisible = visible;
+			self.visRev += 1;
 		}
-		self.localVisible[row] = visible;
-		self.visRev += 1;
 	}
 
-	/// Resolves effective visibility for dense `row`, walking ancestors without allocating (`@realtime`).
+	/// Whether the entity in a row and all its parents are visible.
 	@realtime public bool isRowVisible(i64 row) {
-		Vector<bool> vis = self.localVisible;
-		Vector<u64> parents = self.parentHandles;
-		i64 cur = row;
+		Vector<Entity> entities = self.entities;
+		i64 at = row;
 		for (i64 depth = 0; depth <= MAX_SCENE_HIERARCHY_DEPTH; depth += 1) {
-			if (cur < 0 || cur >= vis.length || cur >= parents.length) {
+			if (at < 0 || at >= entities.length || !entities[at].isVisible) {
 				return false;
 			}
-			if (!vis[cur]) {
-				return false;
-			}
-			u64 pRaw = parents[cur];
-			if (pRaw == 0) {
+			Handle<Entity> parent = entities[at].parent;
+			if (parent.isNone) {
 				return true;
 			}
-			i64? pRow = self.handleToRow[Handle<i64>(pRaw)];
-			if (pRow == null) {
-				return true;
-			}
-			cur = pRow;
+			at = self.rowOf(parent);
 		}
 		return false;
 	}
 
-	/// Resolves effective inherited visibility for `id` (`false` if stale or any ancestor hidden, `@realtime`).
-	@inline @realtime public bool isEffectiveVisible(EntityId id) {
-		i64? row = self.handleToRow[Handle<i64>(id.raw)];
-		if (row == null) {
-			return false;
-		}
-		return self.isRowVisible(row);
+	/// Whether `id` lives, and it and all its parents are visible.
+	@inline @realtime public bool isEffectiveVisible(Handle<Entity> id) {
+		return self.isRowVisible(self.rowOf(id));
 	}
 
-	/// Computes world-space AABB `(minPt, maxPt)` for dense `row` using its world matrix (`@realtime`, zero alloc).
-	@realtime public (f32x3, f32x3)? worldBoundsAt(i64 row) {
-		Vector<u32> masks = self.compMasks;
-		Vector<f32x3> mins = self.localBoundsMin;
-		Vector<f32x3> maxs = self.localBoundsMax;
-		Vector<Transform> xforms = self.transforms;
-		if (row < 0 || row >= masks.length || row >= mins.length || row >= maxs.length || row >= xforms.length) {
-			return null;
-		}
-		if ((masks[row] & COMP_BOUNDS) == 0) {
-			return null;
-		}
-		f32x3 lMin = mins[row];
-		f32x3 lMax = maxs[row];
-		f32x3 localCenter = (lMin + lMax) * f32(0.5);
-		f32x3 localHalf = (lMax - lMin) * f32(0.5);
-		f32x4x4 m = xforms[row].worldMatrix;
-		f32x3 wCenter = (m * f32x4(localCenter.x, localCenter.y, localCenter.z, 1.0)).xyz;
-		f32x3 c0 = m[0].xyz;
-		f32x3 c1 = m[1].xyz;
-		f32x3 c2 = m[2].xyz;
-		f32 ex = Math.abs(c0.x) * localHalf.x + Math.abs(c1.x) * localHalf.y + Math.abs(c2.x) * localHalf.z;
-		f32 ey = Math.abs(c0.y) * localHalf.x + Math.abs(c1.y) * localHalf.y + Math.abs(c2.y) * localHalf.z;
-		f32 ez = Math.abs(c0.z) * localHalf.x + Math.abs(c1.z) * localHalf.y + Math.abs(c2.z) * localHalf.z;
-		f32x3 wHalf = f32x3(ex, ey, ez);
-		return (wCenter - wHalf, wCenter + wHalf);
+	/// The box in the world around the entity in a row, or null if it has none.
+	@realtime public Bounds3D? worldBoundsAt(i64 row) {
+		f32x4x4? matrix = (self.componentMaskAt(row) & COMP_BOUNDS) == 0 ? null : self.worldMatrixAt(row);
+		Vector<Bounds3D> bounds = self.bounds;
+		return matrix != null && row >= 0 && row < bounds.length ? bounds[row].transformed(matrix) : null;
 	}
 
-	/// Writes dense indices of all entities containing every bit in `requiredMask` into `outRows` (`@realtime`).
+	/// Writes the rows whose entities have all bits of `requiredMask`, as many as `outRows` has room for, and returns how many.
 	@realtime @range(min = 0) public i64 queryByMaskInto(u32 requiredMask, MemoryRange<i64> outRows) {
-		Vector<u32> masks = self.compMasks;
+		Vector<u32> masks = self.masks;
 		i64 written = 0;
-		for (i64 i = 0; i < masks.length; i += 1) {
-			if (written >= outRows.length) {
-				break;
-			}
-			if (i < masks.length && (masks[i] & requiredMask) == requiredMask) {
-				if (written >= 0 && written < outRows.length) {
-					outRows[written] = i;
-					written += 1;
-				}
+		for (i64 row = 0; row < masks.length && written < outRows.length; row += 1) {
+			if ((masks[row] & requiredMask) == requiredMask) {
+				outRows[written] = row;
+				written += 1;
 			}
 		}
-		return written >= 0 ? written : 0;
+		return written;
 	}
 
-	/// Writes dense indices of all entities matching any bit in `layerMask` into `outRows` (`@realtime`).
+	/// Writes the rows whose entities are in a layer of `layerMask`, as many as `outRows` has room for, and returns how many.
 	@realtime @range(min = 0) public i64 queryByLayerMaskInto(u32 layerMask, MemoryRange<i64> outRows) {
-		Vector<u32> ls = self.layerMasks;
+		Vector<u32> layerMasks = self.layerMasks;
 		i64 written = 0;
-		for (i64 i = 0; i < ls.length; i += 1) {
-			if (written >= outRows.length) {
-				break;
-			}
-			if (i < ls.length && (ls[i] & layerMask) != 0) {
-				if (written >= 0 && written < outRows.length) {
-					outRows[written] = i;
-					written += 1;
-				}
+		for (i64 row = 0; row < layerMasks.length && written < outRows.length; row += 1) {
+			if ((layerMasks[row] & layerMask) != 0) {
+				outRows[written] = row;
+				written += 1;
 			}
 		}
-		return written >= 0 ? written : 0;
+		return written;
 	}
 
-	/// Integrates positions `pos += vel * dt` across all dense `COMP_VELOCITY` entities (`@realtime`, zero alloc).
+	/// Moves every entity that has a velocity by what it moves in `dtSec` seconds. A time that isn't above 0 moves nothing.
 	@realtime public void integrateVelocities(f32 dtSec) {
 		if (!Math.isFinite(f64(dtSec)) || dtSec <= 0.0) {
 			return;
 		}
-		Vector<u32> masks = self.compMasks;
-		Vector<f32x3> vels = self.velocities;
-		Vector<Transform> xforms = self.transforms;
+		Vector<u32> masks = self.masks;
+		Vector<f32x3> velocities = self.velocities;
+		Vector<Transform> transforms = self.transforms;
+		f32x3 still = f32x3(0.0, 0.0, 0.0);
 		bool moved = false;
-		for (i64 i = 0; i < masks.length; i += 1) {
-			if (i < masks.length && i < vels.length && i < xforms.length) {
-				if ((masks[i] & COMP_VELOCITY) != 0) {
-					f32x3 v = vels[i];
-					if (v.x != 0.0 || v.y != 0.0 || v.z != 0.0) {
-						Transform tr = xforms[i];
-						tr.position += v * dtSec;
-						moved = true;
-					}
-				}
+		for (i64 row = 0; row < masks.length && row < velocities.length && row < transforms.length; row += 1) {
+			if ((masks[row] & COMP_VELOCITY) != 0 && velocities[row] != still) {
+				f32x3 step = velocities[row] * dtSec;
+				Transform transform = transforms[row];
+				transform.position += step;
+				moved = true;
 			}
 		}
 		if (moved) {
