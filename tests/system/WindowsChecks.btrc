@@ -3,8 +3,8 @@
 import Library.System.{Directory, Error, File, Path, Process};
 import SystemChecks.Checks;
 
-/// Works in the empty folder `top`.
-public void checkWindows(Checks check, string top) {
+/// Works in the empty folder `top`. `own` is the path of this program.
+public void checkWindows(Checks check, string own, string top) {
 	checkLongPaths(check, top);
 	checkDevices(check, top);
 	checkAttributes(check, top);
@@ -12,6 +12,8 @@ public void checkWindows(Checks check, string top) {
 	checkAccess(check, top);
 	checkTimesAndPaths(check, top);
 	checkMark(check, top);
+	checkVolumes(check);
+	checkHeldFolder(check, own, top);
 	checkErrno(check);
 }
 
@@ -58,6 +60,12 @@ void checkDevices(Checks check, string top) {
 	string file = Path.join(top, "for a device");
 	File.writeText(file, "hello");
 	check.that(File.copy(file, "NUL") == 5, "copy to NUL");
+	check.kind(SystemErrorKind.NotDirectory, "what is in a device", () => {
+		Directory.list("NUL");
+	});
+	check.kind(SystemErrorKind.NotFound, "what is in a folder without a name", () => {
+		Directory.list("");
+	});
 	check.works("write to NUL", () => {
 		File.writeText("NUL", "x");
 	});
@@ -212,4 +220,52 @@ void checkMark(Checks check, string top) {
 	check.kind(SystemErrorKind.NotFound, "other streams are not copied", () => {
 		File.readText(f"{to}:other");
 	});
+}
+
+i64 countBeneath(string folder) {
+	i64 count = 0;
+	for entry in Directory.list(folder) {
+		count += 1 + (entry.isDirectory ? countBeneath(entry.path) : 0);
+	}
+	return count;
+}
+
+/// Volumes without a drive letter, such as the one that Windows starts from. No ordinary path leads to what is on them.
+void checkVolumes(Checks check) {
+	string script = "Get-Volume | Where-Object { -not $_.DriveLetter -and $_.Size } | ForEach-Object { $_.Path }";
+	i64 deep = 0;
+	for line in output("powershell", ["-NoProfile", "-Command", script]).split("\n") {
+		string volume = line.trim();
+		if (volume.isEmpty) {
+			continue;
+		}
+		try {
+			i64 count = countBeneath(volume);
+			i64 walked = Directory.walk(volume).length;
+			check.that(walked == count, f"a walk of a volume without a letter finds {walked} of {count}");
+			deep += count > Directory.list(volume).length ? 1 : 0;
+		} catch (SystemError e) {
+			check.that(e.kind == SystemErrorKind.PermissionDenied, f"a volume without a letter: {e.message()}");
+		}
+	}
+	if (deep == 0) {
+		Console.print("NOT TESTED: volumes without a letter: there is none with folders that this user may read");
+	}
+}
+
+/// A folder that another program has open to rename it, which it lets others do too.
+void checkHeldFolder(Checks check, string own, string top) {
+	string tree = Path.join(top, "held");
+	string held = Path.join(tree, "a/b");
+	Directory.createAll(Path.join(held, "c"));
+	File.writeText(Path.join(held, "c/file"), "x");
+	string call = "[DllImport(\"kernel32\", CharSet = CharSet.Unicode)] public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, System.IntPtr rights, uint how, uint flags, System.IntPtr like);";
+	string open = f"Add-Type -Namespace Held -Name Folder -MemberDefinition '{call}'; $h = [Held.Folder]::CreateFileW('{held}', 0x10000, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero); $h.IsInvalid";
+	string seen = output("powershell", ["-NoProfile", "-Command", f"{open}; & '{own}' beneath '{tree}'; & '{own}' removeAll '{tree}'; $h.Close()"]).replace("\r\n", "\n").trim();
+	if (seen.isEmpty) {
+		Console.print("NOT TESTED: a folder that another program has open: there is no PowerShell here");
+		return;
+	}
+	check.that(seen == "False\n4\nremoved", f"a folder that another program has open to rename it: {seen}");
+	check.that(!File.exists(tree), "it's gone although the other still has it open");
 }

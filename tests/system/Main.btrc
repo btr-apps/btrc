@@ -23,7 +23,7 @@ i32 main() {
 		checkReplacing(check, own, room("replacing"));
 		checkProcesses(check, own, room("processes"));
 		if (hostPathStyle() == PathStyle.Windows) {
-			checkWindows(check, room("windows"));
+			checkWindows(check, own, room("windows"));
 		}
 	} finally {
 		Directory.removeAll(top);

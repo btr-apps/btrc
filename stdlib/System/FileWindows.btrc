@@ -404,9 +404,10 @@ WinByHandleFileInfo winAskFollowing(string path) {
 
 /// The attributes of an open file or folder, and whether it is a symbolic link or a junction.
 (u32, bool) winKindByHandle(WinHandle h) {
-	WinTagInfo info = WinTagInfo();
+	// A `FILE_ATTRIBUTE_TAG_INFO`: the attributes and the kind of link.
+	MemoryRange<u32> info = MemoryRange.allocate<u32>(2);
 	try {
-		GetFileInformationByHandleEx(h, i32(FileAttributeTagInfo()), info.asView(), u32(WinTagInfo.byteSize()));
+		GetFileInformationByHandleEx(h, i32(FileAttributeTagInfo()), info.asBytes());
 	} catch (PlatformError e) {
 		if (!winIsUnknownCall(e)) {
 			throw e;
@@ -414,8 +415,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 		// The file system, exFAT for example, has no reparse points.
 		return (GetFileInformationByHandle(h).fileAttributes, false);
 	}
-	u32 attrs = info.attributes();
-	return (attrs, winIsLink(attrs, info.reparseTag()));
+	return (info[0], winIsLink(info[0], info[1]));
 }
 
 /// Whether Windows or the file system doesn't know the call, or what it was asked for.

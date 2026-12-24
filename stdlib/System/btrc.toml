@@ -413,14 +413,14 @@ module = "Library.System.RawWinFs"
 os = ["windows"]
 conventions = "win_fs"
 conventions-file = "win_fs.btrd"
-sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h"]
+sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h", "winternl.h"]
 symbols = [
 	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
 	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW", "SetFileTime",
 	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1", "GetNamedSecurityInfoW", "SetFileSecurityW",
 	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
-	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
+	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "FileFullDirectoryInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
 	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
 	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
 	"SetFileInformationByHandle", "FileRenameInfoEx", "FILE_RENAME_FLAG_REPLACE_IF_EXISTS", "FILE_RENAME_FLAG_POSIX_SEMANTICS",
@@ -428,6 +428,8 @@ symbols = [
 	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS", "FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
 	"DELETE", "FILE_LIST_DIRECTORY", "FILE_WRITE_DATA", "FILE_FLAG_OPEN_REPARSE_POINT",
 	"ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS", "ERROR_INVALID_FUNCTION", "ERROR_INVALID_PARAMETER", "ERROR_NOT_SUPPORTED", "ERROR_CALL_NOT_IMPLEMENTED", "ERROR_HANDLE_EOF",
+	"NtOpenFile", "RtlNtStatusToDosError", "FILE_OPEN_FOR_BACKUP_INTENT", "FILE_OPEN_REPARSE_POINT", "FILE_SYNCHRONOUS_IO_NONALERT",
+	"ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_DIRECTORY",
 	"GetSystemPowerStatus",
 	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
 	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
@@ -499,7 +501,11 @@ arg0 = "wide_text"
 [native.bindings.overrides.GetSecurityDescriptorControl]
 parameters = { arg1 = "out", arg2 = "out" }
 [native.bindings.overrides.GetFileInformationByHandleEx.parameters]
-arg2 = "view:WinTagInfoView"
+arg2 = "buffer:arg3"
+# The only call that opens a name in a folder that is open already.
+[native.bindings.overrides.NtOpenFile]
+status = "nonZero"
+parameters = { arg0 = "out", arg2 = "view:WinObjectView", arg3 = "view:WinIoStatusView" }
 [native.bindings.overrides.SetFileInformationByHandle.parameters]
 arg2 = "buffer:arg3"
 [native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
@@ -612,12 +618,29 @@ by-value = true
 fields = [{ name = "QuadPart", btrc = "quadPart", type = "u64", c-type = "ULONGLONG" }]
 
 [[native.bindings.records]]
-name = "WinTagInfo"
-c-type = "FILE_ATTRIBUTE_TAG_INFO"
+name = "WinIoStatus"
+c-type = "IO_STATUS_BLOCK"
+view = true
+fields = [{ name = "Information", btrc = "information", type = "u64", c-type = "ULONG_PTR" }]
+
+[[native.bindings.records]]
+name = "WinObjectName"
+c-type = "UNICODE_STRING"
 view = true
 fields = [
-	{ name = "FileAttributes", btrc = "attributes", type = "u32", c-type = "DWORD" },
-	{ name = "ReparseTag", btrc = "reparseTag", type = "u32", c-type = "DWORD" },
+	{ name = "Length", btrc = "nameBytes", type = "u16", c-type = "USHORT" },
+	{ name = "MaximumLength", btrc = "roomBytes", type = "u16", c-type = "USHORT" },
+	{ name = "Buffer", btrc = "name", kind = "wstr_ptr", c-type = "PWSTR" },
+]
+
+[[native.bindings.records]]
+name = "WinObject"
+c-type = "OBJECT_ATTRIBUTES"
+view = true
+fields = [
+	{ name = "Length", btrc = "size", type = "u32", c-type = "ULONG" },
+	{ name = "RootDirectory", btrc = "folder", kind = "handle", handle = "WinHandle", write-only = true, c-type = "HANDLE" },
+	{ name = "ObjectName", btrc = "name", kind = "view", view = "WinObjectNameView", write-only = true, c-type = "UNICODE_STRING *" },
 ]
 
 [[native.bindings.records]]
@@ -834,28 +857,6 @@ fields = [
 name = "WinSecurityAttributes"
 c-type = "SECURITY_ATTRIBUTES"
 alloc = false
-
-[[native.bindings]]
-module = "Library.System.RawWinFind"
-os = ["windows"]
-conventions = "win_find"
-conventions-file = "win_find.btrd"
-sdk-header = ["windows.h"]
-symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND", "ERROR_DIRECTORY"]
-
-[native.bindings.overrides.FindFirstFileW]
-status = "invalidWin"
-[native.bindings.overrides.FindFirstFileW.parameters]
-arg0 = "wide_text"
-
-[[native.bindings.records]]
-name = "WinFindData"
-c-type = "WIN32_FIND_DATAW"
-fields = [
-	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
-	{ name = "dwReserved0", btrc = "reparseTag", type = "u32", read-only = true },
-	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260 },
-]
 
 [[native.bindings]]
 module = "Library.System.RawEnviron"

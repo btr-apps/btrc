@@ -114,14 +114,13 @@ void main() {
                 self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
                 self.assertTrue(r_app.outputs)
 
-                # Confirm all 6 Windows binding modules were emitted against real MinGW-w64 headers.
+                # Confirm all 5 Windows binding modules were emitted against real MinGW-w64 headers.
                 emitted_names = {Path(p).name for p in r_app.outputs}
                 for mod in (
                     "Interop.Windows.Raw.c",
                     "Library.System.RawWinFs.c",
                     "Library.System.RawWinMapping.c",
                     "Library.System.RawWinProc.c",
-                    "Library.System.RawWinFind.c",
                     "Library.System.RawWinPseudo.c",
                 ):
                     self.assertIn(mod, emitted_names, f"Missing emitted binding module `{mod}`")

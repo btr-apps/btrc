@@ -54,6 +54,11 @@ public i32 child(string mode, Vector<string> args, string own) {
 		Console.print(Env.getOr(args[0], "none"));
 	} else if (mode == "folder") {
 		Console.print(Path.fileName(Directory.current()));
+	} else if (mode == "beneath") {
+		Console.print(Directory.walk(args[0]).length);
+	} else if (mode == "removeAll") {
+		Directory.removeAll(args[0]);
+		Console.print("removed");
 	} else if (mode == "sleep") {
 		Clock.sleepNanos(i64(args[0].parseI64() || 0) * 1000000);
 	} else if (mode == "find") {

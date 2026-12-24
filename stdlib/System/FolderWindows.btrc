@@ -8,58 +8,189 @@ import Library.System.Clock;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileBackend;
-import Library.System.DirectoryBackend;
 import Library.System.Path;
-import Library.System.RawWinFind;
 import Library.System.RawWinFs;
 
+/// Room for the entries that one call lists, in UTF-16 units: 64 KB, the most that a server sends at once.
+const i64 WIN_LIST_UNITS = 32768;
 const i64 WIN_MAX_TEMP_NAMES = 64;
 const i32 WIN_MAX_LINKS = 40;
 const u32 PRIVATE_FILE_MODE = 0o600;
 
-/// A folder that is being emptied, and what is left to remove in it. While it's open nobody can rename or remove it, so its path
-/// keeps leading to the same folder.
-class WinFolder {
-	private WinHandle handle;
-	string path;
-	FileId id;
-	Vector<WinEntry> left = [];
+/// What a folder has in it. A link to a folder counts as a folder here, too.
+struct WinEntry {
+	string name;
+	bool isFolder;
+	bool isLink;
 
-	WinFolder(@closes WinHandle handle, string path) {
-		self.handle = handle;
-		self.path = path;
-		self.id = winIdByHandle(GetFileInformationByHandle(handle));
-	}
-
-	/// Opens the folder at `path`, or returns `null` if that is a file or a link.
-	static WinFolder? open(string path) {
-		u32 access = u32(FILE_LIST_DIRECTORY() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE());
-		WinFolder folder = WinFolder(winOpenEntry(path, access, u32(FILE_SHARE_READ() | FILE_SHARE_WRITE())), path);
-		var (attrs, isLink) = winKindByHandle(folder.handle);
-		if (isLink || (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) == 0) {
-			return null;
-		}
-		// The full path (`\\\\?\\C:\\...`) takes names as they are, dots and spaces at the end included, and may be of any length.
-		folder.path = winFinalPath(folder.handle, path);
-		folder.left = winListEntries(folder.path);
-		return folder;
-	}
-
-	/// Removes the folder, which has to be empty by now.
-	void remove() {
-		self.handle.close();
-		winRemoveEntry(self.path, self.id);
+	WinEntry(string name, bool isFolder, bool isLink) {
+		self.name = name;
+		self.isFolder = isFolder;
+		self.isLink = isLink;
 	}
 }
 
-/// The entries of the folder at `path`, which nobody can replace meanwhile. A link to a folder isn't one.
-Vector<WinEntry> winListHeldFolder(string path) {
-	try {
-		WinFolder? folder = WinFolder.open(path);
-		if (folder == null) {
-			throw SystemError.fromWin32("CreateFileW", i32(ERROR_DIRECTORY()), path);
+/// An open folder. What is in it is listed, opened and removed through the folder itself and never by a path. So it doesn't matter
+/// whether a path leads there at all, or whether something else renames the folder or puts a link in its place meanwhile.
+class WinFolder {
+	private WinHandle handle;
+
+	private WinFolder(@closes WinHandle handle) {
+		self.handle = handle;
+	}
+
+	private static u32 access() {
+		return u32(FILE_LIST_DIRECTORY() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE());
+	}
+
+	/// `handle` as a folder, or `null` if it's a file, a link or a device.
+	private static WinFolder? of(@closes WinHandle handle) {
+		WinFolder folder = WinFolder(handle);
+		try {
+			var (attrs, isLink) = winKindByHandle(folder.handle);
+			return isLink || (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) == 0 ? null : folder;
+		} catch (PlatformError e) {
+			if (winIsUnknownCall(e)) {
+				// `NUL` and other devices have no attributes.
+				return null;
+			}
+			throw e;
 		}
-		return folder.left;
+	}
+
+	/// Opens the folder at `path`, or returns `null` if that is a file, or a link that is not to be followed.
+	static WinFolder? at(string path, bool followLink) {
+		u32 flags = u32(FILE_FLAG_BACKUP_SEMANTICS()) | (followLink ? 0 : u32(FILE_FLAG_OPEN_REPARSE_POINT()));
+		return WinFolder.of(CreateFileW(widePath(path), WinFolder.access(), winDefaultShareMode(), null, u32(OPEN_EXISTING()), flags, null));
+	}
+
+	/// Opens what `name` is in this folder. A link is not followed.
+	private WinHandle openEntry(string name, u32 access) {
+		MemoryRange<u16> units = utf8ToWideNullTerminated(name);
+		WinObjectName text = WinObjectName();
+		text.setName(units);
+		text.setNameBytes(u16((units.length - 1) * 2));
+		text.setRoomBytes(u16(units.length * 2));
+		WinObject entry = WinObject();
+		entry.setSize(u32(WinObject.byteSize()));
+		entry.setFolder(self.handle);
+		entry.setName(text.asView());
+		WinIoStatus status = WinIoStatus();
+		try {
+			WinHandle? handle = NtOpenFile(access, entry.asView(), status.asView(), winDefaultShareMode(), u32(FILE_OPEN_FOR_BACKUP_INTENT() | FILE_OPEN_REPARSE_POINT() | FILE_SYNCHRONOUS_IO_NONALERT()));
+			if (handle == null) {
+				throw StateError("NtOpenFile returned no handle");
+			}
+			return handle;
+		} catch (PlatformError e) {
+			throw PlatformError(e.operation, i32(RtlNtStatusToDosError(e.code)));
+		}
+	}
+
+	/// Opens the folder `name` in this one, or returns `null` if that is a file or a link, or is gone.
+	WinFolder? openFolder(string name) {
+		try {
+			return WinFolder.of(self.openEntry(name, WinFolder.access()));
+		} catch (PlatformError e) {
+			if (winIsMissing(e)) {
+				return null;
+			}
+			throw e;
+		}
+	}
+
+	/// The folder's identity, which its name doesn't change.
+	FileId id() {
+		return winIdByHandle(GetFileInformationByHandle(self.handle));
+	}
+
+	/// What is in the folder, in the order of the file system and without `.` and `..`. A folder can be asked only once.
+	///
+	/// Windows writes each entry as a `FILE_FULL_DIR_INFO`: how far on the next one is, a number, four times, two sizes, the attributes,
+	/// the length of the name in bytes, the kind of link, the name. It ends with the name, which no record can describe.
+	Vector<WinEntry> list() {
+		Vector<WinEntry> found = [];
+		MemoryRange<u16> room = MemoryRange.allocate<u16>(WIN_LIST_UNITS);
+		while (self.fill(room.asBytes())) {
+			BinaryReader reader = BinaryReader(room.asBytes());
+			i64 at = 0;
+			i64 step = 1;
+			while (step != 0) {
+				reader.seek(at);
+				step = i64(reader.readU32LE());
+				reader.skip(4 + 6 * 8);
+				u32 attrs = reader.readU32LE();
+				i64 length = i64(reader.readU32LE()) / 2;
+				u32 tag = reader.readU32LE();
+				string name = wideToUtf8(room.slice(reader.position / 2, length));
+				if (!name.isEmpty && name != "." && name != "..") {
+					// No link has the kind 0, but some file systems and Wine don't fill it in.
+					bool isLink = tag == 0 && (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 ? self.hasLink(name) : winIsLink(attrs, tag);
+					found.push(WinEntry(name, (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0, isLink));
+				}
+				at += step;
+			}
+		}
+		return found;
+	}
+
+	/// Whether `name` is a link, asked of the entry itself.
+	private bool hasLink(string name) {
+		try {
+			WinHandle entry = self.openEntry(name, u32(FILE_READ_ATTRIBUTES() | SYNCHRONIZE()));
+			try {
+				var (_, isLink) = winKindByHandle(entry);
+				return isLink;
+			} finally {
+				entry.close();
+			}
+		} catch (PlatformError e) {
+			if (winIsMissing(e)) {
+				return false;
+			}
+			throw e;
+		}
+	}
+
+	/// Reads the next entries into `room`. Returns `false` at the end.
+	private bool fill(MemoryRange<u8> room) {
+		try {
+			GetFileInformationByHandleEx(self.handle, i32(FileFullDirectoryInfo()), room);
+			return true;
+		} catch (PlatformError e) {
+			// An empty root folder doesn't even have a `.`, and says that it found no file.
+			if (e.code == i32(ERROR_NO_MORE_FILES()) || e.code == i32(ERROR_FILE_NOT_FOUND())) {
+				return false;
+			}
+			throw e;
+		}
+	}
+
+	/// Removes the file, link or empty folder `name`, if it's still there and, given an `id`, still the same one.
+	void remove(string name, FileId? id = null) {
+		try {
+			winRemoveOpen(self.openEntry(name, winRemoveAccess()), id, name);
+		} catch (PlatformError e) {
+			if (!winIsMissing(e)) {
+				throw e;
+			}
+		}
+	}
+
+	/// Closes the folder, which has to happen before it's removed.
+	void close() {
+		self.handle.close();
+	}
+}
+
+/// What is in the folder at `path`. Without `followLink` a link to a folder isn't one.
+Vector<WinEntry> winListFolder(string path, bool followLink) {
+	try {
+		WinFolder? folder = WinFolder.at(path, followLink);
+		if (folder == null) {
+			throw PlatformError("CreateFileW", i32(ERROR_DIRECTORY()));
+		}
+		return folder.list();
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
@@ -70,18 +201,27 @@ WinHandle winOpenEntry(string path, u32 access, u32 share) {
 	return CreateFileW(widePath(path), access, share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS() | FILE_FLAG_OPEN_REPARSE_POINT()), null);
 }
 
+/// The right to remove something and to ask what it is.
+u32 winRemoveAccess() {
+	return u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE());
+}
+
+/// Removes and closes an open file, link or empty folder, given an `id` only if it's the same one.
+void winRemoveOpen(@closes WinHandle handle, FileId? id, string name) {
+	try {
+		if (id != null && winIdByHandle(GetFileInformationByHandle(handle)) != id) {
+			throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", name, "something else took the folder's place while it was being removed");
+		}
+		winDelete(handle);
+	} finally {
+		handle.close();
+	}
+}
+
 /// Removes the file, link or empty folder at `path`, if it's still there and, given an `id`, still the same one.
 void winRemoveEntry(string path, FileId? id = null) {
 	try {
-		WinHandle handle = winOpenEntry(path, u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), winDefaultShareMode());
-		try {
-			if (id != null && winIdByHandle(GetFileInformationByHandle(handle)) != id) {
-				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, "something else took the folder's place while it was being removed");
-			}
-			winDelete(handle);
-		} finally {
-			handle.close();
-		}
+		winRemoveOpen(winOpenEntry(path, winRemoveAccess(), winDefaultShareMode()), id, path);
 	} catch (PlatformError e) {
 		if (!winIsMissing(e)) {
 			throw e;
@@ -140,7 +280,23 @@ bool winIsMissing(PlatformError e) {
 	return SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.NotFound;
 }
 
-/// Removes the file, link or folder at `path`, and everything in the folder.
+/// A folder that is being emptied, and what is left to remove in it.
+struct WinFolderLevel {
+	string name;
+	FileId id;
+	WinFolder folder;
+	Vector<WinEntry> left;
+
+	WinFolderLevel(string name, WinFolder folder) {
+		self.name = name;
+		self.id = folder.id();
+		self.folder = folder;
+		self.left = folder.list();
+	}
+}
+
+/// Removes the file, link or folder at `path`, and everything in the folder. Only `path` itself is opened by its path, and
+/// everything beneath it through the open folder that it's in.
 void platformRemoveTree(string path) {
 	string root = Path.fileName(path);
 	// Windows drops dots and spaces at the end of a name, so a name of nothing else means the folder it's in.
@@ -148,40 +304,36 @@ void platformRemoveTree(string path) {
 		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
 	}
 	try {
-		winAttributes(path);
-		Vector<WinFolder> open = [];
-		winEnterOrRemove(path, open);
-		while (!open.isEmpty) {
-			WinFolder last = open[open.length - 1];
-			WinEntry? entry = last.left.pop();
-			if (entry == null) {
-				open.pop();
-				last.remove();
-			} else if (entry.isFolder) {
-				winEnterOrRemove(f"{last.path}\\{entry.name}", open);
-			} else {
-				winRemoveEntry(f"{last.path}\\{entry.name}");
+		bool isFolder = (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
+		WinFolder? top = isFolder ? WinFolder.at(path, false) : null;
+		if (top == null) {
+			winRemoveEntry(path);
+			return;
+		}
+		Vector<WinFolderLevel> levels = [WinFolderLevel(root, top)];
+		while (true) {
+			WinFolderLevel level = levels[levels.length - 1];
+			WinEntry? entry = level.left.pop();
+			if (entry != null) {
+				WinFolder? inner = entry.isFolder ? level.folder.openFolder(entry.name) : null;
+				if (inner == null) {
+					level.folder.remove(entry.name);
+				} else {
+					levels.push(WinFolderLevel(entry.name, inner));
+				}
+				continue;
 			}
+			levels.pop();
+			level.folder.close();
+			if (levels.isEmpty) {
+				winRemoveEntry(path, level.id);
+				return;
+			}
+			levels[levels.length - 1].folder.remove(level.name, level.id);
 		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-}
-
-/// Adds the folder at `path` to `open`, or removes `path` if it's a file or a link. It may be gone already.
-void winEnterOrRemove(string path, Vector<WinFolder> open) {
-	try {
-		WinFolder? folder = WinFolder.open(path);
-		if (folder != null) {
-			open.push(folder);
-			return;
-		}
-	} catch (PlatformError e) {
-		if (!winIsMissing(e)) {
-			throw e;
-		}
-	}
-	winRemoveEntry(path);
 }
 
 /// The path that `path` leads to when every link is followed, the last one too. Nothing has to exist there.

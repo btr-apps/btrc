@@ -8,78 +8,18 @@ import Library.System.Error;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.Path;
-import Library.System.RawWinFind;
 import Library.System.RawWinFs;
 
 const i64 WIN_CWD_INITIAL_CAP = 512;
 const i64 WIN_CWD_MAX_CAP = 32768;
 
-/// A name in a folder. A link to a folder counts as a folder here, too.
-struct WinEntry {
-	string name;
-	bool isFolder;
-	bool isLink;
-
-	WinEntry(string name, bool isFolder, bool isLink) {
-		self.name = name;
-		self.isFolder = isFolder;
-		self.isLink = isLink;
-	}
-}
-
 /// The entries of `path`, in the order of the file system. Without `followLink` a link to a folder isn't one.
 Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 	Vector<DirEntry> entries = [];
-	for entry in followLink ? winListEntries(path) : winListHeldFolder(path) {
+	for entry in winListFolder(path, followLink) {
 		entries.push(DirEntry(entry.name, Path.join(path, entry.name), entry.isFolder && !entry.isLink, !entry.isFolder && !entry.isLink, entry.isLink));
 	}
 	return entries;
-}
-
-/// Lists what is inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
-Vector<WinEntry> winListEntries(string path) {
-	if (path.isEmpty) {
-		// With the pattern behind it, this would name the root of the drive.
-		throw SystemError.fromWin32("FindFirstFileW", i32(ERROR_PATH_NOT_FOUND()), path);
-	}
-	bool driveRelative = path.length == 2 && path.byteAt(1) == ':';
-	bool hasTrail = path.endsWith("\\") || path.endsWith("/");
-	string pattern = (hasTrail || driveRelative) ? f"{path}*" : f"{path}\\*";
-	WinFindData data = WinFindData();
-	try {
-		WinFindHandle h = FindFirstFileW(widePath(pattern), data);
-		try {
-			Vector<WinEntry> entries = [];
-			while (true) {
-				string entryName = wideToUtf8(data.fileName());
-				if (!entryName.isEmpty && entryName != "." && entryName != "..") {
-					u32 attrs = data.fileAttributes();
-					entries.push(WinEntry(entryName, (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0, winIsLink(attrs, data.reparseTag())));
-				}
-				try {
-					FindNextFileW(h, data);
-				} catch (PlatformError e) {
-					if (e.code == i32(ERROR_NO_MORE_FILES())) {
-						break;
-					}
-					throw SystemError.fromPlatformError(e, path);
-				}
-			}
-			return entries;
-		} finally {
-			h.close();
-		}
-	} catch (PlatformError e) {
-		if (e.code == i32(ERROR_FILE_NOT_FOUND())) {
-			// Empty root volumes (e.g. `D:\`) have no `.` or `..` entries, so `FindFirstFileW` reports `ERROR_FILE_NOT_FOUND`.
-			try {
-				if (platformFileInfo(path).isDirectory) {
-					return [];
-				}
-			} catch (IError ignored) {}
-		}
-		throw SystemError.fromPlatformError(e, path);
-	}
 }
 
 /// Creates the folder `path`. If `mode` gives a right to nobody but the owner, its access list says the same.
