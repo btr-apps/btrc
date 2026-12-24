@@ -704,13 +704,22 @@ void main() {
 }
 """, ["1 11 1 2 7 1", "3 6 2", "4 8 6", "index 2 out of range for length 2", "index -1 out of range for length 2"])
 
-    def test_a_struct_in_a_map_may_be_missing(self):
-        self.reports(BODY + """
-void field(Map<string, Body> bodies) { bodies["a"].x = 5; }
-void method(Map<string, Body> bodies) { bodies["a"].scale(2); }
-void main() {}
-""", ["Main.btrc:10:51: E0108: '=' needs an expression that can be assigned to",
-      "Main.btrc:11:52: E0121: this may have no value: call the method with `?.`"])
+    def test_a_struct_in_a_map_is_changed_in_place(self):
+        self.prints(BODY + """
+void main() {
+	Map<string, Body> bodies = {"a": Body(1), "b": Body(2)};
+	bodies["b"].x = 5;
+	bodies["b"].scale(2);
+	bodies["b"].x += 1;
+	bodies["a"].at[1] = 7;
+	Console.print(f"{bodies["b"].hit()} {bodies["b"].hit()} {bodies.length}");
+	Body? a = bodies["a"];
+	Body? b = bodies["b"];
+	if (a != null && b != null) { Console.print(f"{a.x} {b.x} {b.hits} {a.at[1]}"); }
+	try { bodies["c"].x = 1; } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"{bodies.length}");
+}
+""", ["1 2 2", "1 11 2 7", "there is no element here to change", "2"])
 
     def test_what_the_change_needs_is_evaluated_before_the_element_is_read(self):
         self.prints(BODY + """
@@ -775,9 +784,13 @@ struct Slot { public Node node; public string name = "slot"; @mut public void se
 
 void fill(Counter counter) {
 	Vector<Slot> slots = [Slot(Node(1, counter)), Slot(Node(2, counter))];
+	Map<string, Slot> named = {"a": Slot(Node(3, counter))};
 	slots[0].node = Node(4, counter);
 	slots[1].set(Node(5, counter));
 	slots[1].name = "s" + slots[0].name;
+	named["a"].node = Node(6, counter);
+	named["a"].set(Node(7, counter));
+	try { named["b"].node = Node(8, counter); } catch (Error e) { Console.print(e.message()); }
 	try { slots[2].set(Node(9, counter)); } catch (Error e) { Console.print(e.message()); }
 	Console.print(f"{slots[0].node.id} {slots[1].node.id} {slots[1].name} {counter.live}");
 }
@@ -787,16 +800,19 @@ void main() {
 	fill(counter);
 	Console.print(f"{counter.live}");
 }
-""", ["index 2 out of range for length 2", "4 5 sslot 2", "0"])
+""", ["there is no element here to change", "index 2 out of range for length 2", "4 5 sslot 3", "0"])
 
     def test_a_language_file_that_names_no_shorthand(self):
-        spec = self.folder / "spec"
-        shutil.copytree(ROOT / "spec", spec)
-        changed = spec / "language/structs.btrd"
-        changed.write_text(changed.read_text().replace("otherwise = checkedIndex", "otherwise = raised"))
-        with self.assertRaisesRegex(jobs.reader.LanguageError, "^language/structs.btrd:[0-9]+: 'arrayElement': "
-                                                               "'raised' is no @reducible feature$"):
-            jobs.language({"language": str(spec), "identity": ""})
+        for file, old, name, feature in (("operators", "presentElement", "nope", "indexSet"),
+                                         ("structs", "checkedIndex", "raised", "arrayElement")):
+            with self.subTest(name):
+                spec = self.folder / name
+                shutil.copytree(ROOT / "spec", spec)
+                changed = spec / "language" / f"{file}.btrd"
+                changed.write_text(changed.read_text().replace(f"otherwise = {old}", f"otherwise = {name}"))
+                with self.assertRaisesRegex(jobs.reader.LanguageError, f"^language/{file}.btrd:[0-9]+: '{feature}': "
+                                                                       f"'{name}' is no @reducible feature$"):
+                    jobs.language({"language": str(spec), "identity": ""})
 
     def test_what_is_no_change_of_an_element(self):
         self.reports(BODY + """

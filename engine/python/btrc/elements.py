@@ -61,12 +61,15 @@ def change(checker, node: list, expansion: Expansion) -> Core | None:
             base := layout.projected(checker.types, element)) is not None:
         holder, element = element, base
     setter = language.setters.get(element.feature.name)
-    if unchanged.code != "E0108" or setter is None or setter.name not in language.setter_operators:
+    if (unchanged.code not in ("E0108", "E0119", "E0121") or setter is None
+            or setter.name not in language.setter_operators):
         raise unchanged
     element.values = [settle(each) for each in element.values]
-    if checker.types[element.type].heap:
+    present = setter.missing and checker.fitted(Core(language.by_name[setter.missing], [element], element.word), None)
+    read = checker.commit(present) if isinstance(present, Core) else element
+    if checker.types[read.type].heap:
         raise unchanged
-    local.type = element.type
+    local.type = read.type
     value = checker.added(language.reads, [local], element.word)
     if holder is None:
         expansion.arguments[slot] = value
@@ -76,7 +79,7 @@ def change(checker, node: list, expansion: Expansion) -> Core | None:
     if calls and not layout.is_mutating(made):
         raise unchanged
     settle(made)
-    kept.append((local, element))
+    kept.append((local, read))
     store = checker.setter_call(setter, [element, value], element.word)
     returns = made.type is not None and not checker.types[made.type].void
     rest = checker.added(language.sequence, [store, keep(made)] if returns else [made, store], element.word)
