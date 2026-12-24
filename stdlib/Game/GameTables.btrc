@@ -1,0 +1,123 @@
+//! GameTables: the collision shapes and the camera presets that Library.Game has.
+
+/// Collision primitive shape family.
+public enum ColliderShape : u8 { Aabb2D = 0, Circle = 1, Aabb3D = 2, Sphere = 3, Capsule3D = 4, TileGrid = 5 }
+
+/// Built-in camera projection preset.
+public enum CameraPreset : u8 { PerspectiveStandard = 0, PerspectiveWide = 1, PerspectiveTelephoto = 2, Orthographic2D = 3, OrthographicIsometric = 4 }
+
+/// Number of built-in collider shapes.
+@inline @realtime @range(min = 0) public i64 colliderShapeCount() {
+	return 6;
+}
+
+/// Spatial dimensionality (`2` or `3`) for `shape`.
+@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {
+	switch (shape) {
+		case ColliderShape.Aabb2D:
+			return 2;
+		case ColliderShape.Circle:
+			return 2;
+		case ColliderShape.Aabb3D:
+			return 3;
+		case ColliderShape.Sphere:
+			return 3;
+		case ColliderShape.Capsule3D:
+			return 3;
+		case ColliderShape.TileGrid:
+			return 2;
+	}
+}
+
+/// Whether `shape` is geometrically convex.
+@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {
+	return shape != ColliderShape.TileGrid;
+}
+
+/// Display name for `shape`.
+@noThrow public string colliderShapeName(ColliderShape shape) {
+	switch (shape) {
+		case ColliderShape.Aabb2D:
+			return "AABB 2D";
+		case ColliderShape.Circle:
+			return "Circle";
+		case ColliderShape.Aabb3D:
+			return "AABB 3D";
+		case ColliderShape.Sphere:
+			return "Sphere";
+		case ColliderShape.Capsule3D:
+			return "Capsule 3D";
+		case ColliderShape.TileGrid:
+			return "Tile Grid";
+	}
+}
+
+/// What a camera preset sets. An orthographic one has no field of view, and a perspective one doesn't use `orthoSize`.
+struct CameraOptics {
+	bool isOrtho;
+	f32 fovDegrees;
+	f32 nearPlane;
+	f32 farPlane;
+	f32 orthoSize;
+}
+
+@inline @realtime CameraOptics cameraPresetOptics(CameraPreset preset) {
+	switch (preset) {
+		case CameraPreset.PerspectiveStandard:
+			return CameraOptics(false, 60.0, 0.1, 1000.0, 10.0);
+		case CameraPreset.PerspectiveWide:
+			return CameraOptics(false, 90.0, 0.05, 2000.0, 10.0);
+		case CameraPreset.PerspectiveTelephoto:
+			return CameraOptics(false, 35.0, 0.5, 5000.0, 10.0);
+		case CameraPreset.Orthographic2D:
+			return CameraOptics(true, 0.0, -100.0, 100.0, 10.0);
+		case CameraPreset.OrthographicIsometric:
+			return CameraOptics(true, 0.0, 0.1, 500.0, 12.0);
+	}
+}
+
+/// Number of camera projection presets.
+@inline @realtime @range(min = 0) public i64 cameraPresetCount() {
+	return 5;
+}
+
+/// Whether camera `preset` uses orthographic projection.
+@inline @realtime public bool cameraPresetIsOrtho(CameraPreset preset) {
+	return cameraPresetOptics(preset).isOrtho;
+}
+
+/// Vertical field-of-view in degrees for `preset` (`0.0` for orthographic presets).
+@inline @realtime public f32 cameraPresetFovDegrees(CameraPreset preset) {
+	return cameraPresetOptics(preset).fovDegrees;
+}
+
+/// Near clip plane distance for `preset`.
+@inline @realtime public f32 cameraPresetNearPlane(CameraPreset preset) {
+	return cameraPresetOptics(preset).nearPlane;
+}
+
+/// Far clip plane distance for `preset`.
+@inline @realtime public f32 cameraPresetFarPlane(CameraPreset preset) {
+	return cameraPresetOptics(preset).farPlane;
+}
+
+/// Default orthographic half-height for `preset`.
+@inline @realtime public f32 cameraPresetOrthoSize(CameraPreset preset) {
+	return cameraPresetOptics(preset).orthoSize;
+}
+
+/// Display name for `preset`.
+@noThrow public string cameraPresetName(CameraPreset preset) {
+	switch (preset) {
+		case CameraPreset.PerspectiveStandard:
+			return "Perspective Standard";
+		case CameraPreset.PerspectiveWide:
+			return "Perspective Wide";
+		case CameraPreset.PerspectiveTelephoto:
+			return "Perspective Telephoto";
+		case CameraPreset.Orthographic2D:
+			return "Orthographic 2D";
+		case CameraPreset.OrthographicIsometric:
+			return "Orthographic Isometric";
+	}
+}

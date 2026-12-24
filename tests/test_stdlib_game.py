@@ -1,6 +1,6 @@
 """End-to-end tests for foundation-only `Library.Game`.
 
-Covers declarative `GameTables` (`ColliderShape`, `CameraPreset`) + `E0146` completeness,
+Covers `GameTables` (`ColliderShape`, `CameraPreset`) and a `switch` that forgets a preset,
 `FixedTimestepClock` & `GameLoop`, SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives /
 `SpatialHash2D`, `Camera2D` & `Camera3D` projection + frustum culling, `Scene` generational SoA ECS
 with user bitmasks & generic `ComponentStore<T>`, chunked `Tilemap` over user masks, genre-agnostic
@@ -13,7 +13,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +24,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 
-GAME_STDLIB = ROOT / "stdlib" / "Game"
 
 
 def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
@@ -61,7 +59,7 @@ def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 
 class TestStdlibGame(unittest.TestCase):
-    def test_game_tables_and_e0146_completeness(self):
+    def test_game_tables_and_completeness(self):
         lines = _run_game_prog("""import Library.Game.GameTables;
 
 void main() {
@@ -85,25 +83,22 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
-        with tempfile.TemporaryDirectory(prefix="btrc-game-e0146-") as raw:
-            td = Path(raw)
-            pkg = td / "BadGameTables"
-            (pkg / "tables").mkdir(parents=True)
-            shutil.copy2(GAME_STDLIB / "tables" / "game_tables.btrd", pkg / "tables" / "game_tables.btrd")
-            shutil.copy2(GAME_STDLIB / "tables" / "game_tables_emit.btrd", pkg / "tables" / "game_tables_emit.btrd")
-            (pkg / "package.btrd").write_text("package BadGameTables;\ndependency Library.Core;\n")
-            (pkg / "btrc.toml").write_text(
-                '[[generate]]\nmodule = "BadGameTables.GameTables"\n'
-                'schema = ["tables/game_tables.btrd"]\ntemplate = "tables/game_tables_emit.btrd"\n'
-            )
-            txt = (pkg / "tables" / "game_tables.btrd").read_text()
-            broken = "\n".join(
-                ln for ln in txt.splitlines() if not ('@row("camera_preset_optics"' in ln and "row Orthographic2D;" in ln)
-            ) + "\n"
-            (pkg / "tables" / "game_tables.btrd").write_text(broken)
-            (pkg / "Main.btrc").write_text("import BadGameTables.GameTables;\nvoid main() {}\n")
-            res = build(pkg, td / "store", jobs=2)
-            self.assertTrue(any("E0146" in d and "camera_preset_optics" in d for d in res.diagnostics), res.diagnostics)
+        # A program that gives each preset something of its own is told about the preset it forgot.
+        td, res = _build_game_prog("""import Library.Game.GameTables;
+
+string lensOf(CameraPreset preset) {
+	switch (preset) {
+		case CameraPreset.PerspectiveStandard: return "50mm";
+		case CameraPreset.PerspectiveWide: return "24mm";
+		case CameraPreset.PerspectiveTelephoto: return "85mm";
+		case CameraPreset.OrthographicIsometric: return "none";
+	}
+}
+
+void main() { Console.print(lensOf(CameraPreset.Orthographic2D)); }
+""")
+        td.cleanup()
+        self.assertTrue(any("Orthographic2D" in each for each in res.diagnostics), res.diagnostics)
 
     def test_game_loop_fixed_timestep_clamping_and_frame_stream(self):
         lines = _run_game_prog("""import Library.Core.Error;
