@@ -193,10 +193,10 @@ class TestGenerate(unittest.TestCase):
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
 
     def test_stdlib_auto_resolution_and_top_level_only_prelude(self):
-        # 1. Dependency on Interop.Web without @path resolves automatically from stdlib/
-        pkg = self._pkg("StdUse", extra_deps="dependency Interop.Web;\n")
+        # 1. Dependency on Library.Interop.Web without @path resolves automatically from stdlib/
+        pkg = self._pkg("StdUse", extra_deps="dependency Library.Interop.Web;\n")
         _write(pkg, "Main.btrc",
-               'import Interop.Web.WebPlatform;\nvoid main() {\n'
+               'import Library.Interop.Web.WebPlatform;\nvoid main() {\n'
                '\tConsole.print(isSecureOrigin("https://example.com"));\n}\n')
         res = build(pkg, self.store)
         self.assertEqual(res.diagnostics, [])

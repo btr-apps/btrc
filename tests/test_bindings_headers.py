@@ -7,8 +7,9 @@ import unittest.mock
 from pathlib import Path
 
 from test_bindings_tags import THING, Bindings, binding
+from test_preprocessor import find_header
 
-from btrc import bind_scan, conventions
+from btrc import conventions
 
 
 class Headers(Bindings):
@@ -106,27 +107,27 @@ class Headers(Bindings):
                 own.parent.mkdir(parents=True)
                 own.write_text("#define OWN 7\n")
                 with unittest.mock.patch.dict(os.environ, SDKROOT=str(Path(sdk, folder))):
-                    found = bind_scan.resolve_header("asm/own.h", True, [], None, self.conventions()["posix"])
+                    found = find_header("asm/own.h", self.conventions()["posix"])
                 self.assertEqual(found, own)
 
     def test_macro_calls_expand_as_c_expands_them(self):
         def constants(text: str) -> dict[str, int]:
-            return {name: int(const.value) for name, const in self.read("posix", text).consts.items()}
+            return {name: const.value and int(const.value) for name, const in self.read("posix", text).consts.items()}
 
         # A macro inside its own expansion stays, and so does a call with the wrong number of arguments.
         self.assertEqual(constants(
             "#define A(x) B(x)\n#define B(x) A(x)\n#define LOOP A(1)\n#define ID(x) x\n#define WRONG ID(1, 2)\n"
             "#define NESTED ID(ID(ID(4)))\n#define NEXT(x) (x) + 1\n#define PASTED NEXT(2) * 3\n"
             "#define JOIN(a, b) a##b\n#define JOINED JOIN(1, 2)\n#define ANY(...) 1\n#define VARIADIC ANY(3)\n"),
-            {"NESTED": 4, "PASTED": 5})
+            {"NESTED": 4, "PASTED": 5, "JOINED": 12, "VARIADIC": 1})
         # A constant follows the macro that it calls, and an enum takes what the macro is worth where it stands.
         self.assertEqual(constants(
             "#define V F(2)\n#define F(x) ((x) * 3)\nenum { E = F(5), G = V };\n#undef F\n#define F(x) ((x) * 4)\n"),
             {"E": 15, "G": 6, "V": 8})
-        # Seven doublings are 128 terms. Fourteen are more than one expression may have, so they are worth nothing.
+        # Seven doublings are 128 terms. Fourteen are more than one expression may have, so they have no value.
         self.assertEqual(constants(
             "#define D(x) x + x\n#define TWICE(x) D(D(D(D(D(D(D(x)))))))\n#define SMALL TWICE(1)\n"
-            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128})
+            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128, "LARGE": ""})
         deep = {name: "(" * levels + "7" + ")" * levels for name, levels in (("DEEP", 63), ("DEEPER", 64))}
         self.assertEqual(constants("".join(f"#define {name} {text}\n" for name, text in deep.items())), {"DEEP": 7})
         self.assertEqual(constants(

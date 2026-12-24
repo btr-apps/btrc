@@ -1,6 +1,6 @@
 //! Autorelease-free macOS IOKit power-sources telemetry over `CoreFoundation` + `IOKit/ps/IOPowerSources.h`.
 
-import Interop.Apple.RawMacPower;
+import Library.Interop.Apple.RawMacPower;
 
 const i64 MAC_POWER_MAX_PERCENT = 100;
 

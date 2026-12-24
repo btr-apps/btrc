@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
+
 from . import bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_c_decl import parse_variadic_types
+from .bind_const import c_number
 from .bind_emit import emit_extern, emit_func
+from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
 from .bind_report import check_bind
 from .conventions import (BoundFunc, BoundParam, Convention, HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit,
@@ -160,16 +165,16 @@ def emit_com_calls(surf: Surface, conv: Convention, specs: list[dict], scalar_ty
 
 
 def _c_name(cls, ref: RawTypeRef) -> str:
-    """The C type that `ref` names, as a convention or its typedefs give it: two spellings of a type are one name."""
-    ref = cls._resolve_alias(ref)
-    return cls.conv.type_maps.get(ref.raw, {}).get("to") or cls._c_abi(ref)
+    """The C type that `ref` names once its typedefs are followed: two spellings of a type are one name."""
+    ref = br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
+    return re.sub(cls.conv.syntax["implied"][0], "", cls._c_abi(ref))
 
 
 def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, str]:
     """The btrc for the address of a constant C record with the callback in one field, and what the report says of it.
     The binder writes the record, so it lasts as long as the program, and no program puts another callback in it."""
     param, _, field = call["fn"].partition(".")
-    ref, unit = points, cls.unit
+    ref, unit, empty = points, cls.unit, cls.surf.part("host", "leftOut")
     if "fn-c-type" in call:
         ref = cls._resolve_alias(parse_variadic_types([call["fn-c-type"]], cls.conv)[0].type)
     record, values = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {})
@@ -179,21 +184,35 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, st
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for name in (field, *values):
         check_bind(name not in fields, f"'{record}' has no field '{name}'")
-    fn, named = br.function_of(fields[field], unit), br.function_of(RawTypeRef("", cb.get("sig-type", "")), unit)
-    check_bind(fn is None, f"'{field}' of '{record}' is no function")
+    given = fields[field]
+    fn, named = br.function_of(given, unit), br.function_of(RawTypeRef("", cb.get("sig-type", "")), unit)
+    check_bind(fn is None or given.array_len is not None or not given.fn_ptr and given.pointers > 0,
+               f"'{field}' of '{record}' is no function")
+    check_bind(fn.variadic, f"'{field}' of '{record}' takes any number of arguments, which no callback does")
     own = [named.result, *(p.type for p in named.params)] if named else [p.type for p in parse_variadic_types(
         [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)]
     names = [[_c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
     (gives, *takes), (result, *params) = names
     check_bind(gives != result, f"'{field}' of '{record}' gives {gives}, not {result}")
     check_bind(takes != params, f"'{field}' of '{record}' takes ({', '.join(takes)}), not ({', '.join(params)})")
+    silent = [name for name, each in fields.items() if name != field and br.function_of(each, unit)]
+    unnamed = ", ".join(f'{name} = "{empty}"' for name in silent if values.get(name) != empty)
+    check_bind(bool(unnamed), f"nothing sets the other functions of '{record}', which C may call: 'values' has to say "
+                              f"{unnamed}")
+    rest = ""
     for name, value in values.items():
-        check_bind(_c_name(cls, fields[name]) not in cls.int_types, f"'{name}' of '{record}' is no number")
-        check_bind(type(value) is not int and str(value) not in unit.consts, f"'{value}' is no constant")
-    rest = "".join(f", .{name} = {value}" for name, value in values.items())
+        if name in silent:
+            continue
+        limits = cls.type_ranges.get(cls.conv.type_maps.get(fields[name].raw, {}).get("to"))
+        check_bind(limits is None, f"'{name}' of '{record}' is no number")
+        known = unit.consts.get(str(value))
+        number = value if type(value) is int else parse_const_int(known.value if known else "")
+        check_bind(number is None, f"'{value}' is no whole number that the headers define")
+        check_bind(not limits[0] <= number <= limits[1], f"{value} doesn't fit in '{name}' of '{record}'")
+        rest += f", .{name} = {c_number(cls.surf, number)}"
     return cls.surf.part("cb", "recordArg").format(
         c_type=record, field=field, rest=rest, name=call.get("name", call["symbol"]), callback=cb["name"],
-    ), f"{record} {{ .{field}{rest} }}"
+    ), f"{record} {{ .{field}{rest}{''.join(f', .{name} = {empty}' for name in silent)} }}"
 
 
 def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: dict, cbn: str, sym_key: str,

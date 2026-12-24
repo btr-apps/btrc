@@ -1,6 +1,6 @@
 //! Package-local Apple IOKit power-source binding convention extending `apple`.
 //!
-//! Overrides inherited CF/ObjC handle patterns for `Interop.Apple.RawMacPower` so toll-free
+//! Overrides inherited CF/ObjC handle patterns for `Library.Interop.Apple.RawMacPower` so toll-free
 //! bridged IOKit power-source objects unify cleanly onto one RC `PowerRef` (`CFRetain`/`CFRelease`),
 //! guarded by `CFGetTypeID` before reading values.
 

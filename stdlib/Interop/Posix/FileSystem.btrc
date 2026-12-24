@@ -1,8 +1,8 @@
 //! Safe POSIX filesystem operations built over generated bindings.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 
 /// Metadata snapshot of a POSIX filesystem entry.
 public class FileInfo {
@@ -98,7 +98,7 @@ public string readLink(string path) {
 		MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
 		i64 n = readlink(path, raw);
 		if (n < cap) {
-			return string.fromBytes(raw.asBytes(), n);
+			return string.fromSystemBytes(raw.asBytes(), n);
 		}
 		cap *= 2;
 	}
