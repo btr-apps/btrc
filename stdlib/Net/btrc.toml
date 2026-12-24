@@ -143,23 +143,6 @@ os = ["windows", "web"]
 modules = ["FallbackUnixSocket.btrc"]
 
 [[native.bindings]]
-module = "Library.Net.RawWebFetch"
-os = ["web"]
-conventions = "web"
-idl = ["tables/fetch.webidl"]
-symbols = [
-	"FetchApi.createHeaders",
-	"FetchApi.fetch",
-	"FetchHeaders.append",
-	"FetchHeaders.entriesFlat",
-	"FetchResponse.status",
-	"FetchResponse.statusText",
-	"FetchResponse.type",
-	"FetchResponse.headers",
-	"FetchResponse.bytes",
-]
-
-[[native.bindings]]
 module = "Library.Net.RawNet"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"

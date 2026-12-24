@@ -403,7 +403,7 @@ void main() {
 		txC.close();
 	}
 
-	// 8. Default Accept-Encoding is "gzip, deflate" (no "br"), caller-supplied Accept-Encoding disables auto-decompress, multi-header depth > 4 rejected!
+	// 8. Default Accept-Encoding is "gzip, deflate, br", caller-supplied Accept-Encoding disables auto-decompress, multi-header depth > 4 rejected!
 	//    Plus macOS OS DNS (NSHost) & non-blocking connect error check!
 	Console.print(dgOk && dgAlertSent && preCcsOk && badAlertLvlOk && unsolExtOk && noopHrrOk && ucFloodOk && paddedRecOk);
 
@@ -422,7 +422,7 @@ void main() {
 		bool h1Ok = r1.statusCode == 200 && r1.bodyText() == "hello-world"
 			&& sent1.contains("Host: api.btrc.test\r\n") && !sent1.contains("spoofed.evil")
 			&& sent1.contains("Content-Length: 0\r\n") && sent1.contains("User-Agent: btrc\r\n")
-			&& sent1.contains("Accept-Encoding: gzip, deflate\r\n") && !sent1.contains("Accept-Encoding: gzip, deflate, br");
+			&& sent1.contains("Accept-Encoding: gzip, deflate, br\r\n");
 		Console.print(h1Ok);
 	} finally {
 		ht1.close();

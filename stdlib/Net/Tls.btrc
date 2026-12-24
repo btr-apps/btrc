@@ -152,7 +152,8 @@ public class TlsStream implements ITransport {
 		return TlsStream.clientOverTcp(TcpStream.connectHost(host, port, config.connectTimeoutMs), config, effectiveName);
 	}
 
-	private static TlsStream clientOverTcp(@closes TcpStream tcp, TlsConfig config, string serverName) {
+	/// Runs the client's side of the handshake over `tcp`, and remembers where that leads.
+	static TlsStream clientOverTcp(@closes TcpStream tcp, TlsConfig config, string serverName) {
 		TcpStream? holder = tcp;
 		try {
 			SocketAddr? peer = TlsStream.addressOf(holder);

@@ -2,9 +2,12 @@
 
 import Library.Net.Http;
 import Library.Net.HttpFraming;
+import Library.Net.HttpReader;
 import Library.Net.HttpTransportBackend;
+import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.Net.Url;
+import Library.System.Error;
 
 const i32 HTTP_REDIRECT_MOVED = 301;
 const i32 HTTP_REDIRECT_FOUND = 302;
@@ -46,68 +49,74 @@ public class HttpClient {
 		return (url, effPort);
 	}
 
-	/// Executes a single HTTP/1.1 request/response directly over an already-open `ITransport` (portable across all targets).
+	/// Sends one request over `transport`, which is already connected, and reads its answer. The connection stays open: after CONNECT, or with an
+	/// `Upgrade` header after status 101, everything after the answer is still there for the caller to read. Redirects are not followed.
 	public HttpResponse sendOverTransport(ITransport transport, HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
 		var (url, port) = HttpClient.validateHttpUrl(urlText);
-		var (wireReq, addedAe) = HttpFraming.buildWireRequest(method, url, port, body, headers, self.config);
-		HttpResponse resp = HttpFraming.exchange(transport, method, wireReq, self.config.limits());
-		if (addedAe) {
-			return HttpFraming.decompressIfEncoded(resp, self.config.maxBodyBytes);
-		}
-		return resp;
+		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, self.config);
+		HttpResponse response = HttpFraming.exchange(transport, method, wireRequest, self.config.limits(), HttpClient.handsOver(method, headers));
+		return addedAcceptEncoding ? HttpFraming.decompressIfEncoded(response, self.config.maxBodyBytes) : response;
 	}
 
-	/// Sends an HTTP/HTTPS request to `urlText` (`http://` or `https://`), following redirects and stripping credentials on cross-origin or downgrade hops.
-	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
-		var (curUrl, curPort) = HttpClient.validateHttpUrl(urlText);
-		HttpMethod curMethod = method;
-		MemoryRange<u8>? curBody = body;
-		HttpHeaders curHeaders = HttpFraming.copyAndSanitizeHeaders(headers, false);
-		bool stripClientAuth = false;
-		i64 hops = 0;
+	/// Whether the server may turn the connection into something else.
+	private static bool handsOver(HttpMethod method, HttpHeaders? headers) {
+		return method == HttpMethod.Connect || (headers != null && headers.has("Upgrade"));
+	}
 
-		while (true) {
-			HttpResponse resp = self.session.exchange(curUrl, curPort, curMethod, curBody, curHeaders, self.config, stripClientAuth);
-			if (self.config.followRedirects && HttpClient.isRedirectStatus(resp.statusCode)) {
-				string? loc = resp.headers.get("Location");
-				if (loc != null && !loc.trim().isEmpty) {
-					hops += 1;
-					if (hops > self.config.maxRedirects) {
-						throw FormatError(f"exceeded maximum HTTP redirect limit ({self.config.maxRedirects})");
-					}
-					Url nextUrl = curUrl.resolve(loc.trim());
-					if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
-						throw InvalidArgumentError(f"redirect to unsupported URL scheme '{nextUrl.scheme}'");
-					}
-					u16? nextPort = nextUrl.effectivePort;
-					if (!nextUrl.hasAuthority || nextUrl.host.isEmpty || nextPort == null) {
-						throw FormatError(f"invalid redirect Location '{loc}'");
-					}
-					bool downgrade = curUrl.scheme == "https" && nextUrl.scheme == "http";
-					bool crossOrigin = !HttpClient.isSameOrigin(curUrl, curPort, nextUrl, nextPort);
-					if (crossOrigin || downgrade) {
-						curHeaders = HttpFraming.copyAndSanitizeHeaders(curHeaders, true);
-						stripClientAuth = true;
-					}
-					if (resp.statusCode == HTTP_REDIRECT_SEE_OTHER) {
-						if (curMethod != HttpMethod.Head) {
-							curMethod = HttpMethod.Get;
-						}
-						curBody = null;
-						curHeaders.remove("Content-Type");
-					} else if ((resp.statusCode == HTTP_REDIRECT_MOVED || resp.statusCode == HTTP_REDIRECT_FOUND) && curMethod == HttpMethod.Post) {
-						curMethod = HttpMethod.Get;
-						curBody = null;
-						curHeaders.remove("Content-Type");
-					}
-					curUrl = nextUrl;
-					curPort = nextPort;
-					continue;
-				}
-			}
-			return resp;
+	/// Sends a request to `urlText` (`http` or `https`) and returns the answer, with one `requestTimeoutMs` for everything.
+	///
+	/// Redirects are followed as `config` says. One to another server takes no credentials, cookies or client certificate with it, and one
+	/// that `config` doesn't allow is a `SystemError` of kind `PermissionDenied`.
+	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
+		if (HttpClient.handsOver(method, headers)) {
+			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpClient.send", urlText, "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
 		}
-		throw FormatError("unreachable HTTP client loop");
+		i32? limitMs = self.config.requestTimeoutMs;
+		if (limitMs != null && limitMs < 0) {
+			throw InvalidArgumentError("requestTimeoutMs must not be negative; null is no limit");
+		}
+		i64? deadlineNs = limitMs == null ? null : SocketDeadline.after(limitMs);
+		var (url, port) = HttpClient.validateHttpUrl(urlText);
+		HttpRequest request = HttpRequest(method, "", HttpFraming.copyHeaders(headers), body);
+		bool showsIdentity = true;
+		for (i64 hops = 0; true; hops += 1) {
+			HttpResponse response = self.session.exchange(url, port, request.method, request.body, request.headers, self.config, showsIdentity, deadlineNs);
+			string location = HttpReader.trimBlanks(response.headers.get("Location") || "");
+			if (!self.config.followRedirects || !HttpClient.isRedirectStatus(response.statusCode) || location.isEmpty) {
+				return response;
+			}
+			if (hops >= self.config.maxRedirects) {
+				throw FormatError(f"exceeded maximum HTTP redirect limit ({self.config.maxRedirects})");
+			}
+			var (next, nextPort) = HttpClient.validateHttpUrl(url.resolve(location).toString());
+			if (url.scheme == "https" && next.scheme == "http" && !self.config.followInsecureRedirects) {
+				throw SystemError(SystemErrorKind.PermissionDenied, 0, "HttpClient.send", next.toString(), "refused a redirect from https to http (see followInsecureRedirects)");
+			}
+			HttpClient.redirect(request, response.statusCode);
+			if (!HttpClient.isSameOrigin(url, port, next, nextPort)) {
+				if (request.body.length > 0 && !self.config.resendBodyToOtherOrigin) {
+					throw SystemError(SystemErrorKind.PermissionDenied, 0, "HttpClient.send", next.toString(), "refused to send the body on to another server (see resendBodyToOtherOrigin)");
+				}
+				HttpFraming.removeSecrets(request.headers);
+				showsIdentity = false;
+			}
+			url = next;
+			port = nextPort;
+		}
+		throw StateError("unreachable");
+	}
+
+	/// Makes `request` the one that follows a redirect (RFC 9110, 15.4): GET without a body after 303, and for a POST also after 301 and 302.
+	private static void redirect(HttpRequest request, i32 statusCode) {
+		bool wasPost = request.method == HttpMethod.Post && (statusCode == HTTP_REDIRECT_MOVED || statusCode == HTTP_REDIRECT_FOUND);
+		if (statusCode != HTTP_REDIRECT_SEE_OTHER && !wasPost) {
+			return;
+		}
+		if (request.method != HttpMethod.Head) {
+			request.method = HttpMethod.Get;
+		}
+		request.body = MemoryRange.allocate<u8>(0);
+		HttpFraming.removeBodyHeaders(request.headers);
 	}
 
 	/// Performs an HTTP/HTTPS `GET` request against `urlText`.

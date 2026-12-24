@@ -1,5 +1,5 @@
-//! Thin Web Fetch API HTTP/HTTPS transport backend shim (`HttpTransportWeb`).
+//! Thin web HTTP transport backend shim (`HttpTransportWeb`).
 
 @render("file",
-	body = "//! Generated Web Fetch HTTP/HTTPS transport backend shim. Do not edit.\n\nimport Library.Net.HttpTransportWeb;\n\nclass PlatformHttpTransportSession extends WebHttpTransportSession {{\n\tPlatformHttpTransportSession() {{ super(); }}\n}}\n")
+	body = "//! Generated web HTTP transport backend shim. Do not edit.\n\nimport Library.Net.HttpTransportWeb;\n\nclass PlatformHttpTransportSession extends WebHttpTransportSession {{\n\tPlatformHttpTransportSession() {{ super(); }}\n}}\n")
 render file;

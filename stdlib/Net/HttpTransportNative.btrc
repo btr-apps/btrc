@@ -1,7 +1,8 @@
-//! HttpTransportNative: native socket HTTP (`TcpStream`) and HTTPS (`TlsStream`) transport adapter.
+//! HttpTransportNative: HTTP over a TCP connection (`http`) or over TLS 1.3 (`https`), one connection for each request.
 
 import Library.Net.Http;
 import Library.Net.HttpFraming;
+import Library.Net.SocketDeadline;
 import Library.Net.Tcp;
 import Library.Net.Tls;
 import Library.Net.TlsConfig;
@@ -14,55 +15,51 @@ public class NativeHttpTransportSession {
 
 	public NativeHttpTransportSession() {}
 
-	/// Executes one HTTP/1.1 request over TCP (`http`) or TLS 1.3 (`https`) using `HttpFraming` and `config`.
-	public HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool stripClientAuth = false) {
-		var (wireRequest, addedAe) = HttpFraming.buildWireRequest(method, url, port, body, headers, config);
-		HttpLimits limits = config.limits();
-		HttpResponse resp = HttpResponse(0, "", HttpHeaders(), MemoryRange.allocate<u8>(0), "HTTP/1.1");
-		if (url.scheme == "https") {
-			TlsConfig tlsCfg = TlsConfig(url.host);
-			tlsCfg.verifyCertificates = config.verifyCertificates;
-			tlsCfg.verificationTimeUnix = config.verificationTimeUnix;
-			tlsCfg.alpnProtocols = config.alpnProtocols;
-			tlsCfg.requestOcspStapling = config.requestOcspStapling;
-			if (!stripClientAuth) {
-				tlsCfg.identity = config.identity;
-			}
-			tlsCfg.connectTimeoutMs = config.connectTimeoutMs;
-			tlsCfg.handshakeTimeoutMs = config.handshakeTimeoutMs;
-			tlsCfg.closeTimeoutMs = config.closeTimeoutMs;
-			tlsCfg.readTimeoutMs = config.readTimeoutMs;
-			tlsCfg.writeTimeoutMs = config.writeTimeoutMs;
-			Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;
-			tlsCfg.certificateVerifier = config.certificateVerifier;
-			tlsCfg.systemTrust = self.systemTrust;
-			if (pinned != null) {
-				tlsCfg.trustStore = TrustStore.fromDerCertificates(pinned);
-			}
-			TlsStream tls = TlsStream.connectHost(url.host, port, tlsCfg);
-			try {
-				resp = HttpFraming.exchange(tls, method, wireRequest, limits);
-			} finally {
-				tls.close();
-			}
-		} else {
-			TcpStream tcp = TcpStream.connectHost(url.host, port, config.connectTimeoutMs);
-			try {
-				tcp.setNoDelay(true);
-				if (config.readTimeoutMs >= 0) {
-					tcp.setReadTimeout(config.readTimeoutMs);
-				}
-				if (config.writeTimeoutMs >= 0) {
-					tcp.setWriteTimeout(config.writeTimeoutMs);
-				}
-				resp = HttpFraming.exchange(tcp, method, wireRequest, limits);
-			} finally {
-				tcp.close();
-			}
+	private TlsConfig tlsConfig(string host, HttpClientConfig config, bool showsIdentity) {
+		TlsConfig tls = TlsConfig(host);
+		tls.verifyCertificates = config.verifyCertificates;
+		tls.verificationTimeUnix = config.verificationTimeUnix;
+		tls.certificateVerifier = config.certificateVerifier;
+		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;
+		if (pinned != null) {
+			tls.trustStore = TrustStore.fromDerCertificates(pinned);
 		}
-		if (addedAe) {
-			return HttpFraming.decompressIfEncoded(resp, limits.maxBodyBytes);
+		tls.systemTrust = self.systemTrust;
+		tls.identity = showsIdentity ? config.identity : null;
+		tls.alpnProtocols = ["http/1.1"];
+		tls.requestOcspStapling = config.requestOcspStapling;
+		tls.handshakeTimeoutMs = config.handshakeTimeoutMs;
+		tls.closeTimeoutMs = config.closeTimeoutMs;
+		return tls;
+	}
+
+	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
+	public HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
+		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, config);
+		// Whatever can't work with this configuration fails before anything is sent.
+		TlsConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
+		HttpResponse response = HttpResponse(HTTP_STATUS_OK);
+		TcpStream? holder = TcpStream.connectHostBefore(url.host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(config.connectTimeoutMs)));
+		try {
+			holder?.setDeadline(deadlineNs);
+			holder?.setReadTimeout(config.readTimeoutMs);
+			holder?.setWriteTimeout(config.writeTimeoutMs);
+			holder?.setNoDelay(true);
+			if (holder != null && tlsConfig != null) {
+				TcpStream tcp = holder;
+				holder = null;
+				TlsStream tls = TlsStream.clientOverTcp(tcp, tlsConfig, url.host);
+				try {
+					response = HttpFraming.exchange(tls, method, wireRequest, config.limits());
+				} finally {
+					tls.close();
+				}
+			} else if (holder != null) {
+				response = HttpFraming.exchange(holder, method, wireRequest, config.limits());
+			}
+		} finally {
+			holder?.close();
 		}
-		return resp;
+		return addedAcceptEncoding ? HttpFraming.decompressIfEncoded(response, config.maxBodyBytes) : response;
 	}
 }

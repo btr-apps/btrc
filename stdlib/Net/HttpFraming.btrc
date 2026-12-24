@@ -1,10 +1,10 @@
-//! HttpFraming: O(N) incremental RFC 9112 HTTP/1.1 response reader and content-encoding decoder over `ITransport`.
+//! HttpFraming: what an HTTP/1.1 client sends and reads for one request over `ITransport`, and its configuration.
 
-import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
 import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
 import Library.Net.Http;
+import Library.Net.HttpReader;
 import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
 import Library.Net.Url;
@@ -25,22 +25,14 @@ public const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
 /// Maximum stacked `Content-Encoding` layers decoded automatically.
 public const i64 HTTP_MAX_CONTENT_ENCODINGS = 4;
 
+const i32 HTTP_DEFAULT_REQUEST_TIMEOUT_MS = 300000;
 const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
 const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
 
-const i64 HTTP_IO_CHUNK_BYTES = 16384;
-const i64 HTTP_BODY_INIT_CAPACITY = 4096;
-const i64 HTTP_HEADER_SEP_BYTES = 4;
-const i64 HTTP_HEADER_OVERLAP = 3;
-const i64 HTTP_CRLF_BYTES = 2;
-const i64 HTTP_CRLF_OVERLAP = 1;
-const i32 HTTP_STATUS_INFO_MIN = 100;
-const i32 HTTP_STATUS_INFO_MAX = 199;
 const i32 HTTP_STATUS_SWITCHING = 101;
-const i32 HTTP_STATUS_NO_CONTENT = 204;
-const i32 HTTP_STATUS_NOT_MODIFIED = 304;
-const i64 HTTP_COMPACT_THRESHOLD = 32768;
+const i32 HTTP_STATUS_OK = 200;
+const i32 HTTP_STATUS_MULTIPLE = 300;
 const u16 HTTP_DEFAULT_PORT = 80;
 const u16 HTTPS_DEFAULT_PORT = 443;
 
@@ -69,13 +61,14 @@ public class HttpClientConfig {
 	public Vector<MemoryRange<u8>>? pinnedRootsDer = null;
 	/// Optional override UTC Unix timestamp for TLS certificate verification.
 	public i64? verificationTimeUnix = null;
-	/// ALPN protocol list offered during TLS 1.3 handshakes (default `["http/1.1"]`).
-	public Vector<string> alpnProtocols;
 	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
 	public bool requestOcspStapling = false;
 	/// The certificate and key shown to a server that asks for one (mutual TLS).
 	public X509Identity? identity = null;
-	/// How long connecting may take, in milliseconds (`< 0` for as long as the system tries).
+	/// How long a whole request may take, in milliseconds (null for no limit): looking up the name, every redirect and the last byte of the
+	/// answer included. The limits below hold for single steps and never go beyond it.
+	public i32? requestTimeoutMs = HTTP_DEFAULT_REQUEST_TIMEOUT_MS;
+	/// How long looking up the name and connecting may take, in milliseconds (`< 0` for as long as the system tries).
 	public i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
 	/// How long the whole TLS handshake may take once connected, in milliseconds (`< 0` for no limit).
 	public i32 handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS;
@@ -93,17 +86,19 @@ public class HttpClientConfig {
 	public i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES;
 	/// Whether to follow `301`/`302`/`303`/`307`/`308` redirects automatically (default `true`).
 	public bool followRedirects = true;
+	/// Whether to follow a redirect from `https` to `http`, where anyone on the way can read and change everything (default `false`).
+	public bool followInsecureRedirects = false;
+	/// Whether a `307` or `308` redirect may send the body on to another server (default `false`).
+	public bool resendBodyToOtherOrigin = false;
 	/// Maximum number of redirect hops before throwing `FormatError` (default `10`).
 	public i64 maxRedirects = HTTP_DEFAULT_MAX_REDIRECTS;
-	/// Whether to advertise `Accept-Encoding: gzip, deflate` and automatically decompress responses (default `true`).
+	/// Whether to advertise `Accept-Encoding: gzip, deflate, br` and automatically decompress responses (default `true`).
 	public bool autoDecompress = true;
 	/// Default `User-Agent` header value sent when caller does not supply one.
 	public string userAgent = httpDefaultUserAgent();
 
 	/// Creates a default `HttpClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
-	public HttpClientConfig() {
-		self.alpnProtocols = ["http/1.1"];
-	}
+	public HttpClientConfig() {}
 
 	/// Creates an `HttpClientConfig` trusting only the DER-encoded root CA certificates in `rootsDer`.
 	public static HttpClientConfig withPinnedRootsDer(Vector<MemoryRange<u8>> rootsDer) {
@@ -118,310 +113,47 @@ public class HttpClientConfig {
 	}
 }
 
-/// Cursor-buffered incremental reader over `ITransport` guaranteeing strictly O(N) HTTP/1.1 framing.
-class HttpStreamReader {
-	private ITransport transport;
-	private Vector<u8> buf;
-	private i64 pos = 0;
-	private MemoryRange<u8> ioChunk;
-	private bool eof = false;
-
-	HttpStreamReader(ITransport transport) {
-		self.transport = transport;
-		self.buf = Vector<u8>(HTTP_IO_CHUNK_BYTES);
-		self.ioChunk = MemoryRange.allocate<u8>(HTTP_IO_CHUNK_BYTES);
-	}
-
-	@inline @realtime i64 buffered { get => self.buf.length - self.pos; }
-
-	private MemoryRange<u8> snapshotBufSlice(i64 start, i64 len) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(len);
-		if (len > 0) {
-			out.copyRange(0, self.buf.memoryRange(), start, len);
-		}
-		return out;
-	}
-
-	private void copyBufSliceInto(MemoryRange<u8> dst, i64 dstOff, i64 srcOff, i64 len) {
-		if (len > 0) {
-			dst.copyRange(dstOff, self.buf.memoryRange(), srcOff, len);
-		}
-	}
-
-	private void appendBufSliceTo(ByteBuffer acc, i64 srcOff, i64 len) {
-		if (len > 0) {
-			acc.writeBytes(self.buf.memoryRange().slice(srcOff, len));
-		}
-	}
-
-	private string sliceBufString(i64 start, i64 len) {
-		return string.fromBytes(self.buf.memoryRange().slice(start, len));
-	}
-
-	private i64? findHeaderEndInBuf(i64 scanFrom) {
-		return HttpCodec.findHeaderEndFrom(self.buf.memoryRange(), scanFrom);
-	}
-
-	private i64? findCrlfInBuf(i64 scanFrom) {
-		return HttpCodec.findCrlf(self.buf.memoryRange(), scanFrom);
-	}
-
-	private void compactIfNeeded() {
-		if (self.pos >= self.buf.length) {
-			self.buf.clear();
-			self.pos = 0;
-			return;
-		}
-		if (self.pos >= HTTP_COMPACT_THRESHOLD) {
-			i64 rem = self.buf.length - self.pos;
-			MemoryRange<u8> tmp = self.snapshotBufSlice(self.pos, rem);
-			self.buf.clear();
-			self.buf.extend(tmp);
-			self.pos = 0;
-		}
-	}
-
-	private bool fillMore() {
-		if (self.eof) {
-			return false;
-		}
-		self.compactIfNeeded();
-		i64 n = self.transport.read(self.ioChunk);
-		if (n <= 0) {
-			self.eof = true;
-			return false;
-		}
-		self.buf.extend(self.ioChunk.slice(0, n));
-		return true;
-	}
-
-	/// Reads until `\r\n\r\n` using incremental O(N) tail scanning bounded by `maxBytes`.
-	MemoryRange<u8> readHeaderBlock(i64 maxBytes) {
-		i64 scanFrom = self.pos;
-		while (true) {
-			i64? hit = self.findHeaderEndInBuf(scanFrom);
-			if (hit != null) {
-				i64 headLen = hit - self.pos;
-				if (headLen > maxBytes) {
-					throw FormatError("HTTP response header exceeds maxHeaderBytes");
-				}
-				MemoryRange<u8> out = self.snapshotBufSlice(self.pos, headLen);
-				self.pos = hit + HTTP_HEADER_SEP_BYTES;
-				self.compactIfNeeded();
-				return out;
-			}
-			if (self.buf.length - self.pos > maxBytes + HTTP_HEADER_SEP_BYTES) {
-				throw FormatError("HTTP response header exceeds maxHeaderBytes");
-			}
-			i64 prevUnread = self.buf.length - self.pos;
-			if (!self.fillMore()) {
-				throw FormatError("incomplete HTTP response headers before EOF");
-			}
-			scanFrom = prevUnread >= HTTP_HEADER_OVERLAP ? self.pos + prevUnread - HTTP_HEADER_OVERLAP : self.pos;
-		}
-		throw FormatError("unreachable header reader");
-	}
-
-	/// Reads one `\r\n`-terminated line bounded by `maxLineBytes`.
-	string readLineCrlf(i64 maxLineBytes) {
-		i64 scanFrom = self.pos;
-		while (true) {
-			i64? hit = self.findCrlfInBuf(scanFrom);
-			if (hit != null) {
-				i64 lineLen = hit - self.pos;
-				if (lineLen > maxLineBytes) {
-					throw FormatError("HTTP chunked framing line exceeds limit");
-				}
-				string line = self.sliceBufString(self.pos, lineLen);
-				self.pos = hit + HTTP_CRLF_BYTES;
-				self.compactIfNeeded();
-				return line;
-			}
-			if (self.buf.length - self.pos > maxLineBytes + HTTP_CRLF_BYTES) {
-				throw FormatError("HTTP chunked framing line exceeds limit");
-			}
-			i64 prevUnread = self.buf.length - self.pos;
-			if (!self.fillMore()) {
-				throw FormatError("unexpected EOF reading HTTP CRLF line");
-			}
-			scanFrom = prevUnread >= HTTP_CRLF_OVERLAP ? self.pos + prevUnread - HTTP_CRLF_OVERLAP : self.pos;
-		}
-		throw FormatError("unreachable line reader");
-	}
-
-	/// Reads exactly `count` bytes into `dst` (throwing `FormatError` on premature EOF).
-	void readExactInto(MemoryRange<u8> dst, i64 count) {
-		i64 written = 0;
-		while (written < count) {
-			i64 avail = self.buf.length - self.pos;
-			if (avail > 0) {
-				i64 take = Math.min(avail, count - written);
-				self.copyBufSliceInto(dst, written, self.pos, take);
-				self.pos += take;
-				written += take;
-				self.compactIfNeeded();
-			} else if (!self.fillMore()) {
-				throw FormatError(f"truncated HTTP body: expected {count} bytes, got {written}");
-			}
-		}
-	}
-
-	/// Appends exactly `count` bytes into `acc` without allocating an extra copy.
-	void appendExactTo(ByteBuffer acc, i64 count) {
-		i64 remaining = count;
-		while (remaining > 0) {
-			i64 avail = self.buf.length - self.pos;
-			if (avail > 0) {
-				i64 take = Math.min(avail, remaining);
-				self.appendBufSliceTo(acc, self.pos, take);
-				self.pos += take;
-				remaining -= take;
-				self.compactIfNeeded();
-			} else if (!self.fillMore()) {
-				throw FormatError("truncated HTTP chunk payload before EOF");
-			}
-		}
-	}
-
-	/// Reads exact `\r\n` terminator following chunk data.
-	void expectCrlf() {
-		MemoryRange<u8> crlf = MemoryRange.allocate<u8>(HTTP_CRLF_BYTES);
-		self.readExactInto(crlf, HTTP_CRLF_BYTES);
-		if (crlf[0] != '\r' || crlf[1] != '\n') {
-			throw FormatError("missing CRLF after HTTP chunk data");
-		}
-	}
-
-	/// Reads remaining bytes until EOF, bounded by `maxBodyBytes`.
-	MemoryRange<u8> readUntilEof(i64 maxBodyBytes) {
-		ByteBuffer acc = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
-		while (true) {
-			i64 avail = self.buf.length - self.pos;
-			if (avail > 0) {
-				if (avail > maxBodyBytes - acc.length) {
-					throw FormatError("HTTP response body exceeds maxBodyBytes");
-				}
-				self.appendBufSliceTo(acc, self.pos, avail);
-				self.pos = self.buf.length;
-				self.compactIfNeeded();
-			}
-			if (!self.fillMore()) {
-				break;
-			}
-		}
-		return acc.toMemoryRange();
-	}
-}
-
-/// Shared O(N) incremental RFC 9112 HTTP/1.1 framing and RFC 9110 content-encoding decoder.
+/// One HTTP/1.1 request and its response over an open connection.
 public class HttpFraming {
-	private static MemoryRange<u8> readChunkedBody(HttpStreamReader reader, HttpLimits limits) {
-		ByteBuffer acc = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
-		while (true) {
-			string sizeLine = reader.readLineCrlf(limits.maxTrailerBytes);
-			validateNoCrlfOrNul(sizeLine, "chunk size line");
-			i64 semi = sizeLine.indexOf(";");
-			string hexPart = sizeLine;
-			if (semi >= 0) {
-				hexPart = sizeLine.slice(0, semi);
-				while (!hexPart.isEmpty && (hexPart.byteAt(hexPart.length - 1) == ' ' || hexPart.byteAt(hexPart.length - 1) == '\t')) {
-					hexPart = hexPart.slice(0, hexPart.length - 1);
-				}
-			}
-			i64 chunkLen = HttpCodec.parseHexSize(hexPart, limits.maxBodyBytes);
-			if (chunkLen == 0) {
-				i64 trailerBytes = 0;
-				while (true) {
-					string trLine = reader.readLineCrlf(limits.maxTrailerBytes);
-					if (trLine.isEmpty) {
-						return acc.toMemoryRange();
-					}
-					trailerBytes += trLine.length + HTTP_CRLF_BYTES;
-					if (trailerBytes > limits.maxTrailerBytes) {
-						throw FormatError("HTTP chunked trailer section exceeds maxTrailerBytes");
-					}
-					validateNoCrlfOrNul(trLine, "chunk trailer");
-					i64 trColon = trLine.indexOf(":");
-					if (trColon <= 0) {
-						throw FormatError(f"malformed HTTP chunk trailer line '{trLine}'");
-					}
-					validateHeaderName(trLine.slice(0, trColon));
-					validateHeaderValue(HttpCodec.trimOws(trLine.slice(trColon + 1, trLine.length)));
-				}
-			}
-			if (chunkLen > limits.maxBodyBytes - acc.length) {
-				throw FormatError("HTTP chunked response body exceeds maxBodyBytes");
-			}
-			reader.appendExactTo(acc, chunkLen);
-			reader.expectCrlf();
-		}
-		throw FormatError("unreachable chunked body reader");
-	}
-
-	/// Writes `wireRequest` and incrementally reads one complete HTTP/1.1 `HttpResponse` over `transport`.
-	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null) {
-		HttpLimits lim = limits || HttpLimits();
+	/// Writes `wireRequest` and reads one complete HTTP/1.1 `HttpResponse` over `transport`.
+	///
+	/// Set `handsOver` if the server may answer by turning the connection into something else, as it does for CONNECT and for an upgrade:
+	/// then nothing that follows the answer is taken from `transport`.
+	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null, bool handsOver = false) {
 		transport.writeAll(wireRequest);
-		return HttpFraming.readResponse(transport, reqMethod, lim);
+		return HttpFraming.readResponse(transport, reqMethod, limits, handsOver);
 	}
 
-	/// Incrementally reads one HTTP/1.1 response from `transport` (skips `1xx`, handles `HEAD`/`204`/`304`, chunked, `Content-Length`, EOF).
-	public static HttpResponse readResponse(ITransport transport, HttpMethod reqMethod, HttpLimits? limits = null) {
+	/// Reads one HTTP/1.1 response from `transport`, passing over `1xx`. RFC 9112, 6.3 says which responses have no body.
+	public static HttpResponse readResponse(ITransport transport, HttpMethod reqMethod, HttpLimits? limits = null, bool handsOver = false) {
 		HttpLimits lim = limits || HttpLimits();
-		HttpStreamReader reader = HttpStreamReader(transport);
-		i64 interimCount = 0;
-		while (true) {
-			MemoryRange<u8> headBytes = reader.readHeaderBlock(lim.maxHeaderBytes);
-			var (version, statusCode, reason, headers) = HttpCodec.parseResponseHead(headBytes);
-			if (statusCode >= HTTP_STATUS_INFO_MIN && statusCode <= HTTP_STATUS_INFO_MAX && statusCode != HTTP_STATUS_SWITCHING) {
-				interimCount += 1;
-				if (interimCount > lim.maxInterimResponses) {
-					throw FormatError("exceeded maximum HTTP 1xx interim responses");
-				}
+		HttpReader reader = handsOver ? HttpReader(transport, 1) : HttpReader(transport);
+		for (i64 interim = 0; interim <= lim.maxInterimResponses; interim += 1) {
+			Vector<string> head = reader.readHead(lim.maxHeaderBytes);
+			var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
+			HttpHeaders headers = HttpReader.headersOf(head, true);
+			if (statusCode < HTTP_STATUS_OK && statusCode != HTTP_STATUS_SWITCHING) {
 				continue;
 			}
-			// RFC 9112 §6.3: responses to HEAD, 101 Switching Protocols, 204 No Content, and 304 Not Modified never carry a message body.
-			if (reqMethod == HttpMethod.Head || statusCode == HTTP_STATUS_SWITCHING || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED) {
-				return HttpResponse(statusCode, reason, headers, MemoryRange.allocate<u8>(0), version);
+			if (statusCode == HTTP_STATUS_SWITCHING && !handsOver) {
+				throw FormatError("the HTTP server switched protocols without being asked");
 			}
-			bool hasTe = headers.has("Transfer-Encoding");
-			Vector<string> cls = headers.getAll("Content-Length");
-			if (hasTe && cls.length > 0) {
-				throw FormatError("HTTP response cannot specify both Transfer-Encoding and Content-Length");
-			}
-			if (cls.length > 1) {
-				throw FormatError("HTTP response contains duplicate Content-Length headers");
-			}
-			if (hasTe) {
-				HttpCodec.validateChunkedTransferEncoding(headers);
-				MemoryRange<u8> body = HttpFraming.readChunkedBody(reader, lim);
-				return HttpResponse(statusCode, reason, headers, body, version);
-			}
-			if (cls.length == 1) {
-				i64 cl = HttpCodec.parseDecimalLength(cls[0], "Content-Length");
-				if (cl > lim.maxBodyBytes) {
-					throw FormatError("HTTP response Content-Length exceeds maxBodyBytes");
-				}
-				MemoryRange<u8> body = MemoryRange.allocate<u8>(cl);
-				if (cl > 0) {
-					reader.readExactInto(body, cl);
-				}
-				return HttpResponse(statusCode, reason, headers, body, version);
-			}
-			MemoryRange<u8> eofBody = reader.readUntilEof(lim.maxBodyBytes);
-			return HttpResponse(statusCode, reason, headers, eofBody, version);
+			bool tunnel = reqMethod == HttpMethod.Connect && statusCode >= HTTP_STATUS_OK && statusCode < HTTP_STATUS_MULTIPLE;
+			bool noBody = reqMethod == HttpMethod.Head || tunnel || statusCode == HTTP_STATUS_SWITCHING || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED;
+			MemoryRange<u8> body = noBody ? MemoryRange.allocate<u8>(0) : reader.readBody(headers, version, true, lim.maxBodyBytes, lim.maxTrailerBytes);
+			return HttpResponse(statusCode, reason, headers, body, version);
 		}
-		throw FormatError("unreachable response reader");
+		throw FormatError("exceeded maximum HTTP 1xx interim responses");
 	}
 
-	/// Builds the RFC 9112 origin-form request target (`path` plus optional `?query`) from `url`.
-	public static string requestTargetFromUrl(Url url) {
-		string p = url.path.isEmpty ? "/" : url.path;
-		string? q = url.query;
-		if (q != null) {
-			return f"{p}?{q}";
+	/// The request target of RFC 9112, 3.2: `host:port` for CONNECT, and otherwise the path and the query.
+	public static string requestTarget(HttpMethod method, Url url, u16 port) {
+		if (method == HttpMethod.Connect) {
+			return url.host.contains(":") ? f"[{url.host}]:{port}" : f"{url.host}:{port}";
 		}
-		return p;
+		string path = url.path.isEmpty ? "/" : url.path;
+		string? query = url.query;
+		return query == null ? path : f"{path}?{query}";
 	}
 
 	/// Formats the RFC 9110 `Host` header value (omitting default ports 80/443 and bracketing IPv6 literals).
@@ -431,29 +163,44 @@ public class HttpFraming {
 		return isDefault ? hostPart : f"{hostPart}:{port}";
 	}
 
-	/// Copies caller headers while stripping hop-by-hop framing headers (`Host`, `Content-Length`, `Transfer-Encoding`) and optionally sensitive credentials.
-	public static HttpHeaders copyAndSanitizeHeaders(HttpHeaders? src, bool stripSensitive) {
+	/// A copy of the caller's headers without those that this program writes itself: `Host`, `Content-Length` and `Transfer-Encoding`.
+	public static HttpHeaders copyHeaders(HttpHeaders? src) {
 		HttpHeaders out = HttpHeaders();
 		if (src == null) {
 			return out;
 		}
 		for entry in src.entries() {
-			var (k, v) = entry;
-			string low = k.toLowerAscii();
-			if (low == "host" || low == "content-length" || low == "transfer-encoding") {
-				continue;
+			var (name, value) = entry;
+			string low = name.toLowerAscii();
+			if (low != "host" && low != "content-length" && low != "transfer-encoding") {
+				out.add(name, value);
 			}
-			if (stripSensitive && (low == "authorization" || low == "proxy-authorization" || low == "cookie")) {
-				continue;
-			}
-			out.add(k, v);
 		}
 		return out;
 	}
 
+	/// Removes what no other server may see after a redirect: credentials, and the address of the page that led there.
+	static void removeSecrets(HttpHeaders headers) {
+		Vector<string> secrets = ["Authorization", "Proxy-Authorization", "Cookie", "Cookie2", "Referer"];
+		for name in secrets {
+			headers.remove(name);
+		}
+	}
+
+	/// Removes what describes a body, after a redirect that drops the body (RFC 9110, 15.4).
+	static void removeBodyHeaders(HttpHeaders headers) {
+		for entry in headers.entries() {
+			var (name, _) = entry;
+			string low = name.toLowerAscii();
+			if (low.startsWith("content-") || low == "digest" || low == "repr-digest" || low == "last-modified" || low == "trailer" || low == "expect") {
+				headers.remove(name);
+			}
+		}
+	}
+
 	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
 	public static (MemoryRange<u8>, bool) buildWireRequest(HttpMethod method, Url url, u16 port, MemoryRange<u8>? body, HttpHeaders? baseHeaders, HttpClientConfig config) {
-		HttpHeaders reqHeaders = HttpFraming.copyAndSanitizeHeaders(baseHeaders, false);
+		HttpHeaders reqHeaders = HttpFraming.copyHeaders(baseHeaders);
 		reqHeaders.set("Host", HttpFraming.hostHeaderValue(url, port));
 		if (!reqHeaders.has("Connection")) {
 			reqHeaders.set("Connection", "close");
@@ -466,10 +213,10 @@ public class HttpFraming {
 		}
 		bool addedAcceptEncoding = false;
 		if (config.autoDecompress && !reqHeaders.has("Accept-Encoding")) {
-			reqHeaders.set("Accept-Encoding", "gzip, deflate");
+			reqHeaders.set("Accept-Encoding", "gzip, deflate, br");
 			addedAcceptEncoding = true;
 		}
-		HttpRequest req = HttpRequest(method, HttpFraming.requestTargetFromUrl(url), reqHeaders, body, "HTTP/1.1");
+		HttpRequest req = HttpRequest(method, HttpFraming.requestTarget(method, url, port), reqHeaders, body, "HTTP/1.1");
 		return (HttpCodec.encodeRequest(req, false), addedAcceptEncoding);
 	}
 
@@ -482,7 +229,7 @@ public class HttpFraming {
 		Vector<string> codings = Vector<string>();
 		for hv in hdrVals {
 			for tok in hv.split(",") {
-				string c = HttpCodec.trimOws(tok).toLowerAscii();
+				string c = HttpReader.trimBlanks(tok).toLowerAscii();
 				if (c.isEmpty || c == "identity") {
 					continue;
 				}

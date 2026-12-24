@@ -22,7 +22,7 @@ from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
 
-LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNet6", "Library.Net.RawNetDns", "Library.Net.RawLinuxSock", "Library.Crypto.RawRandomLinux")
+LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNetDns", "Library.Net.RawLinuxSock", "Library.Crypto.RawRandomLinux")
 
 
 def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
@@ -40,9 +40,8 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
         self.assertFalse((STDLIB / "Net" / "tables" / "http_transport_fallback.btrd").exists())
         self.assertTrue((STDLIB / "Net" / "HttpTransportNative.btrc").exists())
         self.assertTrue((STDLIB / "Net" / "HttpTransportWeb.btrc").exists())
-        self.assertTrue((STDLIB / "Net" / "tables" / "fetch.webidl").exists())
 
-    def test_web_fetch_transport_c11_codegen_and_host_oracle(self):
+    def test_web_target_sends_over_a_transport_and_says_that_it_cannot_connect(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             pkg = _make_pkg(
@@ -52,16 +51,8 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
                 r"""
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Core.Compression.Gzip;
-import Library.Crypto.X509;
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, TlsKeySchedule, Transport, Url};
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Transport, Url};
 import Library.System.Error;
-
-class DummyWebVerifier implements ICertificateVerifier {
-	public DummyWebVerifier() {}
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
-		throw StateError("unused");
-	}
-}
 
 void main() {
 	// 1. Value struct IHashable IPv4Addr & IPv6Addr work on target="web"
@@ -93,84 +84,20 @@ void main() {
 		mt.close();
 	}
 
-	// 3. HttpClient.get dispatches to WebHttpTransportSession -> FetchApi_fetch (in non-WASM C11 host oracle, status 0 throws StateError cleanly)
-	bool webFetchThrown = false;
+	// 3. HttpClient can't wait for `fetch`, and says so.
+	string refusal = "";
 	try {
-		HttpHeaders hdrs = HttpHeaders();
-		hdrs.set("X-Test", "1");
-		hc.get("https://btr.dev/api/v1?x=1", hdrs);
-	} catch (StateError e) {
-		webFetchThrown = e.message().contains("Web Fetch");
-	}
-
-	// 4. WebHttpTransportSession fails closed on custom TLS security overrides browser fetch() cannot honor!
-	bool noVerifyBlocked = false;
-	try {
-		HttpClientConfig c1 = HttpClientConfig();
-		c1.verifyCertificates = false;
-		HttpClient(c1).get("https://btr.dev/insecure");
+		hc.get("https://btr.dev/api/v1?x=1");
 	} catch (SystemError e) {
-		noVerifyBlocked = e.kind == SystemErrorKind.Unsupported;
+		refusal = f"{e.kind == SystemErrorKind.Unsupported} {e.message()}";
 	}
-	bool pinnedBlocked = false;
-	try {
-		HttpClientConfig c2 = HttpClientConfig.withPinnedRootsDer([Hex.decode("3000")]);
-		HttpClient(c2).get("https://btr.dev/pinned");
-	} catch (SystemError e) {
-		pinnedBlocked = e.kind == SystemErrorKind.Unsupported;
-	}
-	bool verifierBlocked = false;
-	try {
-		HttpClientConfig c3 = HttpClientConfig();
-		c3.certificateVerifier = DummyWebVerifier();
-		HttpClient(c3).get("https://btr.dev/verifier");
-	} catch (SystemError e) {
-		verifierBlocked = e.kind == SystemErrorKind.Unsupported;
-	}
-	bool mtlsBlocked = false;
-	try {
-		HttpClientConfig c4 = HttpClientConfig();
-		c4.clientCertChainDer = [Hex.decode("3000")];
-		HttpClient(c4).get("https://btr.dev/mtls");
-	} catch (SystemError e) {
-		mtlsBlocked = e.kind == SystemErrorKind.Unsupported;
-	}
-	bool timeBlocked = false;
-	try {
-		HttpClientConfig cTime = HttpClientConfig();
-		cTime.verificationTimeUnix = 1700000000;
-		HttpClient(cTime).get("https://btr.dev/time");
-	} catch (SystemError e) {
-		timeBlocked = e.kind == SystemErrorKind.Unsupported;
-	}
-	bool failClosedOk = noVerifyBlocked && pinnedBlocked && verifierBlocked && mtlsBlocked && timeBlocked;
-
-	// 5. maxRedirects == 0 also dispatches cleanly with follow = false!
-	bool maxRedirZeroThrown = false;
-	try {
-		HttpClientConfig c5 = HttpClientConfig();
-		c5.maxRedirects = 0;
-		HttpClient(c5).get("https://btr.dev/noredir");
-	} catch (StateError e) {
-		maxRedirZeroThrown = e.message().contains("Web Fetch");
-	}
-
-	Console.print(f"{ipHashOk}:{transportOk}:{webFetchThrown}:{failClosedOk}:{maxRedirZeroThrown}");
+	Console.print(f"{ipHashOk}:{transportOk}:{refusal}");
 }
 """,
             )
             res = build_pkg(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertTrue(res.outputs)
-            raw_fetch_c = [p for p in res.outputs if "RawWebFetch" in p]
-            self.assertEqual(len(raw_fetch_c), 1, res.outputs)
-            fetch_src = Path(raw_fetch_c[0]).read_text()
-            self.assertIn('import_module("FetchApi")', fetch_src)
-            self.assertIn('import_name("fetch")', fetch_src)
-            self.assertIn('import_module("FetchHeaders")', fetch_src)
-            self.assertIn('import_name("entriesFlat")', fetch_src)
-            self.assertIn('import_module("FetchResponse")', fetch_src)
-
             # Live host ISO C11 -pedantic-errors compile + run oracle on Web cross-emitted outputs.
             cc = executable_on_path("cc")
             self.assertIsNotNone(cc)
@@ -181,7 +108,8 @@ void main() {
             )
             self.assertEqual(comp.returncode, 0, comp.stderr)
             out = subprocess.check_output([str(exe)], text=True, timeout=15).strip()
-            self.assertEqual(out, "true:true:true:true:true")
+            self.assertEqual(out, "true:true:true HttpClient.send 'https://btr.dev/api/v1?x=1': "
+                                  "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
 
             # Clean check: no build/ left inside stdlib/Net
             self.assertFalse((STDLIB / "Net" / "build").exists())
@@ -347,7 +275,7 @@ void main() {
 
     def test_windows_builds_against_mingw_w64_headers(self):
         self._check_against_real_headers("windows", "windows", (
-            "Library.Net.RawWinNet", "Library.Net.RawWinNet6", "Library.Net.RawWinCrypt", "Library.Net.RawWinFs",
+            "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.Net.RawWinFs",
             "Library.Net.RawWinFind", "Library.Crypto.RawRandomWindows"))
 
     def test_linux_builds_against_glibc_headers(self):
@@ -398,7 +326,7 @@ void main() {
 	}
 	bool refusedOk = false;
 	try {
-		TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 2000);
+		TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 10000);
 		s.close();
 	} catch (SystemError e) {
 		refusedOk = e.kind == SystemErrorKind.ConnectionRefused;

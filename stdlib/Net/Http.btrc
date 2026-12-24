@@ -1,12 +1,16 @@
 //! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
 
 import Library.Core.Bytes.{Ascii, Bytes};
+import Library.Core.Text.UTF8;
+import Library.Net.HttpReader;
 import Library.Net.HttpStatus;
 import Library.Net.IpAddr;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
 const u8 ASCII_DEL = 0x7F;
+const i32 HTTP_STATUS_NO_CONTENT = 204;
+const i32 HTTP_STATUS_NOT_MODIFIED = 304;
 
 /// Standard RFC 9110 HTTP request methods.
 public enum HttpMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
@@ -106,12 +110,11 @@ void validateHttpVersion(string version) {
 	}
 }
 
-void validateNoCrlfOrNul(string s, string fieldName) {
-	for (i64 i = 0; i < s.length; i += 1) {
-		u8 ch = s.byteAt(i);
-		if (ch == 0 || ch == '\n' || ch == '\r') {
-			throw FormatError(f"HTTP {fieldName} contains forbidden CR, LF, or NUL byte");
-		}
+/// Throws unless `Transfer-Encoding` is exactly `chunked`, the only coding that this program reads and writes.
+void validateChunked(HttpHeaders headers) {
+	Vector<string> codings = headers.getAll("Transfer-Encoding");
+	if (codings.length != 1 || codings[0].toLowerAscii() != "chunked") {
+		throw FormatError("unsupported or malformed HTTP Transfer-Encoding");
 	}
 }
 
@@ -249,9 +252,9 @@ public class HttpRequest {
 		return HttpRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
-	/// Decodes `body` bytes as UTF-8 text.
+	/// The body as text. What isn't UTF-8 becomes U+FFFD.
 	public string bodyText() {
-		return string.fromBytes(self.body);
+		return UTF8.decodeLossy(self.body);
 	}
 }
 
@@ -276,9 +279,9 @@ public class HttpResponse {
 		return HttpResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}
 
-	/// Decodes `body` bytes as UTF-8 text.
+	/// The body as text. What isn't UTF-8 becomes U+FFFD.
 	public string bodyText() {
-		return string.fromBytes(self.body);
+		return UTF8.decodeLossy(self.body);
 	}
 }
 
@@ -324,54 +327,6 @@ public class HttpCodec {
 		return acc;
 	}
 
-	@realtime static i64? findHeaderEndFrom(MemoryRange<u8> raw, i64 from) {
-		i64 start = from >= 0 ? from : 0;
-		i64 n = raw.length;
-		u8 state = 0;
-		for (i64 i = start; i < n; i += 1) {
-			if (i >= 0 && i < raw.length) {
-				u8 b = raw[i];
-				if (state == 0) {
-					state = b == '\r' ? 1 : 0;
-				} else if (state == 1) {
-					state = b == '\n' ? 2 : (b == '\r' ? 1 : 0);
-				} else if (state == 2) {
-					state = b == '\r' ? 3 : 0;
-				} else {
-					if (b == '\n') {
-						return i - 3;
-					}
-					state = b == '\r' ? 1 : 0;
-				}
-			}
-		}
-		return null;
-	}
-
-	@realtime static i64? findHeaderEnd(MemoryRange<u8> raw) {
-		return HttpCodec.findHeaderEndFrom(raw, 0);
-	}
-
-	@realtime static i64? findCrlf(MemoryRange<u8> raw, i64 from) {
-		i64 start = from >= 0 ? from : 0;
-		i64 n = raw.length;
-		u8 state = 0;
-		for (i64 i = start; i < n; i += 1) {
-			if (i >= 0 && i < raw.length) {
-				u8 b = raw[i];
-				if (state == 0) {
-					state = b == '\r' ? 1 : 0;
-				} else {
-					if (b == '\n') {
-						return i - 1;
-					}
-					state = b == '\r' ? 1 : 0;
-				}
-			}
-		}
-		return null;
-	}
-
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
 	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
 		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
@@ -390,176 +345,50 @@ public class HttpCodec {
 		return out.toMemoryRange();
 	}
 
-	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes (overflow-safe).
+	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
 	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
-		ByteBuffer acc = ByteBuffer();
-		i64 pos = 0;
-		while (pos < raw.length) {
-			i64? lineEnd = HttpCodec.findCrlf(raw, pos);
-			if (lineEnd == null) {
-				throw FormatError("missing CRLF after HTTP chunk size");
-			}
-			string sizeLine = string.fromBytes(raw.slice(pos, lineEnd - pos));
-			validateNoCrlfOrNul(sizeLine, "chunk size line");
-			i64 semi = sizeLine.indexOf(";");
-			string hexPart = sizeLine;
-			if (semi >= 0) {
-				// RFC 9112 allows BWS (SP / HTAB) before ';' introducing a chunk-ext, not bare trailing whitespace.
-				hexPart = sizeLine.slice(0, semi);
-				while (!hexPart.isEmpty && (hexPart.byteAt(hexPart.length - 1) == ' ' || hexPart.byteAt(hexPart.length - 1) == '\t')) {
-					hexPart = hexPart.slice(0, hexPart.length - 1);
-				}
-			}
-			i64 chunkLen = HttpCodec.parseHexSize(hexPart, raw.length);
-			pos = lineEnd + 2;
-			if (chunkLen == 0) {
-				bool sawEnd = false;
-				while (pos < raw.length) {
-					i64? trEnd = HttpCodec.findCrlf(raw, pos);
-					if (trEnd == null) {
-						throw FormatError("unterminated chunked trailer block");
-					}
-					if (trEnd == pos) {
-						pos += 2;
-						sawEnd = true;
-						break;
-					}
-					string trLine = string.fromBytes(raw.slice(pos, trEnd - pos));
-					validateNoCrlfOrNul(trLine, "chunk trailer");
-					i64 trColon = trLine.indexOf(":");
-					if (trColon <= 0) {
-						throw FormatError(f"malformed HTTP chunk trailer line '{trLine}'");
-					}
-					validateHeaderName(trLine.slice(0, trColon));
-					validateHeaderValue(HttpCodec.trimOws(trLine.slice(trColon + 1, trLine.length)));
-					pos = trEnd + 2;
-				}
-				if (!sawEnd) {
-					throw FormatError("missing final CRLF terminator after zero-length HTTP chunk");
-				}
-				return acc.toMemoryRange();
-			}
-			if (pos > raw.length || raw.length - pos < 2 || chunkLen > raw.length - pos - 2) {
-				throw FormatError("truncated HTTP chunk payload");
-			}
-			acc.writeBytes(raw.slice(pos, chunkLen));
-			pos += chunkLen;
-			if (raw[pos] != '\r' || raw[pos + 1] != '\n') {
-				throw FormatError("missing CRLF after HTTP chunk data");
-			}
-			pos += 2;
-		}
-		throw FormatError("missing terminating zero-length HTTP chunk");
+		HttpReader reader = HttpReader.over(raw);
+		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
+		reader.expectEnd();
+		return body;
 	}
 
-	static void parseHeaderLines(Vector<string> lines, i64 startIdx, HttpHeaders into) {
-		for (i64 i = startIdx; i < lines.length; i += 1) {
-			string line = lines[i];
-			validateNoCrlfOrNul(line, "header line");
-			if (line.isEmpty) {
-				throw FormatError("unexpected empty HTTP header line");
-			}
-			i64 colon = line.indexOf(":");
-			if (colon <= 0) {
-				throw FormatError(f"malformed HTTP header line '{line}'");
-			}
-			// Do NOT trim header name: RFC 9112 §5.1 forbids whitespace before ':'.
-			// Strip only RFC 9110 OWS (SP and HTAB), never VT/FF.
-			string name = line.slice(0, colon);
-			string val = HttpCodec.trimOws(line.slice(colon + 1, line.length));
-			into.add(name, val);
-		}
-	}
-
-	static string trimOws(string s) {
-		i64 start = 0;
-		i64 end = s.length;
-		while (start < end && (s.byteAt(start) == ' ' || s.byteAt(start) == '\t')) {
-			start += 1;
-		}
-		while (end > start && (s.byteAt(end - 1) == ' ' || s.byteAt(end - 1) == '\t')) {
-			end -= 1;
-		}
-		return s.slice(start, end);
-	}
-
-	static void validateChunkedTransferEncoding(HttpHeaders headers) {
-		Vector<string> tes = headers.getAll("Transfer-Encoding");
-		Vector<string> codings = Vector<string>();
-		for val in tes {
-			for part in val.split(",") {
-				string tok = HttpCodec.trimOws(part).toLowerAscii();
-				if (tok.isEmpty) {
-					throw FormatError("empty HTTP Transfer-Encoding token");
-				}
-				codings.push(tok);
+	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
+	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
+	private static MemoryRange<u8> encodeMessage(string startLine, HttpHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+		Vector<string> lengths = headers.getAll("Content-Length");
+		bool hasCoding = headers.has("Transfer-Encoding");
+		if (hasCoding) {
+			validateChunked(headers);
+			if (!chunked) {
+				throw FormatError("the caller's Transfer-Encoding needs a chunked HTTP body");
 			}
 		}
-		if (codings.length != 1 || codings[0] != "chunked") {
-			throw FormatError("unsupported or malformed HTTP Transfer-Encoding");
-		}
-	}
-
-	static MemoryRange<u8> decodeFramedBody(HttpHeaders headers, MemoryRange<u8> tail, bool allowEofBody) {
-		bool hasTe = headers.has("Transfer-Encoding");
-		Vector<string> cls = headers.getAll("Content-Length");
-		if (hasTe && cls.length > 0) {
-			throw FormatError("HTTP message cannot specify both Transfer-Encoding and Content-Length");
-		}
-		if (cls.length > 1) {
-			throw FormatError("HTTP message contains duplicate Content-Length headers");
-		}
-		if (hasTe) {
-			HttpCodec.validateChunkedTransferEncoding(headers);
-			return HttpCodec.decodeChunked(tail);
-		}
-		if (cls.length == 1) {
-			i64 cl = HttpCodec.parseDecimalLength(cls[0], "Content-Length");
-			if (cl > tail.length) {
-				throw FormatError(f"truncated HTTP body: expected {cl} bytes, got {tail.length}");
+		if (!chunked && lengths.length > 0) {
+			bool agrees = lengths.length == 1 && (HttpCodec.parseDecimalLength(lengths[0], "Content-Length") == body.length || !sendsBody);
+			if (!agrees) {
+				throw FormatError(f"the caller's Content-Length isn't the {body.length} bytes of the HTTP body");
 			}
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(cl);
-			out.copyRange(0, tail, 0, cl);
-			return out;
 		}
-		if (allowEofBody && tail.length > 0) {
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(tail.length);
-			out.copyFrom(tail);
-			return out;
-		}
-		return MemoryRange.allocate<u8>(0);
-	}
-
-	static MemoryRange<u8> encodeMessage(string startLine, HttpHeaders headers, MemoryRange<u8> body, bool chunked, bool alwaysContentLength) {
 		ByteBuffer out = ByteBuffer(startLine.length + body.length + 128);
 		out.writeString(startLine);
 		out.writeString("\r\n");
-
-		bool hasCl = headers.has("Content-Length");
-		bool hasTe = headers.has("Transfer-Encoding");
 		for entry in headers.entries() {
-			var (k, v) = entry;
-			validateHeaderName(k);
-			validateHeaderValue(v);
-			if (chunked && k.toLowerAscii() == "content-length") {
+			var (name, value) = entry;
+			if (chunked && name.toLowerAscii() == "content-length") {
 				continue;
 			}
-			out.writeString(k);
-			out.writeString(": ");
-			out.writeString(v);
-			out.writeString("\r\n");
+			out.writeString(f"{name}: {value}\r\n");
 		}
-		MemoryRange<u8> wireBody = body;
-		if (chunked) {
-			if (!hasTe) {
-				out.writeString("Transfer-Encoding: chunked\r\n");
-			}
-			wireBody = HttpCodec.encodeChunked(body);
-		} else if (!hasCl && !hasTe && (alwaysContentLength || body.length > 0)) {
+		if (chunked && !hasCoding) {
+			out.writeString("Transfer-Encoding: chunked\r\n");
+		} else if (!chunked && lengths.isEmpty && (needsLength || body.length > 0)) {
 			out.writeString(f"Content-Length: {body.length}\r\n");
 		}
 		out.writeString("\r\n");
-		out.writeBytes(wireBody);
+		if (sendsBody) {
+			out.writeBytes(chunked ? HttpCodec.encodeChunked(body) : body);
+		}
 		return out.toMemoryRange();
 	}
 
@@ -567,88 +396,85 @@ public class HttpCodec {
 	public static MemoryRange<u8> encodeRequest(HttpRequest req, bool chunked = false) {
 		validateRequestToken(req.target, "request target");
 		validateHttpVersion(req.version);
+		if (req.method == HttpMethod.Trace && req.body.length > 0) {
+			throw FormatError("an HTTP TRACE request has no body");
+		}
 		string startLine = f"{httpMethodName(req.method)} {req.target} {req.version}";
-		bool alwaysCl = req.method == HttpMethod.Post || req.method == HttpMethod.Put || req.method == HttpMethod.Patch;
-		return HttpCodec.encodeMessage(startLine, req.headers, req.body, chunked, alwaysCl);
+		bool needsLength = req.method == HttpMethod.Post || req.method == HttpMethod.Put || req.method == HttpMethod.Patch;
+		return HttpCodec.encodeMessage(startLine, req.headers, req.body, chunked, true, needsLength);
 	}
 
-	/// Parses HTTP/1.1 wire bytes into an `HttpRequest`.
+	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HttpRequest`.
 	public static HttpRequest decodeRequest(MemoryRange<u8> raw) {
-		i64? headEnd = HttpCodec.findHeaderEnd(raw);
-		if (headEnd == null) {
-			throw FormatError("incomplete HTTP request headers");
+		HttpReader reader = HttpReader.over(raw);
+		Vector<string> head = reader.readHead(raw.length);
+		Vector<string> parts = head[0].split(" ");
+		if (parts.length != 3) {
+			throw FormatError(f"malformed HTTP request line '{head[0]}'");
 		}
-		string headText = string.fromBytes(raw.slice(0, headEnd));
-		Vector<string> lines = headText.split("\r\n");
-		if (lines.length == 0 || lines[0].isEmpty) {
-			throw FormatError("empty HTTP request line");
-		}
-		validateNoCrlfOrNul(lines[0], "request line");
-		Vector<string> reqParts = lines[0].split(" ");
-		if (reqParts.length != 3) {
-			throw FormatError(f"malformed HTTP request line '{lines[0]}'");
-		}
-		HttpMethod method = parseHttpMethod(reqParts[0]);
-		string target = reqParts[1];
-		string version = reqParts[2];
+		HttpMethod method = parseHttpMethod(parts[0]);
+		string target = parts[1];
+		string version = parts[2];
 		validateRequestToken(target, "request target");
 		validateHttpVersion(version);
-		HttpHeaders headers = HttpHeaders();
-		HttpCodec.parseHeaderLines(lines, 1, headers);
-		MemoryRange<u8> tail = raw.slice(headEnd + 4, raw.length - (headEnd + 4));
-		MemoryRange<u8> body = HttpCodec.decodeFramedBody(headers, tail, false);
+		HttpHeaders headers = HttpReader.headersOf(head, false);
+		MemoryRange<u8> body = reader.readBody(headers, version, false, raw.length, raw.length);
+		reader.expectEnd();
+		// RFC 9112, 3.2: with two hosts the next reader might pick the other one.
+		i64 hosts = headers.getAll("Host").length;
+		if (hosts > 1 || (hosts == 0 && version != "HTTP/1.0")) {
+			throw FormatError(f"HTTP request has {hosts} Host headers instead of one");
+		}
 		return HttpRequest(method, target, headers, body, version);
 	}
 
-	/// Serializes an `HttpResponse` to HTTP/1.1 wire bytes (Content-Length or chunked).
-	public static MemoryRange<u8> encodeResponse(HttpResponse resp, bool chunked = false) {
+	/// Serializes the `HttpResponse` to a request of `requestMethod` to HTTP/1.1 wire bytes (Content-Length or chunked). The answer to HEAD
+	/// goes out without its body.
+	public static MemoryRange<u8> encodeResponse(HttpResponse resp, bool chunked = false, HttpMethod requestMethod = HttpMethod.Get) {
 		validateHttpVersion(resp.version);
 		validateHeaderValue(resp.reasonPhrase);
+		if (resp.statusCode < 100 || resp.statusCode > 999) {
+			throw FormatError(f"invalid HTTP status code {resp.statusCode}");
+		}
+		bool neverLength = resp.statusCode < 200 || resp.statusCode == HTTP_STATUS_NO_CONTENT;
+		bool neverBody = neverLength || resp.statusCode == HTTP_STATUS_NOT_MODIFIED;
+		if (neverBody && (chunked || resp.body.length > 0)) {
+			throw FormatError(f"an HTTP {resp.statusCode} response has no body");
+		}
+		if (neverLength && resp.headers.has("Content-Length")) {
+			throw FormatError(f"an HTTP {resp.statusCode} response has no Content-Length");
+		}
 		string startLine = f"{resp.version} {resp.statusCode} {resp.reasonPhrase}";
-		return HttpCodec.encodeMessage(startLine, resp.headers, resp.body, chunked, true);
+		return HttpCodec.encodeMessage(startLine, resp.headers, resp.body, chunked, !neverBody && requestMethod != HttpMethod.Head, !neverBody);
 	}
 
-	/// Parses HTTP/1.1 status line and header block (without `\r\n\r\n`) into `(version, statusCode, reason, headers)`.
-	static (string, i32, string, HttpHeaders) parseResponseHead(MemoryRange<u8> headBytes) {
-		string headText = string.fromBytes(headBytes);
-		Vector<string> lines = headText.split("\r\n");
-		if (lines.length == 0 || lines[0].isEmpty) {
-			throw FormatError("empty HTTP status line");
+	/// The version, status code and reason of a status line.
+	static (string, i32, string) parseStatusLine(string line) {
+		validateHeaderValue(line);
+		i64 space = line.indexOf(" ");
+		if (space <= 0) {
+			throw FormatError(f"malformed HTTP status line '{line}'");
 		}
-		string statusLine = lines[0];
-		validateNoCrlfOrNul(statusLine, "status line");
-		i64 sp1 = statusLine.indexOf(" ");
-		if (sp1 <= 0) {
-			throw FormatError(f"malformed HTTP status line '{statusLine}'");
-		}
-		string version = statusLine.slice(0, sp1);
+		string version = line.slice(0, space);
 		validateHttpVersion(version);
-		string afterVer = statusLine.slice(sp1 + 1, statusLine.length);
-		i64 sp2 = afterVer.indexOf(" ");
-		string codeStr = sp2 >= 0 ? afterVer.slice(0, sp2) : afterVer;
-		string reason = sp2 >= 0 ? afterVer.slice(sp2 + 1, afterVer.length) : "";
-		validateHeaderValue(reason);
-		if (codeStr.length != 3) {
-			throw FormatError(f"invalid HTTP status code '{codeStr}'");
+		string rest = line.slice(space + 1, line.length);
+		i64 second = rest.indexOf(" ");
+		string code = second >= 0 ? rest.slice(0, second) : rest;
+		i64 number = HttpCodec.parseDecimalLength(code, "HTTP status code");
+		if (code.length != 3 || number < 100) {
+			throw FormatError(f"invalid HTTP status code '{code}'");
 		}
-		i64 codeNum = HttpCodec.parseDecimalLength(codeStr, "HTTP status code");
-		if (codeNum < 100 || codeNum > 999) {
-			throw FormatError(f"invalid HTTP status code '{codeStr}'");
-		}
-		HttpHeaders headers = HttpHeaders();
-		HttpCodec.parseHeaderLines(lines, 1, headers);
-		return (version, i32(codeNum), reason, headers);
+		return (version, i32(number), second >= 0 ? rest.slice(second + 1, rest.length) : "");
 	}
 
-	/// Parses HTTP/1.1 wire bytes into an `HttpResponse`.
+	/// Parses HTTP/1.1 wire bytes, which hold one whole response and nothing after it, into an `HttpResponse`.
 	public static HttpResponse decodeResponse(MemoryRange<u8> raw) {
-		i64? headEnd = HttpCodec.findHeaderEnd(raw);
-		if (headEnd == null) {
-			throw FormatError("incomplete HTTP response headers");
-		}
-		var (version, codeNum, reason, headers) = HttpCodec.parseResponseHead(raw.slice(0, headEnd));
-		MemoryRange<u8> tail = raw.slice(headEnd + 4, raw.length - (headEnd + 4));
-		MemoryRange<u8> body = HttpCodec.decodeFramedBody(headers, tail, true);
-		return HttpResponse(codeNum, reason, headers, body, version);
+		HttpReader reader = HttpReader.over(raw);
+		Vector<string> head = reader.readHead(raw.length);
+		var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
+		HttpHeaders headers = HttpReader.headersOf(head, true);
+		MemoryRange<u8> body = reader.readBody(headers, version, true, raw.length, raw.length);
+		reader.expectEnd();
+		return HttpResponse(statusCode, reason, headers, body, version);
 	}
 }
