@@ -140,7 +140,7 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
         return None
     st_kw, c_tok, c_vp = conv.first_token("struct_kw"), conv.first_token("const_tok"), surf.part("cb", "cVoidPtr")
     for spec in conv.handles:
-        if spec.get("name") != hname or spec.get("_synthetic") and not spec.get("_sink"):
+        if spec.get("name") != hname or "_synthetic" in spec and not {"_sink", "recTag"} & set(spec):
             continue
         rx = re.compile(spec["pattern"])
         for tname in sorted(unit.types):
