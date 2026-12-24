@@ -51,8 +51,6 @@ class TestNetCodes(LimitsTestCase):
         lines = self.run_program("AlertNames", "TlsWireTable", "	for (i64 i = 0; i < 256; i += 1) {\n		Console.print(tlsAlertName(u8(i)));\n	}\n")
         self.assertEqual(lines, [names.get(number, "unknown_alert") for number in range(256)])
 
-    # Today both are "unknown_alert", and an error from a peer that sends one says InternalError.
-    @unittest.expectedFailure
     def test_every_alert_of_the_rfc_has_a_name(self) -> None:
         # RFC 8446, 6.2 and B.2.
         lines = self.run_program("MissingAlerts", "TlsWireTable", """	for code in [u8(113), u8(115)] {
