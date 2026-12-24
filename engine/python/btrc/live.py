@@ -129,7 +129,7 @@ class LiveSession:
         self.emitted_digests: dict[Path, str] = {}
         self.interfaces: dict[str, tuple] = {}  # each file's size and time when it was read, and its interface
         self.entry_mods: set[str] = set()  # which must not be patched
-        self.capture, self.printed = True, ("", "")
+        self.capture = True
 
     def start(self, capture: bool = True) -> list[str]:
         """Builds the live executable, primes debug module sources, and launches the process."""
@@ -174,7 +174,7 @@ class LiveSession:
         edited = self.edited()
         if any(said != self.interfaces[path][1].get(name, said) for path in edited.keys() & self.interfaces.keys()
                for name, said in edited[path][1].items()):
-            self.printed = self.stop()
+            self.stop()
             errors = self.start(self.capture)
             return not errors, errors
         self.interfaces |= edited
@@ -221,7 +221,7 @@ class LiveSession:
             self.stop()
 
     def stop(self) -> tuple[str, str]:
-        """Stops the live process cleanly and returns its `(stdout, stderr)`, after those of the ones before it."""
+        """Stops the live process cleanly and returns its `(stdout, stderr)`."""
         if self.proc is None:
             return "", ""
         if self.proc.poll() is None:
@@ -232,5 +232,4 @@ class LiveSession:
             self.proc.kill()
             out, err = self.proc.communicate()
         self.proc = None
-        (first, errors), self.printed = self.printed, ("", "")
-        return first + (out or ""), errors + (err or "")
+        return out or "", err or ""

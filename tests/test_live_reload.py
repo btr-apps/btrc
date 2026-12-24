@@ -55,7 +55,7 @@ class LiveReload(unittest.TestCase):
         self.assertEqual(session.stop(), ("1\n1\n2\n1\n", ""))
 
     def shown(self, second: str) -> tuple[bool, str]:
-        """Whether the window's program is the same process after an edit, and what it prints until it ends."""
+        """Whether the window's program is the same process after an edit, and what the process that ends has printed."""
         session, before = self.edited(WINDOW, second, "Window window = Window(4);", "Console.print(window.width);",
                                       "while (open(window)) { }", "Console.print(window.list.length + 1);")
         self.assertEqual(session.proc.wait(timeout=60), 0)
@@ -77,19 +77,19 @@ class LiveReload(unittest.TestCase):
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
             with self.subTest(edit=edit):
                 self.assertEqual(CLOSED.count(old), 1)
-                self.assertEqual(self.shown(CLOSED.replace(old, new)), (False, "4\n4\n5\n"))
+                self.assertEqual(self.shown(CLOSED.replace(old, new)), (False, "4\n5\n"))
 
     def test_a_function_that_starts_to_throw(self):
         """A loop from an earlier patch still sees the error of what it calls."""
-        helper = "public i64 step() { return %s; }\n"
+        helper = "public i64 step() { return %s; }\ni64 same(i64 a) { return a; }\n"
         session, before = self.edited(
             "import Gallery.Helper;\npublic i64 turn() { while (step() == 0) { } return 1; }\n",
             "import Gallery.Helper;\npublic i64 turn() { while (step() == 0) { } return 2; }\n",
             "i64 last = 1;", "Console.print(last);", "try { while (true) { last = turn(); } }",
-            'catch (FormatError e) { Console.print("caught"); }', Helper=helper % "1")
+            'catch (FormatError e) { Console.print("caught"); }', Helper=helper % "same(1)")
         package = session.package
         time.sleep(0.2)
-        for code in ("0", 'last()'):
+        for code in ("same(0)", "last()"):
             (package / "Helper.btrc").write_text(helper % code + (
                 'i64 last() { throw FormatError("last"); }\n' if code == "last()" else ""))
             self.assertEqual(session.poll(), (True, []))

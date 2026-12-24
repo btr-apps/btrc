@@ -61,9 +61,10 @@ def mark(declared: list[dict], types: dict[str, dict], functions: dict[str, list
     for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
         for each, used in own if type["reference_counted"] is not True else ():
+            plain = each["mentions"].keys().isdisjoint(("Makes", "Prelude"))
             for function in type["functions"].get(each["declares"]["name"], ()):
-                if used <= names and function["n"] == each["n"]:
-                    function["alone"] = each["mentions"].keys().isdisjoint(("Makes", "Prelude"))
+                if used <= names and function["n"] == each["n"] and (plain or function.get("forbids")):
+                    function["alone"] = plain
         if type["reference_counted"] is False or type["extends"] or any(
                 each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
             continue
