@@ -177,7 +177,7 @@ class AAudioDeviceStream extends DeviceStream {
 }
 
 /// A device that the app found, by the number that Android gives it while it is plugged in.
-class AAudioKnownDevice {
+struct AAudioKnownDevice {
 	string id;
 	string name;
 	i32 number;
