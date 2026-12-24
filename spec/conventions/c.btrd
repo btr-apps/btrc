@@ -33,7 +33,8 @@ syntax attribute_type;
 syntax storage;
 // Words of C compilers that aren't part of a type: with something in parentheses after them, and alone. What a reader
 // needs of the first, the roles for attributes say.
-@syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas", "_Static_assert", "static_assert")
+@syntax("__attribute__", "__attribute", "__asm", "__asm__", "__declspec", "_Alignas", "alignas", "_Static_assert",
+	"static_assert")
 syntax ignored;
 @syntax("__extension__", "__stdcall", "__cdecl", "__fastcall")
 syntax bare_ignored;
@@ -50,10 +51,13 @@ syntax only_here;
 // The macros that say which processor a compiler makes code for.
 @syntax("__x86_64__", "__aarch64__", "__wasm32__", "__i386__", "__arm__", "__riscv")
 syntax processors;
-@syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
+@syntax("_Nullable", "__nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
 syntax nullable;
-@syntax("_Nonnull", "__nonnull", "nonnull", "__nonnull__")
+@syntax("_Nonnull", "__nonnull")
 syntax nonnull;
+// `__attribute__((nonnull(1)))`: these parameters are never null, or all of them.
+@syntax("nonnull", "__nonnull__")
+syntax never_null;
 @syntax("__const")
 syntax const_kw;
 @syntax("const")

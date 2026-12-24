@@ -82,6 +82,9 @@ class Grammar:
         self.facts, self.dropped = facts(conv), set()  # and the places of the tokens that aren't part of a type
         self.pointers, self.objc_types = {"*"} | role("block_op"), set(conv.syntax_union("objc_id", "objc_sel",
                                                                                       "objc_instancetype"))
+        self.objc_words = {
+            **{word: {} for word in role("objc_direction")}, **{word: {"nullable": True} for word in role("objc_nullable")},
+            **{word: {"nullable": False} for word in role("objc_nonnull")}}
         words = role("c_type_kw")
         self.kinds = {
             **{word: "qualifier" for word in role("qualifiers") - words}, **{word: "word" for word in words},
@@ -95,7 +98,7 @@ class Grammar:
             **{word: ("mode", "") for word in role("attribute_mode")},
             **{word: ("kind", word) for word in role("attribute_type")},
             **{word: ("first", True) for word in role("transparent_union_attr")},
-            **{word: ("never", "") for word in role("nonnull")}}
+            **{word: ("never", "") for word in role("never_null")}}
         self.grouped = conv.syntax_union("ignored", "sal_in_reads", "sal_out_writes")
         self.spelled = {tuple(sorted(name.split())): name for name in conv.type_maps if " " in name}
         self.const, self.anonymous = conv.first_token("const_tok"), 0

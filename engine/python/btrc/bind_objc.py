@@ -71,7 +71,7 @@ def _read_property(reader, owner: str) -> None:
         start, reader.pos = reader.pos, reader.close()
         given = reader.toks[start + 1:reader.pos - 1]
     for word in given:
-        said |= reader.facts[word] if word in role("nullable") | role("nonnull") else {}
+        said |= reader.objc_words.get(word, {})
     base = reader.base(said)
     for each in reader.names(base, said):
         is_static = not role("objc_class_prop").isdisjoint(given)
@@ -97,7 +97,8 @@ def _type(reader, said: dict, owner: str = "") -> tuple[Base, Named]:
     if reader.toks[reader.pos] != "(":
         return Base([reader.conv.first_token("objc_id")]), Named("", [], said, (0, 0))
     reader.pos += 1
-    while reader.toks[reader.pos] in reader.conv.syntax_set("objc_direction"):
+    while (word := reader.toks[reader.pos]) in reader.objc_words:
+        said |= reader.objc_words[word]
         reader.pos += 1
     base, start = reader.base(said), reader.pos
     shape, end = reader.declarator(said)[1], reader.pos

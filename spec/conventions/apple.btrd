@@ -25,9 +25,13 @@ syntax objc_readonly;
 syntax objc_class_fwd;
 @syntax("@optional", "@required")
 syntax objc_skip;
-// What a method does with a parameter: `(out NSError **)`.
+// Words that only the type of a method or a property starts with: `(out NSError **)` and `(nullable NSString *)`.
 @syntax("in", "out", "inout", "bycopy", "byref", "oneway")
 syntax objc_direction;
+@syntax("nullable", "null_unspecified")
+syntax objc_nullable;
+@syntax("nonnull")
+syntax objc_nonnull;
 @syntax("instancetype")
 syntax objc_instancetype;
 // The types that can name a protocol, as `id<P>` and `Class<P>` do. The first is the C type of every object.
