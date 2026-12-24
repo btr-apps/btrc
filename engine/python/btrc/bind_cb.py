@@ -138,7 +138,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
         tag, rtag = (ct[len(kw) + 1:].strip(), kw) if kw else (ct, "*")
         rel, alloc = rec.get("release", ""), bool(rec.get("alloc", not bool(rec.get("release", ""))))
         own = "unique" if rel else ("rec_alloc" if alloc else "borrowed")
-        base = {"name": name, "ownership": own, "release": rel, "closes": t_b if rec.get("closes") else f_b,
+        base = {"name": name, "ownership": own, "release": rel or rec.get("destroy", ""), "closes": t_b if rec.get("closes") else f_b,
                 "rawType": ptr_t, "noAggregate": f_b, "unify": t_b, "_synthetic": t_b}
         if rec.get("array"):
             aname = f"{name}Array"

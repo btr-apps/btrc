@@ -269,10 +269,12 @@ class Classifier:
                 params.append(bp)
                 continue
             if (h := self._match_handle(ref.raw, ref.c_tag)) is not None:
-                own = ("consumed" if po in ("consumed", "nullable_consumed") else "borrowed" if po == "borrowed"
-                       else ("consumed" if ref.ownership_attr == "consumed" else "borrowed"))
-                if own == "consumed" and not (h.ownership == "unique" or (h.ownership == "rc" and h.retain)):
-                    raise self._err(f"parameter '{p.name or pname}' of '{sym_key}' cannot consume handle '{h.name}'")
+                own = ("consumed" if h.release == fn.name or po in ("consumed", "nullable_consumed")
+                       or (ref.ownership_attr == "consumed" and po != "borrowed") else "borrowed")
+                if own == "consumed" and (po == "borrowed" or not (
+                        h.ownership == "unique" or (h.ownership == "rc" and h.retain))):
+                    raise self._err(f"parameter '{p.name or pname}' of '{sym_key}' cannot "
+                                    f"{'borrow' if po == 'borrowed' else 'consume'} handle '{h.name}'")
                 is_null = (False if po == "nonnull" else True if po in ("nullable", "nullable_consumed")
                            else (ref.nullable if ref.nullable is not None
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))

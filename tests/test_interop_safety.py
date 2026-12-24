@@ -64,16 +64,12 @@ class Interop(unittest.TestCase):
 
 
 class ReleaseOnce(Interop):
-    # Today: "close 7", "closed by hand", "close 7". Only a declaration that says so consumes its handle.
-    @unittest.expectedFailure
     def test_release_by_hand_closes_once(self):
         self.prints(
             ["close 7", "closed by hand", "close 8"], 'symbols = ["box_open", "box_close"]\n', BOX,
             "void main() {\n\tBoxHandle? box = box_open(7);\n\tif (box != null) {\n\t\tbox_close(box);\n"
             '\t\tConsole.print("closed by hand");\n\t}\n\tBoxHandle? kept = box_open(8);\n}\n')
 
-    # Today it binds, and the record's destructor ends the same state a second time.
-    @unittest.expectedFailure
     def test_end_of_an_owned_record_is_not_bound(self):
         self.refuses(
             "cannot consume handle 'State'",
