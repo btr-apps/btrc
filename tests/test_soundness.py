@@ -83,6 +83,42 @@ class Soundness(Case):
                                                   "Console.print(third(v, Killer(v)));",
                                                   before=before + KILLER + third))
 
+    # Members of a base class
+
+    @unittest.expectedFailure  # E0107: '.' is ambiguous here
+    def test_an_optional_object_has_the_members_of_its_base_classes(self):
+        members = {"n": "3", "isEmpty": "false", "count": "4", "size()": "3", "far": "2", "isFar": "true"}
+        for given, names in (("Derived? next = derived();", members), ("Derived? next = Holder().next;", members),
+                             ("Generic<i64, string>? next = generic();", members), ("ICounts? next = derived();", ["count"]),
+                             ("Spot? next = Holder().spot;", ["n", "count", "isEmpty"])):
+            with self.subTest(given):
+                self.prints([value for name in names for value in [members[name]] * 4], given, *(line for name in names for line in (
+                    f"if (next != null) {{ Console.print(next.{name}); }}",
+                    f"if (next != null && next.{name} == {members[name]}) {{ Console.print(next.{name}); }}",
+                    f"if (next == null || next.{name} != {members[name]}) {{ }} else {{ Console.print(next.{name}); }}",
+                    f"if (next{'?' * name.endswith(')')}.{name} == {members[name]}) {{ Console.print({members[name]}); }}")),
+                    before="""
+        interface ICounts { i64 count { get; } }
+        abstract class Farther { public i64 far = 2; public bool isFar { get => self.far == 2; } }
+        abstract class Base extends Farther implements ICounts {
+            public i64 n = 3;
+            public bool isEmpty { get => self.n == 0; }
+            public i64 count { get => self.n + 1; }
+            public i64 size() { return self.n; }
+        }
+        class Derived extends Base { public i64 m = 0; }
+        abstract class GenericBase<K> extends Base { public K? key = null; }
+        class Generic<K, V> extends GenericBase<K> { public V? value = null; }
+        struct Spot implements ICounts {
+            public i64 n = 3;
+            public bool isEmpty { get => self.n == 0; }
+            public i64 count { get => self.n + 1; }
+        }
+        class Holder { public Derived? next = Derived(); public Spot? spot = Spot(); }
+        Derived? derived() { return Derived(); }
+        Generic<i64, string>? generic() { return Generic<i64, string>(); }
+        """)
+
     # Methods that a feature runs
 
     def test_a_hash_code_that_throws_stops_the_code_that_asked_for_it(self):
