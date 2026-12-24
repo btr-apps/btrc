@@ -224,7 +224,7 @@ public class MetalDriver implements IGpuBackend {
 		facts.compiled(found);
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
-		self.objects.computePipelines.put(id, entry);
+		self.objects.computePipelines[id] = entry;
 		return id;
 	}
 
@@ -248,7 +248,7 @@ public class MetalDriver implements IGpuBackend {
 		if (self.resources.computeIds.slotOf(pipelineId) < 0) {
 			throw refused(self.resources.computeIds, pipelineId, "the compute pipeline");
 		}
-		MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(pipelineId);
+		MetalComputePipelineEntry? pipe = self.objects.computePipelines[pipelineId];
 		if (pipe == null) {
 			throw StateError("the compute pipeline is closed");
 		}
@@ -310,7 +310,7 @@ public class MetalDriver implements IGpuBackend {
 			}
 			MetalBufferEntry entry = MetalBufferEntry(made, byteLength);
 			Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
-			self.objects.buffers.put(id, entry);
+			self.objects.buffers[id] = entry;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -322,9 +322,11 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
-	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
+	/// The range keeps the Metal buffer, and with it the memory.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		self.requireOpen("map a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		return entry.memory.asRange(entry.buffer).sliceTo(entry.byteLength);
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -338,7 +340,7 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
 		PoolRef? pool = pushPool();
-		self.objects.buffers.drop(bufferId);
+		self.objects.buffers.remove(bufferId);
 		drainPool(pool);
 		self.resources.removeBuffer(bufferId);
 	}
@@ -388,7 +390,7 @@ public class MetalDriver implements IGpuBackend {
 			}
 			MetalTextureEntry entry = MetalTextureEntry(made, desc, mips);
 			Handle<GpuTexture> id = self.resources.addTexture(desc);
-			self.objects.textures.put(id, entry);
+			self.objects.textures[id] = entry;
 			return (id, total);
 		} finally {
 			drainPool(pool);
@@ -438,7 +440,7 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) {
 		PoolRef? pool = pushPool();
-		self.objects.textures.drop(textureId);
+		self.objects.textures.remove(textureId);
 		drainPool(pool);
 		self.resources.removeTexture(textureId);
 	}
@@ -449,7 +451,7 @@ public class MetalDriver implements IGpuBackend {
 		try {
 			MtlObject made = buildMetalSampler(open.device, desc);
 			Handle<GpuSampler> id = self.resources.addSampler();
-			self.objects.samplers.put(id, made);
+			self.objects.samplers[id] = made;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -458,7 +460,7 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) {
 		PoolRef? pool = pushPool();
-		self.objects.samplers.drop(samplerId);
+		self.objects.samplers.remove(samplerId);
 		drainPool(pool);
 		self.resources.removeSampler(samplerId);
 	}
@@ -470,7 +472,7 @@ public class MetalDriver implements IGpuBackend {
 			GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, self.shaderCache, self.libraries, desc, facts);
 			Handle<GpuRenderPipeline> id = self.resources.addRenderPipeline(facts);
-			self.objects.renderPipelines.put(id, entry);
+			self.objects.renderPipelines[id] = entry;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -479,7 +481,7 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {
 		PoolRef? pool = pushPool();
-		self.objects.renderPipelines.drop(pipelineId);
+		self.objects.renderPipelines.remove(pipelineId);
 		drainPool(pool);
 		self.resources.removeRenderPipeline(pipelineId);
 	}
@@ -508,7 +510,7 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) {
 		PoolRef? pool = pushPool();
-		self.objects.computePipelines.drop(pipelineId);
+		self.objects.computePipelines.remove(pipelineId);
 		drainPool(pool);
 		self.resources.removeComputePipeline(pipelineId);
 	}
@@ -554,7 +556,7 @@ public class MetalDriver implements IGpuBackend {
 			open.encode(cmdBuf);
 			MtlObject? drawable = null;
 			if (frame != null) {
-				MetalSwapchainState? chain = self.objects.swapchains.at(frame.textureId);
+				MetalSwapchainState? chain = self.objects.swapchains[frame.textureId];
 				drawable = chain?.takeDrawable(frame);
 			}
 			if (open.batch.commit(fenceTicket, drawable)) {

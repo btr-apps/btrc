@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
@@ -85,7 +85,7 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-public class SoftwareResourceTable implements ICpuTextures {
+class SoftwareResourceTable implements ICpuTextures {
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
@@ -365,6 +365,10 @@ public class SoftwareResourceTable implements ICpuTextures {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		i32 mip = nearestIndex(level);
 		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
+	}
+
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.storeTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), color);
 	}
 
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.

@@ -1,10 +1,12 @@
 """The parts of btrc that are programs in btrc: the packages in tools/. One is built when something first needs it, and
-then it's kept in the store. It gets files and arguments, and what it makes is in files or is what it prints.
+then it's kept in the store. It gets files and arguments, and what it makes is in files or is what it prints. One that
+does the same for many inputs stays open instead and answers requests: see `ask`.
 """
 
 import os
 import subprocess
 import sys
+import threading
 
 from .build import ENGINE, ROOT, executable_on_path, sources
 from .packages import keep
@@ -12,6 +14,12 @@ from .run import BuildError
 from .store import digest, key
 
 FOLDER = os.path.join(ROOT, "tools")
+OPEN: dict[tuple[str, str], subprocess.Popen] = {}  # the tools that answer requests, by their store and name
+LOCKS: dict[tuple[str, str], threading.Lock] = {}  # and what keeps two requests to one of them apart
+
+
+class Refused(Exception):
+    """What a tool can't do, in its own words."""
 
 
 def tool(store, name: str) -> str:
@@ -39,3 +47,36 @@ def tool(store, name: str) -> str:
     if made.returncode:
         raise BuildError("E0900", f"tools/{name} can't be built:\n{made.stderr.strip()}")
     return made.stdout.strip()
+
+
+def ask(store, name: str, *parts: bytes) -> list[bytes]:
+    """What a tool answers to one request. It starts at the first one and ends when its input does, with this process,
+    so a build and the editor pay for one start. A job that asks is one that runs an outside program. The other side is
+    in tools/tool-requests, which says what a message is made of."""
+    where = os.path.realpath(store), name
+    with LOCKS.setdefault(where, threading.Lock()):
+        if where not in OPEN:
+            OPEN[where] = subprocess.Popen([tool(store, name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE)
+        process = OPEN[where]
+
+        def read(count: int) -> bytes:
+            if len(data := process.stdout.read(count)) < count:
+                raise EOFError
+            return data
+
+        def number() -> int:
+            return int.from_bytes(read(4), "little")
+
+        try:
+            for data in (len(parts).to_bytes(4, "little"), *(each for part in parts for each in (
+                    len(part).to_bytes(4, "little"), part))):
+                process.stdin.write(data)
+            process.stdin.flush()
+            answer = [read(number()) for _ in range(number())]
+        except (OSError, EOFError):
+            said = OPEN.pop(where).communicate()[1].decode(errors="replace").strip()
+            raise BuildError("E0900", f"tools/{name} ended before it answered: {said or process.returncode}") from None
+    if answer[0]:
+        raise Refused(*(each.decode() for each in answer))
+    return answer[1:]

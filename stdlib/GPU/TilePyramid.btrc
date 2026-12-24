@@ -2,14 +2,15 @@
 //!
 //! `TilePyramid` is what an app uses. It chooses the tiles for a view, asks for those that are missing, and shows a
 //! coarser one where a tile isn't there yet. `TilePyramidCache` below it has the slots and the requests, for a program
-//! that chooses by itself. All memory is taken at the start: a pool of slots for each stage of refinement, and a pool
-//! of requests with the memory that they are filled in.
+//! that chooses by itself. All memory is taken at the start: a pool of slots for each stage of refinement, a pool of
+//! requests, and a pool of upload memory that they are filled in.
 
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.FlatIntMap;
 import Library.GPU.CommandEncoder;
 import Library.GPU.TileStore;
+import Library.GPU.UploadPool;
 
 // How many tiles that couldn't be made are remembered, so that they aren't asked for in every frame.
 const i64 MAX_FAILED_TILES = 1024;
@@ -178,11 +179,15 @@ public class TilePyramidCache {
 		self.frameUploadBudget = frameUploadBudgetBytes;
 	}
 
-	/// Creates a cache like the constructor does, with the slots of `store`, where the pixels live. The caller closes
-	/// `store` after the cache.
+	/// Creates a cache like the constructor does, with the slots of `store`, where the pixels live. A store has one cache at
+	/// a time, and the caller closes it after the cache.
 	public static TilePyramidCache inStore(TileStore store, i64 maxMemoryBytes, i64 frameUploadBudgetBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 64) {
+		if (store.isTaken) {
+			throw StateError("this TileStore has a TilePyramid or a TilePyramidCache already: close that first");
+		}
 		TilePyramidCache cache = TilePyramidCache(i64(store.slotCount), maxMemoryBytes, frameUploadBudgetBytes, group, lane, maxRequests);
 		cache.store = store;
+		store.isTaken = true;
 		return cache;
 	}
 
@@ -286,7 +291,7 @@ public class TilePyramidCache {
 		return f"tile has {bytes} bytes, but its TileStore needs {gpu.tileBytes(tileMipLevel(stage))} at this stage";
 	}
 
-	private TileCommit commitRefinement(TileKey key, TileLodState stage, MemoryRange<u8> pixels, GpuCommandEncoder? enc) {
+	private TileCommit commitRefinement(TileKey key, TileLodState stage, TilePixels pixels, GpuCommandEncoder? enc) {
 		if (stage == TileLodState.Empty || tileLodRank(self.lodOf(key)) >= tileLodRank(stage)) {
 			return TileCommit.Refused;
 		}
@@ -297,7 +302,7 @@ public class TilePyramidCache {
 			return TileCommit.Later;
 		}
 		TileStore? gpu = self.store;
-		if (gpu != null && enc != null && !gpu.hasRoom(enc, tileMipLevel(stage))) {
+		if (gpu != null && enc != null && !gpu.hasRoom(enc, tileMipLevel(stage), pixels)) {
 			return TileCommit.Later;
 		}
 		i64 place = self.slots.claim(key.packedKey, stage, pixels.length, self.mostBytes, gpu == null ? 0 : gpu.frame);
@@ -316,7 +321,7 @@ public class TilePyramidCache {
 				}
 			}
 		} else {
-			self.slots.pixels[place] = pixels;
+			self.slots.pixels[place] = pixels.bytes;
 		}
 		self.frameBytesUploaded += pixels.length;
 		self.committedRefinements += 1;
@@ -332,7 +337,7 @@ public class TilePyramidCache {
 		if (wrong != null) {
 			throw InvalidArgumentError(wrong);
 		}
-		return self.commitRefinement(key, lod, pixels, enc) == TileCommit.Done;
+		return self.commitRefinement(key, lod, TilePixels(pixels, UploadPart(), pixels.length), enc) == TileCommit.Done;
 	}
 
 	/// Asks for `key` in the stage `targetLod`, which `producer` makes on a worker. Of all requests, the one with the
@@ -377,7 +382,8 @@ public class TilePyramidCache {
 			TileLodState stage = pool.stageOf(at);
 			score = pool.scoreOf(at);
 			IError? error = pool.errorOf(at);
-			string? wrong = error != null ? error.message() : self.sizeError(stage, pool.pixelsOf(at).length);
+			TilePixels made = self.requests.resultOf(at);
+			string? wrong = error != null ? error.message() : self.sizeError(stage, made.length);
 			if (wrong != null) {
 				self.failures += 1;
 				self.failure = wrong;
@@ -388,7 +394,7 @@ public class TilePyramidCache {
 			} else if (!self.requests.isWanted(at)) {
 				self.requests.dropped += 1;
 			} else {
-				TileCommit result = self.commitRefinement(key, stage, pool.pixelsOf(at), enc);
+				TileCommit result = self.commitRefinement(key, stage, made, enc);
 				if (result == TileCommit.Later) {
 					continue;
 				}
@@ -413,8 +419,12 @@ public class TilePyramidCache {
 	}
 
 	@noThrow private void closeInternal() {
-		self.closedFlag = true;
 		self.requests.close();
+		TileStore? gpu = self.store;
+		if (gpu != null && !self.closedFlag) {
+			gpu.isTaken = false;
+		}
+		self.closedFlag = true;
 	}
 
 	/// Stops making tiles, and waits for those that a worker has started. After this none of them is being made any more.
@@ -440,8 +450,8 @@ public class TilePyramidCache {
 /// for a tile or for the GPU.
 ///
 ///     TileStore store = TileStore(device, 256, 256, GpuFormat.RGBA8Unorm, 512, 8 << 20);
-///     TilePyramid picture = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into) => {
-///         decode(tile, stage, into);
+///     TilePyramid picture = TilePyramid(store, 100000, 100000, jobs, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+///         decode(tile, stage, into, rowPitch);
 ///     });
 ///     // In each frame, before the render pass:
 ///     i64 count = picture.show(encoder, x, y, screenWidth, screenHeight, scale);
@@ -478,11 +488,14 @@ public class TilePyramid {
 	i64 missing = 0;
 	i64 lookups = 0;
 
-	/// Shows a picture of `width` by `height` pixels. `fill` writes the pixels of a tile, whose rows have no padding, in
-	/// one of three sizes: that of a tile of `store` for `FullRes`, half as wide and high for `MidRes`, and a quarter for
-	/// `LowRes`. It runs on several threads at a time, up to the limit of `group`. Texels beyond the edge of the picture aren't
-	/// shown. The caller closes `store` after the pyramid.
-	public TilePyramid(TileStore store, i64 width, i64 height, JobGroup group, @send Function<void(TileKey, TileLodState, MemoryRange<u8>)> fill, i64 lane = 0, i64 maxRequests = 32) {
+	/// Shows a picture of `width` by `height` pixels. `fill` writes the pixels of a tile to `into`, with rows that start
+	/// `rowPitch` bytes apart, in one of three sizes: that of a tile of `store` for `FullRes`, half as wide and high for
+	/// `MidRes`, and a quarter for `LowRes`. It runs on several threads at a time, up to the limit of `group`. Texels beyond
+	/// the edge of the picture aren't shown. The caller closes `store` after the pyramid.
+	///
+	/// `into` is memory that the GPU copies the tile from, so nothing is copied before. The CPU reads it very slowly on some
+	/// devices: a decoder that needs rows that it made before keeps them elsewhere. Only that call may write there.
+	public TilePyramid(TileStore store, i64 width, i64 height, JobGroup group, @send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fill, i64 lane = 0, i64 maxRequests = 32) {
 		i64 tileWidth = i64(store.texture.width);
 		i64 tileHeight = i64(store.texture.height);
 		if (width < 1 || height < 1 || (width - 1) / tileWidth > 65535 || (height - 1) / tileHeight > 65535) {
@@ -510,7 +523,9 @@ public class TilePyramid {
 		self.draws = MemoryRange.allocate<TileDraw>(slots);
 		self.mostWishes = maxRequests;
 		self.wishes = places;
-		self.cache.requests.pool.fillWith(fill, store.tileBytes(2), store.tileBytes(1), store.tileBytes(0));
+		store.makeRoomFor(maxRequests);
+		self.cache.requests.store = store;
+		self.cache.requests.pool.fillWith(fill);
 		self.cache.slots.keepsArrivals = true;
 	}
 
@@ -587,7 +602,7 @@ public class TilePyramid {
 		now.right = x + screenWidth / pixelScale;
 		now.bottom = y + screenHeight / pixelScale;
 		bool moves = self.follow(now, pixelScale);
-		if (!moves && !self.wantsMore && !self.cache.requests.hasArrivals()) {
+		if (!moves && !self.wantsMore && !self.cache.requests.hasArrivals() && !self.cache.requests.lostJobs) {
 			return self.drawsUsed;
 		}
 		// Each tile in view keeps one slot, its own or that of the coarser tile that is shown for it. There is one slot more

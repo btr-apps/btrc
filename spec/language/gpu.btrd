@@ -255,8 +255,8 @@ type Math32;
 @reducible("smoothstep(low, high, x)") @contextual("smoothstep") Vec4<f32> smoothstepByVec4F32(f32 low, f32 high, Vec4<f32> x) { @vec4(smoothstep(low, high, x.x), smoothstep(low, high, x.y), smoothstep(low, high, x.z), smoothstep(low, high, x.w)) }
 @reducible("reflect(v, normal)") @contextual("reflect") Vec4<f32> reflectVec4F32(Vec4<f32> v, Vec4<f32> normal) { v - normal * (2.0 * dot(v, normal)) }
 
-// Textures: pictures in the memory of the GPU. A texel is four numbers of type `T`. Reading one that isn't in the
-// texture isn't checked, like an index of a buffer. How exactly a filter weighs its texels is the GPU's own.
+// Textures: pictures in the memory of the GPU. A texel is four numbers of type `T`. Reading or writing one that isn't in
+// the texture isn't checked, like an index of a buffer. How exactly a filter weighs its texels is the GPU's own.
 
 /// A picture with rows and columns, and smaller copies of itself as its levels 1, 2 and so on.
 @is(gpuTexture, gpuParam)
@@ -270,6 +270,18 @@ type Texture2DArray<T : gpuTexel>;
 @is(gpuTexture, gpuParam)
 type Texture3D<T : gpuTexel>;
 
+/// The formats of a texture that a function writes: 8 bits for each number, from 0 to 1, or a float of 16 or 32 bits.
+@is(gpuFormat)
+type rgba8unorm;
+@is(gpuFormat)
+type rgba16float;
+@is(gpuFormat)
+type rgba32float;
+
+/// A picture that a compute function writes. The app passes a texture of the same format.
+@is(gpuTexture, gpuParam)
+type WriteTexture2D<F : gpuFormat>;
+
 /// How a texture is filtered and what is outside its edges. The app makes it.
 @is(gpuTexture, gpuParam)
 type Sampler;
@@ -280,6 +292,8 @@ GpuParameter gpuTexture2DParam<E : gpuTexel>(Type<Texture2D<E>> type, @declares 
 GpuParameter gpuTexture2DArrayParam<E : gpuTexel>(Type<Texture2DArray<E>> type, @declares Variable<Texture2DArray<E>> name);
 @irreducible("type name")
 GpuParameter gpuTexture3DParam<E : gpuTexel>(Type<Texture3D<E>> type, @declares Variable<Texture3D<E>> name);
+@irreducible("type name") @effect(gpuComputeOnly)
+GpuParameter gpuWriteTexture2DParam<F : gpuFormat>(Type<WriteTexture2D<F>> type, @declares Variable<WriteTexture2D<F>> name);
 @irreducible("type name")
 GpuParameter gpuSamplerParam(Type<Sampler> type, @declares Variable<Sampler> name);
 
@@ -290,6 +304,10 @@ Vec4<T> load2D<T : gpuTexel>(Texture2D<T> texture, Vec2<u32> at, u32 level);
 Vec4<T> load2DArray<T : gpuTexel>(Texture2DArray<T> texture, Vec2<u32> at, u32 layer, u32 level);
 @irreducible("load(texture, at, level)") @contextual("load")
 Vec4<T> load3D<T : gpuTexel>(Texture3D<T> texture, Vec3<u32> at, u32 level);
+
+/// Writes the texel at a column and a row.
+@irreducible("store(texture, at, color)") @contextual("store")
+void store2D<F : gpuFormat>(WriteTexture2D<F> texture, Vec2<u32> at, Vec4<f32> color);
 
 /// The filtered color at a place from 0 to 1 in each direction, from the level that suits the size on the screen.
 @irreducible("sample(texture, sampler, at)") @contextual("sample") @effect(gpuPixelOnly)
@@ -314,6 +332,8 @@ Vec2<u32> size2D<T : gpuTexel>(Texture2D<T> texture, u32 level);
 Vec2<u32> size2DArray<T : gpuTexel>(Texture2DArray<T> texture, u32 level);
 @irreducible("size(texture, level)") @contextual("size")
 Vec3<u32> size3D<T : gpuTexel>(Texture3D<T> texture, u32 level);
+@irreducible("size(texture)") @contextual("size")
+Vec2<u32> sizeWrite2D<F : gpuFormat>(WriteTexture2D<F> texture);
 /// How many layers a texture has.
 @irreducible("layers(texture)") @contextual("layers")
 u32 layers2DArray<T : gpuTexel>(Texture2DArray<T> texture);
