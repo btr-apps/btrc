@@ -266,16 +266,16 @@ irreducible producedDeclaration;
 irreducible producedMember;
 @emit("{signature}")
 irreducible producedSignature;
-@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
+@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed in {failed}\");\n}}")
 irreducible requiresDeclaration;
-@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
+@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed in {failed}\");\n}}")
 irreducible requiresMember;
-@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
+@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed in {failed}\");\n}}",
 	returnRef = "value__return",
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 irreducible ensuresDeclaration;
-@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
+@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed in {failed}\");\n}}",
 	returnRef = "value__return",
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")

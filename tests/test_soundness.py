@@ -417,7 +417,6 @@ class Soundness(Case):
 
     # Contracts
 
-    @unittest.expectedFailure  # it says "precondition failed" and nothing else
     def test_a_failed_contract_says_where_it_is(self):
         before = """
         class Box<T> {

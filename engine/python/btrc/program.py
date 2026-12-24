@@ -26,7 +26,7 @@ from .run import BuildError, describe
 from .stages import Stages
 from .store import digest
 
-LINE_MARKER = re.compile(r"[ \t]*\x00L(\d+)\x00")
+LINE_MARKER = re.compile(r"[ \t]*\x00L(\d+)\x00|\x00N(\d+)\x00")
 
 
 def order_section(items: list) -> list[str]:
@@ -150,9 +150,7 @@ class Program(Stages):
             [parsed] = yield [("parse", path)]
             return {"label": f"{module} instances", "path": None,
                     "diagnostics": self.format_diags(path, parsed, target_errs)}
-        if self.emit_lines:
-            [parsed] = yield [("parse", path)]
-            made = self.resolve_lines(path, parsed, [(rest[0], rest[1]) for rest in mine], made)
+        made = yield from self.resolve_lines(path, [(rest[0], rest[1]) for rest in mine], made)
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is None:
             return None
@@ -170,10 +168,12 @@ class Program(Stages):
         self.generated[file] = text
         return {"label": label, "path": file, "digest": digest(data)}
 
-    def resolve_lines(self, path: str, parsed: dict, decls: list[tuple[str, int]], made: list[dict]) -> list[dict]:
-        """Resolves declaration-relative `\x00L<tok>\x00` markers into target line directives."""
-        if not any("\x00L" in each["definition"] for each in made):
+    def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
+        """Resolves a declaration's own markers: `\x00L<tok>\x00` into the target's line directive, and
+        `\x00N<tok>\x00` into the number of the line that the token is on."""
+        if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
+        [parsed] = yield [("parse", path)]
         source = self.read(path)
         starts = lex(source, self.language.symbols).starts
         dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
@@ -182,15 +182,12 @@ class Program(Stages):
         resolved = []
         for (lbl, n), each in zip(decls, made):
             defn = each["definition"]
-            if "\x00L" not in defn:
-                resolved.append(each)
-                continue
             first, table = dmap.get((lbl, n), (0, None))
             def emit_line(m: re.Match) -> str:
-                tok = int(m.group(1))
+                tok = int(m[1] or m[2])
                 idx = first + (table[tok] if table and tok < len(table) else tok)
                 ln = location(source, starts[min(idx, len(starts) - 1)])[0]
-                return tpl.replace("{line}", str(ln))
+                return tpl.replace("{line}", str(ln)) if m[1] else str(ln)
             resolved.append({**each, "definition": LINE_MARKER.sub(emit_line, defn)})
         return resolved
 
@@ -257,14 +254,13 @@ class Program(Stages):
         for k in order:
             visit_dep(k)
         placed_made = [item for _, item in placed]
-        if self.emit_lines and placed:
+        if placed:
             by_path: dict[str, list[tuple[int, str, int, dict]]] = {}
             for idx, (k, item) in enumerate(placed):
                 by_path.setdefault(table["names"][k[0]], []).append((idx, k[1], k[2], item))
             for p_path, group in by_path.items():
-                [p_parsed] = yield [("parse", p_path)]
-                res_items = self.resolve_lines(p_path, p_parsed, [(lbl, n) for _, lbl, n, _ in group],
-                                               [item for *_, item in group])
+                res_items = yield from self.resolve_lines(p_path, [(lbl, n) for _, lbl, n, _ in group],
+                                                          [item for *_, item in group])
                 for (idx, *_), updated in zip(group, res_items):
                     placed_made[idx] = updated
         all_made = [*placed_made, *made]
@@ -313,9 +309,7 @@ class Program(Stages):
                     "E0102")}
         if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
-        if self.emit_lines:
-            [parsed] = yield [("parse", path)]
-            made = self.resolve_lines(path, parsed, [(lbl, n) for lbl, n, _ in declarations], made)
+        made = yield from self.resolve_lines(path, [(lbl, n) for lbl, n, _ in declarations], made)
         own_keys = {(module, label, n) for label, n, _ in declarations}
         if not self.compiles:
             text, diags, deferred = yield from self.bundled(module, made, own_keys)

@@ -345,6 +345,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
+    if feature.contract:
+        found.setdefault("contracts", []).append(node[2])
     return found
 
 

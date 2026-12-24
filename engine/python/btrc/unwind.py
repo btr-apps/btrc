@@ -178,6 +178,12 @@ class Control:
             self.hoisted.add(id(core))
         return ref, 0, ""
 
+    def failed(self, token: int) -> str:
+        """Which contract a check is of, in the source's words, and where that is, except in the lines
+        that other files get, which would change whenever the function moves."""
+        text = self.target.escape(f"{self.own['name']}: {self.own['contracts'][str(token)]}")
+        return text + f" ({self.own['module']}, line \x00N{token}\x00)" * self.placed
+
     def emit_contracts(self, contracts: list[Core], result_name: str | None = None) -> list[str]:
         """Emits @requires or @ensures check statements, binding @result locals when `result_name` is set."""
         lines: list[str] = []
@@ -189,7 +195,8 @@ class Control:
                     if p.has("result") and p.takes == "Variable" and v is not None:
                         v.emitted = result_name
             self.statements.append(([], []))
-            text = emit.named["check"].fill(lambda s: self.slot(contract, s)[0])
+            text = emit.named["check"].fill(
+                lambda s: self.failed(contract.word.token) if s.name == "failed" else self.slot(contract, s)[0])
             before, after = self.statements.pop()
             lines.append("\n".join([*before, text, *after]))
         return lines

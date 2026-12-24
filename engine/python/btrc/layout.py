@@ -398,7 +398,7 @@ def slot_value(writer, core: Core, slot) -> str | None:
         return None
     if name == "initStart":
         e = writer.target.emit(core, writer.types).named
-        return "" if writer.memberwise or "initStart" not in e else e["initStart"].fill(
+        return "" if writer.own.get("memberwise") or "initStart" not in e else e["initStart"].fill(
             lambda s: writer.slot(core, s)[0])
     if name in ("align", "stride", "tailPad", "tailPadDecl"):
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)

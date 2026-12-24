@@ -43,6 +43,13 @@ class Tokens:
     def text(self, index: int) -> str:
         return self.source[self.starts[index]:self.ends[index]]
 
+    def bracketed(self, index: int) -> str:
+        """The text in the brackets after a token, on one line."""
+        last = index + 1
+        while (depth := sum((each in "([{") - (each in ")]}") for each in map(self.text, range(index + 1, last + 1)))):
+            last += 1
+        return " ".join(self.source[self.ends[index + 1]:self.starts[last]].split())
+
     def quoted(self, index: int) -> str:
         """A token as an error message quotes it."""
         return "the end of the file" if self.kinds[index] == END else f"'{self.text(index)}'"
