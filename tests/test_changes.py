@@ -18,6 +18,7 @@ from pathlib import Path
 
 from btrc.build import build
 from test_language import Case
+from manifests import manifest
 
 HOLDER = """
 class Holder {
@@ -132,7 +133,7 @@ class Changes(Case):
             package = Path(folder) / "Inside"
             package.mkdir()
             core = os.path.relpath(Path(__file__).resolve().parents[1] / "stdlib" / "Core", package.resolve())
-            (package / "package.btrd").write_text(f'package Inside;\n@path("{core}")\ndependency Library.Core;\n')
+            files["btrc.toml"] = files.get("btrc.toml", "") + "\n" + manifest("Inside", folders={"Library.Core": core})
             for name, text in {"Main.btrc": code, **files}.items():
                 (package / name).write_text(text)
             result = build(package, self.store, jobs=2)

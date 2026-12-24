@@ -25,12 +25,13 @@ from test_structs import _build_and_run, _check_error
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build as run_build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _gpu_pkg(tmp: Path, name: str, src: str) -> tuple[Path, Path]:
     pkg = tmp / name
     pkg.mkdir()
-    (pkg / "package.btrd").write_text(f"package {name};\n")
+    (pkg / "btrc.toml").write_text(manifest(name))
     (pkg / "Kernels.btrc").write_text(src)
     return pkg, tmp / f"store_{name}"
 

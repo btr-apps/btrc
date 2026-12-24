@@ -29,7 +29,7 @@ type Map<K, V>;
 @prelude(Library.Core.Runtime.Runtime)
 type Runtime;
 
-/// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
+/// The UTF-8 bytes of a string in static storage. Only a package with `native = true` and the language's
 /// own reducible features can use it.
 @irreducible("@bytes(text)")
 Address<u8> stringBytes(String text);

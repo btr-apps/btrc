@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 PLACES = """
 /// It could be in a cycle, so the collector looks at it after each release.
@@ -126,7 +127,7 @@ class DestructorsInside(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / "Inside"
             program.mkdir()
-            (program / "package.btrd").write_text("package Inside;\ndependency Library.Core;\ndependency Library.Audio;\n")
+            (program / "btrc.toml").write_text(manifest("Inside", "Library.Core", "Library.Audio"))
             (program / "Main.btrc").write_text(f"{IMPORTS}{PLACES}{SOUND}{code}")
             result = build(program, Path(folder) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])

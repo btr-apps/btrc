@@ -1,7 +1,7 @@
 //! Compiler-generated safe foreign SDK binding bridge (`@extern`) and declarative surface templates.
 //!
 //! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123`
-//! in hand-written code, even in `@native` packages). `surface` declarations supply the btrc source
+//! in hand-written code, even in a package with `native = true`). `surface` declarations supply the btrc source
 //! templates used by the binding generator so Python contains no btrc syntax or type names.
 
 /// Platform failure error carrying the failing operation name and status code, supplied by the prelude.

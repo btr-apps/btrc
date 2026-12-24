@@ -27,6 +27,7 @@ import test_gpu_math as shared
 from dxil_container import Element, verify_dxil, word
 from test_build import ROOT
 from test_gpu import bitstream, build, find_oracle, in_sandbox, verify_dxil_files
+from manifests import manifest
 
 PIXELS = 256  # of a picture of 16 by 16
 TABLES = {"products": shared.PRODUCTS, "small": {**shared.SMALL, **shared.WHOLE}, "functions": shared.SHARED}
@@ -39,7 +40,7 @@ def compiled(folder: Path, source: str, target: str = "dxil"):
     package.mkdir(exist_ok=True)
     if not (folder / "Core").exists():
         shutil.copytree(ROOT / "stdlib" / "Core", folder / "Core", ignore=shutil.ignore_patterns("build"))
-    (package / "package.btrd").write_text('package Shaders;\n@path("../Core")\ndependency Library.Core;\n')
+    (package / "btrc.toml").write_text(manifest("Shaders", folders={"Library.Core": "../Core"}))
     (package / "Kernels.btrc").write_text(source)
     return build(package, folder / "store", target=target)
 
@@ -48,8 +49,7 @@ def on_the_cpu(folder: Path) -> dict[str, bytes]:
     """The bytes of every input, and of every output that the CPU computes."""
     program = folder / "Hello"
     program.mkdir()
-    (program / "package.btrd").write_text('package Hello;\n@path("../Core")\ndependency Library.Core;\n'
-                                          '@path("../Shaders")\ndependency Shaders;\n')
+    (program / "btrc.toml").write_text(manifest("Hello", folders={"Library.Core": "../Core", "Shaders": "../Shaders"}))
     (program / "Program.btrc").write_text(shaders.driver())
     result = build(program, folder / "store")
     assert not result.diagnostics, result.diagnostics

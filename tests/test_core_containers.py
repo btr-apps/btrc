@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 # `end` runs when the last reference to the item goes, with the item's number. A `@realtime` method leaves the
 # destructor of a candidate for the cycle collector to its next collection. After a collection nothing is a candidate.
@@ -67,7 +68,7 @@ class Containers(unittest.TestCase):
             script.chmod(0o755)
             package = Path(folder) / "Lists"
             package.mkdir()
-            (package / "package.btrd").write_text("package Lists;\ndependency Library.Core;\n")
+            (package / "btrc.toml").write_text(manifest("Lists", "Library.Core"))
             names = "".join(f"import Library.Core.{name};\n" for name in imports.split())
             (package / "Main.btrc").write_text(f"{names}{ITEM}{code}")
             with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):

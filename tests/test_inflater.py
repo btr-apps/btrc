@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 PROGRAM = """
 import Library.Core.Bytes.{Bytes, CRC32};
@@ -167,7 +168,7 @@ class Streams(unittest.TestCase):
         cls.folder = Path(folder.name)
         package = cls.folder / "Streams"
         package.mkdir()
-        (package / "package.btrd").write_text("package Streams;\ndependency Library.Core;\ndependency Library.System;\n")
+        (package / "btrc.toml").write_text(manifest("Streams", "Library.Core", "Library.System"))
         (package / "Main.btrc").write_text(PROGRAM)
         result = build(package, cls.folder / "store", jobs=2)
         if result.diagnostics:

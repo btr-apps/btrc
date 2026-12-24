@@ -13,6 +13,7 @@ from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
 from btrc import effect_graph
+from manifests import manifest
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -68,9 +69,9 @@ class Soundness(Case):
 
     def program(self, lines: tuple, before: str, corpus: str, modules: dict):
         workspace = super().program(lines, before, corpus, modules)
-        if "@hashWith" in before:  # only a @native package can use it
-            package = workspace.package / "package.btrd"
-            package.write_text("@native " + package.read_text())
+        if "@hashWith" in before:  # only a package with `native = true` can use it
+            package = workspace.package / "btrc.toml"
+            package.write_text(package.read_text().replace("[package]\n", "[package]\nnative = true\n"))
         return workspace
 
     def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
@@ -848,11 +849,11 @@ class Soundness(Case):
             public override f64 size() { Loud.calls += 1; Console.print("size"); return 2.0; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       Base="public class Base { public Base() {} public f64 size() { return 1.0; } }",
                       User="import Bases.Base;\n@ui public f64 draw(Base base) { return base.size(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
@@ -868,11 +869,11 @@ class Soundness(Case):
             public i64 ask() { Loud.calls += 1; return 2; }
         }
         """, "Gallery", {})
-        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+        workspace.add("Bases", manifest("Bases", folders={"Library.Core": "../Core"}),
                       IAsked="public interface IAsked { i64 ask(); }",
                       User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
-        declared = workspace.package / "package.btrd"
-        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        declared = workspace.package / "btrc.toml"
+        declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(1, len(found), found)
         self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
@@ -1021,7 +1022,7 @@ class AStore(unittest.TestCase):
 
     def test_two_checkouts_of_the_compiler_build_the_same_package(self):
         workspace = Workspace(self)
-        (workspace.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
+        (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
         for name in ("one", "two", "one"):
             checkout = workspace.root / name
             if not checkout.exists():
@@ -1038,10 +1039,9 @@ class AStore(unittest.TestCase):
     def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
         workspace = Workspace(self)
         for name, number in (("first", 1), ("second", 2)):
-            workspace.add(name, "package Library.Number;\n", Number=f"public i64 number() {{ return {number}; }}\n")
-        (workspace.package / "package.btrd").write_text(
-            'package Hello;\n\n@path("../Core")\ndependency Library.Core;\n\n@path("../link")\n'
-            "dependency Library.Number;\n")
+            workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
+        (workspace.package / "btrc.toml").write_text(
+            manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
         workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
         for name, number in (("first", "1"), ("second", "2")):
             (workspace.root / "link").unlink(missing_ok=True)
