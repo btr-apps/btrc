@@ -272,6 +272,11 @@ class Target:
         else:
             self.emits = {name: self.templates(*spec) for name, spec in raw_emits.items()}
             self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
+            # A function that the target supplies is compiled when a program first calls it. Its words are reserved from
+            # the start, so that the name of a variable doesn't depend on which was called before.
+            for emit in (each for written in self.natives.values() for one in written for each in one.all("emit")):
+                for text in (emit.text(), *emit.named.values()):
+                    Template(text, self)
         active_cores = {n: cores[n] for n in raw_emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
 
