@@ -828,8 +828,6 @@ class Soundness(Case):
 class AStore(unittest.TestCase):
     """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
 
-    # Today the second one ends with a Python traceback: `ValueError: list.index(x): x not in list`.
-    @unittest.expectedFailure
     def test_two_checkouts_of_the_compiler_build_the_same_package(self):
         workspace = Workspace(self)
         (workspace.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
@@ -846,8 +844,6 @@ class AStore(unittest.TestCase):
                                  capture_output=True, text=True)
             self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
 
-    # Today the package that the link named before is built.
-    @unittest.expectedFailure
     def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
         workspace = Workspace(self)
         for name, number in (("first", 1), ("second", 2)):
@@ -862,8 +858,6 @@ class AStore(unittest.TestCase):
             result = workspace.build()
             self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
 
-    # Today a build ends with a Python traceback, or finds the damaged entries again in every build.
-    @unittest.expectedFailure
     def test_a_damaged_store_is_read_as_if_it_were_empty(self):
         workspace = Workspace(self)
         first = workspace.build()
