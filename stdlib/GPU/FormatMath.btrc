@@ -232,11 +232,34 @@ struct TextureRegion {
 	}
 }
 
-/// Checks that `count` bytes from `offset` lie inside a buffer of `length` bytes.
-void requireByteRange(i64 offset, i64 count, i64 length) {
-	if (offset < 0 || count < 0 || offset > length || count > length - offset) {
+/// Whether the elements from 0 to `last` fit in `length` bytes: element 0 is at `offset`, each other one `stride` bytes
+/// after the one before, and each has `reach` bytes. No sizes make the arithmetic overflow.
+@realtime bool elementsFit(i64 offset, i64 last, i64 stride, i64 reach, i64 length) {
+	if (offset < 0 || last < 0 || stride < 0 || reach < 0 || offset > length || reach > length - offset) {
+		return false;
+	}
+	i64? span = checkedProduct(last, stride);
+	return span != null && span <= length - offset - reach;
+}
+
+/// Throws unless the elements from 0 to `last` fit, as in `elementsFit`.
+void requireElements(i64 offset, i64 last, i64 stride, i64 reach, i64 length) {
+	if (!elementsFit(offset, last, stride, reach, length)) {
 		throw IndexError(offset, length);
 	}
+}
+
+/// Checks that `count` bytes from `offset` lie inside a buffer of `length` bytes.
+void requireByteRange(i64 offset, i64 count, i64 length) {
+	requireElements(offset, 0, 0, count, length);
+}
+
+/// The product of two numbers of at least 0, or null if it doesn't fit.
+@inline @realtime i64? checkedProduct(i64 a, i64 b) {
+	if (((a | b) >> 31) != 0 && a > 0 && b > I64_MAX / a) {
+		return null;
+	}
+	return a * b;
 }
 
 // The bits of a D24PlusStencil8 texel that hold its depth, below the 8 bits of its stencil value.

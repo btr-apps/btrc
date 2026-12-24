@@ -289,7 +289,7 @@ void main() {
 		try {
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool scOk = false;
-			if (f1 != null && f1.width == 16 && f1.height == 16 && f1.textureId > 0) {
+			if (f1 != null && f1.width == 16 && f1.height == 16 && !f1.textureId.isNone) {
 				bool badFenceKept = false;
 				try { sc.present(f1, 0, 2000000); } catch (InvalidArgumentError e) { badFenceKept = f1.isAcquired; }
 				bool badTimeKept = false;
@@ -303,7 +303,7 @@ void main() {
 				sc.resize(32, 24);
 				SwapchainFrame? f2 = sc.acquireNextDrawable(tk, 10000000);
 				if (f2 != null && f2.width == 32 && f2.height == 24) {
-					sc.present(f2, tk + 1, 14000000);
+					sc.present(f2, dev.queue.submit(dev.createCommandEncoder().finish()), 14000000);
 					scOk = badFenceKept && badTimeKept && badResizeKept && sc.width == 32 && sc.height == 24;
 				}
 			}
@@ -435,7 +435,7 @@ void main() {{
 		try {{
 			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
 			bool frame1Ok = false;
-			if (f1 != null && f1.width == 64 && f1.height == 48 && f1.textureId > 0) {{
+			if (f1 != null && f1.width == 64 && f1.height == 48 && !f1.textureId.isNone) {{
 				bool badFenceKept = false;
 				try {{ sc.present(f1, 0, 2000000); }} catch (InvalidArgumentError e) {{ badFenceKept = f1.isAcquired; }}
 				GpuBuffer rb = metalDev.createBuffer(256, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);

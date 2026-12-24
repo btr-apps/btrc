@@ -243,6 +243,11 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 
+GpuTextureId closedTexture() {
+	GpuDevice dev = GpuDevice.createSoftware();
+	try { GpuTexture t = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try { return t.id; } finally { t.close(); } } finally { dev.close(); }
+}
+
 void main() {
 	GpuBufferId b1 = GpuBufferId();
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
@@ -261,8 +266,9 @@ void main() {
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	bad.beginRenderPass(GpuTextureId());
-	try { bad.beginRenderPass(GpuTextureId()); encErrs = false; } catch (StateError e) {}
+	try { bad.beginRenderPass(GpuTextureId()); encErrs = false; } catch (InvalidArgumentError e) {}
+	bad.beginRenderPass(closedTexture());
+	try { bad.beginRenderPass(closedTexture()); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
 	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}
@@ -391,7 +397,7 @@ void main() {
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
 					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
-						&& dev.queue.fence.waitFor(3, I64_MAX)
+						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
 						&& dev.executedDraws == 2 && dev.executedDispatches == 1

@@ -1,0 +1,30 @@
+//! Features: what some devices can do and others can't.
+//!
+//! A program asks `GpuDevice.features` before it relies on one of these. The device refuses what it lacks with an
+//! `InvalidArgumentError` when the pipeline, the texture or the command buffer is checked, before a driver sees it.
+
+/// What a device can do beyond what every device can.
+public struct GpuFeatures {
+	/// Render passes, textures and samplers. A device without them only computes.
+	public bool graphics = true;
+	/// `GpuCommandEncoder.generateMipmaps`.
+	public bool mipmaps = true;
+	/// `setStencilReference` with another value for the back than for the front.
+	public bool stencilReferencePerFace = true;
+	/// A texture with several samples and several layers that a shader samples.
+	public bool sampledMultisampledArrays = true;
+	/// Values for a shader's `@specialize` constants when the pipeline is made.
+	public bool specializationConstants = true;
+	/// A limit for the depth bias, other than 0.
+	public bool depthBiasClamp = true;
+	/// Color targets of one pipeline that blend differently, or write other channels.
+	public bool independentBlend = true;
+	/// A vertex shader that writes to a storage buffer or a storage texture.
+	public bool vertexStorageWrites = true;
+	/// A pixel shader that writes to a storage buffer or a storage texture.
+	public bool pixelStorageWrites = true;
+	/// How many instances can share one element of a vertex buffer: the largest `stepRate`.
+	public i32 maxStepRate = 0x7FFFFFFF;
+
+	@inline @noThrow GpuFeatures() {}
+}

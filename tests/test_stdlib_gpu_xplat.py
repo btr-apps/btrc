@@ -622,8 +622,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
-            "no software shader is registered as 'nowhere'",
-            "no software shader is registered as 'novert'",
+            "no shader is registered as 'nowhere'",
+            "no shader is registered as 'novert'",
             "0 dispatches, 0 draws",
         ])
 
