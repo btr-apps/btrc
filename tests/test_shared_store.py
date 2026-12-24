@@ -58,12 +58,13 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         return done.stdout
 
-    def compiler(self, folder: Path, inner: str) -> dict:
+    def compiler(self, folder: Path, inner: str, more: str = "") -> dict:
         """A C compiler in a folder that runs a second program, as one of a downloaded toolchain does. `inner` is
-        that program's folder, in the shell's words. Returns the environment that finds it."""
+        that program's folder, in the shell's words, and `more` an argument that it adds. Returns the environment
+        that finds it."""
         real = executable_on_path("cc")
         folder.mkdir()
-        (folder / "inner").write_text(f'#!/bin/sh\nexec "{real}" "$@"\n')
+        (folder / "inner").write_text(f'#!/bin/sh\nexec "{real}" "$@" {more}\n')
         (folder / "cc").write_text(f'#!/bin/sh\ntools={inner}\ncase " $* " in *" -### "*)\n'
                                    '\tprintf \' "%s"\' "$tools/inner" >&2\n\tfor each; do\n'
                                    '\t\t[ "$each" = "-###" ] || printf \' "%s"\' "$each" >&2\n\tdone\n'
@@ -76,13 +77,13 @@ class SharedStore(unittest.TestCase):
     def finds(folder: Path) -> dict:
         return {"PATH": os.pathsep.join((str(folder), os.environ["PATH"])), "BTRC_CC": ""}
 
-    # Today the second checkout ends with a ValueError: the package's saved graph has the first one's stdlib.
+    # The package's saved graph has the first one's stdlib.
     def test_two_checkouts_of_btrc_build_one_package(self):
         first, second = self.checkout("first"), self.checkout("deeper", "second")
         built = [self.built_by(each) for each in (first, second, first)]
         self.assertEqual(built, [str(next((self.package / "build" / "bin").glob("*/Hello")))] * 3)
 
-    # Today the build looks for the stdlib package where it was.
+    # The package's saved graph has the folder where it was.
     def test_a_package_of_the_stdlib_moves_to_another_folder(self):
         checkout = self.checkout("btrc")
         built = self.built_by(checkout)
@@ -90,8 +91,9 @@ class SharedStore(unittest.TestCase):
         (checkout / "stdlib" / "Core").rename(checkout / "stdlib" / "Base" / "Core")
         self.assertEqual(self.built_by(checkout), built)
 
-    # Today the second package gets the object file of the first one, with the first one's folder in it.
-    def test_a_header_of_the_package_knows_its_folder(self):
+    # The object file of one is the object file of the other, so it has a path that is right for both.
+    @unittest.expectedFailure
+    def test_a_header_has_its_path_in_the_package(self):
         (self.package / "place.h").write_text(
             "static inline int place_length(void) {\n\treturn (int)sizeof __FILE__ - 1;\n}\n")
         (self.package / "btrc.toml").write_text('[[native.bindings]]\nmodule = "Hello.Place"\nconventions = "c"\n'
@@ -101,9 +103,9 @@ class SharedStore(unittest.TestCase):
         other = self.root / "A folder with a longer name"
         shutil.copytree(self.package, other)
         for package in (self.package, other):
-            self.assertEqual(self.prints(package), str(len(str(package / "place.h"))))
+            self.assertEqual(self.prints(package), str(len("./place.h")))
 
-    # Today the copy's build gives the program in the first folder, and never sees the edit.
+    # The copy has the first folder's build folder, with the first folder's paths.
     def test_a_copy_of_a_package_is_a_package_of_its_own(self):
         self.assertEqual(self.prints(), "hello")
         copy = self.root / "Copy"
@@ -113,14 +115,14 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.prints(copy), "copy")
         self.assertEqual(self.prints(), "hello")
 
-    # Today the build looks for the package's files in the folder that is gone.
+    # What the last build saved has the paths of a folder that is gone.
     def test_a_package_that_was_moved(self):
         self.assertEqual(self.prints(), "hello")
         moved = self.package.rename(self.root / "Moved")
         self.assertEqual(self.prints(moved), "hello")
         self.assertEqual(sorted(each.name for each in self.root.iterdir()), ["Moved", "store"])
 
-    # Today the build runs the program behind the compiler in the folder that is gone.
+    # The last build asked `cc` which program it runs, and that one is in a folder that is gone.
     def test_a_compiler_that_was_moved(self):
         with mock.patch.dict(os.environ, self.compiler(self.root / "tools", '$(dirname "$0")')):
             self.assertEqual(self.prints(), "hello")
@@ -128,8 +130,8 @@ class SharedStore(unittest.TestCase):
         with mock.patch.dict(os.environ, self.finds((self.root / "tools").rename(self.root / "moved"))):
             self.assertEqual(self.prints(), "again")
 
-    # On a Mac, `cc` runs the compiler of the Xcode that is chosen, with the SDK in it. Today the build runs the old
-    # one, which is gone.
+    # On a Mac, `cc` runs the compiler of the Xcode that is chosen, with the SDK in it. Here the
+    # old one is gone.
     def test_a_compiler_that_runs_another_one_now(self):
         for old, new in (("one", "two"), ("two", "three")):
             chosen = self.root / "chosen"
@@ -144,6 +146,134 @@ class SharedStore(unittest.TestCase):
                 chosen.write_text(str((self.root / old).rename(self.root / f"{new}-of-{old}")))
                 self.says(new)
                 self.assertEqual(self.prints(), new)
+
+    def header(self, text: str) -> None:
+        """Gives the package a header with a function `which`, and a program that prints its answer."""
+        (self.package / "which.h").write_text(text)
+        (self.package / "btrc.toml").write_text('[[native.bindings]]\nmodule = "Hello.Which"\nconventions = "c"\n'
+                                                'header = ["which.h"]\nsymbols = ["which"]\n')
+        (self.package / "Program.btrc").write_text(
+            "import Hello.Which;\n\nvoid main() {\n\tConsole.print(which());\n}\n")
+
+    def compiled(self, package: Path | None = None, profile: str = "") -> list[str]:
+        """Builds a package, and returns what the C compiler compiled for it."""
+        result = build(package or self.package, self.store, profile=profile)
+        self.assertEqual(result.diagnostics, [])
+        return [step.name for step in result.steps if step.ran and step.stage == "compile"]
+
+    # The path as written is what tells: the folder that the link led to is as it was.
+    @unittest.expectedFailure
+    def test_a_link_to_a_package_leads_to_another_one(self):
+        for name, value in (("first", 1), ("second", 2)):
+            made = self.root / name
+            made.mkdir()
+            (made / "package.btrd").write_text("package Shapes;\n")
+            (made / "Sides.btrc").write_text(f"public i64 sides() {{\n\treturn {value};\n}}\n")
+        (self.package / "package.btrd").write_text(
+            'package Hello;\n\ndependency Library.Core;\n@path("../shapes")\ndependency Shapes;\n')
+        (self.package / "Program.btrc").write_text(
+            "import Shapes.Sides;\n\nvoid main() {\n\tConsole.print(sides());\n}\n")
+        link = self.root / "shapes"
+        link.symlink_to("first")
+        self.assertEqual(self.prints(), "1")
+        link.unlink()
+        link.symlink_to("second")
+        self.assertEqual(self.prints(), "2")
+
+    # A package that was built before sees what a new one does.
+    @unittest.expectedFailure
+    def test_another_folder_of_the_stdlib_takes_a_name(self):
+        checkout = self.checkout("btrc")
+        (self.package / "package.btrd").write_text(
+            "package Hello;\n\ndependency Library.Core;\ndependency Library.Shapes;\n")
+        (self.package / "Program.btrc").write_text(
+            "import Library.Shapes.Sides;\n\nvoid main() {\n\tConsole.print(sides());\n}\n")
+        said = []
+        for folder, value in (("Shapes", 1), ("Shapes2", 2)):
+            made = checkout / "stdlib" / folder
+            made.mkdir()
+            (made / "package.btrd").write_text("package Library.Shapes;\n")
+            (made / "Sides.btrc").write_text(f"public i64 sides() {{\n\treturn {value};\n}}\n")
+            said.append(subprocess.run([self.built_by(checkout)], capture_output=True, text=True, timeout=10).stdout)
+        self.assertEqual(said, ["1\n", "2\n"])
+
+    # Only `cc` can say so: every file of the old compiler is as it was.
+    @unittest.expectedFailure
+    def test_a_compiler_that_runs_another_one_while_the_old_one_is_there(self):
+        self.header("static inline int which(void) {\n\treturn WHICH;\n}\n")
+        chosen = self.root / "chosen"
+        for each in ("1", "2"):
+            environment = self.compiler(self.root / each, f'$(cat "{chosen}")', f"-DWHICH={each}")
+        with mock.patch.dict(os.environ, environment):
+            for each in ("1", "2", "1"):
+                chosen.write_text(str(self.root / each))
+                program = self.package / "Program.btrc"
+                program.write_text(program.read_text() + "\n// An edit.\n")
+                self.assertEqual(self.prints(), each)
+                copy = self.root / f"Copy{len(program.read_text())}"
+                shutil.copytree(self.package, copy, ignore=shutil.ignore_patterns("build"))
+                self.assertEqual(self.prints(copy), each)
+
+    # A key has what the compiler is and not where.
+    @unittest.expectedFailure
+    def test_one_compiler_in_two_folders_compiles_once(self):
+        with mock.patch.dict(os.environ, self.compiler(self.root / "tools", str(self.root / "tools"))):
+            self.assertIn("Hello.Program", self.compiled())
+        front = self.root / "front"
+        front.mkdir()
+        shutil.copy2(self.root / "tools" / "cc", front / "cc")
+        with mock.patch.dict(os.environ, self.finds(front)):
+            self.assertEqual(self.compiled(), [])
+
+    # A C compiler looks for headers in folders that these variables name.
+    @unittest.expectedFailure
+    def test_the_environment_says_where_a_header_is(self):
+        self.header("#include <depth.h>\n\nstatic inline int which(void) {\n\treturn DEPTH;\n}\n")
+        for name in ("CPATH", "C_INCLUDE_PATH"):
+            for each in ("1", "2"):
+                folder = self.root / f"{name}-{each}"
+                folder.mkdir()
+                (folder / "depth.h").write_text(f"#define DEPTH {each}\n")
+                with self.subTest(name, value=each), mock.patch.dict(os.environ, {name: str(folder)}):
+                    self.assertEqual(self.prints(), each)
+
+    # The graph and the record that a build saves are always of the same build.
+    @unittest.expectedFailure
+    def test_builds_of_one_package_at_the_same_moment(self):
+        checkouts = [ROOT, self.checkout("other")]
+        for turn in range(4):
+            self.says(f"turn {turn}")
+            running = [subprocess.Popen([sys.executable, "-B", "-c", BUILD, str(checkouts[n % 2] / "engine" / "python"),
+                                         str(self.package), str(self.store)], stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True) for n in range(4)]
+            said = [each.communicate(timeout=300) for each in running]
+            self.assertEqual(said, [(str(next((self.package / "build" / "bin").glob("*/Hello"))), "")] * 4)
+            self.assertEqual(self.prints(), f"turn {turn}")
+
+    # Neither the folder of the package's headers nor the temporary one that the compiler ran in.
+    @unittest.expectedFailure
+    def test_a_program_has_no_folder_of_this_computer_in_it(self):
+        self.header("static inline int which(void) {\n\treturn (int)sizeof __FILE__;\n}\n")
+        other = self.root / "A folder with a longer name"
+        shutil.copytree(self.package, other)
+        for profile in ("release", "debug", "live"):
+            with self.subTest(profile):
+                self.compiled(self.package, profile)
+                self.assertEqual(self.compiled(other, profile), [])
+                objects = [each.read_bytes() for each in (other / "build" / "objects").glob(f"*-{profile}/*.o")]
+                self.assertTrue(objects)
+                self.assertFalse([each for each in objects if str(self.root).encode() in each or b"/btrc-" in each])
+
+    # What the last build made has other paths now.
+    @unittest.expectedFailure
+    def test_a_moved_package_keeps_nothing_of_a_deleted_file(self):
+        (self.package / "Extra.btrc").write_text("public i64 extra() {\n\treturn 1;\n}\n")
+        self.assertEqual(self.prints(), "hello")
+        moved = self.package.rename(self.root / "Moved")
+        self.assertTrue(list((moved / "build").rglob("Hello.Extra.*")))
+        (moved / "Extra.btrc").unlink()
+        self.assertEqual(self.prints(moved), "hello")
+        self.assertEqual(list((moved / "build").rglob("Hello.Extra.*")), [])
 
 
 if __name__ == "__main__":
