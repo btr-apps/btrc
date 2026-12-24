@@ -187,6 +187,13 @@ class Effects(Case):
             before="interface IFast { @realtime i64 f(); }\n"
                    "class Slow implements IFast { public i64 f() { return 1; } }\n\n",
             corpus="Gallery")
+        # E0137: what forbids the same as @realtime isn't realtime code.
+        self.reports(
+            "Program.btrc:2:7: error E0137: 'f' must be '@realtime', as in 'IFast'",
+            "Console.print(i64(1));",
+            before="interface IFast { @realtime i64 f(); }\n"
+                   "class Slow implements IFast { @noThrow @alloc(none) @ui public i64 f() { return 1; } }\n\n",
+            corpus="Gallery")
         self.reports(
             "Program.btrc:3:7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'",
             "Console.print(i64(1));",

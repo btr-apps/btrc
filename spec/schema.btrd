@@ -841,7 +841,7 @@ annotation escape;
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
 ///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
-///   the call for what the effects of an `@inline` function write, since that writes none of it itself).
+///   the call for what the effects of the function write, and those of the type that the value is given to).
 /// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is

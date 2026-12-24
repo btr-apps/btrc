@@ -191,6 +191,16 @@ class RealtimeRelease(CycleCase):
                     "for (i64 n = 0; n < last.length; n += 1) { last.put(n, 1); }",
                     'Console.print(f"direct {e.gone}{f.gone}{g.gone}{h.gone}");', before=BEFORE + OPERATORS)
 
+    def test_a_function_that_realtime_code_is_given_ends_nothing(self):
+        self.prints(["given 000", "ordinary 1"],
+                    "Counter a = Counter();", "More first = More(a);", "render(first.alike);",
+                    "Counter b = Counter();", "More second = More(b);",
+                    "@realtime Function<void()>? may = second.alike;", "if (may != null) { may(); }",
+                    "Counter c = Counter();", "More third = More(c);", "var value = third.alike;", "render(value);",
+                    'Console.print(f"given {a.gone}{b.gone}{c.gone}");',
+                    "Counter d = Counter();", "More fourth = More(d);", "Function<void()>? any = fourth.alike;",
+                    "if (any != null) { any(); }", 'Console.print(f"ordinary {d.gone}");', before=BEFORE + WAYS)
+
 
 if __name__ == "__main__":
     unittest.main()

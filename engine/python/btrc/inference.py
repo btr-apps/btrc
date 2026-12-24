@@ -113,6 +113,18 @@ class Wider(Exception):
         self.name, self.type = name, type
 
 
+def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
+    """Wraps `core` in an ordered list of `@coercion` conversion features."""
+    made = core
+    for feat, types in conversion:
+        made = Core(feat, [made], core.word)
+        made.types = types
+        made.type = made.resolve(feat.result)[1]
+        if core.closure is not None and qualifiers(made.type)[1] == qualifiers(core.type)[1]:
+            core.closure["given"] = made.type  # the type with fewer restrictions that a function value is given to
+    return made
+
+
 class Inference:
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
@@ -329,7 +341,7 @@ class Inference:
         """Puts each expression that the overload converts inside its @coercion features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            made = value.values[0] if conversion is None else self.closures.wrap_implicit(value, conversion)
+            made = value.values[0] if conversion is None else wrap_implicit(value, conversion)
             core.values = [made if each is value else [made if one is value else one for one in each]
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()

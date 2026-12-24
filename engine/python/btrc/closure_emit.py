@@ -177,7 +177,9 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
 
     if core.feature.callable in ("reference", "bound"):
         promises = releases.called(core).get("promises", ())
-        extra = dict(zip(("before", "after"), hooks(writer, lambda each: each.name in promises).values()))
+        asked = writer.types[core.closure.get("given", core.type)].forbids
+        extra = dict(zip(("before", "after"),
+                         hooks(writer, lambda each: each.name in promises or {*each.forbids} <= asked).values()))
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
     body_core = next(v for p, v in zip(core.feature.parameters, core.values) if p.has("body"))
