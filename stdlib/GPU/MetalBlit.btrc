@@ -1,5 +1,4 @@
-//! MetalBlit: preallocated pure-btrc `NSInvocation` bridges, scratch argument slots, and
-//! `CAMetalLayer` / `CATransaction` / `CGColorSpace` helpers.
+//! MetalBlit: calls of Objective-C that no header tells the binder, and the settings of a `CAMetalLayer`.
 
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Text.UTF8;
@@ -10,75 +9,29 @@ import Library.GPU.RawMetal;
 import Library.GPU.RawMetalCA;
 
 const i64 MTL_U64_BYTES = 8;
-const i64 MTL_CGSIZE_STRUCT_BYTES = 16;
 const u32 CF_STRING_ENCODING_UTF8 = 0x08000100;
 const u64 MTL_PIXEL_FORMAT_RGBA16_FLOAT = 115;
 const i64 OBJC_ARG_SELF = 0;
 const i64 OBJC_ARG_0 = 2;
 
-/// Preallocated pure-btrc `NSInvocation` bridge for `CAMetalLayer` and for methods that not every GPU or system has,
-/// with zero per-call heap allocations.
+/// Calls methods by their names, for those that not every GPU or system has.
 class MetalInvocationBridge {
 	NSInvocation selfInv;
 	NSInvocation releaseInv;
-	NSInvocation drawableSizeInv;
-	NSInvocation setObjInv;
-	NSInvocation setPtrInv;
-	NSInvocation setU64Inv;
-	NSInvocation setBoolInv;
 	NSString keyNew;
-	NSString keyNextDrawable;
-	NSString keyTexture;
-	ObjcSel selSetDevice;
-	ObjcSel selSetPixelFormat;
-	ObjcSel selSetFramebufferOnly;
-	ObjcSel selSetMaxDrawables;
-	ObjcSel selSetAllowsTimeout;
-	ObjcSel selSetDisplaySync;
-	ObjcSel selSetOpaque;
-	ObjcSel selSetColorspace;
-	ObjcSel selSetWantsEdr;
-	MtlObject ptrSlot;
 	MtlObject u64Slot;
-	MtlObject structSlot;
-	// Where the CPU sees each slot. It stays the same for as long as the slot exists.
-	RawVoidPtr ptrMemory;
+	// Where the CPU sees the slot. It stays the same for as long as the slot exists.
 	RawVoidPtr u64Memory;
-	RawVoidPtr structMemory;
 	MemoryRange<u8> u64Scratch;
-	MemoryRange<u8> structScratch;
 
 	MetalInvocationBridge(MtlObject dev) {
 		self.selfInv = MetalInvocationBridge.makeInvocation("@@:", "self");
 		self.releaseInv = MetalInvocationBridge.makeInvocation("v@:", "release");
-		self.drawableSizeInv = MetalInvocationBridge.makeInvocation("v@:{?=dd}", "setDrawableSize:");
-		self.setObjInv = MetalInvocationBridge.makeInvocation("v@:@", "setDevice:");
-		self.setPtrInv = MetalInvocationBridge.makeInvocation("v@:^v", "setColorspace:");
-		self.setU64Inv = MetalInvocationBridge.makeInvocation("v@:Q", "setPixelFormat:");
-		self.setBoolInv = MetalInvocationBridge.makeInvocation("v@:B", "setFramebufferOnly:");
 		self.keyNew = MetalInvocationBridge.makeNSString("new");
-		self.keyNextDrawable = MetalInvocationBridge.makeNSString("nextDrawable");
-		self.keyTexture = MetalInvocationBridge.makeNSString("texture");
-		self.selSetDevice = sel_registerName("setDevice:");
-		self.selSetPixelFormat = sel_registerName("setPixelFormat:");
-		self.selSetFramebufferOnly = sel_registerName("setFramebufferOnly:");
-		self.selSetMaxDrawables = sel_registerName("setMaximumDrawableCount:");
-		self.selSetAllowsTimeout = sel_registerName("setAllowsNextDrawableTimeout:");
-		self.selSetDisplaySync = sel_registerName("setDisplaySyncEnabled:");
-		self.selSetOpaque = sel_registerName("setOpaque:");
-		self.selSetColorspace = sel_registerName("setColorspace:");
-		self.selSetWantsEdr = sel_registerName("setWantsExtendedDynamicRangeContent:");
-		MtlObject ptrBuffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "object pointer slot");
 		MtlObject u64Buffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "scalar argument slot");
-		MtlObject structBuffer = MetalInvocationBridge.allocScratchBuffer(dev, MTL_CGSIZE_STRUCT_BYTES, "Metal struct argument slot");
-		self.ptrSlot = ptrBuffer;
 		self.u64Slot = u64Buffer;
-		self.structSlot = structBuffer;
-		self.ptrMemory = MTLBuffer_contents(ptrBuffer);
 		self.u64Memory = MTLBuffer_contents(u64Buffer);
-		self.structMemory = MTLBuffer_contents(structBuffer);
 		self.u64Scratch = MemoryRange.allocate<u8>(MTL_U64_BYTES);
-		self.structScratch = MemoryRange.allocate<u8>(MTL_CGSIZE_STRUCT_BYTES);
 	}
 
 	private static NSInvocation makeInvocation(string objcTypes, string selectorName) {
@@ -210,37 +163,12 @@ class MetalInvocationBridge {
 		NSInvocation_setArgument_atIndex(inv, dst, idx);
 	}
 
-	private void setObjArg(NSInvocation inv, i64 idx, MtlObject obj) {
-		RawVoidPtr slotPtr = self.ptrMemory;
-		slotPtr.writeU64At(0, obj.rawAddress());
-		NSInvocation_setArgument_atIndex(inv, slotPtr, idx);
-	}
-
-	private void clearObjArg(NSInvocation inv, i64 idx) {
-		self.setU64Arg(inv, idx, 0);
-	}
-
-	private void invokeStructArg(NSInvocation inv, MtlObject target, i64 byteLen) {
-		RawVoidPtr dst = self.structMemory;
-		dst.asWriteView().writeBytesRangeAt(0, self.structScratch, 0, byteLen);
-		NSInvocation_setArgument_atIndex(inv, dst, OBJC_ARG_0);
-		// An invocation doesn't own its target, and each use sets another one first. So it can keep this one.
-		NSInvocation_setTarget(inv, target);
-		NSInvocation_invoke(inv);
-	}
-
-	void invokeSetDrawableSize(MtlObject caMetalLayer, f64 width, f64 height) {
-		CodecOps.writeF64LE(self.structScratch, 0, width);
-		CodecOps.writeF64LE(self.structScratch, 8, height);
-		self.invokeStructArg(self.drawableSizeInv, caMetalLayer, MTL_CGSIZE_STRUCT_BYTES);
-	}
-
-	/// Resizes `CAMetalLayer.drawableSize` atomically inside a disabled-actions `CATransaction`.
-	void setLayerDrawableSizeAtomic(MtlObject caMetalLayer, f64 width, f64 height) {
+	/// Gives the layer's next drawables another size, without an animation.
+	static void setLayerDrawableSizeAtomic(MtlObject caMetalLayer, f64 width, f64 height) {
 		CATransaction_begin();
 		try {
 			CATransaction_setDisableActions(true);
-			self.invokeSetDrawableSize(caMetalLayer, width, height);
+			CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
 		} finally {
 			CATransaction_commit();
 		}
@@ -265,86 +193,29 @@ class MetalInvocationBridge {
 		return CGColorSpaceCreateWithName(str);
 	}
 
-	/// Configures `CAMetalLayer` including PresentMode, ColorSpace, opaque, and EDR. It needs an open `CATransaction`.
-	void configureMetalLayer(MtlObject caMetalLayer, MtlObject dev, u64 pixelFormat, bool framebufferOnly, u64 maxDrawableCount, GpuPresentMode presentMode, GpuColorSpace colorSpace, bool opaque, f64 width, f64 height) {
+	/// Sets everything that a swapchain decides about its layer. It needs an open `CATransaction`.
+	static void configureMetalLayer(MtlObject caMetalLayer, MtlObject dev, u64 pixelFormat, bool framebufferOnly, u64 maxDrawableCount, GpuPresentMode presentMode, GpuColorSpace colorSpace, bool opaque, f64 width, f64 height) {
 		MtlObject? cls = objc_lookUpClass("CAMetalLayer");
 		bool vsync = metalPresentMode(presentMode) != 0;
 		bool wantsEdr = colorSpace == GpuColorSpace.ExtendedLinearFloat16 || colorSpace == GpuColorSpace.Rec2020 || pixelFormat == MTL_PIXEL_FORMAT_RGBA16_FLOAT;
 		MtlObject? cgSpace = MetalInvocationBridge.createColorSpace(colorSpace);
 		CATransaction_setDisableActions(true);
-		self.invokeObjSetter(caMetalLayer, self.selSetDevice, dev);
-		self.invokeU64Setter(caMetalLayer, self.selSetPixelFormat, pixelFormat);
-		self.invokeBoolSetter(caMetalLayer, self.selSetFramebufferOnly, framebufferOnly);
-		self.invokeU64Setter(caMetalLayer, self.selSetMaxDrawables, maxDrawableCount);
-		self.invokeBoolSetter(caMetalLayer, self.selSetAllowsTimeout, true);
-		self.invokeBoolSetter(caMetalLayer, self.selSetOpaque, opaque);
-		if (cls != null && class_respondsToSelector(cls, self.selSetDisplaySync)) {
-			self.invokeBoolSetter(caMetalLayer, self.selSetDisplaySync, vsync);
+		CAMetalLayer_setDevice(caMetalLayer, dev);
+		CAMetalLayer_setPixelFormat(caMetalLayer, pixelFormat);
+		CAMetalLayer_setFramebufferOnly(caMetalLayer, framebufferOnly);
+		CAMetalLayer_setMaximumDrawableCount(caMetalLayer, maxDrawableCount);
+		CAMetalLayer_setAllowsNextDrawableTimeout(caMetalLayer, true);
+		CALayer_setOpaque(caMetalLayer, opaque);
+		if (cls != null && class_respondsToSelector(cls, sel_registerName("setDisplaySyncEnabled:"))) {
+			CAMetalLayer_setDisplaySyncEnabled(caMetalLayer, vsync);
 		}
 		if (cgSpace != null) {
-			self.invokePtrSetter(caMetalLayer, self.selSetColorspace, cgSpace);
+			CAMetalLayer_setColorspace(caMetalLayer, cgSpace);
 		}
-		if (cls != null && class_respondsToSelector(cls, self.selSetWantsEdr)) {
-			self.invokeBoolSetter(caMetalLayer, self.selSetWantsEdr, wantsEdr);
+		if (cls != null && class_respondsToSelector(cls, sel_registerName("setWantsExtendedDynamicRangeContent:"))) {
+			CAMetalLayer_setWantsExtendedDynamicRangeContent(caMetalLayer, wantsEdr);
 		}
-		self.invokeSetDrawableSize(caMetalLayer, width, height);
-	}
-
-	private void invokeObjSetter(MtlObject target, ObjcSel sel, MtlObject arg) {
-		NSInvocation inv = self.setObjInv;
-		NSInvocation_setSelector(inv, sel);
-		try {
-			self.setObjArg(inv, OBJC_ARG_0, arg);
-			NSInvocation_setTarget(inv, target);
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
-			self.clearObjArg(inv, OBJC_ARG_0);
-		}
-	}
-
-	private void invokePtrSetter(MtlObject target, ObjcSel sel, MtlObject arg) {
-		NSInvocation inv = self.setPtrInv;
-		NSInvocation_setSelector(inv, sel);
-		try {
-			self.setObjArg(inv, OBJC_ARG_0, arg);
-			NSInvocation_setTarget(inv, target);
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
-			self.clearObjArg(inv, OBJC_ARG_0);
-		}
-	}
-
-	private void invokeU64Setter(MtlObject target, ObjcSel sel, u64 val) {
-		NSInvocation inv = self.setU64Inv;
-		NSInvocation_setSelector(inv, sel);
-		self.setU64Arg(inv, OBJC_ARG_0, val);
-		NSInvocation_setTarget(inv, target);
-		try {
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
-		}
-	}
-
-	private void invokeBoolSetter(MtlObject target, ObjcSel sel, bool val) {
-		NSInvocation inv = self.setBoolInv;
-		NSInvocation_setSelector(inv, sel);
-		self.setU64Arg(inv, OBJC_ARG_0, val ? 1 : 0);
-		NSInvocation_setTarget(inv, target);
-		try {
-			NSInvocation_invoke(inv);
-		} finally {
-			NSInvocation_setTarget(inv, null);
-		}
-	}
-
-	MtlObject? nextMetalDrawable(MtlObject caMetalLayer) {
-		return NSObject_valueForKey(caMetalLayer, self.keyNextDrawable);
-	}
-	MtlObject? drawableTexture(MtlObject drawable) {
-		return NSObject_valueForKey(drawable, self.keyTexture);
+		CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
 	}
 
 	static NSString makeNSString(string text) {
@@ -367,24 +238,22 @@ class MetalInvocationBridge {
 		return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
 	}
 
-	/// Safely obtains the system default `MTLDevice` via `+[CAMetalLayer new]` with exact balanced RC.
+	/// The system's GPU, or null if there is none. The function that gives it is C in a header for Objective-C, which
+	/// can't be bound, so a new layer tells it.
 	static MtlObject? acquireSystemDefaultDevice() {
 		MtlObject? cls = objc_lookUpClass("CAMetalLayer");
-		if (cls == null) {
-			return null;
-		}
-		MtlObject? layer = NSObject_valueForKey(cls, MetalInvocationBridge.makeNSString("new"));
+		MtlObject? layer = cls == null ? null : NSObject_valueForKey(cls, MetalInvocationBridge.makeNSString("new"));
 		if (layer == null) {
 			return null;
 		}
-		NSInvocation relInv = MetalInvocationBridge.makeInvocation("v@:", "release");
-		NSInvocation_setTarget(relInv, layer);
+		NSInvocation release = MetalInvocationBridge.makeInvocation("v@:", "release");
+		NSInvocation_setTarget(release, layer);
 		try {
-			NSInvocation_invoke(relInv);
+			NSInvocation_invoke(release);
 		} finally {
-			NSInvocation_setTarget(relInv, null);
+			NSInvocation_setTarget(release, null);
 		}
-		return NSObject_valueForKey(layer, MetalInvocationBridge.makeNSString("preferredDevice"));
+		return CAMetalLayer_preferredDevice(layer);
 	}
 
 	@inline @realtime static bool threadgroupExceedsLimit(i32 x, i32 y, i32 z, u64 maxTg) {

@@ -2,7 +2,6 @@
 
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
-import Library.System.Error;
 import Library.System.RawAppleEnv;
 import Library.System.RawPosix;
 
@@ -15,29 +14,17 @@ string? lookupHostEnv(string name) {
 
 /// Sets a live process environment variable on Apple targets.
 void setHostEnv(string name, string value) {
-	try {
-		setEnv(name, value, true);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	setEnv(name, value, true);
 }
 
 /// Unsets a live process environment variable on Apple targets.
 void unsetHostEnv(string name) {
-	try {
-		unsetEnv(name);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	unsetEnv(name);
 }
 
 /// Returns the Apple host machine name.
 string hostMachineName() {
-	try {
-		return hostName();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+	return hostName();
 }
 
 /// Returns the Apple virtual memory page size in bytes.

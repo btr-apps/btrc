@@ -525,14 +525,16 @@ void main() {
 
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
-import Library.Audio.DSP.{AudioMath, Biquad, Effects, ReverbDelay, SignalGraph, Smoothing};
+import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, Biquad, Effects, ReverbDelay, SignalGraph, SmoothParam};
 import Library.Audio.{Midi, Transport};
+import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
 
 @dsp bool verifyDspConstructors() {
 	BiquadFilter bf = BiquadFilter();
 	TempoEntry te = TempoEntry(480, 500000, 0.5);
 	MpeVoice mv = MpeVoice();
-	SignalEdge se = SignalEdge(u64(1), u64(2), 0.75);
+	SignalEdge se = SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75);
 	return bf.processSample(1.0) == 1.0 && te.tick == 480 && mv.timbre == 0.5 && se.gain == 0.75;
 }
 
@@ -549,8 +551,8 @@ void main() {
 	bp.processBlock(bpL, bpR, 16);
 	bool bpOk = Math.isFinite(f64(bpL[0])) && Math.isFinite(f64(bpR[0])) && bpL[0] > 0.0 && bpR[0] < 0.0
 		&& TempoEntry(480, 500000, 0.5) == TempoEntry(480, 500000, 0.5)
-		&& SignalEdge(u64(1), u64(2), 0.75) == SignalEdge(u64(1), u64(2), 0.75)
-		&& AutomationPoint(10, 0.5) == AutomationPoint(10, 0.5);
+		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)
+		&& CurvePoint(10.0, 0.5) == CurvePoint(10.0, 0.5);
 	MidiTrack trk = MidiTrack();
 	trk.addEvent(MidiEvent.noteOn(0, 0, 60, 100));
 	trk.addEvent(MidiEvent.endOfTrack(120));
@@ -609,10 +611,10 @@ void main() {
 	// 3. DelayProcessor hoisted-buffer processBlock vs per-sample DelayLine bit-exact parity.
 	DelayProcessor dpProc = DelayProcessor(500.0);
 	dpProc.prepare(48000.0, 256);
-	dpProc.setParam(DELAY_PARAM_TIME_L_MS, 2.5);
-	dpProc.setParam(DELAY_PARAM_TIME_R_MS, 3.75);
-	dpProc.setParam(DELAY_PARAM_FEEDBACK, 0.45);
-	dpProc.setParam(DELAY_PARAM_MIX, 0.5);
+	dpProc.parameters[DELAY_PARAM_TIME_L_MS] = 2.5;
+	dpProc.parameters[DELAY_PARAM_TIME_R_MS] = 3.75;
+	dpProc.parameters[DELAY_PARAM_FEEDBACK] = 0.45;
+	dpProc.parameters[DELAY_PARAM_MIX] = 0.5;
 	DelayLine refDL = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
 	DelayLine refDR = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
 	MemoryRange<f32> dL = MemoryRange.allocate<f32>(n);

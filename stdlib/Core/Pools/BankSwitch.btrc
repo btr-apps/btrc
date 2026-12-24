@@ -156,7 +156,8 @@ public class BankSwitch<T> {
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return 0;
 		}
-		i64 readers = i64((slots[bankIdx].state.get(MemoryOrder.Acquire) & BANK_READER_BITS) / BANK_READER);
+		BankSlot<T> slot = slots[bankIdx];
+		i64 readers = i64((slot.state.get(MemoryOrder.Acquire) & BANK_READER_BITS) / BANK_READER);
 		return readers >= 0 ? readers : 0;
 	}
 
@@ -213,10 +214,14 @@ public class BankSwitch<T> {
 		Vector<BankSlot<T>> slots = self.slots;
 		while (true) {
 			i64 idx = self.published.get(MemoryOrder.Acquire);
-			if (idx < 0 || idx >= slots.length || slots[idx].isFull()) {
+			if (idx < 0 || idx >= slots.length) {
 				return null;
 			}
-			if (slots[idx].tryRead()) {
+			BankSlot<T> slot = slots[idx];
+			if (slot.isFull()) {
+				return null;
+			}
+			if (slot.tryRead()) {
 				return idx;
 			}
 			// Replaced in between, so there is another one.

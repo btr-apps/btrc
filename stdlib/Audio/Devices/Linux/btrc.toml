@@ -145,6 +145,9 @@ parameters = { data = "nullable_raw_buffer" }
 [native.bindings.overrides.pw_init]
 parameters = { arg0 = "nullable_raw_buffer", arg1 = "nullable" }
 
+[native.bindings.overrides.pw_thread_loop_new]
+parameters = { arg1 = "nullable" }
+
 [native.bindings.overrides.pw_thread_loop_start]
 status = "negative"
 
@@ -409,7 +412,7 @@ c-type = "struct spa_dict"
 alloc = false
 view = true
 fields = [
-	{ name = "n_items", btrc = "count", type = "u32", read-only = true },
+	{ name = "n_items", btrc = "itemCount", type = "u32", read-only = true },
 	{ name = "items", btrc = "items", kind = "view", view = "SpaDictItemRecView", length = "n_items", read-only = true },
 ]
 

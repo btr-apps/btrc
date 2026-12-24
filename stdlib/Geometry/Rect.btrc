@@ -28,7 +28,7 @@ public struct Size implements IFormattable {
 	}
 
 	public string toString() {
-		return f"{self.width} x {self.height}";
+		return f"Size({self.width}, {self.height})";
 	}
 }
 
@@ -60,7 +60,7 @@ public struct Insets implements IFormattable {
 	@inline @realtime public f64 vertical { get => self.top + self.bottom; }
 
 	public string toString() {
-		return f"left {self.left}, top {self.top}, right {self.right}, bottom {self.bottom}";
+		return f"Insets({self.left}, {self.top}, {self.right}, {self.bottom})";
 	}
 }
 
@@ -73,7 +73,7 @@ public struct Insets implements IFormattable {
 /// 	Rect? shared = panel.intersection(Rect(300.0, 100.0, 200.0, 200.0));
 /// 	Console.print(panel.contains(Point(30.0, 30.0))); // => true
 /// 	if (shared != null) {
-/// 		Console.print(shared); // => (300, 100) 40 x 100
+/// 		Console.print(shared); // => Rect(300, 100, 40, 100)
 /// 	}
 /// }
 /// ```
@@ -168,6 +168,6 @@ public struct Rect implements IFormattable {
 	}
 
 	public string toString() {
-		return f"{self.origin} {self.size}";
+		return f"Rect({self.x}, {self.y}, {self.width}, {self.height})";
 	}
 }

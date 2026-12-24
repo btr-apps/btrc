@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Crypto.Errors;
 import Library.Net.{Socket, SocketDeadline, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
-import Library.System.{Clock, Error};
+import Library.System.Clock;
 
 /// The TCP connection below a TLS stream, which a test can also use behind the back of that stream.
 class Line {
@@ -128,8 +128,8 @@ string nameOf(IError error) {
 		return f"told {tlsAlertName(e.wireAlertCode)}";
 	} catch (TlsError e) {
 		return tlsAlertName(u8(e.alert));
-	} catch (SystemError e) {
-		return e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message();
+	} catch (PlatformError e) {
+		return e.kind == ErrorKind.TimedOut ? "timed out" : e.message();
 	} catch (StateError e) {
 		return "refused";
 	} catch (IError e) {

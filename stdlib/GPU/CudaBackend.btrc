@@ -4,6 +4,7 @@
 //! `setPushConstants` by value, as many as the parameter has. Kernels are PTX, which the driver compiles, or a cubin.
 //! CUDA has no textures, render passes or swapchains, and asking for one is an error.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
@@ -11,7 +12,6 @@ import Library.GPU.CudaMemory;
 import Library.GPU.Device;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RawCuda;
@@ -121,8 +121,8 @@ public class CudaGpuBackend implements IGpuBackend {
 	i64 dispatchesCount = 0;
 	i64 copiesCount = 0;
 	i64 barriersCount = 0;
-	SlotList<CudaBuffer> buffers;
-	SlotList<CudaKernel> kernels;
+	SlotList<GpuBuffer, CudaBuffer> buffers;
+	SlotList<GpuComputePipeline, CudaKernel> kernels;
 	Vector<CudaRetired> retired;
 
 	private CudaGpuBackend(CUcontext ctx, string devName, GpuLimits limits) {
@@ -153,8 +153,8 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.arguments = arguments;
 		self.slots = slots;
 		self.slotOffsets = MemoryRange.allocate<i64>(i64(CUDA_MAX_ARGUMENTS));
-		self.buffers = SlotList<CudaBuffer>();
-		self.kernels = SlotList<CudaKernel>();
+		self.buffers = SlotList<GpuBuffer, CudaBuffer>();
+		self.kernels = SlotList<GpuComputePipeline, CudaKernel>();
 		self.retired = Vector<CudaRetired>();
 	}
 
@@ -174,11 +174,11 @@ public class CudaGpuBackend implements IGpuBackend {
 			throw e;
 		}
 		i32 device = cuDeviceGet(0);
-		MemoryRange<i8> name = MemoryRange.allocate<i8>(256);
+		MemoryRange<u8> name = MemoryRange.allocate<u8>(256);
 		cuDeviceGetName(name, device);
 		StringBuilder text = StringBuilder();
 		for (i64 i = 0; i < name.length && name[i] != 0; i += 1) {
-			text.appendByte(u8(name[i]));
+			text.appendByte(name[i]);
 		}
 		CUcontext? ctx = cuCtxCreate(null, 0, device);
 		if (ctx == null) {
@@ -211,8 +211,8 @@ public class CudaGpuBackend implements IGpuBackend {
 		cuCtxSetCurrent(self.ctx);
 	}
 
-	private CudaBuffer bufferAt(GpuBufferId id) {
-		CudaBuffer? found = self.buffers.at(id.bits);
+	private CudaBuffer bufferAt(Handle<GpuBuffer> id) {
+		CudaBuffer? found = self.buffers.at(id);
 		if (found == null) {
 			throw StateError("CUDA has no such buffer");
 		}
@@ -250,16 +250,16 @@ public class CudaGpuBackend implements IGpuBackend {
 		}
 	}
 
-	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+	public Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.ensureOpen();
 		CudaBuffer made = CudaBuffer(cuMemAlloc(alignedByteLength));
-		GpuBufferId id = self.table.addBuffer(byteLength, usage);
-		self.buffers.put(id.bits, made);
+		Handle<GpuBuffer> id = self.table.addBuffer(byteLength, usage);
+		self.buffers.put(id, made);
 		return id;
 	}
 
 	/// Comes after the work submitted so far and doesn't wait for it.
-	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.ensureOpen();
 		CudaBuffer buffer = self.bufferAt(bufferId);
 		if (byteCount == 0) {
@@ -274,7 +274,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	/// Waits for the work that writes the buffer, not for the rest.
-	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.ensureOpen();
 		CudaBuffer buffer = self.bufferAt(bufferId);
 		self.timeline.waitFor(buffer.written);
@@ -286,10 +286,10 @@ public class CudaGpuBackend implements IGpuBackend {
 		}
 	}
 
-	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
+	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
 		try {
-			CudaBuffer? buffer = self.buffers.at(bufferId.bits);
-			self.buffers.drop(bufferId.bits);
+			CudaBuffer? buffer = self.buffers.at(bufferId);
+			self.buffers.drop(bufferId);
 			self.table.removeBuffer(bufferId);
 			if (buffer != null) {
 				self.retire(CudaRetired(buffer.used, buffer.address, null));
@@ -297,46 +297,46 @@ public class CudaGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public (GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+	public (Handle<GpuTexture>, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
 		throw computeOnly("textures");
 	}
 
-	public i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel) {
+	public i64 textureMipRowPitch(Handle<GpuTexture> textureId, i32 mipLevel) {
 		throw computeOnly("textures");
 	}
 
-	public i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel) {
+	public i64 textureMipByteSize(Handle<GpuTexture> textureId, i32 mipLevel) {
 		throw computeOnly("textures");
 	}
 
-	public MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer) {
+	public MemoryRange<u8> readTextureMipBytes(Handle<GpuTexture> textureId, i32 mipLevel, i32 layer) {
 		throw computeOnly("textures");
 	}
 
-	@noThrow public void destroyTexture(GpuTextureId textureId) {}
+	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) {}
 
-	public GpuSamplerId createSampler(SamplerDesc desc) {
+	public Handle<GpuSampler> createSampler(SamplerDesc desc) {
 		throw computeOnly("samplers");
 	}
 
-	@noThrow public void destroySampler(GpuSamplerId samplerId) {}
+	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) {}
 
-	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
+	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		throw computeOnly("render pipelines");
 	}
 
-	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {}
+	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {}
 
 	/// Nothing, since CUDA has no textures.
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return GpuFormatSupport(0, 0, false, false, false);
 	}
 
-	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		throw StateError("a CUDA pipeline needs a shader: use createComputePipelineFromShader");
 	}
 
-	public GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.ensureOpen();
 		if (shader.format != ShaderFormat.Cuda) {
 			throw InvalidArgumentError("a CUDA pipeline needs a CUDA shader");
@@ -365,8 +365,8 @@ public class CudaGpuBackend implements IGpuBackend {
 			GpuPipelineFacts facts = GpuPipelineFacts();
 			facts.addNeeds(shader.reflection, STAGE_FIRST);
 			facts.compiled(parameters);
-			GpuComputePipelineId id = self.table.addComputePipeline(facts);
-			self.kernels.put(id.bits, made);
+			Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
+			self.kernels.put(id, made);
 			return id;
 		} catch (IError e) {
 			cuModuleUnload(loaded);
@@ -374,10 +374,10 @@ public class CudaGpuBackend implements IGpuBackend {
 		}
 	}
 
-	@noThrow public void destroyComputePipeline(GpuComputePipelineId pipelineId) {
+	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) {
 		try {
-			CudaKernel? kernel = self.kernels.at(pipelineId.bits);
-			self.kernels.drop(pipelineId.bits);
+			CudaKernel? kernel = self.kernels.at(pipelineId);
+			self.kernels.drop(pipelineId);
 			self.table.removeComputePipeline(pipelineId);
 			if (kernel != null) {
 				self.retire(CudaRetired(kernel.used, 0, kernel.code));
@@ -435,7 +435,7 @@ public class CudaGpuBackend implements IGpuBackend {
 				case GpuCommand.BeginComputePass:
 					self.clearSlots();
 				case GpuCommand.SetComputePipeline(pipelineId):
-					kernel = self.kernels.at(pipelineId.bits);
+					kernel = self.kernels.at(pipelineId);
 				case GpuCommand.BindBuffer(slot, bufferId, offset):
 					self.bindBuffer(i64(slot), self.bufferAt(bufferId), offset);
 				case GpuCommand.SetPushConstants(slot, stageMask, index):

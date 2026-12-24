@@ -1,14 +1,228 @@
-//! Handle: names something that a table keeps, without keeping it alive.
+//! Handle: a typed number for a value in a slot, and the allocator that gives out slots and their handles.
+//! ```btrc
+//! import Library.Core.Collections.Handle;
+//!
+//! class Voice {}
+//!
+//! void main() {
+//! 	HandleAllocator<Voice> voices = HandleAllocator<Voice>();
+//! 	Handle<Voice> first = voices.allocate();
+//! 	voices.release(first);
+//! 	Handle<Voice> second = voices.allocate();
+//! 	Console.print(second.slot == first.slot && !voices.isValid(first)); // => true
+//! }
+//! ```
 
-/// Names a `T` in a table: which slot has it, how often the slot was used before, and which table it is. So the handle of
-/// something that is closed, or of another table's, finds nothing and never a wrong `T`. A `Handle<GpuTexture>` isn't
-/// accepted where a `Handle<GpuBuffer>` is expected. Without a value it names nothing.
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.IHashable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+import Library.Core.String;
+
+// A handle is a table's number (20 bits), the use of the slot (20 bits) and the slot (24 bits).
+const u64 SLOT_MASK = 0xFFFFFF;
+const u64 USE_SHIFT = 24;
+const u64 USE_MASK = 0xFFFFF;
+const u64 ONE_USE = 0x1000000;
+const u64 TABLE_SHIFT = 44;
+const u64 TABLE_MASK = 0xFFFFF;
+
+/// Stands for one value of a `HandleTable<T>`, or for one slot of a `HandleAllocator<T>`. It is a plain number of 64 bits.
 ///
-///     Handle<GpuBuffer> vertices = buffer.id;
-public struct Handle<T> {
-	/// The number that the table made. Only the table knows what its parts mean.
-	public u64 bits = 0;
+/// It says which table gave it out, which slot has the value, and which use of the slot that is. So the handle of a value
+/// that was removed, or of another table, is refused. `Handle<T>()` stands for none.
+public struct Handle<T> implements IFormattable, IHashable {
+	/// The whole handle as one number, for a system's own calls: `Handle<T>(bits)` is the same handle again. 0 is none.
+	public u64 bits;
 
-	/// Whether it names nothing.
+	/// The handle that `bits` is, or the one that stands for none.
+	@noThrow @realtime public Handle(u64 bits = 0) {
+		self.bits = bits;
+	}
+
+	/// Whether this stands for nothing.
 	@inline @realtime public bool isNone { get => self.bits == 0; }
+
+	/// The slot, which is the row in arrays that a program keeps beside the table. Only the table can say whether the
+	/// handle is still valid.
+	@inline @realtime @range(min = 0) public i64 slot { get => i64(self.bits & SLOT_MASK); }
+
+	/// Which use of the slot this is, from 1.
+	@inline @realtime @range(min = 0) public i64 generation { get => i64((self.bits >> USE_SHIFT) & USE_MASK); }
+
+	/// The number of the table that gave this out, from 1.
+	@inline @realtime @range(min = 0) public i64 table { get => i64(self.bits >> TABLE_SHIFT); }
+
+	/// Orders handles for sorting: those of one table by generation, then by slot.
+	@inline @realtime public bool operator <(Handle<T> other) {
+		return self.bits < other.bits;
+	}
+
+	@inline @realtime public u64 hashCode() {
+		return self.bits * 0x9E3779B97F4A7C15;
+	}
+
+	/// The table, the slot and the generation, as `3:17:1`, or `none`.
+	public string toString() {
+		return self.isNone ? "none" : f"{self.table}:{self.slot}:{self.generation}";
+	}
+}
+
+/// Numbers the tables of a program, on any thread.
+class TableNumbers {
+	static AtomicCell<i64> made = @cell(i64(0));
+
+	/// The number of a new table, at its place in a handle. It is never 0, which is what a free slot has there.
+	@noThrow static u64 next() {
+		u64 number = 0;
+		while (number == 0) {
+			number = u64(Memory.atomicFetchAdd(TableNumbers.made, i64(1), 0) + 1) & TABLE_MASK;
+		}
+		return number << TABLE_SHIFT;
+	}
+}
+
+/// Gives out slots and their handles, for a program that keeps the values in arrays of its own, with a row for each slot.
+///
+/// Slots are numbered from 0. The one that was released last is given out first, and after 1,048,575 uses a slot rests for
+/// good, so no handle comes back. An allocator has at most 16,777,215 slots.
+///
+/// Every allocator has a number of its own, so it refuses the handles of the others. After 1,048,575 allocators the numbers
+/// begin again. That finds mistakes; it doesn't keep a secret.
+public class HandleAllocator<T> {
+	// One number for each slot. In use it is the handle. Free, it has no table, the use that was last, and the next free slot.
+	Storage<u64> entries;
+	u64 tableBits;
+	i64 liveCount = 0;
+	// The slot that was released last, or `SLOT_MASK` for none.
+	u64 firstFree = SLOT_MASK;
+	// How many slots rest for good.
+	i64 restingCount = 0;
+
+	/// Makes room for `capacity` slots.
+	public HandleAllocator(i64 capacity = 0) {
+		self.entries = Storage.withRoom<u64>(capacity);
+		self.tableBits = TableNumbers.next();
+	}
+
+	/// How many handles are in use.
+	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+
+	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+
+	/// How many slots there is memory for.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.entries.capacity; }
+
+	/// How many rows an array beside this needs: every slot that was ever given out is below it.
+	@inline @realtime @range(min = 0) public i64 slotCount { get => self.entries.count; }
+
+	/// The number that this allocator's handles have as their `table`.
+	@inline @realtime @range(min = 0) public i64 table { get => i64(self.tableBits >> TABLE_SHIFT); }
+
+	/// The slot of `handle`, or -1 if it stands for none, was released, or is another table's.
+	@inline @realtime @noThrow public i64 slotOf(Handle<T> handle) {
+		i64 slot = i64(handle.bits & SLOT_MASK);
+		if (slot >= self.entries.count || handle.bits < self.tableBits) {
+			return -1;
+		}
+		return Memory.read(self.entries.start, slot) == handle.bits ? slot : -1;
+	}
+
+	/// The slot of `handle`. If it isn't in use here, the `StateError` says why, and calls it `what`.
+	@inline public i64 requireSlot(Handle<T> handle, string what = "the handle") {
+		i64 slot = self.slotOf(handle);
+		if (slot < 0) {
+			throw self.refusal(handle, what);
+		}
+		return slot;
+	}
+
+	/// Whether `handle` is in use here.
+	@inline @realtime @noThrow public bool isValid(Handle<T> handle) {
+		return self.slotOf(handle) >= 0;
+	}
+
+	/// The handle that is in use for `slot`, or the one that stands for none.
+	@inline @realtime @noThrow public Handle<T> handleAt(i64 slot) {
+		if (slot < 0 || slot >= self.entries.count) {
+			return Handle<T>();
+		}
+		u64 entry = Memory.read(self.entries.start, slot);
+		return Handle<T>(entry > self.tableBits ? entry : 0);
+	}
+
+	/// Makes room for `capacity` slots in use. Until there are so many, `allocate` needs no memory and can't fail.
+	public void reserve(i64 capacity) {
+		if (capacity > i64(SLOT_MASK) - self.restingCount) {
+			throw StateError(f"a table has at most {i64(SLOT_MASK)} slots");
+		}
+		i64 needed = capacity + self.restingCount;
+		if (needed > self.entries.capacity) {
+			// At least twice the room, so that a program can ask for one more slot each time.
+			i64 roomy = Math.min(i64(SLOT_MASK), Math.max(8, self.entries.capacity * 2));
+			self.entries = self.entries.moved(Math.max(needed, roomy));
+		}
+	}
+
+	/// Takes a free slot, and returns its handle.
+	public Handle<T> allocate() {
+		self.reserve(self.liveCount + 1);
+		u64 bits = self.tableBits;
+		if (self.firstFree == SLOT_MASK) {
+			i64 slot = self.entries.count;
+			bits |= ONE_USE | u64(slot);
+			Memory.initialize(self.entries.start, slot, bits);
+			self.entries.count = slot + 1;
+		} else {
+			u64 slot = self.firstFree;
+			u64 entry = Memory.read(self.entries.start, i64(slot));
+			bits |= (entry & ~SLOT_MASK) + ONE_USE | slot;
+			Memory.write(self.entries.start, i64(slot), bits);
+			self.firstFree = entry & SLOT_MASK;
+		}
+		self.liveCount += 1;
+		return Handle<T>(bits);
+	}
+
+	/// Gives the slot of `handle` back, and returns whether the handle was in use. It needs no memory.
+	@noThrow public bool release(Handle<T> handle) {
+		i64 slot = self.slotOf(handle);
+		if (slot < 0) {
+			return false;
+		}
+		self.free(slot);
+		return true;
+	}
+
+	/// Gives every slot back. The handles that were in use are refused from now on.
+	@noThrow public void clear() {
+		// From the end, so that the first slots are given out first.
+		for (i64 slot = self.entries.count - 1; slot >= 0; slot -= 1) {
+			if (Memory.read(self.entries.start, slot) > self.tableBits) {
+				self.free(slot);
+			}
+		}
+	}
+
+	/// Puts a slot that is in use at the front of the free ones, or lets it rest after its last use.
+	@noThrow private void free(i64 slot) {
+		u64 use = Memory.read(self.entries.start, slot) & (USE_MASK << USE_SHIFT);
+		if (use == USE_MASK << USE_SHIFT) {
+			Memory.write(self.entries.start, slot, use | SLOT_MASK);
+			self.restingCount += 1;
+		} else {
+			Memory.write(self.entries.start, slot, use | self.firstFree);
+			self.firstFree = u64(slot);
+		}
+		self.liveCount -= 1;
+	}
+
+	private StateError refusal(Handle<T> handle, string what) {
+		if (handle.isNone) {
+			return StateError(f"{what} is missing");
+		}
+		return StateError(handle.table == self.table ? f"{what} was removed" : f"{what} belongs to another table");
+	}
 }

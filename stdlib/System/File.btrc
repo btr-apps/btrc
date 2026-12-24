@@ -1,6 +1,5 @@
 //! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
 
-import Library.System.Error;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 import Library.System.InputBuffer;
@@ -116,7 +115,7 @@ public class File {
 		return File(PlatformFileHandle.create(path, mode), path);
 	}
 
-	/// Creates a file for reading and writing that wasn't there before, or throws `SystemErrorKind.AlreadyExists`. Of several
+	/// Creates a file for reading and writing that wasn't there before, or throws `ErrorKind.AlreadyExists`. Of several
 	/// programs that try at the same time, one succeeds.
 	public static File createNew(string path, u32 mode = 0o644) {
 		return File(PlatformFileHandle.createNew(path, mode), path);
@@ -191,7 +190,7 @@ public class File {
 
 	private i64 checkWritten(i64 count) {
 		if (count <= 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "write", self.filePath, "the system wrote nothing and gave no reason");
+			throw PlatformError("write", path = self.filePath, kind = ErrorKind.Other, detail = "the system wrote nothing and gave no reason");
 		}
 		return count;
 	}
@@ -390,7 +389,7 @@ public class File {
 			return chunk;
 		});
 		if (!done) {
-			throw SystemError(SystemErrorKind.PermissionDenied, 0, "File.atomicWrite", path, "only a new file can replace it in one step, and the folder takes none from this program");
+			throw PlatformError("File.atomicWrite", path = path, kind = ErrorKind.PermissionDenied, detail = "only a new file can replace it in one step, and the folder takes none from this program");
 		}
 	}
 

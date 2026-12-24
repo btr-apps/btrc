@@ -1,16 +1,18 @@
 //! D3d12Resources: live Direct3D 12 buffers, textures, samplers and pipelines, their descriptors in CPU
 //! memory, and the queue that lets go of them after the last submission that used them.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Pipelines;
 import Library.GPU.D3d12Swapchain;
 import Library.GPU.D3d12Sync;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 
 const i64 D3D12_CPU_HEAP_SLOTS = 256;
 
@@ -350,34 +352,34 @@ D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuT
 
 /// The native objects of every open resource, each at the slot of its ID.
 class D3d12Entries {
-	SlotList<D3d12BufferEntry> buffers;
-	SlotList<D3d12TextureEntry> textures;
+	SlotList<GpuBuffer, D3d12BufferEntry> buffers;
+	SlotList<GpuTexture, D3d12TextureEntry> textures;
 	// Slots in `D3d12CpuHeaps.samplers`.
-	SlotList<i32> samplers;
-	SlotList<D3d12RenderPipelineEntry> renderPipelines;
-	SlotList<D3d12ComputePipelineEntry> computePipelines;
+	SlotList<GpuSampler, i32> samplers;
+	SlotList<GpuRenderPipeline, D3d12RenderPipelineEntry> renderPipelines;
+	SlotList<GpuComputePipeline, D3d12ComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	SlotList<D3d12SwapchainState> swapchains;
+	SlotList<GpuTexture, D3d12SwapchainState> swapchains;
 
 	D3d12Entries() {
-		self.buffers = SlotList<D3d12BufferEntry>();
-		self.textures = SlotList<D3d12TextureEntry>();
-		self.samplers = SlotList<i32>();
-		self.renderPipelines = SlotList<D3d12RenderPipelineEntry>();
-		self.computePipelines = SlotList<D3d12ComputePipelineEntry>();
-		self.swapchains = SlotList<D3d12SwapchainState>();
+		self.buffers = SlotList<GpuBuffer, D3d12BufferEntry>();
+		self.textures = SlotList<GpuTexture, D3d12TextureEntry>();
+		self.samplers = SlotList<GpuSampler, i32>();
+		self.renderPipelines = SlotList<GpuRenderPipeline, D3d12RenderPipelineEntry>();
+		self.computePipelines = SlotList<GpuComputePipeline, D3d12ComputePipelineEntry>();
+		self.swapchains = SlotList<GpuTexture, D3d12SwapchainState>();
 	}
 
-	D3d12BufferEntry buffer(GpuBufferId id) {
-		D3d12BufferEntry? entry = self.buffers.at(id.bits);
+	D3d12BufferEntry buffer(Handle<GpuBuffer> id) {
+		D3d12BufferEntry? entry = self.buffers.at(id);
 		if (entry == null) {
 			throw StateError("the buffer is closed");
 		}
 		return entry;
 	}
 
-	D3d12TextureEntry texture(GpuTextureId id) {
-		D3d12TextureEntry? entry = self.textures.at(id.bits);
+	D3d12TextureEntry texture(Handle<GpuTexture> id) {
+		D3d12TextureEntry? entry = self.textures.at(id);
 		if (entry == null) {
 			throw StateError("the texture is closed");
 		}
