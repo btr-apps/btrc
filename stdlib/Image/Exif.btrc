@@ -32,15 +32,7 @@ public struct ExifEntry {
 	public const u32 count;
 	public const ExifValue value;
 	/// The directory that this entry comes from.
-	public const ExifDirectory directory;
-
-	@noThrow public ExifEntry(u16 tagId, ExifFieldType fieldType, u32 count, ExifValue value, ExifDirectory directory = ExifDirectory.Main) {
-		self.tagId = tagId;
-		self.fieldType = fieldType;
-		self.count = count;
-		self.value = value;
-		self.directory = directory;
-	}
+	public const ExifDirectory directory = ExifDirectory.Main;
 
 	/// The tag, or `null` for one that btrc doesn't know.
 	@inline @realtime public ExifTag? tag { get => exifTagFromCode(self.tagId); }
