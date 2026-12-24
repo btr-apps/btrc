@@ -370,12 +370,19 @@ public class SceneRenderer {
 			return;
 		}
 		i64 cap = Math.max(count, Math.max(INITIAL_SOA_CAPACITY, self.slotBoundsMin.length * 2));
-		self.slotBoundsMin = MemoryRange.allocate<f32x3>(cap);
-		self.slotBoundsMax = MemoryRange.allocate<f32x3>(cap);
-		self.slotBounded = MemoryRange.allocate<u8>(cap);
-		self.slotHierarchyVis = MemoryRange.allocate<u8>(cap);
-		self.slotFrustumVis = MemoryRange.allocate<u8>(cap);
-		self.slotSeenXformRev = MemoryRange.allocate<u64>(cap);
+		// All of them exist before the first is put in place, so they always have the same length.
+		MemoryRange<f32x3> boundsMin = MemoryRange.allocate<f32x3>(cap);
+		MemoryRange<f32x3> boundsMax = MemoryRange.allocate<f32x3>(cap);
+		MemoryRange<u8> bounded = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u8> hierarchyVis = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u8> frustumVis = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u64> seenXformRev = MemoryRange.allocate<u64>(cap);
+		self.slotBoundsMin = boundsMin;
+		self.slotBoundsMax = boundsMax;
+		self.slotBounded = bounded;
+		self.slotHierarchyVis = hierarchyVis;
+		self.slotFrustumVis = frustumVis;
+		self.slotSeenXformRev = seenXformRev;
 	}
 
 	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
@@ -548,11 +555,13 @@ public class SceneRenderer {
 
 	private void growMatrices(i64 count) {
 		i64 parts = Math.max((count + MATRICES_PER_PART - 1) / MATRICES_PER_PART, self.matrixParts.length * 2);
-		self.matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
-		self.matrixParts.clear();
+		MemoryRange<f32x4x4> matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
+		Vector<MemoryRange<u8>> matrixParts = Vector<MemoryRange<u8>>(parts);
 		for (i64 part = 0; part < parts; part += 1) {
-			self.matrixParts.push(self.matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
+			matrixParts.push(matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
 		}
+		self.matrices = matrices;
+		self.matrixParts = matrixParts;
 	}
 
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
