@@ -95,7 +95,7 @@ class Feature:
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
         self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
-        self.missing: str | None = None  # @assignTarget: the shorthand for an element that may be missing
+        self.part = self.part_call = None  # @assignTarget: the features for a change to a part of the value
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments

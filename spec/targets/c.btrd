@@ -798,6 +798,13 @@ irreducible callStatic;
 @emit("{op}({object}, {index})",
 	failing = "{op}__try__(&failed__{n}, {object}, {index})")
 irreducible indexGet;
+@emit("(*{address})")
+irreducible valueAt;
+@emit("", after = "{letGo};",
+	hoisted = "{ret} call__{n};\n{hold};\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
+	hoistedVoid = "{hold};\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
+	hoistRef = "call__{n}", hoistEmpty = "(void)0")
+irreducible held;
 @emit("{op}({object}, {index}, {value})",
 	failing = "{op}__try__(&failed__{n}, {object}, {index}, {value})")
 irreducible indexSet;

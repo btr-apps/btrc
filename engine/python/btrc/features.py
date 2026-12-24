@@ -172,7 +172,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
     feature.loops = any(p.has("loop") for p in feature.parameters)
     if setter:
-        feature.setter_for, feature.missing = str(setter.values[0]), setter.named.get("otherwise")
+        feature.setter_for = str(setter.values[0])
+        feature.part, feature.part_call = setter.named.get("part"), setter.named.get("call")
     if setter and feature.kind != VALUE:
         raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)

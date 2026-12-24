@@ -372,7 +372,9 @@ def repeatable(core: Core, root: bool = True) -> bool:
     feature = core.feature
     if feature.annotation("lvalue") is None and (root or feature.callable or feature.assigns or feature.effects):
         return False
-    if not root and any(p.takes == "Function" and not p.has("declares") for p in feature.parameters):
+    setter = feature.language.setters.get(feature.name)
+    if not root and not (setter and setter.part) and any(
+            p.takes == "Function" and not p.has("declares") for p in feature.parameters):
         return False
     return all(isinstance(value, Core) and (repeatable(value, False) or constant(value))
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")

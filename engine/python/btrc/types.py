@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import closures, effects, elements, layout, lengths, lowering
+from . import closures, effects, layout, lengths, lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -62,8 +62,6 @@ class Checker(Flow):
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
         if node[0] == PARAMETER:
             return self.substitute(node, expansion)
-        if node[1] in self.language.changing and (made := elements.change(self, node, expansion)) is not None:
-            return made
         overloads, orders = self.language.grammar.patterns[node[1]], self.language.grammar.orders[node[1]]
         first, word = overloads[0], Word("", node[2], expansion)
         if node[0] == MEMBER:  # checked by itself: here it is only a member of the type being declared

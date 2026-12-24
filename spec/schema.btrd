@@ -302,13 +302,11 @@ annotation synthesized;
 /// An irreducible feature that no program writes directly: assignment to a node of the named @lvalue
 /// feature uses this feature instead, passing that node's operands and the assigned value.
 ///
-/// Where the feature has an operator (see @overload), a change to a part of the value uses it too.
-/// `items[0].x = 5`, and `items[0].scale(2)` where `scale` is a @mut method, evaluate `items`, the
-/// index and the arguments, read `items[0]` once, change the value that it gives, and assign that
-/// to `items[0]`. So where `scale` itself assigns to `items[0]` by another way, that is replaced.
-/// `otherwise` names the shorthand that gives the value where reading it gives an optional: what a
-/// program is told where there is none.
-@on(feature) @takes(1) @named(otherwise)
+/// The node's value is a copy, so a change to a part of it, as in `items[0].x = 5`, needs the place where the value is
+/// stored: `part` names the @reducible feature that gives it, from the same operands. They are evaluated first, and so is
+/// what is assigned, because it can change `items`. Where a @mut method changes the value, as in `items[0].scale(2)`,
+/// `call` names the @reducible feature that the call goes in, with the first operand.
+@on(feature) @takes(1) @named(part, call)
 annotation assignTarget;
 
 /// On an `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name

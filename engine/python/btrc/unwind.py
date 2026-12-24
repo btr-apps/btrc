@@ -340,18 +340,25 @@ class Control:
             out.append(self.fill(emit.named[key], n=num, expr=act))
         return out
 
+    def put_around(self, core: Core, emit: Emit) -> None:
+        """Adds a node's own lines before and after the statement that it is in."""
+        for index, around in emit.around:
+            self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
+
     def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
         feature = core.feature
         slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots) if s.named is None}
         if feature.kind == VALUE:
-            c_name = feature.parameters[feature.order[feature.condition]].name
-            texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, {}
-            for p in feature.parameters:
-                if p.guard is not None:
-                    self.statements.append(([], []))
-                    texts[p.name] = self.slot(core, slots[p.name])[0]
-                    subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
+            texts, subs = {}, {}
+            for name in [p.name for p in feature.parameters if p.name in slots]:
+                if not any(s.name == name and s.named == "before" for s in emit.named["hoisted"].slots):
+                    texts[name] = self.slot(core, slots[name])[0]
+                    continue
+                self.statements.append(([], []))
+                self.put_around(core, emit)
+                texts[name] = self.slot(core, slots[name])[0]
+                subs[(name, "before")], subs[(name, "after")] = self.statement()
             if not any(subs.values()) and emit.template.slots:
                 return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
             self.temporaries += 1

@@ -66,6 +66,23 @@ public class Vector<T> implements IIterable<T> {
 		Memory.write(self.storage.start, index, value);
 	}
 
+	/// Where the value at an index is stored, for a change to a part of it: `items[0].x = 5`.
+	@proven(index < length => placeUnchecked) @inline @ui Address<T> place(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.offset(self.storage.start, index);
+	}
+
+	@inline @realtime Address<T> placeUnchecked(i64 index) {
+		return Memory.offset(self.storage.start, index);
+	}
+
+	/// Keeps the values where they are while a method changes one of them: `items[0].scale(2)`.
+	@inline @realtime void hold() { self.storage.changes += 1; }
+
+	@inline @realtime void letGo() { self.storage.changes -= 1; }
+
 	/// Returns the first element, or `null` when empty.
 	@inline @realtime public T? first() {
 		if (self.storage.count == 0) {
@@ -391,9 +408,12 @@ public class Vector<T> implements IIterable<T> {
 		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
 	}
 
-	/// Whether a range over the values is open. While one is, the values stay where they are, and none comes or goes. It
-	/// reads the field of the storage and calls no method on it, which would make the collector look at the list again.
-	@inline @realtime private bool isOpen { get => Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
+	/// Whether a range over the values is open, or a method is changing one of them. While that is so, the values stay
+	/// where they are, and none comes or goes. It reads the fields of the storage and calls no method on it, which would
+	/// make the collector look at the list again.
+	@inline @realtime private bool isOpen {
+		get => self.storage.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0;
+	}
 
 	private void grow() {
 		self.reserve(Math.max(8, self.storage.capacity * 2));

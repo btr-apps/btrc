@@ -307,9 +307,11 @@ class Flow(Members):
             found += made if isinstance(made, list) else [made]
         return found
 
-    def added(self, feature, values: list, word: Word) -> Core:
+    def added(self, feature, values: list, word: Word, **types: str) -> Core:
         """A node of a feature that no program writes, which the checker adds itself."""
-        made = self.fitted(Core(feature, values, word), None)
+        made = Core(feature, values, word)
+        made.types.update(types)
+        made = self.fitted(made, None)
         if isinstance(made, CheckError):
             raise made
         return self.commit(made)

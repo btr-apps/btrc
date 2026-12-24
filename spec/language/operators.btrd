@@ -48,16 +48,31 @@ void remainderAssign<T>(@lvalue T left, T value) {
 @irreducible("object[index]", precedence = 15) @lvalue
 R indexGet<O : composite, K, R>(O object, K index, @overload Function<R> op);
 
-/// Assigns an element by index: `items[0] = value`. `items[0].x = 5` changes a part of one.
-@assignTarget(indexGet, otherwise = presentElement)
+/// Assigns an element by index: `items[0] = value`.
+@assignTarget(indexGet, part = elementPlace, call = elementCall)
 void indexSet<O : composite, K, V>(O object, K index, V value, @overload Function<void> op);
 
-/// The element that a part is changed of. Where there is none, as for a key that a map doesn't have,
-/// it is an error.
-@reducible("@presentElement(element)")
-T presentElement<T>(Optional<T> element) {
-	element != null ? element : @raised(Error("there is no element here to change"), Error.report)
+/// An element where it is stored, to change a part of it: `bodies[0].x = 5`. The method `place` of the object's class
+/// says where that is.
+@reducible("@elementPlace(object, index)")
+T elementPlace<O : composite, K, T>(O object, K index) {
+	@valueAt(object.place(index))
 }
+
+/// A call of a @mut method that changes an element where it is stored: `bodies[0].scale(2.0)`. The method can reach the
+/// object too, which doesn't move or end an element between `hold` and `letGo`.
+@reducible("@elementCall(object, call)")
+R elementCall<O : composite, R>(O object, R call) {
+	@held(object.hold(), call, object.letGo())
+}
+
+/// The value at an address.
+@native @irreducible("@valueAt(address)") @lvalue
+T valueAt<T>(Address<T> address);
+
+/// A call while something is held. `letGo` comes right after it, even if it raises an error.
+@native @irreducible("@held(hold, call, letGo)")
+T held<B, T, A>(B hold, @retains T call, A letGo);
 
 // Derived comparisons on any `IEquatable` or `IComparable` type.
 

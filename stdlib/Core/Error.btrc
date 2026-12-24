@@ -172,9 +172,10 @@ public class FormatError extends Error {
 	}
 }
 
-/// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
+/// Thrown where a list would grow or shrink while something has the address of its values: a `MemoryRange` that is open,
+/// or a method that changes one of them.
 public class RangeOpenError extends StateError {
-	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
+	public RangeOpenError(string text = "a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values") {
 		super(text);
 	}
 }

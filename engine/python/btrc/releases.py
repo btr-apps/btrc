@@ -219,6 +219,12 @@ def runs_functions(node: Core) -> bool:
                                                    for parameter, value in zip(node.feature.parameters, node.values))
 
 
+def may_end(code: Core) -> bool:
+    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
+    value, where the cycle collector can start."""
+    return any(runs_functions(node) or taken(node) for node in every(code))
+
+
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
     """Whether running `body` can release anything, in it or in what it calls."""
     def one(node: Core) -> bool:

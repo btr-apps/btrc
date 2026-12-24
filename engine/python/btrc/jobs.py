@@ -10,7 +10,7 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, elements, interface as declarations, layout, loader, lowering, meta,
+from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
                ownership, reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
@@ -83,7 +83,6 @@ def language(job: dict) -> loader.Language:
     bind_overloads(loaded)
     loaded.pattern_prelude = prelude_uses(loaded)
     loaded.pattern_heads = overload_heads(loaded)
-    loaded.changing = elements.patterns(loaded)
     loaded._packed, loaded._cache_target = packed, chosen
     if packed is not None and cache is not None and not cache.exists():
         _write_cache(cache, packed)
@@ -208,7 +207,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
         setter = language.setters.get(feature.name)
-        maybe[feature.name] = {feature.otherwise, setter.missing if setter else None} - {None}
+        maybe[feature.name] = {feature.otherwise, *((setter.part, setter.part_call) if setter else ())} - {None}
         patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())

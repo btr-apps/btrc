@@ -214,7 +214,7 @@ class Writer(Control):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
-        if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
+        if "hoisted" in emit.named and (core.feature.kind == VALUE or core.feature.loops):
             return self.emit_hoisted(core, emit)
         if emit.needs:
             emit_deps = tuple(sorted({d for t in core.types.values()
@@ -228,8 +228,7 @@ class Writer(Control):
             if emit.mutating or flags:
                 self.temporaries += 1
                 self.item_number = str(self.temporaries)
-            for index, around in emit.around:  # a line before the statement that the node is in, or one after it
-                self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
+            self.put_around(core, emit)
             if core.feature.exits:
                 if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
                     return left

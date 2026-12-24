@@ -118,6 +118,8 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
                    among(assigned_fields(node, checker)) if loc is None else rooted(loc))
         if concrete is not None:
             cur.concrete[loc] = concrete
+        if key is loc is not None and view.settled and value is None and (same := expr_key(rhs, checker)) is not None:
+            cur.share(same, loc)
     if assigned_fields(node, checker) is None or may_mutate_props(node, checker):
         forget(cur, None)
 

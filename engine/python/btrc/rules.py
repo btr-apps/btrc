@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, layout, ownership
+from . import effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import analyze_captures, ends, every
 from .inference import Core
@@ -35,6 +35,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             replaces(checker, declaration)
     if checker.has_lambdas:
         analyze_captures(declaration, checker.types)
+    elements.change(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:

@@ -264,9 +264,11 @@ def static_field(types, node: Core) -> list | None:
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
     """Validates an assignment or `@mut` receiver target recursively through value-type projections."""
     ps = target.feature.parameters
+    setter = checker.language.setters.get(target.feature.name)
+    if direct and setter is not None and setter.part:
+        return  # elements.py replaces it
     if target.feature.annotation("lvalue") is None or (direct and (
-            target.feature.name in checker.language.setters
-            or any(p.takes == "Function" and not p.has("declares") for p in ps))):
+            setter is not None or any(p.takes == "Function" and not p.has("declares") for p in ps))):
         raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:

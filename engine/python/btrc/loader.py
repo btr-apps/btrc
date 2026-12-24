@@ -352,8 +352,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:
-        if (name := feature.otherwise or feature.missing) and (name not in by_name or by_name[name].body is None):
-            raise LanguageError(f"{feature.where}: '{feature.name}': '{name}' is no @reducible feature")
+        for name in (feature.otherwise, feature.part, feature.part_call):
+            if name and (name not in by_name or by_name[name].body is None):
+                raise LanguageError(f"{feature.where}: '{feature.name}': '{name}' is no @reducible feature")
         if feature.setter_for is None:
             continue
         target = by_name.get(feature.setter_for)
