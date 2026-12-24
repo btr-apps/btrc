@@ -1,3 +1,7 @@
+[package]
+name = "SystemChecks"
+stdlib = ["Library.Core", "Library.System"]
+
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
 os = ["windows"]

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -37,9 +38,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        header = f"@native package {pkg.name};\n" if native else f"package {pkg.name};\n"
-        (pkg / "package.btrd").write_text(f"{header}{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps, native=native))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -417,14 +416,14 @@ void main() {
     def test_hardware_media_system_packed_layouts_and_realtime_codecs(self):
         lines = self._run([
             "Library.Core",
-            "Library.Media",
+            "Library.Image",
             "Library.Hardware",
             "Library.System",
             "Library.Scripting",
         ], r"""
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
-import Library.Media.{Exif, ExifTables, RawPipeline};
+import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
 import Library.System.{CLI, Env, File, Power, PowerTypes, ProcessMetrics};
 
@@ -471,7 +470,7 @@ u64 hashViaInterface(IHashable h) {
 }
 
 void main() {
-	// 1. Exact packed struct sizes across Hardware, Media, System, and Scripting.
+	// 1. Exact packed struct sizes across Hardware, Image, System, and Scripting.
 	bool sizesOk = @sizeOf<BleAddress>() == 8
 		&& @sizeOf<BleUuid>() == 16
 		&& @sizeOf<ExifEntry>() == 24

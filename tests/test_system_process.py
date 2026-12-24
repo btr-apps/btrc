@@ -24,6 +24,7 @@ from pathlib import Path
 
 from btrc import build
 from tests import real_headers
+from manifests import manifest, tables
 
 TOOL = r"""import Library.Core.Time.{Duration, Timer};
 import Library.System.Clock;
@@ -334,9 +335,9 @@ class TestSystemProcess(unittest.TestCase):
         cls.addClassCleanup(cls.shared.cleanup)
         package = Path(cls.shared.name) / "ProcessTool"
         package.mkdir()
-        (package / "package.btrd").write_text(
-            "package ProcessTool;\ndependency Library.Core;\ndependency Library.System;\n")
-        (package / "btrc.toml").write_text(TOOL_BINDINGS)
+        (package / "btrc.toml").write_text(
+            manifest("ProcessTool", "Library.Core", "Library.System"))
+        tables(package, TOOL_BINDINGS)
         (package / "Main.btrc").write_text(TOOL)
         result = build.build(package, Path(cls.shared.name) / "store", jobs=4)
         if result.diagnostics:

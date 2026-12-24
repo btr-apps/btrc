@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
@@ -27,8 +28,7 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Syste
         td = Path(raw)
         pkg = td / "SysNetTest"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package SysNetTest;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("SysNetTest", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -909,9 +909,7 @@ void main() {
             td = Path(raw)
             pkg = td / "CrossTargetCheck"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package CrossTargetCheck;\ndependency Library.Core;\ndependency Library.System;\ndependency Library.Net;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
                 "import Library.Core.Errors.ErrorCodes;

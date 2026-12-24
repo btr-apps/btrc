@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
 
@@ -29,7 +30,7 @@ DEFAULT_UI_TEST_DEPS = (
     "Library.Core",
     "Library.System",
     "Library.Net",
-    "Library.Media",
+    "Library.Image",
     "Library.Crypto",
     "Library.UI",
     "Library.Testing",
@@ -80,8 +81,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
 
@@ -106,7 +106,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
 
     def test_image_diff_and_rgba_frame_bridge(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Media.Image;
+import Library.Image.Image;
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.UI.PixelSurface;
@@ -117,7 +117,7 @@ void main() {
 	fA.clearRgba(0x285078FF);
 	fB.clearRgba(0x285078FF);
 
-	// 1. RgbaFrame -> ImageBuffer & PNG round-trip
+	// 1. RgbaFrame -> Image & PNG round-trip
 	MemoryRange<u8> pngA = ImageDiff.encodeRgbaFramePng(fA);
 	MemoryRange<u8> pngB0 = ImageDiff.encodeRgbaFramePng(fB);
 	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
@@ -125,8 +125,8 @@ void main() {
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
 	Expect.equalText(same.beforeSha256, same.afterSha256);
-	ImageBuffer imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
-	ImageBuffer imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
+	Image imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);
 	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
 	Console.print(true);
@@ -152,15 +152,15 @@ void main() {
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
-	ImageBuffer imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
-	ImageBuffer z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
+	Image imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
 	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
 	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
 	Expect.isTrue(r00 == 140 && r22 == 40);
-	ImageBuffer sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
-	ImageBuffer decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
+	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
 	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
@@ -178,7 +178,7 @@ void main() {
 		}
 	}
 	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
-	Expect.throws(() => { ImageDiff.compare(imgA, ImageBuffer.allocateRGBA8(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocateRGBA8(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
 	Console.print(true);
@@ -310,8 +310,8 @@ void main() {
 
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Media.Image;
-import Library.Media.PngCodec;
+import Library.Image.Image;
+import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.Expect;
@@ -447,7 +447,7 @@ void main() {
 				Expect.equalText(film.frameSha256s[0], film.frameSha256s[2]);
 				string stripPath = td.path("journey.png");
 				Expect.greaterThan(film.writePng(stripPath), 100);
-				ImageBuffer dec = PngCodec.decode(File.readBytes(stripPath));
+				Image dec = PngCodec.decode(File.readBytes(stripPath));
 				Expect.equal(dec.width, film.sheet.width);
 
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly

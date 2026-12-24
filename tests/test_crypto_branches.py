@@ -17,6 +17,7 @@ from pathlib import Path
 from btrc.build import build
 from test_crypto_vectors import ECDH_GR, P384_G, RSA_P, RSA_Q, X25519_NON_CANONICAL
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
+from manifests import manifest
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
@@ -149,7 +150,7 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             raise unittest.SkipTest("needs clang and the llvm-profdata of the same version")
         cls._profdata, folder = str(tools[0]), Path(cls._tmp.name) / "SecretOperations"
         folder.mkdir()
-        (folder / "package.btrd").write_text("package SecretOperations;\ndependency Library.Core;\ndependency Library.Crypto;\n")
+        (folder / "btrc.toml").write_text(manifest("SecretOperations", "Library.Core", "Library.Crypto"))
         (folder / "Main.btrc").write_text(SECRET_OPERATIONS)
         made = build(folder, cls._store, jobs=4)
         if made.diagnostics:

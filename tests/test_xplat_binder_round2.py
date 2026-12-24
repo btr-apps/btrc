@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -36,7 +37,7 @@ def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath(CORE.resolve(), pkg)
-    (pkg / "package.btrd").write_text(f'package {name};\n@path("{rel_core}") dependency Library.Core;\n')
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders={"Library.Core": rel_core})}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -239,14 +240,14 @@ class XplatBinderRound2Tests(unittest.TestCase):
             rep_p = next(p for p in (pkg / "build").rglob("VkApp.Raw.report.json"))
             dig = hashlib.sha256(rep_p.read_bytes()).hexdigest()
             (pkg / "btrc.lock").write_text(f'[bindings]\n"VkApp.Raw" = "{dig}"\n')
-            (pkg / "btrc.toml").write_text(toml.replace("VkImageArray", "VkImgArr2"))
+            tables(pkg, toml.replace("VkImageArray", "VkImgArr2"))
             (pkg / "Main.btrc").write_text("import VkApp.Raw;\nvoid main() {}\n")
             r_lk, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(r_lk, "E0145", "digest mismatch"), r_lk.diagnostics)
             (pkg / "btrc.lock").unlink()
 
             # Width mismatch (uint32_t for u64 VkImage) caught by C11 compile-time sizeof check!
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 '[[native.bindings]]\nmodule = "VkApp.Raw"\nconventions = "vkconv"\nconventions-file = "vk.btrd"\n'
                 'header = ["vk.h"]\nsymbols = []\n'
                 '[[native.bindings.handle-arrays]]\nname = "BadWidthArr"\nhandle = "VkImage"\nc-type = "uint32_t"\n'
@@ -295,7 +296,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             self.assertNotIn("IUnknown_AddRef", gen_btrc)
 
             # B5: enum matching `^I[A-Z]...$` cannot be materialized as a COM handle!
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 '[[native.bindings]]\nmodule = "DxApp.Raw"\nconventions = "windows"\nheader = ["dx.h"]\nsymbols = []\n'
                 '[[native.bindings.records]]\nname = "BadRec"\nc-type = "d3d_barrier_t"\n'
                 'fields = [{ name = "pResource", kind = "handle", handle = "IBadEnum", c-type = "IBadEnum *" }]\n'
@@ -630,12 +631,12 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 (base_hdr + 'symbols = ["fill_small"]\n', "E0900", "width mismatch"),
             ]
             for toml_s, code, substr in reject_cases:
-                (pkg / "btrc.toml").write_text(toml_s)
+                tables(pkg, toml_s)
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, code, substr), f"expected {code}/{substr}: {rb.diagnostics}")
 
             # B9 positive: live C11 run verifying `@abiInout` bridges C-FFI & COM `out_scalar` (unsigned long * -> u32)!
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 base_hdr + 'symbols = ["out_ulong", "mk_com2"]\n'
                 '[native.bindings.overrides.out_ulong]\nstatus = "negative"\nparameters = { out = "out" }\n\n'
                 '[[native.bindings.com-calls]]\nname = "comOutUlong"\nhandle = "ComO"\nslot = 3\n'
@@ -775,7 +776,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                  'c-type = "ID3D12CommandList * const"\n', "top-level const"),
             ]
             for t_s, exp in neg:
-                (pkg / "btrc.toml").write_text(t_s)
+                tables(pkg, t_s)
                 rb, _ = _run_pkg(pkg, store, check_only=True)
                 self.assertTrue(_has_diag(rb, "E0144", exp), f"{exp}: {rb.diagnostics}")
 

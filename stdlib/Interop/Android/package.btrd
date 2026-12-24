@@ -1,5 +1,0 @@
-//! Safe Android NDK and platform types interop package.
-
-package Library.Interop.Android;
-
-dependency Library.Core;

@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 # The iOS bindings read Apple's headers, which only a Mac has.
 HERE = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
@@ -46,8 +47,7 @@ class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"PlatTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -353,7 +353,7 @@ void main() {
             shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
             app = td / "AppDirsCross"
             app.mkdir()
-            (app / "package.btrd").write_text("package AppDirsCross;\ndependency Library.Core;\ndependency Library.System;\n")
+            (app / "btrc.toml").write_text(manifest("AppDirsCross", "Library.Core", "Library.System"))
             (app / "Main.btrc").write_text(
                 "import Library.System.AppDirs;\n"
                 "import Library.System.PlatformTable;\n\n"
@@ -388,7 +388,7 @@ void main() {
 
             pkg = td / "ExecPathApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package ExecPathApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (pkg / "btrc.toml").write_text(manifest("ExecPathApp", "Library.Core", "Library.System"))
             (pkg / "Main.btrc").write_text(f"""
 import Library.System.Env;
 import Library.System.File;
@@ -522,7 +522,7 @@ void main() {{
             # 4. @closes E0141 enforcement when a MappedFile is never closed
             leak_pkg = td / "MappedLeakApp"
             leak_pkg.mkdir()
-            (leak_pkg / "package.btrd").write_text("package MappedLeakApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (leak_pkg / "btrc.toml").write_text(manifest("MappedLeakApp", "Library.Core", "Library.System"))
             (leak_pkg / "Main.btrc").write_text(
                 "import Library.System.MappedFile;\n\n"
                 f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tConsole.print(mf.length);\n}}\n"
@@ -533,7 +533,7 @@ void main() {{
             # 4b. @closes E0141 enforcement on use-after-close
             uac_pkg = td / "MappedUseAfterCloseApp"
             uac_pkg.mkdir()
-            (uac_pkg / "package.btrd").write_text("package MappedUseAfterCloseApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (uac_pkg / "btrc.toml").write_text(manifest("MappedUseAfterCloseApp", "Library.Core", "Library.System"))
             (uac_pkg / "Main.btrc").write_text(
                 "import Library.System.MappedFile;\n\n"
                 f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tmf.close();\n\tConsole.print(mf.readByteAt(0));\n}}\n"
@@ -544,7 +544,7 @@ void main() {{
             # 5. Portable MappedFile + Error compile cleanly on Windows and Web targets
             port_pkg = td / "MappedCrossApp"
             port_pkg.mkdir()
-            (port_pkg / "package.btrd").write_text("package MappedCrossApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (port_pkg / "btrc.toml").write_text(manifest("MappedCrossApp", "Library.Core", "Library.System"))
             (port_pkg / "Main.btrc").write_text(
                 "import Library.System.MappedFile;\n\n"
                 "void main() {\n"

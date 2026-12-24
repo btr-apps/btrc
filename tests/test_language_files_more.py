@@ -13,6 +13,7 @@ from pathlib import Path
 from btrc import jobs
 from test_build import ROOT, Workspace
 from test_language import Case
+from manifests import manifest
 
 ADDED = len((ROOT / "spec" / "language" / "btrc.btrd").read_text().splitlines()) + 2
 
@@ -766,7 +767,7 @@ class LanguageFilesMore(Case):
         res = build(ws.package, ws.store, language=ws.language)
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
         ws_nat = self.workspace()
-        (ws_nat.package / "package.btrd").write_text("@native\npackage Hello;\n")
+        (ws_nat.package / "btrc.toml").write_text(manifest("Hello", native=True))
         ws_nat.write("Bad.btrc", 'public i32 f() { return @externErrno; }\n')
         res_nat = build(ws_nat.package, ws_nat.store, language=ws_nat.language)
         self.assertTrue(any("E0123" in d for d in res_nat.diagnostics), res_nat.diagnostics)
@@ -794,7 +795,7 @@ class LanguageFilesMore(Case):
         )
         res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
         self.assertEqual(res_ok.diagnostics, [])
-        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
+        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open: no such file or directory (code 2)"])
         # Schema misuse: @surface, @extern, @reader, @syntax, @map, @extends arity, and broken built-in conventions
         # are all rejected at load time (never silently ignored or deferred).
         for fname, snippet in (
@@ -985,7 +986,7 @@ class LanguageFilesMore(Case):
             )
             pkg = tmp / "MiniApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package MiniApp;\n")
+            (pkg / "btrc.toml").write_text(manifest("MiniApp"))
             (pkg / "Main.mini").write_text(
                 "align(16) rec Box { int x; mut void bump() { self.x = self.x + 1; } }\n"
                 "fn main() { let Box b = Box(41); b.bump(); return b.x + alignof(Box); }\n"

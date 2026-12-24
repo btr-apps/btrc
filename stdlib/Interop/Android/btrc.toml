@@ -1,3 +1,8 @@
+# Safe Android NDK and platform types interop package.
+[package]
+name = "Library.Interop.Android"
+stdlib = ["Library.Core"]
+
 # Safe generated Android NDK bindings (`android/log.h`, `sys/random.h`, `unistd.h`, `errno.h`).
 
 [[native.bindings]]
