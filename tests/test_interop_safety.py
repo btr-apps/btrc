@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import build  # noqa: E402
+from btrc import build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -497,6 +497,45 @@ class ErrorNumbers(Interop):
             "\t\tcode = e.code;\n\t}\n\tbool many = sysconf(i32(SC_OPEN_MAX())) > 0;\n"
             '\tConsole.print(f"{count} {found} {many} {page.length()} {page.readByteAt(4095)} {code}");\n}\n',
             target="linux", BTRC_PROBE="zwölf")
+
+
+class WhatTheCompilerSees(Interop):
+    """A binding has the types and the macros that the C compiler has."""
+
+    @unittest.expectedFailure  # "its type 'who_t' is not bindable"
+    def test_an_enum_is_an_integer(self):
+        self.prints(
+            ["-1 -1 3 2147483648"], 'symbols = ["who_value", "who_next", "blend", "mask_all"]\n',
+            "#pragma GCC system_header\n#include <stdint.h>\n#include <stddef.h>\nenum who { SELF = 0, CHILDREN = -1 };\n"
+            "typedef enum who who_t;\ntypedef enum { RED = 1, GREEN = 2, YELLOW = 3 } colour;\n"
+            "enum mask { NOTHING = 0, ALL = 0x80000000u };\n"
+            "static inline int32_t who_value(who_t who) { return who == CHILDREN ? -1 : 1; }\n"
+            "static inline enum who who_next(enum who who) { return who == SELF ? CHILDREN : SELF; }\n"
+            "static inline colour blend(const colour *colours, size_t count) {\n    unsigned all = 0;\n"
+            "    for (size_t i = 0; i < count; i++) all |= (unsigned)colours[i];\n    return (colour)all;\n}\n"
+            "static inline enum mask mask_all(enum mask mask) { return mask == ALL ? ALL : NOTHING; }\n",
+            "void main() {\n\tMemoryRange<i32> colours = MemoryRange.allocate<i32>(2);\n\tcolours[0] = 1;\n\tcolours[1] = 2;\n"
+            "\tu32 all = mask_all(2147483648);\n"
+            '\tConsole.print(f"{who_value(-1)} {who_next(0)} {blend(colours)} {all}");\n}\n')
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
+    @unittest.expectedFailure  # the C compiler says "O_PATH undeclared"
+    def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
+        self.prints(
+            ["2097152"], 'symbols = []\n[[native.bindings]]\nmodule = "App.Files"\nconventions = "posix"\n'
+            'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
+            'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
+
+    @unittest.expectedFailure  # the binder takes the macro as defined for all targets
+    def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
+        language = loader.load(ROOT / "spec")
+        posix = conventions.load_conventions(language)["posix"]
+        for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
+            flags = templates.load(language, name).flags_for("")
+            self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
+            defined = posix.compiled_with(flags)
+            self.assertEqual((flag, not flag), tuple(
+                "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
 
 
 class Constants(Interop):
