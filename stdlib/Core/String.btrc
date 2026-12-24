@@ -70,8 +70,19 @@ public class string implements IFormattable, IHashable {
 		self.copyInto(dst.rangeAddr, dstOffset);
 	}
 
-	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`.
+	/// Throws `NulError` if this string has a NUL, since C would take that for its end.
+	@ui void requireNoNul() {
+		for (i64 i = 0; i < self.bytes; i += 1) {
+			if (Memory.read(self.start, i) == 0) {
+				throw NulError(i);
+			}
+		}
+	}
+
+	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`, as C takes text. Throws
+	/// `NulError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
+		self.requireNoNul();
 		Storage<u8> storage = Storage<u8>(self.bytes + 1);
 		if (self.bytes > 0) {
 			Memory.move(storage.start, self.start, self.bytes);

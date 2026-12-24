@@ -35,7 +35,6 @@ class Text(unittest.TestCase):
 class TextForC(Text):
     """C ends text at its first NUL, so text with one inside would reach C cut short."""
 
-    @unittest.expectedFailure  # both give C the text up to its NUL
     def test_text_with_a_nul_is_refused_where_c_would_cut_it(self):
         self.assertEqual(self.run_program("NulText", """
 import Library.Core.Text.UTF8;
@@ -47,19 +46,18 @@ void main() {
 	for text in ["a\\0b", "\\0", "né\\0"] {
 		try {
 			Console.print(text.toNullTerminatedBytes().length);
-		} catch (InvalidArgumentError error) {
+		} catch (NulError error) {
 			Console.print(error.message());
 		}
 		try {
 			Console.print(UTF8.encodeUTF16UnitsNullTerminated(text).length);
-		} catch (InvalidArgumentError error) {
+		} catch (NulError error) {
 			Console.print(error.message());
 		}
 	}
 }
 """), ["4", "1", "4", *(line for at in (1, 0, 3) for line in [f"C would end this text at the NUL in byte {at}"] * 2)])
 
-    @unittest.expectedFailure  # unlink("a\0b") deletes the file a
     def test_a_file_is_not_deleted_by_a_name_with_a_nul(self):
         lines = self.run_program("NulUnlink", """
 import NulUnlink.Raw;
@@ -68,7 +66,7 @@ void main() {
 	try {
 		unlink("a\\0b");
 		Console.print("deleted");
-	} catch (InvalidArgumentError error) {
+	} catch (NulError error) {
 		Console.print("refused");
 	}
 	unlink("c");
@@ -77,28 +75,32 @@ void main() {
                                          'sdk-header = ["unistd.h"]\nsymbols = ["unlink"]\n'})
         self.assertEqual((lines, (self.package / "a").exists(), (self.package / "c").exists()), (["refused"], True, False))
 
-    @unittest.expectedFailure  # C gets "a" as the second text of the list
     def test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released(self):
         lines = self.run_program("NulList", """
 import NulList.Raw;
 
 void main() {
 	Console.print(count(["a", "b"]));
-	// Each round allocates 64 KB for the first text and 32 KB for the list, then meets the NUL.
-	Vector<string> texts = ["x".repeat(65536), "a\\0b"];
+	// Each round allocates a list of 32 KB and a buffer for each text before it meets the NUL.
+	Vector<string> texts = [];
 	for (i64 index = 0; index < 4000; index += 1) {
 		texts.push("");
 	}
+	texts.push("a\\0b");
 	i64 refused = 0;
-	for (i64 round = 0; round < 5000; round += 1) {
+	i64 early = 0;
+	for (i64 round = 0; round < 1500; round += 1) {
 		try {
 			count(texts);
-		} catch (InvalidArgumentError error) {
+		} catch (NulError error) {
 			refused += 1;
+		}
+		if (round == 20) {
+			early = peak();
 		}
 	}
 	Console.print(refused);
-	Console.print(peak() < 200000000);
+	Console.print(peak() - early < 20000000);
 }
 """, {"t.h": "#include <stdint.h>\n#include <sys/resource.h>\n"
              "static inline int64_t count(const char *const texts[]) {\n"
@@ -107,7 +109,7 @@ void main() {
              "#ifdef __APPLE__\n\treturn used.ru_maxrss;\n#else\n\treturn used.ru_maxrss * 1024;\n#endif\n}\n",
       "btrc.toml": '[[native.bindings]]\nmodule = "NulList.Raw"\nconventions = "posix"\nheader = ["t.h"]\n'
                    'symbols = ["count", "peak"]\n'})
-        self.assertEqual(lines, ["2", "5000", "true"])
+        self.assertEqual(lines, ["2", "1500", "true"])
 
 
 if __name__ == "__main__":

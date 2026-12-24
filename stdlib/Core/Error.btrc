@@ -143,6 +143,21 @@ public class InvalidArgumentError extends Error {
 	}
 }
 
+/// Thrown when text with a NUL inside is about to go to C, which would take that for its end.
+public class NulError extends InvalidArgumentError {
+	/// The byte of the text that is a NUL.
+	public i64 index;
+
+	public NulError(i64 index) {
+		super("text has a NUL");
+		self.index = index;
+	}
+
+	public override string message() {
+		return f"C would end this text at the NUL in byte {self.index}";
+	}
+}
+
 /// Thrown when an operation is invalid for the receiver's current state.
 public class StateError extends Error {
 	public StateError(string text = "invalid state") {

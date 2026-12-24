@@ -210,8 +210,10 @@ public class UTF8 {
 	}
 
 	/// Encodes UTF-8 `text` into a NUL-terminated UTF-16 code unit range (`MemoryRange<u16>`),
-	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules.
+	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules. Throws
+	/// `NulError` if `text` has a NUL, which would end it early.
 	public static MemoryRange<u16> encodeUTF16UnitsNullTerminated(string text) {
+		text.requireNoNul();
 		if (text.length == I64_MAX) {
 			throw OutOfMemory(text.length);
 		}
