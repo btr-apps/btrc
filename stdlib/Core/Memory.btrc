@@ -17,7 +17,8 @@ class Memory {
 	/// The value in a slot.
 	@native static T read<T>(Address<T> start, i64 index);
 
-	/// Moves the value out of a slot, which is empty afterwards: nothing is retained or released.
+	/// Moves the value out of a slot: nothing is retained or released. A slot for values that hold references is zero
+	/// afterwards, as new memory is, so it can end with the others.
 	@native static T take<T>(Address<T> start, i64 index);
 
 	/// Puts a value in an empty slot: nothing is released.
@@ -37,9 +38,6 @@ class Memory {
 
 	/// Moves `count` values. The two regions may overlap.
 	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
-
-	/// Fills `count` slots with zero, as new memory has them: what they referred to isn't released.
-	@realtime @native static void clear<T>(Address<T> start, i64 count);
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);

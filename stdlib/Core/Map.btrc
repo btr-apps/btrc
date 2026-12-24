@@ -91,7 +91,6 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 		}
 		i64 index = self.indexAt(slot);
 		V value = Memory.take(self.valueStorage.start, index);
-		Memory.clear(Memory.offset(self.valueStorage.start, index), 1);
 		K removed = self.takeOut(slot);
 		return value;
 	}

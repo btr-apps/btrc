@@ -225,7 +225,6 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 	/// Takes an entry out of the cache. Nothing ends before the cache is whole without it.
 	private CacheEntry<K, V> takeEntry(i64 slot, i64 number) {
 		V value = Memory.take(self.values.start, number);
-		Memory.clear(Memory.offset(self.values.start, number), 1);
 		self.setWeight(number, 0);
 		CacheLink link = Memory.read(self.links.start, number);
 		self.join(link.prev, link.next);

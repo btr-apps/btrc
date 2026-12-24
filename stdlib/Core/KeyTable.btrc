@@ -83,6 +83,13 @@ abstract class KeyTable<K : IEquatable> {
 		return Storage.zeroed<u64>(count == 0 ? 0 : count + (count / 64 + 1) * 2);
 	}
 
+	/// C compilers make a memset of this loop.
+	@noThrow private static void fillWithZero(Address<u64> slots, i64 first, i64 end) {
+		for (i64 slot = first; slot < end; slot += 1) {
+			Memory.initialize(slots, slot, 0);
+		}
+	}
+
 	/// Spreads a hash over all bits, of which a slot has the upper half and a tag the upper 7.
 	@noThrow @inline private static u64 mix(u64 hash) {
 		return (hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15;
@@ -296,7 +303,7 @@ abstract class KeyTable<K : IEquatable> {
 			}
 		}
 		i64 first = self.gapsAt(0);
-		Memory.clear(Memory.offset(slots, first), self.slots.capacity - first);
+		KeyTable.fillWithZero<K>(slots, first, self.slots.capacity);
 		self.keyStorage.count = end;
 		self.gaps = 0;
 		self.changes += 1;
@@ -317,7 +324,6 @@ abstract class KeyTable<K : IEquatable> {
 			return key;
 		}
 		self.freeSlot(u64(slot));
-		Memory.clear(Memory.offset(self.keyStorage.start, index), 1);
 		if (index < count) {
 			i64 at = self.gapsAt(index);
 			Memory.initialize(self.slots.start, at, Memory.read(self.slots.start, at) | u64(1) << u64(index % 64));
@@ -389,7 +395,7 @@ abstract class KeyTable<K : IEquatable> {
 			return;
 		}
 		if (self.mask != 0) {
-			Memory.clear(self.slots.start, self.slots.capacity);
+			KeyTable.fillWithZero<K>(self.slots.start, 0, self.slots.capacity);
 		}
 		self.tags = 0;
 		self.gaps = 0;

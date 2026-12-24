@@ -285,6 +285,11 @@ native Library.Core.Memory.Memory.cellOf;
 native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")
 native Library.Core.Memory.Memory.read;
+@when(T, referenceCounted)
+@emit("btrc__take__{T.drop}({start}, {index})",
+	helpers = "static inline {T} btrc__take__{T.drop}({T} *start__, int64_t index__) {{\n\t{T} value__ = start__[index__];\n\tmemset(&start__[index__], 0, sizeof(value__));\n\treturn value__;\n}}")
+@include("stdint.h", "string.h")
+native Library.Core.Memory.Memory.take;
 @emit("{start}[{index}]")
 native Library.Core.Memory.Memory.take;
 @when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
@@ -302,8 +307,6 @@ native Library.Core.Memory.Memory.destroy;
 native Library.Core.Memory.Memory.offset;
 @emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
 native Library.Core.Memory.Memory.move;
-@emit("memset({start}, 0, (size_t){count} * sizeof({T}))") @include("string.h")
-native Library.Core.Memory.Memory.clear;
 // Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__({start}, {length}, {toError})",
 	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
