@@ -1,0 +1,4 @@
+# The requests that btrc sends to a tool which stays open: `ask` in tools.py is the other side.
+[package]
+name = "ToolRequests"
+stdlib = ["Library.Core", "Library.System"]

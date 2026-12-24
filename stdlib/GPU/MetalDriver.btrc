@@ -322,9 +322,11 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
-	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
+	/// The range keeps the Metal buffer, and with it the memory.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		self.requireOpen("map a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		return entry.memory.asRange(entry.buffer).sliceTo(entry.byteLength);
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
