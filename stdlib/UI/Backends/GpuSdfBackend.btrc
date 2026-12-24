@@ -28,7 +28,9 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	i64 fbWidth;
 	i64 fbHeight;
 	ThemeMode mode;
+	/// What is drawn into: the caller's frame during a capture, and one unused pixel otherwise.
 	RgbaFrame surface;
+	RgbaFrame idleSurface;
 	Map<u64, ControlKind> peerKinds;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
@@ -57,7 +59,9 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		self.fbWidth = pw;
 		self.fbHeight = ph;
 		self.mode = theme;
-		self.surface = RgbaFrame.allocate(pw, ph, backingScale);
+		RgbaFrame unused = RgbaFrame.allocate(1, 1);
+		self.idleSurface = unused;
+		self.surface = unused;
 		self.peerKinds = Map<u64, ControlKind>();
 	}
 
@@ -131,11 +135,10 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			i64 ph = Math.clamp(i64(Math.ceil(f64(self.logH) * self.scale)), 1, maxDim);
 			self.fbWidth = pw;
 			self.fbHeight = ph;
-			self.surface = RgbaFrame.allocate(pw, ph, self.scale);
 		}
 	}
 
-	/// Resizes logical viewport dimensions and reallocates physical surface when changed.
+	/// Sets the logical size of the viewport. Only a capture needs memory for the pixels, and it brings its own.
 	public void resizeSurface(f64 width, f64 height) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError("GpuSdfBackend resize dimensions out of range");
@@ -147,11 +150,8 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		i64 ph = Math.clamp(i64(Math.ceil(f64(lh) * self.scale)), 1, maxDim);
 		self.logW = lw;
 		self.logH = lh;
-		if (pw != self.fbWidth || ph != self.fbHeight) {
-			self.fbWidth = pw;
-			self.fbHeight = ph;
-			self.surface = RgbaFrame.allocate(pw, ph, self.scale);
-		}
+		self.fbWidth = pw;
+		self.fbHeight = ph;
 	}
 
 	public void createNativeNode(u64 handle, ControlKind kind) {
@@ -201,7 +201,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		i64 i1 = i0 + 1;
 		i64 i2 = i0 + 2;
 		i64 i3 = i0 + 3;
-		MemoryRange<u8> buf = self.surface.bytes;
+		MemoryRange<u8> buf = self.surface.memory;
 		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
 			u8 r = rgbaR(rgba);
 			u8 g = rgbaG(rgba);
@@ -498,8 +498,10 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
-	/// Renders the bound `ViewTree` + Z-sorted `LayoutFrame` into `surface` and returns an isolated `RgbaFrame` clone.
-	public RgbaFrame captureFrame() {
+	/// Draws the bound `ViewTree` into `into`, in the paint order of its `LayoutFrame`.
+	public void captureFrame(FrameBuffer into) {
+		into.resize(self.fbWidth, self.fbHeight, self.scale);
+		self.surface = into.frame;
 		self.surface.clearRgba(themeColorRgba(self.mode, ColorToken.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
@@ -550,6 +552,6 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 				}
 			}
 		}
-		return self.surface.clone();
+		self.surface = self.idleSurface;
 	}
 }

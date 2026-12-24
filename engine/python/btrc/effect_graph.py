@@ -12,9 +12,10 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
 
     The search goes backwards from the code that breaks a restriction, once for each restriction, so
     it finds the shortest way there from everything that reaches it. A method that another can replace
-    keeps the restrictions that all of them keep, except that one of the `shared` effects is refused
-    where the object can be another thread's, unless the method's declaration rules it out. Where it
-    can't, only a closure that was made on the way can be called, so its code counts where it is made."""
+    or implement keeps the restrictions that all of them keep, except that one of the `shared` effects
+    is refused where the object can be another thread's, unless the method's declaration rules it out.
+    Where it can't be, only a closure that was made on the way can be called, so its code counts where
+    it is made."""
     nodes: dict[tuple, dict] = {}
     rows: list[tuple] = []  # each node, with something that it calls
     pairs: list[tuple] = []
@@ -57,6 +58,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         """Whether a node is the release of an object, and not the methods that a call can run."""
         return key[1].endswith("#") and not (key[0] and "." in key[1])
 
+    suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls") or key[1].endswith("#")]
+
     def broken(key: tuple, forbid: str, strict: bool, made: bool) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it."""
         info = nodes.get(key, {})
@@ -65,14 +68,14 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 nodes.get(own) or nodes.get(own[:3], {})).get("forbids", ()):
             return [("unguaranteed call", [])]
         return [(f"'{effect}'", []) for effect, _ in info.get("direct", ()) if matching_forbid((forbid,), effect)] + [
-            ("unguaranteed call", [name.rstrip("'")]) for name, forbids, caught, _ in info.get("vcalls", ())
-            if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name.endswith("'"))]
+            ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
+            if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]
 
     def search(forbid: str, strict: bool, made: bool) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, each with the next one on its way
         there, nearest first. An object that is released is no other thread's any more, so what its
         release runs isn't searched by the `strict` rule."""
-        ahead: dict[tuple, tuple | None] = {key: None for key in nodes if (made or "'" not in key[1]) and broken(
+        ahead: dict[tuple, tuple | None] = {key: None for key in suspects if (made or "'" not in key[1]) and broken(
             key, forbid, strict, made)}
         if strict:
             ahead.update((key, to) for key, to in search(forbid, False, False).items() if ends(key))

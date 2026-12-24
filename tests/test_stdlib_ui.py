@@ -537,7 +537,7 @@ void main() {
 		g.pointerDown(sld, 10.0, 100.0, 2000000000, 50.0, 0.0, 100.0, 1.0);
 		g.pointerMove(10.0, 80.0, 2010000000, false);
 		bool escOk = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Escape")) && Math.absFloat(g.previewValue - 50.0) < 1e-6;
-		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(true, false, false, false, false, "k");
+		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
 	Console.print(f"{interruptOk}:{settledOk}:{bezierOk}:{reduceOk}:{inputOk}");
@@ -557,6 +557,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 
+RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
 void main() {
 	UiSession ses = UiSession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
 	try {
@@ -590,28 +591,28 @@ void main() {
 
 		// 1. Focus button and capture 1x Dark baseline + verify clone isolation.
 		ses.host.setFocus(btn);
-		RgbaFrame dark1x = ses.captureFrame();
+		RgbaFrame dark1x = shot(ses);
 		u8 orig0 = dark1x.bytes[0];
 		dark1x.bytes[0] = u8(orig0 ^ 0xFF);
-		RgbaFrame dark1xClean = ses.captureFrame();
+		RgbaFrame dark1xClean = shot(ses);
 		bool isoOk = dark1xClean.bytes[0] == orig0 && dark1xClean.width == 240 && dark1xClean.height == 160 && dark1xClean.backingScale == 1.0;
 
 		// 2. Click button -> pixels change; MCP undo -> exact byte-for-byte restore!
 		ses.dispatchEvent(UiSyntheticEvent.Click(btn));
-		RgbaFrame afterClick = ses.captureFrame();
+		RgbaFrame afterClick = shot(ses);
 		i64 clickDiff = dark1xClean.diffPixelCount(afterClick);
 		ses.invokeMcpJson("{\\"method\\":\\"history/undo\\"}");
-		RgbaFrame afterUndo = ses.captureFrame();
+		RgbaFrame afterUndo = shot(ses);
 		bool undoOk = clickDiff > 50 && dark1xClean.diffPixelCount(afterUndo) == 0;
 
 		// 3. Switch Light vs Dark -> Light material tint renders distinctly.
 		ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
-		RgbaFrame light1x = ses.captureFrame();
+		RgbaFrame light1x = shot(ses);
 		bool themeDiffOk = dark1xClean.diffPixelCount(light1x) > 5000 && ses.themeMode == ThemeMode.Light;
 
 		// 4. Scale to 2x backingScale (1.0 / backingScale AA feather, 480x320 physical pixels) and inspect frozen S2A<->S2B contract.
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
-		RgbaFrame light2x = ses.captureFrame();
+		RgbaFrame light2x = shot(ses);
 		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
 		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, ColorToken.Canvas));
 		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;

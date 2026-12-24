@@ -35,7 +35,7 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 }
 
 /// Virtualized vertical list displaying arbitrary `T` rows in recycled multi-node `ElementPool` slots.
-public class ListView<T> implements IUiWidget {
+public class ListView<T> implements IUiWidget, IVirtualView {
 	u64 rootH;
 	ElementPool slotPool;
 	Viewport viewport;
@@ -74,13 +74,6 @@ public class ListView<T> implements IUiWidget {
 		f64 rh = rowHeight;
 		WeakListViewRef<T> weakSelf = WeakListViewRef<T>(self);
 		WeakControlHostRef weakHost = WeakControlHostRef(host);
-		host.onScroll(vpNode, (u64 _node, f64 _deltaX, f64 _deltaY) => {
-			ControlHost? live = weakHost.value;
-			ListView<T>? list = weakSelf.value;
-			if (live != null && list != null) {
-				list.followScroll(live);
-			}
-		});
 		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
 			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
 			u64 title = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_title"));
@@ -104,16 +97,13 @@ public class ListView<T> implements IUiWidget {
 			parts.push(title);
 			parts.push(sub);
 			PoolSlot made = PoolSlot(LIST_ROW_TEMPLATE_ID, slotIdx, row, parts);
-			Function<void(u64)> select = (u64 _clicked) => {
+			h.onClick(row, (u64 _clicked) => {
 				ControlHost? live = weakHost.value;
 				ListView<T>? list = weakSelf.value;
 				if (live != null && list != null) {
 					list.selectIndex(live, made.boundItemKey);
 				}
-			};
-			h.onClick(row, select);
-			h.onClick(title, select);
-			h.onClick(sub, select);
+			});
 			return made;
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 t = slot.partHandle(0);
@@ -128,6 +118,7 @@ public class ListView<T> implements IUiWidget {
 				showRowSelected(h, slot, false);
 			}
 		}, preserveHandlers = true);
+		followScroll(host, vpNode, self);
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -166,7 +157,7 @@ public class ListView<T> implements IUiWidget {
 			return false;
 		}
 		self.selectedIdx = index;
-		self.syncVisible(host, self.viewport.viewportWidth, self.viewport.viewportHeight);
+		self.showItems(host);
 		Function<void(i64, T)>? cb = self.selectHandler;
 		if (cb != null) {
 			cb(index, self.items[index]);
@@ -181,17 +172,14 @@ public class ListView<T> implements IUiWidget {
 		return self.syncVisible(host, viewportW, viewportH);
 	}
 
-	/// Shows the rows for the position that the viewport was scrolled to, at the size that layout gave it.
-	private void followScroll(ControlHost host) {
-		Rect? solved = host.layout.frame.rectOf(host.tree, self.rootH);
-		f64 width = solved != null && !solved.isEmpty ? solved.width : self.viewport.viewportWidth;
-		f64 height = solved != null && !solved.isEmpty ? solved.height : self.viewport.viewportHeight;
-		self.scrollTo(host, host.tree.viewportScrollYOf(self.rootH), width, height);
-	}
-
 	/// Synchronizes the visible window of recycled multi-node row slots in viewport-relative coordinates.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		return self.showItems(host);
+	}
+
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
+	public i64 showItems(ControlHost host) {
 		Vector<T> data = self.items;
 		Function<string(i64, T)> fmtTitle = self.formatTitle;
 		Function<string(i64, T)> fmtSub = self.formatSubtitle;

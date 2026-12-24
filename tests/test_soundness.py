@@ -2,9 +2,13 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import subprocess
 import unittest
+from unittest import mock
 
 from test_language import Case
+
+from btrc import effect_graph
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -108,7 +112,8 @@ class Soundness(Case):
 
         refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Loud > Loud.~")
-        refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }", "Vector.operator []= > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
+                "Vector.operator []= > Memory.write > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
         refused("@ui void f() { Loud(); }", "via f > Loud > Loud.~")
         refused("Loud make() { return Loud(); }\n@ui void f() { Loud mine = make(); }", "via f > make > Loud > Loud.~")
@@ -215,11 +220,88 @@ class Soundness(Case):
 
     # The depth of what is released
 
-    @unittest.expectedFailure  # signal 11: each object's release calls the next one's
-    def test_releasing_a_long_list_uses_no_stack(self):
-        self.prints(["done"], "Node? head = null;",
-                    "for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }",
-                    "head = null;", 'Console.print("done");', before="class Node { public Node? next = null; }")
+    def test_releasing_a_long_chain_uses_no_stack(self):
+        self.prints(["list", "closures"], """
+        Node? head = null;
+        for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }
+        head = null;
+        Console.print("list");
+        Link? last = null;
+        for (i64 i = 0; i < 300000; i += 1) {
+            Link made = Link();
+            Link? was = last;
+            made.next = () => was != null;
+            last = made;
+        }
+        last = null;
+        Console.print("closures");
+        """, before="""
+        class Node { public Node? next = null; }
+        class Link { public Function<bool()>? next = null; }
+        """)
+
+    def test_releasing_a_deep_tree_uses_no_stack(self):
+        self.prints(["done"], """
+        Tree? top = null;
+        for (i64 i = 0; i < 300000; i += 1) { Tree t = Tree(); if (top != null) { t.kids.push(top); } top = t; }
+        top = null;
+        Console.print("done");
+        """, before="class Tree { public Vector<Tree> kids = Vector<Tree>(); }")
+
+    def test_a_release_in_a_destructor_ends_its_object_before_the_next_line(self):
+        self.prints(["first", "closed", "second", "after", "third", "done"], """
+        Whole? whole = Whole();
+        whole = null;
+        Console.print("done");
+        """, before="""
+        class Part {
+            string name;
+            public Part(string name) { self.name = name; }
+            @noThrow public ~Part() { string.printLine(self.name); }
+        }
+        class Whole {
+            Part? first = Part("first");
+            Part? second = Part("second");
+            Part? third = Part("third");
+            public Whole() {}
+            @noThrow void close() { self.first = null; string.printLine("closed"); }
+            @noThrow public ~Whole() { self.close(); self.second = null; string.printLine("after"); }
+        }
+        """)
+
+    def test_objects_end_in_the_order_of_their_fields(self):
+        named = """
+        class Named {
+            string name;
+            public Named? first = null;
+            public Named? second = null;
+            public Vector<Named> rest = Vector<Named>();
+            public Named(string name) { self.name = name; }
+            @noThrow public ~Named() { string.printLine(self.name); }
+        }
+        class Watcher {
+            @weak Named? seen = null;
+            public void see(Named named) { self.seen = named; }
+            public bool gone() { return self.seen == null; }
+        }
+        """
+        self.prints(["root", "a", "a1", "a2", "a3", "b", "c", "d", "true"], """
+        Watcher watcher = Watcher();
+        {
+            Named root = Named("root");
+            Named a = Named("a");
+            Named inner = Named("a1");
+            watcher.see(inner);
+            a.first = inner;
+            a.second = Named("a2");
+            a.rest.push(Named("a3"));
+            root.first = a;
+            root.second = Named("b");
+            root.rest.push(Named("c"));
+            root.rest.push(Named("d"));
+        }
+        Console.print(watcher.gone());
+        """, before=named)
 
     # Threads
 
@@ -286,6 +368,27 @@ class Soundness(Case):
                                       before=COUNTER + "void change(Counter counter) { counter.add(); }")
             self.assertRegex(found, "the closure has a '|call to 'ICounts.add' can't guarantee avoiding 'sharedMut'")
 
+    def test_a_task_can_call_what_implements_an_interface(self):
+        sized = """
+        interface ISized { i64 size(); }
+        class Two implements ISized { public i64 size() { %s return 2; } }
+        class Base { public i64 size() { return 3; } }
+        class Three extends Base implements ISized {}
+        i64 total(Vector<ISized> all) { i64 n = 0; for each in all { n += each.size(); } return n; }
+        i64 broken() { throw Error("big"); }
+        """
+        lines = ("Console.print(spawn(() => { Vector<ISized> v = Vector<ISized>(); "
+                 "v.push(Two()); v.push(Three()); return total(v); }).join());",
+                 "Console.print(spawn(() => { Vector<i64> v = [1, 2, 3]; "
+                 "IIterable<i64> all = v; return all.length; }).join());",
+                 'Console.print(spawn(() => { try { return f"{broken()}"; } catch (IError e) { return e.message(); } })'
+                 ".join());")
+        self.prints(["5", "3", "big"], *lines, before=sized % "")
+        found = self.reports_code("E0136", *lines, before="class Log { public static i64 n = 0; }"
+                                  + sized % "Log.n += 1;")
+        self.assertIn("reached 'sharedMut' via main > total > ISized.size > Two.size", found)
+        self.assertEqual(1, found.count("error"), found)
+
     def test_an_override_keeps_the_restrictions_of_its_callers(self):
         base = "public class Base { public Base() {} public i64 size() { return 1; } }"
         use = """
@@ -329,6 +432,25 @@ class Soundness(Case):
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
         self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
 
+    def test_an_implementation_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Console.print(spawn(() => asked(Loud())).join());",), """
+        import Bases.IAsked;
+        import Bases.User;
+        class Loud implements IAsked {
+            static i64 calls = 0;
+            public Loud() {}
+            public i64 ask() { Loud.calls += 1; return 2; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+                      IAsked="public interface IAsked { i64 ask(); }",
+                      User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
+        declared = workspace.package / "package.btrd"
+        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
+
     def test_an_override_checks_nothing_again_but_the_restrictions(self):
         base = "public class Base { public Base() {} public i64 size() { return 1; } }"
         user = "import Gallery.Base;\n@ui public i64 draw(Base base) { return base.size(); }"
@@ -350,12 +472,89 @@ class Soundness(Case):
             'public override i64 size() { Console.print("size"); return 3; }'), errors=1))
         self.assertEqual([], rebuilt(other.format("public override i64 size() { return 3; }")))
 
+    def test_the_restrictions_are_searched_again_only_when_what_code_does_changes(self):
+        workspace = self.prints(["3"], "Console.print(draw(1));",
+                                before="i64 less(i64 n) { return n - 1; }\ni64 more(i64 n) { return n + 2; }\n"
+                                       "@ui i64 draw(i64 n) { return more(n); }\n")
+        for old, new, searches in (("n + 2", "n + 5", 0), ("return n + 5", "return less(n + 5)", 1),
+                                   ("n - 1", "n - 2", 0)):
+            workspace.edit("Program.btrc", old, new)
+            with mock.patch.object(effect_graph, "verify", wraps=effect_graph.verify) as search:
+                self.assertEqual([], workspace.build().diagnostics)
+            self.assertEqual(searches, search.call_count, new)
+
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
                                 before="import Gallery.Fixed;\n",
                                 Fixed="public class Fixed { @send public i64 size() { return 3; } }")
         workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
+
+    # Contracts
+
+    def test_a_failed_contract_says_where_it_is(self):
+        before = """
+        class Box<T> {
+            public i64 n;
+            @requires(n > 0 && (n < 10 ||
+                n == "a\\"b".length))
+            public Box(i64 n) { self.n = n; }
+            @ensures(result != 3) @requires(k != 7)
+            public i64 at(i64 k) { return k; }
+        }
+        @inline @requires(n > 0) i64 half(i64 n) { return n / 2; }
+        """
+        for call, failed in (
+                ("Box<i64>(0).n", 'precondition failed in Box.Box: n > 0 && (n < 10 || n == "a\\"b".length) '
+                                  "(Gallery.Program, line 4)"),
+                ("Box<i64>(1).at(3)", "postcondition failed in Box.at: result != 3 (Gallery.Program, line 7)"),
+                ("Box<i64>(1).at(7)", "precondition failed in Box.at: k != 7 (Gallery.Program, line 7)"),
+                ("half(-1)", "precondition failed in half: n > 0")):  # its code is in other modules' files too
+            with self.subTest(call):
+                workspace = self.program((f"Console.print({call});",), before, "Gallery", {})
+                ran = subprocess.run([workspace.build().executable], capture_output=True, text=True)
+                self.assertEqual((1, failed), (ran.returncode, ran.stderr.strip()))
+        workspace.edit("Program.btrc", "\n", "\n\n\n")
+        workspace.edit("Program.btrc", "half(-1)", "Box<i64>(2).at(3)")
+        again = workspace.build()
+        self.assertEqual(["check Gallery.Program.main"], [each for each in again.ran() if "check" in each])
+        self.assertIn("line 9)", subprocess.run([again.executable], capture_output=True, text=True).stderr)
+
+    # Text
+
+    def test_an_escape_that_means_nothing_is_an_error(self):
+        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
+            with self.subTest(line):
+                self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
+        self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
+                    r'''Console.print(f"\'\{{one}\}");''')
+
+    # Programs that crashed the compiler or gave C that doesn't compile
+
+    def test_a_type_without_members_says_so(self):
+        for line, type, name in (('Console.print(i64.parse("5"));', "i64", "parse"), ("Console.print(i64.top);", "i64", "top"),
+                                 ("Console.print(f64.top());", "f64", "top"), ("bool.top = 1;", "bool", "top")):
+            with self.subTest(line):
+                self.assertIn(f"'{type}' has no member '{name}'", self.reports_code("E0101", line))
+        generic = """
+        class Has { public static bool ready() { return true; } }
+        class Asks<R> { public static bool ask() { return %s; } }
+        class Kept extends Asks<Has> {}
+        """
+        for asked, name in (("R.ready()", "ready"), ("R.count > 0", "count")):
+            with self.subTest(asked):
+                self.assertIn(f"'R' has no member '{name}'", self.reports_code("E0101", before=generic % asked))
+
+    def test_a_closure_can_be_a_call_that_returns_nothing(self):
+        self.prints(["hello", "3", "42"], "Counter counter = Counter();", "run(() => hello());",
+                    "run(() => counter.add());", "each((n) => counter.add());", "each((n) => Console.print(n));",
+                    "Function<void()> add = () => counter.add();", "add();", "run(() => counter.value = 40);",
+                    "run(() => counter.value += 2);", "Console.print(counter.value);", before="""
+        class Counter { public i64 value = 0; public void add() { self.value += 1; } }
+        void hello() { Console.print("hello"); }
+        void run(Function<void()> work) { work(); }
+        void each(Function<void(i64)> work) { work(3); }
+        """)
 
 
 if __name__ == "__main__":

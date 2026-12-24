@@ -151,7 +151,8 @@ class Stages(Run):
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
                 return {"hash": each["hash"], "mentions": each["mentions"],
-                        "declares": each["declares"], "owner": each["owner"]}
+                        "declares": each["declares"], "owner": each["owner"],
+                        **({"contracts": each["contracts"]} if "contracts" in each else {})}
         return None
 
     # Names
@@ -412,6 +413,7 @@ class Stages(Run):
         if asked_priv:
             yield from self.mark_private(table, shapes, asked_priv)
         own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, interface)
+        own.update({"contracts": declaration["contracts"]} if "contracts" in declaration else {})
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native, gen = table["native"][table["owner"][path]], path in table.get("generated", ())
         tree = self.trees.get(path, {}).get((label, n))

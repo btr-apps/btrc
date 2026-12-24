@@ -253,8 +253,34 @@ void main() {
 	recorded.recordFrameSample(1000000, 0);
 	show(recorded.verifyFullCoverage());
 }
-""")], ["false 2/2 1/1", "frame_budget", "hitch_count", "false 2/2 1/1", "frame_budget", "frame_allocs_not_measured",
+""")], ["false 2/2 1/1", "frame_budget", "hitch_count", "false 2/2 1/1", "frame_budget", "frame_allocs",
         "true 2/2 1/1"])
+
+    def test_allocations_are_counted_for_each_thread(self):
+        self.assertEqual(self.lines("""import Library.Core.Runtime;
+import Library.Testing.Measure;
+
+class Node {
+	public i64 id;
+	public Node(i64 id) { self.id = id; }
+}
+
+i64 make(i64 count) {
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < count; i += 1) {
+		Node(i);
+	}
+	return Measure.allocations() - before;
+}
+
+void main() {
+	Console.print(f"{make(0)} {make(100)}");
+	i64 before = Runtime.allocationCount();
+	Task<i64> other = spawn(() => make(1000));
+	Console.print(other.join());
+	Console.print(Runtime.allocationCount() - before < 1000);
+}
+"""), ["0 100", "1000", "true"])
 
     def test_a_stall_is_as_long_as_the_app_was_stuck(self):
         self.assertEqual(self.lines("""import Library.System.Clock;
@@ -312,7 +338,7 @@ void main() {
         subprocess.run([executable_on_path("cc"), "-std=c11", "-w", *made.outputs, "-o", str(program)], check=True, timeout=120)
         ran = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60)
         self.assertEqual([line.split(": ")[0] for line in ran.stdout.splitlines()], [
-            "false 2/2 1/1", "frame_time_not_measured", "frame_allocs_not_measured", "rss_not_measured",
+            "false 2/2 1/1", "frame_time_not_measured", "frame_allocs", "rss_not_measured",
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
@@ -431,6 +457,119 @@ void main() {
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
 
+    def test_only_the_allocations_of_the_app_are_counted(self):
+        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+import Library.Testing.UI.UiMonkey;
+import Library.Testing.UiTelemetry;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+
+class Waste {}
+
+/// An app that takes every event and makes `waste` objects for each of them and for each frame, or draws nothing.
+class Idle implements IUiDriverTarget {
+	i64 waste;
+	bool blank;
+	public Idle(i64 waste, bool blank = false) { self.waste = waste; self.blank = blank; }
+	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
+	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
+	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
+	public string invokeMcpJson(string requestJson) { return ""; }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); } }
+	public i64 viewRebuildCount { get => 0; }
+	public f64 displayRefreshHz { get => 120.0; }
+	public f64 backingScale { get => 1.0; }
+	public ThemeMode themeMode { get => ThemeMode.Dark; }
+}
+
+string codes(Vector<QaViolation> found) {
+	return string.join(found.map<string>((v) => v.code), " ");
+}
+
+void show(Idle app) {
+	ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(app, 320.0, 240.0, 640.0, 400.0, 5, UiTelemetry(120.0));
+	PlaybackReport played = UiMonkey.benchmarkPlayback(app, 3, UiTelemetry(120.0));
+	i64 most = 0;
+	for (u64 seed = 0; seed < 30; seed += 1) { // one event each, so that every kind of event is measured alone
+		most = Math.max(most, UiMonkey.runSeededMonkey(app, seed, 1, UiTelemetry(120.0)).stats.maxAllocDelta || -1);
+	}
+	Console.print(f"{swept.stats.maxAllocDelta || -1} {played.stats.maxAllocDelta || -1} {most}");
+	Console.print(f"{swept.passed} {codes(swept.violations)} {played.passed} {codes(played.violations)}");
+}
+
+void main() {
+	show(Idle(0));
+	show(Idle(1));
+	Console.print(codes(UiMonkey.benchmarkPlayback(Idle(0, true), 1, UiTelemetry(120.0)).violations));
+}
+""", UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
+
+    def test_a_resize_and_a_captured_frame_allocate_nothing(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Testing.Measure;
+import Library.UI.PixelSurface;
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		button(session, window(session, 640.0, 400.0), "play");
+		session.sync();
+		ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 9, UiTelemetry(120.0));
+		PlaybackReport played = UiMonkey.benchmarkPlayback(session, 3, UiTelemetry(120.0));
+		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
+		FrameBuffer buffer = FrameBuffer();
+		session.captureFrame(buffer);
+		RgbaFrame kept = buffer.frame.clone();
+		i64 grown = 0;
+		for (i64 width = 320; width < 960; width += 16) { // the window's edge is dragged, and every frame captured
+			session.backend.resizeSurface(f64(width), 400.0);
+			i64 start = Measure.allocations();
+			session.captureFrame(buffer);
+			grown += Measure.allocations() > start ? 1 : 0;
+		}
+		Console.print(f"{grown} {buffer.frame.width}x{buffer.frame.height} {buffer.frame.bytes.length}");
+		session.backend.resizeSurface(320.0, 240.0);
+		session.captureFrame(buffer);
+		Console.print(f"{kept.width}x{kept.height} {kept.diffPixelCount(buffer.frame)}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["0 0", "3 944x400 1510400", "320x240 0"])
+
+    def test_a_key_press_is_compared_as_numbers(self):
+        self.assertEqual(self.lines("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+
+i64 cost(Keymap keys, CommandDispatcher commands, string chord) {
+	i64 before = Measure.allocations();
+	keys.dispatch(chord, commands, true);
+	return Measure.allocations() - before;
+}
+
+void main() {
+	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+ArrowRight", "audiovolumemute", "é"] {
+		KeyChord? chord = KeyChord.parse(text);
+		Console.print(chord != null ? f"{chord.format(true)} {chord.format(false)} {chord.key}" : "none");
+	}
+	for text in ["", "+", "Ctrl+", "Ctrl++", "Hyper+a", "a+b", "seventeenbytename"] {
+		Console.print(KeyChord.parse(text) == null);
+	}
+	Keymap keys = Keymap();
+	CommandDispatcher commands = CommandDispatcher();
+	keys.bind("Primary+Shift+K", "clear");
+	Console.print(f"{keys.lookupCommand("shift+cmd+k", true) || "none"} {keys.lookupCommand("shift+cmd+k", false) || "none"} {keys.lookupCommand("Cmd+K", true) || "none"}");
+	Console.print(f"{keys.press(KeyChord(KeyName.of("Tab"), shift = true), commands, true) == KeyDispatchOutcome.FocusPrev} {keys.unbind("Ctrl+Shift+K")} {keys.bindingCount}");
+	Console.print(f"{cost(keys, commands, "Escape")} {cost(keys, commands, "Shift+Tab")} {cost(keys, commands, "Primary+Shift+Z")} {cost(keys, commands, "Enter")} {cost(keys, commands, "?+?")}");
+}
+""", UI), ["Cmd+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Alt+A Alt+A a", "Alt+A Alt+A a", "Alt+A Alt+A a",
+           "Shift+A Shift+A a", *["Cmd+A Meta+A a"] * 4,
+           "Ctrl+Alt+Shift+Cmd+ARROWRIGHT Ctrl+Alt+Shift+Meta+ARROWRIGHT arrowright", "AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute",
+           "é é é", *["true"] * 7, "clear none none", "true true 0", "0 0 0 0 0"])
+
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.Goals;
@@ -519,6 +658,127 @@ void main() {
 	}
 }
 """, UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
+
+    def test_every_virtualized_view_follows_the_scroll(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
+import Library.UI.Widgets.GridView;
+import Library.UI.Widgets.ListView;
+import Library.UI.Widgets.LogView;
+import Library.UI.Widgets.StripView;
+import Library.UI.Widgets.TreeView;
+
+bool shows(UiSession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
+void follow(string name, UiSession session, string tag, bool sideways, string first, string far) {
+	session.sync();
+	u64 view = session.tree.findByTag(tag) || 0;
+	string seen = f"{shows(session, first)} {shows(session, far)}";
+	f64 x = sideways ? 100000.0 : 0.0;
+	f64 y = sideways ? 0.0 : 100000.0;
+	bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, x, y));
+	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
+	session.dispatchEvent(UiSyntheticEvent.Scroll(view, -x, -y));
+	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
+}
+
+void main() {
+	Vector<string> songs = Vector<string>();
+	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	for (i64 i = 0; i < 20000; i += 1) {
+		songs.push(f"Song {i}");
+		nodes.push(TreeNodeItem<i64>(i, -1, f"Song {i}", i));
+	}
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 640.0, 400.0);
+		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+		list.setItems(host, songs, 640.0, 400.0);
+		follow("list", session, "list.root", false, "Song 0", "Song 2502");
+		list.unmount(host);
+		GridView<i64> grid = GridView<i64>(host, root, "grid", 4, 150.0, 92.0, 8.0, 2, (i64 index) => f"Song {index}");
+		grid.setItemCount(host, 20000, 640.0, 400.0);
+		follow("grid", session, "grid.root", false, "Song 0", "Song 4004");
+		grid.unmount(host);
+		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
+		strip.setItems(host, songs, 640.0);
+		follow("strip", session, "strip.root", true, "Song 0", "Song 1002");
+		strip.unmount(host);
+		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
+		tree.setNodes(host, nodes, 640.0, 400.0);
+		follow("tree", session, "tree.root", false, "Song 0", "Song 2502");
+		tree.unmount(host);
+		LogView log = LogView(host, root, "log", 8192, 40.0);
+		log.setFollowTail(host, false);
+		for (i64 i = 0; i < 4000; i += 1) {
+			log.append(host, LogLevel.Info, songs[i]);
+		}
+		follow("log", session, "log.vp", false, "Song 0", "Song 2502");
+		log.unmount(host);
+		Console.print(session.viewRebuildCount);
+	} finally {
+		session.close();
+	}
+}
+""", UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
+
+    def test_a_click_reaches_the_container_it_is_in(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+import Library.UI.Inspection;
+
+u64 inside(UiSession session, u64 parent, ControlKind kind, string tag) {
+	u64 made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, 60.0, 20.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 640.0, 400.0);
+		u64 card = inside(session, root, ControlKind.Surface, "card");
+		session.tree.setPreferredSize(card, 200.0, 200.0);
+		u64 group = inside(session, card, ControlKind.Grid, "group");
+		u64 title = inside(session, group, ControlKind.Label, "title");
+		u64 cover = inside(session, group, ControlKind.Image, "cover");
+		u64 play = inside(session, group, ControlKind.Button, "play");
+		u64 alone = inside(session, root, ControlKind.Label, "alone");
+		host.onClick(card, (u64 clicked) => { Console.print(f"card {clicked == card}"); });
+		host.onDoubleClick(card, (u64 clicked) => { Console.print(f"card twice {clicked == card}"); });
+		session.sync();
+		for node in [title, cover, card] {
+			Console.print(session.dispatchEvent(UiSyntheticEvent.Click(node)));
+		}
+		session.dispatchEvent(UiSyntheticEvent.DoubleClick(title));
+		UiInspectNode? seen = session.inspectNode(title);
+		if (seen != null) {
+			Rect at = seen.frame;
+			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 2.0, at.y + 2.0, 1));
+			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 2.0, at.y + 2.0, 2));
+		}
+		Console.print("a button keeps its click, and so does a label with a handler");
+		session.dispatchEvent(UiSyntheticEvent.Click(play));
+		session.dispatchEvent(UiSyntheticEvent.Click(alone));
+		host.onClick(title, (u64 clicked) => { Console.print(f"title {clicked == title}"); });
+		session.dispatchEvent(UiSyntheticEvent.Click(title));
+		session.tree.setEnabled(card, false);
+		Console.print(session.dispatchEvent(UiSyntheticEvent.Click(cover)));
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["card true", "true", "card true", "true", "card true", "true", "card twice true", "card true",
+           "a button keeps its click, and so does a label with a handler", "title true", "false"])
 
 
 class Journeys(Programs):

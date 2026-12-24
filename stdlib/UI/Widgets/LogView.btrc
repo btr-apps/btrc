@@ -40,7 +40,7 @@ public struct LogEntry {
 }
 
 /// Virtualized streaming log viewer backed by a fixed-capacity `RingWindow` and follow-tail toggle.
-public class LogView implements IUiWidget {
+public class LogView implements IUiWidget, IVirtualView {
 	u64 rootH;
 	u64 searchH;
 	u64 followSwH;
@@ -147,6 +147,7 @@ public class LogView implements IUiWidget {
 			}
 		});
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LOG_ROW_TEMPLATE_ID, 480.0, 300.0, overscan, host.backingScale, 1, 0.0);
+		followScroll(host, vpNode, self);
 
 		host.onToggled(follow, (u64 _h, bool checked) => {
 			self.followTailFlag = checked;
@@ -256,6 +257,11 @@ public class LogView implements IUiWidget {
 	/// Synchronizes visible log rows in recycled `ElementPool` slots.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		return self.showItems(host);
+	}
+
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
+	public i64 showItems(ControlHost host) {
 		Vector<LogEntry> rows = self.filtered;
 		i64 head = self.filteredHead;
 		i64 visCount = Math.max(0, rows.length - head);

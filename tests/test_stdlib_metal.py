@@ -25,10 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-
-
-def _in_sandbox() -> bool:
-    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
+from native_macos import live_metal  # noqa: E402
 
 
 class TestStdlibMetal(unittest.TestCase):
@@ -91,7 +88,7 @@ class TestStdlibMetal(unittest.TestCase):
                     r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    @live_metal
     def test_live_macos_metal_backend_btrc_compute_shader_buffers_and_textures(self):
         """Compiles a real btrc `@gpu(compute)` kernel to MSL and executes it live on the macOS Metal GPU."""
         # 1. Compile a real btrc `@gpu(compute)` shader with `--target metal`!
@@ -454,7 +451,7 @@ void main() {{
 """)
             self.assertEqual(lines, ["true", "true", "true", "true", "true", "true", "true", "true"])
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    @live_metal
     def test_live_metal_simultaneous_buffer0_and_texture0_bind_slots(self):
         """Verifies Metal compute binds [[buffer(0)]], [[texture(0)]], and [[texture(1)]] simultaneously."""
         tint_msl = json.dumps(
@@ -576,7 +573,7 @@ void main() {{
 """)
         self.assertEqual(lines, ["true"])
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    @live_metal
     def test_consecutive_compute_passes_do_not_leak_metal_bindings(self):
         """Regression: EndComputePass/BeginComputePass end the active MTLComputeCommandEncoder
         so Pass 1's Metal buffer/texture bindings cannot leak into Pass 2 while staying in 1 MTLCommandBuffer."""

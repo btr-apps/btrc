@@ -1,6 +1,7 @@
 //! JSON: strict RFC 8259 parser and Python `json.dumps`-compatible serializer.
 
 import Library.Core.Bytes.Hex;
+import Library.Core.Data.JSONNode;
 import Library.Core.Data.JSONTape;
 import Library.Core.Error;
 import Library.Core.Map;
@@ -16,9 +17,20 @@ public enum JSONValue { Null, Bool(bool b), Number(f64 n), Int(i64 i), Text(stri
 
 /// Strict RFC 8259 JSON parser and serializer with exact Python `json.dumps` formatting parity.
 public class JSON {
-	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit.
+	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit. Throws a `ParseError` with the line,
+	/// the column and the path of the value for the first mistake. A whole number past `i64` becomes an `f64`.
 	public static JSONValue parse(string text, i64 maxDepth = 128) {
 		return JSONTape.parseRaw(text, maxDepth).toValue();
+	}
+
+	/// Parses `text` as `parse` does, to read it by its keys: `JSON.read(text)["user"]["name"].text`.
+	public static JSONNode read(string text, i64 maxDepth = 128) {
+		return JSONTape.parse(text, maxDepth).root;
+	}
+
+	/// Reads `value` by its keys, as `read` does with a text.
+	public static JSONNode view(JSONValue value) {
+		return JSONTape.pack(value).root;
 	}
 
 	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonAscii)`.
@@ -60,26 +72,15 @@ public class JSON {
 				i += 1;
 			} else {
 				var (cp, step) = UTF8.decodeNextString(text, i);
-				if (cp < 0 || step <= 0) {
-					if (escapeNonAscii) {
-						JSON.writeHex4(sb, 0xFFFD);
-					} else {
-						sb.appendChar(0xFFFD);
-					}
-					i += 1;
+				i += step;
+				if (!escapeNonAscii) {
+					sb.appendChar(cp);
+				} else if (cp > 0xFFFF) {
+					i32 v = cp - 0x10000;
+					JSON.writeHex4(sb, 0xD800 | (v >> 10));
+					JSON.writeHex4(sb, 0xDC00 | (v & 0x3FF));
 				} else {
-					if (escapeNonAscii) {
-						if (cp <= 0xFFFF) {
-							JSON.writeHex4(sb, cp);
-						} else {
-							i32 v = cp - 0x10000;
-							JSON.writeHex4(sb, 0xD800 | (v >> 10));
-							JSON.writeHex4(sb, 0xDC00 | (v & 0x3FF));
-						}
-					} else {
-						sb.appendChar(cp);
-					}
-					i += step;
+					JSON.writeHex4(sb, cp < 0 ? 0xFFFD : cp);
 				}
 			}
 		}

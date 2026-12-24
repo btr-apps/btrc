@@ -1,6 +1,5 @@
 """Tests for Step 14 declaration readers: C, Objective-C, Windows SAL, JVM .class/.jar, Web IDL."""
 
-import os
 import sys
 import tempfile
 import unittest
@@ -11,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_emit, bind_eval, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
+from native_macos import live_macos  # noqa: E402
 
 
 def build_synthetic_classfile() -> bytes:
@@ -914,7 +914,7 @@ class BindingReaderTests(unittest.TestCase):
         self.assertTrue(disc.params[0].type.nullable)
         self.assertEqual(u.types["WakeLockType"].variants, [("screen", 0), ("system", 1)])
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_c_reader_reads_live_macos_sdk_headers(self):
         u_posix = bind_c.read_c_headers(self.convs["posix"], [("unistd.h", True)])
         for sym in ("getpid", "pipe", "read", "write", "close"):

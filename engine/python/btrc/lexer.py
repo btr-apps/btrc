@@ -13,7 +13,8 @@ import re
 
 NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)
 ALONE = "()[]{},;"  # each of these is a symbol of its own in every language, so brackets always pair up
-ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", **{each: each for each in "\"'\\{}"}}
+ESCAPED = re.compile(r"\\(.)")
 NAMED = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _scanners: dict[tuple[str, ...], re.Pattern] = {}
@@ -42,9 +43,22 @@ class Tokens:
     def text(self, index: int) -> str:
         return self.source[self.starts[index]:self.ends[index]]
 
+    def bracketed(self, index: int) -> str:
+        """The text in the brackets after a token, on one line."""
+        last = index + 1
+        while (depth := sum((each in "([{") - (each in ")]}") for each in map(self.text, range(index + 1, last + 1)))):
+            last += 1
+        return " ".join(self.source[self.ends[index + 1]:self.starts[last]].split())
+
     def quoted(self, index: int) -> str:
         """A token as an error message quotes it."""
         return "the end of the file" if self.kinds[index] == END else f"'{self.text(index)}'"
+
+
+def check_escapes(source: str, start: int, end: int) -> None:
+    for found in ESCAPED.finditer(source, start, end):
+        if found[1] not in ESCAPES:
+            raise LexError(found.start(), f"'{found[0]}' isn't an escape: a backslash is written '\\\\'")
 
 
 def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
@@ -57,6 +71,7 @@ def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> in
         if character == "\\":
             if offset + 1 >= len(source) or source[offset + 1] == "\n":
                 raise LexError(offset, "a string is in double quotes on one line")
+            check_escapes(source, offset, offset + 2)
             offset += 2
         elif character == '"':
             if offset > start:
@@ -100,6 +115,8 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         end = found.end()
         if found.lastindex > 1:
             kind = found.lastindex - 2
+            if kind in (STRING, CHARACTER):
+                check_escapes(source, offset, end)
             if (kind == NAME and name_openers and end < size and source[end] == '"'
                     and source[offset:end] in name_openers):
                 tokens.add(SYMBOL, offset, end + 1)
@@ -145,9 +162,8 @@ def location(source: str, offset: int) -> tuple[int, int]:
 
 def unescape(text: str, quote: str = '"') -> str:
     """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
-    a tab, `\\r` a carriage return, `\\0` the zero byte, and any other escaped character itself."""
-    inner = text[1:-1] if text[:1] == quote else text
-    return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(1)), inner)
+    a tab, `\\r` a carriage return, `\\0` the zero byte, and `"`, `'`, `\\`, `{` and `}` themselves."""
+    return ESCAPED.sub(lambda found: ESCAPES[found[1]], text[1:-1] if text[:1] == quote else text)
 
 
 def number(text: str) -> int | float:

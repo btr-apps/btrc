@@ -834,8 +834,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		CATransaction_commit();
 	}
 
-	/// Captures the live mounted macOS AppKit window/root view into an `RGBA8` `RgbaFrame` (zero Screen Recording permission).
-	public RgbaFrame captureFrame() {
+	/// Draws the live window or root view into `into`, which needs no Screen Recording permission.
+	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		NSView? rootView = null;
 		f64 scale = 1.0;
@@ -865,7 +865,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			logW = self.worldW[self.windowNodeHandle] || logW;
 			logH = self.worldH[self.windowNodeHandle] || logH;
 		}
-		return captureNativeViewToRgbaFrame(rootView, logW, logH, scale, self.mode, self.selRenderInContext);
+		captureNativeView(rootView, logW, logH, scale, self.mode, self.selRenderInContext, into);
 	}
 
 	@noThrow private void closeInternal() {

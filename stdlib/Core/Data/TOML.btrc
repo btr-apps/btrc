@@ -1,7 +1,9 @@
 //! TOML: strict TOML v1.0 parser supporting tables, dotted keys, `[[array.of.tables]]`, inline tables,
-//! multiline strings, table origin validation, and recursion depth limits.
+//! multiline strings, dates and times, table origin validation, and recursion depth limits.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Data.ParseError;
+import Library.Core.Data.TOMLDate;
 import Library.Core.Data.TOMLFormat;
 import Library.Core.Error;
 import Library.Core.Map;
@@ -9,11 +11,10 @@ import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Text.SyntaxTables;
-import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
-/// Tagged-union representation of a TOML v1.0 value.
-public enum TOMLValue { Bool(bool b), Int(i64 i), Float(f64 n), Text(string s), Array(Vector<TOMLValue> items), Table(Map<string, TOMLValue> fields) }
+/// Tagged-union representation of a TOML v1.0 value. `Date` is a date, a time of day or both.
+public enum TOMLValue { Bool(bool b), Int(i64 i), Float(f64 n), Text(string s), Date(TOMLDate date), Array(Vector<TOMLValue> items), Table(Map<string, TOMLValue> fields) }
 
 enum TomlOrigin : u8 { None = 0, ImplicitSuper = 1, ExplicitHeader = 2, DottedKey = 3, InlineClosed = 4, StaticArray = 5, ArrayTable = 6 }
 
@@ -23,11 +24,36 @@ class TOMLParser {
 	i64 maxDepth;
 	i64 nextInlineId = 0;
 	Map<string, TomlOrigin> origins;
+	/// Where the key, header or number at hand starts.
+	i64 mark = 0;
+	/// The way to the value at hand: a key and -1, or nothing and the place in an array.
+	Vector<string> keys = Vector<string>();
+	Vector<i64> indexes = Vector<i64>();
 
 	public TOMLParser(string src, i64 maxDepth) {
 		self.src = src;
 		self.maxDepth = maxDepth;
 		self.origins = Map<string, TomlOrigin>();
+	}
+
+	/// The mistake `problem` here or at byte `at`.
+	private ParseError error(string problem, i64? at = null) {
+		string path = "";
+		for (i64 step = 0; step < self.keys.length; step += 1) {
+			i64 index = self.indexes[step];
+			path = index >= 0 ? f"{path}[{index}]" : ParseError.join(path, self.keys[step]);
+		}
+		return ParseError(problem, self.src, at || self.pos, path);
+	}
+
+	private void enter(string key, i64 index = -1) {
+		self.keys.push(key);
+		self.indexes.push(index);
+	}
+
+	private void leaveTo(i64 depth) {
+		self.keys.resize(depth, "");
+		self.indexes.resize(depth, 0);
 	}
 
 	private static string joinKey(string basePath, string seg) {
@@ -53,10 +79,12 @@ class TOMLParser {
 				if (self.pos + 1 < n && self.src.byteAt(self.pos + 1) == '[') {
 					self.pos += 2;
 					self.skipInlineWs();
+					self.mark = self.pos;
+					self.leaveTo(0);
 					Vector<string> path = self.parseKeyPath();
 					self.skipInlineWs();
 					if (self.pos + 1 >= n || self.src.byteAt(self.pos) != ']' || self.src.byteAt(self.pos + 1) != ']') {
-						throw FormatError("expected ']]' closing TOML array-of-tables header");
+						throw self.error("expected ']]' closing TOML array-of-tables header");
 					}
 					self.pos += 2;
 					self.expectLineEnd();
@@ -66,10 +94,12 @@ class TOMLParser {
 				} else {
 					self.pos += 1;
 					self.skipInlineWs();
+					self.mark = self.pos;
+					self.leaveTo(0);
 					Vector<string> path = self.parseKeyPath();
 					self.skipInlineWs();
 					if (self.pos >= n || self.src.byteAt(self.pos) != ']') {
-						throw FormatError("expected ']' closing TOML table header");
+						throw self.error("expected ']' closing TOML table header");
 					}
 					self.pos += 1;
 					self.expectLineEnd();
@@ -78,16 +108,23 @@ class TOMLParser {
 					curPath = tblPath;
 				}
 			} else {
+				i64 start = self.pos;
+				i64 depth = self.keys.length;
 				Vector<string> keyPath = self.parseKeyPath();
 				self.skipInlineWs();
 				if (self.pos >= n || self.src.byteAt(self.pos) != '=') {
-					throw FormatError("expected '=' in TOML key-value assignment");
+					throw self.error("expected '=' in TOML key-value assignment");
 				}
 				self.pos += 1;
 				self.skipInlineWs();
+				for key in keyPath {
+					self.enter(key);
+				}
 				TOMLValue val = self.parseValue(0);
 				self.expectLineEnd();
+				self.mark = start;
 				self.assignPath(cur, curPath, keyPath, val);
+				self.leaveTo(depth);
 			}
 		}
 		return root;
@@ -109,7 +146,7 @@ class TOMLParser {
 					break;
 				}
 				if ((c < 0x20 && c != '\t') || c == 0x7F) {
-					throw FormatError("invalid control character in TOML comment");
+					throw self.error("invalid control character in TOML comment");
 				}
 				self.pos += 1;
 			}
@@ -121,6 +158,7 @@ class TOMLParser {
 		while (self.pos < n) {
 			u8 c = self.src.byteAt(self.pos);
 			if (Ascii.isSpace(c)) {
+				self.checkReturn();
 				self.pos += 1;
 			} else if (c == '#') {
 				self.skipComment();
@@ -130,25 +168,28 @@ class TOMLParser {
 		}
 	}
 
+	/// Refuses a carriage return that no line feed follows, which ends no line in TOML.
+	private void checkReturn() {
+		if (self.src.byteAt(self.pos) == '\r' && (self.pos + 1 >= self.src.length || self.src.byteAt(self.pos + 1) != '\n')) {
+			throw self.error("a carriage return needs a line feed after it");
+		}
+	}
+
 	private void expectLineEnd() {
 		self.skipInlineWs();
 		self.skipComment();
 		if (self.pos >= self.src.length) {
 			return;
 		}
-		u8 c = self.src.byteAt(self.pos);
-		if (c == '\r') {
+		self.checkReturn();
+		if (self.src.byteAt(self.pos) == '\r') {
 			self.pos += 1;
-			if (self.pos < self.src.length && self.src.byteAt(self.pos) == '\n') {
-				self.pos += 1;
-			}
-			return;
 		}
-		if (c == '\n') {
+		if (self.src.byteAt(self.pos) == '\n') {
 			self.pos += 1;
 			return;
 		}
-		throw FormatError("expected newline or comment at end of TOML line");
+		throw self.error("expected newline or comment at end of TOML line");
 	}
 
 	private static bool isBareKeyChar(u8 c) {
@@ -157,7 +198,7 @@ class TOMLParser {
 
 	private string parseSingleKey() {
 		if (self.pos >= self.src.length) {
-			throw FormatError("expected TOML key");
+			throw self.error("expected TOML key");
 		}
 		u8 c = self.src.byteAt(self.pos);
 		if (c == '"') {
@@ -171,7 +212,7 @@ class TOMLParser {
 			self.pos += 1;
 		}
 		if (self.pos == start) {
-			throw FormatError("empty or invalid TOML bare key");
+			throw self.error("empty or invalid TOML bare key");
 		}
 		return self.src.slice(start, self.pos);
 	}
@@ -193,13 +234,14 @@ class TOMLParser {
 	}
 
 	private (Map<string, TOMLValue>, string) descendHeaderParent(Map<string, TOMLValue> table, string basePath, string key) {
+		self.enter(key);
 		string childPath = TOMLParser.joinKey(basePath, key);
 		TomlOrigin orig = self.origins.getOr(childPath, TomlOrigin.None);
 		if (orig == TomlOrigin.InlineClosed) {
-			throw FormatError(f"cannot open table under closed inline table '{key}'");
+			throw self.error(f"cannot open table under closed inline table '{key}'", self.mark);
 		}
 		if (orig == TomlOrigin.StaticArray) {
-			throw FormatError(f"cannot descend through static array '{key}'");
+			throw self.error(f"cannot descend through static array '{key}'", self.mark);
 		}
 		TOMLValue? existing = table[key];
 		if (existing == null) {
@@ -213,14 +255,15 @@ class TOMLParser {
 				return (fields, childPath);
 			case TOMLValue.Array(items):
 				if (orig != TomlOrigin.ArrayTable || items.length == 0) {
-					throw FormatError(f"TOML key '{key}' is not an array of tables");
+					throw self.error(f"TOML key '{key}' is not an array of tables", self.mark);
 				}
 				i64 lastIdx = items.length - 1;
 				switch (items[lastIdx]) {
 					case TOMLValue.Table(fields):
+						self.enter("", lastIdx);
 						return (fields, TOMLParser.joinIndex(childPath, lastIdx));
 					default:
-						throw FormatError(f"TOML key '{key}' is not a table");
+						throw self.error(f"TOML key '{key}' is not a table", self.mark);
 				}
 			case TOMLValue.Bool(_):
 				break;
@@ -230,8 +273,10 @@ class TOMLParser {
 				break;
 			case TOMLValue.Text(_):
 				break;
+			case TOMLValue.Date(_):
+				break;
 		}
-		throw FormatError(f"TOML key '{key}' already defined as scalar");
+		throw self.error(f"TOML key '{key}' already defined as scalar", self.mark);
 	}
 
 	private (Map<string, TOMLValue>, string) ensureTable(Map<string, TOMLValue> root, Vector<string> path) {
@@ -243,19 +288,20 @@ class TOMLParser {
 			curPath = nextPath;
 		}
 		string leaf = path[path.length - 1];
+		self.enter(leaf);
 		string leafPath = TOMLParser.joinKey(curPath, leaf);
 		TomlOrigin orig = self.origins.getOr(leafPath, TomlOrigin.None);
 		if (orig == TomlOrigin.ExplicitHeader) {
-			throw FormatError(f"duplicate TOML table header '{leaf}'");
+			throw self.error(f"duplicate TOML table header '{leaf}'", self.mark);
 		}
 		if (orig == TomlOrigin.DottedKey) {
-			throw FormatError(f"cannot reopen dotted-key table '{leaf}' with explicit header");
+			throw self.error(f"cannot reopen dotted-key table '{leaf}' with explicit header", self.mark);
 		}
 		if (orig == TomlOrigin.InlineClosed) {
-			throw FormatError(f"cannot reopen closed inline table '{leaf}'");
+			throw self.error(f"cannot reopen closed inline table '{leaf}'", self.mark);
 		}
 		if (orig == TomlOrigin.StaticArray || orig == TomlOrigin.ArrayTable) {
-			throw FormatError(f"cannot redefine array '{leaf}' as a table");
+			throw self.error(f"cannot redefine array '{leaf}' as a table", self.mark);
 		}
 		TOMLValue? existing = cur[leaf];
 		if (existing == null) {
@@ -269,7 +315,7 @@ class TOMLParser {
 				self.origins[leafPath] = TomlOrigin.ExplicitHeader;
 				return (fields, leafPath);
 			default:
-				throw FormatError(f"TOML key '{leaf}' already defined as non-table");
+				throw self.error(f"TOML key '{leaf}' already defined as non-table", self.mark);
 		}
 	}
 
@@ -282,13 +328,14 @@ class TOMLParser {
 			curPath = nextPath;
 		}
 		string last = path[path.length - 1];
+		self.enter(last);
 		string lastPath = TOMLParser.joinKey(curPath, last);
 		TomlOrigin orig = self.origins.getOr(lastPath, TomlOrigin.None);
 		if (orig == TomlOrigin.StaticArray) {
-			throw FormatError(f"cannot append array-of-tables onto static array '{last}'");
+			throw self.error(f"cannot append array-of-tables onto static array '{last}'", self.mark);
 		}
 		if (orig != TomlOrigin.None && orig != TomlOrigin.ArrayTable) {
-			throw FormatError(f"TOML key '{last}' already defined as non-array-of-tables");
+			throw self.error(f"TOML key '{last}' already defined as non-array-of-tables", self.mark);
 		}
 		TOMLValue? existing = cur[last];
 		Map<string, TOMLValue> elem = Map<string, TOMLValue>();
@@ -296,6 +343,7 @@ class TOMLParser {
 			Vector<TOMLValue> arr = [TOMLValue.Table(elem)];
 			cur[last] = TOMLValue.Array(arr);
 			self.origins[lastPath] = TomlOrigin.ArrayTable;
+			self.enter("", 0);
 			string elemPath = TOMLParser.joinIndex(lastPath, 0);
 			self.origins[elemPath] = TomlOrigin.ExplicitHeader;
 			return (elem, elemPath);
@@ -304,11 +352,12 @@ class TOMLParser {
 			case TOMLValue.Array(items):
 				i64 idx = items.length;
 				items.push(TOMLValue.Table(elem));
+				self.enter("", idx);
 				string elemPath = TOMLParser.joinIndex(lastPath, idx);
 				self.origins[elemPath] = TomlOrigin.ExplicitHeader;
 				return (elem, elemPath);
 			default:
-				throw FormatError(f"TOML key '{last}' is not an array of tables");
+				throw self.error(f"TOML key '{last}' is not an array of tables", self.mark);
 		}
 	}
 
@@ -329,6 +378,8 @@ class TOMLParser {
 				break;
 			case TOMLValue.Text(_):
 				break;
+			case TOMLValue.Date(_):
+				break;
 		}
 	}
 
@@ -340,13 +391,13 @@ class TOMLParser {
 			string segPath = TOMLParser.joinKey(curPath, seg);
 			TomlOrigin orig = self.origins.getOr(segPath, TomlOrigin.None);
 			if (orig == TomlOrigin.InlineClosed) {
-				throw FormatError(f"cannot mutate closed inline table '{seg}'");
+				throw self.error(f"cannot mutate closed inline table '{seg}'", self.mark);
 			}
 			if (orig == TomlOrigin.ExplicitHeader) {
-				throw FormatError(f"cannot extend explicitly defined table '{seg}' via dotted key");
+				throw self.error(f"cannot extend explicitly defined table '{seg}' via dotted key", self.mark);
 			}
 			if (orig == TomlOrigin.StaticArray || orig == TomlOrigin.ArrayTable) {
-				throw FormatError(f"cannot assign dotted key into array '{seg}'");
+				throw self.error(f"cannot assign dotted key into array '{seg}'", self.mark);
 			}
 			TOMLValue? existing = cur[seg];
 			if (existing == null) {
@@ -364,13 +415,13 @@ class TOMLParser {
 						cur = fields;
 						curPath = segPath;
 					default:
-						throw FormatError(f"TOML key '{seg}' already defined as non-table");
+						throw self.error(f"TOML key '{seg}' already defined as non-table", self.mark);
 				}
 			}
 		}
 		string leaf = path[path.length - 1];
 		if (cur.has(leaf)) {
-			throw FormatError(f"duplicate TOML key '{leaf}'");
+			throw self.error(f"duplicate TOML key '{leaf}'", self.mark);
 		}
 		cur[leaf] = val;
 		self.markValueOrigins(TOMLParser.joinKey(curPath, leaf), val);
@@ -378,19 +429,19 @@ class TOMLParser {
 
 	private i32 parseHexDigits(i64 count) {
 		if (self.pos + count > self.src.length) {
-			throw FormatError("truncated Unicode escape in TOML string");
+			throw self.error("truncated Unicode escape in TOML string");
 		}
 		i32 val = 0;
 		for (i64 i = 0; i < count; i += 1) {
 			i32 d = Ascii.hexNibble(self.src.byteAt(self.pos + i));
 			if (d < 0) {
-				throw FormatError("invalid hex digit in TOML escape");
+				throw self.error("invalid hex digit in TOML escape");
 			}
 			val = (val << 4) | d;
 		}
 		self.pos += count;
 		if (val < 0 || val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF)) {
-			throw FormatError("invalid Unicode scalar in TOML escape");
+			throw self.error("invalid Unicode scalar in TOML escape");
 		}
 		return val;
 	}
@@ -399,7 +450,7 @@ class TOMLParser {
 		i64 n = self.src.length;
 		self.pos += multiline ? 3 : 1;
 		if (multiline) {
-			if (self.pos < n && self.src.byteAt(self.pos) == '\r') {
+			if (self.pos + 1 < n && self.src.byteAt(self.pos) == '\r' && self.src.byteAt(self.pos + 1) == '\n') {
 				self.pos += 1;
 			}
 			if (self.pos < n && self.src.byteAt(self.pos) == '\n') {
@@ -416,7 +467,7 @@ class TOMLParser {
 						qCount += 1;
 					}
 					if (qCount > 5) {
-						throw FormatError("too many consecutive quotes in multiline TOML basic string");
+						throw self.error("too many consecutive quotes in multiline TOML basic string");
 					}
 					for (i64 qi = 3; qi < qCount; qi += 1) {
 						sb.appendByte('"');
@@ -424,8 +475,9 @@ class TOMLParser {
 					self.pos += qCount;
 					return sb.toString();
 				}
+				self.checkReturn();
 				if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F) {
-					throw FormatError("unescaped control character in multiline TOML basic string");
+					throw self.error("unescaped control character in multiline TOML basic string");
 				}
 			} else {
 				if (c == '"') {
@@ -433,16 +485,16 @@ class TOMLParser {
 					return sb.toString();
 				}
 				if (c == '\n' || c == '\r') {
-					throw FormatError("newline inside single-line TOML basic string");
+					throw self.error("newline inside single-line TOML basic string");
 				}
 				if ((c < 0x20 && c != '\t') || c == 0x7F) {
-					throw FormatError("unescaped control character in TOML basic string");
+					throw self.error("unescaped control character in TOML basic string");
 				}
 			}
 			if (c == '\\') {
 				self.pos += 1;
 				if (self.pos >= n) {
-					throw FormatError("unterminated TOML escape");
+					throw self.error("unterminated TOML escape");
 				}
 				u8 esc = self.src.byteAt(self.pos);
 				if (multiline && Ascii.isSpace(esc)) {
@@ -450,6 +502,7 @@ class TOMLParser {
 					while (self.pos < n) {
 						u8 w = self.src.byteAt(self.pos);
 						if (w == '\n' || w == '\r') {
+							self.checkReturn();
 							sawNewline = true;
 							self.pos += 1;
 						} else if (w == ' ' || w == '\t') {
@@ -459,7 +512,7 @@ class TOMLParser {
 						}
 					}
 					if (!sawNewline) {
-						throw FormatError("multiline TOML line-ending backslash requires a newline");
+						throw self.error("multiline TOML line-ending backslash requires a newline");
 					}
 					continue;
 				}
@@ -471,7 +524,7 @@ class TOMLParser {
 				} else {
 					i32 mapped = tomlUnescapeByte(esc);
 					if (mapped < 0) {
-						throw FormatError("invalid TOML escape sequence");
+						throw self.error("invalid TOML escape sequence");
 					}
 					sb.appendByte(u8(mapped));
 				}
@@ -480,14 +533,14 @@ class TOMLParser {
 				self.pos += 1;
 			}
 		}
-		throw FormatError("unterminated TOML basic string");
+		throw self.error("unterminated TOML basic string");
 	}
 
 	private string parseLiteralString(bool multiline) {
 		i64 n = self.src.length;
 		self.pos += multiline ? 3 : 1;
 		if (multiline) {
-			if (self.pos < n && self.src.byteAt(self.pos) == '\r') {
+			if (self.pos + 1 < n && self.src.byteAt(self.pos) == '\r' && self.src.byteAt(self.pos + 1) == '\n') {
 				self.pos += 1;
 			}
 			if (self.pos < n && self.src.byteAt(self.pos) == '\n') {
@@ -504,14 +557,15 @@ class TOMLParser {
 						qCount += 1;
 					}
 					if (qCount > 5) {
-						throw FormatError("too many consecutive quotes in multiline TOML literal string");
+						throw self.error("too many consecutive quotes in multiline TOML literal string");
 					}
 					string out = self.src.slice(start, self.pos + (qCount - 3));
 					self.pos += qCount;
 					return out;
 				}
+				self.checkReturn();
 				if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F) {
-					throw FormatError("unescaped control character in multiline TOML literal string");
+					throw self.error("unescaped control character in multiline TOML literal string");
 				}
 			} else {
 				if (c == '\'') {
@@ -520,24 +574,24 @@ class TOMLParser {
 					return out;
 				}
 				if (c == '\n' || c == '\r') {
-					throw FormatError("newline inside single-line TOML literal string");
+					throw self.error("newline inside single-line TOML literal string");
 				}
 				if ((c < 0x20 && c != '\t') || c == 0x7F) {
-					throw FormatError("unescaped control character in TOML literal string");
+					throw self.error("unescaped control character in TOML literal string");
 				}
 			}
 			self.pos += 1;
 		}
-		throw FormatError("unterminated TOML literal string");
+		throw self.error("unterminated TOML literal string");
 	}
 
 	private TOMLValue parseValue(i64 depth) {
 		if (depth > self.maxDepth) {
-			throw FormatError("TOML nesting depth exceeded");
+			throw self.error("TOML nesting depth exceeded");
 		}
 		i64 n = self.src.length;
 		if (self.pos >= n) {
-			throw FormatError("expected TOML value");
+			throw self.error("expected TOML value");
 		}
 		u8 c = self.src.byteAt(self.pos);
 		if (c == '"') {
@@ -559,23 +613,26 @@ class TOMLParser {
 
 	private TOMLValue parseArray(i64 depth) {
 		if (depth > self.maxDepth) {
-			throw FormatError("TOML nesting depth exceeded");
+			throw self.error("TOML nesting depth exceeded");
 		}
 		self.pos += 1;
 		Vector<TOMLValue> items = Vector<TOMLValue>();
 		while (self.pos < self.src.length) {
 			self.skipWsAndNewlines();
 			if (self.pos >= self.src.length) {
-				throw FormatError("unterminated TOML array");
+				throw self.error("unterminated TOML array");
 			}
 			if (self.src.byteAt(self.pos) == ']') {
 				self.pos += 1;
 				return TOMLValue.Array(items);
 			}
+			i64 outside = self.keys.length;
+			self.enter("", items.length);
 			items.push(self.parseValue(depth));
+			self.leaveTo(outside);
 			self.skipWsAndNewlines();
 			if (self.pos >= self.src.length) {
-				throw FormatError("unterminated TOML array");
+				throw self.error("unterminated TOML array");
 			}
 			u8 sep = self.src.byteAt(self.pos);
 			if (sep == ']') {
@@ -583,16 +640,16 @@ class TOMLParser {
 				return TOMLValue.Array(items);
 			}
 			if (sep != ',') {
-				throw FormatError("expected ',' or ']' in TOML array");
+				throw self.error("expected ',' or ']' in TOML array");
 			}
 			self.pos += 1;
 		}
-		throw FormatError("unterminated TOML array");
+		throw self.error("unterminated TOML array");
 	}
 
 	private TOMLValue parseInlineTable(i64 depth) {
 		if (depth > self.maxDepth) {
-			throw FormatError("TOML nesting depth exceeded");
+			throw self.error("TOML nesting depth exceeded");
 		}
 		self.pos += 1;
 		self.nextInlineId += 1;
@@ -605,17 +662,25 @@ class TOMLParser {
 		}
 		while (self.pos < self.src.length) {
 			self.skipInlineWs();
+			i64 start = self.pos;
+			i64 outside = self.keys.length;
 			Vector<string> path = self.parseKeyPath();
 			self.skipInlineWs();
 			if (self.pos >= self.src.length || self.src.byteAt(self.pos) != '=') {
-				throw FormatError("expected '=' inside TOML inline table");
+				throw self.error("expected '=' inside TOML inline table");
 			}
 			self.pos += 1;
 			self.skipInlineWs();
-			self.assignPath(tbl, inlineBase, path, self.parseValue(depth));
+			for key in path {
+				self.enter(key);
+			}
+			TOMLValue value = self.parseValue(depth);
+			self.mark = start;
+			self.assignPath(tbl, inlineBase, path, value);
+			self.leaveTo(outside);
 			self.skipInlineWs();
 			if (self.pos >= self.src.length) {
-				throw FormatError("unterminated TOML inline table");
+				throw self.error("unterminated TOML inline table");
 			}
 			u8 sep = self.src.byteAt(self.pos);
 			if (sep == '}') {
@@ -623,11 +688,11 @@ class TOMLParser {
 				return TOMLValue.Table(tbl);
 			}
 			if (sep != ',') {
-				throw FormatError("expected ',' or '}' in TOML inline table");
+				throw self.error("expected ',' or '}' in TOML inline table");
 			}
 			self.pos += 1;
 		}
-		throw FormatError("unterminated TOML inline table");
+		throw self.error("unterminated TOML inline table");
 	}
 
 	private static bool isDigitForBase(u8 ch, i64 base) {
@@ -635,32 +700,32 @@ class TOMLParser {
 		return d >= 0 && i64(d) < base;
 	}
 
-	private static void validateDigitsSegment(string seg, i64 base, bool allowLeadingZero) {
+	private void validateDigitsSegment(string seg, i64 base, bool allowLeadingZero) {
 		if (seg.length == 0) {
-			throw FormatError("empty digit segment in TOML number");
+			throw self.error("empty digit segment in TOML number", self.mark);
 		}
 		if (!allowLeadingZero && seg.length > 1 && seg.byteAt(0) == '0') {
-			throw FormatError("leading zero in TOML number");
+			throw self.error("leading zero in TOML number", self.mark);
 		}
 		bool prevUnderscore = false;
 		for (i64 i = 0; i < seg.length; i += 1) {
 			u8 ch = seg.byteAt(i);
 			if (ch == '_') {
 				if (i == 0 || i + 1 == seg.length || prevUnderscore) {
-					throw FormatError("misplaced underscore in TOML number");
+					throw self.error("misplaced underscore in TOML number", self.mark);
 				}
 				prevUnderscore = true;
 			} else {
 				if (!TOMLParser.isDigitForBase(ch, base)) {
-					throw FormatError("invalid digit in TOML number");
+					throw self.error("invalid digit in TOML number", self.mark);
 				}
 				prevUnderscore = false;
 			}
 		}
 	}
 
-	private TOMLValue parseAtom() {
-		i64 start = self.pos;
+	/// Reads on to the end of a value without quotes or brackets.
+	private void skipAtom() {
 		while (self.pos < self.src.length) {
 			u8 c = self.src.byteAt(self.pos);
 			if (Ascii.isSpace(c) || c == '#' || c == ',' || c == ']' || c == '}') {
@@ -668,9 +733,28 @@ class TOMLParser {
 			}
 			self.pos += 1;
 		}
+	}
+
+	private TOMLValue parseAtom() {
+		i64 start = self.pos;
+		self.mark = start;
+		self.skipAtom();
 		string raw = self.src.slice(start, self.pos);
 		if (raw.length == 0) {
-			throw FormatError("empty TOML value");
+			throw self.error("empty TOML value");
+		}
+		if (TOMLDate.startsLike(raw)) {
+			// The time may follow after a space.
+			if (raw.length == 10 && self.pos + 1 < self.src.length && self.src.byteAt(self.pos) == ' ' && Ascii.isDigit(self.src.byteAt(self.pos + 1))) {
+				self.pos += 1;
+				self.skipAtom();
+				raw = self.src.slice(start, self.pos);
+			}
+			TOMLDate? date = TOMLDate.read(raw);
+			if (date == null) {
+				throw self.error(f"'{raw}' is no TOML date or time", start);
+			}
+			return TOMLValue.Date(date);
 		}
 		if (raw == "true") {
 			return TOMLValue.Bool(true);
@@ -690,36 +774,36 @@ class TOMLParser {
 		if (raw.startsWith("0x") || raw.startsWith("0o") || raw.startsWith("0b")) {
 			i64 base = raw.byteAt(1) == 'x' ? 16 : (raw.byteAt(1) == 'o' ? 8 : 2);
 			string digs = raw.slice(2, raw.length);
-			TOMLParser.validateDigitsSegment(digs, base, true);
-			return TOMLValue.Int(TOMLParser.parseRadix(digs.replace("_", ""), base));
+			self.validateDigitsSegment(digs, base, true);
+			return TOMLValue.Int(self.parseRadix(digs.replace("_", ""), base));
 		}
 		if (raw.startsWith("0X") || raw.startsWith("0O") || raw.startsWith("0B")) {
-			throw FormatError("uppercase radix prefix is forbidden in TOML v1.0");
+			throw self.error("uppercase radix prefix is forbidden in TOML v1.0", self.mark);
 		}
 		string body = raw;
 		if (body.length > 0 && (body.byteAt(0) == '+' || body.byteAt(0) == '-')) {
 			body = body.slice(1, body.length);
 		}
 		if (body.length == 0) {
-			throw FormatError(f"invalid TOML value '{raw}'");
+			throw self.error(f"invalid TOML value '{raw}'", self.mark);
 		}
 		if (body.contains(".") || body.contains("e") || body.contains("E")) {
-			TOMLParser.validateFloatBody(body);
+			self.validateFloatBody(body);
 			f64? fv = raw.replace("_", "").parseF64();
 			if (fv == null) {
-				throw FormatError(f"invalid TOML float '{raw}'");
+				throw self.error(f"invalid TOML float '{raw}'", self.mark);
 			}
 			return TOMLValue.Float(fv);
 		}
-		TOMLParser.validateDigitsSegment(body, 10, false);
+		self.validateDigitsSegment(body, 10, false);
 		i64? iv = raw.replace("_", "").parseI64();
 		if (iv == null) {
-			throw FormatError(f"invalid TOML integer '{raw}'");
+			throw self.error(f"invalid TOML integer '{raw}'", self.mark);
 		}
 		return TOMLValue.Int(iv);
 	}
 
-	private static void validateFloatBody(string body) {
+	private void validateFloatBody(string body) {
 		i64 ePos = body.indexOf("e");
 		i64 bigE = body.indexOf("E");
 		if (bigE >= 0 && (ePos < 0 || bigE < ePos)) {
@@ -731,25 +815,25 @@ class TOMLParser {
 			if (expPart.length > 0 && (expPart.byteAt(0) == '+' || expPart.byteAt(0) == '-')) {
 				expPart = expPart.slice(1, expPart.length);
 			}
-			TOMLParser.validateDigitsSegment(expPart, 10, true);
+			self.validateDigitsSegment(expPart, 10, true);
 		}
 		i64 dot = mantissa.indexOf(".");
 		if (dot >= 0) {
 			string intPart = mantissa.slice(0, dot);
 			string fracPart = mantissa.slice(dot + 1, mantissa.length);
 			if (fracPart.contains(".")) {
-				throw FormatError("multiple decimal points in TOML float");
+				throw self.error("multiple decimal points in TOML float", self.mark);
 			}
-			TOMLParser.validateDigitsSegment(intPart, 10, false);
-			TOMLParser.validateDigitsSegment(fracPart, 10, true);
+			self.validateDigitsSegment(intPart, 10, false);
+			self.validateDigitsSegment(fracPart, 10, true);
 		} else {
-			TOMLParser.validateDigitsSegment(mantissa, 10, false);
+			self.validateDigitsSegment(mantissa, 10, false);
 		}
 	}
 
-	private static i64 parseRadix(string digits, i64 base) {
+	private i64 parseRadix(string digits, i64 base) {
 		if (digits.length == 0) {
-			throw FormatError("empty radix integer in TOML");
+			throw self.error("empty radix integer in TOML", self.mark);
 		}
 		u64 maxVal = u64(I64_MAX);
 		u64 ubase = u64(base);
@@ -757,11 +841,11 @@ class TOMLParser {
 		for (i64 i = 0; i < digits.length; i += 1) {
 			i64 d = i64(Ascii.hexNibble(digits.byteAt(i)));
 			if (d < 0 || d >= base) {
-				throw FormatError("invalid digit in TOML radix integer");
+				throw self.error("invalid digit in TOML radix integer", self.mark);
 			}
 			u64 ud = u64(d);
 			if (acc > (maxVal - ud) / ubase) {
-				throw FormatError("TOML radix integer overflow");
+				throw self.error("TOML radix integer overflow", self.mark);
 			}
 			acc = acc * ubase + ud;
 		}
@@ -771,10 +855,12 @@ class TOMLParser {
 
 /// Strict TOML v1.0 parser, serializer, and typed value extractors.
 public class TOML {
-	/// Parses a TOML v1.0 document into its root table map, enforcing `maxDepth` nesting and strict v1.0 rules.
+	/// Parses a TOML v1.0 document into its root table map, enforcing `maxDepth` nesting and strict v1.0 rules. Throws
+	/// a `ParseError` with the line, the column and the path of the value for the first mistake.
 	public static Map<string, TOMLValue> parse(string text, i64 maxDepth = 64) {
-		if (!UTF8.isValidString(text)) {
-			throw FormatError("invalid UTF-8 in TOML input");
+		ParseError? broken = ParseError.notUTF8(text);
+		if (broken != null) {
+			throw broken;
 		}
 		TOMLParser p = TOMLParser(text, maxDepth);
 		return p.parseDocument();
@@ -790,6 +876,16 @@ public class TOML {
 		switch (value) {
 			case TOMLValue.Text(s):
 				return s;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the date or time from `TOMLValue.Date`, or `null` otherwise.
+	@noThrow public static TOMLDate? asDate(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Date(date):
+				return date;
 			default:
 				return null;
 		}
@@ -825,6 +921,8 @@ public class TOML {
 			case TOMLValue.Bool(_):
 				return null;
 			case TOMLValue.Text(_):
+				return null;
+			case TOMLValue.Date(_):
 				return null;
 			case TOMLValue.Array(_):
 				return null;

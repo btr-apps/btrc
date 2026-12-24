@@ -8,6 +8,7 @@ import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
 class TOMLFormat {
@@ -32,8 +33,15 @@ class TOMLFormat {
 
 	private static void writeBasicString(StringBuilder sb, string text) {
 		sb.appendByte('"');
-		for (i64 i = 0; i < text.length; i += 1) {
-			u8 c = text.byteAt(i);
+		i64 i = 0;
+		while (i < text.length) {
+			var (cp, step) = UTF8.decodeNextString(text, i);
+			i += step;
+			if (cp < 0 || cp >= 0x80) {
+				sb.appendChar(cp);
+				continue;
+			}
+			u8 c = u8(cp);
 			u8 named = jsonEscapeChar(c);
 			if (named != 0) {
 				sb.appendByte('\\');
@@ -107,6 +115,8 @@ class TOMLFormat {
 				TOMLFormat.writeFloat(sb, n);
 			case TOMLValue.Text(s):
 				TOMLFormat.writeBasicString(sb, s);
+			case TOMLValue.Date(date):
+				sb.append(date.toString());
 			case TOMLValue.Array(items):
 				sb.appendByte('[');
 				for (i64 idx = 0; idx < items.length; idx += 1) {

@@ -10,6 +10,7 @@ import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.MemoryRange;
 import Library.Core.String;
+import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
 /// ZIP compression method 0 (uncompressed stored bytes).
@@ -317,11 +318,16 @@ public class ZipWriter {
 		if (localOff >= 0xFFFFFFFF) {
 			throw CompressionError("ZIP32 local header offset exceeds 4 GiB limit");
 		}
-		ZipLocalFileHeader lh = ZipLocalFileHeader(ZIP_SIG_LOCAL_FILE_HEADER, 20, 0, method, 0, 0, crc, u32(payload.length), u32(data.length), u16(name.length), 0);
+		ZipLocalFileHeader lh = ZipLocalFileHeader(ZIP_SIG_LOCAL_FILE_HEADER, 20, ZipWriter.flagsFor(name), method, 0, 0, crc, u32(payload.length), u32(data.length), u16(name.length), 0);
 		self.body.writeBytes(lh.encode());
 		self.body.writeString(name);
 		self.body.writeBytes(payload);
 		self.central.push(ZipEntry(name, method, crc, payload.length, data.length, localOff));
+	}
+
+	/// Bit 11 says that the name is UTF-8. Without it a reader may take the name for code page 437.
+	private static u16 flagsFor(string name) {
+		return UTF8.isValidString(name) ? 0x0800 : 0;
 	}
 
 	/// Appends a UTF-8 text entry `name`.
@@ -336,7 +342,7 @@ public class ZipWriter {
 			throw CompressionError("ZIP32 Central Directory offset exceeds 4 GiB limit");
 		}
 		for e in self.central {
-			ZipCentralDirHeader cd = ZipCentralDirHeader(ZIP_SIG_CENTRAL_DIR_HEADER, 20, 20, 0, e.method, 0, 0, e.crc32, u32(e.compressedSize), u32(e.uncompressedSize), u16(e.name.length), 0, 0, 0, 0, 0, u32(e.localHeaderOffset));
+			ZipCentralDirHeader cd = ZipCentralDirHeader(ZIP_SIG_CENTRAL_DIR_HEADER, 20, 20, ZipWriter.flagsFor(e.name), e.method, 0, 0, e.crc32, u32(e.compressedSize), u32(e.uncompressedSize), u16(e.name.length), 0, 0, 0, 0, 0, u32(e.localHeaderOffset));
 			self.body.writeBytes(cd.encode());
 			self.body.writeString(e.name);
 		}

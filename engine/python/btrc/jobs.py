@@ -326,9 +326,12 @@ class Declarations:
                  "fields": [], "object": False, "access": "", "generics": [], "errors": [],
                  "variants": [], "variant_functions": []}
         interface = declarations.interface(loaded, tree, empty, implicit)
+
+        def at(token: int) -> int:  # where a token of the declaration is in the file
+            return first + (table[token] if table else token)
+
         for token, message in interface.pop("errors"):
-            where = location(self.source, starts[first + (table[token] if table else token)])
-            item = [*where, "E0122", message]
+            item = [*location(self.source, starts[at(token)]), "E0122", message]
             if item not in self.diagnostics:
                 self.diagnostics.append(item)
         names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
@@ -338,8 +341,7 @@ class Declarations:
                                        or loaded.grammar.patterns[tree[1]][0].label]))
         if interface.get("constructor"):
             interface["result"] = owner
-        finish_variants(loaded, interface, self.counts,
-                        lambda name, inside, tok: self.again(name, inside, first + (table[tok] if table else tok)))
+        finish_variants(loaded, interface, self.counts, lambda name, inside, tok: self.again(name, inside, at(tok)))
         vnames = set(interface.get("variants") or ())
         for name, type, access, uninitialized, token, weak in interface["fields"]:
             if name in vnames:
@@ -351,12 +353,12 @@ class Declarations:
             if self.counts[member] == 1:
                 fields.append([name, type, access, uninitialized, weak])
             elif "." not in name:  # a field's second declaration is an error; dotted backing fields duplicate on getter
-                self.again(name, interface["name"], first + (table[token] if table else token))
+                self.again(name, interface["name"], at(token))
         for name, category, token in interface["generics"]:  # and so is a type parameter's
             if all(name != known for known, _ in generics):
                 generics.append([name, category])
             else:
-                self.again(name, label, first + (table[token] if table else token))
+                self.again(name, label, at(token))
         if raw_cons := interface.pop("constraints", None):
             owner_gens = {g for g, _ in (outer["declares"]["generics"] if outer else ())}
             kept = []
@@ -364,17 +366,18 @@ class Declarations:
                 if tn in owner_gens:
                     kept.append([tn, cn])
                 else:
-                    where = location(self.source, starts[first + (table[tok] if table else tok)])
-                    self.diagnostics.append([*where, "E0122", f"'{tn}' isn't a type parameter of '{word or label}'"])
+                    self.diagnostics.append([*location(self.source, starts[at(tok)]), "E0122",
+                                             f"'{tn}' isn't a type parameter of '{word or label}'"])
             if kept:
                 interface["constraints"] = kept
         layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
         interface["fields"], interface["generics"] = fields, generics
+        contracts = {token: self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
         self.counts[label] = self.counts.get(label, 0) + 1
-        mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
-                                  "mentions": mentions, "access": interface["access"],
-                                  "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
+                                  "mentions": {kind: sorted(found) for kind, found in names.items()},
+                                  "access": interface["access"], "entry": interface["entry"], "first": first,
+                                  "owner": owner, "tokens": table, **({"contracts": contracts} if contracts else {})})
         return self.declarations[-1]
 
     def again(self, name: str, inside: str, token: int) -> None:
@@ -437,7 +440,7 @@ def check(job: dict) -> bytes:
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
-                                   profile_tpl=job.get("profile_tpl", ""), memberwise=bool(own.get("memberwise")))
+                                   profile_tpl=job.get("profile_tpl", ""), own=own)
     try:
         checked = checker.declaration(tree)
         const_static = rules.check(checker, checked)

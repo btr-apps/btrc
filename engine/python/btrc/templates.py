@@ -122,7 +122,8 @@ class Emit:
             + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound"))
-            + ("cell",) * (feature.generated == "cell") + ("enclosing",) * ("Variable" in feature.declares)
+            + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
+            + ("enclosing",) * ("Variable" in feature.declares)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))

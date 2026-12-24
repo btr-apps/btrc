@@ -239,12 +239,12 @@ class Effects(Case):
             "Console.print(pos(-1));",
             before="@requires(x > 0)\ni64 pos(i64 x) { return x; }\n\n")
         self.assertEqual(pre_proc.returncode, 1)
-        self.assertEqual(pre_proc.stderr.splitlines(), ["precondition failed"])
+        self.assertEqual(pre_proc.stderr.splitlines(), ["precondition failed in pos: x > 0 (Gallery.Program, line 1)"])
         _, post_proc = self.run_program(
             "Console.print(broken(5));",
             before="@ensures(result > 10)\ni64 broken(i64 x) { return x; }\n\n")
         self.assertEqual(post_proc.returncode, 1)
-        self.assertEqual(post_proc.stderr.splitlines(), ["postcondition failed"])
+        self.assertEqual(post_proc.stderr.splitlines(), ["postcondition failed in broken: result > 10 (Gallery.Program, line 1)"])
         # Invalid placements and types.
         self.reports("Program.btrc:1:11: error E0103: expected bool, found i64",
                      "f(1);", before="@requires(x)\nvoid f(i64 x) {}\n\n", corpus="Gallery")
@@ -355,7 +355,8 @@ class Effects(Case):
             before="class Base { public i64 v; public Base(i64 v) { self.v = v; } }\n"
                    "class Sub extends Base {\n\t@requires(n > 0)\n\tpublic Sub(i64 n) { super(i64(10) / n); }\n}\n\n")
         self.assertEqual(pre_super.returncode, 1)
-        self.assertEqual(pre_super.stderr.splitlines(), ["precondition failed"])
+        self.assertEqual(pre_super.stderr.splitlines(),
+                         ["precondition failed in Sub.Sub: n > 0 (Gallery.Program, line 3)"])
         self.reports(
             "Program.btrc:2:10: error E0119: this may have no value: check it with `!= null` first",
             "bad(i64(1));",

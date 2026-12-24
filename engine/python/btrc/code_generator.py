@@ -42,7 +42,7 @@ class Writer(Control):
 
     def __init__(self, target: Target, types: Types, enclosing: str = "",
                  borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False, profile_tpl: str = "",
-                 memberwise: bool = False):
+                 own: dict | None = None):
         self.target, self.types, self.enclosing = target, types, enclosing
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
         self.counts, self.includes, self.uses, self.scopes = {}, set(), set(), []
@@ -53,7 +53,7 @@ class Writer(Control):
         self.pending_locals, self.defer_locals, self.closures = [], False, []
         self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_entered = [], {}, [], [], False
-        self.in_inline, self.in_weak, self.memberwise = False, False, memberwise
+        self.in_inline, self.in_weak, self.own, self.placed = False, False, own or {}, True
         self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
@@ -64,7 +64,7 @@ class Writer(Control):
         functions whose call can reach the entry, the entry's function, and the lines that the
         entry's node has for the sections of the file: see @synthesized(virtualTable)."""
         definition = closure_emit.prepend_closures(self, self.emit(core)[0])
-        self.emit_lines = False
+        self.emit_lines = self.placed = False
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]

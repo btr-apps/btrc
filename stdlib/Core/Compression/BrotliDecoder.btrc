@@ -1,0 +1,466 @@
+//! BrotliDecoder: decompresses a Brotli stream (RFC 7932).
+
+import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.BrotliDictionary;
+import Library.Core.Compression.BrotliTables;
+import Library.Core.Compression.CompressionError;
+import Library.Core.Compression.PrefixCode;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// Which block type the literals, commands or distances of a meta-block are in. Each kind changes its type on its own.
+class BrotliBlocks {
+	i64 count;
+	PrefixCode? types = null;
+	PrefixCode? lengths = null;
+	i64 previous = 1;
+	i64 current = 0;
+	i64 left = 0;
+
+	BrotliBlocks(BrotliDecoder decoder) {
+		self.count = decoder.readCount();
+		if (self.count > 1) {
+			self.types = decoder.readCode(self.count + 2);
+			PrefixCode lengths = decoder.readCode(26);
+			self.lengths = lengths;
+			self.left = BrotliBlocks.readLength(decoder.bits, lengths);
+		}
+	}
+
+	private static i64 readLength(BitReader bits, PrefixCode lengths) {
+		i64 code = lengths.decode(bits);
+		if (code == 25) {
+			return 16625 + i64(bits.readBitsLSB(24));
+		}
+		if (code >= 18) {
+			i64 width = code - 11;
+			return 241 + (1 << width) + i64(bits.readBitsLSB(width));
+		}
+		i64 group = code / 4;
+		i64 width = group + 2;
+		return 1 + 16 * ((1 << group) - 1) + (code % 4 << width) + i64(bits.readBitsLSB(width));
+	}
+
+	/// The block type of the next symbol.
+	i64 next(BitReader bits) {
+		PrefixCode? types = self.types;
+		PrefixCode? lengths = self.lengths;
+		if (types == null || lengths == null) {
+			return 0;
+		}
+		if (self.left == 0) {
+			i64 code = types.decode(bits);
+			i64 type = code == 0 ? self.previous : (code == 1 ? (self.current + 1) % self.count : code - 2);
+			self.previous = self.current;
+			self.current = type;
+			self.left = BrotliBlocks.readLength(bits, lengths);
+		}
+		self.left -= 1;
+		return self.current;
+	}
+}
+
+/// The prefix codes of the literals or distances, and which one each block type and context uses.
+class BrotliContextMap {
+	MemoryRange<u8> map;
+	Vector<PrefixCode> codes = Vector<PrefixCode>();
+	i64 count;
+
+	BrotliContextMap(BrotliDecoder decoder, i64 length) {
+		self.count = decoder.readCount();
+		self.map = MemoryRange.allocate<u8>(length);
+		if (self.count == 1) {
+			return;
+		}
+		BitReader bits = decoder.bits;
+		i64 longestRun = bits.readBitsLSB(1) == 0 ? 0 : 1 + i64(bits.readBitsLSB(4));
+		PrefixCode entries = decoder.readCode(self.count + longestRun);
+		i64 at = 0;
+		while (at < length) {
+			i64 entry = entries.decode(bits);
+			if (entry == 0) {
+				at += 1;
+			} else if (entry <= longestRun) {
+				at += (1 << entry) + i64(bits.readBitsLSB(entry));
+				if (at > length) {
+					throw CompressionError("a run of zeros exceeds the Brotli context map");
+				}
+			} else {
+				self.map[at] = u8(entry - longestRun);
+				at += 1;
+			}
+		}
+		if (bits.readBitsLSB(1) != 0) {
+			self.undoMoveToFront();
+		}
+	}
+
+	private void undoMoveToFront() {
+		MemoryRange<u8> recent = MemoryRange.allocate<u8>(256);
+		for (i64 rank = 0; rank < 256; rank += 1) {
+			recent[rank] = u8(rank);
+		}
+		for (i64 at = 0; at < self.map.length; at += 1) {
+			i64 rank = i64(self.map[at]);
+			u8 value = recent[rank];
+			self.map[at] = value;
+			recent.copyRange(1, recent, 0, rank);
+			recent[0] = value;
+		}
+	}
+
+	void readCodes(BrotliDecoder decoder, i64 alphabet) {
+		for (i64 index = 0; index < self.count; index += 1) {
+			self.codes.push(decoder.readCode(alphabet));
+		}
+	}
+
+	PrefixCode codeOf(i64 place) {
+		return self.codes[i64(self.map[place])];
+	}
+}
+
+/// Decompresses one stream.
+class BrotliDecoder {
+	BitReader bits;
+	ByteBuffer out;
+	i64? limit;
+	/// How far back a copy can reach. A longer distance is a word of the dictionary.
+	i64 window;
+	/// The last four distances, the latest first.
+	i64 distance0 = 4;
+	i64 distance1 = 11;
+	i64 distance2 = 15;
+	i64 distance3 = 16;
+	/// For each of the four context modes, 256 values for the last byte and 256 for the one before it.
+	MemoryRange<u8> contexts = BrotliDecoder.contextTables();
+	BrotliDictionary? dictionary = null;
+
+	BrotliDecoder(MemoryRange<u8> input, i64? limit) {
+		BitReader bits = BitReader(input);
+		self.window = (1 << BrotliDecoder.readWindowBits(bits)) - 16;
+		self.bits = bits;
+		self.limit = limit;
+		i64 capacity = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
+		self.out = ByteBuffer(limit == null ? capacity : Math.min(capacity, limit));
+	}
+
+	private static i64 readWindowBits(BitReader bits) {
+		if (bits.readBitsLSB(1) == 0) {
+			return 16;
+		}
+		i64 large = i64(bits.readBitsLSB(3));
+		if (large != 0) {
+			return 17 + large;
+		}
+		i64 small = i64(bits.readBitsLSB(3));
+		if (small == 1) {
+			throw CompressionError("invalid Brotli window size");
+		}
+		return small == 0 ? 17 : 8 + small;
+	}
+
+	MemoryRange<u8> decode() {
+		bool isLast = false;
+		while (!isLast) {
+			isLast = self.bits.readBitsLSB(1) != 0;
+			if (isLast && self.bits.readBitsLSB(1) != 0) {
+				break;
+			}
+			i64 digits = i64(self.bits.readBitsLSB(2)) + 4;
+			if (digits == 7) {
+				self.skipMetadata();
+				continue;
+			}
+			i64 length = 1 + i64(self.bits.readBitsLSB(digits * 4));
+			if (digits > 4 && length <= 1 << ((digits - 1) * 4)) {
+				throw CompressionError("the length of a Brotli meta-block has a zero in front");
+			}
+			i64? limit = self.limit;
+			if (limit != null && length > limit - self.out.length) {
+				throw CompressionError("Brotli output exceeds maximum allowed size");
+			}
+			if (!isLast && self.bits.readBitsLSB(1) != 0) {
+				self.align();
+				self.out.writeBytes(self.bits.readAlignedBytes(length));
+			} else {
+				self.decodeBlock(self.out.length + length);
+			}
+		}
+		self.align();
+		if (!self.bits.isEOF) {
+			throw CompressionError("data after the end of the Brotli stream");
+		}
+		return self.out.toMemoryRange();
+	}
+
+	/// Goes to the next whole byte. The bits up to there must be zero.
+	private void align() {
+		if (self.bits.readBitsLSB(self.bits.bitsRemaining & 7) != 0) {
+			throw CompressionError("unused bits in a Brotli stream are not zero");
+		}
+	}
+
+	private void skipMetadata() {
+		if (self.bits.readBitsLSB(1) != 0) {
+			throw CompressionError("non-zero reserved bit in Brotli metadata block");
+		}
+		i64 size = i64(self.bits.readBitsLSB(2));
+		i64 length = size == 0 ? 0 : 1 + i64(self.bits.readBitsLSB(size * 8));
+		if (size > 1 && length <= 1 << ((size - 1) * 8)) {
+			throw CompressionError("the length of a Brotli metadata block has a zero in front");
+		}
+		self.align();
+		self.bits.readAlignedBytes(length);
+	}
+
+	private void decodeBlock(i64 end) {
+		BitReader bits = self.bits;
+		ByteBuffer out = self.out;
+		BrotliBlocks literals = BrotliBlocks(self);
+		BrotliBlocks commands = BrotliBlocks(self);
+		BrotliBlocks distances = BrotliBlocks(self);
+		i64 postfix = i64(bits.readBitsLSB(2));
+		i64 direct = i64(bits.readBitsLSB(4)) << postfix;
+		Vector<i64> modes = Vector<i64>(literals.count);
+		for (i64 type = 0; type < literals.count; type += 1) {
+			modes.push(i64(bits.readBitsLSB(2)) * 512);
+		}
+		BrotliContextMap literalCodes = BrotliContextMap(self, 64 * literals.count);
+		BrotliContextMap distanceCodes = BrotliContextMap(self, 4 * distances.count);
+		literalCodes.readCodes(self, 256);
+		Vector<PrefixCode> commandCodes = Vector<PrefixCode>(commands.count);
+		for (i64 type = 0; type < commands.count; type += 1) {
+			commandCodes.push(self.readCode(704));
+		}
+		distanceCodes.readCodes(self, 16 + direct + (48 << postfix));
+		while (out.length < end) {
+			i64 command = commandCodes[commands.next(bits)].decode(bits);
+			i64 insertCode = brotliRangeIns(command >> 6) + ((command >> 3) & 7);
+			i64 copyCode = brotliRangeCpy(command >> 6) + (command & 7);
+			i64 insert = brotliInsBase(insertCode) + i64(bits.readBitsLSB(brotliInsExtra(insertCode)));
+			i64 copy = brotliCpyBase(copyCode) + i64(bits.readBitsLSB(brotliCpyExtra(copyCode)));
+			if (insert > end - out.length) {
+				throw CompressionError("Brotli literals exceed their meta-block");
+			}
+			for (i64 index = 0; index < insert; index += 1) {
+				i64 type = literals.next(bits);
+				i64 count = out.length;
+				i64 last = count > 0 ? i64(out[count - 1]) : 0;
+				i64 before = count > 1 ? i64(out[count - 2]) : 0;
+				i64 mode = modes[type];
+				i64 context = i64(self.contexts[mode + last] | self.contexts[mode + 256 + before]);
+				out.writeU8(u8(literalCodes.codeOf(type * 64 + context).decode(bits)));
+			}
+			if (out.length == end) {
+				break;
+			}
+			i64 code = 0;
+			if (command >= 128) {
+				code = distanceCodes.codeOf(distances.next(bits) * 4 + Math.min(copy - 2, 3)).decode(bits);
+			}
+			i64 distance = self.readDistance(code, direct, postfix);
+			i64 reach = Math.min(out.length, self.window);
+			if (distance > reach) {
+				MemoryRange<u8> word = self.wordOf(copy, distance - reach - 1);
+				if (word.length > end - out.length) {
+					throw CompressionError("a Brotli dictionary word exceeds its meta-block");
+				}
+				out.writeBytes(word);
+				continue;
+			}
+			if (copy > end - out.length) {
+				throw CompressionError("a Brotli copy exceeds its meta-block");
+			}
+			out.copyBack(distance, copy);
+			if (code != 0) {
+				self.distance3 = self.distance2;
+				self.distance2 = self.distance1;
+				self.distance1 = self.distance0;
+				self.distance0 = distance;
+			}
+		}
+	}
+
+	private MemoryRange<u8> wordOf(i64 length, i64 id) {
+		BrotliDictionary dictionary = self.dictionary || BrotliDictionary();
+		self.dictionary = dictionary;
+		return dictionary.word(length, id);
+	}
+
+	private i64 readDistance(i64 code, i64 direct, i64 postfix) {
+		if (code >= 16 + direct) {
+			i64 rest = code - 16 - direct;
+			i64 high = rest >> postfix;
+			i64 width = 1 + (high >> 1);
+			i64 start = ((2 + (high & 1)) << width) - 4;
+			return (start + i64(self.bits.readBitsLSB(width)) << postfix) + (rest & ((1 << postfix) - 1)) + direct + 1;
+		}
+		if (code >= 16) {
+			return code - 15;
+		}
+		if (code < 4) {
+			return code == 0 ? self.distance0 : (code == 1 ? self.distance1 : (code == 2 ? self.distance2 : self.distance3));
+		}
+		// One of the last two distances, 1 to 3 less or more.
+		i64 change = 1 + (code - 4) % 6 / 2;
+		i64 distance = (code < 10 ? self.distance0 : self.distance1) + ((code & 1) == 0 ? -change : change);
+		if (distance <= 0) {
+			throw CompressionError("invalid Brotli distance");
+		}
+		return distance;
+	}
+
+	/// A number from 1 to 256.
+	i64 readCount() {
+		if (self.bits.readBitsLSB(1) == 0) {
+			return 1;
+		}
+		i64 width = i64(self.bits.readBitsLSB(3));
+		return 1 + (1 << width) + i64(self.bits.readBitsLSB(width));
+	}
+
+	/// The prefix code of the symbols below `alphabet`.
+	PrefixCode readCode(i64 alphabet) {
+		i64 skipped = i64(self.bits.readBitsLSB(2));
+		return skipped == 1 ? self.readSimpleCode(alphabet) : self.readComplexCode(alphabet, skipped);
+	}
+
+	/// A code of one to four symbols, which are written out.
+	private PrefixCode readSimpleCode(i64 alphabet) {
+		i64 count = i64(self.bits.readBitsLSB(2)) + 1;
+		i64 width = 64 - Bits.clz64(u64(alphabet - 1));
+		Vector<i64> symbols = Vector<i64>(count);
+		for (i64 index = 0; index < count; index += 1) {
+			i64 symbol = i64(self.bits.readBitsLSB(width));
+			if (symbol >= alphabet) {
+				throw CompressionError("Brotli simple prefix symbol out of range");
+			}
+			if (symbols.contains(symbol)) {
+				throw CompressionError("duplicate symbol in Brotli simple prefix code");
+			}
+			symbols.push(symbol);
+		}
+		if (count == 1) {
+			return PrefixCode.always(symbols[0]);
+		}
+		Vector<i64> lengths = Vector<i64>(alphabet);
+		lengths.resize(alphabet, 0);
+		bool isDeep = count == 4 && self.bits.readBitsLSB(1) != 0;
+		for (i64 index = 0; index < count; index += 1) {
+			i64 length = Math.min(index + 1, count - 1);
+			lengths[symbols[index]] = count == 4 && !isDeep ? 2 : length;
+		}
+		return PrefixCode(lengths);
+	}
+
+	/// A code whose lengths are written with another prefix code.
+	private PrefixCode readComplexCode(i64 alphabet, i64 skipped) {
+		Vector<i64> lengthLengths = Vector<i64>(18);
+		lengthLengths.resize(18, 0);
+		i64 free = 32;
+		i64 used = 0;
+		i64 last = 0;
+		for (i64 index = skipped; index < 18 && free > 0; index += 1) {
+			i64 length = self.readLengthLength();
+			if (length != 0) {
+				last = brotliCodeLenOrder(index);
+				lengthLengths[last] = length;
+				free -= 32 >> length;
+				used += 1;
+			}
+		}
+		if (used == 0 || (used > 1 && free != 0)) {
+			throw CompressionError("invalid Brotli code-length prefix tree");
+		}
+		PrefixCode lengthCode = used == 1 ? PrefixCode.always(last) : PrefixCode(lengthLengths);
+		Vector<i64> lengths = Vector<i64>(alphabet);
+		free = 32768;
+		i64 repeated = 8;
+		i64 repeats = 0;
+		i64 repeatCode = 0;
+		while (lengths.length < alphabet && free > 0) {
+			i64 code = lengthCode.decode(self.bits);
+			if (code < 16) {
+				lengths.push(code);
+				repeats = 0;
+				if (code != 0) {
+					repeated = code;
+					free -= 32768 >> code;
+				}
+				continue;
+			}
+			// 16 repeats the last length that isn't zero, and 17 repeats zero. The same code again multiplies the count.
+			if (code != repeatCode) {
+				repeats = 0;
+				repeatCode = code;
+			}
+			i64 before = repeats;
+			i64 width = code - 14;
+			repeats = (repeats > 0 ? repeats - 2 << width : 0) + i64(self.bits.readBitsLSB(width)) + 3;
+			i64 more = repeats - before;
+			if (more > alphabet - lengths.length) {
+				throw CompressionError("Brotli prefix code repeat exceeds alphabet");
+			}
+			i64 length = code == 16 ? repeated : 0;
+			lengths.resize(lengths.length + more, length);
+			free -= length == 0 ? 0 : more * (32768 >> length);
+		}
+		if (free != 0) {
+			throw CompressionError("incomplete or oversubscribed Brotli complex prefix code");
+		}
+		return PrefixCode(lengths);
+	}
+
+	/// The length of a code for lengths, 0 to 5, in the fixed code of section 3.5.
+	private i64 readLengthLength() {
+		switch (self.bits.readBitsLSB(2)) {
+			case 0:
+				return 0;
+			case 1:
+				return 4;
+			case 2:
+				return 3;
+			default:
+				if (self.bits.readBitsLSB(1) == 0) {
+					return 2;
+				}
+				return self.bits.readBitsLSB(1) == 0 ? 1 : 5;
+		}
+	}
+
+	/// The tables of section 7.1. A context is the value for the last byte combined with that for the one before it.
+	static MemoryRange<u8> contextTables() {
+		// Of the ASCII characters in UTF-8 text: 'a' for 0, 'b' for 4 and so on.
+		string ascii = "aaaaaaaaabbaabaaaaaaaaaaaaaaaaaacdeddfdeghddidjdlllllllllliigkhddmnnnmnnnmnnnnnmnnnnnmnnnnngdhdddopppopppopppppopppppopppppgdhda";
+		MemoryRange<u8> tables = MemoryRange.allocate<u8>(2048);
+		for (i64 byte = 0; byte < 256; byte += 1) {
+			// Mode 0 takes the low 6 bits and mode 1 the high ones.
+			tables[byte] = u8(byte & 63);
+			tables[512 + byte] = u8(byte >> 2);
+			tables[1024 + byte] = byte < 128 ? (ascii.byteAt(byte) - 'a') * 4 : u8((byte & 1) + (byte >= 192 ? 2 : 0));
+			tables[1280 + byte] = BrotliDecoder.classOf(u8(byte));
+			// Mode 3 is for numbers with a sign, by how large they are.
+			u8 size = byte == 0 ? 0 : (byte < 16 ? 1 : (byte < 64 ? 2 : (byte < 128 ? 3 : (byte < 192 ? 4 : (byte < 240 ? 5 : (byte < 255 ? 6 : 7))))));
+			tables[1536 + byte] = size << 3;
+			tables[1792 + byte] = size;
+		}
+		return tables;
+	}
+
+	/// What mode 2 asks of the byte before the last: 3 for a small letter, 2 for a capital, a digit or the start of a long
+	/// character, 1 for another sign, and 0 for the rest.
+	private static u8 classOf(u8 byte) {
+		if (byte >= 'a' && byte <= 'z') {
+			return 3;
+		}
+		if ((byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte >= 224) {
+			return 2;
+		}
+		return byte > ' ' && byte < 127 ? 1 : 0;
+	}
+}

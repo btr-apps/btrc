@@ -64,7 +64,10 @@ class Native(Case):
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn Gallery__Program__Note__retain__(self->storage->start[index]);\n", vector)
-        self.assertIn("Gallery__Program__Note__store__(&self->storage->start[index], Gallery__Program__Note__retain__(", vector)
+        # Memory.write takes the old object out, puts the new one in with a reference of its own, and releases the old one.
+        self.assertIn("\tGallery__Program__Note * old__1 = start[index];\n"
+                      "\tstart[index] = Gallery__Program__Note__retain__(value__1);\n"
+                      "\tGallery__Program__Note__release__(old__1);\n}", vector)
         # The helper that releases every object is written once for each type.
         storage = workspace.c("Library.Core.Storage", instances=True)
         self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release__("), 1)

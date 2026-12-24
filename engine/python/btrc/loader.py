@@ -29,6 +29,8 @@ class Type:
     abstract = False  # whether it stands for every type a type parameter can be: see symbol_table.TypeParameter
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
+    static_fields: dict = {}
+    private_names: frozenset[str] = frozenset()
     generics: dict = {}
     variadic: str | None = None  # the trailing variadic type parameter, if any (`<T...>`)
     min_args = 0  # minimum type argument count required by a variadic type's spelling feature
@@ -414,7 +416,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.statement_kind = results[0].kind if results else None
     language.return_stmt = results[0] if results else None
     language.expr_stmt = next((f for f in language.features if f.body is None and f.kind == language.statement_kind
-                               and [p.takes for p in f.parameters] == ["value"] and not f.exits), None)
+                               and [p.takes for p in f.parameters] == ["value"] and f.parameters[0].kind in f.generics
+                               and not f.exits), None)
     if language.block_lambda is not None:
         if language.cell is None:
             raise LanguageError(f"{language.block_lambda.where}: '{language.block_lambda.name}': "

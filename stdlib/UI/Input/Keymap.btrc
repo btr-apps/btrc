@@ -1,109 +1,192 @@
 //! Keymap: platform-neutral `KeyChord` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere)
 //! and keyboard shortcut routing directly over `Library.Core.Commands.CommandDispatcher`.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 
-/// Immutable parsed keyboard shortcut chord supporting cross-platform `Primary+` resolution.
-public struct KeyChord {
-	private string keyName;
-	private bool modPrimary;
-	private bool modCtrl;
-	private bool modAlt;
-	private bool modShift;
-	private bool modMeta;
+const u8 MODIFIER_PRIMARY = 1;
+const u8 MODIFIER_CTRL = 2;
+const u8 MODIFIER_ALT = 4;
+const u8 MODIFIER_SHIFT = 8;
+const u8 MODIFIER_META = 16;
+const i64 KEY_NAME_BYTES = 16;
 
-	public KeyChord(bool primary, bool ctrl, bool alt, bool shift, bool meta, string key) {
-		self.modPrimary = primary;
-		self.modCtrl = ctrl;
-		self.modAlt = alt;
-		self.modShift = shift;
-		self.modMeta = meta;
-		self.keyName = key;
+/// The lower-case name of a key, such as `z` or `escape`, as two numbers that hold its bytes: comparing keys reads no
+/// text.
+public struct KeyName {
+	u64 high;
+	u64 low;
+
+	KeyName(u64 high, u64 low) {
+		self.high = high;
+		self.low = low;
 	}
 
-	@inline @realtime public bool primary { get => self.modPrimary; }
-	@inline @realtime public bool ctrl { get => self.modCtrl; }
-	@inline @realtime public bool alt { get => self.modAlt; }
-	@inline @realtime public bool shift { get => self.modShift; }
-	@inline @realtime public bool meta { get => self.modMeta; }
-	@inline @realtime public string key { get => self.keyName; }
-
-	/// Parses a chord string such as `"Primary+Shift+Z"`, `"Cmd+K"`, `"Ctrl+0"`, or `"Escape"`.
-	public static KeyChord? parse(string raw) {
-		string trimmed = raw.trim();
-		if (trimmed.isEmpty) {
-			return null;
+	/// The key called `name`, in any case, of 1 to 16 bytes. Making one allocates nothing.
+	public static KeyName of(string name) {
+		KeyName made = KeyName.read(name, 0, name.length);
+		if (made.isNone) {
+			throw InvalidArgumentError("a key's name has 1 to 16 bytes");
 		}
-		Vector<string> parts = trimmed.split("+");
-		bool primary = false;
-		bool ctrl = false;
-		bool alt = false;
-		bool shift = false;
-		bool meta = false;
-		string key = "";
-		for (i64 i = 0; i < parts.length; i += 1) {
-			string tok = parts[i].trim();
-			string low = tok.toLowerAscii();
-			if (i < parts.length - 1) {
-				if (low == "primary") {
-					primary = true;
-				} else if (low == "ctrl" || low == "control") {
-					ctrl = true;
-				} else if (low == "alt" || low == "option" || low == "opt") {
-					alt = true;
-				} else if (low == "shift") {
-					shift = true;
-				} else if (low == "cmd" || low == "command" || low == "meta" || low == "super") {
-					meta = true;
-				} else {
-					return null;
-				}
-			} else if (tok.isEmpty) {
-				return null;
-			} else {
-				key = low;
+		return made;
+	}
+
+	/// The name in `text` from `start` to `end`, without the spaces around it. None, which is two zeros, when nothing is
+	/// left or when it is longer than `KEY_NAME_BYTES`.
+	static KeyName read(string text, i64 start, i64 end) {
+		i64 first = start;
+		i64 last = end;
+		while (first < last && Ascii.isSpace(text.byteAt(first))) {
+			first += 1;
+		}
+		while (last > first && Ascii.isSpace(text.byteAt(last - 1))) {
+			last -= 1;
+		}
+		u64 high = 0;
+		u64 low = 0;
+		if (last - first <= KEY_NAME_BYTES) {
+			for (i64 i = first; i < last; i += 1) {
+				high = (high << 8) | (low >> 56);
+				low = (low << 8) | u64(Ascii.toLowerByte(text.byteAt(i)));
 			}
 		}
-		if (key.isEmpty) {
+		return KeyName(high, low);
+	}
+
+	@inline @realtime bool isNone { get => (self.high | self.low) == 0; }
+
+	/// The name as text.
+	public string toString() {
+		StringBuilder made = StringBuilder();
+		KeyName.append(made, self.high);
+		KeyName.append(made, self.low);
+		return made.toString();
+	}
+
+	private static void append(StringBuilder made, u64 bytes) {
+		for (u64 left = 64; left > 0; left -= 8) {
+			u8 byte = u8((bytes >> (left - 8)) & 0xFF);
+			if (byte != 0) {
+				made.appendByte(byte);
+			}
+		}
+	}
+
+	@inline @realtime public bool operator ==(KeyName other) {
+		return self.high == other.high && self.low == other.low;
+	}
+}
+
+/// A keyboard shortcut: a key and the modifiers held with it, kept as numbers. It is read from text once, when it is
+/// bound, and a press is compared with it without reading or making any text. `Primary+` is Command on Apple and Control
+/// elsewhere.
+public struct KeyChord {
+	private KeyName name;
+	private u8 modifiers;
+
+	/// The chord of `key` with these modifiers, for a caller that has the key itself and not a text to parse.
+	public KeyChord(KeyName key, bool primary = false, bool ctrl = false, bool alt = false, bool shift = false, bool meta = false) {
+		self.name = key;
+		self.modifiers = (primary ? MODIFIER_PRIMARY : 0) | (ctrl ? MODIFIER_CTRL : 0) | (alt ? MODIFIER_ALT : 0) | (shift ? MODIFIER_SHIFT : 0) | (meta ? MODIFIER_META : 0);
+	}
+
+	@inline @realtime public bool primary { get => (self.modifiers & MODIFIER_PRIMARY) != 0; }
+	@inline @realtime public bool ctrl { get => (self.modifiers & MODIFIER_CTRL) != 0; }
+	@inline @realtime public bool alt { get => (self.modifiers & MODIFIER_ALT) != 0; }
+	@inline @realtime public bool shift { get => (self.modifiers & MODIFIER_SHIFT) != 0; }
+	@inline @realtime public bool meta { get => (self.modifiers & MODIFIER_META) != 0; }
+
+	/// The key's name in lower case.
+	public string key { get => self.name.toString(); }
+
+	/// Reads a chord such as `"Primary+Shift+Z"`, `"Cmd+K"`, `"Ctrl+0"` or `"Escape"`. Null when a modifier isn't known,
+	/// or when the key has no name or one longer than 16 bytes. Reading a chord allocates nothing.
+	public static KeyChord? parse(string raw) {
+		u8 held = 0;
+		i64 start = 0;
+		for (i64 at = 0; at < raw.length; at += 1) {
+			if (raw.byteAt(at) == '+') {
+				u8 modifier = KeyChord.modifierNamed(KeyName.read(raw, start, at));
+				if (modifier == 0) {
+					return null;
+				}
+				held |= modifier;
+				start = at + 1;
+			}
+		}
+		KeyName key = KeyName.read(raw, start, raw.length);
+		if (key.isNone) {
 			return null;
 		}
-		return KeyChord(primary, ctrl, alt, shift, meta, key);
+		KeyChord made = KeyChord(key);
+		made.modifiers = held;
+		return made;
+	}
+
+	/// The bit of the modifier called `name`, or 0. Each case is a modifier's name as `KeyName` keeps it.
+	private static u8 modifierNamed(KeyName name) {
+		switch (name.high == 0 ? name.low : 0) {
+			case 0x7072696D617279: // primary
+				return MODIFIER_PRIMARY;
+			case 0x6374726C: // ctrl
+				return MODIFIER_CTRL;
+			case 0x636F6E74726F6C: // control
+				return MODIFIER_CTRL;
+			case 0x616C74: // alt
+				return MODIFIER_ALT;
+			case 0x6F7074696F6E: // option
+				return MODIFIER_ALT;
+			case 0x6F7074: // opt
+				return MODIFIER_ALT;
+			case 0x7368696674: // shift
+				return MODIFIER_SHIFT;
+			case 0x636D64: // cmd
+				return MODIFIER_META;
+			case 0x636F6D6D616E64: // command
+				return MODIFIER_META;
+			case 0x6D657461: // meta
+				return MODIFIER_META;
+			case 0x7375706572: // super
+				return MODIFIER_META;
+			default:
+				return 0;
+		}
+	}
+
+	/// The modifiers held on this system: `Primary+` counts as Command on Apple and as Control elsewhere.
+	@inline @realtime private u8 heldOn(bool isApple) {
+		return self.primary ? (self.modifiers & ~MODIFIER_PRIMARY) | (isApple ? MODIFIER_META : MODIFIER_CTRL) : self.modifiers;
 	}
 
 	/// Formats this chord resolved for `isApple` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere).
 	public string format(bool isApple) {
-		bool effCtrl = self.modCtrl || (self.modPrimary && !isApple);
-		bool effMeta = self.modMeta || (self.modPrimary && isApple);
+		u8 held = self.heldOn(isApple);
 		StringBuilder sb = StringBuilder();
-		if (effCtrl) {
+		if ((held & MODIFIER_CTRL) != 0) {
 			sb.append("Ctrl+");
 		}
-		if (self.modAlt) {
+		if (self.alt) {
 			sb.append("Alt+");
 		}
-		if (self.modShift) {
+		if (self.shift) {
 			sb.append("Shift+");
 		}
-		if (effMeta) {
+		if ((held & MODIFIER_META) != 0) {
 			sb.append(isApple ? "Cmd+" : "Meta+");
 		}
-		sb.append(self.keyName.toUpperAscii());
+		sb.append(self.key.toUpperAscii());
 		return sb.toString();
 	}
 
 	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.
-	@noThrow public bool matches(KeyChord other, bool isApple) {
-		bool aCtrl = self.modCtrl || (self.modPrimary && !isApple);
-		bool aMeta = self.modMeta || (self.modPrimary && isApple);
-		bool bCtrl = other.modCtrl || (other.modPrimary && !isApple);
-		bool bMeta = other.modMeta || (other.modPrimary && isApple);
-		return aCtrl == bCtrl && aMeta == bMeta && self.modAlt == other.modAlt && self.modShift == other.modShift && self.keyName == other.keyName;
+	@inline @realtime public bool matches(KeyChord other, bool isApple) {
+		return self.name == other.name && self.heldOn(isApple) == other.heldOn(isApple);
 	}
 
-	/// Exact chord equality comparing raw modifier flags and normalized key name.
-	@inline @noThrow public bool operator ==(KeyChord other) {
-		return self.modPrimary == other.modPrimary && self.modCtrl == other.modCtrl && self.modAlt == other.modAlt && self.modShift == other.modShift && self.modMeta == other.modMeta && self.keyName == other.keyName;
+	/// Whether both have the same key and the same modifiers, where `Primary+` equals only itself.
+	@inline @realtime public bool operator ==(KeyChord other) {
+		return self.name == other.name && self.modifiers == other.modifiers;
 	}
 }
 
@@ -132,11 +215,11 @@ public class Keymap {
 	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, and `Escape` bindings.
 	public Keymap() {
 		self.bindings = Vector<KeyBinding>();
-		self.undoChord = KeyChord(true, false, false, false, false, "z");
-		self.redoChord = KeyChord(true, false, false, true, false, "z");
-		self.tabChord = KeyChord(false, false, false, false, false, "tab");
-		self.shiftTabChord = KeyChord(false, false, false, true, false, "tab");
-		self.escChord = KeyChord(false, false, false, false, false, "escape");
+		self.undoChord = KeyChord(KeyName.of("z"), primary = true);
+		self.redoChord = KeyChord(KeyName.of("z"), primary = true, shift = true);
+		self.tabChord = KeyChord(KeyName.of("tab"));
+		self.shiftTabChord = KeyChord(KeyName.of("tab"), shift = true);
+		self.escChord = KeyChord(KeyName.of("escape"));
 	}
 
 	/// Number of custom command bindings currently registered.
@@ -208,12 +291,14 @@ public class Keymap {
 		return null;
 	}
 
-	/// Resolves and dispatches `rawChord` against `dispatcher`, returning the `KeyDispatchOutcome`.
+	/// Resolves and dispatches the chord written in `rawChord`, for a caller that has only its text. See `press`.
 	public KeyDispatchOutcome dispatch(string rawChord, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
 		KeyChord? incoming = KeyChord.parse(rawChord);
-		if (incoming == null) {
-			return KeyDispatchOutcome.Unhandled;
-		}
+		return incoming != null ? self.press(incoming, dispatcher, isApple, timestampNanos) : KeyDispatchOutcome.Unhandled;
+	}
+
+	/// Resolves `incoming` against the bindings and dispatches its command, returning the `KeyDispatchOutcome`.
+	public KeyDispatchOutcome press(KeyChord incoming, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
 		}

@@ -243,9 +243,9 @@ def root_value_local(types, expr) -> Local | None:
 def static_field(types, node: Core) -> list | None:
     """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
     parameters = node.feature.parameters
-    owner = next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
     name = next((value.text for each, value in zip(parameters, node.values)
                  if each.takes == "Field" and isinstance(value, Word)), None)
+    owner = name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
     return owner.static_fields.get(name) if isinstance(owner, UserType) else None
 
 
@@ -398,7 +398,7 @@ def slot_value(writer, core: Core, slot) -> str | None:
         return None
     if name == "initStart":
         e = writer.target.emit(core, writer.types).named
-        return "" if writer.memberwise or "initStart" not in e else e["initStart"].fill(
+        return "" if writer.own.get("memberwise") or "initStart" not in e else e["initStart"].fill(
             lambda s: writer.slot(core, s)[0])
     if name in ("align", "stride", "tailPad", "tailPadDecl"):
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)

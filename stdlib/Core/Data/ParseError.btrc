@@ -1,0 +1,76 @@
+//! ParseError: a mistake in a text such as JSON or TOML, and where it is.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.String;
+import Library.Core.Text.UTF8;
+
+/// A mistake in a text, with the line and column where it is and the path of the value that has it.
+public class ParseError extends FormatError {
+	/// What is wrong, without the place.
+	public string problem;
+	/// The line, from 1.
+	public i64 line;
+	/// The character in the line, from 1.
+	public i64 column;
+	/// The value with the mistake, such as `servers[2].port`, or nothing if it is outside every value.
+	public string path;
+
+	/// The mistake `problem` at byte `at` of `source`.
+	public ParseError(string problem, string source, i64 at, string path = "") {
+		super(ParseError.describe(problem, source, at, path));
+		var (line, column) = ParseError.place(source, at);
+		self.problem = problem;
+		self.line = line;
+		self.column = column;
+		self.path = path;
+	}
+
+	/// The mistake that `source` is no UTF-8, or `null` if it is.
+	static ParseError? notUTF8(string source) {
+		i64 at = 0;
+		while (at < source.length) {
+			var (c, size) = UTF8.decodeNextString(source, at);
+			if (c < 0) {
+				return ParseError("this is no UTF-8", source, at);
+			}
+			at += size;
+		}
+		return null;
+	}
+
+	private static string describe(string problem, string source, i64 at, string path) {
+		var (line, column) = ParseError.place(source, at);
+		string inside = path.isEmpty ? "" : f" in {path}";
+		return f"line {line}, column {column}{inside}: {problem}";
+	}
+
+	private static (i64, i64) place(string source, i64 at) {
+		i64 line = 1;
+		i64 column = 1;
+		for (i64 index = 0; index < at && index < source.length; index += 1) {
+			u8 byte = source.byteAt(index);
+			if (byte == '\n') {
+				line += 1;
+				column = 1;
+			} else if ((byte & 0xC0) != 0x80) {
+				// The bytes of a character after its first one don't count.
+				column += 1;
+			}
+		}
+		return (line, column);
+	}
+
+	/// `path` with `key` added: `path.key`, or `path["a key"]` if the key has other signs.
+	static string join(string path, string key) {
+		bool plain = !key.isEmpty;
+		for (i64 at = 0; at < key.length && plain; at += 1) {
+			u8 byte = key.byteAt(at);
+			plain = Ascii.isAlphaNum(byte) || byte == '_' || byte == '-';
+		}
+		if (!plain) {
+			return f"{path}[\"{key}\"]";
+		}
+		return path.isEmpty ? key : f"{path}.{key}";
+	}
+}

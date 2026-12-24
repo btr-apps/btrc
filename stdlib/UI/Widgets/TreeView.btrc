@@ -58,7 +58,7 @@ class WeakTreeViewRef<T> {
 }
 
 /// Virtualized hierarchical tree flattening visible nodes onto `Viewport(ScrollY)` + `ElementPool`.
-public class TreeView<T> implements IUiWidget {
+public class TreeView<T> implements IUiWidget, IVirtualView {
 	u64 rootH;
 	ElementPool slotPool;
 	Viewport viewport;
@@ -69,8 +69,6 @@ public class TreeView<T> implements IUiWidget {
 	Map<i64, Vector<i64>> childrenByParent;
 	Vector<FlattenedTreeRow> visibleRows;
 	Vector<i64> slotNodeIds;
-	f64 lastViewportW = 300.0;
-	f64 lastViewportH = 400.0;
 	i64 selectedNodeId = -1;
 	bool unmounted = false;
 
@@ -138,7 +136,7 @@ public class TreeView<T> implements IUiWidget {
 					if (slotIdx >= 0 && slotIdx < owner.slotNodeIds.length) {
 						i64 targetId = owner.slotNodeIds[slotIdx];
 						if (targetId != -1) {
-							owner.toggleExpanded(liveHost, targetId, owner.lastViewportW, owner.lastViewportH);
+							owner.toggleExpanded(liveHost, targetId, owner.viewport.viewportWidth, owner.viewport.viewportHeight);
 						}
 					}
 				});
@@ -166,6 +164,7 @@ public class TreeView<T> implements IUiWidget {
 				h.tree.setText(b, "");
 			}
 		}, true);
+		followScroll(host, vpNode, self);
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -242,9 +241,12 @@ public class TreeView<T> implements IUiWidget {
 
 	/// Synchronizes visible flattened tree rows into recycled `ElementPool` slots.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
-		self.lastViewportW = viewportW;
-		self.lastViewportH = viewportH;
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		return self.showItems(host);
+	}
+
+	/// Shows the items that are in the window now, in recycled slots, and returns how many there are.
+	public i64 showItems(ControlHost host) {
 		Vector<FlattenedTreeRow> flat = self.visibleRows;
 		Vector<TreeNodeItem<T>> nodes = self.allNodes;
 		Vector<i64> slotIds = self.slotNodeIds;

@@ -20,10 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-
-
-def _in_sandbox() -> bool:
-    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
+from native_macos import live_metal  # noqa: E402
 
 
 def _run_prog(code: str) -> list[str]:
@@ -336,7 +333,7 @@ void main() {
             ["TABLES_OK", "DESC_GUARDS_OK", "SELF_COPY_OK", "SW_SAMPLING_AND_IO_OK", "SW_ATOMIC_PRESENT_OK"],
         )
 
-    @unittest.skipIf(sys.platform != "darwin" or _in_sandbox(), "requires live macOS Metal GPU outside sandbox")
+    @live_metal
     def test_live_metal_vs_software_round2_parity_and_guards(self):
         """Proves LIVE Apple Silicon Metal vs SoftwareGpuBackend parity across EVERY Round-2 fix:
         MSAA 4x + resolve, 3D D3 (depthPlane + mip depth halving + GenerateMipmaps), Cube 6-face,

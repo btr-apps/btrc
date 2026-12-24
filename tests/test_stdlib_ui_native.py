@@ -72,6 +72,7 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 
+RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
 void main() {
 	UiSession ses = UiSession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
 	try {
@@ -124,7 +125,7 @@ void main() {
 		ses.tree.setPreferredSize(seg, 140.0, 28.0);
 
 		ses.sync();
-		RgbaFrame cap = ses.captureFrame();
+		RgbaFrame cap = shot(ses);
 		u32 center = cap.pixelRgba(50, 50);
 		u32 corner = cap.pixelRgba(11, 11);
 		bool centerOk = rgbaR(center) == 0x20 && rgbaG(center) == 0x80 && rgbaB(center) == 0xF0;
@@ -148,7 +149,7 @@ void main() {
 		// Clearing image removes blitted pixels.
 		ses.tree.setImage(img, null);
 		ses.sync();
-		RgbaFrame afterClear = ses.captureFrame();
+		RgbaFrame afterClear = shot(ses);
 		u32 clearedPx = afterClear.pixelRgba(50, 50);
 		bool clearedOk = rgbaR(clearedPx) != 0x20 || rgbaB(clearedPx) != 0xF0;
 
@@ -170,7 +171,7 @@ void main() {
 		ses.tree.setText(clipLbl, "OVERFLOWWWWW");
 		ses.tree.setForeground(clipLbl, 0x000000FF);
 		ses.sync();
-		RgbaFrame clipCap = ses.captureFrame();
+		RgbaFrame clipCap = shot(ses);
 		u32 inVp = clipCap.pixelRgba(25, 20);
 		u32 outVp = clipCap.pixelRgba(70, 20);
 		u32 outLbl = clipCap.pixelRgba(70, 38);
@@ -188,7 +189,7 @@ void main() {
 		ses.tree.setBackground(hugeChild, 0x00FF00FF);
 		ses.tree.setBorderWidth(hugeChild, 0.0);
 		ses.sync();
-		RgbaFrame hugeCap = ses.captureFrame();
+		RgbaFrame hugeCap = shot(ses);
 		u32 hugePx = hugeCap.pixelRgba(70, 70);
 		bool hugeVpOk = rgbaR(hugePx) == 0 && rgbaG(hugePx) == 255 && rgbaB(hugePx) == 0;
 
@@ -208,7 +209,7 @@ void main() {
 		ses.tree.setRange(lvlRange, -20.0, 20.0);
 		ses.tree.setValue(lvlRange, 10.0);
 		ses.sync();
-		RgbaFrame lvlCap = ses.captureFrame();
+		RgbaFrame lvlCap = shot(ses);
 		u32 lvlAcc = themeColorRgba(ThemeMode.Light, ColorToken.Accent);
 		u32 lvlFilled = lvlCap.pixelRgba(60, 154);
 		u32 lvlEmpty = lvlCap.pixelRgba(95, 154);
@@ -474,6 +475,7 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 
+RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
 void main() {
 	AppKitWindow win = AppKitWindow.create("BtrcNativeTest", ThemeMode.Dark);
 	try {
@@ -660,7 +662,7 @@ void main() {
 					&& tfVal == "hello" && sfVal == "filter";
 
 				// Live IFrameCapture through UiSession (backed by AppKitBackend.captureFrame).
-				RgbaFrame cap = ses.captureFrame();
+				RgbaFrame cap = shot(ses);
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
 				u32 redPx = cap.pixelRgba(52 * sc, 52 * sc);
 				u32 bgPx = cap.pixelRgba(390 * sc, 290 * sc);
@@ -694,9 +696,9 @@ void main() {
 				Rect? resizedRoot = be.nativeFrameOf(root);
 				bool sesResizeOk = evResize && resizedRoot != null && Math.absFloat(resizedRoot.width - 300.0) < 0.5 && Math.absFloat(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
 				bool evScale2 = ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
-				RgbaFrame cap2x = ses.captureFrame();
+				RgbaFrame cap2x = shot(ses);
 				bool evScale1 = ses.dispatchEvent(UiSyntheticEvent.SetScale(1.0));
-				RgbaFrame cap1x = ses.captureFrame();
+				RgbaFrame cap1x = shot(ses);
 				bool sesScaleOk = evScale2 && evScale1 && Math.absFloat(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.absFloat(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.absFloat(be.backingScale - 1.0) < 0.001;
 
 				Console.print(f"{classesOk}:{propsOk}:{actionsOk}:{captureOk}:{lightOk && darkOk}:{sesLightOk && sesHcOk && sesResizeOk && sesScaleOk}:{pumped >= 0}");

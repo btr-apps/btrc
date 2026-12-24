@@ -36,7 +36,7 @@ class Checker(Flow):
         self.in_body = False  # whether the @body has begun: a variable declared before it is a parameter
         self.result: str | None = None  # the return type of this declaration's function
         self.declared: Word | None = None  # that function's name
-        self.replaced: tuple | None = None  # the type and the function of it that this declaration's @overrides
+        self.replaced: list[tuple] = []  # each function that another has the code for, and that one, with their types
         self.param_index = 0  # 0-based index of the next parameter while checking a function header
         self.loops = 0  # how many loops' bodies the code being checked is inside
         self.breaks = 0  # how many loops or @exhaustive branches the code being checked is inside

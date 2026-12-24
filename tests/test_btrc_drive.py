@@ -569,7 +569,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 		}
 	}
 	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
-	public RgbaFrame captureFrame() { return RgbaFrame.allocate(1, 1); }
+	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => self.activeScale; }
@@ -883,7 +883,7 @@ i32 main(Vector<string> args) {
                 eq_png = eq_dir / "shot.png"
                 shutil.copyfile(before_png, eq_png)
                 self.assertEqual(json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", str(eq_png), "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)["frames"], 2)
-                self.assertTrue(json.loads(drive("telemetry").stdout)["attached"] and json.loads(drive("audit").stdout)["passed"] and json.loads(drive("goals").stdout)["report"]["all_passed"])
+                self.assertTrue((seen := json.loads(drive("telemetry").stdout))["attached"] and seen["thread_allocs"] > 0 and "heap_allocs" not in seen["process"] and json.loads(drive("audit").stdout)["passed"] and json.loads(drive("goals").stdout)["report"]["all_passed"])
 
                 # CUJ script: diff ROI + filmstrip + audit/goals assertions (assertPassed & maxViolations)
                 cuj_json.write_text(json.dumps({"name": "roi_and_filmstrip_cuj", "steps": [

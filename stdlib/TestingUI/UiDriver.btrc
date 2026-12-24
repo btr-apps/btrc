@@ -106,6 +106,7 @@ public class UiDriver {
 	private bool quitFlag = false;
 	private bool closedFlag = false;
 	private i64 requestsHandled = 0;
+	private FrameBuffer captured = FrameBuffer();
 
 	UiDriver(@closes UnixListener listener, IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
 		self.listener = listener;
@@ -413,7 +414,8 @@ public class UiDriver {
 		if (outPath != null) {
 			validateDriverOutputPath(outPath);
 		}
-		RgbaFrame frame = self.target.captureFrame();
+		self.target.captureFrame(self.captured);
+		RgbaFrame frame = self.captured.frame;
 		MemoryRange<u8> pngBytes = ImageDiff.encodeRgbaFramePng(frame);
 		if (outPath != null) {
 			platformWriteBytes(outPath, pngBytes);
@@ -646,8 +648,9 @@ public class UiDriver {
 		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
 		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
 		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
-		process["heap_allocs"] = Measure.json(Measure.allocations());
+		process.remove("heap_allocs"); // nothing counts them for the whole process
 		res["process"] = JSONValue.Object(process);
+		res["thread_allocs"] = Measure.json(Measure.allocations());
 		UiTelemetry? tel = self.telemetryRef;
 		if (tel != null) {
 			res["attached"] = JSONValue.Bool(true);

@@ -5,6 +5,7 @@
 //! key/path lookup (`findField`, `findPath`, `textEquals`).
 
 import Library.Core.Data.TOML;
+import Library.Core.Data.TOMLDate;
 import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.Math;
@@ -16,8 +17,8 @@ import Library.Core.Vector;
 const i64 TOML_TAPE_DEFAULT_MAX_DEPTH = 64;
 const i64 TOML_TAPE_ARENA_PAD = 16;
 
-/// Node kind tag stored densely in `TOMLTape`.
-public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 4, Table = 5 }
+/// Node kind tag stored densely in `TOMLTape`. A `Date` is stored as its text.
+public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 4, Table = 5, Date = 6 }
 
 /// Flat arena-backed TOML tape with O(1) subtree skip and zero-allocation key/path lookup.
 public class TOMLTape {
@@ -55,6 +56,8 @@ public class TOMLTape {
 		switch (val) {
 			case TOMLValue.Text(s):
 				return s.length;
+			case TOMLValue.Date(date):
+				return date.toString().length;
 			case TOMLValue.Array(items):
 				i64 total = 0;
 				for item in items {
@@ -120,6 +123,10 @@ public class TOMLTape {
 				b.push(kinds.length);
 			case TOMLValue.Text(s):
 				TOMLTape.writeStringNode(s, arena, kinds, a, b);
+			case TOMLValue.Date(date):
+				i64 dateIdx = kinds.length;
+				TOMLTape.writeStringNode(date.toString(), arena, kinds, a, b);
+				kinds[dateIdx] = TOMLTapeKind.Date;
 			case TOMLValue.Array(items):
 				i64 arrIdx = kinds.length;
 				kinds.push(TOMLTapeKind.Array);
@@ -241,6 +248,20 @@ public class TOMLTape {
 		if (self.kinds[idx] != TOMLTapeKind.Text) {
 			throw InvalidArgumentError("TOMLTape node is not Text");
 		}
+		return self.storedText(idx);
+	}
+
+	/// Returns the date or time at `idx`.
+	public TOMLDate dateAt(i64 idx) {
+		self.checkIndex(idx);
+		TOMLDate? date = self.kinds[idx] == TOMLTapeKind.Date ? TOMLDate.read(self.storedText(idx)) : null;
+		if (date == null) {
+			throw InvalidArgumentError("TOMLTape node is not Date");
+		}
+		return date;
+	}
+
+	private string storedText(i64 idx) {
 		i64 off = self.a[idx];
 		i64 len = self.b[idx];
 		if (len == 0) {
@@ -332,6 +353,8 @@ public class TOMLTape {
 				return TOMLValue.Float(Math.f64FromBits(u64(self.a[idx])));
 			case TOMLTapeKind.Text:
 				return TOMLValue.Text(self.textAt(idx));
+			case TOMLTapeKind.Date:
+				return TOMLValue.Date(self.dateAt(idx));
 			case TOMLTapeKind.Array:
 				i64 end = self.b[idx];
 				Vector<TOMLValue> items = Vector<TOMLValue>(self.a[idx]);

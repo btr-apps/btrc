@@ -4,13 +4,17 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_text
 """
 
+import base64
 import gzip
+import io
 import random
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +155,38 @@ void main() {{
             "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
 
 
+class ZipNames(Text):
+    def test_other_programs_read_the_names(self):
+        self.run_program("ZipNames", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.Zip;
+
+i32 main(Vector<string> args) {
+	ZipWriter writer = ZipWriter();
+	for name in ["plain.txt", "é/中.txt", "😀", "half" + "é".slice(0, 1)] {
+		writer.addText(name, name);
+	}
+	Console.print(Bytes.hexEncode(writer.finish()));
+	if (args.length > 1) {
+		for entry in ZipReader.open(Bytes.hexDecode(args[1])).entries() {
+			Console.print(Bytes.hexEncode(entry.name.toBytes()));
+		}
+	}
+	return 0;
+}
+""")
+        # An archive as Info-ZIP writes it, with the bytes of the name as the system has them and no flag.
+        plain = io.BytesIO()
+        with zipfile.ZipFile(plain, "w") as archive:
+            archive.writestr("aXb", "1")
+        raw = plain.getvalue().replace(b"aXb", b"a\xffb")
+        lines = self.run_again([raw.hex()])
+        with zipfile.ZipFile(io.BytesIO(bytes.fromhex(lines[0]))) as archive:
+            self.assertEqual(archive.namelist(), ["plain.txt", "é/中.txt", "😀", b"half\xc3".decode("cp437")])
+            self.assertIsNone(archive.testzip())
+        self.assertEqual(lines[1:], [b"a\xffb".hex()])
+
+
 class RegularExpressions(Text):
     maxDiff = None
 
@@ -258,6 +294,345 @@ void main() {
 	Console.print(Regex.compile("\\\\bb").find("abb", 2) == null);
 }
 """), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
+
+
+class Data(Text):
+    maxDiff = None
+
+    def read(self, format_name: str, texts: list[str]) -> list[str]:
+        """What `stringify` makes of each text once it is parsed, or the message of its error."""
+        self.run_program(format_name + "Again", f"""
+import Library.Core.Data.{format_name};
+
+i32 main(Vector<string> args) {{
+	for (i64 at = 1; at < args.length; at += 1) {{
+		try {{
+			Console.print({format_name}.stringify({format_name}.parse(args[at])).trim());
+		}} catch (FormatError error) {{
+			Console.print(error.message());
+		}}
+	}}
+	return 0;
+}}
+""")
+        return self.run_again(texts)
+
+    def test_toml_dates_and_times(self):
+        right = {
+            "1979-05-27T07:32:00Z": "1979-05-27T07:32:00Z", "1979-05-27t00:32:00.5-07:00": "1979-05-27T00:32:00.5-07:00",
+            "1979-05-27 07:32:00": "1979-05-27T07:32:00", "1979-05-27T07:32:00+00:00": "1979-05-27T07:32:00Z",
+            "2000-02-29": "2000-02-29", "07:32:00": "07:32:00", "00:32:00.9999999999": "00:32:00.999999999", "[1979-05-27, 07:32:00]": "",
+        }
+        wrong = ["1979-02-29", "1979-13-01", "1979-5-27", "24:00:00", "07:32", "07:32:60", "07:32:00Z", "07:32:00.", "1979-05-27T07:32Z",
+                 "1979-05-27T", "1979-05-27T07:32:00+24:00", "1979-05-27T07:32:00+0700", "1979-05-27x"]
+        found = self.read("TOML", [f"a = {date}" for date in [*right, *wrong]])
+        self.assertEqual(found, [f"a = {text or date}" for date, text in right.items()]
+                         + [f"line 1, column 5 in a: '{date}' is no TOML date or time" for date in wrong])
+
+    def test_a_mistake_in_toml_has_its_place(self):
+        cases = {
+            "[server]\nport = 80\nport = 81": "line 3, column 1 in server.port: duplicate TOML key 'port'",
+            "[[s]]\na = 1\n[[s]]\nb = {c = [1, {d = 01}]}": "line 4, column 19 in s[1].b.c[1].d: leading zero in TOML number",
+            "[a]\n[a]": "line 2, column 2 in a: duplicate TOML table header 'a'",
+            "\"é é\".b = [1,\n  tru]": 'line 2, column 3 in ["é é"].b[1]: invalid digit in TOML number',
+            "é = 1": "line 1, column 1: empty or invalid TOML bare key",
+            "a = 1\rb = 2": "line 1, column 6 in a: a carriage return needs a line feed after it",
+            "a = \"\"\"\r\"\"\"": "line 1, column 8 in a: a carriage return needs a line feed after it",
+        }
+        self.assertEqual(dict(zip(cases, self.read("TOML", list(cases)), strict=True)), cases)
+
+    def test_a_mistake_in_json_has_its_place(self):
+        cases = {
+            '{"user": {"name": tru}}': "line 1, column 19 in user.name: expected JSON literal 'true'",
+            '{"a": [1, {"b" 2}]}': "line 1, column 16 in a[1].b: expected ':' after JSON object key",
+            '["é",\n [[], {}, 1, 01]]': "line 2, column 15 in [1][3]: leading zero in JSON number",
+            '{"odd key": [1 2]}': "line 1, column 16 in [\"odd key\"]: expected ',' or ']' in JSON array",
+            '{"a": {"b": 1}, "c": "open': "line 1, column 22 in c: unterminated JSON string",
+            '{"a": {"b": 1},}': "line 1, column 16: expected string key in JSON object",
+            "[1, 2": "line 1, column 6: unterminated JSON array", "": "line 1, column 1: unexpected end of JSON input",
+            "[1e999]": "line 1, column 2 in [0]: this JSON number is too large",
+        }
+        self.assertEqual(dict(zip(cases, self.read("JSON", list(cases)), strict=True)), cases)
+
+
+    def test_json_is_read_by_its_keys(self):
+        text = """{"user": {"name": "Ada", "age": 36}, "none": null, "on": true, "big": 9223372036854775808,
+"servers": [{"port": 80}, {"odd key": "yes", "port": 81.5}], "empty": []}"""
+        cases = {
+            'value["user"]["name"].text': "Ada", 'f"{value["user"]["age"].integer}"': "36", 'f"{value["user"]["age"].number}"': "36",
+            'value["servers"].items[1]["odd key"].text': "yes", 'f"{value["on"].boolean} {value["on"].booleanOr(false)}"': "true true",
+            # A missing value is an error only when it is read, and names the first key that isn't there.
+            'value["user"]["mail"].text': "user.mail: this value is missing", 'value["users"]["first"]["mail"].text': "users: this value is missing",
+            'value["users"]["first"]["mail"].textOr("nobody")': "nobody", 'f"{value["none"]["x"].integerOr(7)} {value["none"].integerOr(8)}"': "7 8",
+            'f"{value["none"].exists} {value["none"].isNull} {value["nope"].exists} {value["nope"].isNull}"': "true true false false",
+            # A value of another kind is always an error.
+            'f"{value["user"]["name"].integerOr(1)}"': "user.name: expected a whole number, but it is text",
+            'value["user"]["name"]["x"].textOr("nobody")': "user.name: expected an object, but it is text",
+            'value["servers"].items[1]["port"].text': "servers[1].port: expected text, but it is a number with a fraction or outside i64",
+            'f"{value["big"].integer}"': "big: expected a whole number, but it is a number with a fraction or outside i64",
+            'value["servers"].items[2].path': "servers[2]: expected an item, but there are 2",
+            'f"{value["servers"]["port"].exists}"': "servers: expected an object, but it is an array",
+            'JSON.read("[1]")["a"].text': "expected an object, but it is an array", 'JSON.read("[1, 2]").items[1].path': "[1]",
+            # Loops go forward one value at a time, and an index may also go back.
+            "ports(value)": "servers[0].port=80 servers[1].port=81.5 servers[0].port", "keys(value)": "name:user.name age:user.age ",
+            'JSON.stringify(value["servers"].items[1].value)': '{"odd key": "yes", "port": 81.5}', "JSON.stringify(value.value)": " ".join(
+                text.replace("9223372036854775808", "9.223372036854776e+18").split()),
+        }
+        reads = "\n".join(f"\tlook(() => {code});" for code in cases)
+        self.run_program("JSONRead", f"""
+import Library.Core.Data.{{JSON, JSONNode}};
+
+string ports(JSONNode value) {{
+	JSONItems servers = value["servers"].items;
+	string out = "";
+	for server in servers {{
+		out = out + f"{{server["port"].path}}={{server["port"].number}} ";
+	}}
+	return out + servers[0]["port"].path;
+}}
+
+string keys(JSONNode value) {{
+	string out = "";
+	for field in value["user"].fields {{
+		out = out + f"{{field.key}}:{{field.value.path}} ";
+	}}
+	return out;
+}}
+
+void look(Function<string()> read) {{
+	try {{
+		Console.print(read());
+	}} catch (FormatError error) {{
+		Console.print(error.message());
+	}}
+}}
+
+void all(JSONNode value) {{
+{reads}
+}}
+
+i32 main(Vector<string> args) {{
+	for (i64 at = 1; at < args.length; at += 1) {{
+		all(JSON.read(args[at]));
+		all(JSON.view(JSON.parse(args[at])));
+	}}
+	return 0;
+}}
+""")
+        found = self.run_again([text])
+        self.assertEqual(found[:len(cases)], list(cases.values()))
+        self.assertEqual(found[len(cases):], list(cases.values()))
+
+
+class DeflateCodes(Text):
+    def block(self, literals: dict[int, int], distances: list[int], data: list[tuple[int, int]]) -> bytes:
+        """A last block whose codes have the given lengths, followed by the bits of `data`."""
+        lengths = [literals.get(symbol, 0) for symbol in range(257)] + distances
+        # Each length from 0 to 15 has a code of 4 bits, which goes in with its first bit lowest.
+        order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+        fields = [(1, 1), (2, 2), (0, 5), (len(distances) - 1, 5), (15, 4)] + [(4 if symbol < 16 else 0, 3) for symbol in order]
+        fields += [(int(f"{length:04b}"[::-1], 2), 4) for length in lengths] + data
+        bits, count = 0, 0
+        for value, width in fields:
+            bits, count = bits | value << count, count + width
+        return bits.to_bytes((count + 7) // 8 + 4, "little")
+
+    def test_only_the_codes_that_zlib_takes(self):
+        a, end = ord("a"), 256
+        blocks = [
+            self.block({a: 1, end: 1}, [0], [(0, 1), (1, 1)]), self.block({end: 1}, [0], [(0, 1)]), self.block({a: 1, end: 1}, [1], [(0, 1), (1, 1)]),
+            self.block({a: 1, end: 1}, [1, 1], [(0, 1), (1, 1)]),
+            # Some bits have no meaning, in the literals and in the distances.
+            self.block({a: 2, end: 2}, [0], [(0, 2), (2, 2)]), self.block({end: 2}, [0], [(0, 2)]), self.block({a: 1, end: 1}, [2], [(0, 1), (1, 1)]),
+            self.block({a: 1, end: 1}, [1, 2], [(0, 1), (1, 1)]),
+            # There are too many codes, or none for the end.
+            self.block({a: 1, ord("b"): 1, end: 1}, [0], [(0, 1), (1, 1)]), self.block({a: 1, ord("b"): 1}, [0], [(0, 1), (0, 32)]),
+        ]
+        self.run_program("DeflateCodes", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{Deflate, CompressionError};
+
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		try {
+			Console.print("=" + Bytes.toString(Deflate.decompress(Bytes.hexDecode(args[at]))));
+		} catch (CompressionError error) {
+			Console.print("error");
+		}
+	}
+	return 0;
+}
+""")
+        wants = []
+        for block in blocks:
+            try:
+                wants.append("=" + zlib.decompressobj(-15).decompress(block).decode())
+            except zlib.error:
+                wants.append("error")
+        self.assertEqual(wants, ["=a", "=", "=a", "=a", *["error"] * 6])
+        self.assertEqual(self.run_again([block.hex() for block in blocks]), wants)
+
+
+class BrotliStreams(Text):
+    # Streams that brotli 1.2.0 wrote, with the length and the CRC-32 of what is in them.
+    WRITTEN_ELSEWHERE = [
+        # A word of the dictionary.
+        (98, 0xfb21d3e6,
+         "4QgDQCZ/7q+vpHd9+8gQMgAPuPiQUp0WusUU8JC1alMuBTzfHio1T7XSKpxSVTTPSqMi1AW2wuOLc/xn0tbX9z89ROuDwq5LBYU4AAiYj6VvPxATrEahqqoQ"),
+        # One of the last four distances.
+        (115, 0xafa0cb3e,
+         "E3IAAICqqqrq/3RluBvY4XA2O9lBDwagp5OYGSiYgamp2OFKPAAHY0EkJokB7rRpUKliEN4IOk0cLnRSXukkJzmJBzJAMwNq59+kv54a5AaDDaa8c7vw0lSU/1AnlxeCj89lFhU="),
+        # Contexts of UTF-8 text.
+        (365, 0x3ec79b7f,
+         "IZQBQGOkRmqa2zU0CEt0veFxvz6HQ7kuJRG1ucFpoFwW8IADRYNuA+42Bp7pEHE8oXGCTiU6yIG2183jgXY6H8tiSHQXPmpw9i+W3c3N5YIXUDcAFgEMfWeMH2EQgMZIjdQ0t4OJHGlA"
+         "n1+EChxywHoP2iJKgmADDtwCDCKexAaHnNF3bQEFhW3IpGHiz6PZfZonyP6TowI="),
+        # Contexts of numbers with a sign.
+        (654, 0xf0287ae1,
+         "olEAxDN53HtULefuqfdnn2faNlIhv7vocTAkl5SKAIh/yy7UnxTKA3h5KJ/bdnMPk8mlvFnBUvMgWEi3JA2cH/2UImxb/n8QS4KIpXYcE2ysQcKld6AJvNTQu8BT+Pz+TzdP+duvcMtC"
+         "LxUlUx96MWaNpmjuRM01F8hKGm4+v2t7PWYttYbCv9K5EmyVKCpCVpYLb10mUowkRErIaDn50FjorTpqUH3yPfc5jPvZ3R38ed0BArS6hcyrD5rFS310rchajQ4L3O5tw4p5h9fl9uA7"
+         "LgyzNDBOqDfxoQ8QigjBAmCoDNv/T0XjMW2eq9qwNWjwluhdDAIfeJWSjMrAAQ=="),
+        # Block types.
+        (2000, 0xc1b6ffdc,
+         "G88HI5KGzRyIOhPsGMqUAsJngJ5XNsf503qzclrxJ2iwLxR/FBKhVhinGo103bI3cGpAvA0NVRUdPpvjK6p6D1bJH/Q5mFhc36JuCzk/Gw4PbdEwUMbxHFQI4HKPD/hg/Pdz0ti1aU6g"
+         "BCOJKdYoAktBvYlvhZSjIzxskWaJ34dBxgpQ++O7jL8eqTwQX/UP2f82KFHI41jTpOCnGGhWbx6/AXfnde8SBC+kTr9BMpO1//SdtW8fMgw/mUH4AF5VH32leB8GIXEt/aF5w+BZ3kr3"
+         "9tvvFxWSV22Fs7qoxPIw/vJQiEimN9J1UveeV8tVmFMixqlIOg3W19KvZ5Wmh9i+oqv1/+AWom2HlACVFq7KdBgeE43iqsJhNrDUH7M3GH/AT/4oOH4+8Tqufrupe9PNQpf36pff8d4L"
+         "ZiHJ74YDXVPOCdwBekAfAAgMAoZAIsAIPM6szIBKABPYFP6ZsFs9lzsZPqXZ4dyVZm70UPcipmpf8BHSGe/20oNFyTjApRK8KN7AVd4JX3Uybwa+W0Z4VNbkNNTJYsqTYoddHdKX+EaP"
+         "WioNwgJkNQuXHsBMOICYdkOe5kGHZoqPTvIuPURZ5QPAyznqV63ql2k+ZKONMNPYOJzM7hT4wT2VKXz21LyqsTgN1CZM+0koMZOgeMdhO+3pErwUVpi/sqjdRRxKESYd4Fce1SIut/Ik"
+         "ljph70Bxhf2VurrvSRH+oaIxgykrnUlbBXWDrXSmGbuHomEmj7u8qdRmfDJwlEIWcTEXU+tcwT46bCI862RopRlSoI4gO9O5O9pv0nAsNk2ylO6ArxGaIw1S4SVNHU6iOH3Kn6knJpzU"
+         "uMQvmAqNB1t50pe6jmCSlgOaysPiAlt4IwknLQhBtw8l+wYccrDRnBfJaGqlWU3NdtnB7gxrU2ADp5NsuuFGCt2uHFqEJsZcqjbFN+ZJIg0XOuQr5DpAL/Mbbq5dfH3vchWBzgiub66v"
+         "XmZdl+gT8nLnQ195VWh4xSLm08uzPcqr5FOofpKo6qsUggA="),
+    ]
+    # For words of 4 to 24 bytes, how many bits the number of a word has.
+    NUMBER_BITS = dict(zip(range(4, 25), [10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5], strict=True))
+    # How much longer each of the 121 transforms makes a word.
+    ADDED = [
+        0, 1, 2, -1, 1, 5, 1, 3, 4, 0, 5, -2, -1, 3, 2, 2, 4, 4, 3, 1, 1, 2, 1, -3, 1, 5, -3, -2, 3, 6, 1, 2, 1, 3, -4, 6, 1, 6, 4, -5,
+        -6, 5, -4, 6, 0, 4, 4, 4, -7, 3, 2, 1, 3, 3, -9, -7, -6, 1, 2, -8, 4, 3, 9, -5, -9, 3, 1, 2, 1, 2, 2, 2, 5, 13, 1, 7, 1, 2, 1, 1,
+        5, 3, 3, 2, 3, 1, 2, 1, 2, 2, 4, 3, 4, 5, 1, 4, 2, 2, 3, 1, 4, 1, 2, 2, 2, 2, 4, 2, 2, 2, 3, 3, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+
+    def decompress(self, streams: list[bytes]) -> list[bytes | str]:
+        self.run_program("BrotliStreams", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{Brotli, CompressionError};
+
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		try {
+			Console.print("=" + Bytes.hexEncode(Brotli.decompress(Bytes.hexDecode(args[at]))));
+		} catch (CompressionError error) {
+			Console.print(error.message());
+		}
+	}
+	return 0;
+}
+""")
+        return [bytes.fromhex(line[1:]) if line.startswith("=") else line for line in self.run_again([stream.hex() for stream in streams])]
+
+    def words(self, words: list[tuple[int, int, int]]) -> bytes:
+        """What comes out of streams that only name words of the dictionary, each with its size in the output, its own length and its number."""
+        copies = [(2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 1), (12, 1), (14, 2), (18, 2), (22, 3)]
+        distances = [(((2 + (code & 1)) << 1 + (code >> 1)) - 4, 1 + (code >> 1)) for code in range(48)]
+        streams = []
+        for start in range(0, len(words), 1000):
+            fields, done = [(1, 1), (7, 3)], 0
+            for size, length, number in words[start:start + 1000]:
+                # No copy reaches further back than the start of the output, so a longer distance is a word.
+                distance = done + number
+                copy = max(index for index, (base, _) in enumerate(copies) if base <= length)
+                code = max(index for index, (base, _) in enumerate(distances) if base <= distance)
+                # The header of a meta-block, then codes of one symbol for the literals, the commands and the distances.
+                fields += [(0, 3), (size - 1, 16), (0, 14), (1, 4), (0, 8), (1, 4), ((128 if copy < 8 else 192) + copy % 8, 10), (1, 4), (16 + code, 6)]
+                fields += [(length - copies[copy][0], copies[copy][1]), (distance - distances[code][0], distances[code][1])]
+                done += size
+            bits, count = 0, 0
+            for value, width in [*fields, (3, 2)]:
+                bits, count = bits | value << count, count + width
+            streams.append(bits.to_bytes((count + 7) // 8, "little"))
+        found = self.decompress(streams)
+        self.assertEqual([part for part in found if isinstance(part, str)], [])
+        return b"".join(part for part in found if isinstance(part, bytes))
+
+    def test_streams_of_another_encoder(self):
+        found = self.decompress([base64.b64decode(text) for _, _, text in self.WRITTEN_ELSEWHERE])
+        self.assertEqual([part if isinstance(part, str) else (len(part), zlib.crc32(part)) for part in found],
+                         [(length, check) for length, check, _ in self.WRITTEN_ELSEWHERE])
+
+    def test_every_word_of_the_dictionary(self):
+        words = [(length, length, number) for length, bits in self.NUMBER_BITS.items() for number in range(1 << bits)]
+        # The size and the CRC-32 that appendix A of RFC 7932 gives.
+        found = self.words(words)
+        self.assertEqual((len(found), zlib.crc32(found)), (122784, 0x5136cb04))
+
+    def test_every_transform_of_a_word(self):
+        words = [(length + added, length, number | transform << self.NUMBER_BITS[length]) for transform, added in enumerate(self.ADDED)
+                 for length in range(10, 15) for number in range(transform % 32, 1 << self.NUMBER_BITS[length], 32)]
+        # The CRC-32 of what brotli 1.2.0 makes of these streams.
+        self.assertEqual(zlib.crc32(self.words(words)), 0x4d42e503)
+
+    def test_damaged_streams(self):
+        whole = base64.b64decode(self.WRITTEN_ELSEWHERE[0][2])
+        found = self.decompress([whole + b"\0", whole[:-1], b"\x11", b""])
+        self.assertEqual(found, ["data after the end of the Brotli stream", "unexpected end of bit stream", "invalid Brotli window size",
+                                 "unexpected end of bit stream"])
+
+
+class Characters(Text):
+    def test_split_by_nothing_gives_whole_characters(self):
+        self.run_program("SplitByNothing", """
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		Console.print(string.join(args[at].split(""), "|"));
+	}
+	return 0;
+}
+""")
+        texts = ["é", "aé中😀b", "e\u0301", "abc", ""]
+        self.assertEqual(self.run_again(texts), ["|".join(text) for text in texts])
+
+
+class BrokenText(Text):
+    # Text with half a character: what is left of it is one broken part, however many bytes that has.
+    HALVES = """
+Vector<string> halves() {
+	string three = "中";
+	string four = "😀";
+	return ["a" + three.slice(0, 2) + "b", "a" + four.slice(0, 3), four.slice(2, 4), three.slice(0, 1) + three.slice(0, 2) + "é"];
+}
+"""
+
+    def test_a_broken_part_is_one_character_everywhere(self):
+        lines = self.run_program("BrokenParts", self.HALVES + """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Data.JSON;
+import Library.Core.Text.{Unicode, UTF8};
+
+void main() {
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		bool texts = Unicode.toLower(text) == repaired && Unicode.toUpper(text) == Unicode.toUpper(repaired) && Unicode.normalizeNFC(text) == repaired;
+		bool json = JSON.stringify(JSONValue.Text(text)) == JSON.stringify(JSONValue.Text(repaired));
+		Console.print(f"{text.split("").length} {UTF8.codePointCount(text)} {Unicode.displayWidth(text)} {Unicode.graphemes(text).length} {texts} {json}");
+	}
+}
+""")
+        self.assertEqual(lines, [f"{count} {count} {count} {count} true true" for count in (3, 2, 2, 3)])
+
+    def test_what_is_written_can_be_read_again(self):
+        lines = self.run_program("BrokenWritten", self.HALVES + """
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.UTF8;
+
+void main() {
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		Map<string, TOMLValue> toml = {text: TOMLValue.Text(text)};
+		Map<string, JSONValue> json = {text: JSONValue.Text(text)};
+		string? fromTOML = TOML.asString(TOML.parse(TOML.stringify(toml))[repaired] || TOMLValue.Bool(false));
+		Console.print(f"{fromTOML == repaired} {JSON.read(JSON.stringify(JSONValue.Object(json)))[repaired].text == repaired}");
+	}
+}
+""")
+        self.assertEqual(lines, ["true true"] * 4)
 
 
 if __name__ == "__main__":

@@ -80,13 +80,8 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			if (cp < 0) {
-				sb.appendChar(0xFFFD);
-				i += 1;
-			} else {
-				sb.appendChar(unicodeToLower(cp));
-				i += step;
-			}
+			sb.appendChar(cp < 0 ? 0xFFFD : unicodeToLower(cp));
+			i += step;
 		}
 		return sb.toString();
 	}
@@ -97,13 +92,8 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			if (cp < 0) {
-				sb.appendChar(0xFFFD);
-				i += 1;
-			} else {
-				sb.appendChar(unicodeToUpper(cp));
-				i += step;
-			}
+			sb.appendChar(cp < 0 ? 0xFFFD : unicodeToUpper(cp));
+			i += step;
 		}
 		return sb.toString();
 	}
@@ -124,13 +114,8 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			if (cp < 0) {
-				total += 1;
-				i += 1;
-			} else {
-				total += unicodeDisplayWidth(cp);
-				i += step;
-			}
+			total += cp < 0 ? 1 : unicodeDisplayWidth(cp);
+			i += step;
 		}
 		return total;
 	}
@@ -267,7 +252,7 @@ public class Unicode {
 		bounds.push(0);
 		i64 pos = 0;
 		var (prevCp, prevStep) = UTF8.decodeNextString(text, 0);
-		pos += (prevCp < 0 || prevStep <= 0) ? 1 : prevStep;
+		pos += prevStep;
 		GraphemeBreakProp prevProp = Unicode.gcbOf(prevCp < 0 ? 0xFFFD : prevCp);
 		bool inExtPicto = prevProp == GraphemeBreakProp.ExtPicto;
 		i64 riCount = prevProp == GraphemeBreakProp.RegionalIndicator ? 1 : 0;
@@ -308,7 +293,7 @@ public class Unicode {
 				riCount = prop == GraphemeBreakProp.RegionalIndicator ? (riCount + 1) : 0;
 			}
 			prevProp = prop;
-			pos += (cp < 0 || step <= 0) ? 1 : step;
+			pos += step;
 		}
 		bounds.push(text.length);
 		return bounds;

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from native_macos import live_macos  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -329,7 +330,7 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "54,0,0,true,-5")
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_macos_objc_delegate_block_posix_records_variadic_and_str_array(self):
         """Live macOS: ObjC dynamic delegate + @protocol auto-lookup + Block ABI + POSIX
         `clock_gettime` (`struct timespec`), `pthread_mutex_t`, `open` (`variadic`), `posix_spawn` (`str_array`)."""

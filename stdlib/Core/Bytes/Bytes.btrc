@@ -236,6 +236,27 @@ public class ByteBuffer {
 		self.storage.count += len;
 	}
 
+	/// Appends `count` bytes that start `distance` bytes before the end. If `count` is larger than `distance`, the bytes
+	/// just appended are repeated, as the copies of Deflate and Brotli do.
+	public void copyBack(i64 distance, i64 count) {
+		i64 end = self.storage.count;
+		if (distance <= 0 || distance > end) {
+			throw IndexError(end - distance, end);
+		}
+		if (count <= 0) {
+			return;
+		}
+		self.reserve(count);
+		i64 done = 0;
+		while (done < count) {
+			// What is there already repeats every `distance` bytes, so each move can take twice as much.
+			i64 part = Math.min(distance + done, count - done);
+			Memory.move(Memory.offset(self.storage.start, end + done), Memory.offset(self.storage.start, end - distance), part);
+			done += part;
+		}
+		self.storage.count = end + count;
+	}
+
 	/// Appends the UTF-8 bytes of `text`.
 	public void writeString(string text) {
 		i64 len = text.length;
