@@ -24,11 +24,12 @@ DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the comma
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
-    probe program with the target's compile and link flags."""
+    probe program with the target's compile and link flags. `files` are the files and folders that
+    the commands name: the answer holds while they are there."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
     ext = job.get("ext") or ""
     sfx = f".{ext}" if ext else ""
-    found = {"compile": None, "link": None, "ok": False}
+    found = {"compile": None, "link": None, "ok": False, "files": []}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
@@ -59,6 +60,8 @@ def probe(job: dict) -> bytes:
                 found["link"] = link
                 break
             prog2.unlink(missing_ok=True)
+    words = (*(found["compile"] or ()), *(found["link"] or ()))
+    found["files"] = [word for word in words if os.path.isabs(word) and os.path.exists(word)]
     return json.dumps(found).encode()
 
 

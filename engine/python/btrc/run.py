@@ -79,7 +79,7 @@ class Run:
                     raise BuildError("E0900", f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
                                      else "there's no C compiler named cc on the PATH")
                 self.stamp([self.inputs.cc])
-                self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
+                self.compiler = key("cc", self.inputs.cc, self.digests[self.inputs.cc], self.inputs.environment)
             graph, stale = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
@@ -106,9 +106,10 @@ class Run:
         raise NotImplementedError
 
     def rules(self) -> dict:
-        return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "sdkroot": self.sdkroot_leaf,
-                "toolchain": self.toolchain, "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule,
-                "bind inc": self.bind_inc_rule, "generated": self.generated_rule, "gen entry": self.gen_entry_rule,
+        return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
+                "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
+                "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule,
+                "generated": self.generated_rule, "gen entry": self.gen_entry_rule,
                 "link flags": self.link_flags_rule, "table": self.table, "module": self.module,
                 "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy}
 
@@ -175,12 +176,15 @@ class Run:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
         has since changed on disk."""
         engine = self.engine
-        for root in self.roots:
-            engine.change(("files", root), self.listing[root])
+        for root in {*self.roots, *self.record.get("roots", ())}:
+            engine.change(("files", root), self.listing.get(root, []))
+            engine.change(("uses", root), self.uses.get(root, []))
         for path in set(self.record["inputs"]) | set(self.record.get("absent_inputs", ())) | set(self.digests):
             engine.change(("file", path), self.digests.get(path))
         engine.change(("compiler",), self.compiler)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
+        if (tools := engine.graph.get(("toolchain",))) and not all(map(os.path.exists, tools[0]["files"])):
+            engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
                 engine.force(entry[4])
@@ -318,6 +322,10 @@ class Run:
         return self.listing.get(root, [])
         yield
 
+    def uses_leaf(self, root: str):
+        return self.uses.get(root, [])
+        yield
+
     def compiler_leaf(self):
         return self.compiler
         yield
@@ -424,10 +432,11 @@ class Run:
         ext = self.target.probe_ext
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": ext}
-        output = yield Job("probe", "cc", toolchain.probe, job,
-                           key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe, ext),
-                           process=True)
-        return json.loads(output)
+        known, found = key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe, ext), None
+        while found is None or not all(map(os.path.exists, found["files"])):  # the cache's answer can name an old SDK
+            found = json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True)))
+            known = key(known)
+        return found
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
@@ -442,7 +451,7 @@ class Run:
             return {"path": made["path"], "cross": True}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
                "cc": self.inputs.cc, "flags": cflags, "command": None if inc_dirs else (tools and tools["compile"])}
-        extra_k = (inc_digs,) if inc_digs else ()
+        extra_k = (inc_dirs, inc_digs) if inc_digs else ()
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
                                *extra_k), process=True)

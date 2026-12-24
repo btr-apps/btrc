@@ -77,14 +77,12 @@ class SharedStore(unittest.TestCase):
         return {"PATH": os.pathsep.join((str(folder), os.environ["PATH"])), "BTRC_CC": ""}
 
     # Today the second checkout ends with a ValueError: the package's saved graph has the first one's stdlib.
-    @unittest.expectedFailure
     def test_two_checkouts_of_btrc_build_one_package(self):
         first, second = self.checkout("first"), self.checkout("deeper", "second")
         built = [self.built_by(each) for each in (first, second, first)]
         self.assertEqual(built, [str(next((self.package / "build" / "bin").glob("*/Hello")))] * 3)
 
     # Today the build looks for the stdlib package where it was.
-    @unittest.expectedFailure
     def test_a_package_of_the_stdlib_moves_to_another_folder(self):
         checkout = self.checkout("btrc")
         built = self.built_by(checkout)
@@ -93,7 +91,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.built_by(checkout), built)
 
     # Today the second package gets the object file of the first one, with the first one's folder in it.
-    @unittest.expectedFailure
     def test_a_header_of_the_package_knows_its_folder(self):
         (self.package / "place.h").write_text(
             "static inline int place_length(void) {\n\treturn (int)sizeof __FILE__ - 1;\n}\n")
@@ -107,7 +104,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.prints(package), str(len(str(package / "place.h"))))
 
     # Today the copy's build gives the program in the first folder, and never sees the edit.
-    @unittest.expectedFailure
     def test_a_copy_of_a_package_is_a_package_of_its_own(self):
         self.assertEqual(self.prints(), "hello")
         copy = self.root / "Copy"
@@ -118,7 +114,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.prints(), "hello")
 
     # Today the build looks for the package's files in the folder that is gone.
-    @unittest.expectedFailure
     def test_a_package_that_was_moved(self):
         self.assertEqual(self.prints(), "hello")
         moved = self.package.rename(self.root / "Moved")
@@ -126,7 +121,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(sorted(each.name for each in self.root.iterdir()), ["Moved", "store"])
 
     # Today the build runs the program behind the compiler in the folder that is gone.
-    @unittest.expectedFailure
     def test_a_compiler_that_was_moved(self):
         with mock.patch.dict(os.environ, self.compiler(self.root / "tools", '$(dirname "$0")')):
             self.assertEqual(self.prints(), "hello")
@@ -136,7 +130,6 @@ class SharedStore(unittest.TestCase):
 
     # On a Mac, `cc` runs the compiler of the Xcode that is chosen, with the SDK in it. Today the build runs the old
     # one, which is gone.
-    @unittest.expectedFailure
     def test_a_compiler_that_runs_another_one_now(self):
         for old, new in (("one", "two"), ("two", "three")):
             chosen = self.root / "chosen"

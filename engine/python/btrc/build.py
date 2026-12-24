@@ -160,12 +160,13 @@ def record_path(package: str, target: str = "", profile: str = "") -> str:
 
 
 def read_record(package: str, target: str = "", profile: str = "") -> dict | None:
+    """What the last build saved, if it built this folder: a copy of a package can have the build folder of another."""
     try:
         with open(record_path(package, target, profile), "rb") as file:
             record = marshal.loads(file.read())
     except (OSError, EOFError, ValueError, TypeError):
         return None
-    return record if isinstance(record, dict) else None
+    return record if isinstance(record, dict) and record.get("roots", [""])[-1] == package else None
 
 
 def write_record(package: str, record: dict, target: str = "", profile: str = "") -> None:
