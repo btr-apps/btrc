@@ -543,7 +543,6 @@ i32 main(Vector<string> args) {
 
 
 class Characters(Text):
-    @unittest.expectedFailure  # Each byte is a piece of its own.
     def test_split_by_nothing_gives_whole_characters(self):
         self.run_program("SplitByNothing", """
 i32 main(Vector<string> args) {

@@ -11,6 +11,7 @@ import Library.Core.Storage;
 import Library.Core.StringBuilder;
 import Library.Core.Text.FloatFormat;
 import Library.Core.Text.NumberReader;
+import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
 const u64 STRING_FNV1A64_BASIS = 14695981039346656037;
@@ -328,12 +329,16 @@ public class string implements IFormattable, IHashable {
 		return string.fromStorage(storage, self.bytes);
 	}
 
-	/// Splits this string on every non-overlapping occurrence of `separator`.
+	/// Splits this string on every non-overlapping occurrence of `separator`, or into its characters if that is empty. A
+	/// character is one code point here: `Unicode.graphemes` gives what a reader sees as one.
 	public Vector<string> split(string separator) {
 		Vector<string> out = Vector<string>();
 		if (separator.bytes == 0) {
-			for (i64 i = 0; i < self.bytes; i += 1) {
-				out.push(self.slice(i, i + 1));
+			i64 at = 0;
+			while (at < self.bytes) {
+				var (_, size) = UTF8.decodeNextString(self, at);
+				out.push(self.slice(at, at + size));
+				at += size;
 			}
 			return out;
 		}
