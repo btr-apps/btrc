@@ -659,8 +659,6 @@ void main() {
 }
 """, UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
 
-    # The other virtualized views don't follow a Scroll yet, as ListView does.
-    @unittest.expectedFailure
     def test_every_virtualized_view_follows_the_scroll(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
 import Library.UI.Widgets.GridView;
@@ -732,8 +730,6 @@ void main() {
 }
 """, UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
 
-    # A click on a Label calls only the Label's own handler yet.
-    @unittest.expectedFailure
     def test_a_click_reaches_the_container_it_is_in(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
 import Library.UI.Inspection;

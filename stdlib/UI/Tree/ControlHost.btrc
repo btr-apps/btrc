@@ -689,6 +689,28 @@ public class ControlHost {
 		return null;
 	}
 
+	/// Calls the handler that a click on `target` is for: its own, or else that of the nearest container around it that has
+	/// one. A button or another control keeps its clicks, and so does a window.
+	private void callClickHandler(Map<u64, Function<void(u64)>> handlers, u64 target) {
+		i64 slot = self.uiTree.slotOf(target) || -1;
+		while (slot >= 0) {
+			u64 node = self.uiTree.handleAtSlot(slot);
+			Function<void(u64)>? handler = handlers[node];
+			if (handler != null) {
+				handler(node);
+				return;
+			}
+			ControlKind kind = self.uiTree.kindOf(node);
+			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+			if (isWindow || controlIsInteractive(kind) && !controlIsContainer(kind)) {
+				return;
+			}
+			slot = self.uiTree.storage.parentSlots[slot];
+		}
+	}
+
+	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
+	/// click on a label goes to the card that the label is in. False when `target` can't be clicked.
 	public bool dispatchClick(u64 target) {
 		if (!self.isInteractable(target)) {
 			return false;
@@ -702,14 +724,11 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64)>? cb = self.clickHandlers[target];
-		if (cb != null) {
-			cb(target);
-		}
+		self.callClickHandler(self.clickHandlers, target);
 		return true;
 	}
 
-	/// Dispatches a double-click event to `target`, invoking its registered `onDoubleClick` handler if present.
+	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
 	public bool dispatchDoubleClick(u64 target) {
 		if (!self.isInteractable(target)) {
 			return false;
@@ -720,10 +739,7 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64)>? cb = self.doubleClickHandlers[target];
-		if (cb != null) {
-			cb(target);
-		}
+		self.callClickHandler(self.doubleClickHandlers, target);
 		return true;
 	}
 
