@@ -349,11 +349,10 @@ class Preprocessor:
         if role != "pp_if":
             return (toks[0] in self.macros if toks else False) == (role == "pp_ifdef")
         toks = expand(toks, self.macros)
-        unsigned = not self.conv.syntax_set("pp_char_unsigned").isdisjoint(self.macros)
         for i, tok in enumerate(toks):
             if tok[0] == "'":
                 wide = i > 0 and toks[i - 1].isidentifier()  # `L'a'` holds any character, and a plain one a `char`
-                out += C_TOKEN.findall(f"({parse_char_lit(tok, wide or unsigned)})")
+                out += C_TOKEN.findall(f"({parse_char_lit(tok, wide or self.conv.char_unsigned)})")
                 continue
             if tok.isidentifier():
                 if toks[i + 1:i + 2] and toks[i + 1][0] == "'":

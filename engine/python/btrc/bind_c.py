@@ -34,7 +34,8 @@ class CReader:
             cs("atomic_kw"), cs("typeof_kw"), cs("int_macro"), cs("size_op"))
         self.handle_macros = {m: r for r in reversed(conv.rules_of("handle_macro")) for m in r["macros"].split(",")}
         self._not_macros = conv.type_maps.keys() | conv.syntax_union(*conv.syntax)
-        self._casts = self.cast_words, self.cast_ranges, self.drop_quals, self.s_int_mac, self.s_size
+        self._casts = (self.cast_words, self.cast_ranges, self.drop_quals, self.s_int_mac, self.s_size,
+                       conv.char_unsigned)
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks")
         self.s_bare = conv.syntax_union("bare_ignored", "transparent_union_macro", "objc_skip")
         self.s_bare_attr = conv.syntax_union("nullable", "nonnull", "returns_retained", "returns_not_retained",

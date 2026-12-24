@@ -261,7 +261,9 @@ typeMap c_void;
 typeMap c_bool;
 @map(foreign = "_Bool", to = "bool")
 typeMap c_cbool;
-@map(foreign = "char", to = "i8")
+// Whether a plain `char` has a sign is up to the target: `unsigned` is its type where it has none. A buffer of them has
+// the `element` type on every target: it holds bytes, and one program can fill it on all.
+@map(foreign = "char", to = "i8", unsigned = "u8", element = "u8")
 typeMap c_char;
 @map(foreign = "signed char", to = "i8")
 typeMap c_schar;

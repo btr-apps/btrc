@@ -220,9 +220,9 @@ def parse_char_lit(tok: str, unsigned: bool | None = None) -> int | None:
 
 
 @lru_cache(1024)
-def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
+def _parse_int_lit(tok: str, ul_w: int = -1, char_unsigned: bool | None = None) -> tuple[int, int] | None:
     if tok.startswith("'"):
-        return None if (cv := parse_char_lit(tok)) is None else (cv, 0)
+        return None if (cv := parse_char_lit(tok, char_unsigned)) is None else (cv, 0)
     if not INT_LIT.match(tok):
         return None
     digits = tok.rstrip("uUlL")
@@ -304,6 +304,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    drop_quals: frozenset[str] = frozenset(),
                    int_macros: frozenset[str] = frozenset(),
                    size_ops: frozenset[str] = frozenset(),
+                   char_unsigned: bool | None = None,
                    max_nesting: int = MAX_NESTING) -> tuple[int | None, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
 
@@ -344,7 +345,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
             start, pos = pos + 1, _skip_parens(toks, pos)
             rng = scalar(toks[start:pos - 1])
             v = None if rng is None else (rng[1] - rng[0]).bit_length() // 8, 3
-        elif (v := _parse_int_lit(tok, ul_w)) is None and tok in known:
+        elif (v := _parse_int_lit(tok, ul_w, char_unsigned)) is None and tok in known:
             v = known[tok]
             v = v if isinstance(v, tuple) else (v, 2 if (v < -0x80000000 or v > 0x7FFFFFFF) else 0)
         while True:  # `v` is an operand, and what binds it more tightly than the next operator takes it

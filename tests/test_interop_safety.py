@@ -638,7 +638,8 @@ class ErrorNumbers(Interop):
             "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n"
             "static char **after = all + 1;\nstatic inline char ***place(void) { return &after; }\n",
             'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
-            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
+            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n\tVector<string> rest = place();\n'
+            '\tConsole.print(f"{rest.length}: {string.join(rest, ", ")}");\n}\n')
 
     def test_the_functions_that_linux_declares_for_gnu_source(self):
         self.prints(
@@ -751,6 +752,32 @@ class WhatTheCompilerSees(Interop):
         with mock.patch.dict(os.environ, BTRC_CC=str(other)):
             said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
         self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
+
+    def test_the_sign_of_a_plain_char_is_the_target_s(self):
+        """C leaves it open: a `char` of 200 is -56 on an x86-64 PC and a Mac, and 200 on Android. A buffer holds bytes."""
+        header = (
+            "#define LAST '\\xC8'\nenum { FIRST = '\\xC9' };\n#if LAST < 0\nenum { SIGNED = 1 };\n#else\n"
+            "enum { SIGNED = 0 };\n#endif\n_Static_assert(((char)200 < 0) == SIGNED, \"the sign\");\n"
+            "struct mark { char kind; signed char low; unsigned char high; };\n"
+            "static inline char letter(void) { return (char)200; }\n#include <stddef.h>\n"
+            "static inline void fill(char *to, size_t size) { while (size > 0) to[--size] = 'x'; }\n"
+            "static inline struct mark mark(char kind) { struct mark made = {kind, -1, 255}; return made; }\n"
+            'static inline const char *name(void) { return "\\xC3\\xA9"; }\n')
+        manifest = (
+            'symbols = ["LAST", "FIRST", "SIGNED", "fill", "letter", "mark", "name"]\n[[native.bindings.records]]\nname = "Mark"\n'
+            'c-type = "struct mark"\nby-value = true\nfields = [{ name = "kind" }, { name = "low" }, { name = "high" }]\n')
+        program = (
+            "void main() {\n\tstring? text = name();\n\tif (text != null) {\n"
+            '\t\tConsole.print(f"{LAST()} {FIRST()} {SIGNED()} {letter()} {mark(letter()).kind} {text}");\n\t}\n}\n')
+        self.prints(["-56 -55 1 -56 -56 é"], manifest, header, program)
+        for target, plain, last, first in (("macos", "i8", -56, -55), ("linux", "i8", -56, -55), ("windows", "i8", -56, -55),
+                                           ("android", "u8", 200, 201)):
+            with self.subTest(target=target):
+                self.assertEqual([], self.package(manifest, header, program, target=target).diagnostics)
+                module = next((self.folder / "App" / "build").rglob("App.Raw.btrc")).read_text()
+                for line in (f"{plain} letter()", f"{plain} kind", "i8 low", "u8 high", f"return {last};",
+                             f"return {first};", "string? name()", "fill(MemoryRange<u8> to)"):
+                    self.assertIn(line, module)
 
     def test_typedefs_that_name_each_other(self):
         """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""

@@ -8,12 +8,12 @@ import Library.System.File;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
-@inline bool bufEqualsLowerAscii(MemoryRange<i8> buf, i64 len, string expected) {
+@inline bool bufEqualsLowerAscii(MemoryRange<u8> buf, i64 len, string expected) {
 	if (len != expected.length) {
 		return false;
 	}
 	for (i64 i = 0; i < len; i += 1) {
-		if (Ascii.toLowerByte(u8(buf[i])) != expected.byteAt(i)) {
+		if (Ascii.toLowerByte(buf[i]) != expected.byteAt(i)) {
 			return false;
 		}
 	}
@@ -21,7 +21,7 @@ import Library.System.RawPosixMmap;
 }
 
 /// Detects POSIX `MAP_FAILED` (`(void *)-1`) or null without dereferencing the mapped address or allocating.
-bool isInvalidMapAddr(MmapPtr ptr, MemoryRange<i8> buf) {
+bool isInvalidMapAddr(MmapPtr ptr, MemoryRange<u8> buf) {
 	i32 n = snprintf(buf, "%p", ptr);
 	if (n <= 0) {
 		return true;
@@ -83,7 +83,7 @@ class PosixMappedFile {
 			if (info.size == 0) {
 				return PosixMappedFile(null, null, 0, path, MemoryRange.allocate<u8>(1));
 			}
-			MemoryRange<i8> fmtBuf = MemoryRange.allocate<i8>(64);
+			MemoryRange<u8> fmtBuf = MemoryRange.allocate<u8>(64);
 			MemoryRange<u8> scratch = MemoryRange.allocate<u8>(1);
 			MmapPtr? ptr = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
 			if (ptr == null || isInvalidMapAddr(ptr, fmtBuf)) {

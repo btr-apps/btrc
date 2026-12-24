@@ -343,7 +343,7 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
                           count=ref.array_len, check="in_records" if ref.is_const else "inout_records", orig_idx=idx)
     if br.is_valid_in_array(ref, po, cls.conv, raw_void):
-        elem = cls.conv.type_maps[ref.base]["to"]
+        elem = cls.conv.element_type(ref.base)
         ctok = cls.conv.first_token("const_tok")
         c_abi = f"{ctok} {ref.base} *" if (ref.is_const and ctok) else f"{ref.base} *"
         return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=elem),
@@ -351,7 +351,7 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           elem_type=elem, count=ref.array_len, orig_idx=idx)
     if not br.is_valid_out_array(ref, po, cls.conv, raw_void):
         raise cls._err(f"fixed-size array '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
-    elem = cls.conv.type_maps[ref.base]["to"]
+    elem = cls.conv.element_type(ref.base)
     return BoundParam(pname, "out_array", elem, cls._mp("addrType").format(elem=elem),
                       f"{ref.base} *", ref.raw, "manifest" if po else "convention",
                       elem_type=elem, count=ref.array_len, orig_idx=idx)
@@ -402,7 +402,7 @@ def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> 
 
     A function can also give the address of the variable with such a list, as `_NSGetEnviron` does."""
     vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
-    if rref.pointers != 1 + texts or rref.array_len is not None or (
+    if rref.pointers not in ((2, 3) if texts else (1,)) or rref.array_len is not None or (
             cls._buf_elem(rref) not in cls.byte_types if not vn or texts
             else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)):
         raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")

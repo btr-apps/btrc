@@ -132,9 +132,7 @@ class Classifier:
         return bt if bt in self.int_types else ""
 
     def _buf_elem(self, ref: RawTypeRef) -> str | None:
-        tm = {} if ref.c_tag else self.conv.type_maps.get(ref.base, {})
-        mapped = "" if tm.get("valueRecord") else tm.get("to", "")
-        if not mapped:
+        if not (mapped := "" if ref.c_tag else self.conv.element_type(ref.base)):
             es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), self.conv, self.unit)
             mapped = es if es in self.int_types else ""
         return None if not mapped else (self._mp("rawByte") if mapped == self._mp("rawVoid") else mapped)

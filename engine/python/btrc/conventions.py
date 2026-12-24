@@ -225,6 +225,7 @@ class Convention:
     type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
+    char_unsigned: bool | None = None  # whether a plain `char` has no sign; None without a target that says it
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -235,9 +236,17 @@ class Convention:
         for each in target.all("predefined"):
             if wrong := [value for value in each.values if type(value) is not str or not MACRO_RE.match(value)]:
                 raise BindingError("E0144", f"{each.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
-        given = (*(text for each in target.all("predefined") for text in each.texts()),
-                 *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
-        return replace(self, syntax={**self.syntax, "pp_true": given})
+        own = [text for each in target.all("predefined") for text in each.texts()]
+        given = (*own, *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
+        no_sign = not self.syntax_set("pp_char_unsigned").isdisjoint(own) if own else None
+        maps = {k: {**each, "to": each.get("unsigned", each["to"])} if no_sign else each
+                for k, each in self.type_maps.items()}
+        return replace(self, syntax={**self.syntax, "pp_true": given}, type_maps=maps, char_unsigned=no_sign)
+
+    def element_type(self, base: str) -> str:
+        """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
+        entry = self.type_maps.get(base, {})
+        return "" if entry.get("valueRecord") else entry.get("element") or entry.get("to", "")
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -354,7 +363,8 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
             entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
             if kw == "typeMap":
-                if "foreign" not in entry or "to" not in entry or not BTRC_TYPE_RE.match(entry["to"]):
+                if "foreign" not in entry or "to" not in entry or not all(
+                        BTRC_TYPE_RE.match(entry[k]) for k in ("to", "unsigned", "element") if k in entry):
                     raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
                 type_maps[entry["foreign"]] = entry
             elif kw == "handle":
