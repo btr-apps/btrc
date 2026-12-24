@@ -168,7 +168,11 @@ abstract class KeyTable<K : IKey> {
 		return (self.giveUp(), 0);
 	}
 
-	i64 giveUp() {
+	@inline i64 giveUp() {
+		return self.noEnd();
+	}
+
+	private i64 noEnd() {
 		throw StateError("the == or hashCode of a key changes the container each time it is called");
 	}
 
