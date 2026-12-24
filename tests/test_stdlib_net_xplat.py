@@ -300,7 +300,7 @@ import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tra
 import Library.System.Error;
 
 void main() {
-	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDns` / `NetDnsPosix`, no NSHost).
+	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDns` / `HostResolverPosix`, no NSHost).
 	Vector<IPAddr> addrs = Dns.resolveAddrs("localhost");
 	bool hasLoop = false;
 	for a in addrs {
