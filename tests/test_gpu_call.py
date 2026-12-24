@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import gpu_devices
+from btrc.ide import IdeWorkspace
 from test_gpu import ROOT, build
 from test_gpu_math import GpuCase
 
@@ -238,10 +239,17 @@ void tell(GpuCall call, string target) {
     def test_what_the_other_target_cant_have_is_an_error_where_it_is(self):
         package = self.host("show(Gpu.call(shade, picture, smooth, 1.0));")
         only = self.language(("ptx", ""))
-        found = build(package, self.store, language=only).diagnostics
-        self.assertEqual([each.partition(" error ")[2] for each in found],
-                         ["E0143: target 'ptx' doesn't support '@gpu'"], found)
-        self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
+        for check_only in (True, False):
+            found = build(package, self.store, language=only, check_only=check_only).diagnostics
+            self.assertEqual([each.partition(" error ")[2] for each in found],
+                             ["E0143: target 'ptx' doesn't support '@gpu'"], found)
+            self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
+        editor = IdeWorkspace(package, self.store, only)
+        try:
+            self.assertEqual([(each["line"], each["code"]) for each in editor.diagnostics("Kernels.btrc")], [(26, "E0143")])
+            self.assertEqual(editor.diagnostics("Main.btrc"), [])
+        finally:
+            editor.shutdown()
 
 
 if __name__ == "__main__":

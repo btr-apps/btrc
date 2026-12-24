@@ -9,6 +9,7 @@
 @partial
 @format(text)
 @separator("_q")
+@entries(gpuEntry)
 @file("; {module}\n(cfg (label \"#0:\") (term \"ret;\" \"bra #1;\" \"{{ .reg .pred %c; mov.pred %c, #3; @%c bra #1; }} bra #2;\") (row 16) (rows none) (lanes 1) (tpl br (ins \"bra #1;\" $dst)) (tpl cbr (ins \"{{ .reg .pred %c; mov.pred %c, #3; @%c bra #1; }} bra #2;\" $t $f $cond)) (tpl ret_void (ins \"ret;\")))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
 	extension = "ptx")
 target ptx;

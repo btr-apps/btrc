@@ -181,6 +181,8 @@ class Target:
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
+        entries = optional_only(declaration, "entries")
+        self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
         if raw_ext and not isinstance(raw_ext, str):
