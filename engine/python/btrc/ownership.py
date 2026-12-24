@@ -345,7 +345,9 @@ def indexes(place: Core) -> list[tuple[Parameter, Core]]:
 
 def found_with(types: Types, parameter: Parameter, value: Core) -> list[tuple[Parameter, Core]]:
     """What finds a part of a value: the object that has the value, and the indexes. The value itself is no operand: a
-    copy of an array would be read, or written to, in place of the array."""
+    copy of an array or a cell would be read, or written to, in place of the array or the cell."""
+    if releases.is_place(types, value) and releases.called(value):  # a native function finds the cell
+        return operands(value)
     if value.feature.annotation("lvalue") is None or releases.called(value) or types[value.type].heap:
         return [(parameter, value)]
     given = operands(value)
@@ -372,7 +374,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         return kept
     written = [each for given in in_order(core) for each in (
         indexes(given[1]) if given[0].has("lvalue") or itself and given[1] is core.values[changed] else
-        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core) else [given])]
+        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core)
+        or releases.is_place(writer.types, given[1]) else [given])]
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
@@ -483,13 +486,17 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
                 named: bool, own: bool, native: bool, priv_rc: list, full_fn, qual_fn) -> dict:
     """Builds a qualified type shape dictionary for `stages.shape`."""
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
+    consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
+    if not own:  # who can't see a private field
+        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"] if name in consts and access != "private"}
+        fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
             **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
                if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
-            **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),
+            **({"consts": consts} if consts else {}), **({"fixed": fixed} if fixed else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
@@ -509,7 +516,7 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
         **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "constraints",
-                                         "param_ranges", "proven", "effects", "forbids")},
+                                         "param_ranges", "proven", "effects", "forbids", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),

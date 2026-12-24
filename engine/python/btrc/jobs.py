@@ -57,17 +57,16 @@ def language(job: dict) -> loader.Language:
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
             tables = kept(cache)[0] if cache is not None else None
     if there := tables is not None:
-        meta_raw, files_raw, pruned = tables
+        meta_raw, files_raw = tables
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
         meta_decls = reader.read(meta.META, meta.META.name)
-        scan, pruned = meta.resolve_scan(directory, selected)
-        files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
+        files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
+                 for p in selected or meta.files_of(directory)]
         if cache is not None:
-            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files], pruned
+            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files]
         loaded = loader.load(directory, meta.Meta(meta_decls), files)
-    loaded.pruned_targets = pruned
     loaded.grammar = Grammar(loaded)
     lowering.prepare(loaded)
     loaded.compiled_targets = {}
@@ -428,6 +427,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     tree = json.loads(job["tree"])
     if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
         return encode({"diagnostics": bad})
+    loaded.rules = [(frozenset(forbids), label) for forbids, label in job.get("rules", ())]
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
     checker.mutated |= mutated
     own = job["own"]

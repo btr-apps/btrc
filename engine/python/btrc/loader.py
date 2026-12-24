@@ -106,7 +106,6 @@ class Language(Spelling):
         self.lists: set[str] = set()  # the symbols that start a list of what follows their first part
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = self.target = None  # parser, lowering, and code generator caches
-        self.pruned_targets = False
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
@@ -136,6 +135,7 @@ class Language(Spelling):
         self.closure_category = ""  # category of the callable type accepting effect qualifiers
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
+        self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
         self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter

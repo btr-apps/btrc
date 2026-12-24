@@ -1,7 +1,7 @@
 //! TiffCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, PixelTables, TiffTables, TiffUnpacker, TiffWriter};
+import Library.Core.Bytes.Bytes;
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, ImageHeaders, PixelFormat, TiffTables, TiffUnpacker, TiffWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
 const u16 EXIF_COLOR_SPACE = 0xA001;
@@ -16,7 +16,6 @@ const i64 TIFF_UNPACKED_TIMES = 4;
 const i64 TIFF_UNPACKED_LEAST = 268435456;
 
 /// 1 as a float of 16 bits.
-const u16 TIFF_HALF_FLOAT_ONE = 0x3C00;
 
 /// One entry of a TIFF's directory: `count` numbers of a type, from byte `offset` on.
 struct TiffField {
@@ -55,11 +54,11 @@ class TiffDecoder {
 	}
 
 	private u16 readU16(i64 at) {
-		return self.isBigEndian ? CodecOps.readU16BE(self.bytes, at) : CodecOps.readU16LE(self.bytes, at);
+		return self.isBigEndian ? Bytes.readU16BE(self.bytes, at) : Bytes.readU16LE(self.bytes, at);
 	}
 
 	private i64 readU32(i64 at) {
-		return i64(self.isBigEndian ? CodecOps.readU32BE(self.bytes, at) : CodecOps.readU32LE(self.bytes, at));
+		return i64(self.isBigEndian ? Bytes.readU32BE(self.bytes, at) : Bytes.readU32LE(self.bytes, at));
 	}
 
 	private void readDirectory() {
@@ -204,7 +203,7 @@ class TiffDecoder {
 	/// Whether a row of the image has the same bytes as an unpacked one.
 	private bool isStoredAsShown { get {
 		bool isPlain = self.photometric == TIFF_RGB || self.photometric == TIFF_BLACK_IS_ZERO;
-		return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == pixelFormatChannels(self.format);
+		return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == self.format.channels;
 	} }
 
 	private ColorProfile? profile() {
@@ -258,7 +257,7 @@ class TiffDecoder {
 		i64 across = (self.width + blockW - 1) / blockW;
 		i64 down = (self.height + blockH - 1) / blockH;
 		i64 planes = self.isPlanar ? self.colors + (self.hasAlpha ? 1 : 0) : 1;
-		i64 mostUnpacked = Math.max(Math.satMul(image.byteLength, TIFF_UNPACKED_TIMES), TIFF_UNPACKED_LEAST);
+		i64 mostUnpacked = Math.max(Math.satMul(image.bytes.length, TIFF_UNPACKED_TIMES), TIFF_UNPACKED_LEAST);
 		if (rowBytes > mostUnpacked / (self.height * across * planes)) {
 			throw FormatError(f"TIFF: its strips and tiles unpack to more than {mostUnpacked} bytes");
 		}
@@ -325,39 +324,28 @@ class TiffDecoder {
 	/// Makes `rows` rows from the row `top` on opaque, if the image has alpha. TIFF has formats without alpha that only an image
 	/// format with it holds: those of 16 bits, and floats.
 	private static void makeOpaque(Image image, i64 top, i64 rows) {
-		i64 first = top * image.width;
-		i64 end = first + rows * image.width;
-		switch (image.format) {
-			case PixelFormat.RGBA16:
-				for (i64 i = first; i < end; i += 1) {
-					CodecOps.writeU16LE(image.bytes, i * 8 + 6, 65535);
-				}
-			case PixelFormat.RGBA16F:
-				for (i64 i = first; i < end; i += 1) {
-					CodecOps.writeU16LE(image.bytes, i * 8 + 6, TIFF_HALF_FLOAT_ONE);
-				}
-			case PixelFormat.RGBA32F:
-				for (i64 i = first; i < end; i += 1) {
-					image.floats[i * 4 + 3] = 1.0;
-				}
-			default:
-				return;
+		PixelFormat format = image.format;
+		if (format.hasAlpha) {
+			for (i64 at = top * image.strideBytes; at < (top + rows) * image.strideBytes; at += format.bytesPerPixel) {
+				format.setAlphaAt(image.bytes, at, 1.0);
+			}
 		}
 	}
 
 	/// Writes sample `first` of every `step` in a row to the channel of the image that sample `index` of a pixel stands for.
 	private void putSamples(MemoryRange<u8> line, i64 first, i64 step, i64 index, i64 columns, bool highFirst, Image image, i64 to) {
-		i64 channels = pixelFormatChannels(image.format);
+		i64 channels = image.format.channels;
 		bool isAlpha = index == self.colors;
 		// Gray goes to all three colors of an image that has them.
 		i64 channel = isAlpha ? 3 : index;
 		i64 copies = !isAlpha && self.colors == 1 && channels >= 3 ? 3 : 1;
 		if (self.isFloat && self.bits == 32) {
+			MemoryRange<f32> floats = image.floats;
 			for (i64 i = 0; i < columns; i += 1) {
 				i64 at = (first + i * step) * 4;
-				f32 v = highFirst ? CodecOps.readF32BE(line, at) : CodecOps.readF32LE(line, at);
+				f32 v = highFirst ? Bytes.readF32BE(line, at) : Bytes.readF32LE(line, at);
 				for (i64 c = 0; c < copies; c += 1) {
-					image.floats[(to + i) * channels + channel + c] = v;
+					floats[(to + i) * channels + channel + c] = v;
 				}
 			}
 			return;
@@ -365,12 +353,12 @@ class TiffDecoder {
 		if (self.bits == 16) {
 			for (i64 i = 0; i < columns; i += 1) {
 				i64 at = (first + i * step) * 2;
-				u16 v = highFirst ? CodecOps.readU16BE(line, at) : CodecOps.readU16LE(line, at);
+				u16 v = highFirst ? Bytes.readU16BE(line, at) : Bytes.readU16LE(line, at);
 				if (self.photometric == TIFF_WHITE_IS_ZERO && !isAlpha) {
 					v = 65535 - v;
 				}
 				for (i64 c = 0; c < copies; c += 1) {
-					CodecOps.writeU16LE(image.bytes, ((to + i) * channels + channel + c) * 2, v);
+					Bytes.writeU16LE(image.bytes, ((to + i) * channels + channel + c) * 2, v);
 				}
 			}
 			return;
@@ -395,13 +383,16 @@ class TiffDecoder {
 
 	/// Divides colors that are multiplied by their alpha, as `Image` has them on their own.
 	private static void unmultiply(Image image) {
+		MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(image.width);
 		for (i64 y = 0; y < image.height; y += 1) {
+			image.readRow(y, row);
 			for (i64 x = 0; x < image.width; x += 1) {
-				f32x4 p = image.getPixelF32(x, y);
+				f32x4 p = row[x];
 				if (p.a > 0.0) {
-					image.setPixelF32(x, y, f32x4(p.r / p.a, p.g / p.a, p.b / p.a, p.a));
+					row[x] = f32x4(p.r / p.a, p.g / p.a, p.b / p.a, p.a);
 				}
 			}
+			image.writeRow(y, row);
 		}
 	}
 }

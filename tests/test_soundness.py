@@ -573,8 +573,8 @@ class Soundness(Programs):
         Console.print(f"{map.remove("a") || 0} {Vector<i64>(0).length}");
         Console.print(list.pop() == null ? "none" : "some");
         try { list.removeAt(0); } catch (IndexError error) { Console.print("none"); }
-        Console.print(f"{ByteBuffer().take().length} {MemoryRange.allocate<i64>(0).length}");
-        """, before="import Library.Core.Bytes.Bytes;")
+        Console.print(f"{ByteWriter().take().length} {MemoryRange.allocate<i64>(0).length}");
+        """, before="import Library.Core.Bytes.ByteWriter;")
 
     def test_values_with_a_wide_alignment_are_aligned_in_each_container(self):
         # reinterpret throws where the memory isn't aligned as the type asks.

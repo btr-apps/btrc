@@ -384,9 +384,10 @@ annotation overrides;
 /// The call of the constructor of the type that a type extends is one: a constructor without it
 /// calls that constructor with no arguments.
 ///
-/// On a `target`: selects this target when a language declares more than one and no `--target`
-/// is given.
-@on(feature, target)
+/// On a `target`: a build without `--target` is for this target. With `system`, that is so on a
+/// computer whose operating system calls itself that, and before a target that names no system.
+/// It is what `uname` prints, and what `%OS%` has on Windows.
+@on(feature, target) @named(system)
 annotation default;
 
 /// Nothing runs after this feature: it returns from the function. With parameters named, exactly
@@ -638,6 +639,10 @@ annotation trace;
 @on(feature)
 annotation closes;
 
+/// Marks a feature around a parameter whose argument the function reads itself: a call makes a closure of it.
+@on(feature)
+annotation lazy;
+
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
 @on(feature)
@@ -685,8 +690,9 @@ annotation components;
 @on(Number)
 annotation negative;
 
-/// The new variable is a constant: no code can assign to it.
-@on(Variable)
+/// The new variable is a constant: no code can assign to it. On a feature that wraps a member: the member is a field
+/// that only the constructors of its own type set.
+@on(Variable, feature)
 annotation immutable;
 
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed

@@ -11,13 +11,14 @@ from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
-from .reader import Feature, Parameter
+from .reader import PLACE, Feature, Parameter
 from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_parts
 
 
 def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls."""
-    return parameter.takes == "Function" and not parameter.has("declares")
+    """Whether a parameter names a function that its feature calls. A parameter with a default value names the
+    function that it is a parameter of."""
+    return parameter.takes == "Function" and not parameter.has("declares") and not parameter.has("defaultValue")
 
 
 def owns(feature: Feature) -> bool:
@@ -109,6 +110,11 @@ def writes(types: Types, node: Core, new: Local | None) -> bool:
             and not feature.language.box_effects <= set(function.get("forbids", ()))
             and any(isinstance(each, Core) and each.type is not None and types[each.type].native
                     for value in node.values for each in (value if isinstance(value, list) else [value])))
+
+
+def is_place(types: Types, core: Core) -> bool:
+    """Whether a node gives a place in memory itself, as a cell is, and no value that can be copied out of it."""
+    return bool(core.type) and PLACE in types[core.type].categories
 
 
 def called(core: Core) -> dict:

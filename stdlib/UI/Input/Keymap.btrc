@@ -1,9 +1,8 @@
 //! Keymap: platform-neutral `KeyChord` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere)
-//! and keyboard shortcut routing directly over `Library.Core.Commands.CommandDispatcher`.
+//! and keyboard shortcut routing to `Commands`.
 
+import Library.Commands.Commands;
 import Library.Core.Bytes.Ascii;
-import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -216,7 +215,7 @@ struct KeyBinding {
 /// Action kind returned when resolving a keyboard chord against `Keymap`.
 public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6, Activate = 7 }
 
-/// Keyboard shortcut registry dispatching chords to `Library.Core.Commands.CommandDispatcher` and focus traversal.
+/// Keyboard shortcut registry that runs commands and moves the focus.
 ///
 /// Who gets a key, first to last: Escape, Tab and Shift+Tab, the app's own bindings, undo and redo, and then the control
 /// with the focus, which Space and Return click. So in an app that binds Space to play and pause, Space does that also when
@@ -279,22 +278,12 @@ public class Keymap {
 		return false;
 	}
 
-	/// Indexes every command registered in `dispatcher` that declares a non-empty `shortcut`.
-	public i64 bindFromDispatcher(CommandDispatcher dispatcher) {
+	/// Binds the shortcut of every command that has one, and returns how many those are.
+	public i64 bindShortcuts(Commands commands) {
 		i64 bound = 0;
-		Vector<JSONValue>? tools = JSON.asArray(dispatcher.toolsListValue());
-		if (tools == null) {
-			return 0;
-		}
-		for entry in tools {
-			Map<string, JSONValue>? obj = JSON.asObject(entry);
-			if (obj == null) {
-				continue;
-			}
-			string name = JSON.asString(obj["name"] || JSONValue.Null) || "";
-			string sc = JSON.asString(obj["shortcut"] || JSONValue.Null) || "";
-			if (!name.isEmpty && !sc.isEmpty && KeyChord.parse(sc) != null) {
-				self.bind(sc, name);
+		for command in commands.all() {
+			if (KeyChord.parse(command.shortcut) != null) {
+				self.bind(command.shortcut, command.name);
 				bound += 1;
 			}
 		}
@@ -316,13 +305,13 @@ public class Keymap {
 	}
 
 	/// Resolves and dispatches the chord written in `rawChord`, for a caller that has only its text. See `press`.
-	public KeyDispatchOutcome dispatch(string rawChord, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
+	public KeyDispatchOutcome dispatch(string rawChord, Commands commands, bool isApple) {
 		KeyChord? incoming = KeyChord.parse(rawChord);
-		return incoming != null ? self.press(incoming, dispatcher, isApple, timestampNanos) : KeyDispatchOutcome.Unhandled;
+		return incoming != null ? self.press(incoming, commands, isApple) : KeyDispatchOutcome.Unhandled;
 	}
 
 	/// Resolves `incoming` against the bindings and dispatches its command, returning the `KeyDispatchOutcome`.
-	public KeyDispatchOutcome press(KeyChord incoming, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
+	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
 		}
@@ -333,16 +322,16 @@ public class Keymap {
 			return KeyDispatchOutcome.FocusPrev;
 		}
 		for b in self.bindings {
-			if (b.chord.matches(incoming, isApple) && dispatcher.has(b.commandName)) {
-				dispatcher.execute(b.commandName, JSONValue.Object(Map<string, JSONValue>()), null, null, timestampNanos);
+			if (b.chord.matches(incoming, isApple) && commands.find(b.commandName) != null) {
+				commands.execute(b.commandName);
 				return KeyDispatchOutcome.Command;
 			}
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
-			return dispatcher.redo(timestampNanos) ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
+			return commands.redo() ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.undoChord, isApple)) {
-			return dispatcher.undo(timestampNanos) ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+			return commands.undo() ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {
 			return KeyDispatchOutcome.Activate;

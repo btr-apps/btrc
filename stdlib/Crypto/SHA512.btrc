@@ -1,6 +1,6 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
-import Library.Core.Bytes.{Bits, CodecOps, Hex};
+import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
 const i64 SHA512_ROUNDS = 80;
@@ -132,7 +132,7 @@ class SHA512Core {
 		}
 		while (pos <= data.length - 128) {
 			for (i64 i = 0; i < 16; i += 1) {
-				self.schedule[i] = CodecOps.readU64BE(data, pos + i * 8);
+				self.schedule[i] = Bytes.readU64BE(data, pos + i * 8);
 			}
 			self.compress();
 			pos += 128;
@@ -164,7 +164,7 @@ class SHA512Core {
 		self.schedule[15] = self.totalBytes << 3;
 		self.compress();
 		for (i64 i = 0; i < wordCount; i += 1) {
-			CodecOps.writeU64BE(out, i * 8, self.state[i]);
+			Bytes.writeU64BE(out, i * 8, self.state[i]);
 		}
 		self.reset();
 	}

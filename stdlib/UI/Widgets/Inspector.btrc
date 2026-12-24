@@ -1,8 +1,8 @@
 //! Inspector: scrollable property sheet built from `Viewport(ScrollY)` + `Grid` of
-//! `LabeledSlider`, `Knob`, `Switch`, `Picker`, and `TextField` rows wired to `CommandDispatcher`.
+//! `LabeledSlider`, `Knob`, `Switch`, `Picker`, and `TextField` rows wired to `Commands`.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Commands.Commands;
+import Library.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
@@ -13,19 +13,19 @@ import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Widgets.Knob;
 
-/// Domain-agnostic scrollable inspector sheet wiring typed controls to `CommandDispatcher`.
+/// Domain-agnostic scrollable inspector sheet wiring typed controls to `Commands`.
 public class Inspector implements IUiWidget {
 	Handle<View> rootH;
 	Handle<View> contentH;
 	string prefix;
-	CommandDispatcher? dispatcher = null;
+	Commands? dispatcher = null;
 	i64 rowCount = 0;
 	Vector<LabeledSlider> sliders;
 	Vector<Knob> knobs;
 	bool unmounted = false;
 
 	/// Mounts an `Inspector` property sheet under `parentHandle`, optionally bound to `commands`.
-	public Inspector(ControlHost host, Handle<View> parentHandle, string tagPrefix, CommandDispatcher? commands = null) {
+	public Inspector(ControlHost host, Handle<View> parentHandle, string tagPrefix, Commands? commands = null) {
 		self.prefix = tagPrefix;
 		self.dispatcher = commands;
 		self.sliders = Vector<LabeledSlider>();
@@ -74,14 +74,12 @@ public class Inspector implements IUiWidget {
 		self.rowCount += 1;
 		LabeledSlider sld = LabeledSlider(host, self.contentH, scopedTag(self.prefix, f"slider_{idx}"), label, minVal, maxVal, initialVal, unit);
 		if (!commandName.isEmpty) {
-			CommandDispatcher? cmd = self.dispatcher;
+			Commands? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
 			sld.onChange((f64 val, bool commit) => {
 				if (commit && cmd != null) {
-					Map<string, JSONValue> args = Map<string, JSONValue>();
-					args[pName] = JSONValue.Number(val);
-					cmd.execute(cName, JSONValue.Object(args));
+					cmd.execute(cName, {pName: JSONValue.Number(val)});
 				}
 			});
 		}
@@ -95,14 +93,12 @@ public class Inspector implements IUiWidget {
 		self.rowCount += 1;
 		Knob kb = Knob(host, self.contentH, scopedTag(self.prefix, f"knob_{idx}"), label, minVal, maxVal, defaultVal, taper, 1.0, unit);
 		if (!commandName.isEmpty) {
-			CommandDispatcher? cmd = self.dispatcher;
+			Commands? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
 			kb.onChange((f64 val, bool commit) => {
 				if (commit && cmd != null) {
-					Map<string, JSONValue> args = Map<string, JSONValue>();
-					args[pName] = JSONValue.Number(val);
-					cmd.execute(cName, JSONValue.Object(args));
+					cmd.execute(cName, {pName: JSONValue.Number(val)});
 				}
 			});
 		}
@@ -134,14 +130,12 @@ public class Inspector implements IUiWidget {
 		host.appendChild(row, sw);
 		host.appendChild(self.contentH, row);
 		if (!commandName.isEmpty) {
-			CommandDispatcher? cmd = self.dispatcher;
+			Commands? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
 			host.onToggled(sw, (Handle<View> _h, bool checked) => {
 				if (cmd != null) {
-					Map<string, JSONValue> args = Map<string, JSONValue>();
-					args[pName] = JSONValue.Bool(checked);
-					cmd.execute(cName, JSONValue.Object(args));
+					cmd.execute(cName, {pName: JSONValue.Bool(checked)});
 				}
 			});
 		}
@@ -180,14 +174,12 @@ public class Inspector implements IUiWidget {
 		host.appendChild(row, pk);
 		host.appendChild(self.contentH, row);
 		if (!commandName.isEmpty) {
-			CommandDispatcher? cmd = self.dispatcher;
+			Commands? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
 			host.onSelected(pk, (Handle<View> _h, i64 selected) => {
 				if (cmd != null) {
-					Map<string, JSONValue> args = Map<string, JSONValue>();
-					args[pName] = JSONValue.Int(selected);
-					cmd.execute(cName, JSONValue.Object(args));
+					cmd.execute(cName, {pName: JSONValue.Int(selected)});
 				}
 			});
 		}
@@ -219,14 +211,12 @@ public class Inspector implements IUiWidget {
 		host.appendChild(row, tf);
 		host.appendChild(self.contentH, row);
 		if (!commandName.isEmpty) {
-			CommandDispatcher? cmd = self.dispatcher;
+			Commands? cmd = self.dispatcher;
 			string cName = commandName;
 			string pName = paramName;
 			host.onTextChanged(tf, (Handle<View> _h, string txt) => {
 				if (cmd != null) {
-					Map<string, JSONValue> args = Map<string, JSONValue>();
-					args[pName] = JSONValue.Text(txt);
-					cmd.execute(cName, JSONValue.Object(args));
+					cmd.execute(cName, {pName: JSONValue.Text(txt)});
 				}
 			});
 		}

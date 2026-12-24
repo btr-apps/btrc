@@ -20,6 +20,7 @@ from pathlib import Path
 import benchmark_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, failing_source, kernels_source, library_for_tests, rebuild, run_tool, runs_of
 from gpu_rule_scenes import RULES_SRC
+from manifests import here
 from test_stdlib_gpu_rules import METAL_MAIN
 from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
 
@@ -360,7 +361,7 @@ void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
 	enc.endComputePass();
 	dev.queue.submit(enc.finish());
 	MemoryRange<u8> read = sums.readBytes(0, 512);
-	Console.print(f"{{CodecOps.readF32LE(read, 0)}} {{CodecOps.readF32LE(read, 256)}}");
+	Console.print(f"{{Bytes.readF32LE(read, 0)}} {{Bytes.readF32LE(read, 256)}}");
 }}
 
 void main() {{
@@ -542,7 +543,7 @@ class MetalDescriptionTests(unittest.TestCase):
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
 # that it needs.
-DRAWS_SRC = """import Library.Core.Bytes.CodecOps;
+DRAWS_SRC = """import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -632,7 +633,7 @@ class MetalFrameTests(unittest.TestCase):
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
-            text = (app / "build" / "c" / "Library.GPU.RawMetal.c").read_text()
+            text = (app / "build" / here() / "Library.GPU.RawMetal.c").read_text()
             raw = sorted(set(re.findall(r"^[\w *]*\bLibrary__GPU__RawMetal__(raw_\w+)\([^;{}]*\) \{$", text, re.MULTILINE)))
             counted = Changed("Library.GPU.RawMetal", {name: "gpu_test_fails(0);" for name in raw})
             own = Changed("DrawsMetal.Main", {"calls": "return gpu_test_driver(3, 0);"})

@@ -20,7 +20,7 @@ import Library.Audio.ContainerHeaders;
 import Library.Audio.FlacFrameDecoder;
 import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 import Library.Crypto.Legacy;
 
 /// The first four bytes of a stream, `fLaC`, as a big-endian number.
@@ -101,7 +101,7 @@ public class FlacCodec {
 		return MD5.hash(raw);
 	}
 
-	private static void writeUtf8Number(ByteBuffer out, i64 val) {
+	private static void writeUtf8Number(ByteWriter out, i64 val) {
 		if (val < 0 || val > 0x7FFFFFFF) {
 			throw InvalidArgumentError("FLAC UTF-8 frame number must be in [0, 0x7FFFFFFF]");
 		}
@@ -156,7 +156,7 @@ public class FlacCodec {
 		i64 sampleBits = audio.bitsPerSample;
 		i64 bpsBytes = (sampleBits + 7) / 8;
 		i64 streamInfoLen = FlacStreamInfoHeader.byteSize() + FLAC_MD5_SIZE;
-		ByteBuffer out = ByteBuffer(64 + audio.frameCount * audio.channels * bpsBytes);
+		ByteWriter out = ByteWriter(64 + audio.frameCount * audio.channels * bpsBytes);
 		out.writeU32BE(FLAC_MAGIC);
 
 		u32 metaPacked = u32(0x80000000) | (u32(u8(FlacMetaBlockType.StreamInfo)) << 24) | u32(streamInfoLen);
@@ -176,7 +176,7 @@ public class FlacCodec {
 				count = bs;
 			}
 			// The sync code of a stream with fixed block sizes. Zero for the sample rate and the sample size: see STREAMINFO.
-			ByteBuffer header = ByteBuffer(16);
+			ByteWriter header = ByteWriter(16);
 			header.writeU16BE(u16(FLAC_SYNC << 2));
 			header.writeU8(u8(FLAC_BLOCK_SIZE_16_BIT << 4));
 			header.writeU8(u8((audio.channels - 1) << 4));
@@ -213,7 +213,7 @@ public class FlacCodec {
 		if (bytes.length < magicLen + metaHdrLen + streamInfoLen) {
 			throw FormatError("FLAC stream too short");
 		}
-		if (CodecOps.readU32BE(bytes, 0) != FLAC_MAGIC) {
+		if (Bytes.readU32BE(bytes, 0) != FLAC_MAGIC) {
 			throw FormatError("FLAC stream doesn't start with fLaC");
 		}
 		i64 pos = magicLen;
@@ -230,7 +230,7 @@ public class FlacCodec {
 				throw FormatError("FLAC truncated metadata block header");
 			}
 			// One bit that says whether this is the last block, 7 of its type, and 24 of its length.
-			u32 metaPacked = CodecOps.readU32BE(bytes, pos);
+			u32 metaPacked = Bytes.readU32BE(bytes, pos);
 			pos += metaHdrLen;
 			lastBlock = (metaPacked & 0x80000000) != u32(0);
 			u32 blockType = (metaPacked >> 24) & 0x7F;

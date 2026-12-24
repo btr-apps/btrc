@@ -371,12 +371,12 @@ void main() {
 	eq.kind = BiquadType.Peak;
 	DynamicsProcessor comp = DynamicsProcessor(-12.0, 4.0, 5.0, 80.0, 4.0, 0.0);
 	DelayProcessor delay = DelayProcessor(500.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 3.0; delay[DELAY_PARAM_FEEDBACK] = 0.35; delay[DELAY_PARAM_MIX] = 0.4;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0; delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0; delay.parameters[DELAY_PARAM_FEEDBACK] = 0.35; delay.parameters[DELAY_PARAM_MIX] = 0.4;
 	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.HardClip, 3.0);
 	shaper.curve = WaveshaperCurve.SoftTanh;
-	shaper[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
+	shaper.parameters[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
 	ReverbProcessor verb = ReverbProcessor(1.0);
-	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
+	verb.parameters[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb.parameters[REVERB_PARAM_MIX] = 0.35;
 	LevelMeterProcessor meter = LevelMeterProcessor(200.0, 20.0, 500.0);
 
 	Handle<IAudioProcessor> hGain = chain.add(gain);
@@ -436,7 +436,7 @@ void main() {
 	lim.processBlock(hugeL, hugeR, 4);
 	DelayProcessor dly96 = DelayProcessor(100.0);
 	dly96.prepare(96000.0, 128);
-	dly96[DELAY_PARAM_TIME_L_MS] = 1.0; dly96[DELAY_PARAM_TIME_R_MS] = 1.0; dly96[DELAY_PARAM_FEEDBACK] = 0.0; dly96[DELAY_PARAM_MIX] = 1.0; // 1.0 ms at 96 kHz = 96 samples!
+	dly96.parameters[DELAY_PARAM_TIME_L_MS] = 1.0; dly96.parameters[DELAY_PARAM_TIME_R_MS] = 1.0; dly96.parameters[DELAY_PARAM_FEEDBACK] = 0.0; dly96.parameters[DELAY_PARAM_MIX] = 1.0; // 1.0 ms at 96 kHz = 96 samples!
 	MemoryRange<f32> impL = MemoryRange.allocate<f32>(128); MemoryRange<f32> impR = MemoryRange.allocate<f32>(128);
 	impL[0] = 1.0; impR[0] = 1.0;
 	dly96.processBlock(impL, impR, 128);
@@ -468,7 +468,7 @@ void main() {
 
 	Vector<Handle<SignalNode>> topo = g.topologicalOrder();
 	u64 d1 = g.digest(); u64 d2 = g.digest();
-	gShape[WAVESHAPER_PARAM_DRIVE] = 6.0;
+	gShape.parameters[WAVESHAPER_PARAM_DRIVE] = 6.0;
 	u64 d3 = g.digest();
 	Console.print(topo.length == 6 && topo.indexOf(nOsc1) < topo.indexOf(nMix) && topo.indexOf(nMix) < topo.indexOf(nFx)
 		&& topo.indexOf(nFx) < topo.indexOf(nCustom) && topo.indexOf(nCustom) < topo.indexOf(nOut) && d1 == d2 && d1 != d3);
@@ -492,7 +492,7 @@ void main() {
 	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
 	Handle<SignalNode> rwBuf = gRew.addBufferInput(rwInL, rwInR);
 	DelayProcessor rwDly = DelayProcessor(100.0);
-	rwDly[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly[DELAY_PARAM_FEEDBACK] = 0.0; rwDly[DELAY_PARAM_MIX] = 1.0;
+	rwDly.parameters[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly.parameters[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly.parameters[DELAY_PARAM_FEEDBACK] = 0.0; rwDly.parameters[DELAY_PARAM_MIX] = 1.0;
 	Handle<SignalNode> rwFx = gRew.addProcessor(rwDly);
 	Handle<SignalNode> rwOut = gRew.addOutput();
 	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
@@ -598,7 +598,7 @@ void main() {
 
 	// 3. Post-insert muting silences wet DelayProcessor tails; parent fader never shifts child DynamicsProcessor drive.
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 2.0; delay[DELAY_PARAM_FEEDBACK] = 0.5; delay[DELAY_PARAM_MIX] = 1.0; // 96 samples at 48 kHz
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0; delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0; delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5; delay.parameters[DELAY_PARAM_MIX] = 1.0; // 96 samples at 48 kHz
 	mixer.addBusProcessor(world, delay);
 	MemoryRange<f32> imp = MemoryRange.allocate<f32>(64);
 	imp[0] = 1.0;
@@ -705,7 +705,8 @@ void main() {
         lines = _run_audio("""import Library.Audio.FlacCodec;
 import Library.Audio.Formats;
 import Library.Audio.WavCodec;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -748,8 +749,8 @@ void main() {
 	Console.print(ok2432);
 
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
-	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); CodecOps.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
-	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.writeU16LE(badCh, 22, u16(0));
+	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); Bytes.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
+	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); Bytes.writeU16LE(badCh, 22, u16(0));
 	Console.print(expectWavFail(badMagic) && expectWavFail(wav16.slice(0, 20)) && expectWavFail(hugeChunk) && expectWavFail(badCh));
 
 	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
@@ -771,10 +772,10 @@ void main() {
 	MemoryRange<i32> badPcm = MemoryRange.allocate<i32>(4); badPcm[0] = 40000;
 	bool rejPcmRange = false; try { FlacAudio(48000, 16, [badPcm]); } catch (InvalidArgumentError e) { rejPcmRange = true; }
 	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
-	u64 origPacked = CodecOps.readU64BE(dosBuf, 18);
-	CodecOps.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
+	u64 origPacked = Bytes.readU64BE(dosBuf, 18);
+	Bytes.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
 	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
-	CodecOps.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
+	Bytes.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
 	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(flac24Bytes.length); badCrc.copyFrom(flac24Bytes);
 	badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1] ^ u8(0xFF);
 	Console.print(rejPcmRange && expectFlacFail(dosBuf) && expectFlacFail(badSr) && expectFlacFail(badCrc));
@@ -787,6 +788,7 @@ void main() {
 import Library.Audio.MidiTables;
 import Library.Audio.Transport;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -797,7 +799,7 @@ void main() {
 	Vector<i64> vlqVals = [0, 1, 127, 128, 16383, 16384, 2097151, 2097152, 268435455];
 	bool vlqOk = true;
 	for v in vlqVals {
-		ByteBuffer bb = ByteBuffer(8);
+		ByteWriter bb = ByteWriter(8);
 		MidiFile.encodeVlq(v, bb);
 		MemoryRange<u8> raw = bb.toMemoryRange();
 		var (decoded, nextOff) = MidiFile.decodeVlq(raw, 0);
@@ -811,16 +813,16 @@ void main() {
 	// 2. SMF Type 1 round-trip with encapsulated MidiFile/MidiTrack/MidiEvent/TempoEntry.
 	MidiFile mf = MidiFile(1, 480);
 	MidiTrack tempoTrk = MidiTrack();
-	tempoTrk.addEvent(MidiEvent.setTempoBpm(480, 60.0));
-	tempoTrk.addEvent(MidiEvent.setTempoBpm(0, 120.0));
-	mf.addTrack(tempoTrk);
+	tempoTrk.events.push(MidiEvent.setTempoBpm(480, 60.0));
+	tempoTrk.events.push(MidiEvent.setTempoBpm(0, 120.0));
+	mf.tracks.push(tempoTrk);
 	MidiTrack noteTrk = MidiTrack();
-	noteTrk.addEvent(MidiEvent.noteOff(960, 2, 69, 64));
-	noteTrk.addEvent(MidiEvent.controlChange(0, 2, u8(7), 110));
-	noteTrk.addEvent(MidiEvent.noteOn(0, 2, 69, 100));
-	noteTrk.addEvent(MidiEvent.pitchBend(240, 2, 4096));
-	noteTrk.addEvent(MidiEvent.pitchBend(360, 2, -8192));
-	mf.addTrack(noteTrk);
+	noteTrk.events.push(MidiEvent.noteOff(960, 2, 69, 64));
+	noteTrk.events.push(MidiEvent.controlChange(0, 2, u8(7), 110));
+	noteTrk.events.push(MidiEvent.noteOn(0, 2, 69, 100));
+	noteTrk.events.push(MidiEvent.pitchBend(240, 2, 4096));
+	noteTrk.events.push(MidiEvent.pitchBend(360, 2, -8192));
+	mf.tracks.push(noteTrk);
 
 	MemoryRange<u8> encoded = mf.encode();
 	bool callerUntouched = tempoTrk.events[0].tick == 480 && noteTrk.events[0].tick == 960;
@@ -828,14 +830,14 @@ void main() {
 	MidiTrack rtNotes = rt.tracks[1];
 	MidiEvent evCC = rtNotes.events[0]; MidiEvent evOn = rtNotes.events[1];
 	MidiEvent evPb1 = rtNotes.events[2]; MidiEvent evPb2 = rtNotes.events[3]; MidiEvent evOff = rtNotes.events[4];
-	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.trackCount == 2
+	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.tracks.length == 2
 		&& evCC.kind == MidiStatus.ControlChange && evCC.data1 == u8(7) && evCC.data2 == u8(110)
 		&& evOn.kind == MidiStatus.NoteOn && evOn.channel == 2 && evOn.data1 == u8(69)
 		&& evPb1.pitchBendValue == 4096 && evPb2.pitchBendValue == -8192 && evOff.tick == 960);
 
 	// 3. Tempo map conversions + NaN/Inf guards + MidiTables.
 	MidiEvent zeroTempo = MidiEvent(0, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), MemoryRange.allocate<u8>(3));
-	MidiFile zeroMf = MidiFile(0, 480); MidiTrack zt = MidiTrack(); zt.addEvent(zeroTempo); zeroMf.addTrack(zt);
+	MidiFile zeroMf = MidiFile(0, 480); MidiTrack zt = MidiTrack(); zt.events.push(zeroTempo); zeroMf.tracks.push(zt);
 	bool tempoOk = zeroTempo.tempoMicros == 500000 && MidiEvent.setTempoBpm(0, Math.nan()).tempoMicros == 500000
 		&& zeroMf.secondsToTick(0.5) == 480 && rt.secondsToTick(Math.nan()) == 0
 		&& rt.secondsToTick(Math.inf()) == 0 && rt.secondsToTick(1.0e20) == I64_MAX;

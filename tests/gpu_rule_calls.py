@@ -98,7 +98,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
 		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
 		for (i64 i = 0; i < 6; i += 1) {
-			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+			Bytes.writeU32LE(list, i * 4, u32(i + 6));
 		}
 		indexes.writeBytes(0, list);
 		drawStarts(c, pipe, indexes);
@@ -179,6 +179,39 @@ void shortConstants(Canvas c, Kernels k) {
 	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, k.mixed); try {
 		drawMixed(c, pipe, [0.4, 0.0, 0.0, 0.5, 0.4, 0.0, 0.0, 0.5]);
 		drawTooFew(c, pipe);
+	} finally { pipe.close(); }
+}
+
+/// Both stages have a uniform buffer in slot 0, each its own. The second draw changes only the vertex shader's.
+void ownBuffers(Canvas c, Kernels k) {
+	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("own", k.placed, k.tinted, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+	GpuBuffer left = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+	GpuBuffer right = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+	GpuBuffer shade = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+		left.writeBytes(0, floats([3.0]));
+		right.writeBytes(0, floats([5.0]));
+		shade.writeBytes(0, floats([0.6]));
+		drawWith(c, pipe, (GpuCommandEncoder enc) => {
+			enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
+			enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
+			enc.draw(6);
+			enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
+			enc.draw(6);
+		});
+		Console.print(f"buffers of each stage: {picture(c.color)}");
+		wrongStages(c, k, shade);
+	} finally { shade.close(); } } finally { right.close(); } } finally { left.close(); } } finally { pipe.close(); }
+}
+
+void wrongStages(Canvas c, Kernels k, GpuBuffer buffer) {
+	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, k.mixed); try {
+		wrong("buffer for the other stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
+			enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_VERTEX);
+			enc.draw(6);
+		}));
+		wrong("compute stage in a render pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_COMPUTE)));
+		wrong("buffer for no stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 0)));
+		wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 9)));
 	} finally { pipe.close(); }
 }
 
@@ -362,6 +395,7 @@ void runCalls(GpuDevice dev, GpuDevice other, Kernels k) {
 		wrongPipelines(dev, k);
 		changedLists(dev);
 		shortConstants(c, k);
+		ownBuffers(c, k);
 		GpuRenderPipeline pipe = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
 			wrongRasterState(c, pipe);
 			promisedCommands(c, pipe, dev.features);
@@ -405,6 +439,11 @@ CALLS_EXPECTED = [
     f"after its encoder went on: {'/'.join(['33333333'] * 8)} and {'/'.join(['cccccccc'] * 8)}",
     f"push constants of 32 bytes: {'/'.join(['00900c00'] * 8)}",
     "push constants of 16 bytes: InvalidArgumentError",
+    f"buffers of each stage: {'/'.join(['00090900'] * 8)}",
+    "buffer for the other stage: StateError",
+    "compute stage in a render pass: InvalidArgumentError",
+    "buffer for no stage: InvalidArgumentError",
+    "buffer for an unknown stage: InvalidArgumentError",
     "viewport far to the left: InvalidArgumentError",
     "viewport wider than a texture: InvalidArgumentError",
     "viewport around the pass: no error",
