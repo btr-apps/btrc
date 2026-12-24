@@ -7,9 +7,9 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, layout, releases
-from .flow_analysis import every, variable
+from .flow_analysis import every, variable, within
 from .inference import Core
-from .loader import ACCESS, HELPER, VALUE
+from .loader import HELPER, VALUE
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
 from .templates import Slot
@@ -57,31 +57,24 @@ def closes_info(checker, type_name: str | None) -> tuple[bool, bool]:
     return False, False
 
 
-def check_weak_type(checker, type_name: str | None, category: str | None, label: str, word: Word) -> None:
-    """Validates that a `@weak` variable or field has an optional heap-object type (`E0140`)."""
+def check_weak_type(checker, type_name: str | None, category: str | None, label: str, word: Word, of: str = "") -> None:
+    """Validates that a `@weak` variable or field has an optional heap-object type (`E0140`), or that a @weak expression
+    is `of` a type with objects."""
     inner_name = unwrap_opt(checker, type_name, word) if type_name else None
     inner = checker.types.get(inner_name) if inner_name else None
     ok = inner is not None and (category in inner.categories if category else inner.heap)
     if not ok:
-        found = checker.language.spell(type_name) if type_name else "this type"
-        want = f"an optional {category} type" if category else "an optional heap type"
+        found = checker.language.spell(of or type_name) if type_name else "this type"
+        want = f"an {'' if of else 'optional '}{category or 'heap'} type"
         raise CheckError(word, "E0140", f"'{label}' requires {want}, found {found}")
 
 
-def check_capture_by_ref(declaration: Core) -> None:
-    """Rejects closures capturing a `by_ref` receiver (`E0108`), preventing stack-pointer escape."""
-    for n in every(declaration):
-        for c in ((n.closure or {}).get("captures", ()) if n.feature.callable == "statements" else ()):
-            if c.by_ref:
-                raise CheckError(n.word, "E0108",
-                                 f"can't capture mutable '{c.text}' in a closure; copy it into a variable first")
-
-
 def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
-    """The method that a call of `fn` of a base type or an interface runs for an object of `type`."""
+    """The method that a call of `fn` of a base type or an interface runs for an object of `type`: with `entry`, as
+    the object's table has it."""
     if set(fn.get("generics", ())) - set(base.arguments):
         return None
-    return next((f for f in type.functions.get(fn["name"].rpartition(".")[2], ())
+    return next(({**f, "entry": True} for f in type.functions.get(fn["name"].rpartition(".")[2], ())
                  if f.get("accessor", "") == fn.get("accessor", "") and not f.get("constraints")
                  and not (set(f.get("generics", ())) - set(type.arguments))
                  and type.signature(f) == base.signature(fn)), None)
@@ -127,7 +120,7 @@ def elide_box_struct(body, checker) -> None:
     uses, escaped = {loc: [] for loc in decls}, set()
     read_of = {id(n): (n, rl) for n in nodes if (rl := variable(n, True)) in decls}
     for n in nodes:
-        escaped.update(c for c in (n.closure or {}).get("captures", ()) if c in decls)
+        escaped.update(each for c in (n.closure or {}).get("captures", ()) for each in (c, c.source) if each in decls)
         fi, ri = layout.member_call_parts(n)
         for i, val in enumerate(n.values):
             is_list = isinstance(val, list)
@@ -164,30 +157,22 @@ def elide_box_struct(body, checker) -> None:
 
 
 def check(checker, declaration: Core) -> None:
-    """Validates `@weak` (`E0140`), `@closes` (`E0141`), and `by_ref` capture safety (`E0108`)."""
-    check_capture_by_ref(declaration)
+    """Validates `@weak` (`E0140`) and `@closes` (`E0141`)."""
     all_nodes = every(declaration)
     for node in all_nodes:
         feat = node.feature
         if not feat.weak:
             continue
-        if "Variable" in feat.declares:
-            local = next(v for p, v in zip(feat.parameters, node.values)
-                         if p.has("declares") and isinstance(v, Local))
-            check_weak_type(checker, local.type, feat.weak_category, feat.label, node.word)
-        else:
-            inner = next((v for p, v in zip(feat.parameters, node.values)
-                          if p.takes == "code" and isinstance(v, Core)), None)
-            while inner is not None and any(inner.feature.annotation(a) is not None for a in ACCESS):
-                inner = next((v for p, v in zip(inner.feature.parameters, inner.values)
-                              if p.takes == "code" and isinstance(v, Core)), None)
-            fparam = (next((p for p in inner.feature.parameters if p.has("declares") and p.takes == "Field"), None)
-                      if inner is not None and inner.values is not None else None)
-            if fparam is None:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
+        type_name = next((v.type for v in node.values if isinstance(v, Local)), None)
+        if "Variable" not in feat.declares:
+            inner = within(node, lambda parameter: parameter.has("declares") and parameter.takes == "Field")
+            if inner is None:
+                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
+                                                     f"or in a lambda, on a variable from outside it")
             if checker.owner and not checker.types[checker.owner].heap:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
-            check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
+            type_name = inner.resolve(next(p.of for p in inner.feature.parameters if p.takes == "Field"))[1]
+        check_weak_type(checker, type_name, feat.weak_category, feat.label, node.word)
     tag = closes_label(checker.language)
     closes_params: list[Local] = []
     has_closes = False

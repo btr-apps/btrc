@@ -1,0 +1,478 @@
+"""What the documentation says allocates nothing is counted, for many lengths, and what it says is wiped is looked for in a program's memory.
+
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_memory
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hmac
+import random
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import unittest
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+
+from test_net_limits import KILL_AFTER, LimitsTestCase, peer
+from test_stdlib_tls import _find_openssl3
+
+ALLOCATIONS = """import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
+import Library.Core.Atomic;
+import Library.Net.{IpAddr, Socket};
+
+/// Counts what one kind of call allocates, for every length that it is tried with.
+class Count {
+	public i64 calls = 0;
+	private i64 before = 0;
+	private i64 made = 0;
+	private string first = "";
+
+	public void start() {
+		self.before = Runtime.allocationCount();
+	}
+
+	public void stop(i64 length) {
+		i64 count = Runtime.allocationCount() - self.before;
+		self.calls += 1;
+		self.made += count;
+		if (count != 0 && self.first.isEmpty) {
+			self.first = f", first {count} for {length}";
+		}
+	}
+
+	public void say(string what) {
+		Console.print(f"{what} {self.made}{self.first}");
+	}
+}
+
+/// Every length up to 300, and some around the sizes in which the ciphers and TLS work.
+Vector<i64> lengths() {
+	Vector<i64> all = Vector<i64>();
+	for (i64 i = 0; i <= 300; i += 1) {
+		all.push(i);
+	}
+	Vector<i64> more = [511, 512, 513, 959, 960, 961, 1024, 4095, 4096, 16384, 16385, 40000];
+	for length in more {
+		all.push(length);
+	}
+	return all;
+}
+
+MemoryRange<u8> filled(i64 length) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(length);
+	made.fill(0x5a);
+	return made;
+}
+
+void ciphers(bool aes, i64 keyBytes, i64 nonceBytes) {
+	MemoryRange<u8> key = filled(keyBytes);
+	MemoryRange<u8> nonce = filled(nonceBytes);
+	AESGCMKey aesKey = AESGCMKey(aes ? key : filled(16));
+	AESGCMScratch aesScratch = AESGCMScratch();
+	ChaCha20Poly1305Scratch chachaScratch = ChaCha20Poly1305Scratch();
+	Count inPlace = Count();
+	Count into = Count();
+	for length in lengths() {
+		MemoryRange<u8> aad = filled(length % 37);
+		MemoryRange<u8> text = filled(length);
+		MemoryRange<u8> buffer = filled(length + 21);
+		MemoryRange<u8> sealed = filled(length + 16);
+		MemoryRange<u8> opened = filled(length);
+		inPlace.start();
+		if (aes) {
+			AESGCM.sealInPlace(aesKey, nonce, buffer, 5, length, aad, aesScratch);
+			AESGCM.openInPlace(aesKey, nonce, buffer, 5, length, aad, aesScratch);
+		} else {
+			ChaCha20Poly1305.sealInPlace(key, nonce, buffer, 5, length, aad, chachaScratch);
+			ChaCha20Poly1305.openInPlace(key, nonce, buffer, 5, length, aad, chachaScratch);
+		}
+		inPlace.stop(length);
+		into.start();
+		if (aes) {
+			AESGCM.sealIntoWithScratch(aesKey, nonce, text, aad, sealed, aesScratch);
+			AESGCM.openIntoWithScratch(aesKey, nonce, sealed, aad, opened, aesScratch);
+		} else {
+			ChaCha20Poly1305.sealIntoWithScratch(key, nonce, text, aad, sealed, chachaScratch);
+			ChaCha20Poly1305.openIntoWithScratch(key, nonce, sealed, aad, opened, chachaScratch);
+		}
+		into.stop(length);
+	}
+	string name = f"{aes ? "AES" : "ChaCha20"} {keyBytes} {nonceBytes}";
+	inPlace.say(f"{name} in place");
+	into.say(f"{name} into");
+}
+
+void digests() {
+	SHA256 sha256 = SHA256();
+	SHA384 sha384 = SHA384();
+	SHA512 sha512 = SHA512();
+	MemoryRange<u8> key = filled(32);
+	Poly1305 poly = Poly1305(key);
+	MemoryRange<u8> out = filled(64);
+	Vector<HMAC> macs = Vector<HMAC>();
+	for algorithm in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512] {
+		macs.push(HMAC(algorithm, filled(200)));
+	}
+	Vector<BLAKE2b> wide = [BLAKE2b(), BLAKE2b(20), BLAKE2b(64, key)];
+	Vector<BLAKE2s> narrow = [BLAKE2s(), BLAKE2s(20), BLAKE2s(32, key)];
+	Count sha = Count();
+	Count blake = Count();
+	Count mac = Count();
+	Count hmac = Count();
+	for length in lengths() {
+		MemoryRange<u8> text = filled(length);
+		sha.start();
+		for (i64 round = 0; round < 2; round += 1) {
+			sha256.update(text);
+			sha384.update(text);
+			sha512.update(text);
+		}
+		sha256.finishInto(out);
+		sha384.finishInto(out);
+		sha512.finishInto(out);
+		sha256.update(text);
+		sha384.update(text);
+		sha512.update(text);
+		sha256.reset();
+		sha384.reset();
+		sha512.reset();
+		sha.stop(length);
+		blake.start();
+		for (i64 i = 0; i < wide.length; i += 1) {
+			wide[i].update(text);
+			wide[i].update(text);
+			wide[i].finishInto(out);
+			wide[i].update(text);
+			wide[i].reset();
+			narrow[i].update(text);
+			narrow[i].update(text);
+			narrow[i].finishInto(out);
+			narrow[i].update(text);
+			narrow[i].reset();
+		}
+		blake.stop(length);
+		mac.start();
+		poly.reset(key);
+		poly.update(text);
+		poly.update(text);
+		poly.finishInto(out);
+		mac.stop(length);
+		hmac.start();
+		for (i64 i = 0; i < macs.length; i += 1) {
+			macs[i].update(text);
+			macs[i].update(text);
+			macs[i].reset();
+		}
+		hmac.stop(length);
+	}
+	sha.say("SHA-2");
+	blake.say("BLAKE2");
+	mac.say("Poly1305");
+	hmac.say("HMAC");
+}
+
+void wipes() {
+	Atomic<u64> fence = Atomic<u64>(0);
+	Count count = Count();
+	for length in lengths() {
+		MemoryRange<u8> bytes = filled(length);
+		MemoryRange<u32> words = MemoryRange.allocate<u32>(length);
+		MemoryRange<u64> longs = MemoryRange.allocate<u64>(length);
+		count.start();
+		ConstantTime.wipeWithFence(bytes, fence);
+		ConstantTime.wipeU32WithFence(words, fence);
+		ConstantTime.wipeU64WithFence(longs, fence);
+		ConstantTime.wipeRangeWithFence(bytes, fence);
+		count.stop(length);
+	}
+	count.say("wipe");
+}
+
+void addresses() {
+	IPv4Addr four = IPv4Addr.parse("192.0.2.1");
+	Vector<string> texts = ["::", "::1", "2001:db8::1", "2001:db8:1:2:3:4:5:6", "::ffff:192.0.2.1"];
+	Count hash = Count();
+	for text in texts {
+		IPv6Addr six = IPv6Addr.parse(text);
+		SocketAddr one = SocketAddr.v4(four, 443);
+		SocketAddr other = SocketAddr.v6(six, 443);
+		hash.start();
+		u64 sum = four.hashCode() ^ six.hashCode() ^ one.hashCode() ^ other.hashCode();
+		bool same = four == four && six == six && one == one && other == other;
+		hash.stop(text.length);
+		if (!same || sum == 1) {
+			Console.print("not the same");
+		}
+	}
+	hash.say("address hash");
+}
+
+void main() {
+	ciphers(true, 16, 12);
+	ciphers(true, 32, 12);
+	ciphers(true, 32, 7);
+	ciphers(true, 16, 60);
+	ciphers(false, 32, 12);
+	digests();
+	wipes();
+	addresses();
+}
+"""
+
+
+# Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
+SECRETS = """import Library.Crypto.{ConstantTime, X509Key};
+import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, TlsWireTable};
+import Library.System.{Clock, File, Terminal};
+
+void stay() {
+	Stdio.writeStdout("ready\\n");
+	Clock.sleepMillis(60000);
+}
+
+/// Reads the private key in `path` as the documentation says, and wipes the text.
+X509PrivateKey readKey(string path) {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(File.info(path).size);
+	File file = File.openRead(path);
+	try {
+		i64 filled = 0;
+		while (filled < text.length) {
+			filled += file.read(text.sliceFrom(filled));
+		}
+	} finally {
+		file.close();
+	}
+	X509PrivateKey key = X509PrivateKey.parsePemBytes(text);
+	ConstantTime.wipe(text);
+	return key;
+}
+
+/// Keeps the key in `path` until this is killed.
+void holdKey(string path) {
+	X509PrivateKey key = readKey(path);
+	stay();
+	Console.print(f"{u8(key.kind)}");
+}
+
+/// Reads the key in `path`, signs with it if `signs`, and lets go of it.
+void useKey(string path, bool signs) {
+	X509PrivateKey key = readKey(path);
+	if (!signs) {
+		return;
+	}
+	X509SignatureAlgorithm algorithm = X509SignatureAlgorithm.Ed25519;
+	if (key.kind == X509PublicKeyKind.Rsa) {
+		algorithm = X509SignatureAlgorithm.RsaPssSha256;
+	} else if (key.kind == X509PublicKeyKind.EcdsaP256) {
+		algorithm = X509SignatureAlgorithm.EcdsaSha256;
+	} else if (key.kind == X509PublicKeyKind.EcdsaP384) {
+		algorithm = X509SignatureAlgorithm.EcdsaSha384;
+	}
+	key.sign(algorithm, "message".toBytes());
+}
+
+/// Gets `length` bytes over TLS, sends them back and wipes them. Then it stays, with the connection open or closed.
+void echo(string step, bool isServer, i64 length) {
+	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(3).parseI64() || 0));
+	Vector<TlsCipherSuite> suites = Vector<TlsCipherSuite>();
+	for suite in [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256] {
+		if (u16(suite) == u16(Runtime.arg(4).parseI64() || 0)) {
+			suites.push(suite);
+		}
+	}
+	TlsStream stream = isServer ? serve(peer, suites) : call(peer, suites);
+	try {
+		MemoryRange<u8> text = MemoryRange.allocate<u8>(length);
+		i64 filled = 0;
+		while (filled < length) {
+			filled += stream.read(text.sliceFrom(filled));
+		}
+		stream.writeAll(text);
+		ConstantTime.wipe(text);
+		if (step == "renewed") {
+			stream.requestKeyUpdate();
+			stream.writeText("!");
+			stream.read(MemoryRange.allocate<u8>(1));
+		}
+		if (step != "closed") {
+			stay();
+		}
+	} finally {
+		stream.close();
+	}
+	stay();
+}
+
+TlsStream call(SocketAddr peer, Vector<TlsCipherSuite> suites) {
+	TlsConfig config = TlsConfig("localhost");
+	config.verifyCertificates = false;
+	config.cipherSuites = suites;
+	return TlsStream.clientOverTransport(TcpStream.connect(peer), config, "localhost");
+}
+
+TlsStream serve(SocketAddr peer, Vector<TlsCipherSuite> suites) {
+	TlsServerConfig config = TlsServerConfig.fromPem(File.readText(Runtime.arg(6)), File.readText(Runtime.arg(7)));
+	config.cipherSuites = suites;
+	return TlsServer.handshakeOverTransport(TcpStream.connect(peer), config);
+}
+
+void main() {
+	string step = Runtime.arg(1);
+	if (step == "hold") {
+		holdKey(Runtime.arg(2));
+	} else if (step == "drop" || step == "use") {
+		useKey(Runtime.arg(2), step == "use");
+		stay();
+	} else {
+		echo(step, Runtime.arg(2) == "server", Runtime.arg(5).parseI64() || 0);
+	}
+}
+"""
+
+
+def expand(secret: bytes, label: str, length: int) -> bytes:
+    """HKDF-Expand-Label of RFC 8446 section 7.1 without a context, for up to one hash."""
+    name = b"tls13 " + label.encode()
+    info = length.to_bytes(2, "big") + bytes([len(name)]) + name + b"\0\1"
+    return hmac.new(secret, info, "sha384" if len(secret) == 48 else "sha256").digest()[:length]
+
+
+def parts(secrets: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Pieces of each secret in either order of its bytes. A copy of 24 bytes or more has one of them, wherever it starts."""
+    return {f"{name} {order} {at}": value[at:at + 16] for name, secret in secrets.items()
+            for order, value in (("forwards", secret), ("backwards", secret[::-1])) for at in range(0, len(secret) - 15, 8)}
+
+
+class TestAllocations(LimitsTestCase):
+    def test_calls_that_say_so_allocate_nothing_at_any_length(self) -> None:
+        program = self.build("Allocations", ALLOCATIONS)
+        done = subprocess.run([program], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(done.stdout.splitlines(), [f"{what} 0" for what in (
+            *(f"{cipher} {how}" for cipher in ("AES 16 12", "AES 32 12", "AES 32 7", "AES 16 60", "ChaCha20 32 12") for how in ("in place", "into")),
+            "SHA-2", "BLAKE2", "Poly1305", "HMAC", "wipe", "address hash")])
+
+
+@unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
+class TestSecretsAreWiped(LimitsTestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.openssl = _find_openssl3()
+        if cls.openssl is None:
+            raise unittest.SkipTest("needs OpenSSL 3 to make keys")
+        cls.program = cls.build("Secrets", SECRETS)
+
+    def ossl(self, *arguments: object) -> str:
+        return subprocess.run([self.openssl, *map(str, arguments)], check=True, capture_output=True, text=True, timeout=60).stdout
+
+    @contextlib.contextmanager
+    def ready(self, *arguments: object) -> Iterator[bytes]:
+        """What the program has in its memory when it says that it is ready."""
+        child = subprocess.Popen([self.program, *map(str, arguments)], stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            held = b""
+            with open(f"/proc/{child.pid}/mem", "rb") as memory:
+                for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
+                    start, end = (int(address, 16) for address in line.split()[0].split("-"))
+                    if "rw" in line.split()[1]:
+                        memory.seek(start)
+                        with contextlib.suppress(OSError):
+                            held += memory.read(end - start)
+            yield held
+        finally:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+
+    def assert_gone(self, wanted: Mapping[str, bytes], held: bytes, step: str) -> None:
+        self.assertEqual([what for what, part in wanted.items() if part in held], [], step)
+
+    def test_a_private_key_leaves_nothing(self) -> None:
+        for name, *options in (
+            ("ec256", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"), ("ec384", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"), ("ed25519", "ED25519"),
+            ("rsa2048", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"), ("rsa3072", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"),
+        ):
+            pkcs8, own = self.tmp / f"{name}.key", self.tmp / f"{name}.own.key"
+            self.ossl("genpkey", "-algorithm", *options, "-out", pkcs8)
+            files = [pkcs8]
+            if name != "ed25519":  # the others have an older form as well, "EC PRIVATE KEY" or "RSA PRIVATE KEY"
+                self.ossl("pkey", "-in", pkcs8, "-traditional", "-out", own)
+                files.append(own)
+            fields = re.findall(r"^(priv|privateExponent|prime1|prime2|exponent1|exponent2|coefficient):\n((?: +[0-9a-f:]+\n)+)",
+                                self.ossl("pkey", "-in", pkcs8, "-noout", "-text"), re.M)
+            self.assertEqual(len(fields), 6 if "rsa" in name else 1)
+            secret = parts({field: bytes.fromhex(re.sub(r"[\s:]", "", digits)).lstrip(b"\0") for field, digits in fields})
+            for file in files:
+                text = {f"text {line} {at}": body[at:at + 24].encode() for line, body in enumerate(file.read_text().split("\n")[1:-2])
+                        for at in range(0, len(body) - 23, 8)}
+                with self.subTest(file.name):
+                    with self.ready("hold", file) as held:
+                        self.assertTrue(any(part in held for part in secret.values()))
+                        self.assert_gone(text, held, "hold")
+                    for step in ("drop", "use"):  # signing uses freed memory again, so that alone wouldn't show what reading leaves there
+                        with self.ready(step, file) as held:
+                            self.assert_gone({**text, **secret}, held, step)
+
+    def session(self, step: str, role: str, suite: int, length: int) -> tuple[bytes, dict[str, bytes], bytes]:
+        """The program's memory after an exchange with Python's OpenSSL, the secrets that OpenSSL had for it, and the text that went over."""
+        certificate, key = self.certificate()
+        log = self.tmp / "secrets.log"
+        log.unlink(missing_ok=True)
+        text = random.Random(length).randbytes(length)
+
+        def exchange(conn: socket.socket, done: threading.Event) -> None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if role == "client" else ssl.PROTOCOL_TLS_CLIENT)
+            context.minimum_version = ssl.TLSVersion.TLSv1_3
+            context.keylog_filename = str(log)
+            if role == "client":
+                context.load_cert_chain(certificate, key)
+            else:
+                context.load_verify_locations(certificate)
+            with context.wrap_socket(conn, server_side=role == "client", server_hostname=None if role == "client" else "localhost") as secured:
+                secured.sendall(text)
+                back = b""
+                while len(back) < length:
+                    back += secured.recv(65536)
+                if step == "renewed":
+                    secured.sendall(secured.recv(1))
+                done.wait(KILL_AFTER)
+        with peer(exchange) as port, self.ready(step, role, port, suite, length, certificate, key) as held:
+            pass
+        secrets = {name: bytes.fromhex(secret) for name, _, secret in (line.split() for line in log.read_text().splitlines() if line[0] != "#")}
+        for name, secret in list(secrets.items()):
+            if "TRAFFIC" in name and not name.endswith("_N"):
+                secrets[f"{name} key"] = expand(secret, "key", 16 if suite == 0x1301 else 32)
+                if name.endswith("_0"):
+                    secrets[f"{name} next"] = after = expand(secret, "traffic upd", len(secret))
+                    self.assertEqual(secrets.pop(f"{name[:-1]}N", after), after)
+        return held, secrets, text
+
+    def test_a_tls_connection_leaves_nothing(self) -> None:
+        handshake = ("CLIENT_HANDSHAKE_TRAFFIC_SECRET", "SERVER_HANDSHAKE_TRAFFIC_SECRET")
+        for role in ("client", "server"):
+            for suite in (0x1301, 0x1302, 0x1303):
+                for length in (100, 40000):
+                    with self.subTest(role=role, suite=hex(suite), length=length):
+                        held, secrets, _ = self.session("open", role, suite, length)
+                        self.assertEqual(len(secrets), 11)  # five from the log, a key for each but the exporter's, and what comes next for two
+                        self.assertTrue(all(secrets[name] in held for name in ("CLIENT_TRAFFIC_SECRET_0", "SERVER_TRAFFIC_SECRET_0", "EXPORTER_SECRET")))
+                        self.assert_gone(parts({name: secret for name, secret in secrets.items() if name.startswith(handshake)}), held, "open")
+                        held, secrets, _ = self.session("renewed", role, suite, length)
+                        self.assertTrue(secrets["CLIENT_TRAFFIC_SECRET_0 next"] in held and secrets["SERVER_TRAFFIC_SECRET_0 next"] in held)
+                        self.assert_gone(parts({name: secret for name, secret in secrets.items() if "next" not in name and "EXPORTER" not in name}), held, "renewed")
+                        held, secrets, text = self.session("closed", role, suite, length)
+                        pieces = {f"text {at}": text[at:at + 16] for at in range(0, length - 15, 16)}
+                        self.assert_gone({**parts(secrets), **pieces}, held, "closed")
+
+
+if __name__ == "__main__":
+    unittest.main()

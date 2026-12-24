@@ -4,16 +4,22 @@ import Library.Scripting.Bytecode;
 import Library.Scripting.Error;
 import Library.Scripting.ExprCompiler;
 import Library.Scripting.Lexer;
+import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
 import Library.Scripting.Value;
 
 /// Compiles script source text into a `CompiledScript` bytecode artifact.
 public class ScriptCompiler {
-	/// Tokenizes and compiles `source` into bytecode.
+	/// Tokenizes and compiles `source` into bytecode, without a limit. `ScriptEngine.compile` has the limits of its engine.
 	public static CompiledScript compile(string source) {
-		Vector<ScriptToken> tokens = ScriptLexer.tokenize(source);
-		ScriptCompileState st = ScriptCompileState(tokens);
+		return ScriptCompiler.compileWithin(source, null);
+	}
+
+	/// Compiles `source`, and counts that as work of `usage`.
+	static CompiledScript compileWithin(string source, ScriptUsage? usage) {
+		Vector<ScriptToken> tokens = ScriptLexer.tokenize(source, usage);
+		ScriptCompileState st = ScriptCompileState(tokens, usage);
 		st.compileBlockFn = ScriptCompiler.compileBlock;
 		bool lastWasExpr = false;
 		while (!st.check(ScriptTokenKind.Eof)) {

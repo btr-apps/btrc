@@ -28,12 +28,20 @@ public struct CRC32 {
 		self.state = (self.state >> 8) ^ tbl;
 	}
 
-	/// Feeds all bytes of `data` into the checksum. The IEEE checksum takes sixteen at a time: each of them has a table for
-	/// the number of bytes that come after it, so they are looked up side by side. The bytes that are left go one by one,
-	/// as all do for CRC-32C, which takes about ten times as long.
+	/// Feeds all bytes of `data` into the checksum.
 	@mut @realtime public void update(MemoryRange<u8> data) {
-		Address<u8> start = data.address;
-		i64 length = data.length;
+		self.add(data.address, data.length);
+	}
+
+	/// Feeds the UTF-8 bytes of `text` into the checksum.
+	@mut public void updateString(string text) {
+		self.add(text.start, text.length);
+	}
+
+	/// The IEEE checksum takes sixteen bytes at a time: each of them has a table for the number of bytes that come after it,
+	/// so they are looked up side by side. The bytes that are left go one by one, as all do for CRC-32C, which takes about
+	/// ten times as long.
+	@mut @inline private void add(Address<u8> start, i64 length) {
 		u32 sum = self.state;
 		i64 at = 0;
 		if (!self.castagnoli) {
@@ -53,11 +61,6 @@ public struct CRC32 {
 			at += 1;
 		}
 		self.state = sum;
-	}
-
-	/// Feeds the UTF-8 bytes of `text` into the checksum.
-	@mut public void updateString(string text) {
-		self.update(MemoryRange<u8>(null, text.start, text.length));
 	}
 
 	/// Returns the finalized 32-bit CRC without modifying internal state.

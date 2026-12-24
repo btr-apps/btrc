@@ -1,0 +1,56 @@
+//! Mapping a file into memory with `MapViewOfFile`.
+
+import Interop.Windows.WidePath;
+import Library.System.Error;
+import Library.System.MappedFile;
+import Library.System.RawWinMapping;
+
+class WinMapping implements MappedMemory {
+	private WinMappedView view;
+
+	WinMapping(@closes WinMappedView view) {
+		self.view = view;
+	}
+
+	public void copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		self.view.copyBytesAt(offset, dst);
+	}
+
+	public u8 readByteAt(i64 index) {
+		return self.view.readByteAt(index);
+	}
+
+	@noThrow public void close() {
+		self.view.close();
+	}
+}
+
+/// Maps the file at `path`. An empty file has no mapping, because Windows can't map zero bytes.
+MappedFile platformMapFile(string path) {
+	MemoryRange<u16> wide = widePath(path);
+	u32 share = u32(FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE());
+	try {
+		// `FILE_FLAG_BACKUP_SEMANTICS` also opens a folder, so the handle itself says what it is.
+		WinHandle file = CreateFileW(wide, u32(GENERIC_READ()), share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+		try {
+			WinByHandleFileInfo info = GetFileInformationByHandle(file);
+			if ((info.fileAttributes & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
+				throw SystemError(SystemErrorKind.IsDirectory, 0, "MappedFile.openReadOnly", path, "cannot memory-map a directory");
+			}
+			i64 length = (i64(info.sizeHigh) << 32) | i64(info.sizeLow);
+			if (length == 0) {
+				return MappedFile(null, 0);
+			}
+			WinHandle mapping = CreateFileMappingW(file, null, u32(PAGE_READONLY()), info.sizeHigh, info.sizeLow, null);
+			try {
+				return MappedFile(WinMapping(MapViewOfFile(mapping, u32(FILE_MAP_READ()), 0, 0, length)), length);
+			} finally {
+				mapping.close();
+			}
+		} finally {
+			file.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}

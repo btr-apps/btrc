@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 
 
@@ -900,7 +901,7 @@ void main() {
             game_copy = td / "GameCopy"
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
             for tgt in ("macos", "ios", "ipados", "windows", "web"):
-                with self.subTest(target=tgt):
+                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                     res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")
             self.assertFalse((ROOT / "stdlib" / "Game" / "build").exists())

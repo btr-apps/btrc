@@ -65,23 +65,12 @@ class FunctionBinder implements ICellBinder {
 	}
 }
 
-/// Weak reference that keeps a node's callbacks from owning the view they belong to.
-class WeakVirtualViewRef {
-	@weak IVirtualView? value;
-
-	WeakVirtualViewRef(IVirtualView? target) {
-		self.value = target;
-	}
-}
-
 /// Makes `view` show its items wherever `node`, the scrolling node that its items are in, is scrolled to, at the size
 /// that layout gave the node. Every virtualized view calls this once, when it is made.
 public void followScroll(ControlHost host, u64 node, IVirtualView view) {
-	WeakControlHostRef weakHost = WeakControlHostRef(host);
-	WeakVirtualViewRef weakView = WeakVirtualViewRef(view);
 	host.onScroll(node, (u64 scrolled, f64 _deltaX, f64 _deltaY) => {
-		ControlHost? live = weakHost.value;
-		IVirtualView? shown = weakView.value;
+		ControlHost? live = @weak(host);
+		IVirtualView? shown = @weak(view);
 		if (live == null || shown == null) {
 			return;
 		}
@@ -115,7 +104,15 @@ public class Viewport {
 	private i64 windowEnd = 0;
 	private i64 direction = 0;
 	private i64 reservedSlots = 0;
-	private bool changed = false;
+	/// How many times the items may have changed, and how many of those changes the cells show.
+	private i64 changes = 0;
+	private i64 shownChanges = 0;
+	/// How many times the cells were shown.
+	private i64 shows = 0;
+	/// The number of the newest change that replaces the items.
+	i64 itemChange = 0;
+	/// The index of rows that are all as long, which `setItemCount` changes. Making a new one could run a destructor.
+	private VirtualIndex evenRows;
 
 	/// Creates a `Viewport` driving recycled cells over `index` and `pool` with `mode` and `overscan`.
 	public Viewport(ViewportMode mode, VirtualIndex index, ElementPool pool, u32 templateId, f64 width, f64 height, i64 overscan = 2, f64 backingScale = 1.0, i64 columns = 1, f64 columnGap = 0.0) {
@@ -131,6 +128,7 @@ public class Viewport {
 		self.cam = Camera2D(0.0, 0.0, 1.0);
 		self.vpMode = mode;
 		self.idx = index;
+		self.evenRows = VirtualIndex.uniform(0, 1.0);
 		self.overscanRows = overscan;
 		self.slotPool = pool;
 		self.tplId = templateId;
@@ -163,12 +161,30 @@ public class Viewport {
 	@inline @realtime public ViewportMode mode { get => self.vpMode; }
 	@inline @realtime public VirtualIndex index { get => self.idx; set {
 		self.idx = value;
-		self.changed = true;
+		self.changes += 1;
 	} }
+
+	/// Starts a change that replaces the items, and returns its number for `setItemCount`.
+	@inline @realtime i64 startItemChange() {
+		self.itemChange += 1;
+		return self.itemChange;
+	}
+
+	/// The last step of a change of the items: from now on there are `items`, in rows that are `extent` long. The view assigns
+	/// its items right after this call. No other code runs in between, so the items and the rows are always of the same change.
+	/// When a newer change was started since `change`, nothing happens and the answer is false: that one's items stay.
+	bool setItemCount(i64 change, i64 items, f64 extent) {
+		if (self.itemChange != change) {
+			return false;
+		}
+		self.evenRows.setUniform((items + self.columns - 1) / self.columns, extent);
+		self.index = self.evenRows;
+		return true;
+	}
 
 	/// Says that what the cells show has changed, so every one of them is bound the next time they are shown.
 	@inline @realtime public void markChanged() {
-		self.changed = true;
+		self.changes += 1;
 	}
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
 	@inline @realtime public f64 viewportWidth { get => self.vpW; }
@@ -289,17 +305,46 @@ public class Viewport {
 
 	/// Shows the cells in the window as `syncVisible` does. When only the scroll position changed, `scrolled` is true, and
 	/// `cells` binds only those that came into the window, unless `markChanged` was called.
+	///
+	/// Mounting, binding and letting go of a cell can run code that shows the cells again. The newer call then shows all of
+	/// them, and the older one stops where it is. After an error, the cells that don't show their item yet are hidden until
+	/// the next call.
 	public i64 showCells(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, bool scrolled = false) {
-		bool all = !scrolled || self.changed;
-		self.changed = false;
+		self.shows += 1;
+		i64 show = self.shows;
+		if (!scrolled) {
+			self.changes += 1;
+		}
+		i64 change = self.changes;
+		if (change != self.shownChanges) {
+			self.slotPool.unbindAll();
+		}
 		self.activeCells.clear();
+		host.beginQuiet();
+		try {
+			self.showWindow(host, viewportHandle, totalItems, cells, show);
+			if (self.shows == show) {
+				self.shownChanges = change;
+			}
+		} catch (IError error) {
+			self.slotPool.hideUnbound(host);
+			throw error;
+		} finally {
+			host.endQuiet();
+		}
+		return self.activeCells.length;
+	}
+
+	private void showWindow(ControlHost host, u64 viewportHandle, i64 totalItems, ICellBinder cells, i64 show) {
 		if (totalItems <= 0 || self.idx.itemCount == 0) {
-			self.slotPool.releaseOutsideWindow(host, 0, 0);
 			self.moveWindow(0, 0);
-			host.tree.setViewportMode(viewportHandle, self.vpMode);
-			host.tree.setViewportCamera(viewportHandle, self.cam.x, self.cam.y, self.cam.zoom);
-			host.tree.setViewportContentSize(viewportHandle, self.vpW, 0.0);
-			return 0;
+			self.slotPool.releaseOutsideWindow(host, 0, 0);
+			if (self.shows == show) {
+				host.tree.setViewportMode(viewportHandle, self.vpMode);
+				host.tree.setViewportCamera(viewportHandle, self.cam.x, self.cam.y, self.cam.zoom);
+				host.tree.setViewportContentSize(viewportHandle, self.vpW, 0.0);
+			}
+			return;
 		}
 		bool sideways = self.vpMode == ViewportMode.ScrollX;
 		f64 extentShown = (sideways ? self.vpW : self.vpH) / self.cam.zoom;
@@ -308,14 +353,18 @@ public class Viewport {
 		i64 firstItem = Math.clamp(firstRow * self.columns, 0, totalItems);
 		i64 endItem = Math.clamp(endRow * self.columns, firstItem, totalItems);
 		self.slotPool.releaseOutsideWindow(host, firstItem, endItem);
-		self.reserveSlots(host, viewportHandle, totalItems, extentShown);
+		if (self.shows == show) {
+			self.reserveSlots(host, viewportHandle, totalItems, extentShown);
+		}
+		if (self.shows != show) {
+			return;
+		}
 
 		// A pinned slot stays with its item outside the window: it moves along, and shows a change when it comes back.
 		for slot in self.slotPool.allSlots {
 			i64 item = slot.boundItemKey;
 			if (item >= 0 && (item < firstItem || item >= endItem) && item / self.columns < self.idx.itemCount) {
 				self.place(host, slot, self.cellViewportRect(item));
-				slot.unbound = slot.unbound || all;
 			}
 		}
 
@@ -324,36 +373,60 @@ public class Viewport {
 		host.tree.setViewportContentSize(viewportHandle, sideways ? self.idx.totalHeight : self.vpW, sideways ? self.vpH : self.idx.totalHeight);
 
 		f64 cellW = self.columns > 1 ? Math.max(0.0, (self.vpW - self.colGap * f64(self.columns - 1)) / f64(self.columns)) : self.vpW;
-		i64 bound = 0;
-		host.beginQuiet();
-		try {
-			for (i64 item = firstItem; item < endItem; item += 1) {
-				i64 row = item / self.columns;
-				i64 col = item % self.columns;
-				if (row >= self.idx.itemCount) {
-					break;
-				}
-				f64 offset = self.idx.offsetOf(row);
-				f64 extent = self.idx.heightOf(row);
-				Rect worldR = sideways ? Rect(offset, 0.0, extent, self.vpH) : Rect(f64(col) * (cellW + self.colGap), offset, cellW, extent);
-				Rect viewR = self.cam.cellViewportFrame(worldR.x, worldR.y, worldR.width, worldR.height, self.scale);
-				PoolSlot slot = self.slotPool.acquire(host, viewportHandle, self.tplId, item);
-				self.place(host, slot, viewR);
-				if (slot.unbound || all) {
-					cells.bindCell(host, slot, item, viewR);
-					slot.unbound = false;
-				}
-				self.activeCells.push(ViewportCell(item, worldR, viewR, slot));
-				bound += 1;
+		for (i64 item = firstItem; item < endItem; item += 1) {
+			i64 row = item / self.columns;
+			i64 col = item % self.columns;
+			if (row >= self.idx.itemCount) {
+				break;
 			}
-		} finally {
-			host.endQuiet();
+			f64 offset = self.idx.offsetOf(row);
+			f64 extent = self.idx.heightOf(row);
+			Rect worldR = sideways ? Rect(offset, 0.0, extent, self.vpH) : Rect(f64(col) * (cellW + self.colGap), offset, cellW, extent);
+			Rect viewR = self.cam.cellViewportFrame(worldR.x, worldR.y, worldR.width, worldR.height, self.scale);
+			// A slot that has to be mounted is there before the item takes it, so an older call never takes one.
+			self.slotPool.prepare(host, viewportHandle, self.tplId, item);
+			if (self.shows != show) {
+				return;
+			}
+			PoolSlot slot = self.slotPool.acquire(host, viewportHandle, self.tplId, item);
+			self.place(host, slot, viewR);
+			if (slot.unbound) {
+				self.bind(host, cells, slot, viewR);
+				if (self.shows != show) {
+					return;
+				}
+				// What binds a cell can also let go of it.
+				if (slot.boundItemKey != item) {
+					continue;
+				}
+				slot.unbound = false;
+			}
+			self.activeCells.push(ViewportCell(item, worldR, viewR, slot));
 		}
-		return bound;
 	}
 
-	/// Returns an immutable snapshot of currently visible `ViewportCell` entries.
+	/// Shows its item in a slot. When that runs code which shows the cells again, the older call may write last, so the slot
+	/// gets the content of the item that it has now once more.
+	private void bind(ControlHost host, ICellBinder cells, PoolSlot slot, Rect at) {
+		i64 show = self.shows;
+		cells.bindCell(host, slot, slot.boundItemKey, at);
+		while (self.shows != show && slot.inUse && slot.boundItemKey / self.columns < self.idx.itemCount) {
+			show = self.shows;
+			slot.unbound = true;
+			cells.bindCell(host, slot, slot.boundItemKey, self.cellViewportRect(slot.boundItemKey));
+			slot.unbound = !slot.inUse;
+		}
+	}
+
+	/// Returns an immutable snapshot of currently visible `ViewportCell` entries, without those whose slot was let go of
+	/// since they were shown.
 	public Vector<ViewportCell> visibleCells() {
-		return self.activeCells.clone();
+		Vector<ViewportCell> cells = Vector<ViewportCell>(self.activeCells.length);
+		for cell in self.activeCells {
+			if (cell.slot.boundItemKey == cell.itemIndex) {
+				cells.push(cell);
+			}
+		}
+		return cells;
 	}
 }

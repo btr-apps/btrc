@@ -167,3 +167,35 @@ struct DTypeStorage {
 			return null;
 	}
 }
+
+/// How many bytes a number of this type takes in a GGUF header, or 0 for a text or an array.
+@inline @realtime public i64 ggufValueTypeBytes(GgufValueType type) {
+	switch (type) {
+		case GgufValueType.UInt8:
+			return 1;
+		case GgufValueType.Int8:
+			return 1;
+		case GgufValueType.Bool:
+			return 1;
+		case GgufValueType.UInt16:
+			return 2;
+		case GgufValueType.Int16:
+			return 2;
+		case GgufValueType.UInt32:
+			return 4;
+		case GgufValueType.Int32:
+			return 4;
+		case GgufValueType.Float32:
+			return 4;
+		case GgufValueType.UInt64:
+			return 8;
+		case GgufValueType.Int64:
+			return 8;
+		case GgufValueType.Float64:
+			return 8;
+		case GgufValueType.String:
+			return 0;
+		case GgufValueType.Array:
+			return 0;
+	}
+}

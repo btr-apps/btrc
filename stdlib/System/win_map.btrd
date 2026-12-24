@@ -1,0 +1,10 @@
+//! Windows file mapping convention extending `windows`: here every `void *` is a mapped view.
+
+@extends(windows) @reader(c)
+convention win_map;
+
+@map(pattern = "^(?:const\\s+)?void\\s*\\*$",
+	name = "WinMappedView", ownership = "unique", release = "UnmapViewOfFile",
+	closes = "true", memory = "readOnly", rawType = "Address<u8>", cType = "LPCVOID",
+	recTag = "*", unify = "true")
+handle win_map_view;
