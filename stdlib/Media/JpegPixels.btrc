@@ -135,7 +135,7 @@ class JpegPlane {
 		MemoryRange<u8> samples = self.samples;
 		MemoryRange<u8> wide = self.wide;
 		i64 width = self.width;
-		if (near < 0 || far < 0 || near > samples.length - width || far > samples.length - width || width > wide.length) {
+		if (width < 0 || near < 0 || far < 0 || near > samples.length - width || far > samples.length - width || width > wide.length) {
 			throw IndexError(near, samples.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
@@ -147,7 +147,7 @@ class JpegPlane {
 		MemoryRange<u8> samples = self.samples;
 		MemoryRange<u8> wide = self.wide;
 		i64 last = self.width - 1;
-		if (last < 1 || near < 0 || near > samples.length - last - 1 || last > wide.length / 2 - 1) {
+		if (last < 1 || last > JPEG_MAX_SIDE || near < 0 || near > samples.length - last - 1 || last * 2 + 2 > wide.length) {
 			throw IndexError(near, samples.length);
 		}
 		wide[0] = samples[near];
@@ -166,7 +166,7 @@ class JpegPlane {
 		MemoryRange<u8> wide = self.wide;
 		MemoryRange<i32> sums = self.sums;
 		i64 last = self.width - 1;
-		if (last < 1 || near < 0 || far < 0 || near > samples.length - last - 1 || far > samples.length - last - 1 || last > sums.length - 1 || last > wide.length / 2 - 1) {
+		if (last < 1 || last > JPEG_MAX_SIDE || near < 0 || far < 0 || near > samples.length - last - 1 || far > samples.length - last - 1 || last > sums.length - 1 || last * 2 + 2 > wide.length) {
 			throw IndexError(near, samples.length);
 		}
 		for (i64 x = 0; x <= last; x += 1) {
@@ -260,7 +260,7 @@ class JpegPixels {
 		i64 g0 = green.lineStart;
 		i64 b0 = blue.lineStart;
 		i64 width = self.width;
-		if (to < 0 || to > out.length - width * 4 || r0 < 0 || r0 > rs.length - width || g0 < 0 || g0 > gs.length - width || b0 < 0 || b0 > bs.length - width) {
+		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || r0 < 0 || r0 > rs.length - width || g0 < 0 || g0 > gs.length - width || b0 < 0 || b0 > bs.length - width) {
 			throw IndexError(to, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
@@ -280,7 +280,7 @@ class JpegPixels {
 		i64 b0 = blue.lineStart;
 		i64 r0 = red.lineStart;
 		i64 width = self.width;
-		if (to < 0 || to > out.length - width * 4 || y0 < 0 || y0 > ys.length - width || b0 < 0 || b0 > cbs.length - width || r0 < 0 || r0 > crs.length - width) {
+		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || y0 < 0 || y0 > ys.length - width || b0 < 0 || b0 > cbs.length - width || r0 < 0 || r0 > crs.length - width) {
 			throw IndexError(to, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
@@ -298,7 +298,7 @@ class JpegPixels {
 	private void invert(i64 to) {
 		MemoryRange<u8> out = self.out;
 		i64 width = self.width;
-		if (to < 0 || to > out.length - width * 4) {
+		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4) {
 			throw IndexError(to, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {
@@ -314,7 +314,7 @@ class JpegPixels {
 		MemoryRange<u8> ks = black.line;
 		i64 k0 = black.lineStart;
 		i64 width = self.width;
-		if (to < 0 || to > out.length - width * 4 || k0 < 0 || k0 > ks.length - width) {
+		if (width < 0 || width > JPEG_MAX_SIDE || to < 0 || to > out.length - width * 4 || k0 < 0 || k0 > ks.length - width) {
 			throw IndexError(to, out.length);
 		}
 		for (i64 x = 0; x < width; x += 1) {

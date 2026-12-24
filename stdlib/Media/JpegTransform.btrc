@@ -73,7 +73,7 @@ class JpegTransform {
 	void inverse(MemoryRange<i16> coeffs, i64 at, MemoryRange<u8> out, i64 to, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
-		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || stride < width || to < 0 || to > out.length - (height - 1) * stride - width) {
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || to < 0 || to > out.length - (height - 1) * stride - width) {
 			throw IndexError(at, coeffs.length);
 		}
 		i32 rest = 0;
@@ -189,7 +189,12 @@ class JpegTransform {
 		MemoryRange<i32> turned = self.turned;
 		MemoryRange<i32> across = self.across;
 		MemoryRange<i32> down = self.down;
-		for (i64 y = 0; y < self.height; y += 1) {
+		i64 width = self.width;
+		i64 height = self.height;
+		if (width < 0 || width > JPEG_BLOCK_DIM || height < 0 || height > JPEG_BLOCK_DIM || width * JPEG_BLOCK_DIM > across.length || height * JPEG_BLOCK_DIM > down.length || work.length < JPEG_BLOCK_SIZE || turned.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(width * JPEG_BLOCK_DIM, across.length);
+		}
+		for (i64 y = 0; y < height; y += 1) {
 			for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
 				i32 sum = 1 << (JPEG_REDUCED_FIRST_SHIFT - 1);
 				for (i64 v = 0; v < JPEG_BLOCK_DIM; v += 1) {
@@ -198,8 +203,8 @@ class JpegTransform {
 				turned[y * JPEG_BLOCK_DIM + u] = sum >> JPEG_REDUCED_FIRST_SHIFT;
 			}
 		}
-		for (i64 y = 0; y < self.height; y += 1) {
-			for (i64 x = 0; x < self.width; x += 1) {
+		for (i64 y = 0; y < height; y += 1) {
+			for (i64 x = 0; x < width; x += 1) {
 				i32 sum = 1 << (JPEG_REDUCED_SECOND_SHIFT - 1);
 				for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
 					sum += across[x * JPEG_BLOCK_DIM + u] * turned[y * JPEG_BLOCK_DIM + u];

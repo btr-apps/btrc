@@ -187,15 +187,15 @@ class JpegScan {
 		MemoryRange<i32> lookup = table.lookup;
 		MemoryRange<u8> order = self.order;
 		MemoryRange<u8> data = self.reader.data;
-		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE || order.length < JPEG_BLOCK_SIZE) {
+		i64 k = self.first;
+		i64 end = self.end;
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || k < 0 || end > JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE || order.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(at, coeffs.length);
 		}
 		bool isProgressive = self.kind != JpegScanKind.Whole;
 		i32 largest = isProgressive ? JPEG_MAX_PROGRESSIVE_AC_SIZE : JPEG_MAX_AC_SIZE;
 		i32 shift = self.shift;
-		i64 end = self.end;
 		JpegBitWindow window = self.reader.window;
-		i64 k = self.first;
 		while (k < end) {
 			if (window.count < JPEG_SYMBOL_BITS) {
 				window.refill(data);
@@ -287,10 +287,14 @@ class JpegScan {
 	/// Refines the numbers from `from` on until it has passed `zeros` coefficients that are still 0 and is at another one, and
 	/// returns the place of that. Without one it returns `end`.
 	private i64 refineRun(MemoryRange<i16> coeffs, i64 at, i64 from, i64 end, i64 zeros) {
+		MemoryRange<u8> order = self.order;
+		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || from < 0 || end > JPEG_BLOCK_SIZE || order.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(at, coeffs.length);
+		}
 		i32 bit = 1 << self.shift;
 		i64 left = zeros;
 		for (i64 k = from; k < end; k += 1) {
-			i64 place = at + i64(self.order[k]);
+			i64 place = at + i64(order[k] & 63);
 			i32 number = i32(coeffs[place]);
 			if (number == 0) {
 				if (left == 0) {

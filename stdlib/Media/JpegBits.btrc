@@ -4,6 +4,8 @@ import Library.Core.Bytes.Bytes;
 
 const i64 JPEG_BLOCK_DIM = 8;
 const i64 JPEG_BLOCK_SIZE = 64;
+/// The most pixels that an image has on a side.
+const i64 JPEG_MAX_SIDE = 65535;
 const i64 JPEG_MAX_HUFF_BITS = 16;
 
 const u8 JPEG_MARKER_PREFIX = 0xFF;
