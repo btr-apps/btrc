@@ -87,7 +87,7 @@ public class Choice extends Field<i64> {
 		string wanted = args.text("value");
 		i64 found = self.options.indexOf(wanted);
 		if (found < 0) {
-			throw InvalidArgumentError(f"'{self.name}' has no option '{wanted}': it is one of {self.options.join(", ")}");
+			throw InvalidArgumentError(f"'{self.name}' has no option '{wanted}': it is one of {string.join(self.options, ", ")}");
 		}
 		return found;
 	}
