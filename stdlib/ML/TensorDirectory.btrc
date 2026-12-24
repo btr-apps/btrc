@@ -151,20 +151,14 @@ class TensorDirectory {
 	/// Adds a tensor. `names.sort` has to come after the last one.
 	void add(string name, u32 type, Vector<i64> shape, i64 offset, i64 size) {
 		self.names.add(name);
-		for extent in shape {
-			self.extents.push(extent);
-		}
+		self.extents.extend(shape);
 		self.places.push(TensorPlace(type, offset, size, self.extents.length));
 	}
 
 	Vector<i64> shape(i64 index) {
 		i64 start = index == 0 ? 0 : self.places[index - 1].extentEnd;
 		i64 end = self.places[index].extentEnd;
-		Vector<i64> shape = Vector<i64>(end - start);
-		for (i64 i = start; i < end; i += 1) {
-			shape.push(self.extents[i]);
-		}
-		return shape;
+		return self.extents.slice(start, end);
 	}
 
 	/// The tensors in the order of their bytes, which is the order of nearly every header.
