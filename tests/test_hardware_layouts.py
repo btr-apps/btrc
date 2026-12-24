@@ -35,12 +35,13 @@ def _run_prog(code: str) -> list[str]:
 
 class GamepadLayoutTests(unittest.TestCase):
     def test_linux_playstation_and_switch_pads_send_face_buttons_by_position(self):
-        lines = _run_prog("""import Library.Hardware.Gamepad;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 string pressed(u16 vendor, u16 product, i32 code) {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	i32 pad = provider.connectDevice("Pad", vendor, product, GamepadBackend.Evdev);
+	Handle<GamepadDevice> pad = provider.connectDevice("Pad", vendor, product, GamepadBackend.Evdev);
 	provider.injectBackendButton(pad, GamepadBackendKey.Code(code), true);
 	GamepadState? state = provider.state(pad, 0.0, DeadzoneMode.Radial);
 	return state == null ? "none" : state.isPressed(GamepadButton.X) ? "left" : state.isPressed(GamepadButton.Y) ? "top" : "none";
@@ -57,12 +58,13 @@ void main() {
         self.assertEqual(lines, ["top left", "top left", "left top"])
 
     def test_linux_hat_axis_is_the_d_pad(self):
-        lines = _run_prog("""import Library.Hardware.Gamepad;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 void main() {
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
-	i32 pad = provider.connectDevice("Pad", 0x054C, 0x0CE6, GamepadBackend.Evdev);
+	Handle<GamepadDevice> pad = provider.connectDevice("Pad", 0x054C, 0x0CE6, GamepadBackend.Evdev);
 	Console.print(provider.injectBackendAxis(pad, GamepadBackendKey.Code(0x10), -1.0));
 	provider.injectBackendAxis(pad, GamepadBackendKey.Code(0x11), 1.0);
 	GamepadState? state = provider.state(pad, 0.0, DeadzoneMode.Radial);

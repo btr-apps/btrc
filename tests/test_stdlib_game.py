@@ -601,8 +601,8 @@ void main() {
 	// Frame 1: GamepadState button + stick radial deadzone in @realtime tick.
 	GamepadState gp = GamepadState();
 	gp.setButton(GamepadButton.A, true);
-	gp.setAxis(GamepadAxis.LeftX, 0.8);
-	gp.setAxis(GamepadAxis.LeftY, 0.6);
+	gp[GamepadAxis.LeftX] = 0.8;
+	gp[GamepadAxis.LeftY] = 0.6;
 	input.tick(0.016, gp, 0.15, DeadzoneMode.Radial);
 	f32x2 stick = input.axisVector2D(ACT_STEER_X, ACT_THROTTLE_Y);
 	bool f1Ok = badBufErr && input.actionCount == 5 && input.hasAction(ACT_BOOST) && !input.hasAction(777)
