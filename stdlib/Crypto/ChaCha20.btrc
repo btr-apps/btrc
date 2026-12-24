@@ -15,9 +15,8 @@ const i64 CHACHA_NONCE_BYTES = 12;
 const i64 CHACHA_TAG_BYTES = 16;
 const i64 CHACHA_BLOCK_BYTES = 64;
 const i64 CHACHA_STATE_WORDS = 16;
-/// How many blocks are computed at once, and the bytes and words they have.
+/// How many blocks are computed at once, and the words they have.
 const i64 CHACHA_LANES = 16;
-const i64 CHACHA_BATCH_BYTES = 1024;
 const i64 CHACHA_BATCH_WORDS = 256;
 /// The counter has 32 bits, and with a tag block 0 gives the key of the authenticator.
 const i64 CHACHA_MAX_BLOCKS = 4294967296;

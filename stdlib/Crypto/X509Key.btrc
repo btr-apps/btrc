@@ -228,7 +228,7 @@ public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(ASN1Element alg
 }
 
 /// Parses an X.509 `SubjectPublicKeyInfo` DER element into a validated `X509PublicKey`.
-public X509PublicKey parsePublicKeyInfo(ASN1Element spki) {
+X509PublicKey parsePublicKeyInfo(ASN1Element spki) {
 	spki.expectTag(ASN1_TAG_SEQUENCE);
 	Vector<ASN1Element> parts = spki.children();
 	if (parts.length != 2) {

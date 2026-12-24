@@ -38,7 +38,7 @@ public const u8 ASN1_TAG_SEQUENCE = 0x30;
 public const u8 ASN1_TAG_SET = 0x31;
 
 /// Maximum permitted ASN.1 constructed nesting depth to guard against stack-exhaustion inputs.
-public const i64 ASN1_MAX_DEPTH = 64;
+const i64 ASN1_MAX_DEPTH = 64;
 
 const u8 ASN1_TAG_CONSTRUCTED_BIT = 0x20;
 const u8 ASN1_TAG_LOW_MASK = 0x1F;

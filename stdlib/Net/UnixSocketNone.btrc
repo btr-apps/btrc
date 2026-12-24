@@ -17,7 +17,6 @@ void unixSocketUnsupported(string path) {
 
 /// A stream that is never open.
 class PlatformUnixStream {
-
 	PlatformUnixStream() {}
 
 	static PlatformUnixStream connect(string path) {
