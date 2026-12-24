@@ -712,7 +712,9 @@ annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
 /// instances such as `"Vec4<f32>"`), and is spelled back by its alias in diagnostics.
-@on(type) @takes(1)
+///
+/// On a feature: the name that it @declares stands for the type of its `Type` parameter, and is no value.
+@on(type, feature) @takes(0, 1)
 annotation alias;
 
 /// On an `@irreducible` feature: requires the named repeating parameter to receive exactly N arguments

@@ -289,10 +289,6 @@ public class GpuResourceTable {
 	GpuFeatures features;
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	/// How many threads may be writing into mapped memory of this device.
-	i64 writers = 0;
-	/// Whether the device was closed while there were some. The last of them closes the backend.
-	bool closesLater = false;
 	HandleAllocator<GpuBuffer> bufferIds;
 	HandleAllocator<GpuTexture> textureIds;
 	HandleAllocator<GpuSampler> samplerIds;
