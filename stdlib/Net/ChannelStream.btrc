@@ -99,7 +99,9 @@ public class ChannelStream {
 		i64 have = 0;
 		while (have < count) {
 			// The peer may send for ever, a little at a time, so the time is up between two reads as well.
-			SocketDeadline.check(deadlineNs, "ChannelStream handshake");
+			if (SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("ChannelStream handshake");
+			}
 			i64 got = transport.readBefore(message.slice(have, count - have), deadlineNs);
 			if (got <= 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "ChannelStream handshake", "", "the peer ended the connection during the handshake");

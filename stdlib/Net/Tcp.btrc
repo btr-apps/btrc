@@ -41,7 +41,9 @@ public class TcpStream implements ITransport {
 	static TcpStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
 		SystemError? failure = null;
 		for addr in Dns.resolveBefore(host, port, deadlineNs) {
-			SocketDeadline.check(deadlineNs, "TcpStream.connectHost");
+			if (SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("TcpStream.connectHost");
+			}
 			try {
 				return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs));
 			} catch (SystemError e) {
@@ -101,7 +103,7 @@ public class TcpStream implements ITransport {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
 		i64 offset = 0;
 		while (offset < count) {
-			i64 n = self.read(out.slice(offset, count - offset));
+			i64 n = self.read(offset == 0 ? out : out.sliceFrom(offset));
 			if (n == 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
 			}
@@ -138,13 +140,15 @@ public class TcpStream implements ITransport {
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 n = self.sock.write(data.slice(offset, data.length - offset), deadlineNs);
+			i64 n = self.sock.write(offset == 0 ? data : data.sliceFrom(offset), deadlineNs);
 			if (n <= 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "writeAll", "", "short zero write on TCP stream");
 			}
 			offset += n;
 			if (offset < data.length) {
-				SocketDeadline.check(deadlineNs, "TcpStream.write");
+				if (SocketDeadline.isOver(deadlineNs)) {
+					throw SocketDeadline.timeOut("TcpStream.write");
+				}
 			}
 		}
 	}

@@ -285,7 +285,7 @@ class PosixUnixStream {
 	@send void writeAll(MemoryRange<u8> data) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 wrote = self.write(data.slice(offset, data.length - offset));
+			i64 wrote = self.write(offset == 0 ? data : data.sliceFrom(offset));
 			if (wrote <= 0) {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "UnixStream.writeAll", "", "short zero write on UnixStream");
 			}

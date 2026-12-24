@@ -40,6 +40,11 @@ WinSockAddrInet encodeWinSockAddr(SocketAddr addr) {
 	return raw;
 }
 
+/// As much of `data` as one call takes, whose length has 32 bits.
+MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
+	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
+}
+
 /// How many bytes of the record from `encodeWinSockAddr` belong to `addr`.
 i32 winSockAddrLength(SocketAddr addr) {
 	return i32(addr.ipv6 == null ? WinSockAddrIn.byteSize() : WinSockAddrInet.byteSize());
@@ -130,10 +135,16 @@ class WindowsRawSocket {
 	private Socket sock;
 	private bool closed = false;
 	private bool wsaActive;
+	/// Whether the last read took all there was, so that the next one waits before it asks.
+	private bool drained = false;
+	/// Whether the last write filled the room there was, so that the next one waits before it asks.
+	private bool full = false;
+	private WinPollFd waiting;
 
 	WindowsRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
 		self.wsaActive = wsaActive;
+		self.waiting = WinPollFd();
 	}
 
 	private @noThrow void releaseWsa() {
@@ -226,8 +237,8 @@ class WindowsRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
+		WinPollFd pfd = self.waiting;
 		while (true) {
-			WinPollFd pfd = WinPollFd();
 			pfd.setFd(self.rawSocketId());
 			pfd.setEvents(events);
 			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
@@ -256,7 +267,7 @@ class WindowsRawSocket {
 			throw winSocketError(e.code, call, target);
 		}
 		if (self.waitFor(events, deadlineNs) == 0) {
-			throw SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
+			throw SocketDeadline.timeOut(operation, target);
 		}
 	}
 
@@ -374,11 +385,15 @@ class WindowsRawSocket {
 		if (buffer.length == 0) {
 			return 0;
 		}
-		i64 chunkLen = Math.min(buffer.length, i64(I32_MAX));
-		MemoryRange<u8> chunk = buffer.slice(0, chunkLen);
+		MemoryRange<u8> chunk = winSockChunk(buffer);
+		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.read");
+		}
 		while (true) {
 			try {
-				return i64(recv(self.sock, chunk, 0));
+				i64 got = i64(recv(self.sock, chunk, 0));
+				self.drained = got < chunk.length;
+				return got;
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "recv", "TcpStream.read");
 			}
@@ -391,11 +406,15 @@ class WindowsRawSocket {
 		if (data.length == 0) {
 			return 0;
 		}
-		i64 chunkLen = Math.min(data.length, i64(I32_MAX));
-		MemoryRange<u8> chunk = data.slice(0, chunkLen);
+		MemoryRange<u8> chunk = winSockChunk(data);
+		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
 		while (true) {
 			try {
-				return i64(send(self.sock, chunk, 0));
+				i64 wrote = i64(send(self.sock, chunk, 0));
+				self.full = wrote < chunk.length;
+				return wrote;
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "send", "TcpStream.write");
 			}
@@ -405,7 +424,7 @@ class WindowsRawSocket {
 
 	/// Sends a single UDP datagram to `dest`.
 	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
-		MemoryRange<u8> chunk = data.slice(0, Math.min(data.length, i64(I32_MAX)));
+		MemoryRange<u8> chunk = winSockChunk(data);
 		WinSockAddrInet raw = encodeWinSockAddr(dest);
 		while (true) {
 			try {

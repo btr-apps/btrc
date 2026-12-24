@@ -493,6 +493,8 @@ public class TlsRecordCipher {
 	private MemoryRange<u8> keyBytes;
 	private MemoryRange<u8> ivBytes;
 	private MemoryRange<u8> nonceScratch;
+	/// The header of the record in work, which its tag covers as well.
+	private MemoryRange<u8> header;
 	private AESGCMKey? aesKey;
 	private AESGCMScratch? aesScratch;
 	private ChaCha20Poly1305Scratch? chachaScratch;
@@ -516,6 +518,7 @@ public class TlsRecordCipher {
 		self.keyBytes = key;
 		self.ivBytes = iv;
 		self.nonceScratch = MemoryRange.allocate<u8>(TLS_NONCE_BYTES);
+		self.header = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES);
 		self.aesKey = useChaCha ? null : AESGCMKey(key);
 		self.aesScratch = useChaCha ? null : AESGCMScratch();
 		self.chachaScratch = useChaCha ? ChaCha20Poly1305Scratch() : null;
@@ -607,16 +610,15 @@ public class TlsRecordCipher {
 		if (zeroPadBytes > 0) {
 			buffer.fillRange(0, TLS_RECORD_HEADER_BYTES + length + 1, zeroPadBytes);
 		}
-		MemoryRange<u8> aad = buffer.slice(0, TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
 		self.prepareNonce(self.seq);
+		self.header.copyRange(0, buffer, 0, TLS_RECORD_HEADER_BYTES);
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;
 		AESGCMScratch? asc = self.aesScratch;
 		if (csc != null) {
-			ChaCha20Poly1305.sealIntoWithScratch(self.keyBytes, self.nonceScratch, sealed.slice(0, innerLen), aad, sealed, csc);
+			ChaCha20Poly1305.sealInPlace(self.keyBytes, self.nonceScratch, buffer, TLS_RECORD_HEADER_BYTES, innerLen, self.header, csc);
 		} else if (ak != null && asc != null) {
-			AESGCM.sealIntoWithScratch(ak, self.nonceScratch, sealed.slice(0, innerLen), aad, sealed, asc);
+			AESGCM.sealInPlace(ak, self.nonceScratch, buffer, TLS_RECORD_HEADER_BYTES, innerLen, self.header, asc);
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
@@ -627,10 +629,20 @@ public class TlsRecordCipher {
 	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
 	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here.
 	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
+		var (contentType, length) = self.openRange(record, 0, record.length);
+		return (contentType, record.slice(TLS_RECORD_HEADER_BYTES, length));
+	}
+
+	/// Decrypts the record that takes `length` bytes of `buffer` from `at` on, header included, in place. Returns the type of its content
+	/// and how many bytes it has, which start where the header ends. Allocates nothing, and throws as `open` does.
+	public (u8, i64) openRange(MemoryRange<u8> buffer, i64 at, i64 length) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
-		i64 innerLen = record.length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
+		if (at < 0 || length < 0 || at > buffer.length - length) {
+			throw InvalidArgumentError("TLS record is outside its buffer");
+		}
+		i64 innerLen = length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
 		if (innerLen < 1) {
 			throw TlsError("TLS ciphertext record shorter than minimum authenticated frame", TlsAlertDescription.BadRecordMac);
 		}
@@ -640,23 +652,22 @@ public class TlsRecordCipher {
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TlsError("TLS receive sequence number overflow", TlsAlertDescription.InternalError);
 		}
-		MemoryRange<u8> aad = record.slice(0, TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> inner = sealed.slice(0, innerLen);
+		i64 inner = at + TLS_RECORD_HEADER_BYTES;
 		self.prepareNonce(self.seq);
+		self.header.copyRange(0, buffer, at, TLS_RECORD_HEADER_BYTES);
 		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
 		AESGCMKey? ak = self.aesKey;
 		AESGCMScratch? asc = self.aesScratch;
 		if (csc != null) {
-			ChaCha20Poly1305.openIntoWithScratch(self.keyBytes, self.nonceScratch, sealed, aad, inner, csc);
+			ChaCha20Poly1305.openInPlace(self.keyBytes, self.nonceScratch, buffer, inner, innerLen, self.header, csc);
 		} else if (ak != null && asc != null) {
-			AESGCM.openIntoWithScratch(ak, self.nonceScratch, sealed, aad, inner, asc);
+			AESGCM.openInPlace(ak, self.nonceScratch, buffer, inner, innerLen, self.header, asc);
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
 		self.seq += 1;
 		i64 end = innerLen - 1;
-		while (end >= 0 && inner[end] == 0) {
+		while (end >= 0 && buffer[inner + end] == 0) {
 			end -= 1;
 		}
 		if (end < 0) {
@@ -665,7 +676,7 @@ public class TlsRecordCipher {
 		if (end > TLS_MAX_PLAINTEXT_BYTES) {
 			throw TlsError("decrypted TLS plaintext exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
 		}
-		return (inner[end], inner.slice(0, end));
+		return (buffer[inner + end], end);
 	}
 
 	/// Wipes traffic secret, AEAD key, IV, and scratch buffers deterministically.

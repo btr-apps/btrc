@@ -56,9 +56,15 @@ SocketAddr decodePosixSockAddr(SockAddrInet raw, u32 length) {
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
 class PosixRawSocket {
 	private FileDescriptor fd;
+	/// Whether the last read took all there was, so that the next one waits before it asks.
+	private bool drained = false;
+	/// Whether the last write filled the room there was, so that the next one waits before it asks.
+	private bool full = false;
+	private NetPollFd waiting;
 
 	PosixRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
+		self.waiting = NetPollFd();
 	}
 
 	~PosixRawSocket() {
@@ -137,8 +143,8 @@ class PosixRawSocket {
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
+		NetPollFd pfd = self.waiting;
 		while (true) {
-			NetPollFd pfd = NetPollFd();
 			pfd.setFd(self.rawFd());
 			pfd.setEvents(events);
 			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
@@ -168,7 +174,7 @@ class PosixRawSocket {
 			throw SystemError.fromPlatformError(e, target);
 		}
 		if (self.waitFor(events, deadlineNs) == 0) {
-			throw SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
+			throw SocketDeadline.timeOut(operation, target);
 		}
 	}
 
@@ -296,9 +302,14 @@ class PosixRawSocket {
 		if (buffer.length == 0) {
 			return 0;
 		}
+		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.read");
+		}
 		while (true) {
 			try {
-				return recv(self.rawFd(), buffer, 0);
+				i64 got = recv(self.rawFd(), buffer, 0);
+				self.drained = got < buffer.length;
+				return got;
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "TcpStream.read");
 			}
@@ -311,9 +322,14 @@ class PosixRawSocket {
 		if (data.length == 0) {
 			return 0;
 		}
+		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
 		while (true) {
 			try {
-				return posixWriteSocketNoSigpipe(self.rawFd(), data);
+				i64 wrote = posixWriteSocketNoSigpipe(self.rawFd(), data);
+				self.full = wrote < data.length;
+				return wrote;
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TcpStream.write");
 			}

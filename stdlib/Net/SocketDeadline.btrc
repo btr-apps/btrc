@@ -20,11 +20,14 @@ class SocketDeadline {
 		return other == null ? one : Math.min(one, other);
 	}
 
-	/// Throws a time-out if the time has passed. Between the parts of one write this holds even for a peer that always makes some room.
-	static void check(i64? deadlineNs, string operation) {
-		if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
-			throw SystemError(SystemErrorKind.TimedOut, 0, operation, "", f"{operation} timed out");
-		}
+	/// Whether the time has passed. Between the parts of one write this holds even for a peer that always makes some room.
+	static bool isOver(i64? deadlineNs) {
+		return deadlineNs != null && Clock.monotonicNanos() >= deadlineNs;
+	}
+
+	/// The error of an `operation` whose time is up.
+	static SystemError timeOut(string operation, string target = "") {
+		return SystemError(SystemErrorKind.TimedOut, 0, operation, target, f"{operation} timed out");
 	}
 
 	/// How long `poll` may wait: the milliseconds that are left, rounded up; 0 once the time has passed and -1 for no deadline.
