@@ -141,6 +141,13 @@ public class MemoryRange<T> implements IIterable<T> {
 		if (count == 0) {
 			return true;
 		}
+		Address<T> to = Memory.offset(self.rangeAddr, dstOffset);
+		Address<T> from = Memory.offset(source.rangeAddr, srcOffset);
+		// Moving nothing says whether a move is a copy.
+		if (Memory.move(to, from, 0)) {
+			Memory.move(to, from, count);
+			return true;
+		}
 		u64 elemSize = u64(@sizeOf<T>());
 		u64 dstAddr = @addressInt(self.rangeAddr) + u64(dstOffset) * elemSize;
 		u64 srcAddr = @addressInt(source.rangeAddr) + u64(srcOffset) * elemSize;

@@ -42,8 +42,9 @@ class Memory {
 	/// The address `count` slots further on.
 	@native static Address<T> offset<T>(Address<T> start, i64 count);
 
-	/// Moves `count` values. The two regions may overlap.
-	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
+	/// Moves `count` values. The two regions may overlap. Returns whether that is a copy too, because the values hold no
+	/// references: then the slots they came from still have them.
+	@realtime @native static bool move<T>(Address<T> to, Address<T> from, i64 count);
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);

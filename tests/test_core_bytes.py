@@ -161,6 +161,7 @@ void main() {
         # All lengths and offsets of a short range, so that the regions overlap in every way, for values without
         # references, for structs, and for text, where each copy has to keep and let go of the right values.
         self.prints(["wrong 0 of 8788", "false false false true"], """
+import Library.Core.Collections.Array;
 struct Wide {
 	public i64 first;
 	public u8 second;
@@ -185,12 +186,21 @@ void check<T : IEquatable>(Function<T(i64)> valueAt) {
 					values.push(valueAt(index));
 					others.push(valueAt(index + 100));
 				}
+				Array<T> row = Array.fromIterable<T>(values);
 				MemoryRange<T> range = values.memoryRange();
 				bool isInside = to + count <= size && from + count <= size;
 				bool isRight = range.tryCopyRange(to, range, from, count) == isInside;
+				if (isInside) {
+					Array<T> part = row.slice(from, from + count);
+					row.copyRange(to, row, from, count);
+					for (i64 index = 0; index < count; index += 1) {
+						isRight = isRight && part[index] == valueAt(from + index);
+					}
+				}
 				for (i64 index = 0; index < size; index += 1) {
 					bool isCopied = isInside && index >= to && index < to + count;
-					isRight = isRight && values[index] == valueAt(isCopied ? index - to + from : index);
+					T expected = valueAt(isCopied ? index - to + from : index);
+					isRight = isRight && values[index] == expected && row[index] == expected;
 				}
 				isRight = isRight && others.memoryRange().tryCopyRange(to, range, 0, count) == (to + count <= size);
 				Checks.all += 1;
@@ -208,5 +218,69 @@ void main() {
 	MemoryRange<u8> range = MemoryRange.allocate<u8>(8);
 	Console.print(f"wrong {Checks.wrong} of {Checks.all}");
 	Console.print(f"{range.tryCopyRange(-1, range, 0, 1)} {range.tryCopyRange(1, range, 0, last)} {range.tryCopyRange(0, range, last, 1)} {range.tryCopyRange(8, range, 8, 0)}");
+}
+""")
+
+    def test_copies_values_that_hold_an_object(self):
+        # A copy keeps what it copies and lets go of what was there, whichever way the value holds the object. So the
+        # three old objects end with the copy, and the three new ones only when both lists are gone.
+        self.prints([f"{kind}: 3 ended, 0 wrong, then 6" for kind in ("class", "optional", "struct", "enum", "tuple")], """
+import Library.Core.Collections.Array;
+class Held {
+	public static i64 ended = 0;
+	public i64 id;
+	public Held(i64 id) { self.id = id; }
+	~Held() {
+		Held.ended += 1;
+		self.id = -1;
+	}
+}
+struct Named {
+	public i64 number;
+	public Held held;
+	public Named(i64 number, Held held) {
+		self.number = number;
+		self.held = held;
+	}
+}
+enum Shape { None, With(Held held), Size(i64 size) }
+i64 idOf(Shape shape) {
+	switch (shape) {
+		case Shape.With(held): return held.id;
+		default: return -2;
+	}
+}
+string copied<T>(Function<T(i64)> made, Function<i64(T)> idOf) {
+	Vector<T> values = Vector<T>();
+	Vector<T> others = Vector<T>();
+	for (i64 index = 0; index < 3; index += 1) {
+		values.push(made(index));
+		others.push(made(index + 100));
+	}
+	Array<T> row = Array.fromIterable<T>(others);
+	others.memoryRange().tryCopyRange(0, values.memoryRange(), 0, 3);
+	row.copyRange(0, Array.fromIterable<T>(values), 0, 3);
+	Array<T> part = row.slice(0, 3);
+	i64 wrong = 0;
+	for (i64 index = 0; index < 3; index += 1) {
+		wrong += idOf(values[index]) == index && idOf(others[index]) == index ? 0 : 1;
+		wrong += idOf(row[index]) == index && idOf(part[index]) == index ? 0 : 1;
+	}
+	return f"{Held.ended} ended, {wrong} wrong";
+}
+void check<T>(string kind, Function<T(i64)> made, Function<i64(T)> idOf) {
+	Held.ended = 0;
+	string first = copied<T>(made, idOf);
+	Console.print(f"{kind}: {first}, then {Held.ended}");
+}
+void main() {
+	check<Held>("class", (id) => Held(id), (held) => held.id);
+	check<Held?>("optional", (id) => Held(id), (held) => held == null ? -2 : held.id);
+	check<Named>("struct", (id) => Named(id, Held(id)), (named) => named.held.id);
+	check<Shape>("enum", (id) => Shape.With(Held(id)), (shape) => idOf(shape));
+	check<(i64, Held)>("tuple", (id) => (id, Held(id)), (pair) => {
+		var (_, held) = pair;
+		return held.id;
+	});
 }
 """)
