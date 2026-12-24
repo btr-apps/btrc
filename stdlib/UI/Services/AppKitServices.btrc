@@ -1,12 +1,11 @@
 //! AppKitServices: live macOS AppKit implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 //!
-//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuTarget`,
+//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiActionTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
-import Library.Core.Text.UTF8;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.Input.Keymap;
-import Library.UI.RawAppKitServices;
+import Library.UI.RawAppKit;
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;
@@ -17,69 +16,8 @@ const u64 MOD_FLAG_CMD = 0x100000;
 const i64 MENU_ITEM_STATE_OFF = 0;
 const i64 MENU_ITEM_STATE_ON = 1;
 
-NSApplication sharedSvcApplication() {
-	bootstrapAppKitApplication();
-	NSApplication? app = NSApplication_sharedApplication();
-	if (app == null) {
-		throw PlatformError("NSApplication.sharedApplication", -1);
-	}
-	return app;
-}
-
-SvcObj? createNativeMenuSeparator() {
-	ObjcClass? cls = objc_lookUpClass("NSMenuItem");
-	if (cls == null) {
-		return null;
-	}
-	SvcObj? raw = class_createInstance(cls, 0);
-	if (raw == null) {
-		return null;
-	}
-	SvcObj? probe = NSMenuItem_initWithTitle_action_keyEquivalent(raw, makeSvcString(""), null, makeSvcString(""));
-	if (probe == null) {
-		return null;
-	}
-	SvcObj? arr = NSMutableArray_arrayWithCapacity(1);
-	if (arr == null) {
-		return null;
-	}
-	NSMutableArray_addObject(arr, probe);
-	SvcObj? clsArr = NSArray_valueForKey(arr, makeSvcString("class"));
-	if (clsArr == null) {
-		return null;
-	}
-	SvcObj? sepArr = NSArray_valueForKey(clsArr, makeSvcString("separatorItem"));
-	if (sepArr == null || NSArray_count(sepArr) == 0) {
-		return null;
-	}
-	return NSArray_objectAtIndex(sepArr, 0);
-}
-
-/// An `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 shows as U+FFFD.
-SvcObj makeSvcString(string text) {
-	SvcObj? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
-	if (ns == null) {
-		throw PlatformError("NSString.stringWithCharacters:length:", -1);
-	}
-	return ns;
-}
-
-/// All of an `NSString`, with any NUL in it, or `""` for none.
-string svcToString(SvcObj? ns) {
-	if (ns == null) {
-		return "";
-	}
-	NSData? data = NSString_dataUsingEncoding_allowLossyConversion(ns, NS_UTF8, true);
-	if (data == null || NSData_length(data) == 0) {
-		return "";
-	}
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
-	NSData_getBytes_length(data, bytes);
-	return string.fromBytes(bytes);
-}
-
 NSPasteboard resolvePasteboard(string? boardName) {
-	NSPasteboard? pb = boardName != null ? NSPasteboard_pasteboardWithName(makeSvcString(boardName)) : NSPasteboard_generalPasteboard();
+	NSPasteboard? pb = boardName != null ? NSPasteboard_pasteboardWithName(makeAppKitString(boardName)) : NSPasteboard_generalPasteboard();
 	if (pb == null) {
 		throw PlatformError("NSPasteboard", -1);
 	}
@@ -88,17 +26,17 @@ NSPasteboard resolvePasteboard(string? boardName) {
 
 string? platformClipboardReadText(string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
-	SvcObj? val = NSPasteboard_stringForType(pb, makeSvcString("public.utf8-plain-text"));
+	NSString? val = NSPasteboard_stringForType(pb, makeAppKitString("public.utf8-plain-text"));
 	if (val == null) {
 		return null;
 	}
-	return svcToString(val);
+	return appKitText(val);
 }
 
 bool platformClipboardWriteText(string text, string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	NSPasteboard_clearContents(pb);
-	return NSPasteboard_setString_forType(pb, makeSvcString(text), makeSvcString("public.utf8-plain-text"));
+	return NSPasteboard_setString_forType(pb, makeAppKitString(text), makeAppKitString("public.utf8-plain-text"));
 }
 
 void platformClipboardClear(string? boardName) {
@@ -134,15 +72,6 @@ void platformClipboardClear(string? boardName) {
 	}
 }
 
-/// What AppKit calls when an item is chosen. The items close it when no menu shows them any more.
-struct ItemTarget {
-	const UiMenuTarget target;
-
-	@noThrow ItemTarget(@closes UiMenuTarget target) {
-		self.target = target;
-	}
-}
-
 /// Where an item with an id is in its menu.
 struct MenuPlace {
 	i64 index;
@@ -153,34 +82,27 @@ struct MenuPlace {
 /// never did, do nothing when they are chosen.
 class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
-	Vector<SvcObj> objs;
+	Vector<NSMenuItem> objs;
 	Map<string, MenuPlace> places;
-	Vector<ItemTarget> targets = [];
+	Vector<ActionTarget> targets = [];
 
 	PlatformMenuItems(Function<void(string)>? onInvoke) {
 		self.invokeCb = onInvoke;
-		self.objs = Vector<SvcObj>();
+		self.objs = Vector<NSMenuItem>();
 		self.places = Map<string, MenuPlace>();
 	}
 
 	void addSeparator() {
-		SvcObj? sep = createNativeMenuSeparator();
-		if (sep != null) {
-			self.objs.push(sep);
-		}
+		self.objs.push(NSMenuItem_separatorItem());
 	}
 
 	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
-		ObjcClass? cls = objc_lookUpClass("NSMenuItem");
-		if (cls == null) {
-			throw PlatformError("objc_lookUpClass(NSMenuItem)", -1);
-		}
-		SvcObj? raw = class_createInstance(cls, 0);
-		if (raw == null) {
-			throw PlatformError("class_createInstance(NSMenuItem)", -1);
+		NSMenuItem? made = NSMenuItem_alloc();
+		if (made == null) {
+			throw PlatformError("NSMenuItem.alloc", -1);
 		}
 		var (keyEq, modMask) = parseMenuShortcut(shortcut);
-		SvcObj? item = NSMenuItem_initWithTitle_action_keyEquivalent(raw, makeSvcString(label), null, makeSvcString(keyEq));
+		NSMenuItem? item = NSMenuItem_initWithTitle_action_keyEquivalent(made, makeAppKitString(label), null, makeAppKitString(keyEq));
 		if (item == null) {
 			throw PlatformError("NSMenuItem.initWithTitle:action:keyEquivalent:", -1);
 		}
@@ -195,25 +117,16 @@ class PlatformMenuItems {
 			return;
 		}
 		Function<void(string)>? cb = self.invokeCb;
-		UiMenuTarget target = UiMenuTarget((u64 _sender) => {
+		ActionTarget chosen = ActionTarget(UiActionTarget((u64 _sender) => {
 			try {
 				if (cb != null) {
 					cb(id);
 				}
 			} catch (IError ignored) {}
-		});
-		SvcObj? bridged = null;
-		try {
-			bridged = NSObject_valueForKey(target, makeSvcString("self"));
-		} catch (IError error) {
-			target.close();
-			throw error;
-		}
-		self.targets.push(ItemTarget(target));
-		if (bridged != null) {
-			NSMenuItem_setTarget(item, bridged);
-			NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
-		}
+		}));
+		self.targets.push(chosen);
+		NSMenuItem_setTarget(item, chosen.target);
+		NSMenuItem_setAction(item, actionSelector());
 		if (!id.isEmpty) {
 			self.places[id] = MenuPlace(self.objs.length, enabled);
 		}
@@ -240,24 +153,17 @@ class PlatformMenuItems {
 	}
 }
 
-/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuTarget`.
+/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiActionTarget`.
 class PlatformMenuPeer {
-	SvcObj nativeMenu;
+	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
 	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
-		bootstrapAppKitApplication();
-		ObjcClass? cls = objc_lookUpClass("NSMenu");
-		if (cls == null) {
-			throw PlatformError("objc_lookUpClass(NSMenu)", -1);
-		}
-		SvcObj? raw = class_createInstance(cls, 0);
-		if (raw == null) {
-			throw PlatformError("class_createInstance(NSMenu)", -1);
-		}
-		SvcObj? created = NSMenu_initWithTitle(raw, makeSvcString(title));
+		ensureAppKitApplication();
+		NSMenu? made = NSMenu_alloc();
+		NSMenu? created = made != null ? NSMenu_initWithTitle(made, makeAppKitString(title)) : null;
 		if (created == null) {
 			throw PlatformError("NSMenu.initWithTitle:", -1);
 		}
@@ -271,7 +177,7 @@ class PlatformMenuPeer {
 
 	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
 
-	string title { get => self.isClosed ? "" : svcToString(NSMenu_title(self.nativeMenu)); }
+	string title { get => self.isClosed ? "" : appKitText(NSMenu_title(self.nativeMenu)); }
 
 	/// Items for this menu, with none in them yet.
 	PlatformMenuItems newItems() {
@@ -296,7 +202,7 @@ class PlatformMenuPeer {
 		if (self.isClosed || index < 0 || index >= NSMenu_numberOfItems(self.nativeMenu)) {
 			return false;
 		}
-		SvcObj? item = NSMenu_itemAtIndex(self.nativeMenu, index);
+		NSMenuItem? item = NSMenu_itemAtIndex(self.nativeMenu, index);
 		return item != null && NSMenuItem_isSeparatorItem(item);
 	}
 
@@ -313,8 +219,7 @@ class PlatformMenuPeer {
 		if (self.isClosed) {
 			return;
 		}
-		NSApplication app = sharedSvcApplication();
-		NSApplication_setMainMenu(app, self.nativeMenu);
+		NSApplication_setMainMenu(ensureAppKitApplication(), self.nativeMenu);
 	}
 
 	@noThrow private void closeInternal() {
@@ -335,33 +240,33 @@ class PlatformMenuPeer {
 	}
 }
 
-SvcObj? makeStringArray(Vector<string> items) {
-	SvcObj? arr = NSMutableArray_arrayWithCapacity(u64(items.length));
+NSArray? makeStringArray(Vector<string> items) {
+	NSArray? arr = NSMutableArray_arrayWithCapacity(u64(items.length));
 	if (arr == null) {
 		return null;
 	}
 	for s in items {
-		NSMutableArray_addObject(arr, makeSvcString(s));
+		NSMutableArray_addObject(arr, makeAppKitString(s));
 	}
 	return arr;
 }
 
 void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
 	if (!title.isEmpty) {
-		NSSavePanel_setTitle(panel, makeSvcString(title));
+		NSSavePanel_setTitle(panel, makeAppKitString(title));
 	}
 	NSSavePanel_setCanCreateDirectories(panel, true);
 	if (!defaultFileName.isEmpty) {
-		NSSavePanel_setNameFieldStringValue(panel, makeSvcString(defaultFileName));
+		NSSavePanel_setNameFieldStringValue(panel, makeAppKitString(defaultFileName));
 	}
 	if (!allowedExtensions.isEmpty) {
-		SvcObj? exts = makeStringArray(allowedExtensions);
+		NSArray? exts = makeStringArray(allowedExtensions);
 		if (exts != null) {
 			NSSavePanel_setAllowedFileTypes(panel, exts);
 		}
 	}
 	if (!initialDir.isEmpty) {
-		SvcObj? dirUrl = NSURL_fileURLWithPath(makeSvcString(initialDir));
+		NSURL? dirUrl = NSURL_fileURLWithPath(makeAppKitString(initialDir));
 		if (dirUrl != null) {
 			NSSavePanel_setDirectoryURL(panel, dirUrl);
 		}
@@ -372,7 +277,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	if (!canChooseFiles && !canChooseDirectories) {
 		throw InvalidArgumentError("FilePicker open requires canChooseFiles or canChooseDirectories");
 	}
-	bootstrapAppKitApplication();
+	ensureAppKitApplication();
 	NSSavePanel? panel = NSOpenPanel_openPanel();
 	if (panel == null) {
 		throw PlatformError("NSOpenPanel.openPanel", -1);
@@ -386,7 +291,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 		bool matchFiles = NSOpenPanel_canChooseFiles(panel) == canChooseFiles;
 		bool matchDirs = NSOpenPanel_canChooseDirectories(panel) == canChooseDirectories;
 		bool matchMulti = NSOpenPanel_allowsMultipleSelection(panel) == allowsMultiple;
-		string panelTitle = svcToString(NSSavePanel_title(panel));
+		string panelTitle = appKitText(NSSavePanel_title(panel));
 		out.push(panelTitle);
 		return (matchFiles && matchDirs && matchMulti, out);
 	}
@@ -394,13 +299,13 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	if (resp != MODAL_RESPONSE_OK) {
 		return (false, out);
 	}
-	SvcObj? urls = NSOpenPanel_URLs(panel);
+	NSArray? urls = NSOpenPanel_URLs(panel);
 	if (urls != null) {
 		u64 count = NSArray_count(urls);
 		for (u64 i = 0; i < count; i += 1) {
-			SvcObj? url = NSArray_objectAtIndex(urls, i);
+			NSURL? url = NSArray_objectAtIndex(urls, i);
 			if (url != null) {
-				string p = svcToString(NSURL_path(url));
+				string p = appKitText(NSURL_path(url));
 				if (!p.isEmpty) {
 					out.push(p);
 				}
@@ -411,15 +316,15 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 }
 
 (bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
-	bootstrapAppKitApplication();
+	ensureAppKitApplication();
 	NSSavePanel? panel = NSSavePanel_savePanel();
 	if (panel == null) {
 		throw PlatformError("NSSavePanel.savePanel", -1);
 	}
 	configureSavePanel(panel, title, allowedExtensions, defaultFileName, initialDir);
 	if (dryRun) {
-		string nameRead = svcToString(NSSavePanel_nameFieldStringValue(panel));
-		string titleRead = svcToString(NSSavePanel_title(panel));
+		string nameRead = appKitText(NSSavePanel_nameFieldStringValue(panel));
+		string titleRead = appKitText(NSSavePanel_title(panel));
 		bool ok = (defaultFileName.isEmpty || nameRead == defaultFileName) && (title.isEmpty || titleRead == title);
 		return (ok, nameRead.isEmpty ? null : nameRead);
 	}
@@ -427,11 +332,11 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	if (resp != MODAL_RESPONSE_OK) {
 		return (false, null);
 	}
-	SvcObj? url = NSSavePanel_URL(panel);
+	NSURL? url = NSSavePanel_URL(panel);
 	if (url == null) {
 		return (false, null);
 	}
-	string p = svcToString(NSURL_path(url));
+	string p = appKitText(NSURL_path(url));
 	return (!p.isEmpty, p.isEmpty ? null : p);
 }
 
@@ -442,7 +347,7 @@ class PlatformTrayPeer {
 	bool isClosed = false;
 
 	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
-		bootstrapAppKitApplication();
+		ensureAppKitApplication();
 		NSStatusBar? bar = NSStatusBar_systemStatusBar();
 		if (bar == null) {
 			throw PlatformError("NSStatusBar.systemStatusBar", -1);
@@ -471,8 +376,8 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			return "";
 		}
-		SvcObj? btn = NSStatusItem_button(st);
-		return btn != null ? svcToString(NSButton_title(btn)) : "";
+		NSView? btn = NSStatusItem_button(st);
+		return btn != null ? appKitText(NSButton_title(btn)) : "";
 	} }
 
 	string nativeTooltip { get {
@@ -480,8 +385,8 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			return "";
 		}
-		SvcObj? btn = NSStatusItem_button(st);
-		return btn != null ? svcToString(NSView_toolTip(btn)) : "";
+		NSView? btn = NSStatusItem_button(st);
+		return btn != null ? appKitText(NSView_toolTip(btn)) : "";
 	} }
 
 	bool hasNativeMenu { get {
@@ -497,7 +402,7 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			return false;
 		}
-		SvcObj? btn = NSStatusItem_button(st);
+		NSView? btn = NSStatusItem_button(st);
 		return btn != null && NSButton_image(btn) != null;
 	} }
 
@@ -506,9 +411,9 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
-		SvcObj? btn = NSStatusItem_button(st);
+		NSView? btn = NSStatusItem_button(st);
 		if (btn != null) {
-			NSButton_setTitle(btn, makeSvcString(title));
+			NSButton_setTitle(btn, makeAppKitString(title));
 		}
 	}
 
@@ -517,9 +422,9 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
-		SvcObj? btn = NSStatusItem_button(st);
+		NSView? btn = NSStatusItem_button(st);
 		if (btn != null) {
-			NSView_setToolTip(btn, tooltip.isEmpty ? null : makeSvcString(tooltip));
+			NSView_setToolTip(btn, tooltip.isEmpty ? null : makeAppKitString(tooltip));
 		}
 	}
 
@@ -528,12 +433,12 @@ class PlatformTrayPeer {
 		if (self.isClosed || st == null) {
 			throw StateError("TrayItem is closed");
 		}
-		SvcObj? btn = NSStatusItem_button(st);
+		NSView? btn = NSStatusItem_button(st);
 		if (btn != null) {
 			if (sfSymbol.isEmpty) {
 				NSButton_setImage(btn, null);
 			} else {
-				SvcObj? img = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeSvcString(sfSymbol), null);
+				NSImage? img = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(sfSymbol), null);
 				NSButton_setImage(btn, img);
 			}
 		}
