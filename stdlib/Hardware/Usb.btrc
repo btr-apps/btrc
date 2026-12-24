@@ -134,36 +134,40 @@ public struct UsbDeviceInfo {
 	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.deviceClass); }
 }
 
-/// Bounds-checked USB 2.0 descriptor parser.
+/// Reads what USB devices say about themselves. Throws a `FormatError` where the bytes end too early or are something else.
 public class UsbDescriptorParser {
-	/// Decodes an 18-byte `UsbDeviceDescriptor` at `offset`.
+	/// Throws unless a descriptor says that it is a `kind` and has at least `size` bytes.
+	private static void check(u8 length, u8 descriptorType, UsbDescriptorType kind, i64 size) {
+		if (descriptorType != u8(kind) || i64(length) < size) {
+			throw FormatError(f"USB: descriptor {descriptorType} of {length} bytes stands where descriptor {u8(kind)} of {size} bytes belongs");
+		}
+	}
+
+	/// The device descriptor at `offset`.
 	public static UsbDeviceDescriptor parseDeviceDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		UsbDeviceDescriptor desc = bytes.read<UsbDeviceDescriptor>(offset);
-		if (i64(desc.length) != Bytes.sizeOf<UsbDeviceDescriptor>() || desc.descriptorType != u8(UsbDescriptorType.Device)) {
-			throw FormatError("USB: this is not a device descriptor of 18 bytes");
-		}
-		return desc;
+		UsbDeviceDescriptor found = bytes.read<UsbDeviceDescriptor>(offset);
+		UsbDescriptorParser.check(found.length, found.descriptorType, UsbDescriptorType.Device, Bytes.sizeOf<UsbDeviceDescriptor>());
+		return found;
 	}
 
-	/// Decodes a 9-byte `UsbConfigDescriptor` at `offset`.
+	/// The configuration descriptor at `offset`, without what follows it.
 	public static UsbConfigDescriptor parseConfigDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		UsbConfigDescriptor desc = bytes.read<UsbConfigDescriptor>(offset);
-		if (i64(desc.length) != Bytes.sizeOf<UsbConfigDescriptor>() || desc.descriptorType != u8(UsbDescriptorType.Configuration)) {
-			throw FormatError("USB: this is not a configuration descriptor of 9 bytes");
-		}
-		return desc;
+		UsbConfigDescriptor found = bytes.read<UsbConfigDescriptor>(offset);
+		UsbDescriptorParser.check(found.length, found.descriptorType, UsbDescriptorType.Configuration, Bytes.sizeOf<UsbConfigDescriptor>());
+		return found;
 	}
 
-	/// Decodes the standard fields of a `UsbEndpointDescriptor` at `offset`; class-specific bytes may follow them.
+	private static UsbInterfaceDescriptor parseInterfaceDescriptor(MemoryRange<u8> bytes, i64 offset) {
+		UsbInterfaceDescriptor found = bytes.read<UsbInterfaceDescriptor>(offset);
+		UsbDescriptorParser.check(found.length, found.descriptorType, UsbDescriptorType.Interface, Bytes.sizeOf<UsbInterfaceDescriptor>());
+		return found;
+	}
+
+	/// The endpoint descriptor at `offset`. More bytes can follow its fields, as those of audio devices.
 	public static UsbEndpointDescriptor parseEndpointDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		UsbEndpointDescriptor desc = bytes.read<UsbEndpointDescriptor>(offset);
-		if (desc.descriptorType != u8(UsbDescriptorType.Endpoint)) {
-			throw FormatError("USB: this is not an endpoint descriptor");
-		}
-		if (i64(desc.length) < Bytes.sizeOf<UsbEndpointDescriptor>()) {
-			throw FormatError("USB endpoint descriptor is shorter than its standard fields");
-		}
-		return desc;
+		UsbEndpointDescriptor found = bytes.read<UsbEndpointDescriptor>(offset);
+		UsbDescriptorParser.check(found.length, found.descriptorType, UsbDescriptorType.Endpoint, Bytes.sizeOf<UsbEndpointDescriptor>());
+		return found;
 	}
 
 	/// Decodes the configuration descriptor trees that follow each other from `offset` to the end of `bytes`.
@@ -182,11 +186,11 @@ public class UsbDescriptorParser {
 	public static UsbConfigurationInfo parseConfigurationTree(MemoryRange<u8> bytes, i64 offset = 0) {
 		UsbConfigDescriptor cfg = UsbDescriptorParser.parseConfigDescriptor(bytes, offset);
 		i64 totalLen = i64(cfg.totalLength);
-		if (totalLen < Bytes.sizeOf<UsbConfigDescriptor>() || bytes.length - offset < totalLen) {
+		if (totalLen < i64(cfg.length) || bytes.length - offset < totalLen) {
 			throw FormatError("USB configuration descriptor totalLength exceeds buffer");
 		}
 		UsbConfigurationInfo info = UsbConfigurationInfo(cfg.configurationValue, cfg.totalLength, cfg.attributes, u16(cfg.maxPower) * u16(2));
-		i64 pos = offset + Bytes.sizeOf<UsbConfigDescriptor>();
+		i64 pos = offset + i64(cfg.length);
 		i64 end = offset + totalLen;
 		UsbInterfaceInfo? curIface = null;
 		while (pos < end) {
@@ -202,10 +206,7 @@ public class UsbDescriptorParser {
 				switch (kind) {
 					case UsbDescriptorType.Interface:
 						{
-							UsbInterfaceDescriptor ifaceDesc = bytes.read<UsbInterfaceDescriptor>(pos);
-							if (i64(ifaceDesc.length) != Bytes.sizeOf<UsbInterfaceDescriptor>()) {
-								throw FormatError("USB: this is not an interface descriptor of 9 bytes");
-							}
+							UsbInterfaceDescriptor ifaceDesc = UsbDescriptorParser.parseInterfaceDescriptor(bytes, pos);
 							UsbInterfaceInfo iface = UsbInterfaceInfo(ifaceDesc.interfaceNumber, ifaceDesc.alternateSetting, ifaceDesc.interfaceClass, ifaceDesc.interfaceSubClass, ifaceDesc.interfaceProtocol);
 							info.interfaces.push(iface);
 							curIface = iface;

@@ -27,6 +27,13 @@ public const u16 TLS_LEGACY_RECORD_VERSION_10 = 0x0301;
 public const u16 TLS_VERSION_13 = 0x0304;
 /// TLS record header byte length (`type(1) || legacy_version(2) || length(2)`).
 public const i64 TLS_RECORD_HEADER_BYTES = 5;
+
+/// What every record starts with (RFC 8446 section 5.1).
+@layout(big) struct TLSRecordHeader {
+	const u8 contentType;
+	const u16 version;
+	const u16 length;
+}
 /// RFC 8446 §5.1 maximum TLSInnerPlaintext content length (`16384` bytes).
 public const i64 TLS_MAX_PLAINTEXT_BYTES = 16384;
 /// RFC 8446 §5.2 maximum TLSCiphertext payload length (`16384 + 256` bytes).
@@ -456,13 +463,6 @@ public class TLSKeySchedule {
 		}
 	}
 
-	/// Advances to Master Secret and returns `(clientAppSecret, serverAppSecret)`.
-	public (MemoryRange<u8>, MemoryRange<u8>) deriveApplicationSecrets(MemoryRange<u8> transcriptHash) {
-		var (cApp, sApp, expSec) = self.deriveApplicationSecretsWithExporter(transcriptHash);
-		ConstantTime.wipe(expSec);
-		return (cApp, sApp);
-	}
-
 	/// Derives `resumption_master_secret` from the current Master Secret and post-client-Finished transcript hash.
 	public MemoryRange<u8> deriveResumptionMasterSecret(MemoryRange<u8> clientFinishedTranscriptHash) {
 		if (self.closed) {
@@ -593,9 +593,7 @@ public class TLSRecordCipher {
 		}
 		MemoryRange<u8> header = buffer.sliceTo(TLS_RECORD_HEADER_BYTES);
 		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
-		header[0] = u8(TLSContentType.ApplicationData);
-		Bytes.writeU16BE(header, 1, TLS_LEGACY_VERSION);
-		Bytes.writeU16BE(header, 3, u16(ctLen));
+		header.write(0, TLSRecordHeader(u8(TLSContentType.ApplicationData), TLS_LEGACY_VERSION, u16(ctLen)));
 		sealed[length] = u8(contentType);
 		sealed.fillRange(0, length + 1, zeroPadBytes);
 		self.prepareNonce();

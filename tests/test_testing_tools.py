@@ -138,22 +138,21 @@ void main() {
 	Console.print(Expect.throws(() => { Expect.equalItems(takes, [1, 2]); }));
 	Console.print(Expect.throws(() => { Expect.equalItems(names, ["kick", "hat"], "drums"); }));
 }
-"""), ["assertion failed [equalItems]: expected equal items, got another item 1",
-       "assertion failed [equalItems]: expected 2 items, got 3 items",
-       "assertion failed [equalItems] (drums): expected equal items, got another item 1"])
+"""), ["assertion failed [equalItems] at Program.Program:8: expected equal items, got another item 1",
+       "assertion failed [equalItems] at Program.Program:9: expected 2 items, got 3 items",
+       "assertion failed [equalItems] at Program.Program:10 (drums): expected equal items, got another item 1"])
 
     # Today it says "expected equal values, got unequal values". A generic function can't make text of a value that it
-    # only knows to be equatable, and nothing tells a function where it was called. Both need a change to the language.
+    # only knows to be equatable, which needs a change to the language.
     @unittest.expectedFailure
-    def test_equal_shows_both_values_and_where_it_was_called(self):
+    def test_equal_shows_both_values(self):
         [said] = self.lines("""import Library.Testing.Expect;
 
 void main() {
 	Console.print(Expect.throws(() => { Expect.equal(i64(3), 4); }));
 }
 """)
-        self.assertRegex(said, r"expected 4, got 3")
-        self.assertIn("Program.btrc:4", said)
+        self.assertRegex(said, r"at Program:4: expected 4, got 3")
 
 
 class Measurements(Programs):
@@ -878,7 +877,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
+    PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
