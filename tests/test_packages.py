@@ -104,13 +104,13 @@ class Packages(Case):
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:6:{expected}"])
 
     def test_a_prelude_needs_no_import(self):
-        # The Gallery program calls `Math.max`, which the prelude package Library.Core declares.
+        # The prelude package Library.Core declares `Math`.
         workspace = self.workspace("Gallery")
+        workspace.main("Console.print(Math.exp(0.0));")
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["9"])
-        self.assertIn("int64_t Library__Core__Math__Math__max__1__i64__0(int64_t a, int64_t b) {\n",
-                      workspace.c("Library.Core.Math", instances=True))
+        self.assertEqual(workspace.output(result), ["1"])
+        self.assertIn("double Library__Core__Math__Math__exp(double x) {\n", workspace.c("Library.Core.Math"))
         # What a module declares itself, or imports by name, comes before the prelude's.
         own = "class Math {\n\tpublic static i64 max(i64 a, i64 b) {\n\t\treturn 7;\n\t}\n}\n\n"
         core = manifest("Library.Core", prelude=True, native=True)
@@ -205,6 +205,12 @@ class Packages(Case):
                 ("import Shapes.;", "1:15: error E0001: expected '{', found ';'")):
             workspace.main("Console.print(true);", before=f"{before}\n\n")
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+
+    def test_an_error_in_a_module_that_another_one_imports_is_reported_there(self):
+        workspace = self.workspace("Gallery")
+        workspace.add("Shapes", manifest("Shapes"), Lids="public i64 one( {\n\treturn 1;\n}\n")
+        workspace.main("Console.print(true);", before="import Shapes.Lids;\n\n")
+        self.assertEqual(workspace.build().diagnostics, ["../Shapes/Lids.btrc:1:17: error E0001: expected a parameter, found '{'"])
 
     def test_a_folder_with_a_package_file_of_its_own_is_another_package(self):
         workspace = self.workspace("Gallery")

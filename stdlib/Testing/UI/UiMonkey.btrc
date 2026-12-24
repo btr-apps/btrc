@@ -44,7 +44,7 @@ public struct ResizeSweepReport {
 			"view_rebuilds_after": JSONValue.Int(self.viewRebuildsAfter),
 			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 
@@ -68,7 +68,7 @@ public struct PlaybackReport {
 			"passed": JSONValue.Bool(self.passed),
 			"frames": JSONValue.Int(self.frames),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 
@@ -102,7 +102,7 @@ public struct MonkeyRunReport {
 			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
 			"actions": JSONValue.Array(self.actions.map((action) => JSONValue.Text(action))),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 

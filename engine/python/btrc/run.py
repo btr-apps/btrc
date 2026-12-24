@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, kept, packed, stamp_of, state_path, stdlib_files, tagged
+from .build import ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path, stdlib_files, tagged
 from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
@@ -63,12 +63,14 @@ class Run:
                 self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
-            self.target_name = self.target.name
+            self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
-                raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
+                raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
+            if self.inputs.processor and self.inputs.processor not in self.target.processors:
+                raise BuildError("E0004", f"target '{self.target.name}' has no processor '{self.inputs.processor}'")
             self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
@@ -131,7 +133,7 @@ class Run:
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
                 "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
-                "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule,
+                "bind entry": self.bind_entry_rule, "link flags": self.link_flags_rule,
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
                 "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
 
@@ -150,7 +152,7 @@ class Run:
                   [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
                    if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
-                     "store": str(self.store.root), "target": self.target_name}
+                     "store": str(self.store.root), "target": self.target_name, "processor": self.inputs.processor}
 
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
@@ -210,7 +212,7 @@ class Run:
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "bind entry", "libraries")
+                    if node[0] in ("bind entry", "libraries")
                     for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
@@ -229,7 +231,7 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         self.store.write(self.state, packed(record, (self.engine.graph, self.engine.stale())), replace=True)
         if not self.inputs.target:
-            self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
+            self.store.write(os.path.join(self.output, "default-target"), packed(self.target.name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
                          | {*self.roots})
@@ -282,19 +284,28 @@ class Run:
         base = Path(self.output) / kind / self.target_name
         return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
+    def fetched(self, root: str) -> bool:
+        """Whether a package came from a repository."""
+        return root.startswith(os.path.join(self.store.root, "packages", ""))
+
     def owned_root(self, path: str, kind: str) -> str | None:
         parent = os.path.dirname(path)
         return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
+        if self.owned_root(path, "bindings") is None:
+            return self.digests.get(path)
+        return (yield from self.bound(path)).get("digest")
+
+    def bound(self, path: str):
+        """What was made for the module of a binding, and nothing for another file."""
         if (owner := self.owned_root(path, "bindings")) is not None:
-            from . import bind_lazy
-            return (yield from bind_lazy.bind_file(self, owner, path))
-        return self.digests.get(path)
-        yield
+            [bindings] = yield [("bindings", owner)]
+            if path in bindings["entries"]:
+                return (yield [("bind entry", owner, *bindings["entries"][path])])[0]
+        return {}
 
     def bindings_rule(self, root: str):
-        """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
         return (yield from bind_gen.bindings(self, root))
 
@@ -302,18 +313,13 @@ class Run:
         from . import bind_gen
         return (yield from bind_gen.bind_entry(self, root, host, entry_json))
 
-    def bind_inc_rule(self, owner: str, path: str):
-        from . import bind_lazy
-        return (yield from bind_lazy.bind_inc(self, owner, path))
-
     def libraries_rule(self, *asked):
         from . import libraries
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
 
     def link_flags_rule(self):
-        """Deduplicated linker flags across eager and reachable lazy bindings."""
-        from . import bind_lazy
-        return (yield from bind_lazy.link_flags(self))
+        from . import bind_gen
+        return (yield from bind_gen.link_flags(self))
 
     def files(self, root: str):
         return self.listing.get(root, [])
@@ -358,7 +364,7 @@ class Run:
                 modules[path], names[name], owner[path] = name, path, index
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
-            for gpath, gname in binfo["modules"]:
+            for gpath, (gname, *_) in binfo["entries"].items():
                 generated.append(gpath)
                 if gname in names and owner[names[gname]] == index and names[gname] not in generated:
                     comp_name = f"{gname}.Bindings"
@@ -457,10 +463,10 @@ class Run:
             return made if made and made.get("diagnostics") else None
         inc_dirs, inc_digs, headers = (), (), ()
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
-            [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
+            inc_dirs, inc_digs, headers = (yield from self.bound(source[1])).get("local_inc") or ((), (), ())
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        [tools] = yield ([("toolchain",)] if self.target.foreign else Peek([("toolchain",)]))
-        if self.target.foreign and not tools.get("ok", True):
+        [tools] = yield ([("toolchain",)] if self.foreign else Peek([("toolchain",)]))
+        if self.foreign and not tools.get("ok", True):
             return {"path": made["path"], "cross": tools["why"] or "it can't"}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,
@@ -471,8 +477,8 @@ class Run:
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
                                [each.replace(owner, ".") for each in inc_dirs], inc_digs), process=True, reads=reads)
-        tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        out = os.path.join(self.output, directory, tag, f"{made['label'].split()[0]}.o")
+        name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
+        out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)
         return {"digest": digest(output), "path": out}
 
@@ -493,8 +499,8 @@ class Run:
                            key("link", self.identity, self.target_name, compiler, [f["digest"] for f in objects],
                                self.link_flags, flags, more["flags"], more["digests"], archive, file), process=True,
                            reads={path: self.stamps.get(path) for path in more["files"]})
-        out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        location = os.path.join(self.output, "lib" if library else "bin", out_tag, file)
+        kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
+        location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
         return location, more["beside"]
 

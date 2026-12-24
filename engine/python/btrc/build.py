@@ -56,9 +56,10 @@ class Result:
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str, target: str = "", profile: str = "", check_only: bool = False):
-        self.package, self.language, self.roots, self.target, self.profile, self.check_only = (
-            package, language, (package,), target, profile, check_only)
+    def __init__(self, package: str, language: str, target: str = "", profile: str = "", check_only: bool = False,
+                 processor: str = ""):
+        self.package, self.language, self.roots, self.target, self.profile, self.check_only, self.processor = (
+            package, language, (package,), target, profile, check_only, processor)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
                       if p != os.path.join(language, "schema.btrd"))
@@ -98,20 +99,20 @@ class Inputs:
 
 
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
-          profile: str = "", check_only: bool = False) -> Result:
+          profile: str = "", check_only: bool = False, processor: str = "") -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     lock = None
     try:
         while True:
-            resolved = target or kept(os.path.join(package, "build", "default-target"))[0]
-            last = kept(state_path(package, resolved, profile))[0] if resolved and not check_only else None
-            inputs = Inputs(package, language, target, profile, check_only)
+            named = target or kept(os.path.join(package, "build", "default-target"))[0]
+            last = kept(state_path(package, joined(named, processor), profile))[0] if named and not check_only else None
+            inputs = Inputs(package, language, target, profile, check_only, processor)
             # The extension of a package's source files comes from the language, which this module doesn't
             # read: the last build recorded it, and a build that has work to do reads it again.
             if last is not None:
                 inputs.find(last["suffixes"], last["roots"])
-                if unchanged(last, inputs, store, resolved, profile):
+                if unchanged(last, inputs, store, joined(named, processor), profile):
                     steps = [Step(stage, name, False) for stage, name in last["steps"]]
                     return Result(steps, last["diagnostics"], last["executable"], 0, 0,
                                   time.perf_counter() - started, outputs=last["outputs_list"], why=last["why"])
@@ -197,6 +198,11 @@ def tagged(*parts: str) -> str:
     return ".".join(filter(None, parts))
 
 
+def joined(*parts: str) -> str:
+    """The name of the folders with what a build made for this target, processor and profile."""
+    return "-".join(filter(None, parts))
+
+
 def state_path(package: str, target: str = "", profile: str = "") -> str:
     return os.path.join(package, "build", tagged("state", target, profile))
 
@@ -279,3 +285,10 @@ def resolve_cc() -> str | None:
     if os.sep in custom:
         return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
     return executable_on_path(custom)
+
+
+if __name__ == "__main__":  # `tool` in tools.py builds with this: it prints where the program is, or what is wrong
+    result = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, profile="release")
+    print(result.executable or "")
+    print("\n".join(result.diagnostics) or result.why, file=sys.stderr)
+    sys.exit(result.executable is None or bool(result.diagnostics))

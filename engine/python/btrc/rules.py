@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
@@ -40,7 +40,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         checker.lasting = taken.lasting(declaration)
     elements.change(checker, declaration)
     elements.read_in_place(checker, declaration)
-    if checker.table.native:  # only these packages can name a cell
+    if checker.has_places:
         elements.check_copied(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
@@ -51,6 +51,8 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 p.takes == "Function" for p in st.parameters):
             raise CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read")
     function = within(declaration, lambda parameter: parameter.has("body"))
+    if checker.has_workgroup:
+        workgroups.check(checker.types, function, declaration)
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
         if declared is not None and declared.feature.kind == checker.language.top:
@@ -63,7 +65,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                                "constants, or structs and arrays of them")
                     try:
                         constant(value, message=message, types=checker.types, allow_ctor=True,
-                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
+                                 req_cat=layout.static_init_cat(checker.language, checker.target),
                                  target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError:
@@ -165,16 +167,17 @@ def check_exhaustive(checker: Checker, body) -> None:
             if following is not None and not steps(arm):
                 leave = next(each.label for each in checker.language.features if (exits := each.annotation("exits"))
                              and "loop" not in exits.words())
-                raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into the "
-                                 f"next one: list its value with the next one's, or write '{leave}'")
+                raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into "
+                                 f"the next one: list its value with the next one's, or write '{leave}'")
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
                 continue
-            for label in [label for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
-                          and parameter.takes == "code" for label in (value if isinstance(value, list) else [value])] or [arm]:
+            labels = [value for parameter, value in zip(arm.feature.parameters, arm.values)
+                      if parameter.has("matches") and parameter.takes == "code"]
+            for label in [each for value in labels for each in (value if isinstance(value, list) else [value])] or [arm]:
                 if variants is not None:
                     vparam = marked(label, "memberOf")
                     if vparam is None:
@@ -374,12 +377,13 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = constant_rules.static_init_cat(language, checker.target)
+    static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
+            layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
+                if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))

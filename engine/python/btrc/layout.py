@@ -2,6 +2,8 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+import functools
+
 from . import releases
 from .inference import Core
 from .interface import renumber
@@ -301,10 +303,13 @@ def check_packed(checker, word: Word) -> None:
     types, owner = checker.types, checker.types[checker.owner]
     around = checker.language.by_name.get(owner.shape.get("layout"))
     needed = {category for needs, *_ in around.derives for category in needs} if around else set()
-    for type, name, _ in packed(types, checker.owner) if needed else ():
+    parts = packed(types, checker.owner) if needed else []
+    if parts and len(parts) > (most := around.annotation("derives").number("maxFields") or len(parts)):
+        raise CheckError(word, "E0103", f"'{around.label}' is for at most {most} fields, not {len(parts)}")
+    for type, name, _ in parts:
         if not needed <= types[type].categories:
-            raise CheckError(word, "E0103", f"'{around.label}' is for numbers, arrays of them and structs that have it "
-                                            f"too, and '{name}' is {types[type].word}")
+            raise CheckError(word, "E0103", f"'{around.label}' is for {around.annotation('derives').named['fields']}, "
+                                            f"and '{name}' is {types[type].word}")
 
 
 def projected(types, core: Core) -> Core | None:
@@ -319,13 +324,45 @@ def projected(types, core: Core) -> Core | None:
     return None
 
 
-def static_field(types, node: Core) -> list | None:
-    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+@functools.cache
+def static_init_cat(language: Language, target=None) -> str | None:
+    """Category required by mutable static member variables (for example `staticInit`), if supported."""
+    kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
+    for each in language.features:
+        value = next((p for p in each.parameters if p.takes == "value"), None)
+        if value is not None and not each.effects and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
+                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
+            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
+            return None if missing else each.generics.get(value.kind)
+    return None
+
+
+def check_static(type: UserType, word: Word, name: str) -> None:
+    """A static field is one value for the whole program, so its class has no type parameters (`E0118`)."""
+    if type.shape["generics"]:
+        raise CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type "
+                                        f"parameters: put it in a class without them")
+
+
+def static_name(types, node: Core) -> tuple:
+    """The type that a node reads a member of on its name, and the name of the member, if it does so."""
     parameters = node.feature.parameters
     name = next((value.text for each, value in zip(parameters, node.values)
-                 if each.takes == "Field" and isinstance(value, Word)), None)
-    owner = name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
+                 if each.takes == "Field" and isinstance(value, Word)), "")
+    return name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"),
+                         None), name
+
+
+def static_field(types, node: Core) -> list | None:
+    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+    owner, name = static_name(types, node)
     return owner.static_fields.get(name) if isinstance(owner, UserType) else None
+
+
+def made_field(types, node: Core) -> bool:
+    """Whether a node reads a static field that is made at its first use, because its type is no data."""
+    named = static_field(types, node)
+    return named is not None and not named[2] and static_init_cat(types.language) not in types[named[0]].categories
 
 
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
@@ -340,7 +377,7 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if named[2] or checker.types[named[0]].reference_counted:  # one that has references could end in another thread
+        if named[2] or checker.types[named[0]].reference_counted or made_field(checker.types, target):
             name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
             raise CheckError(target.word, "E0108", f"'{name.text}' is " + (
                 "a constant, so it can't be assigned" if named[2] else

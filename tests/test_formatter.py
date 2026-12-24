@@ -123,6 +123,14 @@ class FormatterTests(unittest.TestCase):
                 self.assertEqual(formatter.format_source(expected, self.loaded), expected + "\n")
                 self.assertEqual(ast_of(source, self.loaded), ast_of(expected, self.loaded))
 
+    def test_a_bracket_before_the_end_of_an_optional_part_adds_no_space(self):
+        """The pattern has `z] ]])`, whose space only keeps the two brackets apart."""
+        for start in ("@gpu(compute)", "@gpu(compute, workgroup = [8, 8, 1])"):
+            source = f"{start} public void clear(ReadWriteBuffer<f32> values) {{}}\n"
+            with self.subTest(start=start):
+                self.assertEqual(formatter.format_source(source, self.loaded), source)
+                self.assertEqual(formatter.format_source(source.replace(") public", " ) public"), self.loaded), source)
+
     def test_invalid_syntax_raises_format_error(self):
         with self.assertRaises(formatter.FormatError):
             formatter.format_source("public i64 broken( {", self.loaded)
