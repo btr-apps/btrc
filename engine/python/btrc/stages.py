@@ -362,7 +362,7 @@ class Stages(Run):
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
-        if variables:
+        if variables and interface.get("kind") != "Variable":  # a constant has no index to prove
             cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
             variables = {word: ({**info, "const_value": val} if val is not None else info)
                          for (word, info), val in zip(variables.items(), cvals)}
