@@ -1,6 +1,6 @@
 //! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
 
-import Library.Core.Bytes.{Ascii, Bytes};
+import Library.Core.Bytes.{Ascii, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Net.HttpReader;
 import Library.Net.HttpStatus;
@@ -333,7 +333,7 @@ public class HttpCodec {
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
 	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
 		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
-		ByteBuffer out = ByteBuffer(body.length + 32);
+		ByteWriter out = ByteWriter(body.length + 32);
 		i64 offset = 0;
 		while (offset < body.length) {
 			i64 rem = body.length - offset;
@@ -373,7 +373,7 @@ public class HttpCodec {
 				throw FormatError(f"the caller's Content-Length isn't the {body.length} bytes of the HTTP body");
 			}
 		}
-		ByteBuffer out = ByteBuffer(startLine.length + body.length + 128);
+		ByteWriter out = ByteWriter(startLine.length + body.length + 128);
 		out.writeString(startLine);
 		out.writeString("\r\n");
 		for entry in headers.entries() {

@@ -6,6 +6,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 
 from . import flow_analysis, layout, releases
 from .inference import Core
+from .flow_analysis import marked
 from .loader import HELPER
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
@@ -183,13 +184,13 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         return text, value.precedence, value.operator
 
     if core.feature.callable in ("reference", "bound"):
-        promises = releases.called(core).get("promises", ())
-        asked = writer.types[core.closure.get("given", core.type)].forbids
-        extra = dict(zip(("before", "after"),
-                         hooks(writer, lambda each: each.name in promises or {*each.forbids} <= asked).values()))
+        # A function raises the depth itself for what it promises, except an @inline one.
+        function, asked = releases.called(core), writer.types[core.closure.get("given", core.type)].forbids
+        extra = dict(zip(("before", "after"), hooks(writer, lambda each: (
+            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()))
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
-    body_core = next(v for p, v in zip(core.feature.parameters, core.values) if p.has("body"))
+    body_core = marked(core, "body")
     param_cores = next(v for p, v in zip(core.feature.parameters, core.values) if not p.has("body"))
     param_locals: list[Local] = core.closure["param_locals"]
     r_type = core.closure["return_type"]

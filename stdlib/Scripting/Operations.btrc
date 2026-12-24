@@ -1,6 +1,6 @@
 //! Operations: what the instructions of a script do that takes more than numbers and the values in one table.
 
-import Library.Scripting.{Code, Error, Heap, Layouts, Limits, Natives, Permissions, Program, Slot, Usage, Value};
+import Library.Scripting.{Code, Error, Heap, Layouts, Limits, Natives, OpcodeTable, Permissions, Program, Slot, Usage, Value};
 
 /// Operations on slots, whose memory and work count against the script's limits.
 ///
@@ -10,7 +10,10 @@ class ScriptOperations {
 	ScriptHeap heap;
 	EngineUsage usage;
 	ScriptPermissions permissions;
-	ScriptNatives natives = ScriptNatives();
+	ScriptNatives natives;
+
+	/// Where `print` adds its lines.
+	ScriptOutput output;
 
 	/// Values that operations are making.
 	Vector<Slot> pinned = [];
@@ -25,6 +28,8 @@ class ScriptOperations {
 		self.heap = heap;
 		self.usage = usage;
 		self.permissions = permissions;
+		self.natives = heap.natives;
+		self.output = ScriptOutput(usage);
 	}
 
 	/// Starts a run inside an operation, which keeps what it has.
@@ -204,7 +209,7 @@ class ScriptOperations {
 		if (x.kind == SlotKind.Text) {
 			return self.heap.textOf(x) == self.heap.textOf(y);
 		}
-		return x.bits == y.bits;
+		return x.kind == SlotKind.Closure ? self.heap.function(x).number == self.heap.function(y).number : x.bits == y.bits;
 	}
 
 	private bool equalInside(Slot x, Slot y, i64 depth, FormatBudget budget) {
@@ -255,6 +260,67 @@ class ScriptOperations {
 		string right = self.heap.textOf(y);
 		self.usage.workOnText(Math.min(left.length, right.length));
 		return orEqual ? left <= right : left < right;
+	}
+
+	/// Whether a comparison of `x` and `y` holds, or whether the jump that it is a part of has to jump. `said` is the operator in
+	/// the script.
+	bool holds(Code code, ScriptOpcode said, Slot x, Slot y) {
+		bool isSwapped = said == ScriptOpcode.Gt || said == ScriptOpcode.Ge;
+		bool holds = false;
+		switch (code.op) {
+			case CodeOp.Equal:
+				holds = self.equal(x, y);
+			case CodeOp.NotEqual:
+				holds = !self.equal(x, y);
+			case CodeOp.Less:
+				holds = self.isOrdered(x, y, false, isSwapped);
+			case CodeOp.LessEqual:
+				holds = self.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpIfTrue:
+				holds = self.isTrue(x);
+			case CodeOp.JumpIfFalse:
+				holds = !self.isTrue(x);
+			case CodeOp.JumpIfLess:
+				holds = self.isOrdered(x, y, false, isSwapped);
+			case CodeOp.JumpUnlessLess:
+				holds = !self.isOrdered(x, y, false, isSwapped);
+			case CodeOp.JumpIfLessEqual:
+				holds = self.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpUnlessLessEqual:
+				holds = !self.isOrdered(x, y, true, isSwapped);
+			case CodeOp.JumpIfEqual:
+				holds = self.equal(x, y);
+			case CodeOp.JumpUnlessEqual:
+				holds = !self.equal(x, y);
+			case CodeOp.JumpIfEqualInt:
+				holds = self.equal(x, Slot.ofInt(code.short));
+			case CodeOp.JumpUnlessEqualInt:
+				holds = !self.equal(x, Slot.ofInt(code.short));
+			default:
+				holds = self.holdsForInt(code, said, x);
+		}
+		return holds;
+	}
+
+	/// Whether a jump that orders `x` and a number has to jump. The bytecode has `>=` as "not less" and `<=` as "not greater",
+	/// which isn't the same for a number that is none.
+	private bool holdsForInt(Code code, ScriptOpcode said, Slot x) {
+		bool jumpsIfNot = code.op == CodeOp.JumpUnlessLessInt || code.op == CodeOp.JumpUnlessGreaterInt;
+		Slot y = Slot.ofInt(code.short);
+		bool holds = false;
+		switch (said) {
+			case ScriptOpcode.Lt:
+				holds = self.isOrdered(x, y, false, false);
+			case ScriptOpcode.Le:
+				holds = self.isOrdered(x, y, true, false);
+				jumpsIfNot = !jumpsIfNot;
+			case ScriptOpcode.Gt:
+				holds = self.isOrdered(y, x, false, true);
+			default:
+				holds = self.isOrdered(y, x, true, true);
+				jumpsIfNot = !jumpsIfNot;
+		}
+		return holds != jumpsIfNot;
 	}
 
 	// Numbers.
@@ -373,7 +439,7 @@ class ScriptOperations {
 				if (key.bits < 0 || key.bits >= text.length) {
 					throw ScriptRuntimeError(f"string index {key.bits} out of range");
 				}
-				return self.heap.makePart(target, text.slice(key.bits, key.bits + 1));
+				return self.heap.byteText(text, key.bits);
 			default:
 				throw ScriptRuntimeError(f"cannot index value of type '{target.typeName}'");
 		}
@@ -418,7 +484,7 @@ class ScriptOperations {
 
 	void setIndex(Slot target, Slot key, Slot value) {
 		if (!self.permissions.allowMutation) {
-			throw ScriptSandboxError("index assignment is disallowed in read-only sandbox", self.usage.line);
+			throw ScriptSandboxError("index assignment is disallowed in read-only sandbox", self.usage.counts.line);
 		}
 		if (target.kind == SlotKind.List) {
 			if (key.kind != SlotKind.Int) {
@@ -540,13 +606,6 @@ class ScriptOperations {
 			self.heap.values[at + i] = registers[first + i * 2 + 1];
 		}
 		return made;
-	}
-
-	/// Calls the native function `callee` with the `count` values in the registers from `first` on.
-	Slot callNative(Slot callee, MemoryRange<Slot> registers, i64 first, i64 count) {
-		NativeFunction function = self.natives.get(callee.bits);
-		self.usage.workOnText(function.name.length);
-		return self.natives.call(function, self, NativeArguments(registers, first, count));
 	}
 }
 

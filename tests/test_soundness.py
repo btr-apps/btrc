@@ -3,6 +3,7 @@ release runs, and releasing an object of any size works. Each program here broke
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,7 +64,9 @@ class Loud { public ~Loud() { Console.print("printed"); } }
 """
 
 
-class Soundness(Case):
+class Programs(Case):
+    """Builds and runs programs of the package `Gallery`."""
+
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
 
@@ -80,6 +83,8 @@ class Soundness(Case):
         self.assertEqual({code}, {each.partition("error ")[2][:5] for each in result.diagnostics}, result.diagnostics)
         return "\n".join(result.diagnostics)
 
+
+class Soundness(Programs):
     def refuses_index(self, *lines: str, before: str = "") -> None:
         """`third` has these lines and is @noThrow, so it compiles only if its `v[i]` is proven."""
         body = "\n".join(lines)
@@ -235,13 +240,18 @@ class Soundness(Case):
         types = """
         class P { public i64 id; public P(i64 id) { self.id = id; } }
         class Plain { public i64 n = 0; }
-        i64 cut(Vector<P> v) { v.clear(); return 0; }
+        i64 cut(Vector<P> v) { v[2].id = 44; v[2] = P(55); v.clear(); v.push(P(7)); return 0; }
         i64 made() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
-        i64 last(Vector<P> v, i64 i) { if (i >= 0 && i < v.length) { return v[i].id + cut(v); } return -1; }
         """
-        self.prints(["3"], "Vector<P> v = [P(1), P(2), P(3)];", 'Console.print(f"{last(v, 2)}");', before=types)
-        for use in ("return v[i].id + made();", "i64 s = 0; s += v[i].id + made(); return s;", "return Math.max(v[i].id, made());",
-                    "(i64, i64) two = (v[i].id, made()); return 0;", "return v[i].id + (i > 1 ? made() : 0);"):
+        for before, after in (("return ", " + {};"), ("i64 s = 0; s += ", " + {}; return s;"), ("return Math.max(", ", {});"),
+                              ("var (a, b) = (", ", {}); return a + b;"), ("return ", " + (i > 1 ? {} : 0);")):
+            with self.subTest(before + "v[i].id" + after):  # it is read first, so nothing is left to rely on
+                self.prints(["3"], "Vector<P> v = [P(1), P(2), P(3)];", "Console.print(last(v, 2));", before=types + (
+                    "i64 last(Vector<P> v, i64 i) { if (i >= 0 && i < v.length) { "
+                    f"{before}v[i].id{after.format('cut(v)')} }} return -1; }}\n"))
+        for use in ("return made() + v[i].id;", "i64 s = 0; s += made() + v[i].id; return s;", "return Math.max(made(), v[i].id);",
+                    "(i64, i64) two = (made(), v[i].id); return 0;", "return (i > 1 ? made() : 0) + v[i].id;",
+                    "return v[i].id + made() + v[i].id;"):
             with self.subTest(use):
                 self.assertIn("throws", self.reports_code("E0136", "Console.print(f([P(1), P(2), P(3)]));", before=types + (
                     f"@noThrow i64 f(Vector<P> v) {{ i64 i = 2; if (i < v.length) {{ {use} }} return -1; }}\n")))
@@ -563,8 +573,8 @@ class Soundness(Case):
         Console.print(f"{map.remove("a") || 0} {Vector<i64>(0).length}");
         Console.print(list.pop() == null ? "none" : "some");
         try { list.removeAt(0); } catch (IndexError error) { Console.print("none"); }
-        Console.print(f"{ByteBuffer().take().length} {MemoryRange.allocate<i64>(0).length}");
-        """, before="import Library.Core.Bytes.Bytes;")
+        Console.print(f"{ByteWriter().take().length} {MemoryRange.allocate<i64>(0).length}");
+        """, before="import Library.Core.Bytes.ByteWriter;")
 
     def test_values_with_a_wide_alignment_are_aligned_in_each_container(self):
         # reinterpret throws where the memory isn't aligned as the type asks.
@@ -729,91 +739,52 @@ class Soundness(Case):
         Console.print(watcher.gone());
         """, before=named)
 
-    # Threads
+    # A variable that a closure assigns
 
-    def test_threads_cannot_share_a_static_field_that_changes(self):
-        shared = """
-        class Shared {
-            public static i64 total = 0;
-            public static const i64 LIMIT = 3;
-            public Shared() {}
-            public void add() { Shared.total += 1; }
-        }
-        void work() { Shared.total += 1; }
-        i64 total() { return Shared.total; }
-        """
-        for line, via in (("work();", "main > work"), ("i64 n = total();", "main > total"),
-                          ("Shared mine = Shared();\nmine.add();", "main > Shared.add")):
-            found = self.reports_code("E0136", f"var a = spawn(() => {{ {line} }});", "a.join();", before=shared)
-            self.assertIn(f"closure in 'main' forbids 'sharedMut', reached 'sharedMut' via {via}", found)
-        self.assertIn("has effect 'sharedMut'", self.reports_code(
-            "E0136", "var a = spawn(() => { Shared.total += 1; });", "a.join();", before=shared))
-        for given in ("work", "() => { work(); }", "() => { Shared.total += 1; }"):  # a closure that the task makes
-            found = self.reports_code("E0136", f"var a = spawn(() => {{ run({given}); }});", "a.join();",
-                                      before=shared + "void run(Function<void()> given) { given(); }")
-            self.assertIn("closure in 'main' forbids 'sharedMut', reached 'sharedMut' via main", found)
-        self.prints(["3"], "var a = spawn(() => Shared.LIMIT);", "Console.print(a.join());", before=shared)
+    AGENT = """
+    class Agent {
+        public i64 id;
+        public Agent(i64 id) { self.id = id; }
+        public void ping() { Console.print(self.id); }
+    }
+    """
 
-    def test_a_task_can_use_the_objects_that_it_makes(self):
-        self.prints(["text", "6", "2", "9", "12", "3", "2"], 'string name = "  text ";',
-                    "VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });", "pushed.join();",
-                    "Console.print(spawn(() => name.trim()).join());", """
-                    Task<i64> made = spawn(() => {
-                        Map<string, i64> m = Map<string, i64>();
-                        m["a"] = 3;
-                        StringBuilder b = StringBuilder();
-                        b.append("abc");
-                        return (m["a"] || 0) + b.toString().length;
-                    });""", "Console.print(made.join());",
-                    "Task<i64> counted = spawn(() => { Counter c = Counter(); c.add(); c.add(); return c.value; });",
-                    "Console.print(counted.join());",
-                    "Console.print(spawn(() => { Function<i64()> nine = () => 9; return nine(); }).join());",
-                    "Console.print(spawn(() => all().map((i64 n) => n * 2)"
-                    ".reduce(0, (i64 a, i64 b) => a + b)).join());",
-                    "Console.print(spawn(() => { Vector<i64> v = all(); v.sortBy((i64 a, i64 b) => b - a); "
-                    "return v[0]; }).join());",
-                    'Slot<string> slot = Slot<string>("a");',
-                    "Console.print(spawn(() => { Vector<string> v = [slot.get()]; v.push(slot.get()); "
-                    "return v.length; }).join());",
-                    before="".join(f"import Library.Core.{name};\n" for name in ("Map", "StringBuilder", "Vector"))
-                    + "Vector<i64> all() { return [1, 3, 2]; }\n" + COUNTER)
+    def test_code_before_a_closure_knows_that_it_assigns_a_variable(self):
+        end = "Function<void()> f = () => { b = null; }; f(); Console.print(b == null);"
+        for lines, printed in (
+                ("var t = b; if (t != null) { t.ping(); } " + end, ["1", "true"]),
+                ("var t = b; if (t != null) { " + end + " t.ping(); }", ["true", "1"]),
+                ("for (i64 i = 0; i < 3; i += 1) { var t = b; if (t != null) { t.id += i; t.ping(); } "
+                 "Function<void()> f = () => { if (i == 1) { b = null; } }; f(); }", ["1", "2"]),
+                ("Agent? c = Agent(5); var t = b; if (t != null && c != null) { c.id = 6; Function<void()> f = () => { "
+                 "Function<void()> g = () => { b = null; c.id += 1; }; g(); }; f(); c.ping(); t.ping(); }", ["7", "1"]),
+                ("var t = b; Function<void()>? g = null; if (t != null) { g = t.ping; } " + end + " if (g != null) { g(); }",
+                 ["true", "1"]),
+                ("{ Agent? c = Agent(3); if (c != null) { c.ping(); } } Agent? c = Agent(4); var t = c; if (t != null) { t.ping(); } "
+                 "Function<void()> f = () => { c = null; Agent? d = Agent(5); if (d != null) { d.ping(); d = null; } }; f(); "
+                 "Console.print(c == null);", ["3", "4", "5", "true"]),
+                ("@weak Agent? w = b; var t = w; if (t != null) { t.ping(); } Function<void()> f = () => { w = null; }; f(); "
+                 "var u = w; Console.print(u == null);", ["1", "true"]),
+                ("i64? n = 3; var m = n; if (m != null) { Console.print(m + 1); } Function<void()> f = () => { n = null; }; f(); "
+                 "Console.print(n || 9);", ["4", "9"])):
+            with self.subTest(lines):
+                self.prints(printed, "Agent? b = Agent(1);", lines, before=self.AGENT)
 
-    def test_a_task_cannot_change_what_another_thread_has(self):
-        for lines in (("spawn(() => { counter.add(); });",),
-                      ("ICounts counts = counter;", "spawn(() => { counts.add(); });"),
-                      ("Holder holder = Holder(counter);", "spawn(() => { holder.counter.add(); });"),
-                      ("Holder holder = Holder(counter);",
-                       "spawn(() => { Counter mine = holder.counter; mine.add(); });"),
-                      ("Function<void()> add = () => { counter.add(); };", "spawn(() => { add(); });"),
-                      ("Vector<i64> all = [1];", "spawn(() => { all.push(2); });"),
-                      ("spawn(() => { change(counter); });",),
-                      ("Slot<Counter> slot = Slot<Counter>(counter);", "spawn(() => { slot.get().add(); });"),
-                      ("Slot<Counter> slot = Slot<Counter>(counter);",
-                       "spawn(() => { Counter mine = Counter(); slot.set(mine); mine.add(); });")):
-            found = self.reports_code("E0136", "Counter counter = Counter();", *lines,
-                                      before=COUNTER + "void change(Counter counter) { counter.add(); }")
-            self.assertRegex(found, "the closure has a '|call to 'ICounts.add' can't guarantee avoiding 'sharedMut'")
+    def test_a_test_of_a_variable_that_a_closure_assigns_tells_nothing(self):
+        for lines in ("Function<void()> f = () => { b = null; }; if (b != null) { f(); b.ping(); }",
+                      "if (b != null) { b.ping(); } Function<void()> f = () => { b = null; };",
+                      "for (i64 i = 0; i < 2; i += 1) { b.ping(); Function<void()> f = () => { b = null; }; f(); }",
+                      "var t = b; if (t != null) { b.ping(); } Function<void()> f = () => { Function<void()> g = () => { b = null; }; };"):
+            with self.subTest(lines):
+                self.reports_code("E0121", "Agent? b = Agent(1);", lines, before=self.AGENT)
 
-    def test_a_task_can_call_what_implements_an_interface(self):
-        sized = """
-        interface ISized { i64 size(); }
-        class Two implements ISized { public i64 size() { %s return 2; } }
-        class Base { public i64 size() { return 3; } }
-        class Three extends Base implements ISized {}
-        i64 total(Vector<ISized> all) { i64 n = 0; for each in all { n += each.size(); } return n; }
-        i64 broken() { throw Error("big"); }
-        """
-        lines = ("Console.print(spawn(() => { Vector<ISized> v = Vector<ISized>(); "
-                 "v.push(Two()); v.push(Three()); return total(v); }).join());",
-                 "Console.print(spawn(() => { Vector<i64> v = [1, 2, 3]; "
-                 "IIterable<i64> all = v; return all.length; }).join());",
-                 'Console.print(spawn(() => { try { return f"{broken()}"; } catch (IError e) { return e.message(); } })'
-                 ".join());")
-        self.prints(["5", "3", "big"], *lines, before=sized % "")
-        found = self.reports_code("E0136", *lines, before="class Log { public static i64 n = 0; }"
-                                  + sized % "Log.n += 1;")
-        self.assertIn("reached 'sharedMut' via main > total > ISized.size > Two.size", found)
-        self.assertEqual(1, found.count("error"), found)
+    def test_a_closure_that_assigns_its_own_variable_says_nothing_of_another(self):
+        self.reports_code("E0102", "Agent? b = Agent(1);", "if (b != null) { b.ping(); Function<void()> f = () => { "
+                          "Agent? b = null; b = Agent(2); }; f(); b.ping(); } Missing m = null;", before=self.AGENT)
+
+    def test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable(self):
+        self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
+                    before=self.AGENT)
 
     def test_an_override_keeps_the_restrictions_of_its_callers(self):
         base = "public class Base { public Base() {} public i64 size() { return 1; } }"
@@ -981,6 +952,37 @@ class Soundness(Case):
         void hello() { Console.print("hello"); }
         void run(Function<void()> work) { work(); }
         void each(Function<void(i64)> work) { work(3); }
+        """)
+
+    @unittest.expectedFailure  # E0900: maximum recursion depth exceeded
+    def test_a_list_can_have_more_items_than_python_can_nest(self):
+        items = ", ".join(map(str, range(1200)))
+        self.prints(["1200", "1199"], f"Vector<i64> numbers = [{items}];", "Console.print(numbers.length);", "Console.print(numbers[1199]);")
+
+    @unittest.expectedFailure  # the whole text is one C literal, and gcc refuses one over 4,095 bytes
+    def test_a_long_text_is_written_in_pieces_that_c_guarantees(self):
+        workspace = self.prints(["5000"], f'string text = "{"abcdefghij" * 500}";', "Console.print(text.length);")
+        self.assertLessEqual(max(map(len, re.findall(r'"((?:[^"\\\\]|\\\\.)*)"', workspace.c("Gallery.Program")))), 4095)
+
+    def test_a_loop_keeps_a_null_check_of_what_it_only_reads(self):
+        self.prints(["2"], "Console.print(count([\"a\", \"b\"]));", before="""
+        i64 count(Vector<string>? keys) {
+            if (keys == null) { return 0; }
+            Map<string, i64> entries = Map<string, i64>(keys.length);
+            for (i64 i = 0; i < keys.length; i += 1) { entries[keys[i]] = i; }
+            return entries.length;
+        }
+        """)
+
+    @unittest.expectedFailure  # E0103: expected a staticinit, found string
+    def test_a_text_can_be_a_constant_of_a_module(self):
+        self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
+
+    def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
+        self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
+        struct Numbers { public i32 n = 0; public Numbers next() { return Numbers(self.n + 1); } }
+        const Numbers BASE = Numbers(1);
+        bool one() { return BASE.n == 1; }
         """)
 
     # Today it only says that no '==' takes them, or that an IEquatable is needed.

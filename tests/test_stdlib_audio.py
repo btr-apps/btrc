@@ -90,6 +90,8 @@ class ParamSnap {
 	public i64 rev;
 	public i64 mirror;
 	public ParamSnap(i64 rev, i64 mirror) { self.rev = rev; self.mirror = mirror; }
+	/// The writer has a staged bank for itself until it publishes it.
+	@send public void fill(i64 rev) { self.rev = rev; self.mirror = rev * 3; }
 }
 
 void pushRange(MpscRing<i64> q, i64 start, i64 count) {
@@ -159,7 +161,7 @@ void main() {
 			while (slot == null) { slot = swStress.tryStage(); }
 			if (slot != null) {
 				ParamSnap? target = swStress.bank(slot);
-				if (target != null) { target.rev = r; target.mirror = r * 3; }
+				if (target != null) { target.fill(r); }
 				swStress.publish(slot);
 			}
 		}
@@ -197,7 +199,8 @@ void main() {
 
     def test_biquad_smoothing_and_automation_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
-import Library.Audio.DSP.Smoothing;
+import Library.Audio.DSP.SmoothParam;
+import Library.Core.Math.Curve;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -293,24 +296,20 @@ void main() {
 	Console.print(badSrRejected && mono && prev > 0.9999 && ramp[0] > 0.0 && ramp[47] == 1.0 && !linS.isSmoothing
 		&& Math.isFinite(f64(gStep)) && hiStart >= 19900.0 && hiMid > 19960.0 && midLinDone && midLinSnap);
 
-	// 4. ParamAutomation 1x512 vs 8x64 parity + encapsulated AutomationPoint + NaN/Inf rejection.
-	ParamAutomation lane = ParamAutomation(0.0);
-	bool rejNan = false; try { lane.addPoint(0, f32(Math.nan())); } catch (InvalidArgumentError e) { rejNan = true; }
-	bool rejInf = false; try { lane.addPoint(1, f32(Math.inf())); } catch (InvalidArgumentError e) { rejInf = true; }
-	lane.addPoint(0, 0.1, AutomationCurve.Linear);
-	lane.addPoint(128, 0.9, AutomationCurve.Exponential);
-	lane.addPoint(256, 0.2, AutomationCurve.SCurve);
-	lane.addPoint(384, 0.8, AutomationCurve.Step);
-	lane.addPoint(448, 0.5, AutomationCurve.Linear);
-	AutomationPoint? pt0 = lane.pointAt(0);
+	// 4. An automation lane as a Curve over sample numbers: 1x512 vs 8x64 parity, its points, NaN/Inf rejection.
+	bool rejNan = false; try { Curve.flat(0.0).with(CurvePoint(0.0, Math.nan())); } catch (InvalidArgumentError e) { rejNan = true; }
+	bool rejInf = false; try { Curve.flat(0.0).with(CurvePoint(1.0, Math.inf())); } catch (InvalidArgumentError e) { rejInf = true; }
+	Curve lane = Curve.flat(0.1).with(CurvePoint(448.0, 0.5)).with(CurvePoint(128.0, 0.9, CurveShape.Exponential))
+		.with(CurvePoint(384.0, 0.8, CurveShape.Step)).with(CurvePoint(256.0, 0.2, CurveShape.Eased));
+	CurvePoint pt0 = lane.points[0];
 	MemoryRange<f32> oneShot = MemoryRange.allocate<f32>(512);
-	lane.renderBlock(0, oneShot, 512);
+	lane.fill<f32>(0.0, 1.0, oneShot);
 	MemoryRange<f32> chunked = MemoryRange.allocate<f32>(512);
 	MemoryRange<f32> tmp = MemoryRange.allocate<f32>(64);
-	for (i64 blk = 0; blk < 8; blk += 1) { lane.renderBlock(blk * 64, tmp, 64); chunked.copyRange(blk * 64, tmp, 0, 64); }
+	for (i64 blk = 0; blk < 8; blk += 1) { lane.fill<f32>(f64(blk * 64), 1.0, tmp); chunked.copyRange(blk * 64, tmp, 0, 64); }
 	MemoryRange<f32> satOut = MemoryRange.allocate<f32>(4);
-	lane.renderBlock(I64_MAX - 1, satOut, 4);
-	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && pt0 != null && pt0.samplePos == 0 && pt0.value == 0.1;
+	lane.fill<f32>(f64(I64_MAX - 1), 1.0, satOut);
+	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && lane.length == 5 && pt0.x == 0.0 && pt0.y == 0.1;
 	for (i64 i = 0; i < 512; i += 1) { if (Math.f32ToBits(oneShot[i]) != Math.f32ToBits(chunked[i])) { autoExact = false; } }
 	Console.print(rejNan && rejInf && autoExact && oneShot[400] == 0.8 && Math.absFloat(f64(oneShot[64]) - 0.5) < 0.001);
 }
@@ -320,7 +319,12 @@ void main() {
     def test_composable_processors_effect_chain_and_signal_graph(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Error;
@@ -331,14 +335,14 @@ import Library.Core.Vector;
 // Custom user-defined IAudioProcessor proving SignalGraph & EffectChain are open to external DSP nodes.
 class CustomDcOffsetProcessor extends AudioProcessorBase {
 	public CustomDcOffsetProcessor(f32 offset = 0.0) {
-		super([ParamSpec(0, "dc_offset", "norm", -1.0, 1.0, 0.0, ParamTaper.Linear)]);
-		self.setParam(0, offset);
+		super([AudioParameter("dc_offset", "", ParameterRange(-1.0, 1.0, 0.0))]);
+		self.parameters[0] = offset;
 	}
 
 	@dsp public override void reset() {}
 
 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		f32 off = self.getParam(0);
+		f32 off = self.parameters[0];
 		i64 n = frames < left.length ? frames : left.length;
 		if (n > right.length) { n = right.length; }
 		for (i64 i = 0; i < n; i += 1) {
@@ -375,14 +379,14 @@ void main() {
 	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
 	LevelMeterProcessor meter = LevelMeterProcessor(200.0, 20.0, 500.0);
 
-	u64 hGain = chain.add(gain);
-	u64 hPan = chain.add(panner);
-	u64 hEq = chain.add(eq);
-	u64 hComp = chain.add(comp);
-	u64 hDelay = chain.add(delay);
-	u64 hShape = chain.add(shaper);
-	u64 hVerb = chain.add(verb);
-	u64 hMeter = chain.add(meter);
+	Handle<IAudioProcessor> hGain = chain.add(gain);
+	Handle<IAudioProcessor> hPan = chain.add(panner);
+	Handle<IAudioProcessor> hEq = chain.add(eq);
+	Handle<IAudioProcessor> hComp = chain.add(comp);
+	Handle<IAudioProcessor> hDelay = chain.add(delay);
+	Handle<IAudioProcessor> hShape = chain.add(shaper);
+	Handle<IAudioProcessor> hVerb = chain.add(verb);
+	Handle<IAudioProcessor> hMeter = chain.add(meter);
 	chain.prepare(48000.0, 512);
 
 	MemoryRange<f32> aL = MemoryRange.allocate<f32>(512); MemoryRange<f32> aR = MemoryRange.allocate<f32>(512);
@@ -407,7 +411,7 @@ void main() {
 		&& chain.remove(hPan) && !chain.contains(hPan) && chain[hPan] == null && chain.length == 7;
 	Console.print(parityOk && removeOk);
 
-	// 2. Standardized InvalidArgumentError contracts on DelayLine, CombFilter, AllPassDiffuser, ReverbTank, ParamSpec.
+	// 2. Standardized InvalidArgumentError contracts on DelayLine, CombFilter, AllPassDiffuser, ReverbTank, ParameterRange.
 	bool contractsOk = true;
 	try { DelayLine(0); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { CombFilter(-4); contractsOk = false; } catch (InvalidArgumentError e) {}
@@ -415,7 +419,7 @@ void main() {
 	try { ReverbTank(0.0); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { ReverbTank(Math.nan()); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { ReverbTank(48000.0, -1.0); contractsOk = false; } catch (InvalidArgumentError e) {}
-	try { ParamSpec(0, "bad", "dB", 10.0, 5.0, 7.0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { AudioParameter("bad", "dB", ParameterRange(10.0, 5.0, 7.0)); contractsOk = false; } catch (InvalidArgumentError e) {}
 	// High sample rate (768 kHz) ReverbTank & DelayProcessor work cleanly without hardcoded 48kHz assumptions.
 	ReverbTank hiTank = ReverbTank(768000.0, 0.5);
 	var (rvL, rvR) = hiTank.processSample(f32(Math.nan()), f32(Math.inf()), 0.5, 0.2, 10.0, 1.0);
@@ -443,15 +447,15 @@ void main() {
 	// 4. SignalGraph on HandleTable + pluggable IAudioProcessor (including custom user processor & node removal!).
 	SignalGraph g = SignalGraph(48000.0);
 	g.prepare(64);
-	u64 nOsc1 = g.addSineOsc(220.0, 0.4);
-	u64 nOsc2 = g.addSineOsc(330.0, 0.3);
-	u64 nTemp = g.addSineOsc(880.0, 0.2);
-	u64 nMix = g.addMixer(0.8);
+	Handle<SignalNode> nOsc1 = g.addSineOsc(220.0, 0.4);
+	Handle<SignalNode> nOsc2 = g.addSineOsc(330.0, 0.3);
+	Handle<SignalNode> nTemp = g.addSineOsc(880.0, 0.2);
+	Handle<SignalNode> nMix = g.addMixer(0.8);
 	WaveshaperProcessor gShape = WaveshaperProcessor(WaveshaperCurve.SoftTanh, 4.0);
-	u64 nFx = g.addProcessor(gShape);
+	Handle<SignalNode> nFx = g.addProcessor(gShape);
 	CustomDcOffsetProcessor customProc = CustomDcOffsetProcessor(0.05);
-	u64 nCustom = g.addProcessor(customProc);
-	u64 nOut = g.addOutput();
+	Handle<SignalNode> nCustom = g.addProcessor(customProc);
+	Handle<SignalNode> nOut = g.addOutput();
 	g.connect(nOsc1, nMix); g.connect(nOsc2, nMix); g.connect(nTemp, nMix);
 	g.connect(nMix, nFx); g.connect(nFx, nCustom); g.connect(nCustom, nOut);
 	bool removedTemp = g.removeNode(nTemp) && !g.hasNode(nTemp) && g.nodeCount == 6 && g.edgeCount == 5;
@@ -462,7 +466,7 @@ void main() {
 	g.prepare(64);
 	Console.print(removedTemp && staleConnRej && selfRej && cycRej);
 
-	Vector<u64> topo = g.topologicalOrder();
+	Vector<Handle<SignalNode>> topo = g.topologicalOrder();
 	u64 d1 = g.digest(); u64 d2 = g.digest();
 	gShape[WAVESHAPER_PARAM_DRIVE] = 6.0;
 	u64 d3 = g.digest();
@@ -486,11 +490,11 @@ void main() {
 	// dirty-graph guard outputs silence after un-prepared edits; NaN inputs are sanitized.
 	SignalGraph gRew = SignalGraph(48000.0);
 	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
-	u64 rwBuf = gRew.addBufferInput(rwInL, rwInR);
+	Handle<SignalNode> rwBuf = gRew.addBufferInput(rwInL, rwInR);
 	DelayProcessor rwDly = DelayProcessor(100.0);
 	rwDly[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly[DELAY_PARAM_FEEDBACK] = 0.0; rwDly[DELAY_PARAM_MIX] = 1.0;
-	u64 rwFx = gRew.addProcessor(rwDly);
-	u64 rwOut = gRew.addOutput();
+	Handle<SignalNode> rwFx = gRew.addProcessor(rwDly);
+	Handle<SignalNode> rwOut = gRew.addOutput();
 	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
 	gRew.prepare(32);
 	rwInL[0] = 1.0; rwInR[0] = 1.0;
@@ -524,7 +528,12 @@ void main() {
     def test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -537,11 +546,11 @@ class WeakProcProbe {
 void main() {
 	// Arbitrary user-defined bus hierarchy: Footsteps -> World -> Master, plus Music -> Master, Dialogue -> Master.
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 music = mixer.createBus("Music", master, 0.0);
-	u64 world = mixer.createBus("World", master, 0.0);
-	u64 footsteps = mixer.createBus("Footsteps", world, -6.0206);
-	u64 dialogue = mixer.createBus("Dialogue", master, 0.0);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> music = mixer.createBus("Music", master, 0.0);
+	Handle<AudioBus> world = mixer.createBus("World", master, 0.0);
+	Handle<AudioBus> footsteps = mixer.createBus("Footsteps", world, -6.0206);
+	Handle<AudioBus> dialogue = mixer.createBus("Dialogue", master, 0.0);
 	u64 d0 = mixer.digest();
 
 	bool cycleRej = false;
@@ -606,8 +615,8 @@ void main() {
 
 	// Parent fader isolation: changing `master` fader must not alter child `DynamicsProcessor` gain reduction.
 	AudioBusMixer isoMix = AudioBusMixer(48000.0, 64);
-	u64 isoMaster = isoMix.createBus("Master");
-	u64 isoChild = isoMix.createBus("Child", isoMaster, 0.0);
+	Handle<AudioBus> isoMaster = isoMix.createBus("Master");
+	Handle<AudioBus> isoChild = isoMix.createBus("Child", isoMaster, 0.0);
 	DynamicsProcessor childComp = DynamicsProcessor(-12.0, 4.0, 0.0, 50.0, 0.0, 0.0);
 	isoMix.addBusProcessor(isoChild, childComp);
 	MemoryRange<f32> loud = MemoryRange.allocate<f32>(64);
@@ -624,10 +633,10 @@ void main() {
 
 	// Post-child-summed sidechain trigger: parent submix `sub` triggers ducking on `bed` from child `vox` voices!
 	AudioBusMixer scMix = AudioBusMixer(768000.0, 32);
-	u64 scMaster = scMix.createBus("Master");
-	u64 scSub = scMix.createBus("Submix", scMaster, 0.0);
-	u64 scVox = scMix.createBus("Vox", scSub, 0.0);
-	u64 scBed = scMix.createBus("Bed", scMaster, 0.0);
+	Handle<AudioBus> scMaster = scMix.createBus("Master");
+	Handle<AudioBus> scSub = scMix.createBus("Submix", scMaster, 0.0);
+	Handle<AudioBus> scVox = scMix.createBus("Vox", scSub, 0.0);
+	Handle<AudioBus> scBed = scMix.createBus("Bed", scMaster, 0.0);
 	scMix.addDuckingRule(scSub, scBed, -12.0, 0.05, 0.5, 150.0);
 	MemoryRange<f32> scSig = MemoryRange.allocate<f32>(32);
 	scSig.fill(0.5);
@@ -646,11 +655,11 @@ void main() {
 
 	// Subtree height validation in setBusParent: joining depth-31 + height-32 (>= 64) throws StateError.
 	AudioBusMixer deepMix = AudioBusMixer(48000.0, 16);
-	u64 aHead = deepMix.createBus("A0");
-	u64 aTail = aHead;
+	Handle<AudioBus> aHead = deepMix.createBus("A0");
+	Handle<AudioBus> aTail = aHead;
 	for (i64 i = 1; i < 32; i += 1) { aTail = deepMix.createBus("A", aTail); }
-	u64 bHead = deepMix.createBus("B0");
-	u64 bTail = bHead;
+	Handle<AudioBus> bHead = deepMix.createBus("B0");
+	Handle<AudioBus> bTail = bHead;
 	for (i64 i = 1; i < 33; i += 1) { bTail = deepMix.createBus("B", bTail); }
 	bool joinDepthRejected = false;
 	try { deepMix.setBusParent(bHead, aTail); } catch (StateError e) { joinDepthRejected = true; }
@@ -667,9 +676,9 @@ void main() {
 	bool rmDropOk = false;
 	{
 		AudioBusMixer leakMix = AudioBusMixer(48000.0, 16);
-		u64 pBus = leakMix.createBus("P");
-		u64 cBus = leakMix.createBus("C", pBus);
-		u64 rmBus = leakMix.createBus("Rm", cBus);
+		Handle<AudioBus> pBus = leakMix.createBus("P");
+		Handle<AudioBus> cBus = leakMix.createBus("C", pBus);
+		Handle<AudioBus> rmBus = leakMix.createBus("Rm", cBus);
 		{
 			GainProcessor gp = GainProcessor(0.0);
 			GainProcessor gc = GainProcessor(0.0);
@@ -696,7 +705,8 @@ void main() {
         lines = _run_audio("""import Library.Audio.FlacCodec;
 import Library.Audio.Formats;
 import Library.Audio.WavCodec;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -739,8 +749,8 @@ void main() {
 	Console.print(ok2432);
 
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
-	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); CodecOps.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
-	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.writeU16LE(badCh, 22, u16(0));
+	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); Bytes.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
+	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); Bytes.writeU16LE(badCh, 22, u16(0));
 	Console.print(expectWavFail(badMagic) && expectWavFail(wav16.slice(0, 20)) && expectWavFail(hugeChunk) && expectWavFail(badCh));
 
 	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
@@ -762,10 +772,10 @@ void main() {
 	MemoryRange<i32> badPcm = MemoryRange.allocate<i32>(4); badPcm[0] = 40000;
 	bool rejPcmRange = false; try { FlacAudio(48000, 16, [badPcm]); } catch (InvalidArgumentError e) { rejPcmRange = true; }
 	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
-	u64 origPacked = CodecOps.readU64BE(dosBuf, 18);
-	CodecOps.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
+	u64 origPacked = Bytes.readU64BE(dosBuf, 18);
+	Bytes.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
 	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
-	CodecOps.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
+	Bytes.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
 	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(flac24Bytes.length); badCrc.copyFrom(flac24Bytes);
 	badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1] ^ u8(0xFF);
 	Console.print(rejPcmRange && expectFlacFail(dosBuf) && expectFlacFail(badSr) && expectFlacFail(badCrc));
@@ -778,6 +788,7 @@ void main() {
 import Library.Audio.MidiTables;
 import Library.Audio.Transport;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -788,7 +799,7 @@ void main() {
 	Vector<i64> vlqVals = [0, 1, 127, 128, 16383, 16384, 2097151, 2097152, 268435455];
 	bool vlqOk = true;
 	for v in vlqVals {
-		ByteBuffer bb = ByteBuffer(8);
+		ByteWriter bb = ByteWriter(8);
 		MidiFile.encodeVlq(v, bb);
 		MemoryRange<u8> raw = bb.toMemoryRange();
 		var (decoded, nextOff) = MidiFile.decodeVlq(raw, 0);
@@ -883,9 +894,14 @@ void main() {
     def test_realtime_dsp_effect_enforcement(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.SignalGraph;
-import Library.Audio.DSP.Smoothing;
+import Library.Audio.DSP.SmoothParam;
 import Library.Audio.Midi;
 import Library.Audio.MidiTables;
 import Library.Audio.Realtime.BlockPool;
@@ -943,8 +959,8 @@ void main() {
             ),
             (
                 "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Audio.DSP.BusMixer;\n"
-                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(u64(1), u64(2)); }\nvoid main() {}\n",
+                "import Library.Audio.DSP.BusMixer;\nimport Library.Core.Collections.Handle;\n"
+                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(Handle<AudioBus>(1), Handle<AudioBus>(2)); }\nvoid main() {}\n",
             ),
         )
         for label, src in bad_cases:

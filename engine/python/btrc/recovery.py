@@ -7,7 +7,7 @@ declaration with statement/item recovery or skip to the next top-level synchroni
 """
 
 from . import effects, jobs, symbol_table
-from .inference import Core
+from .flow_analysis import every, operands
 from .lexer import END, LexError, Tokens, lex, location
 from .loader import LITERAL, REPEAT, split
 from .parser import CODE, Grammar, ParseError, Parser
@@ -164,59 +164,46 @@ def collect_facts(loaded, checker: Checker, checked) -> dict:
     """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
     hovers, defs, local_decls = [], [], []
 
-    def walk(node) -> None:
-        if isinstance(node, list):
-            for each in node:
-                walk(each)
-            return
-        if not isinstance(node, Core) or node.values is None:
-            return
-        feat = node.feature
-        if node.type and (nt := effects.origin(node.word)) >= 0:
-            hovers.append((nt, loaded.spell(node.type), "", ""))
-        for param, val in zip(feat.parameters, node.values):
-            if isinstance(val, symbol_table.Local):
-                tok = val.token if param.has("declares") and val.token >= 0 else effects.origin(node.word)
-                if tok >= 0:
-                    ty = loaded.spell(val.type)
-                    hovers.append((tok, ty, val.text, f"{ty} {val.text}"))
-                    if val.module is not None:
-                        defs.append((tok, ("global", val.module, val.text, "")))
-                    elif val.token >= 0:
-                        defs.append((tok, ("local", val.token, val.text)))
-                    if param.has("declares"):
-                        local_decls.append((tok, val.text, ty, val.type))
-            elif param.takes == "Function" and isinstance(val, dict):
-                tok = effects.origin(node.word)
-                if tok >= 0:
-                    sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"])
-                    hovers.append((tok, sig, val["name"], sig))
-                    defs.append((tok, ("global", val["module"], val.get("declared_in", val["name"]), val["name"])))
-            elif param.takes == "Field" and isinstance(val, symbol_table.Word):
-                tok = effects.origin(val)
-                if tok >= 0:
-                    recv = None if param.has("declares") else next(
-                        (v for p, v in zip(feat.parameters, node.values)
-                         if p.takes == "value" and isinstance(v, Core) and v.type), None)
-                    tname = recv.type if recv is not None else (
-                        checker.table.owner or checker.owner or f"{checker.table.module}.{checker.table.own['name']}")
-                    ut = checker.types.get(tname) if tname else None
-                    if isinstance(ut, symbol_table.UserType) and val.text in ut.fields:
-                        ft = loaded.spell(ut.fields[val.text][0])
-                        hovers.append((tok, ft, val.text, f"{ft} {ut.word}.{val.text}"))
-                        defs.append((tok, ("global", ut.module, ut.word, val.text)))
-            elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
-                tok = effects.origin(val)
-                if tok >= 0:
-                    tname = node.types.get(param.of, val.text) if param.of else val.text
-                    ut = checker.types.get(split(tname)[0]) or checker.types.get(tname)
-                    if isinstance(ut, symbol_table.UserType):
-                        hovers.append((tok, loaded.spell(ut.name), ut.word, loaded.spell(ut.name)))
-                        defs.append((tok, ("global", ut.module, ut.word, "")))
-            elif isinstance(val, (list, Core)):
-                walk(val)
+    def add(token: int, type: str, name: str = "", detail: str = "", place: tuple = ()) -> None:
+        if token >= 0:
+            hovers.append((token, type, name, detail))
+            defs.extend([(token, place)] if place else ())
 
-    walk(checked)
+    for node in every(checked):
+        use = effects.origin(node.word)
+        if node.type:
+            add(use, loaded.spell(node.type))
+        for param, val in zip(node.feature.parameters, node.values):
+            if isinstance(val, symbol_table.Local):
+                token = val.token if param.has("declares") and val.token >= 0 else use
+                type = loaded.spell(val.type)
+                add(token, type, val.text, f"{type} {val.text}", ("global", val.module, val.text, "")
+                    if val.module is not None else ("local", val.token, val.text) if val.token >= 0 else ())
+                if token >= 0 and param.has("declares"):
+                    local_decls.append((token, val.text, type, val.type))
+            elif param.takes == "Function" and isinstance(val, dict):
+                sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"])
+                add(use, sig, val["name"], sig, ("global", val["module"], val.get("declared_in", val["name"]),
+                                                 val["name"]))
+            elif param.takes == "Field" and isinstance(val, symbol_table.Word):
+                recv = None if param.has("declares") else next(
+                    (v for p, v in operands(node) if p.takes == "value" and v.type), None)
+                owner = checker.types.get(recv.type if recv is not None else checker.table.owner or checker.owner
+                                          or f"{checker.table.module}.{checker.table.own['name']}")
+                if isinstance(owner, symbol_table.UserType) and val.text in owner.fields:
+                    type = loaded.spell(owner.fields[val.text][0])
+                    add(effects.origin(val), type, val.text, f"{type} {owner.word}.{val.text}",
+                        ("global", owner.module, owner.word, val.text))
+            elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
+                module, _, word = known[0].rpartition(".")
+                sig = f"@{word}" + (f" forbids {', '.join(map(effects.plain, known[1]))}" if known[1] else "")
+                add(effects.origin(val), sig, f"@{word}", sig, ("global", module, f"@{word}", ""))
+            elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
+                name = node.types.get(param.of, val.text) if param.of else val.text
+                named = checker.types.get(split(name)[0]) or checker.types.get(name)
+                if isinstance(named, symbol_table.UserType):
+                    add(effects.origin(val), loaded.spell(named.name), named.word, loaded.spell(named.name),
+                        ("global", named.module, named.word, ""))
     return {"hovers": hovers, "defs": defs, "locals": local_decls}
 
 

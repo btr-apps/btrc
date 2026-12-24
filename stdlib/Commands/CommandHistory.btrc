@@ -1,0 +1,160 @@
+//! CommandHistory: the steps that can be undone and redone.
+
+import Library.Core.Collections.Deque;
+
+/// Two functions that take one change back and make it again.
+struct UndoStep {
+	Function<void()> undo;
+	Function<void()> redo;
+
+	UndoStep(Function<void()> undo, Function<void()> redo) {
+		self.undo = undo;
+		self.redo = redo;
+	}
+}
+
+/// All that one command changed, which is undone at once.
+class UndoEntry {
+	/// The command's name, or nothing for a transaction.
+	string command;
+	string label;
+	Vector<UndoStep> steps = [];
+
+	UndoEntry(string command, string label) {
+		self.command = command;
+		self.label = label;
+	}
+
+	/// Takes back the steps after the first `kept`, the last one first. When one fails, those before it are still taken back.
+	/// Returns the first error.
+	IError? takeBack(i64 kept) {
+		IError? first = null;
+		while (self.steps.length > kept) {
+			UndoStep last = self.steps[self.steps.length - 1];
+			self.steps.pop();
+			try {
+				last.undo();
+			} catch (IError error) {
+				if (first == null) {
+					first = error;
+				}
+			}
+		}
+		return first;
+	}
+
+	/// Undoes every step, the last one first. When one fails, those that were undone are made again.
+	void undo() {
+		i64 left = self.steps.length;
+		try {
+			while (left > 0) {
+				self.steps[left - 1].undo();
+				left -= 1;
+			}
+		} catch (IError error) {
+			for (i64 i = left; i < self.steps.length; i += 1) {
+				self.steps[i].redo();
+			}
+			throw error;
+		}
+	}
+
+	/// Makes every step again. When one fails, those before it are undone.
+	void redo() {
+		i64 made = 0;
+		try {
+			while (made < self.steps.length) {
+				self.steps[made].redo();
+				made += 1;
+			}
+		} catch (IError error) {
+			for (i64 i = made - 1; i >= 0; i -= 1) {
+				self.steps[i].undo();
+			}
+			throw error;
+		}
+	}
+}
+
+/// What can be undone and what can be redone. An entry changes sides only after its functions have run, so one that throws
+/// stays where it is.
+class CommandHistory {
+	private Deque<UndoEntry> done = Deque<UndoEntry>();
+	private Vector<UndoEntry> undone = [];
+	/// Takes the place of `undone` when a new entry ends what could be redone.
+	private Vector<UndoEntry> spare = [];
+	private i64 limit;
+
+	/// Keeps the last `limit` entries.
+	CommandHistory(i64 limit) {
+		if (limit < 1) {
+			throw InvalidArgumentError("a history keeps one step or more");
+		}
+		self.limit = limit;
+	}
+
+	@inline @realtime @range(min = 0) i64 undoCount { get => self.done.length; }
+	@inline @realtime @range(min = 0) i64 redoCount { get => self.undone.length; }
+
+	UndoEntry? lastDone { get => self.done.peekBack(); }
+
+	UndoEntry? lastUndone { get => self.undone.isEmpty ? null : self.undone[self.undone.length - 1]; }
+
+	/// Makes the room for one more entry, so that `add` can't fail.
+	void reserve() {
+		self.done.reserve(self.done.length + 1);
+		if (!self.spare.isEmpty) {
+			self.spare = [];
+		}
+	}
+
+	/// Adds an entry, for which `reserve` has made the room. What could be redone is gone. It ends last, because that can run a
+	/// destructor of the program, which finds the history as it is now.
+	void add(UndoEntry entry) {
+		UndoEntry? oldest = null;
+		self.done.pushBack(entry);
+		if (self.done.length > self.limit) {
+			oldest = self.done.popFront();
+		}
+		Vector<UndoEntry> old = self.undone;
+		self.undone = self.spare;
+		self.spare = old;
+		old.clear();
+	}
+
+	bool undo() {
+		UndoEntry? last = self.lastDone;
+		if (last == null) {
+			return false;
+		}
+		if (self.undone.length == self.undone.capacity) {
+			self.undone.reserve(Math.max(8, self.undone.length * 2));
+		}
+		last.undo();
+		self.done.popBack();
+		self.undone.push(last);
+		return true;
+	}
+
+	bool redo() {
+		UndoEntry? last = self.lastUndone;
+		if (last == null) {
+			return false;
+		}
+		self.done.reserve(self.done.length + 1);
+		last.redo();
+		self.undone.pop();
+		self.done.pushBack(last);
+		return true;
+	}
+
+	/// Forgets everything.
+	void clear() {
+		Deque<UndoEntry> none = Deque<UndoEntry>();
+		Vector<UndoEntry> nothing = [];
+		Deque<UndoEntry> oldDone = self.done;
+		Vector<UndoEntry> oldUndone = self.undone;
+		self.done = none;
+		self.undone = nothing;
+	}
+}

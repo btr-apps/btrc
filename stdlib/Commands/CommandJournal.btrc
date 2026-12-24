@@ -1,0 +1,71 @@
+//! CommandJournal: which commands ran, in their order.
+
+import Library.Core.Data.JSON;
+import Library.Core.Pools.RingWindow;
+
+/// What an entry of the journal tells: a command ran, a step was undone or redone, or a command ran that ended what could be
+/// undone.
+public enum JournalKind : u8 { Run = 0, Undo = 1, Redo = 2, Destroy = 3 }
+
+/// One entry of the journal.
+public struct JournalEntry {
+	/// Counts from 1 and never starts again, so a gap shows what isn't kept any more.
+	public i64 number;
+	public JournalKind kind;
+	/// The command's name.
+	public string command;
+	/// Its arguments as JSON, with the names in their order.
+	public string arguments;
+
+	public JournalEntry(i64 number, JournalKind kind, string command, string arguments) {
+		self.number = number;
+		self.kind = kind;
+		self.command = command;
+		self.arguments = arguments;
+	}
+
+	@inline @noThrow static string label(JournalKind kind) {
+		switch (kind) {
+			case JournalKind.Run:
+				return "run";
+			case JournalKind.Undo:
+				return "undo";
+			case JournalKind.Redo:
+				return "redo";
+			case JournalKind.Destroy:
+				return "destroy";
+		}
+	}
+
+	public JSONValue toJSONValue() {
+		return JSONValue.Object({"number": JSONValue.Int(self.number), "kind": JSONValue.Text(JournalEntry.label(self.kind)), "command": JSONValue.Text(self.command), "arguments": JSONValue.Text(self.arguments)});
+	}
+}
+
+/// Which commands ran, in their order. It keeps the last ones, as many as `Commands` was told to.
+public class CommandJournal {
+	private RingWindow<JournalEntry> kept;
+
+	CommandJournal(i64 capacity) {
+		self.kept = RingWindow<JournalEntry>(capacity);
+	}
+
+	@inline @realtime @range(min = 0) public i64 length { get => self.kept.length; }
+
+	/// The entry at `index`, the oldest that is kept first.
+	public JournalEntry operator [](i64 index) {
+		return self.kept[index];
+	}
+
+	void add(JournalKind kind, string command, string arguments) {
+		self.kept.push(JournalEntry(self.kept.totalPushed + 1, kind, command, arguments));
+	}
+
+	public JSONValue toJSONValue() {
+		Vector<JSONValue> all = Vector<JSONValue>(self.kept.length);
+		for entry in self.kept {
+			all.push(entry.toJSONValue());
+		}
+		return JSONValue.Array(all);
+	}
+}

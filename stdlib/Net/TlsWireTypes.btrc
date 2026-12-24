@@ -1,6 +1,6 @@
 //! TlsWireTypes: binary cursor and decoded RFC 8446 handshake message structures.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 
@@ -30,7 +30,7 @@ class TlsCursor {
 
 	u16 readU16BE() {
 		self.requireRemaining(2);
-		u16 v = CodecOps.readU16BE(self.buf, self.pos);
+		u16 v = Bytes.readU16BE(self.buf, self.pos);
 		self.pos += 2;
 		return v;
 	}
@@ -46,7 +46,7 @@ class TlsCursor {
 
 	u32 readU32BE() {
 		self.requireRemaining(4);
-		u32 v = CodecOps.readU32BE(self.buf, self.pos);
+		u32 v = Bytes.readU32BE(self.buf, self.pos);
 		self.pos += 4;
 		return v;
 	}

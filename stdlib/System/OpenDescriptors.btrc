@@ -1,6 +1,6 @@
 //! The open descriptors of this program on Linux and Android.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteReader;
 import Library.Interop.Posix.Raw;
 import Library.System.RawDescriptors;
 
@@ -36,7 +36,7 @@ Vector<i32> inheritedDescriptors() {
 /// Adds those in `list` that a child would get. Each entry is a `linux_dirent64`: two numbers of 8 bytes, the length of the entry in
 /// 2, its kind in 1, and its name with a NUL, which here is the number of a descriptor, `.` or `..`.
 void addInherited(MemoryRange<u8> list, Vector<i32> found) {
-	BinaryReader reader = BinaryReader(list);
+	ByteReader reader = ByteReader(list);
 	i64 at = 0;
 	while (at < list.length) {
 		reader.seek(at + 16);

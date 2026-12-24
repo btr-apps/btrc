@@ -21,22 +21,12 @@ from test_stdlib_gpu_faults import library_with_headless_surfaces
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
 
 import Library.GPU.Device;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.Resources;
 
 public i64 openResources(GpuDevice dev) {
 \tGpuResourceTable table = dev.gpuImpl.resources;
-\treturn openIds(table.bufferIds) + openIds(table.textureIds) + openIds(table.samplerIds) + openIds(table.renderIds) + openIds(table.computeIds);
-}
-
-i64 openIds(IdSlots ids) {
-\ti64 count = 0;
-\tfor id in ids.open {
-\t\tif (id != 0) {
-\t\t\tcount += 1;
-\t\t}
-\t}
-\treturn count;
+\treturn table.bufferIds.length + table.textureIds.length + table.samplerIds.length + table.renderIds.length + table.computeIds.length;
 }
 """
 

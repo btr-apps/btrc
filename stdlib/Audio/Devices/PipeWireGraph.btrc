@@ -163,7 +163,7 @@ class PipeWireConnection {
 }
 
 /// A place where a node takes or gives the sound of one channel.
-class PipeWirePort {
+struct PipeWirePort {
 	u32 number;
 	u32 node;
 	i64 index;
@@ -181,7 +181,7 @@ class PipeWirePort {
 }
 
 /// A sound card's output or input, or a program that acts like one.
-class PipeWireNode {
+struct PipeWireNode {
 	u32 number;
 	string id;
 	string name;

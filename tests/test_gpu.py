@@ -199,6 +199,8 @@ inline void __syncthreads() {}
 #define OPERATORS(T, p) inline T __##p##add_rn(T a, T b) { return a + b; } \\
     inline T __##p##sub_rn(T a, T b) { return a - b; } inline T __##p##mul_rn(T a, T b) { return a * b; }
 OPERATORS(float, f) OPERATORS(double, d)
+#define WHOLE(T, t) inline T __float2##t##_rz(float x) { return (T)x; } inline T __double2##t##_rz(double x) { return (T)x; }
+WHOLE(int, int) WHOLE(unsigned, uint) WHOLE(long long, ll) WHOLE(unsigned long long, ull)
 struct __half {
     unsigned short raw;
     __half() = default;

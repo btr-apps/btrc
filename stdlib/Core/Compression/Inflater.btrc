@@ -1,6 +1,6 @@
 //! Inflater: reads Deflate (RFC 1951) and Zlib (RFC 1950) streams, all at once or a part at a time.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.Adler32;
 import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;
@@ -504,7 +504,7 @@ public class Inflater {
 	@inline private static void copy(MemoryRange<u8> out, i64 to, i64 end, MemoryRange<u8> source, i64 from, i64 count) {
 		i64 done = 0;
 		while (done < count && to + done <= end - INFLATE_WORD_BYTES && from + done <= source.length - INFLATE_WORD_BYTES) {
-			CodecOps.writeU64LE(out, to + done, CodecOps.readU64LE(source, from + done));
+			Bytes.writeU64LE(out, to + done, Bytes.readU64LE(source, from + done));
 			done += INFLATE_WORD_BYTES;
 		}
 		while (done < count) {
@@ -530,7 +530,7 @@ public class Inflater {
 		while (true) {
 			if (pos <= data.length - INFLATE_WORD_BYTES) {
 				// This fills all of `bits`, but only whole bytes count as taken: the rest comes again with the next word.
-				bits |= CodecOps.readU64LE(data, pos) << u64(ready);
+				bits |= Bytes.readU64LE(data, pos) << u64(ready);
 				pos += (63 - ready) >> 3;
 				ready |= 56;
 			} else if (ready < INFLATE_COPY_BITS) {
@@ -546,7 +546,7 @@ public class Inflater {
 			i64 before = to;
 			u32 run = runs[i64(bits) & (INFLATE_RUN_TABLE_SIZE - 1)];
 			while (run != 0 && ready >= INFLATE_RUN_BITS && to <= end - 4) {
-				CodecOps.writeU32LE(out, to, run);
+				Bytes.writeU32LE(out, to, run);
 				to += i64(run >> 28);
 				i64 used = i64((run >> 24) & 15);
 				bits >>= u64(used);
