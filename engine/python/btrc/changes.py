@@ -1,0 +1,194 @@
+"""What other code of the program can change, and where such code runs without being named.
+
+bounds.py keeps a proof about a field or a length until something can change it, and code_generator.py
+gives a function an object straight from its field until something can replace it there. Both ask here. A
+node changes everything, unless one of these rules says that it doesn't. tests/test_changes.py has a
+program against each.
+
+What never changes, whatever runs:
+- A number in a variable. Only its function assigns it. One that a closure shares, or that another
+  function gets the address of, isn't tracked.
+- A fixed field, which only its class's constructors assign, and they give `self` to nobody: fields.py.
+
+What runs no other code, so that everything stays as it is:
+- An operator, a comparison, a cast, and a read of a variable or a field: the target writes them, unless
+  they are given a type with a value and run its methods, as a hash does.
+- A getter that forbids allocation and gives a fixed field, or a number of a @native type: it reads fields.
+- An index of a @native type that is read, or written with a value that has no object: what it overwrites
+  ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
+- A function of a @native package's type that forbids allocation, has no effect and is given no object, such as
+  Math.min: it makes and reaches none, and such a package calls no library of the program's.
+- A function of the target without an effect, whose types have no objects: its template is all of it.
+- A structure or a case of an enum that is made from its parts.
+
+So all of these change everything, and a proof ends there:
+- A call of any other function, method, operator, getter, interface or function value. A function that is
+  given nothing, and that forbids every effect, can still call a library that runs a closure it has kept.
+- Where an object, a function value, a shared variable or a weak reference is made: the collector can
+  start there and run the destructor of any object. It starts nowhere else (btrc__make__).
+- The end of a statement, of an operand and of a condition that lets go of an object whose destructor the
+  program can have: a new one that nothing keeps, one in a variable of a block, one that is overwritten,
+  and one that the statement kept for a call, since the call can have taken it out of its field.
+- A default argument, and an earlier or later condition of a contract that calls something.
+- An error that is caught: all that the guarded code can have done has happened.
+
+An object with two names has one field: a proof ends where a field of its name is assigned in any object.
+Another thread changes no object that this one can read: @send refuses that, and what two threads do share
+is read by a call. A native library that runs a closure on its own thread has to keep to that by itself.
+"""
+
+from collections.abc import Iterator
+
+from . import layout, releases
+from .features import TYPE
+from .flow_analysis import declared, every, variable
+from .inference import Core
+from .loader import VALUE
+from .symbol_table import Local, Types, UserType, Word, value_parts
+
+
+def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None:
+    """Where a call has its function, the function, the object that it is a method of, and its arguments."""
+    pairs = [*zip(node.feature.parameters, node.values)]
+    index = next((i for i, (p, v) in enumerate(pairs) if releases.calls(p) and isinstance(v, dict)), None)
+    if index is None:
+        return None
+    given = [v for p, v in pairs if p.takes == "value" or p.takes == "Variable" and not p.has("declares")]
+    method = bool(node.values[index].get("object") and given)
+    return index, node.values[index], given[0] if method else None, next(
+        (v for p, v in pairs if p.takes == "Arguments"), given[method:])
+
+
+def owner(types: Types, fn: dict) -> UserType | None:
+    """The type that a function is a member of."""
+    name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
+    return types.generic.get(name) or types.get(name)
+
+
+def field(node: Core) -> tuple[Core | None, str]:
+    """The object that a node reads a field of, and the field's name."""
+    parameters = node.feature.parameters
+    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
+    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
+
+
+def runs_methods(types: Types, node: Core) -> bool:
+    """Whether an expression is given a type with a value and can run the type's methods: its result isn't
+    made of the type, and the value isn't a plain number."""
+    feature = node.feature
+    return feature.kind == VALUE and any(
+        each.takes == TYPE and each.of not in feature.result for each in feature.parameters) and any(
+        each.takes == "value" and (isinstance(type := types[value.type], UserType) or type.arguments or type.abstract)
+        for each, value in zip(feature.parameters, node.values))
+
+
+def runs_other_code(types: Types, node: Core) -> bool:
+    """Whether a node can run code of the program's that isn't in it, by the rules above."""
+    feature, language = node.feature, node.feature.language
+    makes = {*language.cell.effects} if language.cell else set()
+    if (feature.callable == "apply" or feature.default_argument or {*feature.effects} - {language.error_effect}
+            or feature.callable == "statements" and (node.closure or {}).get("captures")
+            or any(each.boxed for each in declared(node)) or runs_methods(types, node)
+            or any(releases.is_weak_expr(types, node.values[place]) for place, _ in feature.assigns)):
+        return True
+    if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None:
+        return False
+    _, fn, recv, args = parts
+    kind, name, forbids = owner(types, fn), fn["name"].rpartition(".")[2], {*fn.get("forbids", ())}
+    native = kind is not None and kind.shape and kind.shape.get("native")
+    given = [each.type for each in args if isinstance(each, (Core, Local))]
+    if fn.get("object") and not fn.get("virtual") and (
+            fn.get("accessor") == "get" and not args and makes and makes <= forbids and (
+                fn.get("gives") or native and fn.get("result_range"))
+            or native and not any(types[each].reference_counted for each in given) and any(
+                proof[0] == "index" and name in (proof[2], each["name"].rpartition(".")[2])
+                for functions in kind.functions.values() for each in functions for proof in each.get("proven", ()))):
+        return False
+    if "tag" in fn or fn.get("memberwise"):
+        return bool(node.type) and types[node.type].heap
+    if "names" in fn:
+        return bool(fn.get("effects")) or any(
+            releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
+    return not native or bool(fn.get("mutating") or fn.get("effects")) or not makes or not makes <= forbids or any(
+        reaches(types, each) for each in (*given, *([recv.type] if isinstance(recv, (Core, Local)) else ())))
+
+
+def reaches(types: Types, name: str) -> bool:
+    """Whether a value of this type has an object or an address in it."""
+    type = types[name]
+    return type.reference_counted or type.heap or type.native or any(
+        reaches(types, each) for each in releases.inside(type))
+
+
+def replaces(types: Types, node: Core) -> bool:
+    """Whether what a node runs can replace an object in the place that the node was given it from."""
+    return any(each.feature.assigns or runs_other_code(types, each) for each in every(node))
+
+
+def kept(types: Types, node: Core) -> Iterator[Core | Local]:
+    """The objects that a statement keeps until it ends because of a node: those that it gives a function
+    from a field or from a variable that a closure shares, where what it runs can replace them, and such a
+    variable whose field it names."""
+    feature = node.feature
+    gives = (feature.callable == "apply" or any(map(releases.calls, feature.parameters))) and replaces(types, node)
+    if gives or feature.annotation("lvalue") is not None:
+        for value in node.values:
+            for each in value if isinstance(value, list) else [value]:
+                if isinstance(each, (Core, Local)) and each.type and releases.counted(types, each.type):
+                    made = releases.source(types, each) if isinstance(each, Core) else each
+                    of = [made] if isinstance(made, Local) else [v for v in made.values if isinstance(v, Local)]
+                    if any(one.boxed for one in of) or gives and not of and (
+                            made.feature.annotation("lvalue") is not None):
+                        yield made
+
+
+def ends_objects(types: Types, code) -> bool:
+    """Whether what `code` ends when it has run can run code of the program's: what its nodes end, and what
+    it kept for a call. A variable that `code` itself declares lives on after it."""
+    nodes = every(code)
+    if any(not releases.quiet(types, each.type) for node in nodes for each in kept(types, node)):
+        return True
+    for node in nodes:
+        stored = [v for p, v in zip(node.feature.parameters, node.values) if isinstance(v, Core) and p.has("retains")]
+        for each in releases.ended(types, node):
+            if isinstance(each, Local):
+                if node is code:
+                    continue
+                made = releases.source(types, stored[0]) if stored else None
+            else:
+                made = each
+            exact = made is not None and bool(releases.called(made).get("constructor"))
+            if not releases.quiet(types, made.type if exact else each.type, exact):
+                return True
+    return False
+
+
+def assigned_fields(types: Types, node: Core) -> set[str] | None:
+    """The names of the fields that a node assigns, or None where that may change more: what a getter of a
+    @native package gives, a structure, which a method can have by another name, or all that the
+    destructor of an object changes."""
+    names = set()
+    for p_i, _ in node.feature.assigns:
+        if isinstance(place := node.values[p_i], Core):
+            root = variable(place, True) or layout.root_value_local(types, place)
+            if root is None or root.by_ref:
+                (found, name), kind = field(place), types[place.type]
+                if found is None or not types[found.type].heap or not kind.heap and (
+                        kind.instance_of is not None or value_parts(kind)) or any(
+                        each.shape.get("native") for each in types.chain(found.type)):
+                    return None
+                names.add(name)
+            if not releases.quiet(types, place.type):
+                return None
+    return names
+
+
+def changes(types: Types, code) -> set[str] | None:
+    """The names of the fields that running `code`, or releasing what it leaves behind, may change,
+    or None where that may be any field."""
+    names: set[str] = set()
+    for node in every(code):
+        if runs_other_code(types, node) or (made := assigned_fields(types, node)) is None:
+            return None
+        names |= made
+    return None if ends_objects(types, code) else names

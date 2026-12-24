@@ -1,0 +1,473 @@
+"""Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
+
+Each program reads the length of a list, lets such code run, and then reads an index that was right for the
+old list. The code gives the object a shorter list, so the index has to be checked again: the program prints
+4 for the old list or `caught` for the new one, and never anything else. engine/python/btrc/changes.py has
+the rules that decide this.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_changes
+"""
+
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from btrc.build import build
+from test_language import Case
+
+HOLDER = """
+class Holder {
+    public Vector<i32> list = [1, 2, 3, 4];
+    public Vector<i32> less = Vector<i32>(16);
+    public Item? item = null;
+    public i64 made = 0;
+    public Holder() { self.less.push(9); }
+    public i32 shorten() { self.list = self.less; return 0; }
+    public i32 now { get { return self.shorten(); } }
+}
+class Plain { public i64 n = 0; public Plain? next = null; }
+class Item {
+    public Holder holder;
+    public Item(Holder holder) { self.holder = holder; }
+    ~Item() { self.holder.list = self.holder.less; }
+    public bool replaced(Slot slot, Holder other) { slot.item = Item(other); return true; }
+}
+class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
+"""
+
+# Calls `read` with the cycle collector about to start: after 0, 1, 2 ... more releases. What it finds has a
+# destructor that shortens the list.
+COLLECTOR = """
+class Lost {
+    Lost? me = null;
+    Holder holder;
+    public Lost(Holder holder) { self.holder = holder; }
+    public void lose() { self.me = self; }
+    ~Lost() { self.holder.list = self.holder.less; self.holder.made = 1; }
+}
+void main() {
+    Vector<Plain> old = [];
+    for (i64 i = 0; i < 300; i += 1) { old.push(Plain()); }
+    i64 inside = 0;
+    i64 wrong = 0;
+    for (i64 count = 200; count < 300; count += 1) {
+        Lost(Holder()).lose();
+        Runtime.collectCycles();
+        Holder h = Holder();
+        Lost(h).lose();
+        for (i64 i = 0; i < count; i += 1) { Plain one = old[i]; }
+        if (h.made != 0) { continue; }
+        i32 found = 0;
+        try { found = read(h, old); } catch (IndexError e) { found = 4; }
+        if (h.made != 0) { inside += 1; }
+        if (found != 4) { wrong += 1; }
+    }
+    Console.print(f"wrong {wrong} inside {inside > 0}");
+}
+"""
+
+# A C library that keeps a function value and calls it later.
+HEADER = """#include <stdint.h>
+typedef int32_t (*math_cb_t)(void *ctx, int32_t x);
+static math_cb_t kept_fn;
+static void *kept_ctx;
+static inline int32_t keep(math_cb_t fn, void *ctx, int32_t x) { kept_fn = fn; kept_ctx = ctx; return x; }
+static inline int32_t run_kept(int32_t x) { return kept_fn(kept_ctx, x); }
+"""
+BINDINGS = """[[native.bindings]]
+module = "CbApp.Raw"
+conventions = "c"
+header = ["cb_probe.h"]
+symbols = ["run_kept"]
+
+[[native.bindings.callbacks]]
+name = "MathCb"
+c-result = "int32_t"
+result = "i32"
+closed-value = "-99"
+params = [
+    { name = "ctx", c-type = "void *", role = "context" },
+    { name = "x", c-type = "int32_t", type = "i32" },
+]
+calls = [{ symbol = "keep", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]
+"""
+
+
+class Changes(Case):
+    def caught(self, code: str, expected: str = "caught"):
+        """`code` is a function `i32 read(Holder h)` whose last index is one too many when it gets there."""
+        return self.prints([expected], "Holder h = Holder();", "try { Console.print(read(h)); }",
+                    'catch (IndexError e) { Console.print("caught"); }', before=HOLDER + code, corpus="Gallery")
+
+    def between(self, code: str, before: str = "") -> None:
+        """Whether an index is checked again after a statement."""
+        self.caught(f"{before}\ni32 read(Holder h) {{\n    if (h.list.length < 4) {{ return -1; }}\n    {code}\n"
+                    "    return h.list[3];\n}\n")
+
+    def collected(self, *codes: str, before: str = "", within: bool = False) -> None:
+        """The same with the collector started at each place where it can. That is where a reference ends or where
+        an object is made, so it isn't inside every statement."""
+        inside = []
+        for code in codes:
+            with self.subTest(code=code):
+                read = (f"{before}\ni32 read(Holder h, Vector<Plain> old) {{\n"
+                        "    if (h.list.length < 4) { return 4; }\n"
+                        f"    {code}\n    return h.list[3];\n}}\n")
+                found = self.whole(HOLDER + read + COLLECTOR)
+                self.assertIn(found, (["wrong 0 inside true"], ["wrong 0 inside false"]))
+                inside.append("true" in found[0])
+        self.assertTrue(any(inside) or not within)
+
+    def whole(self, code: str, **files: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "Inside"
+            package.mkdir()
+            core = os.path.relpath(Path(__file__).resolve().parents[1] / "stdlib" / "Core", package.resolve())
+            (package / "package.btrd").write_text(f'package Inside;\n@path("{core}")\ndependency Library.Core;\n')
+            for name, text in {"Main.btrc": code, **files}.items():
+                (package / name).write_text(text)
+            result = build(package, self.store, jobs=2)
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.stderr, done.returncode), ("", 0))
+        return done.stdout.splitlines()
+
+
+class Collector(Changes):
+    def test_where_an_object_is_made(self):
+        self.collected("Plain one = Plain();", "Vector<i64> some = [1, 2];",
+                       "MemoryRange<u8> r = MemoryRange.allocate<u8>(2);",
+                       "make();", before="void make() { Plain one = Plain(); }", within=True)
+
+    def test_where_a_function_value_or_a_cell_is_made(self):
+        self.collected("Function<i64()> f = () => h.made;", "i64 k = 1; Function<void()> f = () => { k += 1; };",
+                       "Function<i32()> f = h.shorten;")
+
+    def test_where_a_reference_ends(self):
+        self.collected("if (h.made == 0) { Plain one = old[299]; }", "i64 n = old[299].n;",
+                       "old[299].next = old[298]; old[299].next = null;",
+                       "{ Vector<i32> same = h.less; }", "string s = f\"{old[1].n}\";")
+
+
+class Destructors(Changes):
+    def test_a_variable_that_ends_with_its_block(self):
+        self.between("if (h.made == 0) { Item one = Item(h); }")
+
+    def test_an_object_that_nothing_keeps(self):
+        self.between("Item(h);")
+
+    def test_a_place_that_gets_another_value(self):
+        self.between("Item? one = Item(h); one = null;")
+        self.caught("""
+i32 read(Holder h) {
+    h.item = Item(h);
+    if (h.list.length < 4) { return -1; }
+    h.item = null;
+    return h.list[3];
+}
+""")
+
+    def test_an_object_in_a_condition(self):
+        """What the right side of an operator makes ends with that side, so before the branch. What the condition
+        itself makes ends after the whole statement."""
+        read = """
+i32 read(Holder h) {
+    if (%s) { return h.list[3]; }
+    return -1;
+}
+"""
+        self.caught(read % "h.made == 0 && (Item(h).holder === h && h.list.length >= 4)")
+        self.caught(read % "Item(h).holder === h && h.list.length >= 4", "4")
+
+    def test_an_object_that_a_condition_keeps_for_a_call(self):
+        """`replaced` gives the slot another item, so the condition has the last reference to the old one."""
+        self.caught("""
+i32 read(Holder h) {
+    Slot slot = Slot(h);
+    Holder other = Holder();
+    if (h.made == 0 && (slot.item.replaced(slot, other) && h.list.length >= 4)) { return h.list[3]; }
+    return -1;
+}
+""")
+
+    def test_an_object_that_a_statement_keeps_for_a_call(self):
+        self.caught("""
+i32 read(Holder h) {
+    Slot slot = Slot(h);
+    Holder other = Holder();
+    if (slot.item.replaced(slot, other)) {
+        if (h.list.length < 4) { return -1; }
+    } else {
+        return -2;
+    }
+    return h.list[3];
+}
+""")
+
+    def test_an_object_that_a_switch_reads(self):
+        """It ends after the switch."""
+        self.caught("""
+enum Kind { One, Two }
+class Kinds { Item item; public Kind kind = Kind.One; public Kinds(Holder h) { self.item = Item(h); } }
+i32 read(Holder h) {
+    i32 found = 0;
+    switch (Kinds(h).kind) {
+        case Kind.One: { if (h.list.length < 4) { return -1; } found = h.list[3]; }
+        case Kind.Two: { return -2; }
+    }
+    return found == 4 ? h.list[3] : 0;
+}
+""")
+
+
+class Calls(Changes):
+    def test_a_function_value(self):
+        self.between("Function<i32()> f = h.shorten; f();")
+        self.between("run(() => h.shorten());", before="i32 run(Function<i32()> f) { return f(); }")
+
+    def test_a_function_value_that_native_code_kept(self):
+        """The function that runs it is given nothing."""
+        for code in ("run_kept(0);", "later();", "i32 n = quiet();", "i32 n = Late().n;"):
+            with self.subTest(code=code):
+                self.assertEqual(["caught"], self.whole("import Inside.Raw;\n" + HOLDER + """
+void later() { run_kept(0); }
+@realtime @send i32 quiet() { return run_kept(0); }
+struct Late { i32 n = run_kept(0); }
+i32 read(Holder h) { if (h.list.length < 4) { return -1; } """ + code + """ return h.list[3]; }
+void main() {
+    Holder h = Holder();
+    MathCb cb = MathCb((i32 x) => { h.list = h.less; return 0; });
+    try { keep(cb, 1); Console.print(read(h)); }
+    catch (IndexError e) { Console.print("caught"); }
+    finally { cb.close(); }
+}
+""", **{"cb_probe.h": HEADER, "btrc.toml": BINDINGS.replace("CbApp", "Inside")}))
+
+    def test_an_interface_an_operator_a_getter_and_an_iterator(self):
+        before = """
+interface IChange { i32 change(); }
+class Change implements IChange, IFormattable, IHashable {
+    Holder holder;
+    public Change(Holder holder) { self.holder = holder; }
+    public i32 change() { return self.holder.shorten(); }
+    public i32 value { get => self.holder.shorten(); }
+    public string toString() { self.holder.shorten(); return "x"; }
+    public u64 hashCode() { self.holder.shorten(); return 1; }
+    public bool operator ==(Change other) { self.holder.shorten(); return true; }
+}
+class Steps implements IIterable<i32> {
+    Holder holder;
+    public Steps(Holder holder) { self.holder = holder; }
+    public i64 length { get { self.holder.shorten(); return 1; } }
+    public i32 get(i64 index) { return self.holder.shorten(); }
+}
+i64 count(IIterable<i32> items) { return items.length; }
+"""
+        for code in ("IChange c = Change(h); c.change();", "Change c = Change(h); i32 n = c.value;", "i32 n = h.now;",
+                     "Change c = Change(h); bool same = c == c;", "Change c = Change(h); string s = f\"{c}\";",
+                     "Change c = Change(h); u64 n = c.hashCode();", "for each in Steps(h) { h.made += 1; }",
+                     "Set<Change> s = Set<Change>(); s.add(Change(h));", "i64 n = count(Steps(h));"):
+            with self.subTest(code=code):
+                self.between(code, before)
+
+    def test_an_atomic_number_that_another_thread_can_change(self):
+        """Each read of it gives a new number, so a test of one read says nothing of the next."""
+        result = self.program(("Holder h = Holder();",), HOLDER + """
+@noThrow i32 read(Holder h, Atomic<i64> at) {
+    if (at.get() >= 0 && at.get() < h.list.length) { return h.list[at.get()]; }
+    return -1;
+}
+""", "Gallery", {}).build()
+        self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"])
+
+    def test_a_thread_can_not_be_given_an_object_that_can_change(self):
+        lines = ("Holder h = Holder();", "Task<i32> task = spawn(h.shorten);")
+        result = self.program(lines, HOLDER, "Gallery", {}).build()
+        self.assertIn("no 'spawn' takes", " ".join(result.diagnostics))
+
+    def test_a_part_of_a_case_that_a_closure_shares(self):
+        """The closure is made in the arm, and the shared variable where the arm starts."""
+        some = "enum Some { One, Two(Holder held) }"
+        self.between("switch (Some.Two(h)) { case Some.Two(got): { Function<i32()> f = () => got.shorten(); f(); } "
+                     "case Some.One: { return -2; } }", some)
+        self.collected("i32 n = 0; switch (Some.Two(h)) { case Some.Two(got): { "
+                       "Function<void()> f = () => { got = Holder(); }; n = h.list[3]; } "
+                       "case Some.One: { return 4; } }",
+                       before=some)
+
+    def test_a_struct_whose_method_has_the_object(self):
+        self.between("Way(h).go();", before="struct Way { Holder h; public void go() { self.h.shorten(); } }")
+
+    def test_a_call_that_throws_and_is_caught(self):
+        self.between("try { fail(h); } catch (StateError e) { h.made = 1; }",
+                     before='void fail(Holder h) { h.shorten(); throw StateError("x"); }')
+
+    def test_code_that_runs_whichever_way_a_block_is_left(self):
+        for code in ("i32 n = 0; try { h.shorten(); } finally { n = h.list[3]; } return n;",
+                     "try { h.made = 1; fail(h); } catch (StateError e) { return h.list[3]; } return 0;",
+                     "while (true) { try { break; } finally { h.shorten(); } } return h.list[3];"):
+            with self.subTest(code=code):
+                self.caught(f"""
+void fail(Holder h) {{ h.shorten(); throw StateError("x"); }}
+i32 read(Holder h) {{
+    if (h.list.length < 4) {{ return -1; }}
+    {code}
+}}
+""")
+
+    def test_a_call_in_the_expression_that_reads(self):
+        for code in ("if (h.list.length >= 4 && h.shorten() == 0) { return h.list[3]; }",
+                     "if (!(h.list.length < 4 || h.shorten() != 0)) { return h.list[3]; }",
+                     "return h.list.length >= 4 ? (h.shorten() == 0 ? h.list[3] : 1) : -1;",
+                     "while (h.list.length >= 4 && h.shorten() == 0) { return h.list[3]; }",
+                     "if (h.list.length >= 4) { h.list[3] = h.shorten(); }",
+                     "if (h.list.length >= 4) { return h.shorten() + h.list[3]; }",
+                     "if (h.list.length >= 4) { return add(h.shorten(), h.list[3]); }",
+                     "for (i64 i = 0; i < h.list.length; i += i64(h.shorten())) { h.made += i64(h.list[i + 3]); }"):
+            with self.subTest(code=code):
+                self.caught(f"i32 add(i32 a, i32 b) {{ return a + b; }}\ni32 read(Holder h) {{ {code} return -1; }}\n")
+
+    def test_a_default_argument_and_a_default_value(self):
+        before = """
+i32 plus(i32 a, Holder h, i32 b = 1) { h.shorten(); return a + b; }
+"""
+        self.between("i32 n = plus(1, h);", before)
+
+    def test_a_contract_that_calls(self):
+        """The second condition shortens the list after the first has read its length."""
+        self.caught("""
+bool ends(Holder h) { h.shorten(); return true; }
+@requires(h.list.length >= 4) @requires(ends(h)) i32 read(Holder h) { return h.list[3]; }
+""")
+
+
+class Aliases(Changes):
+    def test_two_variables_with_one_object(self):
+        self.between("Holder other = h; other.list = other.less;")
+        self.between("Vector<i32> same = h.list; same.clear();")
+
+    def test_a_range_in_a_place_that_other_code_can_write(self):
+        """The length of a range never changes, but the place can get another range."""
+        four, less = "MemoryRange<i32> r = MemoryRange.allocate<i32>(4);", "r = MemoryRange.allocate<i32>(1);"
+        for before, open, change, place in (
+                ("", four + " Function<i32()> f = () => { " + less + " return 0; };", "f();", "r"),
+                ("struct Part { public MemoryRange<i32> r; @mut public void cut() { self." + less + " } }",
+                 "Part p = Part(MemoryRange.allocate<i32>(4));", "p.cut();", "p.r"),
+                ("class Part { public " + four + " public void cut() { self." + less + " } }",
+                 "Part p = Part(); Part same = p;", "same.cut();", "p.r")):
+            with self.subTest(change=change, place=place):
+                self.caught(f"{before}\ni32 read(Holder h) {{ {open} if ({place}.length < 4) {{ return -1; }} {change} "
+                            f"return {place}[3]; }}\n")
+
+    def test_a_struct_in_an_object(self):
+        self.caught("""
+struct Part { public Vector<i32> list; }
+class Whole { public Part part; public Whole(Part part) { self.part = part; } }
+i32 read(Holder h) {
+    Whole a = Whole(Part(h.list));
+    Whole b = a;
+    if (a.part.list.length < 4) { return -1; }
+    b.part = Part(h.less);
+    return a.part.list[3];
+}
+""")
+
+
+class Ranges(Changes):
+    def test_a_range_over_the_memory_of_a_list(self):
+        """The list can't let go of the memory while the range is open, and the holder can get another list."""
+        for code, expected in (("h.shorten();", "4"), ("h.list = Vector<i32>();", "4"), ("h.list.clear();", "closed"),
+                               ("h.list.pop();", "closed"), ("h.list.push(5);", "closed")):
+            with self.subTest(code=code):
+                self.prints([expected], "Holder h = Holder();", "try { Console.print(read(h)); }",
+                            'catch (RangeOpenError e) { Console.print("closed"); }', before=HOLDER + """
+i32 read(Holder h) {
+    MemoryRange<i32> range = h.list.memoryRange();
+    if (range.length < 4) { return -1; }
+    """ + code + """
+    return range[3];
+}
+""", corpus="Gallery")
+
+
+# Each object says 10 more than its number when its method runs, and its number below 0 when it ends.
+LOUD = """
+class Slot { public Loud loud = Loud(1); public Outer outer = Outer(2); }
+class Loud {
+    public i64 id;
+    public Loud(i64 id) { self.id = id; }
+    ~Loud() { Console.print(-self.id); }
+    public i64 replace(Slot s) { s.loud = Loud(5); s.outer = Outer(6); Console.print(self.id + 10); return 0; }
+    public i64 at(i64 index) { Console.print(self.id + 10); return index; }
+    @inline public i64 near(i64 index) { Console.print(self.id + 10); return index; }
+}
+class Outer {
+    private Loud loud;
+    private Loud other;
+    public Outer(i64 id) { self.loud = Loud(id); self.other = Loud(id + 1); }
+    public i64 run(Slot s) { return self.loud.replace(s) + self.other.at(0) + self.loud.near(0); }
+}
+struct Pair { public Loud first; public i64 n; }
+class Both { public Pair pair; public Both() { self.pair = Pair(Loud(1), 0); } }
+i64 swap(Slot s) { s.loud = Loud(5); return 0; }
+i64 other(Both b) { b.pair = Pair(Loud(5), 0); return 0; }
+"""
+
+
+class Kept(Case):
+    """An object that a call takes out of the field that it was read from lives until the call has ended."""
+
+    def ends_last(self, *lines: str, expected: str = "") -> None:
+        """No object in these lines runs a method after its end, and every method runs. They say `expected`."""
+        workspace = self.program((*lines, 'Console.print("");'), LOUD, "Gallery", {})
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        found = workspace.output(result)
+        found = [int(each) for each in found[:found.index("")]]
+        for place, each in enumerate(found):
+            self.assertNotIn(10 - each, found[:place] if each > 10 else [], found)
+        self.assertTrue([each for each in found if each > 10], found)
+        if expected:
+            self.assertEqual(" ".join(map(str, found)), expected)
+
+    def test_a_method_that_replaces_its_own_object(self):
+        self.ends_last("Slot s = Slot();", "s.loud.replace(s);", expected="-2 -3 11 -1")
+
+    def test_an_argument_that_replaces_the_object(self):
+        for method in ("at", "near"):
+            with self.subTest(method=method):
+                self.ends_last("Slot s = Slot();", f"s.loud.{method}(swap(s));")
+
+    def test_an_object_whose_own_fields_never_change(self):
+        """`run` keeps nothing for its calls, since its object has the fields, and the caller keeps the object."""
+        self.ends_last("Slot s = Slot();", "s.outer.run(s);", expected="-1 12 13 12 -2 -3")
+
+    def test_an_object_in_a_structure(self):
+        self.ends_last("Both b = Both();", "b.pair.first.at(other(b));")
+
+    def test_a_variable_that_a_closure_changes(self):
+        self.ends_last("Loud one = Loud(1);", "Function<i64()> f = () => { one = Loud(5); return 0; };",
+                       "one.at(f());")
+
+    def test_what_nothing_can_replace_is_not_kept(self):
+        workspace = self.prints(["3"], "Rows r = Rows();", "Console.print(r.sum());", before="""
+class Row { public i64 n = 1; }
+class Rows {
+    public Vector<Row> rows = [Row(), Row(), Row()];
+    public i64 sum() {
+        i64 sum = 0;
+        for (i64 i = 0; i < self.rows.length; i += 1) { sum += self.rows[i].n; }
+        return sum;
+    }
+}
+""", corpus="Gallery")
+        body = re.search(r"Program__Rows__sum\([^)]*\) \{.*?\n\}\n", workspace.c("Gallery.Program"), re.S)[0]
+        self.assertNotRegex(body, r"Vector__1__\w+__(retain|store)__")
+
+
+if __name__ == "__main__":
+    unittest.main()

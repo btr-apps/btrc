@@ -24,7 +24,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import called as called_function, calls, is_weak_expr, owns, runs_functions
+from .releases import called as called_function, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -377,7 +377,7 @@ class Writer(Control):
             text = self.raw_local(value) if is_self_decl else self.local(value)
             if (not parameter.has("declares") and value.boxed and not value.weak
                     and self.types[value.type].reference_counted and not layout.is_mut_receiver(core, parameter)
-                    and any(calls(each) for each in core.feature.parameters)):
+                    and loop_reads.loses(self, core, core)):
                 return self.hold_temp(value.type, text, True), 1, ""
             return text, 0, ""
         if parameter.takes == "Function":  # an instance of a generic member has its types in its name
@@ -411,13 +411,12 @@ class Writer(Control):
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
-            passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
-                      or any(calls(each) for each in core.feature.parameters))
             boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))
             from_field = (not hoisted and not new and (boxed_recv or (
-                passed and source.feature.annotation("lvalue") is not None
-                and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
+                source.feature.annotation("lvalue") is not None
+                and not any(isinstance(each, Local) and not each.boxed for each in source.values)
+                and loop_reads.loses(self, core, source))))
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
                 text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif not stored and (new or from_field):

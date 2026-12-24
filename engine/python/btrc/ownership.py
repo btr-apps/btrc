@@ -142,21 +142,21 @@ def elide_box_struct(body, checker) -> None:
                         n is decls[loc][0] or id(n) in read_of):
                     continue
                 if not is_list and i == ri and fi is not None and isinstance(n.values[fi], dict):
-                    uses[loc].append((n, fi, n.values[fi], rd))
+                    uses[loc].append((n, fi))
                 else:
                     escaped.add(loc)
     for loc, (decl, vi, inner, ct, ifc) in decls.items():
         if loc in escaped:
             continue
-        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc]
-               if (c := own_method(ct, ifc, fn)) and not c.get("mutating")]
+        rew = [(cn, fi, c) for cn, fi in uses[loc]
+               if (c := own_method(ct, ifc, cn.values[fi])) and not c.get("mutating")]
         if len(rew) != len(uses[loc]):
             continue
         loc.type, decl.values[vi] = ct.name, inner
         for p in decl.feature.parameters:
             if p.takes == "Variable" and p.of in decl.types and (p.has("declares") or decl.feature.generated):
                 decl.types[p.of] = ct.name
-        for cn, fi, cand, rd in rew:
+        for cn, fi, cand in rew:
             call_directly(cn, fi, cand, ct)
 
 

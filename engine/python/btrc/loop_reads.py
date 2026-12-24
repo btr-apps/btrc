@@ -1,11 +1,27 @@
-"""What a loop reads before it starts, because it stays the same in it."""
+"""What stays the same while a loop or a call runs: a loop reads it before it starts, and a call needs no
+reference of its own to it."""
 
 from contextlib import contextmanager
 
+from . import releases
+from .changes import call_parts, replaces
 from .flow_analysis import declared, every
 from .inference import Core
-from .intervals import assigned_locals, call_parts, expr_key, steady, unwrap_expr
+from .intervals import assigned_locals, expr_key, steady, unwrap_expr
 from .symbol_table import Local
+
+
+def loses(writer, node: Core, value: Core) -> bool:
+    """Whether a node gives a function an object from a place where it can be gone before the function ends. It
+    can't from a fixed field that is read through a variable, which keeps the object that has the field."""
+    if node.feature.name in writer.target.supplies:
+        return True
+    if node.feature.callable != "apply" and not any(map(releases.calls, node.feature.parameters)):
+        return False
+    key = expr_key(value, writer)
+    while isinstance(key, tuple) and key[0] == "fixed":
+        key = key[1]
+    return (not isinstance(key, Local) or key in assigned_locals(node)) and replaces(writer.types, node)
 
 
 def held(node: Core, types):

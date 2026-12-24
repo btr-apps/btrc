@@ -7,15 +7,15 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 """
 
 from . import layout, ownership
+from .changes import assigned_fields, call_parts, changes, ends_objects, owner, runs_other_code
 from .flow_analysis import declared, ends, every, variable
 from .inequalities import Env, join
 from .inference import Core
 from .intervals import (
-    among, assigned_fields, assigned_locals, call_parts, changes, eval_iv, expr_key, forget, form,
-    getter_key, guards, may_mutate_props, not_eq, owner, proves_lt, refine, rooted, settled, type_iv,
-    unwrap_expr,
+    among, assigned_locals, eval_iv, expr_key, forget, form, getter_key, guards, not_eq, proves_lt, refine,
+    rooted, settled, type_iv, unwrap_expr,
 )
-from .releases import called, runs_code, runs_functions
+from .releases import called, runs_functions
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
 
@@ -105,10 +105,10 @@ def apply_assigns(node: Core, cur: Env, checker) -> None:
             concrete = in_r.type if isinstance(made, UserType) and made.heap else (
                 cur.concrete.get(expr_key(rhs, checker)) if in_r.type == loc.type else None)
         cur.assign(key, None if key is None else value,
-                   among(assigned_fields(node, checker)) if loc is None else rooted(loc))
+                   among(assigned_fields(checker.types, node)) if loc is None else rooted(loc))
         if concrete is not None:
             cur.concrete[loc] = concrete
-    if assigned_fields(node, checker) is None or may_mutate_props(node, checker):
+    if assigned_fields(checker.types, node) is None:
         forget(cur, None)
 
 
@@ -147,6 +147,7 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
                     f.get("accessor") == "get" and not f["parameters"] for f in owner_t.functions.get(bound_n, ())):
                 raise CheckError(word, "E0142", f"unknown bound property '{bound_n}'")
     for pre in checker.preconditions:
+        forget(env, changes(checker.types, pre))
         env = refine(env, pre, True, checker)
     return env
 
@@ -176,6 +177,8 @@ def check(checker, declaration: Core) -> None:
             sub, captures = cur.copy(), node.closure.get("captures", ())
             sub.drop(lambda each: each not in captures or each.boxed)
             walk_code(next(v for p, v in zip(feat.parameters, node.values) if p.has("body")), sub, None)
+            if captures:
+                forget(cur, None)
             return
         if feat.condition is not None:
             c_idx = feat.order[feat.condition]
@@ -188,7 +191,7 @@ def check(checker, declaration: Core) -> None:
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
                         cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
-                        forget(cur, changes(sub_node, checker))
+                        forget(cur, changes(checker.types, sub_node))
             return
         for v in node.values:
             if isinstance(v, (Core, list)):
@@ -197,9 +200,6 @@ def check(checker, declaration: Core) -> None:
             if (function := called(node)).get("param_ranges"):
                 raise CheckError(node.word, "E0142",
                                  f"'{function['name']}' has range constraints and can't be used as a function value")
-            return
-        if feat.callable == "apply":
-            forget(cur, None)
         elif (parts := call_parts(node)) is not None:
             fn_idx, fn, recv, args = parts
             fn = devirtualize_inline(node, fn_idx, fn, recv, cur, checker)
@@ -226,8 +226,8 @@ def check(checker, declaration: Core) -> None:
                     if cand is not None:
                         node.values[fn_idx] = cand
                         break
-            if may_mutate_props(node, checker):
-                forget(cur, None)
+        if runs_other_code(checker.types, node):
+            forget(cur, None)
         if feat.assigns:
             apply_assigns(node, cur, checker)
 
@@ -235,7 +235,7 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if runs_code(checker.types, item):  # what the statement ends goes now
+                if ends_objects(checker.types, item):  # what the statement ends goes now
                     forget(cur, None)
             code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
@@ -272,7 +272,10 @@ def check(checker, declaration: Core) -> None:
                 if arm.feature.generated != "unreachable":
                     arm_stmts = next((v for p, v in zip(arm.feature.parameters, arm.values)
                                       if p.takes == "code" and not p.has("binds")), [])
-                    arm_env = walk_code(arm_stmts, cur.copy(), ret_min)
+                    arm_env = cur.copy()
+                    forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
+                                                            if p.has("binds")]))
+                    arm_env = walk_code(arm_stmts, arm_env, ret_min)
                     outs += [] if ends(arm_stmts, "any") else [arm_env]
             break_envs.pop()
             outs += [] if whole else [cur.copy()]
@@ -280,7 +283,7 @@ def check(checker, declaration: Core) -> None:
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)
-            forget(loop_env, changes(code, checker))
+            forget(loop_env, changes(checker.types, code))
             round_env = loop_env.copy()
             round_env.drop(rooted(*assigned))
             found = {loc: made for loc in {variable(each) for each in every(cond or [])} & assigned
@@ -328,6 +331,8 @@ def check(checker, declaration: Core) -> None:
             rv = next((v for p, v in zip(feat.parameters, code.values) if p.has("result")), None)
             if isinstance(rv, Core) and ((riv := eval_iv(rv, cur, checker)) is None or riv[0] < ret_min):
                 raise CheckError(rv.word, "E0142", f"value isn't proven >= {ret_min}")
+        if runs_other_code(checker.types, code):
+            forget(cur, None)
         if feat.assigns:
             apply_assigns(code, cur, checker)
         return cur
