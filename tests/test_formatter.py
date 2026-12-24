@@ -83,17 +83,25 @@ class FormatterTests(unittest.TestCase):
                                  f"formatter changed AST on {path.name}")
 
     def test_a_list_keeps_the_lines_of_its_items(self):
-        """Where its first item starts on a line of its own. Any other list goes on one line, and so do arguments."""
+        """Where its first item starts on a line of its own, and so do arguments and parameters.
+        Any other list goes on one line."""
         table = "Vector<i32> codes() {\n\treturn [\n\t\t1, 2, 3, // three\n\t\t4, 5,\n\t];\n}\n"
-        rows = ("void show() {\n\tVector<Vector<i32>> rows = [\n\t\t[1, 2], [3], // end\n\t\t[\n\t\t\t4,\n\t\t\t5,\n\t\t],\n"
+        rows = ("void show() {\n\tVector<Vector<i32>> rows = [\n\t\t[1, 2], [3], // end\n\t\t[\n"
+                "\t\t\t4,\n\t\t\t5,\n\t\t],\n"
                 "\t];\n}\n")
         names = 'void show() {\n\tMap<string, i32> names = {\n\t\t"a": 1,\n\t\t"b": 2,\n\t};\n}\n'
         for source, expected in (
                 (table, table), (rows, rows), (names, names),
                 ("Vector<i32> codes() {\nreturn [\n1,2,  3, // three\n   4,5];\n}\n", table),
                 ("Vector<i32> codes() { return [1,\n2]; }\n", "Vector<i32> codes() {\n\treturn [1, 2];\n}\n"),
-                ("void show() { f(\n1,\n2); Vector<i32> none = [\n]; }\n",
-                 "void show() {\n\tf(1, 2);\n\tVector<i32> none = [];\n}\n")):
+                ("void show(\ni32 a, i32 b) { f(\n1,\n2); f(1,\n2); Vector<i32> none = [\n]; }\n",
+                 "void show(\n\ti32 a, i32 b,\n) {\n\tf(\n\t\t1,\n\t\t2,\n\t);\n"
+                 "\tf(1, 2);\n\tVector<i32> none = [];\n}\n"),
+                ("void show() { column(\nspacing = 8, children = [\nlabel(\"a\"),\nbutton(\"b\", onPress = () => { "
+                 "press();\n})]); }\n",
+                 "void show() {\n\tcolumn(\n\t\tspacing = 8, children = [\n\t\t\tlabel(\"a\"),\n\t\t\tbutton(\"b\", "
+                 "onPress = () => {\n\t\t\t\tpress();\n\t\t\t}),\n\t\t],\n\t);\n}\n"),
+                ("class A implements\nB, C { }\n", "class A implements B, C {}\n")):
             with self.subTest(source=source):
                 self.assertEqual(formatter.format_source(source, self.loaded), expected)
 
@@ -207,10 +215,10 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(ast_of(m_fmt, self.loaded), ast_of(more, self.loaded))
         # Real Core corpus formatting checks (constructors, @blocking, implements, enums).
         core = ROOT / "stdlib" / "Core"
-        self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Parallel.btrc").read_text(), self.loaded))
+        self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Concurrency" / "Parallel.btrc").read_text(), self.loaded))
         self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
         self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
-                      formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
+                      formatter.format_source((core / "Memory" / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
                       formatter.format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
         self.assertIn("operator []", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
