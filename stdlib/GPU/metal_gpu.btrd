@@ -24,12 +24,8 @@ syntax bare_ignored;
 handle metal_objc_class;
 
 @map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "RawVoidPtr", ownership = "borrowed",
-	rawType = "Address<u8>", cType = "void *", recTag = "*")
+	memory = "readWrite", rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle metal_void_ptr;
-
-@map(pattern = "^FILE\\s*\\*$", name = "MemFile", ownership = "unique", release = "fclose",
-	rawType = "Address<u8>", cType = "FILE *")
-handle metal_mem_file;
 
 @map(pattern = "^(NSObject|NSURL|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLCompileOptions|MTLFunctionConstantValues|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",

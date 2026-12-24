@@ -1,0 +1,39 @@
+//! Generates `Library.GPU.NativeBackend` for Linux targets (`Vulkan` default + `Cuda` compute + `Software`).
+
+@render("file", body = "{@hdr}\n\n{@kind_fn}\n\n{@avail_fn}\n\n{@open_fn}\n")
+render file;
+
+@render("hdr",
+	body = "//! Generated Linux GPU native backend dispatch (`Vulkan` + `CUDA`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.CudaBackend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\nimport Library.GPU.VulkanBackend;\n\nconst i64 LINUX_DEFAULT_MAX_BUFFER = 268435456;")
+render hdr;
+
+@render("kind_fn",
+	body = "@inline @realtime GpuBackendKind defaultNativeBackendKind() {{\n\treturn GpuBackendKind.Vulkan;\n}}")
+render kind_fn;
+
+@render("avail_fn",
+	body = "@inline @realtime bool isBackendSupportedOnHost(GpuBackendKind kind) {{\n\tswitch (kind) {{\n\t\tcase GpuBackendKind.Software:\n\t\t\treturn true;\n\t\tcase GpuBackendKind.Metal:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.Vulkan:\n\t\t\treturn true;\n\t\tcase GpuBackendKind.D3D12:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\treturn false;\n\t\tcase GpuBackendKind.Cuda:\n\t\t\treturn true;\n\t}}\n}}")
+render avail_fn;
+
+@render("open_fn",
+	body = "(IGpuBackend, string, string, bool, i64) openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
+render open_fn;
+
+@render("open_cases", body = "{@open_sw}\n{@open_vk}\n{@open_cuda}\n{@open_unavail}")
+render open_cases;
+
+@render("open_sw",
+	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn (sw, \"btrc Software Reference GPU\", \"btrc\", true, LINUX_DEFAULT_MAX_BUFFER);")
+render open_sw;
+
+@render("open_vk",
+	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tVulkanGpuBackend vk = VulkanGpuBackend.create();\n\t\t\tIGpuBackend hw = vk;\n\t\t\ti64 maxBytes = vk.maxBufferLength > 0 ? vk.maxBufferLength : LINUX_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, vk.deviceName, vk.vendorName, vk.hasUnifiedMemory, maxBytes);")
+render open_vk;
+
+@render("open_cuda",
+	body = "\t\tcase GpuBackendKind.Cuda:\n\t\t\tCudaGpuBackend cu = CudaGpuBackend.create();\n\t\t\tIGpuBackend hw = cu;\n\t\t\ti64 maxBytes = cu.maxBufferLength > 0 ? cu.maxBufferLength : LINUX_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, cu.deviceName, cu.vendorName, cu.hasUnifiedMemory, maxBytes);")
+render open_cuda;
+
+@render("open_unavail",
+	body = "\t\tcase GpuBackendKind.Metal:\n\t\t\tthrow StateError(\"Metal backend is not supported on Linux targets\");\n\t\tcase GpuBackendKind.D3D12:\n\t\t\tthrow StateError(\"D3D12 backend is not supported on Linux targets\");\n\t\tcase GpuBackendKind.WebGPU:\n\t\t\tthrow StateError(\"WebGPU backend is not supported on Linux targets\");")
+render open_unavail;

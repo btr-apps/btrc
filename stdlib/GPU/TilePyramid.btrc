@@ -67,10 +67,10 @@ public struct TileKey implements IHashable {
 
 /// Immutable resident tile slot payload refined in place from `LowRes` -> `MidRes` -> `FullRes`.
 public struct TileEntry {
-	MemoryRange<u8> pixelBuf;
 	i64 slotIdx;
 	i64 vpGen;
 	i64 bytesLen;
+	MemoryRange<u8> pixelBuf;
 	TileKey tileKey;
 	u32 slotGen;
 	TileLodState tileLod;

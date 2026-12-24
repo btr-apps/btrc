@@ -562,7 +562,7 @@ public class MetalDriver implements IGpuBackend {
 			bridge.blitTextureToBufferSync(queue, td.requireTexture("readTextureMipBytes"), is3d ? 0 : layer, mipLevel, 0, 0, is3d ? layer : 0, mw, mh, staging, 0, is1d ? 0 : mip.rowPitch, 0, MTL_BLIT_OPTION_NONE);
 			self.cmdBuffersCount += 1;
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
-			bcopy(MTLBuffer_contents(staging), out);
+			MTLBuffer_contents(staging).copyBytesAt(0, out);
 			return out;
 		} finally {
 			self.poolHelper.drainPool(pool);

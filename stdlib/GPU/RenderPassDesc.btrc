@@ -173,8 +173,8 @@ public struct DepthStencilAttachmentDesc {
 
 /// Complete render-pass descriptor supporting up to 8 MRT color targets and depth-only passes.
 public struct RenderPassDesc {
-	Vector<ColorAttachmentDesc> colors;
 	DepthStencilAttachmentDesc? depthStencil;
+	Vector<ColorAttachmentDesc> colors;
 
 	public RenderPassDesc(Vector<ColorAttachmentDesc> colorAttachments, DepthStencilAttachmentDesc? depthStencilAttachment = null) {
 		if (colorAttachments.length > i64(MAX_COLOR_ATTACHMENTS)) {

@@ -1,5 +1,5 @@
-//! MetalTransfer: direct GPU buffer/texture blit copies, direct CPU shared-buffer reads/writes
-//! via `fmemopen` (zero temp `MTLBuffer`, zero extra GPU blits), and canonical depth-stencil readback.
+//! MetalTransfer: direct GPU buffer/texture blit copies, zero-alloc CPU shared-buffer reads/writes
+//! via `ForeignWriteView`, and canonical depth-stencil readback.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
@@ -13,41 +13,26 @@ const u32 MTL_D24_MAX = 16777215;
 const u32 MTL_D24_MASK = 0xFFFFFF;
 const u32 MTL_STENCIL_SHIFT = 24;
 
-/// Reads `byteCount` bytes directly from shared `MTLBuffer` at `srcOffset` into `dst[dstOffset..]` (0 GPU blits).
+/// Reads `byteCount` bytes directly from shared `MTLBuffer` at `srcOffset` into `dst[dstOffset..]` (0 allocs, 0 GPU blits).
 void readMetalBufferBytes(MtlObject srcBuf, i64 bufByteLength, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 	if (byteCount == 0) {
 		return;
 	}
-	MemoryRange<u8> dstSlice = dst.slice(dstOffset, byteCount);
-	if (srcOffset == 0) {
-		bcopy(MTLBuffer_contents(srcBuf), dstSlice);
-		return;
+	if (srcOffset < 0 || byteCount < 0 || srcOffset > bufByteLength || byteCount > bufByteLength - srcOffset) {
+		throw IndexError(srcOffset, bufByteLength);
 	}
-	MemFile fp = fmemopen(MTLBuffer_contents(srcBuf), bufByteLength, "rb");
-	if (fseeko(fp, srcOffset, i32(SEEK_SET())) != 0) {
-		throw StateError("fseeko failed while reading shared Metal buffer");
-	}
-	if (fread(dstSlice, 1, fp) != 1) {
-		throw StateError("fread failed while reading shared Metal buffer");
-	}
+	MTLBuffer_contents(srcBuf).asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
 }
 
-/// Writes `src` bytes directly into shared `MTLBuffer` at `dstOffset` (0 temp buffers, 0 GPU blits).
+/// Writes `src` bytes directly into shared `MTLBuffer` at `dstOffset` (0 allocs, 0 temp buffers, 0 GPU blits).
 void writeMetalBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src) {
 	if (src.isEmpty) {
 		return;
 	}
-	if (dstOffset == 0) {
-		memcpy(MTLBuffer_contents(dstBuf), src);
-		return;
+	if (dstOffset < 0 || dstOffset > bufByteLength || src.length > bufByteLength - dstOffset) {
+		throw IndexError(dstOffset, bufByteLength);
 	}
-	MemFile fp = fmemopen(MTLBuffer_contents(dstBuf), bufByteLength, "r+b");
-	if (fseeko(fp, dstOffset, i32(SEEK_SET())) != 0) {
-		throw StateError("fseeko failed while writing shared Metal buffer");
-	}
-	if (fwrite(src, 1, fp) != 1 || fflush(fp) != 0) {
-		throw StateError("fwrite failed while writing shared Metal buffer");
-	}
+	MTLBuffer_contents(dstBuf).writeBytesAt(dstOffset, src);
 }
 
 /// Executes buffer-to-buffer copy on GPU blit (aligned distinct buffers) or synchronized direct CPU copy.
@@ -154,14 +139,14 @@ i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObjec
 		for (i32 row = 0; row < height; row += 1) {
 			readMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
 		}
-		memcpy(MTLBuffer_contents(stageBuf), staged);
+		MTLBuffer_contents(stageBuf).writeBytesAt(0, staged);
 		bridge.encodeBlitBufferToTexture(batch.blitEncoder(), stageBuf, 0, mtlStagePitch, 0, width, height, mtlTex, slice, mipLevel, texX, texY, originZ, MTL_BLIT_OPTION_NONE);
 		batch.recordPendingCopy();
 		return 0;
 	}
 	bridge.blitTextureToBufferSync(queue, mtlTex, slice, mipLevel, texX, texY, originZ, width, height, stageBuf, 0, mtlStagePitch, 0, MTL_BLIT_OPTION_NONE);
 	MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
-	bcopy(MTLBuffer_contents(stageBuf), staged);
+	MTLBuffer_contents(stageBuf).copyBytesAt(0, staged);
 	for (i32 row = 0; row < height; row += 1) {
 		writeMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged.slice(i64(row) * stagePitch, copyRowBytes));
 	}
@@ -233,8 +218,8 @@ void execMetalCopyTexToTex(MetalInvocationBridge bridge, Map<i64, MetalTextureEn
 	}
 	MemoryRange<u8> dHost = MemoryRange.allocate<u8>(dBytes);
 	MemoryRange<u8> sHost = MemoryRange.allocate<u8>(sBytes);
-	bcopy(MTLBuffer_contents(dStage), dHost);
-	bcopy(MTLBuffer_contents(sStage), sHost);
+	MTLBuffer_contents(dStage).copyBytesAt(0, dHost);
+	MTLBuffer_contents(sStage).copyBytesAt(0, sHost);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 	out.fill(0);
 	i64 bpp = bytesPerPixel(td.format);

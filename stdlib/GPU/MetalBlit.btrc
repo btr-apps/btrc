@@ -146,7 +146,7 @@ class MetalInvocationBridge {
 	/// Writes `bytes` (`<= 8` bytes) into `self.u64Slot` and returns its shared `RawVoidPtr`.
 	RawVoidPtr stageScalarBytes(MemoryRange<u8> bytes) {
 		RawVoidPtr dst = MTLBuffer_contents(self.u64Slot);
-		memcpy(dst, bytes);
+		dst.writeBytesAt(0, bytes);
 		return dst;
 	}
 
@@ -155,9 +155,8 @@ class MetalInvocationBridge {
 		if (rawHandle == 0) {
 			return null;
 		}
-		CodecOps.writeU64LE(self.u64Scratch, 0, rawHandle);
 		RawVoidPtr src = MTLBuffer_contents(self.u64Slot);
-		memcpy(src, self.u64Scratch);
+		src.writeU64At(0, rawHandle);
 		NSInvocation_setArgument_atIndex(self.selfInv, src, OBJC_ARG_SELF);
 		try {
 			return NSInvocation_target(self.selfInv);
@@ -167,44 +166,27 @@ class MetalInvocationBridge {
 	}
 
 	/// Extracts the raw pointer address of an `MtlObject` (e.g. `CAMetalLayer *`) as `u64`.
-	u64 objectRawHandle(MtlObject obj) {
-		RawVoidPtr slotPtr = MTLBuffer_contents(self.ptrSlot);
-		NSInvocation_setTarget(self.selfInv, obj);
-		try {
-			NSInvocation_invoke(self.selfInv);
-			NSInvocation_getReturnValue(self.selfInv, slotPtr);
-		} finally {
-			NSInvocation_setTarget(self.selfInv, null);
-		}
-		bcopy(slotPtr, self.u64Scratch);
-		return CodecOps.readU64LE(self.u64Scratch, 0);
+	@realtime @noThrow u64 objectRawHandle(MtlObject obj) {
+		return obj.rawAddress();
 	}
 
 	private void setU64Arg(NSInvocation inv, i64 idx, u64 v) {
-		CodecOps.writeU64LE(self.u64Scratch, 0, v);
 		RawVoidPtr dst = MTLBuffer_contents(self.u64Slot);
-		memcpy(dst, self.u64Scratch);
+		dst.writeU64At(0, v);
 		NSInvocation_setArgument_atIndex(inv, dst, idx);
 	}
 
 	private void setSizeArg(NSInvocation inv, i64 idx, u64 x, u64 y, u64 z) {
-		CodecOps.writeU64LE(self.sizeScratch, 0, x);
-		CodecOps.writeU64LE(self.sizeScratch, MTL_SIZE_HEIGHT_OFFSET, y);
-		CodecOps.writeU64LE(self.sizeScratch, MTL_SIZE_DEPTH_OFFSET, z);
 		RawVoidPtr dst = MTLBuffer_contents(self.sizeSlot);
-		memcpy(dst, self.sizeScratch);
+		dst.writeU64At(0, x);
+		dst.writeU64At(MTL_SIZE_HEIGHT_OFFSET, y);
+		dst.writeU64At(MTL_SIZE_DEPTH_OFFSET, z);
 		NSInvocation_setArgument_atIndex(inv, dst, idx);
 	}
 
 	private void setObjArg(NSInvocation inv, i64 idx, MtlObject obj) {
 		RawVoidPtr slotPtr = MTLBuffer_contents(self.ptrSlot);
-		NSInvocation_setTarget(self.selfInv, obj);
-		try {
-			NSInvocation_invoke(self.selfInv);
-			NSInvocation_getReturnValue(self.selfInv, slotPtr);
-		} finally {
-			NSInvocation_setTarget(self.selfInv, null);
-		}
+		slotPtr.writeU64At(0, obj.rawAddress());
 		NSInvocation_setArgument_atIndex(inv, slotPtr, idx);
 	}
 
@@ -214,7 +196,7 @@ class MetalInvocationBridge {
 
 	private void invokeStructArg(NSInvocation inv, MtlObject target, i64 byteLen) {
 		RawVoidPtr dst = MTLBuffer_contents(self.structSlot);
-		memcpy(dst, self.structScratch.slice(0, byteLen));
+		dst.asWriteView().writeBytesRangeAt(0, self.structScratch, 0, byteLen);
 		NSInvocation_setArgument_atIndex(inv, dst, OBJC_ARG_0);
 		NSInvocation_setTarget(inv, target);
 		try {
