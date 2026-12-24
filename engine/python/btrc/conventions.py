@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
+from .bind_report import C_ABI_RE, OV_VALUES, BindingError, MissingHeader, collect_link_flags, finalize_report  # noqa: F401
 from .reader import Bare, Declaration, LanguageError, read
 
 
@@ -222,19 +222,22 @@ class Convention:
     type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
+    foreign: str = ""
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_for(self, target: Declaration, flags: list[str]) -> Convention:
-        """The convention with the macros that a compiler for `target` has before the first line, `-D` flags too."""
+    def compiled_for(self, target: Declaration, flags: list[str], foreign: str = "", sdk: bool = True) -> Convention:
+        """The convention with the macros that a compiler for `target` has before the first line, `-D` flags too. It's
+        `foreign` if the program is for another one. Without `sdk`, it finds no header outside the package."""
         for each in target.all("predefined"):
             if wrong := [value for value in each.values if type(value) is not str or not MACRO_RE.match(value)]:
                 raise BindingError("E0144", f"{each.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
         given = (*(text for each in target.all("predefined") for text in each.texts()),
                  *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
-        return replace(self, syntax={**self.syntax, "pp_true": given})
+        rules = [rule for rule in self.rules if sdk or rule.get("kind") != "sdk_path"]
+        return replace(self, syntax={**self.syntax, "pp_true": given}, rules=rules, foreign=foreign)
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())

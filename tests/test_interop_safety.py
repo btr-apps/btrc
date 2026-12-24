@@ -53,7 +53,7 @@ class Interop(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
-                target: str = "") -> build.Result:
+                target: str = "", check_only: bool = False) -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         (package / "package.btrd").write_text(
@@ -62,7 +62,7 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target)
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target, check_only=check_only)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
                target: str = "", **environment: str) -> str:
@@ -697,13 +697,56 @@ class WhatTheCompilerSees(Interop):
         other = self.folder / "other"
         (self.folder / "gnu").mkdir()
         (self.folder / "gnu" / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
-        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ -I{self.folder} "$@"\n')
-        other.chmod(0o755)
         program = "void main() {\n\tConsole.print(one());\n}\n"
-        target = "macos" if sys.platform == "darwin" else "linux"
-        with mock.patch.dict(os.environ, BTRC_CC=str(other)):
-            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
-        self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
+        for target in ("", "macos" if sys.platform == "darwin" else "linux"):
+            for instead, says in (("", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
+                other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ {instead} -I{self.folder} "$@"\n')
+                other.chmod(0o755)
+                with self.subTest(target=target, instead=instead), mock.patch.dict(os.environ, BTRC_CC=str(other)):
+                    said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
+                    read = re.search(r"the headers were read for (\w+), and this compiler makes code for ([\w ]+)", said)
+                    if read:
+                        self.assertEqual(says, read[2])
+                        self.assertNotEqual(*read.groups())
+                    else:  # the one that they were read for, in which this compiler still fails at its own headers
+                        self.assertTrue(instead)
+
+    def test_the_headers_of_another_system(self):
+        """Without the target's own SDK a program can be checked with the headers that are there, and isn't built."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#ifndef __linux__\n#error only for Linux\n#endif\n#define KIND 7\n")
+        (sdk / "kind.h").write_text("#include <features.h>\nint kind_of(int);\n")
+        entry = 'symbols = []\n[[native.bindings]]\nmodule = "App.Kinds"\nconventions = "posix"\nsdk-header = ["{}"]\nsymbols = ["{}"]\n'
+        program = "import App.Kinds;\n\nvoid main() {\n\tConsole.print(kind_of(1));\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            for target in ("macos", "ios", "ipados", "windows", "android", "web"):
+                with self.subTest(target=target):
+                    about = f"(SDKROOT needs the SDK of {target}, and {sdk.parent} has the headers of linux)"
+                    made = self.package(entry.format("kind.h", "kind_of"), "", program, target=target)
+                    if made.executable or made.diagnostics:
+                        self.assertIn("only the headers of linux were there to read: SDKROOT needs the SDK of the target",
+                                      "\n".join(made.diagnostics))
+                    else:  # this computer has no compiler for the target, and another gets the C
+                        self.assertTrue(any("#error \"only the headers of linux" in Path(each).read_text() for each in made.outputs))
+                    self.assertEqual([], self.package(entry.format("kind.h", "kind_of"), "", program, target=target,
+                                                      check_only=True).diagnostics)
+                    for header, symbol, why in (("only_there.h", "one", "cannot locate sdk-header 'only_there.h'"),
+                                                ("kind.h", "kinds", "symbol 'kinds' not found in declared headers/sources")):
+                        said = self.package(entry.format(header, symbol), "", "import App.Kinds;\n\nvoid main() {}\n", target=target)
+                        self.assertIn(f"App.Kinds: {why} {about}", "\n".join(said.diagnostics))
+
+    def test_a_local_header_needs_no_sdk(self):
+        """It's read with the macros of the target, also if the headers of another system are there."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#define KIND 7\n")
+        header = "#include <stddef.h>\n#ifdef _WIN32\nstatic inline size_t two(void) { return 2; }\n#endif\n"
+        program = "void main() {\n\ti64 count = two();\n\tConsole.print(count);\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            made = self.package('symbols = ["two"]\n', header, program, target="windows")
+        self.assertEqual([], made.diagnostics)
+        self.assertFalse(any("only the headers of" in Path(each).read_text() for each in made.outputs))
 
     def test_typedefs_that_name_each_other(self):
         """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""

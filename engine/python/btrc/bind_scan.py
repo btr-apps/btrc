@@ -36,12 +36,19 @@ def header_places(name: str, angled: bool, search_dirs: list[Path], near: Path |
     places, sdk = [(base / name, False) for base in (*own, *search_dirs)], os.environ.get("SDKROOT", "")
     for rule in conv.rules_of("sdk_path") if conv and is_sdk else ():
         around = (str(each) for each in reversed(by.parents if by else ()) if each.suffix == rule.get("within"))
-        root = {"sdk": sdk, "abs": "/"}.get(rule["root"]) or next(around, "")
+        root = {"sdk": sdk, "abs": "" if sdk else "/"}.get(rule["root"]) or next(around, "")
         split = rule.get("split", "")
         if root and split in name:
             head, _, rest = name.partition(split) if split else ("", "", "")
             places.append((Path(root) / rule["pattern"].format(name=name, head=head, rest=rest), True))
     return places
+
+
+def system_of_sdk(conv: Convention, target: str) -> str:
+    """The system whose headers are there: `target`, unless there's none of its own and a header that only another has."""
+    found = [each for rule in conv.rules_of("sdk_of") for each in [rule["systems"].split(",")]
+             if any(path.is_file() for path, _ in header_places(rule["header"], True, (), None, conv, (), True))]
+    return target if not found or any(target in each for each in found) else found[0][0]
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:

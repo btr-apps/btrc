@@ -60,9 +60,6 @@
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
 
-@emit("", types = "#ifndef __x86_64__\n#error \"the bindings of this program were read for x86_64, not for this compiler's processor\"\n#endif")
-helper sameProcessor;
-
 @emit("_aligned_free")
 @include("malloc.h")
 helper freeObj;

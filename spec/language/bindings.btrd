@@ -45,6 +45,16 @@ Declaration externHeader(String header);
 @extern @irreducible("@externLocalHeader(header);")
 Declaration externLocalHeader(String header);
 
+/// Stops a C compiler for another processor than the one that defines `macro`: the headers of the module were read
+/// for that one, and a constant or a record can be another elsewhere.
+@extern @irreducible("@externProcessor(macro);")
+Declaration externProcessor(String macro);
+
+/// Stops the C compiler: only the headers of another `system` were there to read. The program can be checked, and to
+/// build it `$SDKROOT` has to name the SDK of the target.
+@extern @irreducible("@externHeadersOf(system);")
+Declaration externHeadersOf(String system);
+
 /// One ABI-annotated parameter of a foreign function declaration.
 @extern @irreducible("@abi(cType) type name")
 ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> name);
@@ -441,6 +451,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
+	processor = "@externProcessor(\"{macro}\");",
+	otherSystem = "@externHeadersOf(\"{system}\");",
 	objcRuntime = "@externObjcRuntime;",
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",

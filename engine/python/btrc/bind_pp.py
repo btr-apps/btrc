@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .bind_eval import MAX_NESTING, MAX_TOKENS, eval_int_typed, parse_char_lit
 from .bind_scan import C_TOKEN, header_places, matched_close, strip_comments
-from .conventions import BindingError, Convention
+from .conventions import BindingError, Convention, MissingHeader
 from .store import digest
 
 DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*([A-Za-z_]\w*)?[ \t]*(.*)$", re.MULTILINE)
@@ -314,7 +314,7 @@ class Preprocessor:
     def _include(self, word: str, rest: str, here: Path | None, depth: int) -> None:
         name, path = self._find(rest, here, self.roles[word] == "pp_include_next")
         if path is None and name not in self.own:
-            raise BindingError("E0144", f"{self.place[0]}: there's no header for '#{word} {rest}'")
+            raise MissingHeader("E0144", f"{self.place[0]}: there's no header for '#{word} {rest}'")
         if path is None:
             return self.text(self.own[name])
         kid = path.resolve()

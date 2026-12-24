@@ -63,5 +63,3 @@
 @probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target ios;
 
-@emit("", types = "#ifndef __aarch64__\n#error \"the bindings of this program were read for aarch64, not for this compiler's processor\"\n#endif")
-helper sameProcessor;

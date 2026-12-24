@@ -367,6 +367,10 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
+    for macro in sorted(conv.syntax_set("pp_processor") & conv.syntax_set("pp_true")):
+        hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
+    if conv.foreign:
+        hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
     blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
     raw_void = surf.part("module", "rawVoid")
     rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))

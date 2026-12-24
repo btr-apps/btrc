@@ -7,14 +7,16 @@
 @include("stdint.h")
 type ForeignFn;
 
-// Stops a compiler for another processor than the one whose `@predefined` macros the binder read the headers with.
-@emit("")
-helper sameProcessor;
+@emit("", types = "#ifndef {macro}\n#if defined(__x86_64__)\n#error \"the headers were read for {macro}, and this compiler makes code for __x86_64__\"\n#elif defined(__aarch64__)\n#error \"the headers were read for {macro}, and this compiler makes code for __aarch64__\"\n#else\n#error \"the headers were read for {macro}, and this compiler makes code for another processor\"\n#endif\n#endif")
+irreducible externProcessor;
 
-@emit("{helper.sameProcessor}", types = "#include <{header}>")
+@emit("", types = "#error \"only the headers of {system} were there to read: SDKROOT needs the SDK of the target\"")
+irreducible externHeadersOf;
+
+@emit("", types = "#include <{header}>")
 irreducible externHeader;
 
-@emit("{helper.sameProcessor}", types = "#include \"{header}\"")
+@emit("", types = "#include \"{header}\"")
 irreducible externLocalHeader;
 
 @when(T, address)

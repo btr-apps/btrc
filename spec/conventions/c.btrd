@@ -83,6 +83,9 @@ syntax pp_number;
 // Defined where a plain `char` has no sign.
 @syntax("__CHAR_UNSIGNED__")
 syntax pp_char_unsigned;
+// The macros that say which processor a compiler makes code for.
+@syntax("__x86_64__", "__aarch64__", "__wasm32__", "__i386__", "__arm__", "__riscv")
+syntax pp_processor;
 // What every C compiler that btrc uses defines by itself, as clang 21 does with -std=c11, each as `-D` takes it.
 // What depends on the system or the processor is in the target's `@predefined`. With -pedantic-errors an
 // extension counts only where it is a feature. What changes from line to line stands for itself.
@@ -403,3 +406,14 @@ rule c_sdk_ndk_aarch64;
 rule c_abs_debian_x86_64;
 @map(kind = "sdk_path", root = "abs", pattern = "/usr/include/aarch64-linux-gnu/{name}")
 rule c_abs_debian_aarch64;
+// The systems that a header is for, if only their SDK has it. It says whose headers `$SDKROOT` or the host has.
+@map(kind = "sdk_of", header = "android/api-level.h", systems = "android")
+rule c_sdk_of_android;
+@map(kind = "sdk_of", header = "TargetConditionals.h", systems = "macos,ios,ipados")
+rule c_sdk_of_apple;
+@map(kind = "sdk_of", header = "wasi/api.h", systems = "web")
+rule c_sdk_of_web;
+@map(kind = "sdk_of", header = "windows.h", systems = "windows")
+rule c_sdk_of_windows;
+@map(kind = "sdk_of", header = "features.h", systems = "linux")
+rule c_sdk_of_linux;
