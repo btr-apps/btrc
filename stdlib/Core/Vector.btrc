@@ -414,8 +414,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Whether a range over the values is open, or a method is changing one of them. While that is so, the values stay
-	/// where they are, and none comes or goes. It reads the fields of the storage and calls no method on it, which would
-	/// make the collector look at the list again.
+	/// where they are, and none comes or goes.
 	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
@@ -427,8 +426,6 @@ public class Vector<T> implements IIterable<T> {
 class VectorPin<T> implements IStoragePin {
 	Storage<T> storage;
 
-	/// Making this object can start the cycle collector, whose destructors can use the list. That is over when this code
-	/// runs, so it takes the storage that the list has now, and nothing can come between that and the pin.
 	@noThrow VectorPin(Vector<T> list) {
 		self.storage = list.storage;
 		self.storage.pin();
