@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;

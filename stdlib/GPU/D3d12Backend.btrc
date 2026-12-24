@@ -4,6 +4,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
+import Library.GPU.D3d12Copies;
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
@@ -217,14 +218,14 @@ public class D3d12GpuBackend implements IGpuBackend {
 		i64 stencilPitch = d3d12AlignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
 		i64 stencilAt = d3d12AlignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
 		D3d12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
-		TextureRegion whole = TextureRegion(mipLevel, layer, 0, 0);
+		TextureRegion whole = TextureRegion(textureId, 0, 0, i32(width), i32(height), mipLevel, layer);
 		D3d12SubmitSlot slot = d3d.submits.begin();
 		try {
 			d3d.submits.sync.nextCommand();
-			d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 0, whole, i32(width), i32(height), staging, 0, pitch);
+			d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 0, whole, staging, ownRows(pitch));
 			if (both) {
 				d3d.submits.sync.nextCommand();
-				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, i32(width), i32(height), staging, stencilAt, stencilPitch);
+				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, staging, ownRows(stencilPitch, stencilAt));
 			}
 			d3d.submits.submit(slot, 0);
 		} catch (IError err) {

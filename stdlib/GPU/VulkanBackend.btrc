@@ -187,10 +187,12 @@ public class VulkanGpuBackend implements IGpuBackend {
 			// Row padding is not part of the copy, so it reads as zero.
 			staging.write(0, copied, 0, copied.length);
 			VkSubmitSlot slot = self.submits.begin();
+			TextureRegion whole = TextureRegion(textureId, 0, 0, width, height, mipLevel, layer);
 			try {
-				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), TextureRegion(mipLevel, layer, 0, 0), width, height, staging, 0, pitch);
+				// The staging buffer is the backend's own, so it has no ID.
+				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), whole, staging, BufferRows(Handle<GpuBuffer>(), 0, pitch));
 				if (both) {
-					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, TextureRegion(mipLevel, layer, 0, 0), width, height, staging, firstBytes, i64(width));
+					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, whole, staging, BufferRows(Handle<GpuBuffer>(), firstBytes, i64(width)));
 				}
 				self.submits.submit(slot, 0, null);
 			} catch (IError err) {

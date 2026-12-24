@@ -420,7 +420,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.ensureOpen();
 		CudaKernel? kernel = null;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
-			switch (cmdBuf[i]) {
+			switch (cmdBuf.get(i)) {
 				case GpuCommand.BeginComputePass:
 					self.slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 				case GpuCommand.SetComputePipeline(pipelineId):
@@ -443,11 +443,7 @@ public class CudaGpuBackend implements IGpuBackend {
 				case GpuCommand.BufferBarrier(_, _, _):
 					// Work in a stream runs in order, and sees what the work before it wrote.
 					self.executed += GpuCounts(barriers = 1);
-				case GpuCommand.BeginRenderPass(_, _, _, _, _, _, _):
-					throw computeOnly("render passes");
-				case GpuCommand.BeginRenderPassWithDepth(_, _, _, _, _, _, _, _, _, _, _):
-					throw computeOnly("render passes");
-				case GpuCommand.BeginRenderPassDesc(_):
+				case GpuCommand.BeginRenderPass(_):
 					throw computeOnly("render passes");
 				case GpuCommand.SetRenderPipeline(_):
 					throw computeOnly("render pipelines");
@@ -455,11 +451,11 @@ public class CudaGpuBackend implements IGpuBackend {
 					throw computeOnly("render passes");
 				case GpuCommand.SetScissor(_, _, _, _):
 					throw computeOnly("render passes");
-				case GpuCommand.SetBlendColor(_, _, _, _):
+				case GpuCommand.SetBlendColor(_):
 					throw computeOnly("render passes");
 				case GpuCommand.SetStencilReference(_, _):
 					throw computeOnly("render passes");
-				case GpuCommand.SetDepthBias(_, _, _):
+				case GpuCommand.SetDepthBias(_):
 					throw computeOnly("render passes");
 				case GpuCommand.SetVertexBuffer(_, _, _):
 					throw computeOnly("vertex buffers");
@@ -475,15 +471,11 @@ public class CudaGpuBackend implements IGpuBackend {
 					throw computeOnly("textures");
 				case GpuCommand.BindSampler(_, _, _):
 					throw computeOnly("samplers");
-				case GpuCommand.CopyBufferToTexture(_, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyBufferToTexture(_, _):
 					throw computeOnly("textures");
-				case GpuCommand.CopyBufferToTextureLayer(_, _, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyTextureToBuffer(_, _):
 					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToBuffer(_, _, _, _, _, _, _, _, _):
-					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToBufferLayer(_, _, _, _, _, _, _, _, _, _):
-					throw computeOnly("textures");
-				case GpuCommand.CopyTextureToTexture(_, _, _, _, _, _, _, _, _, _, _, _):
+				case GpuCommand.CopyTextureToTexture(_, _):
 					throw computeOnly("textures");
 				case GpuCommand.GenerateMipmaps(_):
 					throw computeOnly("textures");
