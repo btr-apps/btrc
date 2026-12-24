@@ -291,6 +291,29 @@ class PackageCache(unittest.TestCase):
                               "Program.btrc": "import Doors.Rooms;\n\nvoid main() {\n\tConsole.print(room());\n}\n"})
         self.prints("7")
 
+    @unittest.expectedFailure
+    def test_what_the_headers_of_a_fetched_package_include(self):
+        self.write(self.root, {"elsewhere/size.h": "static inline int size(void) { return 7; }\n"})
+        manifest = ('[package]\nname = "Shapes"\n\n[[native.bindings]]\nmodule = "Shapes.Raw"\nconventions = "c"\n'
+                    'header = ["native/all.h"]\nsymbols = ["size"]\n')
+        rooms = "import Shapes.Raw;\n\npublic i64 room() {\n\treturn size();\n}\n"
+        outside = f"{self.root}/elsewhere/size.h"
+        for n, (text, wrong) in enumerate((
+                ('#include "../parts/size.h"\n', ""), (f'#include "{outside}"\n', outside),
+                (f'#define PLACE "{outside}"\n#include PLACE\n', outside),
+                ('#include "../parts/deep.h"\n', "elsewhere/size.h"))):
+            with self.subTest(text):
+                up = "../" * len((self.store / "packages" / "x" / "parts").parts) + outside[1:]
+                self.publish(self.shapes, {
+                    "btrc.toml": manifest, "Rooms.btrc": rooms, "native/all.h": f"#include <stddef.h>\n{text}",
+                    "parts/size.h": "static inline int size(void) { return 5; }\n",
+                    "parts/deep.h": f'#include "{up}"\n'}, f"v7.{n}")
+                self.uses("Shapes", f"v7.{n}")
+                if wrong:
+                    self.refuses("Shapes.Raw: ", f"{wrong}, which is outside of its package")
+                else:
+                    self.prints("5")
+
     def test_packages_inside_one_repository(self):
         self.publish(self.shapes, {
             "btrc.toml": '[package]\nname = "Shapes"\n[dependencies]\nInner = { path = "Inner" }\n',
