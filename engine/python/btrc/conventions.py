@@ -375,6 +375,9 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 if rk == "handle_macro" and not (all(map(is_id, entry.get("macros", "").split(","))) and all(
                         "{name}" in n and is_id(n.replace("{name}", "x")) for n in names)):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `macros`, `alias` or `tag`")
+                if rk == "spelling" and not (is_id(entry.get("word", "")) and all(
+                        map(is_id, entry.get("words", "").split(",")))):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `words` or `word`")
                 if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
                 if rk == "status" and ((entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(

@@ -2,7 +2,7 @@
 
 Maintains O(log N) amortized typedef cycle/modifier queries (`AliasForest` Link-Cut Tree),
 O(changed) scalar cast-range propagation (`sync_cast_graph`), demand-driven lazy 3-color DFS
-macro evaluation with amortized O(1) invalidation (`eval_macros`, `invalidate_macro`), and
+macro evaluation with amortized O(1) invalidation (`Macros`), and
 header graph reachability (`walk_graph`).
 """
 
@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .conventions import Convention
+from .bind_eval import MAX_TOKENS
+from .bind_scan import C_TOKEN, matched_close, split_delim
+from .conventions import Convention, RawUnit
 
 
 def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path]:
@@ -141,85 +143,121 @@ def sync_cast_graph(name: str, unit_types: dict, conv: Convention, base_ranges: 
                 q.extend(alias_deps.get(cur, ()))
 
 
-def invalidate_macro(root: str, raw_macros: dict, ev_state: dict[str, int],
-                     ev_deps: dict[str, tuple[str, ...]], ev_out: dict[str, set[str]],
-                     pending: set[str], enum_vals: dict, consts: dict,
-                     clear_root: bool = True) -> None:
-    """Invalidates `root` (if evaluated) and all currently-evaluated macros transitively depending on it."""
-    if clear_root:
-        enum_vals.pop(root, None)
-        consts.pop(root, None)
-    if root in ev_state:
-        del ev_state[root]
-        if root in raw_macros:
-            pending.add(root)
-            enum_vals.pop(root, None)
-            consts.pop(root, None)
-        for d in ev_deps.pop(root, ()):
-            if (s := ev_out.get(d)):
-                s.discard(root)
-                if not s:
-                    del ev_out[d]
-    q = list(ev_out.pop(root, ()))
-    while q:
-        v = q.pop()
-        if v in ev_state:
-            del ev_state[v]
-            enum_vals.pop(v, None)
-            consts.pop(v, None)
-            if v in raw_macros:
-                pending.add(v)
-            for d in ev_deps.pop(v, ()):
-                if (s := ev_out.get(d)):
-                    s.discard(v)
-                    if not s:
-                        del ev_out[d]
-            q.extend(ev_out.pop(v, ()))
+class Macros:
+    """The macros that the headers read so far define, and what each one is worth.
 
-
-def eval_macros(roots, raw_macros: dict, ev_state: dict[str, int],
-                ev_deps: dict[str, tuple[str, ...]], ev_out: dict[str, set[str]],
-                pending: set[str], tok_re, eval_fn, clear_fn) -> None:
-    """Evaluates un-evaluated macros reachable from `roots` via iterative 3-color DFS in strict O(V + E).
-
-    `ev_state[u]` stores 1 (visiting), 2 (acyclic/evaluated), or 3 (cyclic or depends on a cycle).
-    Every dependency edge of each evaluated node is recorded in `ev_out` so later mutations only
-    invalidate the currently-evaluated cone and delete traversed edges in amortized O(1).
+    A macro is evaluated when something first needs it, after the macros that it names, by one depth-first walk in
+    O(V + E). `state` is 1 while a macro is being evaluated, 2 once it is, and 3 when it names itself. Every name
+    that was read is kept in `users`, so a macro that changes takes only the values worked out from it with it.
     """
-    stack: list[tuple[str, tuple[str, ...] | None, int, bool]] = []
-    for r in roots:
-        if r in raw_macros and r not in ev_state:
-            stack.append((r, None, 0, False))
-    while stack:
-        u, deps, idx, cyc = stack[-1]
-        if deps is None:
-            if u in ev_state:
-                stack.pop()
-                continue
-            ev_state[u] = 1
-            body = raw_macros[u][0]
-            deps = (tuple(dict.fromkeys(tk for tk in tok_re.findall(body) if tk.isidentifier()))
-                    if any(ch.isalpha() or ch == "_" for ch in body) else ())
-            stack[-1] = (u, deps, 0, False)
-        if idx < len(deps):
-            d = deps[idx]
-            stack[-1] = (u, deps, idx + 1, cyc)
-            if d in raw_macros:
-                st = ev_state.get(d, 0)
-                if st == 0:
-                    stack.append((d, None, 0, False))
-                elif st != 2:
-                    stack[-1] = (u, deps, idx + 1, True)
+
+    def __init__(self, values: dict, unit: RawUnit, record):
+        self.values, self.unit, self.record = values, unit, record
+        self.bodies, self.calls, self.raw, self.pending = {}, {}, {}, set()
+        self.state, self.deps, self.users = {}, {}, {}
+
+    def define(self, name: str, body: str, header: str, real: Path | None, params: tuple | None = None) -> None:
+        """Adds one `#define`. A macro with `params` is only ever called: it has no value of its own."""
+        if params is None and body.strip() == name:
+            self.drop(name, bool((known := self.unit.consts.get(name)) and known.is_macro))
+            self.bodies[name] = body
+            return
+        call = None if params is None else (params, C_TOKEN.findall(body))
+        entry = (body if call is None else " ".join(t for t in call[1] if t not in params), header, real)
+        if self.raw.get(name) == entry and self.calls.get(name) == call:
+            return
+        had_value = name in self.raw and name not in self.calls
+        for table in (self.bodies, self.calls, self.unit.macro_aliases):
+            table.pop(name, None)
+        self.raw[name] = entry
+        if call is None:
+            self.bodies[name] = body
+            if (alias := body.strip()).isidentifier():
+                self.unit.macro_aliases[name] = alias
         else:
-            stack.pop()
-            if not cyc:
-                cyc = any(ev_state.get(d) in (1, 3) for d in deps if d in raw_macros)
-            ev_state[u] = 3 if cyc else 2
-            pending.discard(u)
-            ev_deps[u] = deps
-            for d in deps:
-                ev_out.setdefault(d, set()).add(u)
-            if cyc:
-                clear_fn(u)
+            self.calls[name] = call
+        self.invalidate(name, call is None or had_value)  # `enum { F }` stays 0 after `#define F(x)`
+        self.pending.add(name)
+
+    def drop(self, name: str, clear: bool = True) -> None:
+        """Takes one macro away, as `#undef` does. Without `clear`, a value it shares its name with stays."""
+        had = self.raw.pop(name, None) is not None
+        for table in (self.bodies, self.calls, self.unit.macro_aliases):
+            table.pop(name, None)
+        self.pending.discard(name)
+        if had or not clear:
+            self.invalidate(name, clear)
+
+    def clear(self, name: str) -> None:
+        self.values.pop(name, None)
+        self.unit.consts.pop(name, None)
+
+    def invalidate(self, name: str, clear: bool = True) -> None:
+        """Forgets what `name` is worth, and every value that was worked out from it."""
+        if clear:
+            self.clear(name)
+        queue = [name]
+        while queue:
+            cur = queue.pop()
+            if cur in self.state:
+                del self.state[cur]
+                if cur not in self.calls and (cur != name or cur in self.raw):
+                    self.clear(cur)
+                if cur in self.raw:
+                    self.pending.add(cur)
+                for dep in self.deps.pop(cur, ()):
+                    if users := self.users.get(dep):
+                        users.discard(cur)
+                        if not users:
+                            del self.users[dep]
+            elif cur != name:
+                continue
+            queue.extend(self.users.pop(cur, ()))
+
+    def evaluate(self, roots) -> None:
+        """Evaluates each macro of `roots` that hasn't been yet, and the macros that it names before it."""
+        stack = [(r, None, 0) for r in roots if r in self.raw and r not in self.state]
+        while stack:
+            cur, deps, at = stack.pop()
+            if deps is None:
+                if cur in self.state:
+                    continue
+                self.state[cur], body = 1, self.raw[cur][0]
+                deps = (tuple(dict.fromkeys(t for t in C_TOKEN.findall(body) if t.isidentifier()))
+                        if any(ch.isalpha() or ch == "_" for ch in body) else ())
+            while at < len(deps) and (deps[at] not in self.raw or deps[at] in self.state):
+                at += 1
+            if at < len(deps):
+                stack += [(cur, deps, at + 1), (deps[at], None, 0)]
+                continue
+            loops = cur not in self.calls and any(self.state.get(d) in (1, 3) for d in deps if d in self.bodies)
+            self.state[cur] = 3 if loops else 2
+            self.pending.discard(cur)
+            self.deps[cur] = deps
+            for dep in deps:
+                self.users.setdefault(dep, set()).add(cur)
+            if cur not in self.calls:
+                self.record(cur, *self.raw[cur]) if self.state[cur] == 2 else self.clear(cur)
+
+    def expand(self, toks: list[str], hidden: frozenset[str] = frozenset()) -> list[str]:
+        """`toks` with each call of a macro replaced by its body and arguments (C11 6.10.3).
+
+        A macro inside its own expansion stays as it is. An expansion of more than MAX_TOKENS isn't finished.
+        """
+        if self.calls.keys().isdisjoint(toks) or len(hidden) > 64:
+            return toks
+        out, at = [], 0
+        while at < len(toks) and len(out) <= MAX_TOKENS:
+            name, args, end = toks[at], None, -1
+            if name in self.calls and name not in hidden and toks[at + 1:at + 2] == ["("]:
+                end = matched_close(toks, at + 1, "(", ")")
+                args = [self.expand(arg, hidden) for arg in split_delim(toks[at + 2:end - 1], ",")]
+            params, body = self.calls.get(name, ((), ()))
+            if end > 0 and len(args) == len(params):
+                given = dict(zip(params, args))
+                out += self.expand([word for tok in body for word in given.get(tok, (tok,))], hidden | {name})
+                at = end
             else:
-                eval_fn(u, *raw_macros[u])
+                out.append(name)
+                at += 1
+        return out

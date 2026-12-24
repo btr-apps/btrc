@@ -68,6 +68,15 @@ syntax c_type_kw;
 syntax atomic_kw;
 @syntax("__typeof__", "typeof", "__typeof")
 syntax typeof_kw;
+@syntax("sizeof")
+syntax size_op;
+// The other spellings that gcc and clang give a keyword, as in Linux's `typedef __signed__ char __s8;`.
+@map(kind = "spelling", words = "__signed__,__signed", word = "signed")
+rule c_signed_spellings;
+@map(kind = "spelling", words = "__volatile__,__volatile", word = "volatile")
+rule c_volatile_spellings;
+@map(kind = "spelling", words = "__const__", word = "const")
+rule c_const_spellings;
 @syntax("__attribute__")
 syntax gnu_attr;
 @syntax("__transparent_union__", "transparent_union")

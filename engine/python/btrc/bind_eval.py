@@ -16,6 +16,7 @@ EVAL_TOKEN = re.compile(
     r'\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
 DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
+MAX_TOKENS, MAX_NESTING = 4096, 63  # of one constant expression; C11 5.2.4.1 asks for 63 levels of parentheses
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -333,27 +334,28 @@ def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:
     return val, k
 
 
-def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
+def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]],
                    cast_types: frozenset[str] = frozenset(),
                    cast_ranges: dict[str, tuple[int, int]] | None = None,
                    drop_quals: frozenset[str] = frozenset(),
-                   int_macros: frozenset[str] = frozenset()) -> tuple[int, int] | None:
+                   int_macros: frozenset[str] = frozenset(),
+                   size_ops: frozenset[str] = frozenset()) -> tuple[int, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`."""
-    toks = EVAL_TOKEN.findall(expr.strip())
-    if not toks or len(toks) > 48:
+    toks = EVAL_TOKEN.findall(expr) if isinstance(expr, str) else expr
+    if not toks or len(toks) > MAX_TOKENS:
         return None
     ul_rng = cast_ranges.get("__ul__") if cast_ranges else None
     ul_w = (-1 if not ul_rng else (64 if ul_rng[1] == 0xFFFFFFFFFFFFFFFF else (32 if ul_rng[1] == 0xFFFFFFFF else -1)))
     pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
 
-    def parse_level(lvl: int) -> tuple[int, int] | None:
+    def parse_level(lvl: int, depth: int) -> tuple[int, int] | None:
         nonlocal pos
         if lvl == len(prec):
-            return atom()
-        lv = parse_level(lvl + 1)
+            return atom(depth)
+        lv = parse_level(lvl + 1, depth)
         while lv is not None and pos < len(toks) and toks[pos] in prec[lvl]:
             op, pos = toks[pos], pos + 1
-            rv = parse_level(lvl + 1)
+            rv = parse_level(lvl + 1, depth)
             if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
                 return None
             if op in ("<<", ">>"):
@@ -369,9 +371,12 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
             lv = _wrap_int(raw, k)
         return lv
 
-    def atom() -> tuple[int, int] | None:
+    def scalar(words: list[str]) -> tuple[int, int] | None:
+        return (cast_ranges or {}).get(" ".join(w for w in words if w not in drop_quals))
+
+    def atom(depth: int) -> tuple[int, int] | None:
         nonlocal pos
-        if pos >= len(toks):
+        if pos >= len(toks) or depth > MAX_NESTING:
             return None
         t = toks[pos]
         if t in ("-", "+", "~"):
@@ -380,7 +385,7 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
                     and toks[pos].rstrip("lL") == "9223372036854775808"):
                 pos += 1
                 return -0x8000000000000000, 2
-            if (v := atom()) is None:
+            if (v := atom(depth + 1)) is None:
                 return None
             return v if t == "+" else _wrap_int(-v[0] if t == "-" else ~v[0], v[1], True)
         if t == "(":
@@ -389,25 +394,25 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
             if (inner and end < len(toks) and cast_types and all(w in cast_types for w in inner)
                     and not any(w in known for w in inner)):
                 pos = end
-                if (v := atom()) is None:
-                    return None
-                core = " ".join(w for w in inner if w not in drop_quals)
-                if not cast_ranges or (rng := cast_ranges.get(core)) is None:
+                if (v := atom(depth + 1)) is None or (rng := scalar(inner)) is None:
                     return None
                 return convert_c_const(v[0], rng)
             pos += 1
-            v = parse_level(0)
+            v = parse_level(0, depth + 1)
             if v is None or pos >= len(toks) or toks[pos] != ")":
                 return None
             pos += 1
             return v
         if t in int_macros and pos + 1 < len(toks) and toks[pos + 1] == "(":
             pos += 2
-            v = parse_level(0)
+            v = parse_level(0, depth + 1)
             if v is None or pos >= len(toks) or toks[pos] != ")":
                 return None
             pos += 1
             return v
+        if t in size_ops and toks[pos + 1:pos + 2] == ["("]:
+            start, pos = pos + 2, _skip_parens(toks, pos + 1)
+            return None if (rng := scalar(toks[start:pos - 1])) is None else ((rng[1] - rng[0]).bit_length() // 8, 3)
         pos += 1
         if (lit := _parse_int_lit(t, ul_w)) is not None:
             return lit
@@ -416,7 +421,7 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
             return kv if isinstance(kv, tuple) else (kv, 2 if (kv < -0x80000000 or kv > 0x7FFFFFFF) else 0)
         return None
 
-    res = parse_level(0)
+    res = parse_level(0, 0)
     return res if res is not None and pos == len(toks) else None
 
 

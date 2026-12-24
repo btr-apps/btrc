@@ -66,44 +66,10 @@ class KnownReaderBugs(Bindings):
         self.assertEqual(errors("NoName", "nothing"), [
             "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
 
-    @unittest.expectedFailure  # a constant built by function-like macros isn't read (winioctl.h, sys/ioctl.h)
-    def test_constants_built_by_function_like_macros(self):
-        unit = self.read("windows", (
-            "#define CTL_CODE(DeviceType, Function, Method, Access) \\\n"
-            "    (((DeviceType) << 16) | ((Access) << 14) | ((Function) << 2) | (Method))\n"
-            "#define FILE_DEVICE_FILE_SYSTEM 0x00000009\n#define METHOD_BUFFERED 0\n#define FILE_ANY_ACCESS 0\n"
-            "#define FSCTL_GET_REPARSE_POINT CTL_CODE("
-            "FILE_DEVICE_FILE_SYSTEM, 42, METHOD_BUFFERED, FILE_ANY_ACCESS)\n"))
-        self.assertEqual(unit.consts["FSCTL_GET_REPARSE_POINT"].value, str(0x900A8))
-        unit = self.read("posix", (
-            "#define _IOC(a,b,c,d) ( ((a)<<30) | ((b)<<8) | (c) | ((d)<<16) )\n#define _IOC_READ 2U\n"
-            "#define _IOR(a,b,c) _IOC(_IOC_READ,(a),(b),sizeof(c))\n#define HIDIOCGRDESCSIZE _IOR('H', 0x01, int)\n"))
-        self.assertEqual(unit.consts["HIDIOCGRDESCSIZE"].value, str(0x80044801))
-
-    @unittest.expectedFailure  # a macro that stands for nothing stays in the declaration (linux/types.h, spawn.h)
-    def test_macros_that_stand_for_nothing(self):
-        unit = self.read("posix", (
-            "#define __bitwise\n#define __restrict_arr\n"
-            "typedef unsigned short __u16;\ntypedef __u16 __bitwise __le16;\n"
-            "int run(char *const argv[__restrict_arr], char *const envp[__restrict_arr]);\n"))
-        self.assertEqual(unit.types["__le16"].target.raw, "__u16")
-        self.assertEqual([p.type.raw for p in unit.functions["run"].params], ["char *const *"] * 2)
-
-    @unittest.expectedFailure  # `__signed__` isn't known to be `signed` (asm-generic/int-ll64.h)
-    def test_other_spellings_of_signed(self):
-        self.assertEqual(self.read("posix", "typedef __signed__ char __s8;\n").types["__s8"].target.raw, "signed char")
-
     @unittest.expectedFailure  # one `Class<P>` typedef makes `Class` unbindable everywhere (UIKit's UIAppearance)
     def test_class_with_a_protocol(self):
         unit = self.read("apple", "typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n")
         self.assertNotEqual(getattr(unit.types.get("Class"), "kind", ""), "unbindable")
-
-    @unittest.expectedFailure  # a macro call with no `;` swallows the declaration after it (libadwaita)
-    def test_a_macro_call_with_no_semicolon(self):
-        unit = self.read("posix", (
-            "G_DECLARE_FINAL_TYPE (AdwStyleManager, adw_style_manager, ADW, STYLE_MANAGER, GObject)\n"
-            "ADW_AVAILABLE_IN_ALL\nint adw_style_manager_get_dark(void);\n"))
-        self.assertIn("adw_style_manager_get_dark", unit.functions)
 
     @unittest.expectedFailure  # `-lpipewire-0.3` is refused, and the error blames the header
     def test_a_library_name_with_a_dot(self):

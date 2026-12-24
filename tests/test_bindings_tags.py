@@ -53,15 +53,18 @@ class Bindings(unittest.TestCase):
         return conventions.load_conventions(loader.load(ROOT / "spec"))
 
     def read(self, convention: str, text: str):
-        reader = CReader(self.conventions()[convention])
+        ranges = {name: (t.lowest, t.highest) for name, t in loader.load(ROOT / "spec").types.items()
+                  if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        reader = CReader(self.conventions()[convention], type_ranges=ranges)
         reader.read_text(text)
         return reader.unit
 
-    def bind(self, name: str, header: str, toml: str, main: str, check_only: bool = False):
+    def bind(self, name: str, header: str, toml: str, main: str, check_only: bool = False,
+             thing: str = THING):
         with tempfile.TemporaryDirectory(prefix="btrc-tags-") as td:
             tmp = Path(td)
             files = {"t.h": header, "btrc.toml": toml, "Main.btrc": f"import {name}.Raw;\n{main}"}
-            for file, text in (("thing.btrd", THING), ("bad.btrd", BAD_THING)):
+            for file, text in (("thing.btrd", thing), ("bad.btrd", BAD_THING)):
                 if file in toml:
                     files[file] = text
             pkg = _make_pkg(tmp, name, files)

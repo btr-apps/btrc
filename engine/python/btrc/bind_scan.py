@@ -27,6 +27,7 @@ C_TOKEN = re.compile(
 PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
 DEF_NAME = re.compile(r'^([A-Za-z_]\w*)(.*)$')
+DEF_PARAMS = re.compile(r'^\(([\w\s,]*)\)([^#]*)$')
 
 
 def strip_comments(text: str) -> str:
@@ -307,21 +308,25 @@ def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allo
 def expand_type_macros(toks: list[str], macros: dict[str, str], words: frozenset[str], tag_kws: frozenset[str],
                        known) -> list[str]:
     """`toks` with each object-like macro that stands for C type words replaced by them, as glibc's
-    `__STD_TYPE __OFF_T_TYPE __off_t;` and musl's `typedef _Int64 off_t;` need. A macro that is in `known`, or
-    that stands for anything else, stays."""
-    def type_words(name: str, depth: int = 0) -> list[str]:
+    `__STD_TYPE __OFF_T_TYPE __off_t;` and musl's `typedef _Int64 off_t;` need, or taken out where it stands for
+    nothing, as Linux's `__bitwise` does. A macro that is in `known`, or that stands for anything else, stays."""
+    def type_words(name: str, depth: int = 0) -> list[str] | None:
         if name not in macros or name in known or depth > 16:
-            return []
+            return None
         out = []
         for tok in C_TOKEN.findall(macros[name]):
-            if not (part := [tok] if tok in words or (out and out[-1] in tag_kws) else type_words(tok, depth + 1)):
-                return []
+            part = [tok] if tok in words or (out and out[-1] in tag_kws) else type_words(tok, depth + 1)
+            if part is None:
+                return None
             out += part
         return out
 
     if macros.keys().isdisjoint(toks):
         return toks
-    return [word for tok in toks for word in type_words(tok) or (tok,)]
+    out = []
+    for tok in toks:
+        out += [tok] if (found := type_words(tok)) is None else found
+    return out
 
 
 def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pattern, ...]:
@@ -345,8 +350,15 @@ def collect_failed_ids(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
                   attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset(),
-                  ptr_ops: frozenset[str] = frozenset({"*"})) -> int:
-    """Finds the end index of a C/ObjC declaration statement starting at `pos`."""
+                  ptr_ops: frozenset[str] = frozenset({"*"}), not_macros=None) -> int:
+    """Finds the end index of a C/ObjC declaration statement starting at `pos`.
+
+    With `not_macros`, a call of any other name that a word follows ends there: it is a macro with no `;`.
+    """
+    if (not_macros is not None and toks[pos].isidentifier() and toks[pos] not in not_macros
+            and toks[pos + 1:pos + 2] == ["("]
+            and 0 < (end := matched_close(toks, pos + 1, "(", ")")) < len(toks) and toks[end].isidentifier()):
+        return end
     start, is_tag, saw_brace, dp, db = pos, toks[pos] in tag_kws, False, 0, 0
     while pos < len(toks):
         t = toks[pos]
@@ -434,7 +446,11 @@ def _iter_c11_lines(text: str, conv: Convention):
 
 def scan_c_source(text: str, conv: Convention,
                   collect_includes: bool) -> tuple[list[str], list[tuple[int, str, object]]]:
-    """Strips comments and inactive `#if` blocks, returning `(tokens, source_ordered_directives)`."""
+    """Strips comments and inactive `#if` blocks, returning `(tokens, source_ordered_directives)`.
+
+    A `def` is `(name, body, parameters or None)`. Its body is None after `#undef`, and for a macro that makes
+    tokens with `#` or takes any number of arguments, which has no body to put in the place of a call.
+    """
     toks, dirs = [], []
     s_inc, s_def, s_undef = (conv.syntax_set(r) for r in ("pp_include", "pp_define", "pp_undef"))
     for kw, rest in _iter_c11_lines(text, conv):
@@ -443,11 +459,13 @@ def scan_c_source(text: str, conv: Convention,
         elif kw in s_inc and collect_includes and (im := INC_ARG.match(rest)):
             dirs.append((len(toks), "inc", (im.group(1), rest.startswith("<"))))
         elif kw in s_def and (dm := DEF_NAME.match(rest)):
-            dn, tail = dm.group(1), dm.group(2)
+            dn, tail, params = dm.group(1), dm.group(2), None
             if tail.startswith("("):
-                dirs.append((len(toks), "undef", dn))
+                call = DEF_PARAMS.match(tail)
+                params = tuple(call.group(1).replace(",", " ").split()) if call else ()
+                dirs.append((len(toks), "def", (dn, call and call.group(2), params)))
             elif not tail.strip() or tail[0] in (" ", "\t"):
-                dirs.append((len(toks), "def", (dn, tail.strip())))
+                dirs.append((len(toks), "def", (dn, tail.strip(), None)))
         elif kw in s_undef and (dm := DEF_NAME.match(rest)):
-            dirs.append((len(toks), "undef", dm.group(1)))
+            dirs.append((len(toks), "def", (dm.group(1), None, None)))
     return toks, dirs
