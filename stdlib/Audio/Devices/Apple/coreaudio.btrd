@@ -35,6 +35,9 @@ typeMap ca_prop_scope;
 @map(foreign = "AudioObjectPropertyElement", to = "u32")
 typeMap ca_prop_element;
 
+@map(foreign = "AudioChannelLabel", to = "u32")
+typeMap ca_channel_label;
+
 @map(foreign = "AudioUnitPropertyID", to = "u32")
 typeMap ca_au_prop_id;
 
@@ -56,13 +59,17 @@ typeMap ca_ns_time_interval;
 @map(pattern = "^AudioComponent$", name = "AudioComp", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "AudioComponent")
 handle ca_audio_component;
 
-@map(pattern = "^(AudioComponentInstance|AudioUnit)$", name = "AudioUnitHandle", ownership = "unique", release = "AudioComponentInstanceDispose", closes = "true", rawType = "Address<u8>", cType = "AudioComponentInstance", unify = "true")
+// The callback comes "from the input I/O proc, in order to notify the host that input is available and may be obtained by
+// calling the AudioUnitRender function" (AudioUnitProperties.h, at `kAudioOutputUnitProperty_SetInputCallback`). So Apple
+// means the unit to be used on that thread for this one call, and `CoreAudioRenderState` makes no other: a second one needs
+// a reason of its own here. The control thread changes or disposes of a unit only after its last slice has returned.
+@map(pattern = "^(AudioComponentInstance|AudioUnit)$", name = "AudioUnitHandle", ownership = "unique", release = "AudioComponentInstanceDispose", closes = "true", send = "true", rawType = "Address<u8>", cType = "AudioComponentInstance", unify = "true")
 handle ca_audio_unit;
 
-@map(pattern = "^(NSArray|NSString|NSError|AVAudioSession|AVAudioSessionRouteDescription|AVAudioSessionPortDescription|ObjectType)\\s*\\*$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+@map(pattern = "^(NSArray|NSString|NSError|AVAudioApplication|AVAudioSession|AVAudioSessionRouteDescription|AVAudioSessionPortDescription|AVAudioSessionChannelDescription|ObjectType)\\s*\\*$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle ca_objc_ref;
 
-@map(pattern = "^(ObjectType|id|AVAudioSessionCategory)$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+@map(pattern = "^(ObjectType|id|AVAudioSessionCategory|AVAudioSessionMode)$", name = "AppleRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
 handle ca_objc_id;
 
 @map(kind = "buffer_pair", lenNames = "inDataSize,len,length,size,count,nbyte,nbytes,n")

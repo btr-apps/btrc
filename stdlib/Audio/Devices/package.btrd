@@ -1,8 +1,14 @@
 //! Audio devices of macOS, iOS, iPadOS, Windows, Linux and Android: what there is, and streams that play and record.
+//!
+//! Streams have run on macOS, on Windows and on Linux through PipeWire and ALSA. For iOS, iPadOS and Android the code is
+//! compiled only: it hasn't run on a device.
 
 package Library.Audio.Devices;
 
 dependency Library.Core;
 dependency Library.Audio;
+dependency Library.Audio.Devices.Android;
+dependency Library.Audio.Devices.Apple;
 dependency Library.Audio.Devices.Linux;
+dependency Library.Audio.Devices.Windows;
 dependency Library.System;

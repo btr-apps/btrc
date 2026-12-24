@@ -26,8 +26,12 @@ handle wa_event;
 // "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
 // Therefore, there is no need to marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). The worker of a
 // WASAPI stream joins that apartment, and makes, uses and releases these objects there.
-@map(pattern = "^(IUnknown|IMMDevice|IMMDeviceEnumerator|IMalloc|IAudioClient|IAudioClock|IAudioRenderClient|IAudioCaptureClient)\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", send = "true", rawType = "Address<u8>", cType = "void *")
+@map(pattern = "^(IUnknown|IMMDevice|IMMDeviceEnumerator|IMalloc|IAudioClient|IAudioClock|IAudioRenderClient|IAudioCaptureClient|IAudioSessionControl)\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", send = "true", rawType = "Address<u8>", cType = "void *")
 handle wa_stream_object;
+
+// Keeps the multithreaded apartment there without a thread in it.
+@map(pattern = "^CO_MTA_USAGE_COOKIE$", name = "ComMtaUsage", ownership = "unique", release = "CoDecrementMTAUsage", closes = "true", rawType = "Address<u8>", cType = "CO_MTA_USAGE_COOKIE")
+handle wa_mta_usage;
 
 @map(kind = "infallible", symbols = "CoUninitialize")
 rule wa_infallible;

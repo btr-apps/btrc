@@ -30,10 +30,21 @@ typeMap aa_cb_result;
 @map(foreign = "aaudio_stream_state_t", to = "i32")
 typeMap aa_stream_state;
 
+@map(foreign = "aaudio_usage_t", to = "i32")
+typeMap aa_usage;
+
+@map(foreign = "aaudio_content_type_t", to = "i32")
+typeMap aa_content_type;
+
+@map(foreign = "aaudio_input_preset_t", to = "i32")
+typeMap aa_input_preset;
+
 @map(pattern = "^(?:AAudioStreamBuilder|AAudioStreamBuilderStruct)\\s*\\*$", name = "AAudioBuilder", ownership = "unique", release = "AAudioStreamBuilder_delete", closes = "false", rawType = "Address<u8>", cType = "struct AAudioStreamBuilderStruct *", unify = "true")
 handle aa_builder;
 
-@map(pattern = "^(?:AAudioStream|AAudioStreamStruct)\\s*\\*$", name = "AAudioStreamHandle", ownership = "unique", release = "AAudioStream_close", closes = "true", rawType = "Address<u8>", cType = "struct AAudioStreamStruct *", unify = "true")
+// "These calls are also thread safe: [...] `AAudioStream_get*()` except for `AAudioStream_getTimestamp()`" (Android NDK
+// guide, "AAudio", "Thread safety"). Only the data callback asks for the timestamp, and the stream is closed after it.
+@map(pattern = "^(?:AAudioStream|AAudioStreamStruct)\\s*\\*$", name = "AAudioStreamHandle", ownership = "unique", release = "AAudioStream_close", closes = "true", send = "true", rawType = "Address<u8>", cType = "struct AAudioStreamStruct *", unify = "true")
 handle aa_stream;
 
 @map(kind = "status", types = "aaudio_result_t", check = "negative", consumes = "true")
