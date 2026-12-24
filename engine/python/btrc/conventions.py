@@ -277,18 +277,22 @@ class Convention:
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign: str = "") -> Convention:
+    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign="", processor="") -> Convention:
         """The convention with the macros that a compiler for `system` has before the first line, and a command that
-        gives them to the compiler of this computer. It's `foreign` if the program is for another system."""
-        tables = {name: [macro for row in each.target.all("predefined") for macro in _macros(row)]
-                  for name, each in targets.items()}
-        given = [*tables[system], *(flag[2:] for flag in flags if flag.startswith("-D"))]
-        names = {name: {MACRO_RE.match(macro)[1] for macro in table} for name, table in tables.items()}
-        other = sorted(frozenset().union(*names.values()) - names[system])
-        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names[system] else "-fsigned-char"
-        return replace(self, syntax={**self.syntax, "predefined": tuple(given)}, foreign=foreign, command=(
-            "cc", "-std=c11", "-w", "-nostdinc", sign, *(f"-U{name}" for name in other),
-            *(f"-D{each}" for each in given)))
+        gives them to the compiler of this computer. It's `foreign` if the program is for another system. Without a
+        `processor` it's for the first one that the target names."""
+        tables = [(name, row.named.get("processor", ""), _macros(row))
+                  for name, each in targets.items() for row in each.target.all("predefined")]
+        processor = processor or next((own for name, own, _ in tables if name == system and own), "")
+        given = [macro for name, own, macros in tables if name == system and own in ("", processor) for macro in macros]
+        given += [flag[2:] for flag in flags if flag.startswith("-D")]
+        names = {MACRO_RE.match(macro)[1] for macro in given}
+        other = sorted({MACRO_RE.match(macro)[1] for *_, macros in tables for macro in macros} - names)
+        sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names else "-fsigned-char"
+        folders = tuple(each.format(processor=processor) for each in self.syntax.get("sdk_folders", ()))
+        return replace(self, syntax={**self.syntax, "predefined": tuple(given), "sdk_folders": folders},
+                       foreign=foreign, command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
+                           f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
 
     def with_char(self, unsigned: bool) -> Convention:
         """The convention where a plain `char` has no sign, or has one."""

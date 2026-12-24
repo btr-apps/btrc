@@ -792,15 +792,17 @@ annotation separator;
 /// A small program in the target. The build compiles and links it once per compiler, to check
 /// that running the compiler and the linker directly gives the same bytes as running them through
 /// the `cc` command. Optional `extension` sets the linked executable suffix (for example `"exe"`
-/// or `"wasm"`).
-@on(target) @takes(1) @named(extension)
+/// or `"wasm"`). What `processor` says comes before the program in a build with `--processor`, with
+/// the name of that one for `{processor}`, and a compiler for another one refuses it.
+@on(target) @takes(1) @named(extension, processor)
 annotation probe;
 
 /// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
 /// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
 /// computer reads the headers then, with these macros in place of the ones for its own system. What
-/// a compiler defines for every target isn't here.
-@on(target) @takes(1, any)
+/// a compiler defines for every target isn't here. With `processor` they are for that one, and
+/// `--processor` chooses it. Without that option it's the first one that the target names.
+@on(target) @takes(1, any) @named(processor)
 annotation predefined;
 
 /// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a

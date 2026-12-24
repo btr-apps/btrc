@@ -52,7 +52,9 @@ class Stages(Annotations, Constants, Run):
 
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
-        self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
+        self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
+        self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
+        self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
         self.stdlib = manifest.stdlib_packages()
         self.folders = {}  # each folder of a package as another one names it -> which one that is
         self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses

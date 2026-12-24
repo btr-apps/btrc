@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, kept, packed, stamp_of, state_path, stdlib_files, tagged
+from .build import ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path, stdlib_files, tagged
 from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
@@ -63,12 +63,14 @@ class Run:
                 self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
-            self.target_name = self.target.name
+            self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
+            if self.inputs.processor and self.inputs.processor not in self.target.processors:
+                raise BuildError("E0004", f"target '{self.target.name}' has no processor '{self.inputs.processor}'")
             self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
@@ -150,7 +152,7 @@ class Run:
                   [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
                    if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
-                     "store": str(self.store.root), "target": self.target_name}
+                     "store": str(self.store.root), "target": self.target_name, "processor": self.inputs.processor}
 
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
@@ -229,7 +231,7 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         self.store.write(self.state, packed(record, (self.engine.graph, self.engine.stale())), replace=True)
         if not self.inputs.target:
-            self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
+            self.store.write(os.path.join(self.output, "default-target"), packed(self.target.name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
                          | {*self.roots})
@@ -459,8 +461,8 @@ class Run:
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
             [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        [tools] = yield ([("toolchain",)] if self.target.foreign else Peek([("toolchain",)]))
-        if self.target.foreign and not tools.get("ok", True):
+        [tools] = yield ([("toolchain",)] if self.foreign else Peek([("toolchain",)]))
+        if self.foreign and not tools.get("ok", True):
             return {"path": made["path"], "cross": tools["why"] or "it can't"}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,
@@ -471,8 +473,8 @@ class Run:
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
                                [each.replace(owner, ".") for each in inc_dirs], inc_digs), process=True, reads=reads)
-        tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        out = os.path.join(self.output, directory, tag, f"{made['label'].split()[0]}.o")
+        name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
+        out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)
         return {"digest": digest(output), "path": out}
 
@@ -493,8 +495,8 @@ class Run:
                            key("link", self.identity, self.target_name, compiler, [f["digest"] for f in objects],
                                self.link_flags, flags, more["flags"], more["digests"], archive, file), process=True,
                            reads={path: self.stamps.get(path) for path in more["files"]})
-        out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        location = os.path.join(self.output, "lib" if library else "bin", out_tag, file)
+        kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
+        location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
         return location, more["beside"]
 

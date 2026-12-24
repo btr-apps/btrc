@@ -20,6 +20,7 @@ import os
 import re
 
 from . import effect_graph, expansion
+from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
@@ -162,7 +163,7 @@ class Program(Embedded, Stages):
 
     def generate(self, label: str, text: str, *path: str) -> dict:
         """Writes a generated file in the target's output folder."""
-        folder = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
+        folder = joined(self.target_name, self.profile)
         made = self.encoded(text)
         files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
         for file, data in zip(files, made.values()):
