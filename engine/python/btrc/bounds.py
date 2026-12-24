@@ -173,7 +173,7 @@ def check(checker, declaration: Core) -> None:
     # The type whose fixed fields this can assign.
     checker.types.starting = split(checker.table.owner)[0] if own.get("constructor") else ""
     env = seed_env(checker, declaration, fn_node)
-    res_rng = own.get("result_range")
+    res_rng, language = own.get("result_range"), checker.language
     break_envs: list[list[Env] | None] = []
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
@@ -221,7 +221,9 @@ def check(checker, declaration: Core) -> None:
                         cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
                         forget(cur, changes(checker.types, sub_node))
             return
-        walk_operands([each for each in node.values if isinstance(each, (Core, list))], cur)
+        operands = [each for each in node.values if isinstance(each, (Core, list))]
+        for each in [[one] for one in operands] if feat in (language.temporary, language.sequence) else [operands]:
+            walk_operands(each, cur)  # what these two are given first runs before the rest
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable in ("reference", "bound"):

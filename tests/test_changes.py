@@ -377,6 +377,45 @@ class Bits { public static i64 low(i64 a) { return a & 7; } }
 }
 """)
 
+    def test_a_function_that_calls_only_functions_of_numbers(self):
+        """`Math` is of a @native package, and `clean` and `clamp` are given only numbers. A division is such a call
+        too. All are @noThrow, so it is an error if an index is checked."""
+        self.prints(["2 0 0.5 1 6"], "Vector<f64> all = [4.0, -1.0, 0.5];", "cleanAll(all);",
+                    'Console.print(f"{all[0]} {all[1]} {all[2]} {limited([Limit()], [1.0], 0)} {half([12], 0)}");',
+                    corpus="Gallery", before="""
+import Library.Core.Math;
+enum Way { Up, Down }
+struct Limit {
+    public f64 most = 2.0;
+    public Way way = Way.Up;
+    @noThrow public f64 clamp(f64 x) { return Math.min(x, self.most); }
+}
+f64 clean(f64 x) { return Math.isFinite(x) ? Math.clamp(x, 0.0, 2.0) : 0.0; }
+@noThrow void cleanAll(Vector<f64> v) { for (i64 i = 0; i < v.length; i += 1) { v[i] = clean(v[i]); } }
+@noThrow f64 limited(Vector<Limit> a, Vector<f64> b, i64 i) {
+    if (i < 0 || i >= a.length || i >= b.length) { return 0.0; }
+    f64 inside = a[i].clamp(9.0);
+    return inside * 0.5 * b[i];
+}
+@noThrow i64 half(Vector<i64> v, i64 i) { return i >= 0 && i < v.length ? (v[i] & 255) / 2 : 0; }
+""")
+
+    def test_a_call_on_what_may_be_missing(self):
+        """It runs after its object is read, and before its own arguments are."""
+        self.prints(["1 1"], "Vector<Part> parts = [Part(), Part()];", "Part.addAll(parts);",
+                    'Console.print(f"{parts[0].below()} {parts[1].below()}");', corpus="Gallery", before="""
+class Part {
+    public i64 n = 0;
+    Part? next = null;
+    public Part(bool more = true) { if (more) { self.next = Part(false); } }
+    @noThrow public void add() { self.n += 1; }
+    public i64 below() { Part? next = self.next; return next == null ? -1 : next.n; }
+    @noThrow public static void addAll(Vector<Part> v) { for (i64 i = 0; i < v.length; i += 1) { v[i].next?.add(); } }
+}
+""")
+        self.caught("Plain? cut(Holder h) { h.shorten(); return Plain(); }\ni32 read(Holder h) {\n"
+                    "    if (h.list.length < 4) { return -1; }\n    cut(h)?.take(h.list[3]);\n    return 0;\n}\n")
+
     def test_the_default_value_of_a_parameter(self):
         """The caller works it out, so the function itself still runs no other code."""
         self.prints(["255", "26", "4"], "Console.print(pack());", "Console.print(other() + other(1));",
