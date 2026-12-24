@@ -70,7 +70,7 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
 		self.requireOpen();
-		return self.ring.acquire(completedFence, nowNs);
+		return self.ring.acquire(self.ring.lastDone(completedFence, self.backend.completedTicket), nowNs);
 	}
 
 	public void requireAcquired(SwapchainFrame frame) {

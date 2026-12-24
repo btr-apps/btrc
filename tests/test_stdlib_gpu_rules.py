@@ -17,13 +17,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from gpu_debug_layer import without_layer
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STRIDE_EXPECTED
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
+from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
 from test_stdlib_gpu_faults import find_lavapipe
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
-PROGRAM = RULES_SRC + CALLS_SRC
+PROGRAM = RULES_SRC + CALLS_SRC + VALUES_SRC
 
 METAL_MAIN = f"""
 string mslSource() {{
@@ -46,6 +48,7 @@ void main() {{
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
+		runValues(dev, other, k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 }}
 """
@@ -67,6 +70,7 @@ void main() {
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
+		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
 	} finally { other.close(); } } finally { dev.close(); }
 }
@@ -89,6 +93,7 @@ void leftConstants(Canvas c, Kernels k) {{
 }}
 
 void main() {{
+	DebugLayer layer = DebugLayer.start();
 	GpuDevice dev = createForBackend(GpuBackendKind.D3D12); try {{
 	GpuDevice other = createForBackend(GpuBackendKind.D3D12, smallLimits()); try {{
 		Kernels k = Kernels(
@@ -99,9 +104,11 @@ void main() {{
 		);
 		runRules(dev, other, k);
 		runCalls(dev, other, k);
+		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
 		leftConstants(Canvas(dev), k);
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
+	layer.finish();
 }}
 """
 
@@ -193,6 +200,7 @@ EXPECTED = [
     "pipeline of another pass: StateError",
     f"step rate 3: {eight('33366699')}",
     *CALLS_EXPECTED,
+    *VALUES_EXPECTED,
 ]
 
 # Direct3D 12 doesn't tell a shader from which vertex and instance a draw starts, so such a draw is an error there
@@ -275,11 +283,11 @@ class GpuRuleTests(unittest.TestCase):
             self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_MAIN
+            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.DebugLayer;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_MAIN
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())
-        self.check(proc.stdout.splitlines(), D3D12_EXPECTED if sys.platform == "win32" else WINE_EXPECTED, proc.stderr)
+        self.check(without_layer(proc.stdout), D3D12_EXPECTED if sys.platform == "win32" else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
 

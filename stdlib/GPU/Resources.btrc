@@ -257,9 +257,8 @@ const i32 SPACE_SAMPLER = 2;
 class GpuResourceTable {
 	/// A backend clears what its device lacks.
 	GpuFeatures features;
-	/// The last ticket that a submission got, and the last one that the device finished.
+	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	i64 completedTicket = 0;
 	IdSlots bufferIds;
 	IdSlots textureIds;
 	IdSlots samplerIds;

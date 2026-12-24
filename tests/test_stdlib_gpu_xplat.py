@@ -465,7 +465,7 @@ void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
 \tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
-\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
+\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
 \tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
 \t\tcopy.copyBufferToBuffer(busy.id, 0, done.id, 0, 64);
@@ -539,7 +539,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? GpuTextureId() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
-\t\t\tdev.queue.waitFor(f < 19 ? ticket - 2 : ticket);
+\t\t\tdev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
 \t\t}
 \t\treturn Runtime.allocationCount() - before - 20 * readings * clock;
 \t} finally { b.close(); } } finally { a.close(); } } finally { mix.close(); }
@@ -683,6 +683,7 @@ class GpuXplatTests(unittest.TestCase):
         """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.Formats;\n"
             "import Library.GPU.Handles;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
@@ -700,17 +701,20 @@ class GpuXplatTests(unittest.TestCase):
             "\thw.close();\n"
             "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
             "\tGpuBackendKind swKind = sw.backend.kind;\n"
+            "\tGpuTexture drawn = sw.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);\n"
+            "\tGpuTextureId id = drawn.id;\n"
+            "\tdrawn.close();\n"
             "\tsw.close();\n"
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
             "\t\t&& (TileKey(2, 3, 4, 1) != TileKey(2, 3, 5, 1))\n"
-            "\t\t&& (ColorAttachmentDesc(GpuTextureId()) == ColorAttachmentDesc(GpuTextureId()))\n"
+            "\t\t&& (ColorAttachmentDesc(id) == ColorAttachmentDesc(id))\n"
             "\t\t&& (VertexAttributeDesc(0, 0, 0, VertexFormat.Float4) == VertexAttributeDesc(0, 0, 0, VertexFormat.Float4))\n"
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(GpuTextureId(), GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
-            "\t\tvalEq = valEq && bad.textureId == GpuTextureId();\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
+            "\t\tvalEq = valEq && bad.textureId == id;\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"
             "\t}\n"
