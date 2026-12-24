@@ -56,6 +56,9 @@ class Memory {
 
 	/// Ends the values in the first `count` slots.
 	@noThrow static void destroy<T>(Address<T> start, i64 count) {
+		if (!Memory.holdsReferences(start)) {
+			return;
+		}
 		for (i64 index = 0; index < count; index += 1) {
 			T ended = Memory.take(start, index);
 		}
