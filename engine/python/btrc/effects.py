@@ -6,7 +6,7 @@ effect_graph.py then searches the summaries of the whole program, with its concr
 and its per-parameter default helpers, so an edit that changes no summary checks nothing else again.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import cache
 from itertools import product
 
@@ -135,14 +135,18 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
     return inside and any(shares(checker, each, seen) for each in given)
 
 
-def supposed(checker, declaration: Core, what: tuple[Core | str, ...], known: list) -> list[tuple]:
+def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
     """What is an error in a declaration, or a call to look at, only if groups.py supposes some things, each as
-    [the token, the code and the text of the error] or [a row like those in `inner`]."""
-    try:
-        found = summarize(checker, declaration, what).get("inner", ())
-    except CheckError as error:
-        return [(origin(error.word), error.code, str(error))]
-    return [(each,) for each in found if each not in known]
+    [the things, the token, the code and the text of the error] or [the things, a row like those in `inner`]."""
+    todo = [(each,) for each in asked]
+    for what in todo:
+        try:
+            made = summarize(checker, declaration, what)
+        except CheckError as error:
+            yield what, origin(error.word), error.code, str(error)
+        else:
+            yield from ((what, row) for row in made["inner"] if row not in known)
+            todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
 
 
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
@@ -422,15 +426,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
 
     outer: list[groups.Groups] = []
     made = summary(declaration, own_forbids, bool(own_forbids))
+    asked = outer[0].asked if outer else {}
+    if suppose:
+        return {"inner": inners, "asked": asked}
     fields = sharing.Fields(checker, declaration, release, callee,
                             (outer[0].at_risk if outer else {}).__contains__)
-    asked = {} if suppose or not outer else {each: conditions(each) for each in outer[0].asked}
-    stores = [each for each in asked if isinstance(each, Core) and not releases.called(each)]
-    when = [[[list(each) for each in all], *row]
-            for what in [*((each,) for each in asked), *((each, other) for each in stores for other in asked if other
-                                                         not in stores)]
-            for row in supposed(checker, declaration, what, inners)
-            for all in product(*(asked[each] for each in what))]
+    when = [[[list(each) for each in all], *row] for what, *row in supposed(checker, declaration, asked, inners)
+            for all in product(*map(conditions, what))]
     under = {(release(to), release(each)) for to, each in moved}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)

@@ -122,7 +122,8 @@ class Fields:
             self.change(node.values[index], vouched)
         for place, value in feature.assigns:
             if value is not None and isinstance(node.values[place], Core) and (own := self.field(node.values[place])):
-                self.add(OUT, *self.source(node.values[value]), *[own] * self.given(node.values[value]))
+                given = own[2] != (SENT,) and self.given(node.values[value])  # groups.py checks what such a closure has
+                self.add(OUT, *self.source(node.values[value]), *[own] * given)
         has = [has for _, each in in_order(node) for has in self.source(each)]
         if feature.exits or feature.callable == "apply" or marked(node, "result") is not None:
             self.add(OUT, *(each for each in has if sent or feature.callable != "apply" or each[2] != (SENT,)))
