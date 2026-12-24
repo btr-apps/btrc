@@ -28,9 +28,8 @@ BUILD = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import bu
          "result = build(sys.argv[2], sys.argv[3])\nprint(*result.diagnostics, sep='\\n', end='')\n"
          "print(result.executable, end='')\n")
 HOLD = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import alone, build\n"
-        "lock = alone(sys.argv[2] + '/build')\nprint('alone', flush=True)\n")
+        "lock = alone(sys.argv[2])\nprint('alone', flush=True)\n")
 WORK = "btrc.program.Program"  # what a build loads only if it has work to do
-WAITS = "waiting for another build of this package\n"
 
 
 class SharedStore(unittest.TestCase):
@@ -252,7 +251,7 @@ class SharedStore(unittest.TestCase):
                                          str(self.package), str(self.store)], stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True) for n in range(4)]
             said = [each.communicate(timeout=300) for each in running]
-            self.assertEqual([(out, error.replace(WAITS, "")) for out, error in said],
+            self.assertEqual([(out, error.replace(self.waits, "")) for out, error in said],
                              [(str(next((self.package / "build" / "bin").glob("*/Hello"))), "")] * 4)
             self.assertEqual(self.prints(), f"turn {turn}")
 
@@ -264,14 +263,13 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(other.stdout.readline(), "alone\n")
             waits = subprocess.Popen([sys.executable, "-B", "-c", BUILD, engine, str(self.package), str(self.store)],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(waits.stderr.readline(), WAITS)
+            self.assertEqual(waits.stderr.readline(), self.waits)
             self.assertIsNone(waits.poll())
             other.kill()
         said, errors = waits.communicate(timeout=300)
         self.assertEqual((said, errors), (str(next((self.package / "build" / "bin").glob("*/Hello"))), ""))
 
     # `cc` stands for a person who saves the header while the build runs: it does so before it compiles.
-    @unittest.expectedFailure
     def test_a_header_that_is_saved_while_the_compiler_runs(self):
         self.header("static inline int which(void) {\n\treturn 1;\n}\n")
         header, saved = self.package / "which.h", self.root / "saved.h"
@@ -287,7 +285,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.prints(other), "1")
 
     # Another language parses each source again, and reads those late that are as the last build left them.
-    @unittest.expectedFailure
     def test_a_source_that_is_saved_after_the_build_hashed_it(self):
         self.assertEqual(self.prints(), "hello")
         spec, starts = self.checkout("btrc") / "spec", Run.start
@@ -304,7 +301,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.prints(language=spec), "hello")
 
     # The binder reads the header too, before the compiler does. A parameter stands for what it takes from there.
-    @unittest.expectedFailure
     def test_a_header_that_is_saved_while_the_binder_reads_it(self):
         first = "static inline int which(void) {\n\treturn 1;\n}\n"
         self.header('#include "inner.h"\n')
@@ -326,7 +322,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.prints(), "1")
 
     # A header that is another one each time can't be compiled, and the build says so.
-    @unittest.expectedFailure
     def test_a_header_that_the_compiler_writes(self):
         self.header("static inline int which(void) {\n\treturn 1;\n}\n")
         header = self.package / "which.h"
@@ -340,7 +335,6 @@ class SharedStore(unittest.TestCase):
               "zeros": lambda data: bytes(len(data)), "text": lambda data: b"something else\n" * 9,
               "another version": lambda data: marshal.dumps(({"key": [1, 2, 3]}, []))}
 
-    @unittest.expectedFailure
     def test_a_file_that_this_btrc_did_not_write_counts_as_not_there(self):
         other = self.root / "Other"
         shutil.copytree(self.package, other)
@@ -359,7 +353,6 @@ class SharedStore(unittest.TestCase):
                 self.assertEqual(self.compiled(other), [])  # and the store has it again
 
     # A lock of the system isn't on every drive. Then a build goes on, and says so once.
-    @unittest.expectedFailure
     def test_a_drive_without_locks(self):
         for number in (errno.ENOLCK, errno.EOPNOTSUPP):
             said = io.StringIO()
@@ -374,7 +367,6 @@ class SharedStore(unittest.TestCase):
                              f"no locks: nothing keeps another build of {package} apart from this one\n")
 
     # POSIX allows both numbers for a lock that another process has.
-    @unittest.expectedFailure
     def test_a_lock_that_another_build_has_is_waited_for(self):
         for error in (BlockingIOError, PermissionError):
             with mock.patch.object(os, "lockf", side_effect=[error] * 300 + [None]), \
@@ -383,7 +375,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(said.getvalue(), self.waits)
 
     # It isn't an error of btrc, so there's no traceback.
-    @unittest.expectedFailure
     def test_a_build_that_is_stopped_while_it_waits(self):
         engine = str(ROOT / "engine" / "python")
         with subprocess.Popen([sys.executable, "-B", "-c", HOLD + "time.sleep(600)\n", engine,
@@ -399,7 +390,6 @@ class SharedStore(unittest.TestCase):
             other.kill()
 
     # As zig does.
-    @unittest.expectedFailure
     def test_a_compiler_that_names_a_temporary_file(self):
         with mock.patch.dict(os.environ, self.compiler(self.root / "tools", str(self.root / "tools"),
                                                        asked='printf \' "-o" "%s"\' "$tools/made-$$.o" >&2')):
@@ -408,7 +398,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.compiled(), ["Hello.Program"])
 
     # zig reads all of its input when it's asked what it would run, and a terminal has no end.
-    @unittest.expectedFailure
     def test_a_compiler_that_reads_its_input(self):
         read = self.root / "read"
         takes = f'cat >> "{read}"'
@@ -420,7 +409,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual((done.stderr, read.read_text()), ("", ""))
 
     # It has the size of the old one, and is as it was in its first megabyte.
-    @unittest.expectedFailure
     def test_a_compiler_that_is_replaced_in_place(self):
         self.header("static inline int which(void) {\n\treturn WHICH;\n}\n")
         tools = self.root / "tools"
@@ -430,7 +418,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.prints(), "2")
 
     # As `xcode-select` does. Every file of the old compiler is as it was, and before the first choice there's no link.
-    @unittest.expectedFailure
     def test_a_link_that_says_which_compiler_runs(self):
         self.header("static inline int which(void) {\n\treturn WHICH;\n}\n")
         checkout, link = self.checkout("btrc"), self.root / "chosen"
@@ -449,7 +436,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(said, ["1\n", "2\n", "1\n"])
 
     # An editor's file in the folder isn't one of the package's, and the package depends on nothing else there.
-    @unittest.expectedFailure
     def test_a_file_beside_the_sources_of_a_dependency(self):
         shapes = self.root / "Shapes"
         shapes.mkdir()
@@ -461,7 +447,6 @@ class SharedStore(unittest.TestCase):
         with mock.patch(WORK, side_effect=AssertionError("it isn't as it was")):
             self.assertEqual(self.prints(), "hello")
 
-    @unittest.expectedFailure
     def test_a_build_that_waited_takes_what_the_other_one_made(self):
         with subprocess.Popen([sys.executable, "-B", "-c", HOLD + "build(sys.argv[2], sys.argv[3])\n",
                                str(ROOT / "engine" / "python"), str(self.package), str(self.store)],

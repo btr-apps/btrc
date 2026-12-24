@@ -5,13 +5,13 @@ subinterpreter, and its result can be cached under the hash of its input.
 """
 
 import json
-import marshal
 import os
 import threading
 from pathlib import Path
 
 from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
                reader, rules, symbol_table, templates)
+from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -21,10 +21,10 @@ from .types import Checker
 _languages: dict[tuple[str, str, str], loader.Language] = {}
 
 
-def _write_cache(cache: Path, data: bytes) -> None:
+def _write_cache(cache: Path, tables: tuple) -> None:
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
-    tmp.write_bytes(data)
+    tmp.write_bytes(packed(tables))
     os.replace(tmp, cache)
 
 
@@ -37,35 +37,31 @@ def language(job: dict) -> loader.Language:
     store_dir = Path(job["store"]) / "lang" if job.get("store") and raw_id else None
     if known in _languages:
         loaded = _languages[known]
-        if store_dir is not None and loaded._packed and loaded._cache_target:
+        if store_dir is not None and loaded._tables and loaded._cache_target:
             cache = store_dir / f"{raw_id}-{loaded._cache_target}"
             if not cache.exists():
-                _write_cache(cache, loaded._packed)
+                _write_cache(cache, loaded._tables)
         return loaded
     directory = Path(job["language"])
     chosen, selected = req, None
     cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
-    cached, packed, pruned = None, None, False
-    if cache is None or not cache.exists():
+    tables = kept(cache)[0] if cache is not None else None
+    if tables is None:
         picked = meta.select_btrd_files(directory, req)
         if picked is not None:
             chosen, selected = picked
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
-    if cache is not None and cache.exists():
-        try:
-            packed = cache.read_bytes()
-            meta_raw, files_raw, pruned = marshal.loads(packed)
-            cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw], pruned)
-        except (OSError, EOFError, ValueError, TypeError, IndexError):
-            cached, packed, pruned = None, None, False
-    if cached is not None:
-        loaded, pruned = loader.load(directory, cached[0], cached[1]), bool(cached[2])
+            tables = kept(cache)[0] if cache is not None else None
+    if there := tables is not None:
+        meta_raw, files_raw, pruned = tables
+        loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
+                             [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
         meta_decls = reader.read(meta.META, meta.META.name)
         scan, pruned = meta.resolve_scan(directory, selected)
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
         if cache is not None:
-            packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files], pruned))
+            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files], pruned
         loaded = loader.load(directory, meta.Meta(meta_decls), files)
     loaded.pruned_targets = pruned
     loaded.grammar = Grammar(loaded)
@@ -83,9 +79,9 @@ def language(job: dict) -> loader.Language:
     bind_overloads(loaded)
     loaded.pattern_prelude = prelude_uses(loaded)
     loaded.pattern_heads = overload_heads(loaded)
-    loaded._packed, loaded._cache_target = packed, chosen
-    if packed is not None and cache is not None and not cache.exists():
-        _write_cache(cache, packed)
+    loaded._tables, loaded._cache_target = tables, chosen
+    if tables is not None and not there:
+        _write_cache(cache, tables)
     _languages[known] = loaded
     if chosen and chosen != req:
         _languages[job["language"], raw_id, chosen] = loaded

@@ -8,6 +8,7 @@ target's file has (@probe). A command is used only if it gives the same bytes as
 the build keeps calling `cc`.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -15,37 +16,47 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
-from .store import digest
+from .build import kept, packed, stamp_of
+from .store import Store, digest
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
-def ask(cc: str) -> tuple[list, list]:
+def ask(cc: str, store: Store) -> tuple[list, list]:
     """What `cc` says it would run to compile and link a program (`-###`), with what is in `cc` and in each file and
     folder that it names in place of the path, and those paths. So a `cc` that runs another compiler now, or has
     another SDK, is another compiler, and the same one in another folder isn't. With `-save-temps`, the files between
-    the steps have the same names each time."""
-    process = subprocess.run([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], capture_output=True,
-                             text=True, cwd=os.sep, timeout=120)
-    lines = process.stderr.splitlines()
+    the steps have the same names each time. It names no library that the compiler loads, so a build doesn't see that
+    only such a library is another one now."""
+    started, memory, now = time.time_ns(), store.root / "compilers" / digest(cc.encode()), {}
+    known = kept(memory)[0] or {}
+
+    def content(path: str) -> list:
+        """A file's name and the hash of what is in it. A compiler is large, so the store has the hash of a file that
+        is as it was."""
+        stamp = [*stamp_of(path), os.stat(path).st_dev]
+        now[path] = known.get(path)
+        if now[path] is None or now[path][0] != stamp:
+            with open(path, "rb") as file:
+                now[path] = [stamp, hashlib.file_digest(file, "sha256").hexdigest()]
+        return [os.path.basename(path), now[path][1]]
+
+    lines = start([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], cwd=os.sep).stderr.splitlines()
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
-        if not os.path.isabs(word) or not os.path.exists(word):
+        if not os.path.isabs(word):
             names.append(word)
-            continue
-        paths.append(word)
-        names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
-                     if os.path.isdir(word) else content(word))
+        elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
+            paths.append(word)
+            names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
+                         if os.path.isdir(word) else content(word))
+    if (now := {path: each for path, each in now.items() if each[0][1] < started}) != known:
+        store.write(memory, packed(now), replace=True)
     return names, paths
-
-
-def content(path: str) -> list:
-    """A file's name, its size and the hash of its first megabyte, where a program has the ID of its build."""
-    with open(path, "rb") as file:
-        return [os.path.basename(path), os.stat(path).st_size, digest(file.read(1 << 20))]
 
 
 def probe(job: dict) -> bytes:
@@ -147,13 +158,14 @@ def link(job: dict) -> bytes:
         return output.read_bytes()
 
 
-def start(command: list[str], stdin: str | None = None,
-          cwd: str | Path | None = None) -> subprocess.CompletedProcess:
-    """Runs the C compiler or the linker and waits for it. With `close_fds=False` Python starts a
-    program without a fork of the build, which holds the GIL while the build's memory map is
-    copied. Nothing leaks to the program: Python opens its own files so that no program it starts
-    inherits them."""
-    return subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=120, close_fds=False)
+def start(command: list[str], stdin: str = "", cwd: str | Path | None = None,
+          env: dict | None = None) -> subprocess.CompletedProcess:
+    """Runs a tool and waits for it. The build's own input isn't the tool's: zig reads all of it when it is asked what
+    it would run, and a terminal has no end. With `close_fds=False` Python starts a program without a fork of the
+    build, which holds the GIL while the build's memory map is copied. Nothing leaks to the program: Python opens its
+    own files so that no program it starts inherits them."""
+    return subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=cwd, env=env, timeout=120,
+                          close_fds=False)
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
@@ -178,7 +190,7 @@ def template(command: list[str] | None, paths: dict[str, str]) -> list[str] | No
 
 def driver(command: list[str], directory: Path) -> list[str] | None:
     """The one command the clang driver would run for `command`."""
-    process = subprocess.run([*command, "-###"], capture_output=True, text=True, cwd=directory, timeout=120)
+    process = start([*command, "-###"], cwd=directory)
     commands = [shlex.split(line) for line in process.stderr.splitlines() if line.startswith(' "')]
     return commands[0] if process.returncode == 0 and len(commands) == 1 else None
 
@@ -190,8 +202,7 @@ def unwrap(command: list[str] | None, directory: Path) -> list[str] | None:
         return None
     # The wrapper reports before it runs the linker, so the report is complete even when the link
     # fails, as it does on the empty stand-in object.
-    process = subprocess.run(command, capture_output=True, text=True, cwd=directory, timeout=120,
-                             env={**os.environ, "NIX_DEBUG": "1"})
+    process = start(command, cwd=directory, env={**os.environ, "NIX_DEBUG": "1"})
     sections, program, current = {}, None, None
     for line in process.stderr.splitlines():
         if line.endswith(":") and " flags" in line and " to " in line:  # as in "extra flags before to /…/ld:"
@@ -208,9 +219,9 @@ def unwrap(command: list[str] | None, directory: Path) -> list[str] | None:
     return [program, *sections.get("extra before", []), *sections["original"], *sections.get("extra after", [])]
 
 
-def run(command: list[str], directory: Path, stdin: str | None = None) -> Path | None:
+def run(command: list[str], directory: Path, stdin: str = "") -> Path | None:
     """Runs a probe command; the output file it names, or None if it failed."""
-    process = subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=directory, timeout=120)
+    process = start(command, stdin, directory)
     output = Path(command[command.index("-o") + 1]) if "-o" in command else None
     return output if process.returncode == 0 and output is not None and output.exists() else None
 

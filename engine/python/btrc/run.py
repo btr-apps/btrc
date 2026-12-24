@@ -27,9 +27,9 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, read_state, stamp_of, state_path, stdlib_files, tagged
+from .build import ROOT, Inputs, Result, Step, kept, packed, stamp_of, state_path, stdlib_files, tagged
 from .queries import Engine, Peek
-from .scheduler import STAGES, Job, Pool
+from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
 
 
@@ -37,10 +37,6 @@ class BuildError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-
-
-class Switched(Exception):
-    """`cc` is another compiler than in the last build, which this one took it to be."""
 
 
 class Run:
@@ -57,24 +53,24 @@ class Run:
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
 
-    def run(self, started: float, sure: bool = False) -> Result:
+    def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value, outputs = [], 0, None, ()
         try:
             if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
-                self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc))
+                self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
             self.target_name = self.target.name
-            self.base["target"] = self.target_name
+            choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
+            self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
             self.flags, self.link_flags = chosen_flags, self.target.link_flags_for(self.profile)
             self.emit_lines = bool(self.target.line_template
-                                   and ((self.profile or "default") in self.target.line_profiles
-                                        or "*" in self.target.line_profiles))
+                                   and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = read_state(self.state, True)
+            saved, self.graph = kept(self.state, True)
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
@@ -86,7 +82,7 @@ class Run:
                     custom = os.environ.get("BTRC_CC", "").strip()
                     raise BuildError("E0900", f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
                                      else "there's no C compiler named cc on the PATH")
-                same = self.last and self.last["environment"] == self.inputs.environment and not sure
+                same = self.last and self.last["environment"] == self.inputs.environment and not turn
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.answer()
@@ -106,10 +102,12 @@ class Run:
                 pool.stop()
                 in_workers = pool.in_workers
             diagnostics, executable, outputs = value["diagnostics"], value["executable"], value.get("outputs", ())
-        except Switched:
+        except Again as changed:
             self.store.save()
-            return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
-                              self.last).run(started, sure=True)
+            if turn < 4:
+                return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
+                                  self.last).run(started, turn + 1)
+            diagnostics, executable = [f"error E0900: {changed} changed each time the build read it"], None
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
             diagnostics, executable = [f"error {code}: {error}"], None
@@ -161,10 +159,7 @@ class Run:
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
-                with open(path, "rb") as file:
-                    self.loaded[path] = file.read()
-                self.reads += 1
-                raw_d = digest(self.loaded[path])
+                raw_d = self.load(path)
                 self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
                                              else [raw_d])
             self.digests[path] = self.stamps[path][3]
@@ -176,8 +171,7 @@ class Run:
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
-        self.stamp([p for p in (*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ()))
-                    if p not in self.digests])
+        self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
         return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
 
@@ -215,19 +209,18 @@ class Run:
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
                {"SDKROOT": os.environ.get("SDKROOT", "")} if ("sdkroot",) in self.engine.graph else {})
-        record = marshal.dumps({
+        record = {
             "store": str(self.store.root), "identity": self.identity, "environment": env,
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())), "suffixes": list(self.inputs.suffixes),
             "roots": self.roots, "list": self.inputs.files(self.compiles), "inputs": live_stamps,
-            "tools": self.tools, "watched": {path: stamp for path, stamp in self.watched.items() if stamp},
+            "tools": self.tools, "watched": self.watched, "folders": self.folders,
             "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
             "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"]})
-        graph = marshal.dumps((self.engine.graph, self.engine.stale()))
-        self.store.write(self.state, len(record).to_bytes(8, "little") + record + graph, replace=True)
+            "diagnostics": value["diagnostics"], "executable": value["executable"]}
+        self.store.write(self.state, packed(record, (self.engine.graph, self.engine.stale())), replace=True)
         if not self.inputs.target:
-            self.store.write(os.path.join(self.output, "default-target"), self.target_name.encode(), replace=True)
+            self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
@@ -258,11 +251,18 @@ class Run:
         self.outputs[path] = [*stamp, data_digest, self.engine.current]
         self.written.add(path)
 
+    def load(self, path: str) -> str:
+        """Reads a file, and returns the hash of what is in it now."""
+        with open(path, "rb") as file:
+            self.loaded[path] = file.read()
+        self.reads += 1
+        return digest(self.loaded[path])
+
     def read(self, path: str) -> str:
+        """The text of a source or of a file that btrc made. It's the one that has the hash which the build uses."""
         if path not in self.loaded:
-            with open(path, "rb") as file:
-                self.loaded[path] = file.read()
-            self.reads += 1
+            if self.digests.get(path, self.outputs.get(path, [None] * 4)[3]) not in (None, self.load(path)):
+                raise Again(path)
         return self.loaded[path].decode()
 
     # Leaves
@@ -435,8 +435,8 @@ class Run:
     def answer(self) -> list:
         """Which C compiler `cc` is by what it says now: the stamps of the files and folders that are part of it, a
         key with their paths, for commands that name them, and one without, for what the commands make."""
-        cc = self.inputs.cc
-        names, paths = (self.asked.result() if self.asked else toolchain.ask(cc)) or ([toolchain.content(cc)], [cc])
+        asked = self.asked or toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
+        names, paths = asked.result() or ([digest(Path(self.inputs.cc).read_bytes())], [self.inputs.cc])
         compiler = key("cc", self.inputs.environment, names)
         return [{path: stamp_of(path) for path in paths}, key("cc", paths, compiler), compiler]
 
@@ -444,7 +444,7 @@ class Run:
         """Before a job that runs `cc` itself, and at the end: until then the compiler is the last build's, if that is
         still as it was, so nothing waits for the answer."""
         if self.unsure and self.answer() != self.tools:
-            raise Switched
+            raise Again(self.inputs.cc)
         self.unsure = False
 
     def toolchain(self):
@@ -459,9 +459,9 @@ class Run:
         made, compiler = yield [source, ("compiler",)]
         if made is None or made.get("diagnostics") or not made.get("path"):
             return made if made and made.get("diagnostics") else None
-        inc_dirs, inc_digs = (), ()
+        inc_dirs, inc_digs, headers = (), (), ()
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
-            [inc_dirs, inc_digs] = (yield [("bind inc", owner, source[1])])[0]
+            [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
         [tools] = yield ([("toolchain",)] if self.target.extends else Peek([("toolchain",)]))
         if self.target.extends and not tools.get("ok", True):
@@ -471,10 +471,10 @@ class Run:
                "command": None if inc_dirs else (tools and tools["compile"])}
         if job["command"] is None:
             self.settle()
-        extra_k = ([each.replace(owner, ".") for each in inc_dirs], inc_digs) if inc_digs else ()
+        reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
-                               *extra_k), process=True)
+                               [each.replace(owner, ".") for each in inc_dirs], inc_digs), process=True, reads=reads)
         tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         out = os.path.join(self.output, directory, tag, f"{made['label'].split()[0]}.o")
         self.write(out, output)

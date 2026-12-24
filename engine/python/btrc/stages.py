@@ -32,7 +32,7 @@ import json
 import os
 
 from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
-from .build import ENGINE, stamp_of
+from .build import ENGINE, folder_of
 from .lexer import NAMED, lex, location
 from .loader import split
 from .queries import Untracked
@@ -50,7 +50,9 @@ class Stages(Run):
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
-        self.uses = {}  # package -> the folders of the packages it depends on, which can move without a change to it
+        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
+        # as the package names it -> which one that is.
+        self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
@@ -67,7 +69,7 @@ class Stages(Run):
         except (OSError, reader.LanguageError):
             uses = []
         self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
-        self.watched.update((p, stamp_of(p)) for p in (os.path.join(root, path) for _, path, _ in uses))  # as written
+        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
         for other in self.uses[root]:
             if other not in found:
                 found.append(other)

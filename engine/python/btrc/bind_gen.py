@@ -348,7 +348,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     bkey = key("bind", run.identity, host, run.flags, mod_name, entry.get("conventions", ""), logicals, conv_labels,
                entry.get("symbols", []), entry.get("overrides", {}), extras_cfg,
                f_digs, e_digs, c_digs, edges, lock_expected)
-    res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
+    res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey,
+                                reads={path: run.stamps.get(path) for path in dep_paths})))
     out_dir = Path(bind_dir(run, root))
     rep_path = str(out_dir / f"{mod_name}.report.json")
     if res.get("report"):
@@ -360,7 +361,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
     inc_flags = (["-iquote", root] if has_local_c else []) + [f"-I{d}" for d in custom_inc]
-    local_inc = [inc_flags, [list(f_digs) + list(e_digs), edges]] if (has_sdk or has_local_c) else None
+    headers = file_paths + extras
+    local_inc = [inc_flags, [f_digs + e_digs, edges], headers] if has_sdk or has_local_c else None
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
             "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}
 
