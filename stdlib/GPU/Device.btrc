@@ -5,6 +5,7 @@ import Library.Core.Gpu.GpuArguments;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
+import Library.GPU.DescriptionCheck;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
@@ -291,14 +292,15 @@ public class GpuTexture {
 	public const string label;
 	bool closedFlag = false;
 
+	/// `desc` has passed `requireTextureDesc`, so its sizes are at least 1.
 	GpuTexture(IGpuBackend backend, Handle<GpuTexture> id, GpuTextureDesc desc, i64 totalBytes) {
 		self.ownerBackend = backend;
 		self.id = id;
-		self.width = desc.width;
-		self.height = desc.height;
-		self.arrayLayers = desc.depthOrArrayLayers;
-		self.mipLevels = desc.mipLevels;
-		self.sampleCount = desc.sampleCount;
+		self.width = clampMin1I32(desc.width);
+		self.height = clampMin1I32(desc.height);
+		self.arrayLayers = clampMin1I32(desc.depthOrArrayLayers);
+		self.mipLevels = clampMin1I32(desc.mipLevels);
+		self.sampleCount = clampMin1I32(desc.sampleCount);
 		self.dimension = desc.dimension;
 		self.format = desc.format;
 		self.usage = desc.usage;
@@ -397,53 +399,15 @@ public class GpuSampler {
 	}
 }
 
-/// Immutable legacy render pipeline state configuration descriptor.
-public struct GpuPipelineDesc {
-	public string label;
-	public string vertexEntry;
-	public string pixelEntry;
-	public GpuFormat? depthFormat;
-	public GpuFormat colorFormat;
-	public GpuTopology topology;
-	public GpuCullMode cullMode;
-	public GpuBlendFactor srcColorBlend;
-	public GpuBlendFactor dstColorBlend;
-	public GpuBlendOp colorBlendOp;
-	public GpuCompareOp depthCompare;
-	public bool blendEnabled;
-	public bool depthWrite;
-
-	@inline @noThrow public GpuPipelineDesc(string label = "", GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, string vertexEntry = "", string pixelEntry = "") {
-		self.label = label;
-		self.colorFormat = colorFormat;
-		self.depthFormat = depthFormat;
-		self.topology = topology;
-		self.cullMode = cullMode;
-		self.blendEnabled = blendEnabled;
-		self.srcColorBlend = srcColorBlend;
-		self.dstColorBlend = dstColorBlend;
-		self.colorBlendOp = colorBlendOp;
-		self.depthCompare = depthCompare;
-		self.depthWrite = depthWrite;
-		self.vertexEntry = vertexEntry;
-		self.pixelEntry = pixelEntry;
-	}
-
-}
-
-/// Compiled render pipeline handle registered with a `GpuDevice` and explicit `@closes` lifecycle.
+/// A render pipeline of a `GpuDevice`, until it's closed.
 public class GpuRenderPipeline {
 	IGpuBackend ownerBackend;
 	public const Handle<GpuRenderPipeline> id;
-	public const GpuPipelineDesc desc;
-	public const RenderPipelineDesc renderDesc;
 	bool closedFlag = false;
 
-	GpuRenderPipeline(IGpuBackend backend, Handle<GpuRenderPipeline> id, GpuPipelineDesc desc, RenderPipelineDesc renderDesc) {
+	GpuRenderPipeline(IGpuBackend backend, Handle<GpuRenderPipeline> id) {
 		self.ownerBackend = backend;
 		self.id = id;
-		self.desc = desc;
-		self.renderDesc = renderDesc;
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
@@ -503,6 +467,10 @@ public class GpuComputePipeline {
 	~GpuComputePipeline() {
 		self.closeInternal();
 	}
+}
+
+InvalidArgumentError emptyWorkgroup() {
+	return InvalidArgumentError("a workgroup has at least one invocation in each direction");
 }
 
 /// Top-level GPU logical device creating buffers, textures, pipelines, swapchains, and command encoders.
@@ -634,22 +602,7 @@ public class GpuDevice {
 
 	public GpuTexture createTextureWithDesc(GpuTextureDesc desc) {
 		self.requireGraphics("texture");
-		if (desc.sampleCount > 1 && desc.dimension != GpuTextureDimension.D2 && (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0 && !self.features.sampledMultisampledArrays) {
-			throw InvalidArgumentError("this device can't sample a texture with several samples and layers");
-		}
-		bool is3d = desc.dimension == GpuTextureDimension.D3;
-		i32 side = is3d ? self.limits.maxTextureDimension3D : self.limits.maxTextureDimension2D;
-		if (desc.width > side || desc.height > side) {
-			throw InvalidArgumentError(f"the texture is {desc.width}x{desc.height}, and the device allows {side} on a side");
-		}
-		i32 deepest = is3d ? side : self.limits.maxTextureArrayLayers;
-		if (desc.depthOrArrayLayers > deepest) {
-			throw InvalidArgumentError(f"the texture has {desc.depthOrArrayLayers} layers, and the device allows {deepest}");
-		}
-		i32 maxMips = GpuTexture.calculateMipLevels(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1);
-		if (desc.mipLevels > maxMips) {
-			throw InvalidArgumentError(f"the texture has {desc.mipLevels} mip levels, and its size allows {maxMips}");
-		}
+		requireTextureDesc(desc, self.limits, self.features);
 		GpuFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
 		reserveOne(self.gpuImpl.resources.textureIds);
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
@@ -659,6 +612,7 @@ public class GpuDevice {
 
 	public GpuSampler createSamplerFromDesc(SamplerDesc desc) {
 		self.requireGraphics("sampler");
+		requireSamplerDesc(desc);
 		reserveOne(self.gpuImpl.resources.samplerIds);
 		Handle<GpuSampler> id = self.gpuImpl.createSampler(desc);
 		return GpuSampler(self.gpuImpl, id, desc);
@@ -668,7 +622,7 @@ public class GpuDevice {
 		return self.createSamplerFromDesc(SamplerDesc(minFilter, magFilter, mipFilter, addressU, addressV, addressW, maxAnisotropy, compareOp));
 	}
 
-	public GpuRenderPipeline createRenderPipelineFromDesc(RenderPipelineDesc desc) {
+	public GpuRenderPipeline createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireGraphics("render pipeline");
 		requirePipeline(desc, self.limits, self.features);
 		for target in desc.colorTargets {
@@ -677,7 +631,7 @@ public class GpuDevice {
 				throw InvalidArgumentError(f"the pipeline blends into {webgpuFormatName(target.format)}, which this device can't");
 			}
 		}
-		GpuFormat? depth = desc.depthFormat;
+		GpuFormat? depth = desc.depthStencil.format;
 		if (depth != null) {
 			self.requireFormat("the pipeline's depth", depth, GPU_TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 		}
@@ -690,13 +644,7 @@ public class GpuDevice {
 			self.gpuImpl.destroyRenderPipeline(id);
 			throw err;
 		}
-		GpuPipelineDesc compat = GpuPipelineDesc(desc.label, desc.colorFormat, desc.depthFormat, desc.topology, desc.cullMode, desc.blendEnabled, desc.srcColorBlend, desc.dstColorBlend, desc.colorBlendOp, desc.depthCompare, desc.depthWrite, desc.vertexEntry, desc.pixelEntry);
-		return GpuRenderPipeline(self.gpuImpl, id, compat, desc);
-	}
-
-	public GpuRenderPipeline createRenderPipeline(GpuPipelineDesc desc) {
-		RenderPipelineDesc full = RenderPipelineDesc(desc.label, null, null, desc.vertexEntry, desc.pixelEntry, null, null, desc.colorFormat, desc.depthFormat, desc.topology, desc.cullMode, FrontFaceWinding.CounterClockwise, desc.blendEnabled, desc.srcColorBlend, desc.dstColorBlend, desc.colorBlendOp, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha, desc.colorBlendOp, desc.depthCompare, desc.depthWrite);
-		return self.createRenderPipelineFromDesc(full);
+		return GpuRenderPipeline(self.gpuImpl, id);
 	}
 
 	private void requireWorkgroup(@range(min = 1) i32 x, @range(min = 1) i32 y, @range(min = 1) i32 z) {
@@ -716,7 +664,7 @@ public class GpuDevice {
 			throw InvalidArgumentError("a compute pipeline needs an entryPoint");
 		}
 		if (workgroupX < 1 || workgroupY < 1 || workgroupZ < 1) {
-			throw InvalidArgumentError("a workgroup has at least one invocation in each direction");
+			throw emptyWorkgroup();
 		}
 		self.requireWorkgroup(workgroupX, workgroupY, workgroupZ);
 		reserveOne(self.gpuImpl.resources.computeIds);
@@ -728,11 +676,12 @@ public class GpuDevice {
 		if (self.isClosed) {
 			throw StateError("cannot create compute pipeline on closed GpuDevice");
 		}
-		if (shader.stage != GpuShaderStage.Compute) {
-			throw InvalidArgumentError("createComputePipeline requires a Compute stage ShaderModule");
-		}
-		requireConstants(specializationConstants, self.features);
+		requireShader(shader, GpuShaderStage.Compute, "shader");
+		requireConstants(specializationConstants || [], self.features);
 		ShaderReflection refl = shader.reflection;
+		if (refl.workgroupX < 1 || refl.workgroupY < 1 || refl.workgroupZ < 1) {
+			throw emptyWorkgroup();
+		}
 		self.requireWorkgroup(refl.workgroupX, refl.workgroupY, refl.workgroupZ);
 		string effLabel = !label.isEmpty ? label : shader.label;
 		reserveOne(self.gpuImpl.resources.computeIds);
@@ -750,9 +699,7 @@ public class GpuDevice {
 	/// Creates a swapchain that shows its frames in `window`. Without one they are textures that no display shows.
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window = null) {
 		self.requireGraphics("swapchain");
-		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
-			throw InvalidArgumentError("swapchain dimensions exceed device maxTextureDimension2D");
-		}
+		requireSwapchainDesc(desc, self.limits);
 		self.requireFormat("the swapchain", desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET, 1);
 		return self.gpuImpl.createSwapchain(desc, window);
 	}

@@ -105,7 +105,8 @@ class Members(Inference):
             for g, cat in member.get("constraints", ()):
                 if g in declaring.arguments and cat not in self.types[declaring.arguments[g]].categories:
                     got = self.language.spell(declaring.arguments[g])
-                    err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}")
+                    err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}"
+                                     + self.types.lacks(declaring.arguments[g], cat))
                     err.called = True
                     raise err
             core.types.update(declaring.arguments)

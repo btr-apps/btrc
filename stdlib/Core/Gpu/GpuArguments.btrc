@@ -50,12 +50,12 @@ public class GpuArguments {
 		if (code == 0) {
 			return null;
 		}
-		return isCompute(call) ? CpuShader(code) : CpuShader(code, @gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
+		return GpuArguments.isCompute(call) ? CpuShader(code) : CpuShader(code, @gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
 	}
 
 	/// The fields between a vertex and a pixel function that aren't interpolated, as bits.
 	@inline @noThrow public static u32 flatFields(GpuCall call) {
-		return isCompute(call) ? 0 : @gpuGroup(call, 2);
+		return GpuArguments.isCompute(call) ? 0 : @gpuGroup(call, 2);
 	}
 
 	@inline @noThrow public static bool isCompute(GpuCall call) {
@@ -72,7 +72,7 @@ public class GpuArguments {
 
 	/// The size of a group of a compute function, in columns, rows and layers. It's 1 by 1 by 1 for any other.
 	@inline @noThrow public static u32x3 workgroup(GpuCall call) {
-		return !isCompute(call) ? u32x3(1) : u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
+		return !GpuArguments.isCompute(call) ? u32x3(1) : u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
 	}
 
 	/// How many parameters the function has.

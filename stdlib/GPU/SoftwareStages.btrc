@@ -2,6 +2,7 @@
 
 import Library.Core.Gpu.CpuShader;
 import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
@@ -19,7 +20,7 @@ import Library.GPU.SoftwareTexOps;
 
 /// The vertex shader of a pipeline: its `@gpu` function, or null if it has none.
 @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? softwareVertexFunction(ShaderModule? shader) {
-	CpuShader? code = shader?.cpu;
+	CpuShader? code = shader.cpu;
 	if (code == null) {
 		return null;
 	}
@@ -27,7 +28,7 @@ import Library.GPU.SoftwareTexOps;
 }
 
 @send Function<void(SoftwareFragmentInput)>? softwarePixelFunction(ShaderModule? shader) {
-	CpuShader? code = shader?.cpu;
+	CpuShader? code = shader.cpu;
 	if (code == null) {
 		return null;
 	}

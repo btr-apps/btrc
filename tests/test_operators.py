@@ -139,14 +139,15 @@ class Operators(Case):
     def test_indexing_on_vector_map_and_custom_classes(self):
         before = (
             NOTE
-            + "class Tag {\n"
+            + "class Tag implements IHashable {\n"
             "\tpublic i64 id;\n\n"
             "\tpublic Tag(i64 id) {\n"
             "\t\tself.id = id;\n"
             "\t}\n\n"
             "\tpublic bool operator ==(Tag other) {\n"
             "\t\treturn self.id == other.id;\n"
-            "\t}\n"
+            "\t}\n\n"
+            "\tpublic u64 hashCode() { return u64(self.id); }\n"
             "}\n\n"
             "i64 readNote(Note n) {\n"
             "\treturn n.value;\n"
@@ -233,12 +234,13 @@ class Operators(Case):
             "\t\tself.x = value - index;\n"
             "\t}\n"
             "}\n\n"
-            "class Key<T : IEquatable> {\n"
+            "class Key<T : IEquatable> implements IHashable {\n"
             "\tpublic T item;\n"
             "\tpublic Key(T item) { self.item = item; }\n"
             "\tpublic bool operator ==(Key<T> other) {\n"
             "\t\treturn self.item == other.item;\n"
             "\t}\n"
+            "\tpublic u64 hashCode() { return 1; }\n"
             "}\n\n"
         )
         self.prints(
@@ -382,7 +384,7 @@ class Operators(Case):
                  box, "Console.print(Box(1)[0]);", "Hello"),
                 ("Program.btrc:8:16: error E0108: '[' can't be assigned",
                  readonly, "ReadOnly()[0] = 5;", "Hello"),
-                ("Program.btrc:9:2: error E0102: 'Map<Box, i64>' is no type: it takes an IEquatable, not Box",
+                ("Program.btrc:9:2: error E0102: 'Map<Box, i64>' is no type: it takes an IKey, not Box: 'Box' has no '=='",
                  box, "Map<Box, i64> m = Map<Box, i64>(4);", "Gallery"),
                 ("Program.btrc:5:13: error E0111: 'A.operator +' is already declared in Hello.Program",
                  "class A {\n\tpublic i64 operator +(i64 a) {\n\t\treturn a;\n\t}\n"

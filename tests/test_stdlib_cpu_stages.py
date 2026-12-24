@@ -81,6 +81,7 @@ MAIN = """
 import Library.GPU.{Formats, PipelineState, Resources, ShaderModule};
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
+import Library.Core.Gpu.GpuArguments;
 import Stages.Shaders;
 
 const i32 SIDE = 64;
@@ -163,7 +164,7 @@ class Scene {
 	MemoryRange<u8> drawn(GpuCall corner, GpuCall color, GpuFormat format, i32 count, i32 instances) {
 		GpuTexture target = self.device.createTexture(SIDE, SIDE, format, TARGET);
 		try {
-			GpuRenderPipeline pipeline = self.device.createRenderPipelineFromDesc(RenderPipelineDesc.create("stages", self.shaders.module(corner), self.shaders.module(color), [], [], [ColorTargetState(format)], topology = GpuTopology.TriangleStrip));
+			GpuRenderPipeline pipeline = self.device.createRenderPipeline(RenderPipelineDesc(self.shaders.module(corner), self.shaders.module(color), [ColorTargetState(format)], topology = GpuTopology.TriangleStrip));
 			try {
 				GpuCommandEncoder encoder = self.device.createCommandEncoder();
 				encoder.beginRenderPass(target.id);

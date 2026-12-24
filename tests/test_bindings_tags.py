@@ -153,7 +153,7 @@ class DelegateHandles(Bindings):
             "    ((void (*)(id, SEL))objc_msgSend)(items, sel_registerName(\"release\"));\n}\n"), binding(
             "Lent.Raw", ["pick", "NSArray.count"], "apple", (
                 'sdk-header = ["Foundation/NSArray.h"]\n'
-                '[[native.bindings.delegates]]\nname = "PickerDelegate"\nobjc-name = "BtrcTestPickerDelegate"\n'
+                '[[native.bindings.delegates]]\nname = "PickerDelegate"\nthread = "ui"\nobjc-name = "BtrcTestPickerDelegate"\n'
                 "handle-pattern = '^picker_delegate_t$'\nhandle-c-type = \"picker_delegate_t\"\n"
                 'methods = [{ selector = "picked:", name = "picked", c-result = "void", result = "void", '
                 'params = [{ name = "items", role = "handle", handle = "NSArray", c-type = "id" }] }]\n')),

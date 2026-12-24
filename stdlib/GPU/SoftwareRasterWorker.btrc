@@ -125,23 +125,23 @@ class SoftwareDepthSlot {
 	u32 readMask = 0;
 	u32 writeMask = 0;
 
-	void prepare(SoftwareTextureData? texture, i32 mip, i32 layer, RenderPipelineDesc desc, u32 frontReference, u32 backReference) {
+	void prepare(SoftwareTextureData? texture, i32 mip, i32 layer, DepthStencilState? state, u32 frontReference, u32 backReference) {
 		self.texture = texture;
-		self.active = texture != null && desc.depthFormat != null;
-		if (texture == null) {
+		self.active = texture != null && state != null;
+		if (texture == null || state == null) {
 			return;
 		}
 		self.first = texture.sliceBaseOffset(mip, layer);
 		self.pitch = texture.mips[i64(mip)].rowPitch;
-		self.writes = desc.depthWrite;
-		self.compare = desc.depthCompare;
-		self.stencil = hasStencil(texture.format) && (desc.stencilFront != null || desc.stencilBack != null);
-		self.front = desc.stencilFront || StencilFaceState();
-		self.back = desc.stencilBack || StencilFaceState();
+		self.writes = state.depthWrite;
+		self.compare = state.depthCompare;
+		self.stencil = state.testsStencil;
+		self.front = state.frontFace;
+		self.back = state.backFace;
 		self.frontReference = frontReference;
 		self.backReference = backReference;
-		self.readMask = desc.stencilReadMask & STENCIL_MASK_ALL;
-		self.writeMask = desc.stencilWriteMask & STENCIL_MASK_ALL;
+		self.readMask = state.stencilReadMask;
+		self.writeMask = state.stencilWriteMask;
 	}
 
 	/// Whether a test can keep a pixel from being stored.

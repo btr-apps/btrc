@@ -3,6 +3,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Commands;
+import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -50,15 +51,14 @@ class PassDescList {
 	/// Copies `desc` to the end.
 	void push(RenderPassDesc desc) {
 		if (self.length == self.descs.length) {
-			self.descs.push(RenderPassDesc(desc.colors, desc.depthStencil));
+			self.descs.push(RenderPassDesc(desc.colorAttachments.clone(), desc.depthStencilAttachment));
 		} else {
-			RenderPassDesc kept = self.descs[self.length];
-			kept.colors.clear();
-			for color in desc.colors {
-				kept.colors.push(color);
+			Vector<ColorAttachmentDesc> colors = self.descs[self.length].colorAttachments;
+			colors.clear();
+			for color in desc.colorAttachments {
+				colors.push(color);
 			}
-			kept.depthStencil = desc.depthStencil;
-			self.descs[self.length] = kept;
+			self.descs[self.length] = RenderPassDesc(colors, desc.depthStencilAttachment);
 		}
 		self.length += 1;
 	}
@@ -304,9 +304,7 @@ public class GpuCommandEncoder {
 		}
 		requireClearColor(clearR, clearG, clearB, clearA);
 		if (!depthTargetId.isNone) {
-			if (!isUnitDepth(clearDepth)) {
-				throw InvalidArgumentError("beginRenderPass clearDepth must be from 0 to 1");
-			}
+			requireClearDepth(clearDepth);
 			self.ops.push(GpuCommand.BeginRenderPassWithDepth(colorTargetId, loadOp, storeOp, clearR, clearG, clearB, clearA, depthTargetId, depthLoadOp, depthStoreOp, clearDepth));
 		} else {
 			self.ops.push(GpuCommand.BeginRenderPass(colorTargetId, loadOp, storeOp, clearR, clearG, clearB, clearA));
@@ -314,12 +312,10 @@ public class GpuCommandEncoder {
 		self.state = EncoderPassState.Render;
 	}
 
-	/// Begins an MRT, mip/layer, MSAA-resolve, or depth-only render pass from a copy of `desc`.
+	/// Begins a render pass with the attachments of `desc`. The caller can go on with its list.
 	public void beginRenderPassWithDesc(RenderPassDesc desc) {
 		self.requireOutside("beginRenderPassWithDesc");
-		if (desc.colors.length > i64(MAX_COLOR_ATTACHMENTS) || (desc.colors.isEmpty && desc.depthStencil == null)) {
-			throw InvalidArgumentError("a render pass needs a depth attachment or up to 8 color attachments");
-		}
+		requireRenderPassDesc(desc);
 		i32 idx = i32(self.passDescs.length);
 		self.passDescs.push(desc);
 		self.ops.push(GpuCommand.BeginRenderPassDesc(idx));

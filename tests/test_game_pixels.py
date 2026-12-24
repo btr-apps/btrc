@@ -88,7 +88,7 @@ Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
 		});
 		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
-		GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc("p", ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), "v", "p"));
+		GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), label = "p"));
 		try {
 			GpuTexture rt = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {
@@ -239,7 +239,7 @@ void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
 		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
 		Vector<VertexBufferLayoutDesc> layouts = [SceneRenderer.instanceLayout()];
 		Vector<VertexAttributeDesc> attributes = SceneRenderer.instanceAttributes(0);
-		GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc("p", ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), "v", "p", layouts, attributes));
+		GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), vertexLayouts = layouts, vertexAttributes = attributes, label = "p"));
 		try {
 			GpuTexture target = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {

@@ -12,7 +12,8 @@
 ///     }
 ///
 /// Two values of a struct can be compared, and one can be a key of a map, if each field's type has an `==`: they are
-/// equal when every field is. A struct can define its own `==` instead, and then a `hashCode` with it.
+/// equal when every field is. A struct can define its own `==` instead. To be a key it then implements `IHashable` too,
+/// because a map finds a key by its hash first.
 ///
 /// A struct is immutable if each of its fields is `const`, or private and assigned only by the constructors, and it has
 /// no `@mut` method. Then only an assignment to the variable or the field that holds the struct changes it. Where an
