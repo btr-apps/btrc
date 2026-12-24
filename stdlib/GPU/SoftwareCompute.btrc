@@ -15,6 +15,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareRasterSampler;
+import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_BIND_SLOTS = 32;
@@ -204,7 +205,7 @@ public class SoftwareResourceTable implements ICpuTextures {
 	}
 
 	/// The bytes of what is bound at `slot`, from its offset on, which are at least `byteCount`.
-	MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
+	@send MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
 		var (bytes, first) = self.requireBufferMem(slot, 0, byteCount);
 		return bytes.slice(first, self.bufferByteLength(slot));
 	}
@@ -353,6 +354,11 @@ public class SoftwareResourceTable implements ICpuTextures {
 			return self.sampleTexture3D(slot, sampler, at.x, at.y, at.z, level);
 		}
 		return self.sampleTexture2DLevel(slot, sampler, at.x, at.y, level, layer);
+	}
+
+	/// Level 0: only a pixel shader has a level that fits.
+	@send public f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer) {
+		return self.filtered(slot, sampler, at, layer, 0.0);
 	}
 
 	@send public u32x3 size(i32 slot, u32 level) {
@@ -593,11 +599,7 @@ class SoftwareComputeRunner {
 		c.resources.setSpecConstants(pipe.specConstants);
 		CpuShader? cpu = pipe.cpu;
 		if (cpu != null) {
-			for binding in pipe.shader.bindings {
-				if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
-					self.cpuRun.setMemory(binding.slot, c.resources.requireBytes(binding.slot, binding.byteSize));
-				}
-			}
+			bindSoftwareMemory(self.cpuRun, pipe.shader.bindings, c.resources);
 			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);
 			return;
 		}

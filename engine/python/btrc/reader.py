@@ -149,9 +149,11 @@ class Declaration:
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
 
-    def when(self) -> set[tuple]:
-        """What a template is for: its @when and its @mutating."""
-        return {(mark.name, *map(str, mark.values)) for mark in self.annotations if mark.name in ("when", "mutating")}
+    def narrows(self, other: "Declaration") -> bool:
+        """Whether this template is only for what the other one is for too, by their @when and @mutating."""
+        mine, others = ([(each.name, *map(str, each.values)) for each in one.annotations
+                         if each.name in ("when", "mutating")] for one in (self, other))
+        return all(any(a[:2] == b[:2] and {*a} <= {*b} for a in mine) for b in others)
 
     def only(self, name: str) -> Annotation:
         """Its annotation of this name, of which it must have exactly one."""

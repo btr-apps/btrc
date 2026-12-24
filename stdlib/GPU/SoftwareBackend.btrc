@@ -22,6 +22,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwarePasses;
 import Library.GPU.SoftwareRaster;
+import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
 import Library.Core.Time.Clock;
 
@@ -302,8 +303,8 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
-		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
-		@send Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = softwareVertexFunction(desc.vertexShader) || (!desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null);
+		@send Function<void(SoftwareFragmentInput)>? pfn = softwarePixelFunction(desc.pixelShader) || (!desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null);
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 		if (vfn == null && !desc.vertexEntry.isEmpty) {
 			facts.missingShader = desc.vertexEntry;

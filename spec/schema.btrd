@@ -730,8 +730,9 @@ annotation immutable;
 /// the type must also declare at least N instance fields. With `makes = name`, the type gets the member that this
 /// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
 /// the operator of that category nor has the category for another reason. On a feature around the declaration of a type,
-/// or on one that declares a field, the type must gain it: `fields` says in an error what its fields can be.
-@on(feature, type) @takes(1, any) @named(minFields, grant, makes, fields)
+/// or on one that declares a field, the type must gain it: `fields` says in an error what its fields can be, and
+/// `maxFields` how many there can be.
+@on(feature, type) @takes(1, any) @named(minFields, maxFields, grant, makes, fields)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)
@@ -948,8 +949,8 @@ annotation escape;
 ///   code generation uses in place of the main template when building with profile `<name>`.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
 ///   (unconditional) template of the same feature or generic type.
-/// - In a template with a @when, `{next}` is what stands in the same place of the feature's next template that needs no
-///   @when but those that this one has.
+/// - In a template with a @when, `{next}` is what stands in the same place of the feature's next template that is for
+///   all that this one is for.
 @on(template) @takes(1) @named(any)
 annotation emit;
 

@@ -339,7 +339,7 @@ class Target:
 
         made, ordered = [], sorted(written, key=rank)
         for at, each in reversed([*enumerate(ordered, 1)]):
-            rest = next((later for later in ordered[at:] if later.all("emit") and later.when() <= each.when()), None)
+            rest = next((later for later in ordered[at:] if later.all("emit") and each.narrows(later)), None)
             if rest is not None and each.all("emit"):
                 each.only("emit").follow(rest.only("emit"))
         for each in ordered:

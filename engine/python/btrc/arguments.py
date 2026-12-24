@@ -20,7 +20,8 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
         return
     if without := core.feature.parameters[index].annotation("without"):
         kept = [n for n, each in enumerate(expected) if str(without.values[0]) not in checker.types[each].categories]
-        function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")}}
+        function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")
+                                   if key in function}}
         expected = function["parameters"]
     labels, defaults, again = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
     named = any(each.feature.named_argument for each in value)

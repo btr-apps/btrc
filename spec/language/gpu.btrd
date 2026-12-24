@@ -326,11 +326,11 @@ u32 layers2DArray<T : gpuTexel>(Texture2DArray<T> texture);
 type GpuCall;
 
 /// Names a `@gpu` function in host code and gives its parameters: `Gpu.call(brighten, input, output, 1.5)`. An argument
-/// of the wrong type is an error of the build, as it is in every call. What a pixel function gets from the corners of a
-/// triangle is left out. It runs nothing by itself: a GPU package reads
+/// of the wrong type is an error of the build, as it is in every call. What a pixel function gets from the vertex
+/// function is left out. It runs nothing by itself: a GPU package reads
 /// the call with `Library.Core.Gpu.GpuArguments` and runs it.
 @irreducible("Gpu.call(function[[, arguments, ...]])") @contextual("Gpu", "call") @effect(gpuEntry)
-GpuCall gpuCall<R>(Function<R> function, @without(gpuCorner) Arguments arguments);
+GpuCall gpuCall<R>(Function<R> function, @without(gpuVertexOutput) Arguments arguments);
 
 /// A buffer that a shader reads and writes, where it only reads or only writes.
 @coercion
@@ -351,7 +351,8 @@ i64 gpuCallNameLength(GpuCall call);
 u32 gpuCallStage(GpuCall call);
 @native @irreducible("@gpuCount(call)")
 u32 gpuCallCount(GpuCall call);
-// The size of a compute function's group: how many columns, rows or layers, by an index of 0 to 2.
+// The size of a compute function's group: how many columns, rows or layers, by an index of 0 to 2. For a vertex or a pixel
+// function, the fields between them as bits: those of floats, those of integers, and those that aren't interpolated.
 @native @irreducible("@gpuGroup(call, index)")
 u32 gpuCallGroup(GpuCall call, u32 index);
 @native @irreducible("@gpuKind(call, index)")
