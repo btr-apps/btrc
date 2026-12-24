@@ -213,15 +213,18 @@ def summarize(checker, declaration: Core) -> dict:
         vcalls: list[list] = []
         new = checker.object if node is declaration and own.get("constructor") else None
         limited = risk != "" and set(box_effs) & set(enforced)
+        known = limited or checker.has_lambdas or any(
+            shares(checker, each.type) and not each.borrowed for item in every(node) for each in declared(item))
         reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
                               cache(lambda name: shares(checker, name, inside=False)))
-        if limited or checker.has_lambdas:
+        if known:
             reach.check(node)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
         def at(item: Core) -> str | None:
-            found = reach.at_risk.get(item, "")
-            return risk if not limited else found if risk or not found else None
+            """Why other threads could change what a node has: None if only a caller knows, "" if none can."""
+            found = "" if risk == "" else reach.at_risk.get(item, "") if known else None
+            return found if risk or not found else None
 
         def danger(item: Core) -> str:
             """Why a node can't change what it has, if another thread could use that at the same time."""
@@ -250,11 +253,11 @@ def summarize(checker, declaration: Core) -> dict:
             if checked is enforced:
                 vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
             called = name.rstrip("'#")
-            if (why := danger(item)) and not set(box_effs) <= set(forbids):
+            if name[-1] != "#" and (why := danger(item)) and not set(box_effs) <= set(forbids):
                 raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in checked:
                 if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
-                        at(item) == "" and name[-1] in "'#" and forbid in box_effs):
+                        forbid in box_effs and (at(item) == "" and name[-1] in "'#" or name[-1] == "#")):
                     raise CheckError(item.word, "E0136",
                                      f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
 
@@ -317,7 +320,8 @@ def summarize(checker, declaration: Core) -> dict:
             for key in [key for each in ends.get(item, ()) for key in dropped(each)]:
                 call(item, key)
             if releases.writes(types, item, new):
-                direct.setdefault(WRITE, origin(item.word))
+                if at(item) != "":
+                    direct.setdefault(WRITE, origin(item.word))
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{why}")
             if feat.callable == "apply":
@@ -359,10 +363,7 @@ def summarize(checker, declaration: Core) -> dict:
                     call(item, callee(item, val, is_caught))
                     unsure(f"{val['name']}#", fn_forbids, item, is_caught)
                 elif open_:
-                    key = callee(item, val, is_caught)
-                    call(item, key)
-                    if key[1].endswith("#") and at(item) != "":
-                        unsure(val["name"], fn_forbids, item, is_caught, set(enforced) & set(box_effs))
+                    call(item, callee(item, val, is_caught))
             for param, val in zip(params, item.values):
                 if isinstance(val, (Core, list)) and param.kind not in effect_kinds:
                     walk(val, is_caught)
