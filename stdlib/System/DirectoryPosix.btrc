@@ -1,8 +1,8 @@
-//! POSIX directory provider backing `Library.System.Directory` via `Interop.Posix`.
+//! POSIX directory provider backing `Library.System.Directory` via `Library.Interop.Posix`.
 
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.RawStat;
 import Library.System.CurrentTarget;
 import Library.System.Directory;
 import Library.System.Error;

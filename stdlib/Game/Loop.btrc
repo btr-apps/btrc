@@ -1,6 +1,6 @@
 //! Loop: deterministic fixed-timestep simulation clock with spiral-of-death clamping
 //! and live display-refresh pacing integrated with `Library.GPU.FrameStream`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Loop;
 //!
 //! void main() {

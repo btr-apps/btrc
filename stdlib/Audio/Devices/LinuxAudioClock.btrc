@@ -1,0 +1,21 @@
+//! LinuxAudioClock: the system's monotonic clock, for the audio thread.
+
+import Library.Audio.Devices.Linux.RawLinuxClock;
+
+/// Reads the clock into a record that is allocated once.
+class LinuxAudioClock {
+	LinuxTimespec reading;
+	LinuxTimespecView now;
+
+	public LinuxAudioClock() {
+		LinuxTimespec record = LinuxTimespec();
+		self.reading = record;
+		self.now = record.asView();
+	}
+
+	@dsp public i64 nanoseconds() {
+		LinuxTimespecView read = self.now;
+		clock_gettime(i32(CLOCK_MONOTONIC()), read);
+		return read.seconds() * 1000000000 + read.nanoseconds();
+	}
+}

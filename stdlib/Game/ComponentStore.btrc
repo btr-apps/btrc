@@ -1,6 +1,6 @@
 //! ComponentStore: extensible typed dense SoA user-component storage backed by an O(1)
 //! `@inline @realtime` sparse slot-indexed table keyed by generational `EntityId` handles.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.ComponentStore;
 //! import Library.Game.Scene;
 //!
@@ -102,6 +102,10 @@ public class ComponentStore<T> {
 			return;
 		}
 		i64 idx = self.owners.length;
+		// With room for the value, only the owner can fail, and then the store is as it was.
+		if (idx == self.values.capacity) {
+			self.values.reserve(Math.max(8, idx * 2));
+		}
 		self.owners.push(id);
 		self.values.push(value);
 		self.sparseDense[slot] = i32(idx);

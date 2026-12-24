@@ -1,8 +1,8 @@
 //! macOS-only IOKit power management wrappers (`IOPMAssertion`, power sources query).
 
-import Interop.Apple.MacPowerSources;
-import Interop.Apple.RawMac;
 import Library.Core.Text.UTF8;
+import Library.Interop.Apple.MacPowerSources;
+import Library.Interop.Apple.RawMac;
 
 /// An owned macOS IOKit power assertion released deterministically via `close()` or when dropped.
 public class PowerAssertion {

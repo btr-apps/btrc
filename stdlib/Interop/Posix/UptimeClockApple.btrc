@@ -1,6 +1,6 @@
 //! The monotonic clock of Apple systems.
 
-import Interop.Posix.RawClock;
+import Library.Interop.Posix.RawClock;
 
 /// The clock that sound and display times come in. `CLOCK_MONOTONIC` goes on while the machine sleeps, which it doesn't on Linux.
 @inline @realtime i32 uptimeClock() {

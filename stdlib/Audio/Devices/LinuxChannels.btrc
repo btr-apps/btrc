@@ -1,0 +1,14 @@
+//! LinuxChannels: where a channel is, from the short name that ALSA and PipeWire both give it.
+
+import Library.Audio.Devices.AudioDevice;
+
+/// Each name with its position, for the channels that have one.
+Map<string, AudioChannelPosition> linuxChannelNames() {
+	return {"MONO": AudioChannelPosition.Mono, "FL": AudioChannelPosition.FrontLeft, "FR": AudioChannelPosition.FrontRight, "FC": AudioChannelPosition.FrontCenter, "LFE": AudioChannelPosition.LowFrequency, "LFE2": AudioChannelPosition.LowFrequency2, "RL": AudioChannelPosition.BackLeft, "RR": AudioChannelPosition.BackRight, "RC": AudioChannelPosition.BackCenter, "SL": AudioChannelPosition.SideLeft, "SR": AudioChannelPosition.SideRight, "FLC": AudioChannelPosition.FrontLeftOfCenter, "FRC": AudioChannelPosition.FrontRightOfCenter, "FLW": AudioChannelPosition.FrontLeftWide, "FRW": AudioChannelPosition.FrontRightWide, "TC": AudioChannelPosition.TopCenter, "TFL": AudioChannelPosition.TopFrontLeft, "TFC": AudioChannelPosition.TopFrontCenter, "TFR": AudioChannelPosition.TopFrontRight, "TRL": AudioChannelPosition.TopBackLeft, "TRC": AudioChannelPosition.TopBackCenter, "TRR": AudioChannelPosition.TopBackRight, "TSL": AudioChannelPosition.TopSideLeft, "TSR": AudioChannelPosition.TopSideRight, "BLC": AudioChannelPosition.BottomFrontLeft, "BC": AudioChannelPosition.BottomFrontCenter, "BRC": AudioChannelPosition.BottomFrontRight};
+}
+
+/// The positions of channels with these names. ALSA adds `[INV]` to a channel that plays upside down.
+Vector<AudioChannelPosition> positionsOfNames(Vector<string> names) {
+	Map<string, AudioChannelPosition> known = linuxChannelNames();
+	return names.map((name) => known.get(name.endsWith("[INV]") ? name.slice(0, name.length - 5) : name) || AudioChannelPosition.Unknown);
+}

@@ -1,7 +1,7 @@
 //! Paths for the Windows calls that take one.
 
-import Interop.Windows.RawPath;
-import Interop.Windows.WideString;
+import Library.Interop.Windows.RawPath;
+import Library.Interop.Windows.WideString;
 
 /// The longest plain path that every call takes, with its NUL. It leaves room for a short file name in a folder.
 const i64 PLAIN_PATH_LIMIT = 248;

@@ -7,7 +7,7 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 from __future__ import annotations
 
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
-from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi, valid_fnptr
+from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
 from .conventions import ANON_TAG, BindingError, BoundParam, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
@@ -357,23 +357,11 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                       elem_type=elem, count=ref.array_len, orig_idx=idx)
 
 
-def classify_callback_fn(cls, pname: str, c_type: str, cbn: str, sym_key: str, idx: int) -> BoundParam:
-    """Classifies the function pointer or block through which a C function takes the declared callback `cbn`."""
-    if next(c for c in cls.callbacks if c["name"] == cbn).get("mode", "c") != "c":
-        return BoundParam(pname, "callback_fn", cbn, cls._mp("rawPtr"), cls.surf.part("cb", "cVoidPtr"), c_type,
-                          "manifest", handle=cbn, orig_idx=idx)
-    if not valid_fnptr(c_type):
-        raise cls._err(f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
-    return BoundParam(pname, "callback_fn", cbn, cls.surf.part("cb", "foreignFn"), " ".join(c_type.split()), c_type,
-                      "manifest", handle=cbn, orig_idx=idx)
-
-
 def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str, sym_key: str,
                       idx: int) -> BoundParam:
     """Classifies a pointer that the btrc function doesn't have and that C gets as null, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
-    union = br.is_ptr_union_val(ref.base, ref.c_tag, cls.unit)
-    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or union or ref.array_len is not None):
+    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
     if idx in fn.never_null or ref.nullable is False or (
             ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir)):
@@ -381,10 +369,9 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     c_type = cls.surf.part("cb", "cVoidPtr")
     if p.type.fn_ptr is not None and fn.kind == "c_fn":
         c_type = " ".join(t for t in p.type.raw.split() if t != p.type.fn_ptr.name)
-    elif takes_fn or union:
+    elif takes_fn:
         c_type = cls._c_abi(p.type)
-    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest",
-                      check="in_union" if union else "", orig_idx=idx)
+    return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), c_type, p.type.raw, "manifest", orig_idx=idx)
 
 
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:

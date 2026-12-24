@@ -8,7 +8,7 @@ from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
 from .reader import qualifiers, qualify_type
-from .symbol_table import CheckError, Local, Word, shadows_callee
+from .symbol_table import CheckError, Word, shadows_callee
 
 
 def fit(checker, core: Core, function: dict | None) -> Core:
@@ -325,10 +325,10 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
                     if eager:
                         return False
                     raise CheckError(expr.word, "E0104", "can't infer which type this is")
-                r_type = expr.type
+                r_type = checker.language.void_type if checker.types[expr.type].void else expr.type
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
-            stmt.types = {stmt_feat.parameters[0].kind: r_type}
+            stmt.types = {stmt_feat.parameters[0].kind: expr.type}
             body_core = inference.Core(checker.language.block_feat, [[stmt]], expr.word)
         else:
             body_core = checker.checked(*info["body"])
@@ -376,7 +376,7 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
     if checker.types[expected_r].void:
         if expr.pending is not None:
             raise CheckError(expr.word, "E0104", "can't infer which type this is")
-        if expr.type != expected_r:
+        if not checker.types[expr.type].void:
             raise checker.mismatch(expr.word, expected_r, expr.type)
         return expected_r, expr
     if expr.pending is not None:

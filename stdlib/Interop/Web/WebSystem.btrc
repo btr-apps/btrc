@@ -1,7 +1,7 @@
 //! Safe Web/WASM system wrappers over W3C WebIDL bindings (`Performance`, `Date`, `Navigator`, `BatteryManager`, `Storage`).
 
-import Interop.Web.Raw;
-import Interop.Web.WebPlatform;
+import Library.Interop.Web.Raw;
+import Library.Interop.Web.WebPlatform;
 
 const f64 BATTERY_LEVEL_PERCENT_SCALE = 100.0;
 

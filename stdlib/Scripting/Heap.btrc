@@ -1,0 +1,502 @@
+//! Heap: the texts, lists, maps, functions and captured variables of one engine, in tables.
+
+import Library.Scripting.{EntryTable, Layouts, Slot, Value};
+
+/// The first room of a list or map that has values, and of the array that has the values of all of them.
+const i64 HEAP_FIRST_LIST = 4;
+const i64 HEAP_FIRST_VALUES = 1024;
+
+/// Where the contents of a map are if they aren't in the order of a layout: in a hash table, or in a map that the host has.
+/// A list that the host has is `HEAP_SHARED` too.
+const i32 HEAP_HASHED = -1;
+const i32 HEAP_SHARED = -2;
+
+/// A list: where its values are in the array of all values. One that the host has is somewhere else, see `HostValues`: its
+/// `length` and `room` are 0, and `first` is -1 less the number that it has there.
+struct ListEntry {
+	i32 first;
+	i32 length;
+	i32 room;
+	i32 generation;
+
+	@inline @noThrow ListEntry(i64 first, i64 length, i64 room, i32 generation) {
+		self.first = i32(first);
+		self.length = i32(length);
+		self.room = i32(room);
+		self.generation = generation;
+	}
+
+	/// Whether the host has it.
+	@inline @noThrow bool isShared { get => self.first < 0; }
+}
+
+/// A map: its layout and where its values are, or `HEAP_HASHED` or `HEAP_SHARED` and the number that it has there.
+struct MapEntry {
+	i32 layout;
+	i32 first;
+	i32 room;
+	i32 generation;
+
+	@inline @noThrow MapEntry(i64 layout, i64 first, i64 room, i32 generation) {
+		self.layout = i32(layout);
+		self.first = i32(first);
+		self.room = i32(room);
+		self.generation = generation;
+	}
+}
+
+/// A function value: its number among all function values, the function that it runs, and where the places of the variables
+/// that it captured are in the array of all values.
+struct FunctionValue {
+	i32 number;
+	i32 function;
+	i32 first;
+	i32 generation;
+
+	@inline @noThrow FunctionValue(i64 number, i64 function, i64 first, i32 generation) {
+		self.number = i32(number);
+		self.function = i32(function);
+		self.first = i32(first);
+		self.generation = generation;
+	}
+}
+
+/// What a text has instead of the place of another one that it is a part of: memory of its own, or none, because it is a
+/// constant or the host gave it.
+const i32 TEXT_OWN = -1;
+const i32 TEXT_FREE = -2;
+
+/// A text, whose bytes are in `ScriptHeap.strings`. A part of another text has no memory of its own: `owner` is the place of
+/// that one, or `TEXT_OWN` or `TEXT_FREE`.
+struct TextEntry {
+	i32 owner;
+	i32 generation;
+
+	@inline @noThrow TextEntry(i64 owner, i32 generation) {
+		self.owner = i32(owner);
+		self.generation = generation;
+	}
+}
+
+/// Every value of an engine that isn't a number, a bool or null.
+///
+/// Slots refer to entries by their place, and a place stays the same. The values in lists and maps and the variables of
+/// functions are in one array, one list after the other. A list that needs more room gets a new place at the end of it, and
+/// its old one is free when a collection copies the array.
+class ScriptHeap {
+	/// Set whenever an array has moved.
+	MovedFlag moved;
+
+	MemoryRange<Slot> values = MemoryRange.allocate<Slot>(HEAP_FIRST_VALUES);
+	i64 valuesEnd = 0;
+
+	EntryTable<ListEntry> lists;
+	EntryTable<MapEntry> maps;
+	EntryTable<FunctionValue> functions;
+	EntryTable<Slot> cells;
+	EntryTable<TextEntry> texts;
+
+	/// The bytes of each text, by its place.
+	Vector<string> strings = [];
+	KeyLayouts layouts = KeyLayouts();
+
+	/// The maps that are hash tables, by the number in their entry. A place without one is used again.
+	Vector<Map<string, Slot>?> hashes = [];
+	private Vector<i64> freeHashes = [];
+	private i64 functionCount = 0;
+
+	/// The number of the collection that is under way, or 0. While it marks, what is stored and what is new has to be marked.
+	i32 marking = 0;
+
+	/// Entries that are marked, and whose contents aren't yet.
+	Vector<Slot> marked = [];
+
+	ScriptHeap(MovedFlag moved) {
+		self.moved = moved;
+		self.lists = EntryTable<ListEntry>(moved);
+		self.maps = EntryTable<MapEntry>(moved);
+		self.functions = EntryTable<FunctionValue>(moved);
+		self.cells = EntryTable<Slot>(moved);
+		self.texts = EntryTable<TextEntry>(moved);
+	}
+
+	/// How many entries there are.
+	i64 entryCount { get => self.lists.used + self.maps.used + self.functions.used + self.cells.used + self.texts.used; }
+
+	// Values one after the other.
+
+	/// The place of `count` new values, which the caller sets.
+	i64 takeValues(i64 count) {
+		i64 first = self.valuesEnd;
+		if (count > self.values.length - first) {
+			i64 room = Math.max(self.values.length * 2, first + count);
+			if (room > I32_MAX) {
+				throw OutOfMemory(room);
+			}
+			self.values = largerRange<Slot>(self.values, room);
+			self.moved.isSet = true;
+		}
+		self.valuesEnd = first + count;
+		return first;
+	}
+
+	/// More room for `length` values that start at `first` and have `room`. Returns where they are then.
+	private i64 moveValues(i64 first, i64 length, i64 room, i64 newRoom) {
+		if (room > 0 && first + room == self.valuesEnd) {
+			// The last ones in the array can stay where they are.
+			self.takeValues(newRoom - room);
+			return first;
+		}
+		i64 made = self.takeValues(newRoom);
+		self.values.copyRange(made, self.values, first, length);
+		return made;
+	}
+
+	// Texts.
+
+	/// A new text that takes `items` of memory. `owner` is the place of the text that it is a part of, or `TEXT_OWN` or
+	/// `TEXT_FREE`.
+	Slot makeText(string text, i64 items, i64 owner = TEXT_OWN) {
+		i64 place = self.texts.take(self.marking);
+		i32 generation = self.texts.generation(place);
+		self.texts.items[place] = i32(items);
+		self.texts.entries[place] = TextEntry(owner, generation);
+		if (place < self.strings.length) {
+			self.strings[place] = text;
+		} else {
+			self.strings.push(text);
+		}
+		if (owner >= 0 && self.marking != 0) {
+			self.texts.mark(owner, self.marking);
+		}
+		return Slot(SlotKind.Text, place, generation);
+	}
+
+	string textOf(Slot slot) {
+		self.check(slot, self.texts.entries[slot.bits].generation);
+		return self.strings[slot.bits];
+	}
+
+	/// A new text that is a part of the text `whole`, whose memory it keeps.
+	Slot makePart(Slot whole, string part) {
+		i64 owner = i64(self.texts.entries[whole.bits].owner);
+		return self.makeText(part, 0, owner == i64(TEXT_OWN) ? whole.bits : owner);
+	}
+
+	/// Whether a text is a constant, or the host gave it.
+	bool isFree(Slot text) {
+		return self.texts.entries[text.bits].owner == TEXT_FREE;
+	}
+
+	/// The slot of a constant of a script, which takes no memory items.
+	Slot constant(ScriptValue value) {
+		if (value.isText) {
+			return self.makeText(value.asText(), 0, TEXT_FREE);
+		}
+		if (value.isBool) {
+			return Slot.ofBool(value.asBool());
+		}
+		if (value.isInt) {
+			return Slot.ofInt(value.asInt());
+		}
+		return value.isFloat ? Slot.ofFloat(value.asNumber()) : Slot.ofNull();
+	}
+
+	// Checks.
+
+	/// Checks that an entry still is the one that `slot` means.
+	@inline void check(Slot slot, i32 generation) {
+		if (SLOT_CHECKS_GENERATIONS && slot.generation != generation) {
+			ScriptHeap.fail(slot);
+		}
+	}
+
+	/// Ends the program: this is an error in the engine, and to go on would give wrong results.
+	static void fail(Slot slot) {
+		throw StateError(f"the script engine lost a {slot.typeName}, which is an error in the engine");
+	}
+
+	// Lists.
+
+	/// A new list of `length` values, which the caller sets. It takes `items` of memory.
+	Slot makeList(i64 length, i64 items) {
+		i64 first = self.takeValues(length);
+		i64 place = self.lists.take(self.marking);
+		i32 generation = self.lists.generation(place);
+		self.lists.items[place] = i32(items);
+		self.lists.entries[place] = ListEntry(first, length, length, generation);
+		return self.made(Slot(SlotKind.List, place, generation));
+	}
+
+	@inline ListEntry list(Slot slot) {
+		ListEntry entry = self.lists.entries[slot.bits];
+		self.check(slot, entry.generation);
+		return entry;
+	}
+
+	/// Adds a value to the end of a list that the host doesn't have.
+	void append(Slot slot, Slot value) {
+		ListEntry entry = self.list(slot);
+		if (entry.length == entry.room) {
+			i64 room = Math.max(HEAP_FIRST_LIST, i64(entry.room) * 2);
+			entry.first = i32(self.moveValues(i64(entry.first), i64(entry.length), i64(entry.room), room));
+			entry.room = i32(room);
+		}
+		self.store(i64(entry.first) + i64(entry.length), value);
+		entry.length += 1;
+		self.lists.entries[slot.bits] = entry;
+	}
+
+	/// Takes the last value away from a list, or returns null if it is empty. The list keeps its room.
+	Slot removeLast(Slot slot) {
+		ListEntry entry = self.list(slot);
+		if (entry.length == 0) {
+			return Slot.ofNull();
+		}
+		entry.length -= 1;
+		self.lists.entries[slot.bits] = entry;
+		return self.values[i64(entry.first) + i64(entry.length)];
+	}
+
+	/// Puts a value into the array of all values.
+	@inline void store(i64 at, Slot value) {
+		self.values[at] = value;
+		if (self.marking != 0) {
+			self.mark(value);
+		}
+	}
+
+	// Maps.
+
+	/// A new map with the layout `layout`, whose values the caller sets. It takes `items` of memory.
+	Slot makeMap(i64 layout, i64 items) {
+		i64 count = self.layouts.countOf(layout);
+		return self.newMap(layout, self.takeValues(count), count, items);
+	}
+
+	/// A new map that is a hash table.
+	Slot makeHash(Map<string, Slot> entries, i64 items) {
+		return self.newMap(i64(HEAP_HASHED), self.addHash(entries), 0, items);
+	}
+
+	private Slot newMap(i64 layout, i64 first, i64 room, i64 items) {
+		i64 place = self.maps.take(self.marking);
+		i32 generation = self.maps.generation(place);
+		self.maps.items[place] = i32(items);
+		self.maps.entries[place] = MapEntry(layout, first, room, generation);
+		return self.made(Slot(SlotKind.Map, place, generation));
+	}
+
+	private i64 addHash(Map<string, Slot> entries) {
+		i64? free = self.freeHashes.pop();
+		if (free == null) {
+			self.hashes.push(entries);
+			return self.hashes.length - 1;
+		}
+		self.hashes[free] = entries;
+		return free;
+	}
+
+	void freeHash(i64 number) {
+		self.hashes[number] = null;
+		self.freeHashes.push(number);
+	}
+
+	Map<string, Slot> hash(MapEntry entry) {
+		Map<string, Slot>? entries = self.hashes[i64(entry.first)];
+		return entries || Map<string, Slot>();
+	}
+
+	@inline MapEntry map(Slot slot) {
+		MapEntry entry = self.maps.entries[slot.bits];
+		self.check(slot, entry.generation);
+		return entry;
+	}
+
+	/// The value of `key` in a map, or `Undefined`.
+	Slot read(Slot slot, string key) {
+		MapEntry entry = self.map(slot);
+		if (entry.layout == HEAP_HASHED) {
+			return self.hash(entry)[key] || Slot(SlotKind.Undefined, 0);
+		}
+		i64 place = self.layouts.find(i64(entry.layout), self.layouts.knownNumber(key));
+		return place < 0 ? Slot(SlotKind.Undefined, 0) : self.values[i64(entry.first) + place];
+	}
+
+	/// Sets the value of `key` in a map. A new key is one that is written in a script if `isWritten`.
+	/// Only such a key makes a new layout; with another one the map becomes a hash table.
+	void write(Slot slot, string key, Slot value, bool isWritten) {
+		MapEntry entry = self.map(slot);
+		if (entry.layout != HEAP_HASHED) {
+			i64 number = self.layouts.knownNumber(key);
+			i64 place = self.layouts.find(i64(entry.layout), number);
+			if (place >= 0) {
+				self.store(i64(entry.first) + place, value);
+				return;
+			}
+			if (isWritten || number >= 0) {
+				i64 layout = self.layouts.adding(i64(entry.layout), isWritten ? self.layouts.numberOf(key) : number, isWritten);
+				if (layout >= 0) {
+					self.addValue(slot.bits, layout, value);
+					return;
+				}
+			}
+			entry = self.toHash(slot.bits);
+		}
+		self.hash(entry)[key] = value;
+		if (self.marking != 0) {
+			self.mark(value);
+		}
+	}
+
+	/// Gives a map the layout `layout`, which has one key more, and the value of that.
+	void addValue(i64 place, i64 layout, Slot value) {
+		MapEntry entry = self.maps.entries[place];
+		i64 count = self.layouts.countOf(i64(entry.layout));
+		if (count == i64(entry.room)) {
+			i64 room = Math.max(HEAP_FIRST_LIST, count * 2);
+			entry.first = i32(self.moveValues(i64(entry.first), count, count, room));
+			entry.room = i32(room);
+		}
+		entry.layout = i32(layout);
+		self.maps.entries[place] = entry;
+		self.store(i64(entry.first) + count, value);
+	}
+
+	/// Makes a map with a layout a hash table.
+	private MapEntry toHash(i64 place) {
+		MapEntry entry = self.maps.entries[place];
+		i64 count = self.layouts.countOf(i64(entry.layout));
+		Map<string, Slot> entries = Map<string, Slot>(count + 1);
+		for (i64 i = 0; i < count; i += 1) {
+			entries[self.layouts.nameAt(i64(entry.layout), i)] = self.values[i64(entry.first) + i];
+		}
+		MapEntry hashed = MapEntry(i64(HEAP_HASHED), self.addHash(entries), 0, entry.generation);
+		self.maps.entries[place] = hashed;
+		return hashed;
+	}
+
+	// Lists and maps alike.
+
+	/// How many values a list or map has.
+	i64 lengthOf(Slot slot) {
+		if (slot.kind == SlotKind.List) {
+			return i64(self.list(slot).length);
+		}
+		MapEntry entry = self.map(slot);
+		return entry.layout == HEAP_HASHED ? self.hash(entry).length : self.layouts.countOf(i64(entry.layout));
+	}
+
+	/// The value number `at` of a list or map.
+	Slot itemOf(Slot slot, i64 at) {
+		if (slot.kind == SlotKind.List) {
+			return self.values[i64(self.list(slot).first) + at];
+		}
+		MapEntry entry = self.map(slot);
+		return entry.layout == HEAP_HASHED ? self.hash(entry).valueAt(at) : self.values[i64(entry.first) + at];
+	}
+
+	/// The key number `at` of a map.
+	string keyOf(Slot map, i64 at) {
+		MapEntry entry = self.map(map);
+		return entry.layout == HEAP_HASHED ? self.hash(entry).keyAt(at) : self.layouts.nameAt(i64(entry.layout), at);
+	}
+
+	/// Sets the value number `at` of a list.
+	void setItem(Slot list, i64 at, Slot value) {
+		self.store(i64(self.list(list).first) + at, value);
+	}
+
+	/// How many memory items a list has taken.
+	i64 itemsOf(Slot list) {
+		return i64(self.lists.items[list.bits]);
+	}
+
+	/// Counts `count` more memory items for a list or map.
+	void addItems(Slot slot, i64 count) {
+		if (slot.kind == SlotKind.List) {
+			self.lists.items[slot.bits] += i32(count);
+		} else {
+			self.maps.items[slot.bits] += i32(count);
+		}
+	}
+
+	// Functions and their variables.
+
+	/// A new function value with room for `captures` variables, whose places the caller sets.
+	Slot makeFunction(i64 function, i64 captures, i64 items) {
+		i64 first = self.takeValues(captures);
+		i64 place = self.functions.take(self.marking);
+		i32 generation = self.functions.generation(place);
+		self.functions.items[place] = i32(items);
+		self.functions.entries[place] = FunctionValue(self.functionCount, function, first, generation);
+		self.functionCount += 1;
+		return self.made(Slot(SlotKind.Closure, place, generation));
+	}
+
+	@inline FunctionValue function(Slot slot) {
+		FunctionValue entry = self.functions.entries[slot.bits];
+		self.check(slot, entry.generation);
+		return entry;
+	}
+
+	/// A new variable that functions share. It takes no memory items: the frame that made it has counted it.
+	Slot makeCell(Slot value) {
+		i64 place = self.cells.take(self.marking);
+		self.cells.entries[place] = value;
+		if (self.marking != 0) {
+			self.mark(value);
+		}
+		return Slot(SlotKind.Cell, place, self.cells.generation(place));
+	}
+
+	void setCell(Slot cell, Slot value) {
+		self.check(cell, self.cells.generation(cell.bits));
+		self.cells.entries[cell.bits] = value;
+		if (self.marking != 0) {
+			self.mark(value);
+		}
+	}
+
+	Slot cellValue(Slot cell) {
+		self.check(cell, self.cells.generation(cell.bits));
+		return self.cells.entries[cell.bits];
+	}
+
+	// Marks.
+
+	/// A new list, map or function. A collection that is under way goes through its contents later.
+	private Slot made(Slot slot) {
+		if (self.marking != 0) {
+			self.marked.push(slot);
+		}
+		return slot;
+	}
+
+	/// Marks what `slot` refers to, if a collection is under way that hasn't found it yet.
+	void mark(Slot slot) {
+		bool isNew = false;
+		switch (slot.kind) {
+			case SlotKind.Text:
+				if (self.texts.mark(slot.bits, self.marking)) {
+					i64 owner = i64(self.texts.entries[slot.bits].owner);
+					if (owner >= 0) {
+						self.texts.mark(owner, self.marking);
+					}
+				}
+			case SlotKind.List:
+				isNew = self.lists.mark(slot.bits, self.marking);
+			case SlotKind.Map:
+				isNew = self.maps.mark(slot.bits, self.marking);
+			case SlotKind.Closure:
+				isNew = self.functions.mark(slot.bits, self.marking);
+			case SlotKind.Cell:
+				isNew = self.cells.mark(slot.bits, self.marking);
+			default:
+				break;
+		}
+		if (isNew) {
+			self.marked.push(slot);
+		}
+	}
+}

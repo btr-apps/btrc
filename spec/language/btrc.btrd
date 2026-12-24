@@ -4,8 +4,9 @@
 //!
 //! `spec/schema.btrd` explains every annotation and node used here.
 
-/// btrc. A file is a list of declarations.
-@root(Declaration)
+/// btrc. A file is a list of declarations. Annotations can be written as one list, so
+/// `@(dsp, inline)` is `@dsp @inline`, and `@(dsp)` is `@dsp`.
+@root(Declaration) @list("@(")
 language btrc;
 
 /// What a file is made of: imports, functions and classes.
@@ -551,6 +552,11 @@ Optional<R> optionalCall<O : composite, R>(Optional<O> object, @memberOf(O) Func
 	TypeArguments typeArguments, Arguments arguments) {
 	object != null ? object.method<typeArguments>(arguments) : null
 }
+
+/// `?.` is for a call. A field is read with `.` through an object that may be missing too.
+@reducible("object?.field", precedence = 15)
+@compileError("read a field with `.`: `next.title` has no value where `next` has none")
+Optional<T> optionalField<O : composite, T>(Optional<O> object, @memberOf(O) Field<T> field);
 
 /// Calls a method on a variable's object: the same, where the object is one word.
 @irreducible("variable.method[[<typeArguments, ...>]](arguments, ...)")

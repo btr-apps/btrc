@@ -4,12 +4,6 @@
 @extends(c) @reader(c)
 convention windows;
 
-// LLP64 preprocessor macro truth table.
-@syntax("__LLP64__", "_WIN64", "_WIN32", "WIN32_LEAN_AND_MEAN", "STRICT")
-syntax pp_true;
-@syntax("__LP64__", "_LP64", "__WIDL__", "_MAC", "__CYGWIN__", "RC_INVOKED")
-syntax pp_false;
-
 // Windows SAL & calling-convention syntax roles.
 @syntax("_In_", "_In_z_", "_In_opt_", "_In_opt_z_", "_Inout_", "_Inout_opt_")
 syntax sal_in;
@@ -26,6 +20,8 @@ syntax sal_out_writes;
 @syntax("_In_reads_bytes_", "_In_reads_bytes_opt_", "_Out_writes_bytes_", "_Out_writes_bytes_opt_",
 	"_Inout_updates_bytes_")
 syntax sal_bytes;
+@syntax("sal.h")
+syntax words_header;
 @syntax("_Ret_maybenull_", "_Ret_opt_")
 syntax nullable;
 @syntax("_Ret_notnull_", "_COM_Outptr_")
@@ -42,8 +38,6 @@ syntax storage;
 syntax void_tok;
 @syntax("__MSABI_LONG")
 syntax int_macro;
-@syntax("__MINGW_TYPEDEF_AW", "__MINGW_NAME_AW")
-syntax ignored;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
 	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "WINGDIAPI",
 	"WINADVAPI", "WINMMAPI", "WINCOMMDLGAPI", "WINSETUPAPI", "WINCRYPT32API", "WINHTTPAPI", "WINIMPM",
@@ -116,12 +110,6 @@ typeMap w_lparam;
 typeMap w_lresult;
 @map(foreign = "HRESULT", to = "i32")
 typeMap w_hresult;
-@map(foreign = "WINOLEAPI", to = "i32")
-typeMap w_winoleapi;
-@map(foreign = "DWMAPI", to = "i32")
-typeMap w_dwmapi;
-@map(foreign = "SHSTDAPI", to = "i32")
-typeMap w_shstdapi;
 @map(foreign = "NTSTATUS", to = "i32")
 typeMap w_ntstatus;
 @map(foreign = "LSTATUS", to = "i32")
@@ -194,14 +182,14 @@ handle win_com_interface;
 rule win_com_runtime_prelude;
 
 // Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`, `SOCKET == INVALID_SOCKET` + `WSAGetLastError`).
-@map(kind = "status", types = "HRESULT,NTSTATUS,WINOLEAPI,DWMAPI,SHSTDAPI", check = "negative", consumes = "true")
+@map(kind = "status", types = "HRESULT,NTSTATUS", check = "negative", consumes = "true")
 rule win_hr_ntstatus;
 @map(kind = "status", types = "LSTATUS", check = "nonZero", ok = "0", consumes = "true")
 rule win_lstatus_check;
 @map(kind = "status", types = "BOOL,WINBOOL", check = "winBool", consumes = "true")
 rule win_bool_status;
-@map(kind = "sdk_path", root = "sdk", pattern = "{name}")
-rule win_sdk_direct;
+@syntax(".")
+syntax sdk_folders;
 @map(kind = "status", types = "SOCKET", check = "wsa", fail = "18446744073709551615", consumes = "false")
 rule win_socket_status;
 

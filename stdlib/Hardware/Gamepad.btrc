@@ -126,7 +126,58 @@ public struct RumbleCommand {
 	return (clamped - lo) / (hi - lo);
 }
 
-/// Snapshot of a standard gamepad's button bitmask and normalized analog axes.
+/// Which physical button a Linux driver means by the codes of the four face buttons.
+public enum EvdevFaceOrder : u8 {
+/// By position, as the kernel documents them: `BTN_NORTH` (0x133) is the top button and `BTN_WEST` (0x134) the left one.
+Position = 0,
+/// By the letters on an Xbox pad: the same two codes as `BTN_X`, the left button, and `BTN_Y`, the top one.
+XboxLetters = 1,
+/// By position with the first two codes swapped: 8BitDo's D-input mode lists its right button before its bottom one.
+RightBeforeBottom = 2 }
+
+/// Order in which the Linux driver of a pad sends its face buttons. `xpad`, `hid-steam` and Microsoft's own pads follow the
+/// Xbox letters, and an 8BitDo pad does while it plays an Xbox pad, which `isXInputMode` says.
+@realtime public EvdevFaceOrder evdevFaceOrder(u16 vendorId, bool isXpadDriver = false, bool isXInputMode = true) {
+	if (isXpadDriver || vendorId == EVDEV_VENDOR_MICROSOFT || vendorId == EVDEV_VENDOR_VALVE) {
+		return EvdevFaceOrder.XboxLetters;
+	}
+	if (vendorId == EVDEV_VENDOR_8BITDO) {
+		return isXInputMode ? EvdevFaceOrder.XboxLetters : EvdevFaceOrder.RightBeforeBottom;
+	}
+	return EvdevFaceOrder.Position;
+}
+
+const u16 EVDEV_VENDOR_MICROSOFT = 0x045E;
+const u16 EVDEV_VENDOR_VALVE = 0x28DE;
+const u16 EVDEV_VENDOR_8BITDO = 0x2DC8;
+
+/// The button a Linux `EV_KEY` code is on a pad with `order`, or `null`.
+@noThrow public GamepadButton? evdevButton(i32 code, EvdevFaceOrder order) {
+	GamepadButton? button = gamepadButtonFromBackendKey(GamepadBackend.Evdev, GamepadBackendKey.Code(code));
+	// The table names the codes by the Xbox letters.
+	if (button == null || order == EvdevFaceOrder.XboxLetters) {
+		return button;
+	}
+	switch (button) {
+		case GamepadButton.X:
+			return GamepadButton.Y;
+		case GamepadButton.Y:
+			return GamepadButton.X;
+		case GamepadButton.A:
+			return order == EvdevFaceOrder.RightBeforeBottom ? GamepadButton.B : GamepadButton.A;
+		case GamepadButton.B:
+			return order == EvdevFaceOrder.RightBeforeBottom ? GamepadButton.A : GamepadButton.B;
+		default:
+			return button;
+	}
+}
+
+/// `ABS_HAT0X` and `ABS_HAT0Y`, the d-pad of most Linux pads: negative is left and up.
+public const i32 EVDEV_HAT_X = 0x10;
+public const i32 EVDEV_HAT_Y = 0x11;
+
+/// Snapshot of a standard gamepad's button bitmask and normalized analog axes. Buttons are named by position after an Xbox pad:
+/// A is the bottom face button, B the right, X the left and Y the top one. A stick is at `(1, 1)` when it points right and up.
 public struct GamepadState {
 	i64 tsNanos = 0;
 	u32 buttonMask = 0;
@@ -164,6 +215,13 @@ public struct GamepadState {
 		} else {
 			self.buttonMask &= ~mask;
 		}
+	}
+
+	/// Sets the d-pad buttons of a hat axis from its `position`: left and right for `EVDEV_HAT_X`, otherwise up and down.
+	@mut @realtime public void setHat(i32 hatAxis, f32 position) {
+		bool horizontal = hatAxis == EVDEV_HAT_X;
+		self.setButton(horizontal ? GamepadButton.DpadLeft : GamepadButton.DpadUp, position < 0.0);
+		self.setButton(horizontal ? GamepadButton.DpadRight : GamepadButton.DpadDown, position > 0.0);
 	}
 
 	/// Reads the current normalized value of `axis` (`[-1, 1]` for sticks, `[0, 1]` for triggers).
@@ -265,7 +323,7 @@ public class GamepadDevice {
 		return self.liveState.clone();
 	}
 
-	/// Identifies this controller against the generated VID/PID catalog, or `null`.
+	/// Identifies this controller by its vendor and product number, or `null`.
 	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vidVal, self.pidVal); }
 }
 
@@ -292,6 +350,16 @@ public interface IGamepadProvider {
 
 const u16 DEFAULT_GAMEPAD_VENDOR_ID = 0x045E;
 const u16 DEFAULT_GAMEPAD_PRODUCT_ID = 0x0B12;
+
+/// The number of a numeric key, or `-1` for a named one.
+i32 codeOf(GamepadBackendKey key) {
+	switch (key) {
+		case GamepadBackendKey.Code(code):
+			return code;
+		default:
+			return -1;
+	}
+}
 
 /// Deterministic in-memory `IGamepadProvider` test double supporting all 6 backends via `GamepadBackendKey`.
 public class VirtualGamepadProvider implements IGamepadProvider {
@@ -358,6 +426,9 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	public bool injectBackendButton(i32 id, GamepadBackendKey key, bool pressed, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
 		GamepadButton? mapped = gamepadButtonFromBackendKey(dev.backendVal, key);
+		if (dev.backendVal == GamepadBackend.Evdev) {
+			mapped = evdevButton(codeOf(key), evdevFaceOrder(dev.vidVal));
+		}
 		if (mapped == null) {
 			return false;
 		}
@@ -366,9 +437,16 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		return true;
 	}
 
-	/// Translates a uniform backend-native axis `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
+	/// Translates a uniform backend-native axis `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`. The
+	/// value is what `GamepadState` holds, not a raw reading: `EvdevGamepad` turns the raw values of a Linux pad into these.
 	public bool injectBackendAxis(i32 id, GamepadBackendKey key, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
+		i32 code = codeOf(key);
+		if (dev.backendVal == GamepadBackend.Evdev && (code == EVDEV_HAT_X || code == EVDEV_HAT_Y)) {
+			dev.liveState.setHat(code, value);
+			dev.liveState.timestampNanos = timestampNanos;
+			return true;
+		}
 		GamepadAxis? mapped = gamepadAxisFromBackendKey(dev.backendVal, key);
 		if (mapped == null) {
 			return false;

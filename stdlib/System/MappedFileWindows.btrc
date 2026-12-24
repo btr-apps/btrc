@@ -1,6 +1,6 @@
 //! Mapping a file into memory with `MapViewOfFile`.
 
-import Interop.Windows.WidePath;
+import Library.Interop.Windows.WidePath;
 import Library.System.Error;
 import Library.System.MappedFile;
 import Library.System.RawWinMapping;

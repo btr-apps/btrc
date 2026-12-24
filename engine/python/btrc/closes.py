@@ -1,6 +1,6 @@
 """Path-sensitive linear resource obligation checker for `@closes` methods and parameters (`E0141`)."""
 
-from . import effects, flow_analysis
+from . import effects, flow_analysis, releases
 from .flow_analysis import every
 from .inference import Core
 from .loader import VALUE
@@ -76,9 +76,7 @@ class ClosesFlow:
         return self.cache[type_name]
 
     def root_local(self, core) -> Local | None:
-        while isinstance(core, Core) and core.values and (
-                core.feature.cast or core.feature in self.checker.language.narrowed
-                or core.feature in self.checker.language.implicit):
+        while isinstance(core, Core) and core.values and self.checker.language.converts(core.feature):
             core = core.values[0]
         return flow_analysis.variable(core, True)
 
@@ -91,6 +89,12 @@ class ClosesFlow:
     def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
             raise CheckError(word, "E0141", f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
+
+    def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
+        """A lambda and a @weak variable take no obligation, and could close the object a second time."""
+        self.check_alive(env, loc, word)
+        if env.get(loc) in UNCLOSED:
+            raise CheckError(word, "E0141", f"'{loc.text}' must be closed here, not captured while open")
 
     def run(self, declaration: Core) -> None:
         body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
@@ -164,7 +168,7 @@ class ClosesFlow:
             self.emit_exit("err" if is_err else "ret", env, node.word)
             return None
         if "Variable" in feat.declares and not feat.weak:
-            loc = next(v for p, v in zip(feat.parameters, node.values) if p.has("declares") and isinstance(v, Local))
+            loc = flow_analysis.declared(node)[0]
             init = next((v for p, v in zip(feat.parameters, node.values)
                          if p.takes == "value" and isinstance(v, Core)), None)
             st = self.eval_init(init, env) if init is not None else ABSENT
@@ -181,6 +185,9 @@ class ClosesFlow:
             return join_envs([self.stmt(arm, each, []) if isinstance(arm, Core) else each
                               for arm, each in self.guarded(node, env)], self.opts)
         self.operands(node, env)
+        if feat.weak and "Variable" in feat.declares:
+            self.check_kept(env, self.root_local(next(v for p, v in zip(feat.parameters, node.values)
+                                                      if p.takes == "value")), node.word)
         return env
 
     def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
@@ -286,9 +293,7 @@ class ClosesFlow:
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
             for cap in node.closure["captures"]:
-                self.check_alive(env, cap, node.word)
-                if env.get(cap) in UNCLOSED:
-                    raise CheckError(node.word, "E0141", f"'{cap.text}' must be closed here, not captured while open")
+                self.check_kept(env, cap.source or cap, node.word)
             inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
             body = next(v for p, v in zip(feat.parameters, node.values) if p.has("body"))
             if (after := inner.stmt(body, {}, node.word)) is not None:
@@ -326,7 +331,7 @@ class ClosesFlow:
                 env.clear()
                 env.update(merged)
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
-        if feat.cast or feat in self.checker.language.implicit or feat in self.checker.language.narrowed:
+        if self.checker.language.converts(feat):
             return self.expr(node.values[0], env, consume)
         if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
             loc = node.values[0]
@@ -394,5 +399,5 @@ class ClosesFlow:
                 env[loc] = st
             return STORED
         self.operands(left, env)
-        self.expr(rhs, env, "store")
+        self.expr(rhs, env, not releases.is_weak_expr(self.checker.types, left) and "store")
         return STORED
