@@ -1,0 +1,165 @@
+"""Builds a release program and prints how long allocations and container writes take in it.
+
+From the repository root, with nothing else running:
+    nix develop -c python3 tests/benchmark_runtime.py --items 1000 --rounds 20000
+    nix develop -c python3 tests/benchmark_runtime.py --items 1000 --rounds 20000 --against ../other-worktree
+
+--against builds the same program with another tree's compiler and library too, runs the two in turn, and prints
+both times. Every number is the fastest of --repeat runs. The sizes are inputs, never constants here.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = """import Library.Core.Collections.Array;
+import Library.Core.Collections.Deque;
+import Library.Core.Collections.FlatIntMap;
+
+class Node {
+	public i64 id;
+	public Node? next = null;
+	public Node(i64 id) { self.id = id; }
+}
+
+/// Runs one case over `items` items `rounds` times. The result depends on all of its work.
+i64 run(string name, i64 items, i64 rounds) {
+	i64 sum = 0;
+	Vector<Node> nodes = Vector<Node>(items);
+	Vector<string> words = Vector<string>(items);
+	for (i64 i = 0; i < items; i += 1) {
+		nodes.push(Node(i));
+		words.push(f"word {i}");
+	}
+	Vector<i64> numbers = Vector<i64>();
+	numbers.resize(items, 0);
+	Vector<Node> places = nodes.clone();
+	Vector<string> texts = words.clone();
+	Array<i64> array = Array<i64>(items, 0);
+	Map<string, i64> counts = Map<string, i64>();
+	FlatIntMap flat = FlatIntMap();
+	Deque<i64> queue = Deque<i64>();
+	for (i64 round = 0; round < rounds; round += 1) {
+		if (name == "new object") {
+			for (i64 i = 0; i < items; i += 1) { sum += Node(i + round).id; }
+		} else if (name == "new chain") {
+			Node? chain = null;
+			for (i64 i = 0; i < items; i += 1) {
+				Node link = Node(i);
+				link.next = chain;
+				chain = link;
+			}
+			while (chain != null) {
+				sum += chain.id;
+				chain = chain.next;
+			}
+		} else if (name == "new vector") {
+			for (i64 i = 0; i < items; i += 1) {
+				Vector<i64> made = Vector<i64>(4);
+				made.push(i);
+				sum += made[0];
+			}
+		} else if (name == "Vector push") {
+			Vector<i64> grown = Vector<i64>();
+			for (i64 i = 0; i < items; i += 1) { grown.push(i); }
+			sum += grown[grown.length - 1];
+		} else if (name == "Vector set number") {
+			for (i64 i = 0; i < numbers.length; i += 1) { numbers[i] = i + round; }
+			sum += numbers[round % items];
+		} else if (name == "Vector set object") {
+			for (i64 i = 0; i < places.length; i += 1) { places[i] = nodes[(i + round) % items]; }
+			sum += places[round % items].id;
+		} else if (name == "Vector set string") {
+			for (i64 i = 0; i < texts.length; i += 1) { texts[i] = words[(i + round) % items]; }
+			sum += texts[round % items].length;
+		} else if (name == "Array set number") {
+			for (i64 i = 0; i < array.length; i += 1) { array[i] = i ^ round; }
+			sum += array[round % items];
+		} else if (name == "Map set") {
+			for word in words { counts[word] = round; }
+			sum += counts.length;
+		} else if (name == "FlatIntMap set") {
+			for (i64 i = 0; i < items; i += 1) { flat[i] = round; }
+			sum += flat.getOr(round % items, 0);
+		} else if (name == "Deque turn") {
+			for (i64 i = 0; i < items; i += 1) { queue.pushBack(i); }
+			for (i64 i = 0; i < items; i += 1) { sum += queue.popFront() || 0; }
+		} else if (name == "sort") {
+			for (i64 i = 0; i < items; i += 1) { numbers[i] = ((i + round) * 7919) % 10007; }
+			numbers.sort();
+			sum += numbers[0];
+		}
+	}
+	return sum;
+}
+
+void main() {
+	Vector<string> args = Runtime.args();
+	Console.print(run(args[1], args[2].parseI64() || 1, args[3].parseI64() || 1));
+}
+"""
+CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
+         "Vector set string", "Array set number", "Map set", "FlatIntMap set", "Deque turn", "sort")
+BUILD = """import json, sys
+from btrc.build import build
+made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")
+print(json.dumps([str(made.executable), [str(each) for each in made.diagnostics]]))
+"""
+
+
+def executable(tree: Path, folder: Path, jobs: int) -> str:
+    """The benchmark program, built by a tree's own compiler with its own library."""
+    package = folder / "Benchmark"
+    package.mkdir(parents=True)
+    (package / "package.btrd").write_text(
+        f'package Benchmark;\n@path("{tree / "stdlib" / "Core"}")\ndependency Library.Core;\n')
+    (package / "Main.btrc").write_text(PROGRAM)
+    ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(package), str(folder / "store"), str(jobs)],
+                         capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "engine/python"})
+    if ran.returncode:
+        sys.exit(ran.stderr)
+    built, diagnostics = json.loads(ran.stdout)
+    if diagnostics:
+        sys.exit("\n".join(diagnostics))
+    return built
+
+
+def nanoseconds(program: str, case: str, items: int, rounds: int) -> float:
+    """The processor time of one run, for each item of each round."""
+    before = os.times()
+    subprocess.run([program, case, str(items), str(rounds)], check=True, capture_output=True)
+    after = os.times()
+    spent = after.children_user + after.children_system - before.children_user - before.children_system
+    return spent * 1e9 / (items * rounds)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--items", type=int, required=True, help="items in each container")
+    parser.add_argument("--rounds", type=int, required=True, help="times each case goes over them")
+    parser.add_argument("--repeat", type=int, default=5, help="runs of each case, of which the fastest counts")
+    parser.add_argument("--jobs", type=int, default=2, help="compilers at once while building")
+    parser.add_argument("--cases", nargs="+", default=CASES, choices=CASES)
+    parser.add_argument("--against", type=Path, help="another tree to build the same program with")
+    options = parser.parse_args()
+    trees = [each.resolve() for each in (options.against, ROOT) if each]
+    with tempfile.TemporaryDirectory(prefix="btrc-bench-") as directory:
+        programs = [executable(tree, Path(directory) / str(n), options.jobs) for n, tree in enumerate(trees)]
+        print(f"{options.items} items, {options.rounds} rounds, fastest of {options.repeat}, "
+              f"load {os.getloadavg()[0]:.1f}")
+        print(f"{'nanoseconds for each item':<26}" + "".join(f"{tree.name:>20}" for tree in trees))
+        for case in options.cases:
+            runs = [[nanoseconds(program, case, options.items, options.rounds) for program in programs]
+                    for _ in range(options.repeat)]
+            fastest = [min(each) for each in zip(*runs)]
+            change = f"{(fastest[1] / fastest[0] - 1) * 100:+9.1f}%" if len(fastest) > 1 else ""
+            print(f"{case:<26}" + "".join(f"{each:20.2f}" for each in fastest) + change)
+
+
+if __name__ == "__main__":
+    main()
