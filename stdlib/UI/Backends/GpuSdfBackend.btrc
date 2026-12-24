@@ -8,6 +8,7 @@ import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
+import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
@@ -302,6 +303,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		u32 borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
 		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
 		f64 rad = tree.cornerRadiusOf(handle);
+		f64 inset = textInsetOf(kind);
 		MaterialKind mat = tree.materialOf(handle);
 
 		if (kind == ControlKind.Window) {
@@ -320,7 +322,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			if (lbl.isEmpty) {
 				lbl = tree.textOf(handle);
 			}
-			self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 16.0, btnInk, op);
+			self.drawText(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
 			u32 track = on ? acc : elev;
@@ -359,20 +361,16 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
 			string valTxt = tree.textOf(handle);
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
-			if (shown.isEmpty && (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
-				Vector<string> opts = tree.optionsOf(handle);
-				i64 selIdx = tree.selectedIndexOf(handle);
-				if (selIdx >= 0 && selIdx < opts.length) {
-					shown = opts[selIdx];
-				}
+			if (shown.isEmpty) {
+				shown = tree.chosenOptionOf(handle);
 			}
-			self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 12.0, fgColor, op);
+			self.drawText(shown, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
 		} else if (kind == ControlKind.Label) {
 			string txt = tree.textOf(handle);
 			if (txt.isEmpty) {
 				txt = tree.titleOf(handle);
 			}
-			self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 4.0, fgColor, op);
+			self.drawText(txt, x + inset, y + Math.max(1.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
 		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
 			RgbaFrame? attachedImg = tree.imageOf(handle);
 			if (attachedImg != null) {

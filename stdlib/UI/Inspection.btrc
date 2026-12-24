@@ -6,6 +6,21 @@ import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 
+/// How much of a control's width its text leaves free on each side.
+@inline @realtime public f64 textInsetOf(ControlKind kind) {
+	if (kind == ControlKind.Button) {
+		return 8.0;
+	}
+	return kind == ControlKind.Label ? 2.0 : 6.0;
+}
+
+/// What a screen reader says for a control instead of the text it shows: its accessibility label, or else the title of a
+/// slider, a switch or a field, which don't show one. Empty when there is neither.
+public string spokenNameOf(ControlKind kind, string ariaLabel, string title) {
+	bool hidesTitle = kind == ControlKind.Slider || kind == ControlKind.Switch || kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return !ariaLabel.trim().isEmpty ? ariaLabel : (hidesTitle ? title : "");
+}
+
 /// Immutable accessibility, typography, color, and layout snapshot of one node for `Library.Testing.UI`.
 public class UiInspectNode {
 	private u64 nodeHandle;
@@ -23,11 +38,14 @@ public class UiInspectNode {
 	private Rect nodeFrame;
 	private i64 nodeChildren;
 	private f64 nodeFontSize;
-	private u32 nodeFgRgba;
-	private u32 nodeBgRgba;
+	private u32? nodeFgRgba;
+	private u32? nodeBgRgba;
 	private i64 nodeZIndex;
+	private string nodeAriaLabel;
+	private string nodePlaceholder;
+	private string nodeChoice;
 
-	public UiInspectNode(u64 handle, u64? parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32 fgRgba = 0, u32 bgRgba = 0, i64 zIndex = 0) {
+	public UiInspectNode(u64 handle, u64? parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32? fgRgba = null, u32? bgRgba = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "") {
 		self.nodeHandle = handle;
 		self.nodeParent = parentHandle;
 		self.nodeTag = tag;
@@ -46,6 +64,9 @@ public class UiInspectNode {
 		self.nodeFgRgba = fgRgba;
 		self.nodeBgRgba = bgRgba;
 		self.nodeZIndex = zIndex;
+		self.nodeAriaLabel = ariaLabel;
+		self.nodePlaceholder = placeholder;
+		self.nodeChoice = choice;
 	}
 
 	@inline @realtime public u64 handle { get => self.nodeHandle; }
@@ -67,9 +88,35 @@ public class UiInspectNode {
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime public f64 fontSize { get => self.nodeFontSize; }
-	@inline @realtime public u32 fgRgba { get => self.nodeFgRgba; }
-	@inline @realtime public u32 bgRgba { get => self.nodeBgRgba; }
+
+	/// The color of the text, or `null` when it isn't known.
+	@inline @realtime public u32? fgRgba { get => self.nodeFgRgba; }
+
+	/// The color behind the text, or `null` when it isn't known.
+	@inline @realtime public u32? bgRgba { get => self.nodeBgRgba; }
 	@inline @realtime public i64 zIndex { get => self.nodeZIndex; }
+	@inline @realtime public string ariaLabel { get => self.nodeAriaLabel; }
+
+	/// What a field shows while it is empty.
+	@inline @realtime public string placeholder { get => self.nodePlaceholder; }
+
+	/// The option that a picker or a segmented control has chosen, or empty.
+	@inline @realtime public string choice { get => self.nodeChoice; }
+
+	/// The text that the control draws, or empty when it draws none.
+	public string shownText { get {
+		if (self.nodeKind == ControlKind.Button) {
+			return !self.nodeTitle.isEmpty ? self.nodeTitle : self.nodeText;
+		}
+		if (!self.nodeText.isEmpty || self.nodeKind == ControlKind.Label) {
+			return !self.nodeText.isEmpty ? self.nodeText : self.nodeTitle;
+		}
+		if (self.nodeKind == ControlKind.TextField || self.nodeKind == ControlKind.SearchField || self.nodeKind == ControlKind.Picker || self.nodeKind == ControlKind.SegmentedControl) {
+			string instead = !self.nodePlaceholder.isEmpty ? self.nodePlaceholder : self.nodeChoice;
+			return !self.nodeTitle.isEmpty ? self.nodeTitle : instead;
+		}
+		return "";
+	} }
 
 	/// Serializes this node snapshot to a `JSONValue.Object` for driver inspection protocols.
 	public JSONValue toJSON() {
@@ -91,9 +138,14 @@ public class UiInspectNode {
 		obj["frame"] = self.nodeFrame.toJSON();
 		obj["childCount"] = JSONValue.Int(self.nodeChildren);
 		obj["fontSize"] = JSONValue.Number(self.nodeFontSize);
-		obj["fgRgba"] = JSONValue.Int(i64(self.nodeFgRgba));
-		obj["bgRgba"] = JSONValue.Int(i64(self.nodeBgRgba));
+		u32? text = self.nodeFgRgba;
+		u32? behind = self.nodeBgRgba;
+		obj["fgRgba"] = text != null ? JSONValue.Int(i64(text)) : JSONValue.Null;
+		obj["bgRgba"] = behind != null ? JSONValue.Int(i64(behind)) : JSONValue.Null;
 		obj["zIndex"] = JSONValue.Int(self.nodeZIndex);
+		obj["ariaLabel"] = JSONValue.Text(self.nodeAriaLabel);
+		obj["placeholder"] = JSONValue.Text(self.nodePlaceholder);
+		obj["choice"] = JSONValue.Text(self.nodeChoice);
 		return JSONValue.Object(obj);
 	}
 }

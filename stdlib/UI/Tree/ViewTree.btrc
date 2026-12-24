@@ -404,6 +404,12 @@ public class ViewTree {
 	public string placeholderOf(u64 handle) {
 		return self.store.placeholders[self.requireSlot(handle)];
 	}
+	/// The option that a picker or a segmented control has chosen, or empty.
+	public string chosenOptionOf(u64 handle) {
+		Vector<string> options = self.optionsOf(handle);
+		i64 chosen = self.selectedIndexOf(handle);
+		return chosen >= 0 && chosen < options.length ? options[chosen] : "";
+	}
 	public string ariaLabelOf(u64 handle) {
 		return self.store.ariaLabels[self.requireSlot(handle)];
 	}

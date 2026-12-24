@@ -219,7 +219,7 @@ void main() {
 		ses.tree.setTitle(playBtn, "Play");
 		ses.tree.setPreferredSize(playBtn, 84.0, 30.0);
 		u64 searchBox = ses.host.createNode(ControlKind.TextField, "search_box");
-		ses.tree.setPreferredSize(searchBox, 180.0, 28.0);
+		ses.tree.setPreferredSize(searchBox, 180.0, 28.0); ses.tree.setPlaceholder(searchBox, "Search");
 		ses.host.appendChild(bar, hiddenBtn);
 		ses.host.appendChild(bar, playBtn);
 		ses.host.appendChild(bar, searchBox);
@@ -349,7 +349,7 @@ UiSession buildSampleSession(f64 refreshHz) {
 		ses.tree.setTitle(btn, "Start");
 		ses.tree.setPreferredSize(btn, 96.0, 30.0);
 		u64 tf = ses.host.createNode(ControlKind.TextField, "box");
-		ses.tree.setPreferredSize(tf, 160.0, 28.0);
+		ses.tree.setPreferredSize(tf, 160.0, 28.0); ses.tree.setPlaceholder(tf, "Search");
 		u64 stage = ses.host.createNode(ControlKind.Surface, "stage");
 		ses.tree.setFlexGrow(stage, 1.0);
 		ses.tree.setBackground(stage, 0x203040FF);
@@ -460,12 +460,12 @@ void main() {
 				Expect.contains(tree.textOf(hud.fpsLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, ColorToken.Success));
 				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
 
 				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
@@ -746,11 +746,11 @@ i32 main(Vector<string> args) {
 		tree.setPreferredSize(btn, 120.0, 30.0);
 		u64 tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
-		tree.setPreferredSize(tf, 140.0, 28.0);
+		tree.setPreferredSize(tf, 140.0, 28.0); tree.setAriaLabel(tf, "Note");
 		u64 sl = host.createNode(ControlKind.Slider, "gain_slider");
-		tree.setPreferredSize(sl, 90.0, 26.0);
+		tree.setPreferredSize(sl, 90.0, 26.0); tree.setAriaLabel(sl, "Gain");
 		u64 sw = host.createNode(ControlKind.Switch, "mute_switch");
-		tree.setPreferredSize(sw, 44.0, 26.0);
+		tree.setPreferredSize(sw, 44.0, 26.0); tree.setAriaLabel(sw, "Mute");
 		u64 vp = host.createNode(ControlKind.Viewport, "main_viewport");
 		tree.setViewportMode(vp, ViewportMode.ScrollY);
 		tree.setFlexGrow(vp, 1.0);

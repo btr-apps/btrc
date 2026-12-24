@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -169,7 +170,6 @@ void main() {
            "released", "loop true", "true true true", "keys", "play", "true", "play", "true", "play", "true", "false",
            "loop false", "true", "false", "false"])
 
-    @unittest.expectedFailure  # a move goes on being taken, and a node that comes back is clicked
     def test_a_press_ends_with_its_node(self):
         self.assertEqual(self.lines(NODES + """
 /// Presses a button, lets `between` happen, and shows whether the app takes a move and the release that follow.
@@ -221,7 +221,6 @@ void main() {
            "hidden: true false false true", "disabled for a while: true false false true", "true",
            "covered: true true false true", "closed", "true true", "false false"])
 
-    @unittest.expectedFailure  # a shortcut takes the key from a field that is typed in
     def test_a_shortcut_on_space_or_return(self):
         self.assertEqual(self.lines(NODES + """import Library.Core.Commands.Commands;
 
@@ -430,7 +429,6 @@ void audit(string what, Function<void(UiSession, u64)> build) {
 class Audit(Programs):
     maxDiff = None
 
-    @unittest.expectedFailure  # nothing to look at is reported as nothing wrong
     def test_an_app_that_shows_nothing_fails(self):
         self.assertEqual(self.lines(AUDIT + """
 void main() {
@@ -440,7 +438,6 @@ void main() {
 }
 """, UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
 
-    @unittest.expectedFailure  # only a button has to have a name
     def test_every_control_needs_a_name(self):
         self.assertEqual(self.lines(AUDIT + """import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.Inspector;
@@ -488,7 +485,6 @@ void main() {
             ("SearchField", ("title", "placeholder", "label")), ("Picker", ("label",)))  # a picker's title is its value
             for how in ("none", "value", "title", "placeholder", "label")])
 
-    @unittest.expectedFailure  # everything inside a popover or a dialog is left out
     def test_what_is_in_a_popover_does_not_overlap(self):
         self.assertEqual(self.lines(AUDIT + """
 UiInspectNode shown(u64 handle, u64? parent, ControlKind kind, Rect frame) {
@@ -513,7 +509,6 @@ void main() {
 }
 """, UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
 
-    @unittest.expectedFailure  # only labels and buttons are measured, and a button only against its whole width
     def test_text_that_a_control_cuts_off_fails(self):
         self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.LayoutEngine;
 import Library.UI.Tree.NodeStorage;
@@ -537,7 +532,6 @@ void main() {
 """, UI), [f"{kind} {width}" for kind in ("Picker", "SegmentedControl", "Button")
            for width in ("40: text_overflow", "4: text_overflow", "60: passes")])
 
-    @unittest.expectedFailure  # the contrast of a color nobody knows is left out, and so is that of clear text
     def test_unknown_colors_are_not_measured(self):
         self.assertEqual(self.lines(AUDIT + """
 void main() {
@@ -551,6 +545,43 @@ void main() {
 	Console.print(JSON.stringify(unknown.toJSON()).contains("\\"fgRgba\\": null"));
 }
 """, UI), ["clear text: low_contrast", "contrast_not_measured", "true"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "reads the labels of AppKit's controls")
+    def test_voiceover_hears_the_names(self):
+        self.assertEqual(self.lines(NODES + """import Library.UI.Backends.AppKitBackend;
+import Library.UI.ThemeCatalog;
+import Library.UI.Widgets.Knob;
+
+void main() {
+	AppKitBackend native = AppKitBackend(ThemeMode.Dark);
+	try {
+		UiSession session = UiSession.withBackend(native, 640.0, 400.0, 120.0);
+		try {
+			native.attachHost(session.host);
+			u64 root = window(session, 640.0, 400.0);
+			Knob knob = Knob(session.host, root, "gain", "Gain");
+			u64 loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
+			u64 search = node(session, root, ControlKind.SearchField, "search", 200.0, 28.0);
+			u64 open = button(session, root, "open");
+			session.tree.setTitle(loop, "Loop");
+			session.tree.setAriaLabel(search, "Search tracks");
+			session.tree.setAriaLabel(open, "Open a song");
+			session.sync();
+			Vector<u64> shown = [knob.dialHandle, loop, search, open];
+			for each in shown {
+				Console.print(native.nativeAccessibilityLabelOf(each) || "nothing");
+			}
+			session.tree.setAriaLabel(search, "");
+			session.sync();
+			Console.print(native.nativeAccessibilityLabelOf(search) != "Search tracks");
+		} finally {
+			session.close();
+		}
+	} finally {
+		native.close();
+	}
+}
+""", UI), ["Gain", "Loop", "Search tracks", "Open a song", "true"])
 
 
 class Drive(Player):
