@@ -93,7 +93,7 @@ public struct MilestoneSpec {
 		return JSONValue.Object({
 			"id": JSONValue.Text(self.id),
 			"title": JSONValue.Text(self.title),
-			"order": JSONValue.Int(self.order)
+			"order": JSONValue.Int(self.order),
 		});
 	}
 
@@ -162,7 +162,7 @@ public class GoalSpec {
 			"unit": JSONValue.Text(self.unit),
 			"verify_cmd": JSONValue.Text(self.verifyCmd),
 			"milestone": JSONValue.Text(self.milestone),
-			"weight": JSONValue.Int(self.weight)
+			"weight": JSONValue.Int(self.weight),
 		});
 	}
 
@@ -192,7 +192,7 @@ public struct GoalEvaluation {
 			"target": JSONValue.Number(self.spec.target),
 			"comparator": JSONValue.Text(goalComparatorName(self.spec.comparator)),
 			"weight": JSONValue.Int(self.spec.weight),
-			"observed": observed != null ? JSONValue.Number(observed) : JSONValue.Null
+			"observed": observed != null ? JSONValue.Number(observed) : JSONValue.Null,
 		});
 	}
 
@@ -254,7 +254,7 @@ public struct GoalReport {
 			"passed_weight": JSONValue.Int(self.passedWeight),
 			"progress_percent": JSONValue.Number(self.progressPercent),
 			"all_passed": JSONValue.Bool(self.allPassed),
-			"evaluations": JSONValue.Array(self.items.map((evaluation) => evaluation.toJSONValue()))
+			"evaluations": JSONValue.Array(self.items.map((evaluation) => evaluation.toJSONValue())),
 		});
 	}
 
@@ -348,7 +348,7 @@ public class GoalRegistry {
 	public JSONValue toCatalogJSONValue() {
 		return JSONValue.Object({
 			"milestones": JSONValue.Array(self.milestoneList.map((milestone) => milestone.toJSONValue())),
-			"goals": JSONValue.Array(self.goalList.map((goal) => goal.toJSONValue()))
+			"goals": JSONValue.Array(self.goalList.map((goal) => goal.toJSONValue())),
 		});
 	}
 

@@ -127,7 +127,7 @@ class DriverTools {
 		made.register(Command("click", description = "Clicks a node, or the place (x, y)", parameters = [
 			handle, tag,
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
-			CommandParameter("y", ParameterKind.Number, false, "In logical pixels")
+			CommandParameter("y", ParameterKind.Number, false, "In logical pixels"),
 		]), (args) => tools.click(args));
 		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
 		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
@@ -135,7 +135,7 @@ class DriverTools {
 		made.register(Command("drag", description = "Drags from (x0, y0) to (x1, y1)", parameters = [
 			CommandParameter("x0", ParameterKind.Number), CommandParameter("y0", ParameterKind.Number),
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
-			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS))
+			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)),
 		]), (args) => tools.drag(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
@@ -150,7 +150,7 @@ class DriverTools {
 		});
 		made.register(Command("resize", description = "Resizes the window's content", parameters = [CommandParameter("width", ParameterKind.Number), CommandParameter("height", ParameterKind.Number)]), (args) => tools.resize(args));
 		made.register(Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
-			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag
+			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.Viewport);
 			return tools.sendTo(node, UiSyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
@@ -159,7 +159,7 @@ class DriverTools {
 		made.register(Command("setScale", description = "Sets how many pixels of the display a logical pixel has", parameters = [CommandParameter("scale", ParameterKind.Number, description = f"Above 0, up to {UI_MAX_BACKING_SCALE}")]), (args) => tools.setScale(args.number("scale")));
 		made.register(Command("setSlider", description = "Moves a slider to a value", parameters = [
 			CommandParameter("value", ParameterKind.Number),
-			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag
+			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag,
 		]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.Slider);
 			f64 value = args.number("value");
@@ -173,7 +173,7 @@ class DriverTools {
 			inputs[command.name] = command.name;
 		}
 		made.register(Command("events", description = "Does several of the inputs in their order", parameters = [
-			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments")
+			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments"),
 		]), (args) => {
 			Commands? all = @weak(made);
 			return all == null ? JSONValue.Null : DriverTools.events(all, inputs, args.list("events"));
@@ -186,7 +186,7 @@ class DriverTools {
 			CommandParameter("viewportWidth", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("viewportHeight", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("minHitTargetPx", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MIN_HIT_TARGET_PX), description = "How small a control may be"),
-			CommandParameter("maxChromeRatio", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MAX_CHROME_RATIO), description = "The most that bars and panels may take")
+			CommandParameter("maxChromeRatio", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MAX_CHROME_RATIO), description = "The most that bars and panels may take"),
 		]), (args) => LayoutAudit.audit(tools.target, args.number("viewportWidth"), args.number("viewportHeight"), args.number("minHitTargetPx"), args.number("maxChromeRatio")).toJSONValue());
 		made.register(Command("goals", description = "Compares the app's goals with what is measured", parameters = [CommandParameter("measurements", ParameterKind.Object, false, "More numbers, by the name of what they measure")]), (args) => tools.evaluate(args));
 		made.register(Command("quit", description = "Ends the app"), (args) => {
@@ -420,7 +420,7 @@ class DriverTools {
 			"backing_scale": JSONValue.Number(self.target.backingScale),
 			"process": JSONValue.Object(process),
 			"thread_allocs": Measure.json(Measure.allocations()),
-			"attached": JSONValue.Bool(tel != null)
+			"attached": JSONValue.Bool(tel != null),
 		};
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();
