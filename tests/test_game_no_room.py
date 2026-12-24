@@ -71,7 +71,7 @@ class NoRoom(unittest.TestCase):
             (program / "Main.btrc").write_text(code)
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
             self.assertEqual(result.diagnostics, [])
-            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+            done = run_program(result.executable)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
     def test_an_entity_that_a_scene_has_no_room_for(self):

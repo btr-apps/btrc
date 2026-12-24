@@ -138,6 +138,24 @@ public class Bindings {
 		return ran;
 	}
 
+	/// Runs what has changed, then what that has changed itself, and so on until nothing is left, but at most `most` times.
+	/// What never comes to rest goes on in the next call. The first error is thrown at the end.
+	public i64 settle(i64 most) {
+		i64 ran = 0;
+		IError? failed = null;
+		for (i64 pass = 0; pass < most && self.hasChanged; pass += 1) {
+			try {
+				ran += self.runChanged();
+			} catch (IError error) {
+				failed = failed || error;
+			}
+		}
+		if (failed != null) {
+			throw failed;
+		}
+		return ran;
+	}
+
 	private void run(Binding binding) {
 		Function<void()>? work = binding.work;
 		if (work == null) {

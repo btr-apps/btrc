@@ -516,7 +516,7 @@ public class ControlHost {
 		}
 		IError? failed = null;
 		try {
-			self.shown.runChanged();
+			self.shown.settle(MOST_LAYOUT_PASSES);
 		} catch (IError error) {
 			failed = error;
 		}
@@ -552,7 +552,7 @@ public class ControlHost {
 				if (!self.sizeHandlers.tell(self.uiTree, fr, changed)) {
 					break;
 				}
-				self.shown.runChanged();
+				self.shown.settle(MOST_LAYOUT_PASSES);
 			} catch (IError error) {
 				self.failedInFrame = self.failedInFrame || error;
 			}
