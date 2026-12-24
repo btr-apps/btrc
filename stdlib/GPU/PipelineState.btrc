@@ -584,8 +584,9 @@ public enum GpuColorSpace : u8 { Srgb = 0, DisplayP3 = 1, Rec2020 = 2, ExtendedL
 	switch (value) {
 		case GpuColorSpace.Srgb:
 			return 0;
+		// DXGI has no Display P3, so this is `DXGI_COLOR_SPACE_CUSTOM`, which a swapchain can't take.
 		case GpuColorSpace.DisplayP3:
-			return 27;
+			return 0xFFFFFFFF;
 		case GpuColorSpace.Rec2020:
 			return 12;
 		case GpuColorSpace.ExtendedLinearFloat16:

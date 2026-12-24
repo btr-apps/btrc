@@ -68,7 +68,7 @@ import Library.GPU.SoftwareRaster;
 
 void main() {
 	// 1. Cross-API color-space table verification.
-	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 27) {
+	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 0xFFFFFFFF) {
 		throw StateError("DisplayP3 Vulkan/D3D12 table mismatch");
 	}
 	if (vulkanColorSpace(GpuColorSpace.ExtendedLinearFloat16) != 1000104002) {
