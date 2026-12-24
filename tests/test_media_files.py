@@ -4,12 +4,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_media_files
 """
 
+import math
 import random
 import struct
 import unittest
 import zlib
 
-from test_media_color import _MediaTestCase, chunk, icc, png, png_profile, segment, solid_jpeg, tiff
+from test_media_color import _MediaTestCase, chunk, dct_jpeg, icc, png, png_of_kind, png_profile, segment, solid_jpeg, tiff
 
 
 def exif(*entries: tuple[int, int, int, bytes], after: bytes = b"", next_directory: int = 0) -> bytes:
@@ -193,6 +194,185 @@ void main() {
         self.assertEqual(lines, [
             "value: 6 - M1 1", "count: 6 - - 1", "next: 6 Canon - 1", "loop: 6 Canon - 1", "low: 6 - - 1", "gps: 6 - - 1",
             "short: 6 - - 1", "whole: 6 - - 0", "nothing: EXIF: the value of tag 271 is outside the data"])
+
+
+class DamagedPictures(_MediaTestCase):
+    """A file that was cut off or damaged after its beginning gives the picture as far as it goes, and says so."""
+
+    def compared(self, files: dict[str, tuple[bytes, bytes]]) -> dict[str, str]:
+        """For each file, whole and damaged, what the picture of the second is against that of the first."""
+        for name, (whole, damaged) in files.items():
+            self.path(f"whole-{name}", whole)
+            self.path(f"damaged-{name}", damaged)
+        lines = self.run_media("""
+import Library.Media.TiffCodec;
+
+ImageBuffer decode(string name) {
+	MemoryRange<u8> file = File.readBytes(name);
+	return name.endsWith("jpg") ? JpegCodec.decode(file) : (name.endsWith("png") ? PngCodec.decode(file) : (name.endsWith("qoi") ? QoiCodec.decode(file) : TiffCodec.decode(file)));
+}
+
+void main() {
+	for name in [NAMES] {
+		ImageBuffer whole = decode(f"DIR/whole-{name}");
+		try {
+			ImageBuffer image = decode(f"DIR/damaged-{name}");
+			string? problem = image.problem;
+			i64 end = image.completeRows * image.strideBytes;
+			i64 wrong = 0;
+			for (i64 at = 0; at < end; at += 1) { wrong += image.bytes[at] == whole.bytes[at] ? 0 : 1; }
+			i64 more = 0;
+			i64 far = 0;
+			for (i64 at = end; at < image.bytes.length; at += 1) {
+				more += image.bytes[at] == 0 ? 0 : 1;
+				far = Math.max(far, Math.abs(i64(image.bytes[at]) - i64(whole.bytes[at])));
+			}
+			string rest = more == 0 ? "then nothing" : (far < 90 ? "then less detail" : "then something else");
+			Console.print(f"{image.completeRows} rows{wrong == 0 ? "" : " with errors"}, {rest}: {problem == null ? "whole" : problem}");
+		} catch (FormatError error) {
+			Console.print(error.message());
+		}
+	}
+}
+""".replace("NAMES", ", ".join(f'"{name}"' for name in files)).replace("DIR", self._tmp.name))
+        self.assertEqual(len(lines), len(files))
+        return dict(zip(files, lines))
+
+    @unittest.expectedFailure  # Each of them throws, and there is no picture.
+    def test_jpegs(self):
+        width, height = 48, 96
+        light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(width)] for y in range(height)]
+        small = [[round(128 + 30 * math.sin((x + y) / 7)) for x in range(width // 2)] for y in range(height // 2)]
+
+        def cut(file: bytes, marker: int, more: int = 9) -> bytes:
+            """The file up to a few bytes after its restart marker number `marker`."""
+            at = -1
+            for _ in range(marker):
+                at = next(i for i in range(at + 1, len(file)) if file[i] == 0xFF and 0xD0 <= file[i + 1] <= 0xD7)
+            return file[:at + 2 + more]
+
+        gray = dct_jpeg([light], [(1, 1)], restart=6)
+        color = dct_jpeg([light, small, small], [(2, 2), (1, 1), (1, 1)], restart=3)
+        fine = dct_jpeg([light], [(1, 1)], progressive=True, restart=6)
+        scans = [i for i in range(len(fine)) if fine[i:i + 2] == b"\xff\xda"]
+        soft = dct_jpeg([light, small, small], [(2, 2), (1, 1), (1, 1)], progressive=True)
+        second = [i for i in range(len(soft)) if soft[i:i + 2] == b"\xff\xda"][1]
+        ends = lambda rows: f"JPEG: the data of a scan ends too early, so only {rows} of 96 rows are whole"
+        got = self.compared({
+            "gray.jpg": (gray, cut(gray, 4)),
+            # The last row of what is there would be mixed with the one after it.
+            "color.jpg": (color, cut(color, 3)),
+            "swapped.jpg": (gray, gray.replace(b"\xff\xd5", b"\xff\xd1", 1)),
+            "start.jpg": (gray, gray[:gray.index(b"\xff\xda") + 14]),
+            "end.jpg": (gray, gray[:-2]),
+            "fine.jpg": (fine, cut(fine, 11 + 5)),
+            "fine-start.jpg": (fine, cut(fine, 4)),
+            "fine-end.jpg": (fine, fine[:-2]),
+            "fine-header.jpg": (fine, fine[:scans[1]] + b"\xff\xda\0\3\1" + fine[scans[1] + 5:]),
+            "soft.jpg": (soft, soft[:second + 60]),
+        })
+        self.assertEqual(got, {
+            "gray.jpg": f"32 rows, then nothing: {ends(32)}",
+            "color.jpg": f"47 rows, then nothing: {ends(47)}",
+            "swapped.jpg": "48 rows, then nothing: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole",
+            "start.jpg": "JPEG: the data of a scan ends too early",
+            "end.jpg": "96 rows, then nothing: whole",
+            "fine.jpg": f"40 rows, then less detail: {ends(40)}",
+            "fine-start.jpg": "JPEG: the data of a scan ends too early",
+            "fine-end.jpg": "96 rows, then nothing: whole",
+            "fine-header.jpg": "0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole",
+            "soft.jpg": f"0 rows, then less detail: {ends(0)}",
+        })
+
+    @unittest.expectedFailure  # Each of them throws, and there is no picture.
+    def test_pngs(self):
+        width, height = 40, 30
+        rows = [bytes(random.Random(y).randbytes(width * 3)) for y in range(height)]
+        data = zlib.compress(b"".join(b"\0" + row for row in rows), 0)  # stored, so byte n of a row is byte n + 7 of the data
+        start = png(width, 2, rows)
+        start = start[:start.index(b"IDAT") - 4]
+        end = chunk(b"IEND", b"")
+        parts = [data[at:at + 700] for at in range(0, len(data), 700)]
+        whole = start + b"".join(chunk(b"IDAT", part) for part in parts) + end
+        third = start + b"".join(chunk(b"IDAT", part) for part in parts[:2])
+        flipped = bytearray(whole)
+        flipped[len(third) + 100] ^= 1
+        one = start + chunk(b"IDAT", data) + end
+        sums = start + chunk(b"IDAT", data[:-1] + bytes([data[-1] ^ 1])) + end
+        smooth = [[(x * 3 + y * 2) % 256 for x in range(width) for _ in range(3)] for y in range(height)]
+        passes = png_of_kind(width, smooth, 2, 8, 1)
+        got = self.compared({
+            "chunk.png": (whole, bytes(flipped)),
+            "missing.png": (whole, third),
+            "cut.png": (one, one[:len(start) + 8 + 7 + 121 * 12 + 50]),
+            "start.png": (one, one[:len(start) + 8 + 7 + 50]),
+            "end.png": (one, one[:-12]),
+            "sum.png": (one, sums),
+            "passes.png": (passes, passes[:-150]),
+            "header.png": (one, one[:20]),
+        })
+        early = "PNG: its data ends before the image does"
+        found = got.pop("passes.png")
+        self.assertRegex(found, "^\\d+ rows, then less detail: PNG: .*, so only \\d+ of 30 rows are whole$")
+        self.assertRegex(got.pop("header.png"), "^PNG: |^PngIhdr")
+        self.assertEqual(got, {
+            "chunk.png": f"{(1400 - 7) // 121} rows, then nothing: PNG: chunk CRC-32 mismatch, so only {(1400 - 7) // 121} of 30 rows are whole",
+            "missing.png": f"{(1400 - 7) // 121} rows, then nothing: {early}, so only {(1400 - 7) // 121} of 30 rows are whole",
+            "cut.png": f"12 rows, then nothing: {early}, so only 12 of 30 rows are whole",
+            "start.png": early,
+            "end.png": "30 rows, then nothing: PNG: the file ends without an end chunk (IEND)",
+            "sum.png": "0 rows, then less detail: PNG: Zlib Adler-32 checksum mismatch, so only 0 of 30 rows are whole",
+        })
+
+    @unittest.expectedFailure  # Each of them throws, and there is no picture.
+    def test_tiffs_and_qois(self):
+        width, height = 20, 48
+        pixels = [tuple(random.Random(y * width + x).randbytes(3)) for y in range(height) for x in range(width)]
+        files = {}
+        for name, options, rows in (("plain", {}, 48), ("strips", {"rows": 8}, 8), ("lzw", {"compression": 5, "rows": 16}, 16),
+                                    ("deflate", {"compression": 8, "predictor": 2}, 48), ("bits", {"compression": 32773, "rows": 8}, 8),
+                                    ("tiles", {"tile": (16, 16), "compression": 8}, 16), ("planes", {"rows": 8, "planar": True}, 8)):
+            file = tiff(width, height, pixels, 8, 2, **options)
+            # The file has all of a plane before the next one.
+            files[f"{name}.tif"] = (file, self.with_end(file, 0.9 if name == "planes" else 0.7))
+        header = b"qoif" + struct.pack(">IIBB", width, height, 3, 0)
+        qoi = header + b"".join(b"\xfe" + bytes(p) for p in pixels) + bytes(7) + b"\1"
+        files["cut.qoi"] = (qoi, qoi[:14 + 80 * 30 + 33])
+        files["marker.qoi"] = (qoi, qoi[:-8])
+        got = self.compared(files)
+        self.assertEqual({name: line for name, line in got.items() if name.endswith("qoi")}, {
+            "cut.qoi": "30 rows, then nothing: QOI: the file ends without its end marker, so only 30 of 48 rows are whole",
+            "marker.qoi": "48 rows, then nothing: QOI: the file ends without its end marker",
+        })
+        for name, line in got.items():
+            if name.endswith("tif"):
+                self.assertRegex(line, "^\\d+ rows, then nothing: TIFF: .*, so only \\d+ of 48 rows are whole$", name)
+                count = int(line.split()[0])
+                self.assertGreaterEqual(count, 16, name)
+                self.assertLess(count, 48, name)
+
+    @staticmethod
+    def with_end(file: bytes, share: float) -> bytes:
+        """The TIFF, whose directory is at its end, with only a part of the pixels' data: the rest of it is beyond the end."""
+        directory = struct.unpack("<I", file[4:8])[0]
+        kept = 8 + int((directory - 8) * share)
+        out = bytearray(file[directory:])
+        back = lambda at: at if at < 8 else at - directory + 8
+        count = struct.unpack("<H", out[:2])[0]
+        for n in range(count):
+            at = 2 + 12 * n
+            tag, kind, length = struct.unpack("<HHI", out[at:at + 8])
+            size = {3: 2, 4: 4, 7: 1}[kind] * length
+            place = at + 8
+            if size > 4:
+                place = struct.unpack("<I", out[at + 8:at + 12])[0] - directory
+                out[at + 8:at + 12] = struct.pack("<I", back(place + directory))
+            if tag in (273, 324):
+                # The directory comes first now, and the data after it.
+                for i in range(length):
+                    offset = struct.unpack("<I", out[place + 4 * i:place + 4 * i + 4])[0]
+                    out[place + 4 * i:place + 4 * i + 4] = struct.pack("<I", offset + len(out))
+        return file[:4] + struct.pack("<I", 8) + bytes(out) + file[8:kept]
 
 
 class Orientation(_MediaTestCase):
