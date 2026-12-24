@@ -336,7 +336,8 @@ class Threads(Programs):
             }
             while (done.get() < 3) { runNextJob(); }
             i64 width = 0;
-            for each in ready.lock().value { width += each.width; }
+            MutexGuard<Vector<Image>> all = ready.lock();
+            for each in all.value { width += each.width; }
             return width + done.get();
         }
         """, "Gallery", {})
@@ -387,7 +388,7 @@ class Threads(Programs):
                 typedef void (*ping_t)(void *ctx, int32_t x);
                 static inline void ping_later(ping_t fn, void *ctx) { fn(ctx, 3); }
                 """)
-                workspace.write("btrc.toml", manifest("Gallery", "Core", native=True) + f"""
+                workspace.write("btrc.toml", manifest("Gallery", "Library.Core", native=True) + f"""
                 [[native.bindings]]
                 module = "Gallery.Raw"
                 conventions = "c"
@@ -401,7 +402,7 @@ class Threads(Programs):
                 calls = [{{ name = "pingLater", symbol = "ping_later", fn = "fn", ctx = "ctx", fn-c-type = "ping_t" }}]
                 """)
                 for made, given in (("Counter", "counter.n += x;"), ("Atomic<i64>", "i64 old = counter.add(x);")):
-                    workspace.write("Program.btrc", COUNTER + f"""import Gallery.Raw;
+                    workspace.write("Program.btrc", "import Gallery.Raw;\nimport Library.Core.Concurrency.Atomic;\n" + COUNTER + f"""
                     void main() {{
                         {made} counter = {made}({"0" if "<" in made else ""});
                         Ping ping = Ping((i32 x) => {{ {given} }});
