@@ -6,6 +6,8 @@ A statement, a member or an argument that only lacks a symbol is checked like an
 left out.
 """
 
+from collections.abc import Callable, Iterable
+
 from . import effects, jobs, symbol_table
 from .flow_analysis import every, operands
 from .lexer import END, NAME, SYMBOL, LexError, Tokens, lex, location
@@ -235,12 +237,14 @@ def extract_doc(source: str, line: int) -> str:
     return "\n".join(reversed(acc))
 
 
-def fmt_sig(language, name: str, params: list[str], res: str | None) -> str:
-    p = ", ".join(language.spell(t) for t in params)
+def fmt_sig(language, name: str, params: list[str], res: str | None, labels: Iterable[str] = ()) -> str:
+    """A function as its declaration has it: its result, its name, and its parameters, with their names if given."""
+    p = ", ".join(" ".join([language.spell(type), *label]) for type, *label in (
+        zip(params, labels, strict=True) if labels else zip(params)))
     return f"{language.spell(res)} {name}({p})" if res else f"{name}({p})"
 
 
-def collect_facts(loaded, checker: Checker, checked) -> dict:
+def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], Iterable[str]]) -> dict:
     """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
     hovers, defs, local_decls = [], [], []
 
@@ -262,9 +266,9 @@ def collect_facts(loaded, checker: Checker, checked) -> dict:
                 if token >= 0 and param.has("declares"):
                     local_decls.append((token, val.text, type, val.type))
             elif param.takes == "Function" and isinstance(val, dict):
-                sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"])
-                add(use, sig, val["name"], sig, ("global", val["module"], val.get("declared_in", val["name"]),
-                                                 val["name"]))
+                sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"], labels(val))
+                add(effects.origin(node.named), sig, val["name"], sig, (
+                    "global", val["module"], val.get("declared_in", val["name"]), val["name"]))
             elif param.takes == "Field" and isinstance(val, symbol_table.Word):
                 recv = None if param.has("declares") else next(
                     (v for p, v in operands(node) if p.takes == "value" and v.type), None)
@@ -294,19 +298,3 @@ def tok_span(decl: dict, tokens: Tokens, tok: int) -> tuple[int, int] | None:
     table = decl["tokens"]
     ft = decl["first"] + (table[tok] if table and tok < len(table) else tok)
     return (tokens.starts[ft], tokens.ends[ft]) if 0 <= ft < len(tokens.starts) - 1 else None
-
-
-def read_utf8(stream, size: int, is_bytes: bool) -> str:
-    """Reads `size` UTF-8 bytes from a binary or text stream."""
-    if is_bytes:
-        return stream.read(size).decode("utf-8", errors="replace")
-    buf = bytearray()
-    while len(buf) < size and (ch := stream.read(1)):
-        buf.extend(ch.encode("utf-8"))
-    return buf.decode("utf-8", errors="replace")
-
-
-def write_frame(stream, payload: str, framed: bool, is_bytes: bool) -> None:
-    text = f"Content-Length: {len(payload.encode('utf-8'))}\r\n\r\n{payload}" if framed else payload + "\n"
-    stream.write(text.encode("utf-8") if is_bytes else text)
-    stream.flush()

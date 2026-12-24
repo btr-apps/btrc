@@ -330,7 +330,7 @@ void main() {
 import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.Core.Time.Clock;
 import Library.Testing.Expect;
@@ -442,7 +442,7 @@ void main() {
 			Expect.isTrue(JSON.isNull(called(drv, "core.nullop")));
 			Map<string, JSONValue> broke = Expect.notNull(JSON.asObject(answerOf(drv, "core.fails")["result"]));
 			Expect.isTrue(JSON.asBool(broke["isError"]) == true && JSON.stringify(Expect.notNull(broke["content"])).contains("it broke"));
-			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RPCError.InvalidArguments));
 			string tools = Expect.notNull(drv.answer("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
 			Expect.isTrue(tools.contains("core.echo") && tools.contains("toggleSwitch") && tools.contains("undo"));
 			// A focused Button must not steal the default node of an input
@@ -465,12 +465,12 @@ void main() {
 			// Several inputs in one call, by the short names of a journey too
 			Map<string, JSONValue> both = Expect.notNull(JSON.asObject(called(drv, "events", "{\\"events\\":[{\\"type\\":\\"theme\\",\\"mode\\":\\"dark\\"},{\\"type\\":\\"setScale\\",\\"scale\\":2}]}")));
 			Expect.isTrue(JSON.asInt(both["dispatched"]) == 2 && target.activeTheme == ThemeMode.Dark && target.activeScale == 2.0);
-			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RpcError.InvalidArguments));
-			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RpcError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RPCError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RPCError.InvalidArguments));
 			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
-			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RpcError.Parse));
-			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RpcError.InvalidArguments));
-			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RpcError.InvalidRequest));
+			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RPCError.Parse));
+			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RPCError.InvalidArguments));
+			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RPCError.InvalidRequest));
 			Expect.isFalse(drv.pollOnce(0));
 			Expect.isTrue(testPollOnceRoundTrip(drv, sockPath));
 			Console.print(true);
