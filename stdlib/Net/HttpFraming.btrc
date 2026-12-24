@@ -9,6 +9,11 @@ import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
 import Library.Net.Url;
 
+/// The `User-Agent` a client sends unless its config names another.
+string httpDefaultUserAgent() {
+	return "btrc";
+}
+
 /// Default maximum HTTP response header block size (`64 KiB`).
 public const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
 /// Default maximum HTTP response body size (`64 MiB`).
@@ -92,7 +97,7 @@ public class HttpClientConfig {
 	/// Whether to advertise `Accept-Encoding: gzip, deflate` and automatically decompress responses (default `true`).
 	public bool autoDecompress = true;
 	/// Default `User-Agent` header value sent when caller does not supply one.
-	public string userAgent = "btrc";
+	public string userAgent = httpDefaultUserAgent();
 
 	/// Creates a default `HttpClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
 	public HttpClientConfig() {
@@ -388,8 +393,8 @@ public class HttpFraming {
 				}
 				continue;
 			}
-			// RFC 9112 §6.3: responses to HEAD, 204 No Content, and 304 Not Modified never carry a message body.
-			if (reqMethod == HttpMethod.Head || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED) {
+			// RFC 9112 §6.3: responses to HEAD, 101 Switching Protocols, 204 No Content, and 304 Not Modified never carry a message body.
+			if (reqMethod == HttpMethod.Head || statusCode == HTTP_STATUS_SWITCHING || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED) {
 				return HttpResponse(statusCode, reason, headers, MemoryRange.allocate<u8>(0), version);
 			}
 			bool hasTe = headers.has("Transfer-Encoding");

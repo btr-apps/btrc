@@ -28,7 +28,7 @@ public class WebHttpTransportSession {
 			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "disabling TLS certificate verification is not supported by browser Fetch API");
 		}
 		Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;
-		if (pinned != null && !pinned.isEmpty) {
+		if (pinned != null) {
 			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom pinned root CA certificates are not supported by browser Fetch API");
 		}
 		if (config.certificateVerifier != null) {
@@ -54,7 +54,8 @@ public class WebHttpTransportSession {
 			var (k, v) = entry;
 			FetchHeaders_append(reqHeaders, k, v);
 		}
-		if (!headers.has("User-Agent") && !config.userAgent.isEmpty) {
+		// The browser sends its own User-Agent, so only one the app chose replaces it.
+		if (!headers.has("User-Agent") && !config.userAgent.isEmpty && config.userAgent != httpDefaultUserAgent()) {
 			FetchHeaders_append(reqHeaders, "User-Agent", config.userAgent);
 		}
 		if (!headers.has("Accept")) {
