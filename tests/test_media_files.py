@@ -161,7 +161,6 @@ void main() {
 
 
 class DamagedExif(_MediaTestCase):
-    @unittest.expectedFailure  # Any of these errors discards the whole document.
     def test_what_is_whole_is_read_and_the_rest_is_named(self):
         turn = (0x0112, 3, 1, struct.pack("<H", 6))
         make = (0x010F, 2, 6, struct.pack("<I", 50))

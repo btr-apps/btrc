@@ -6,8 +6,12 @@ render file;
 @render("header", body = "//! Generated TIFF/EXIF/GPS tag identifiers, field type sizes, and typed enum lookups.")
 render header;
 
-@render("enums", body = "{@enum_tag}\n\n{@enum_type}")
+@render("enums", body = "{@enum_directory}\n\n{@enum_tag}\n\n{@enum_type}")
 render enums;
+
+@render("enum_directory",
+	body = "/// Which of a file's directories an entry comes from. The same tag number has other meanings in `Gps` and `Interop`, and\n/// describes the small preview image in `Thumbnail`.\npublic enum ExifDirectory : u8 {{ Main = 0, Thumbnail = 1, Exif = 2, Gps = 3, Interop = 4 }}")
+render enum_directory;
 
 @render("enum_tag",
 	body = "/// Standard TIFF/EXIF/GPS tag identifiers.\npublic enum ExifTag : u16 {{\n{@tag_variants}\n}}")
@@ -42,7 +46,7 @@ render fn_tag_name_from_code;
 render fn_tag_default_type;
 
 @render("fn_tag_directory",
-	body = "/// Returns the directory that `tag` belongs to: `IFD0`, `EXIF` or `GPS`.\n@noThrow public string exifTagDirectory(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_directories}\n\t}}\n}}")
+	body = "/// Returns the directory that `tag` belongs to.\n@noThrow public ExifDirectory exifTagDirectory(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_directories}\n\t}}\n}}")
 render fn_tag_directory;
 
 @render("type_fns", body = "{@fn_type_byte_size}\n\n{@fn_type_name}")
@@ -85,8 +89,12 @@ render tag_code_names;
 render tag_default_types;
 
 @render("tag_directories", each = "exif_tag", sort = "tag_id", sep = "\n",
-	body = "\t\tcase ExifTag.{name}: return \"{ifd}\";")
+	body = "\t\tcase ExifTag.{name}: return ExifDirectory.{@directory_by_name};")
 render tag_directories;
+
+@render("directory_by_name", when = "ifd=IFD0", body = "Main") render db1;
+@render("directory_by_name", when = "ifd=EXIF", body = "Exif") render db2;
+@render("directory_by_name", when = "ifd=GPS", body = "Gps") render db3;
 
 @render("type_enum_by_code", when = "type_code=1", body = "ExifFieldType.Byte") render tc1;
 @render("type_enum_by_code", when = "type_code=2", body = "ExifFieldType.Ascii") render tc2;

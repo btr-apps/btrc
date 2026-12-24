@@ -1,6 +1,6 @@
 //! Exif: pure-btrc TIFF/EXIF IFD parser supporting little-endian (`II`), big-endian (`MM`), Sub-IFDs, and cycle guards.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Media.{ExifTables, ImageHeaders, JpegBits};
 
 /// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
@@ -21,10 +21,6 @@ const u16 EXIF_INTEROP_INDEX = 0x0001;
 
 /// Parsed value carried by a TIFF/EXIF IFD entry. An entry with several numbers is a `List`; several bytes are `Bytes`.
 public enum ExifValue { Ascii(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw), List(Vector<ExifValue> items) }
-
-/// Which of a file's directories an entry comes from. The same tag number has other meanings in `Gps` and `Interop`, and
-/// describes the small preview image in `Thumbnail`.
-public enum ExifDirectory : u8 { Main = 0, Thumbnail = 1, Exif = 2, Gps = 3, Interop = 4 }
 
 /// One decoded TIFF/EXIF directory entry (24B value struct with 0 padding; `tag` and `tagName` resolved on demand).
 public struct ExifEntry {
@@ -142,9 +138,13 @@ public class ExifDocument {
 	bool bigEndianFlag;
 	Vector<ExifEntry> entryList;
 
-	public ExifDocument(bool isBigEndian, Vector<ExifEntry> entries) {
+	/// What the document had besides its entries, and couldn't be read because it was damaged.
+	public Vector<string> problems;
+
+	public ExifDocument(bool isBigEndian, Vector<ExifEntry> entries, Vector<string>? problems = null) {
 		self.bigEndianFlag = isBigEndian;
 		self.entryList = entries.clone();
+		self.problems = problems || Vector<string>();
 	}
 
 	/// Whether the TIFF container used Motorola big-endian (`MM`) byte order.
@@ -181,11 +181,11 @@ public class ExifDocument {
 	/// Looks up `tag` in the directory it belongs to, or `null` if absent. Some writers put EXIF's tags in the main directory,
 	/// so they are found there too.
 	@noThrow public ExifEntry? findTag(ExifTag tag) {
-		string home = exifTagDirectory(tag);
-		if (home == "GPS") {
+		ExifDirectory home = exifTagDirectory(tag);
+		if (home == ExifDirectory.Gps) {
 			return self.findIn(ExifDirectory.Gps, u16(tag));
 		}
-		if (home == "EXIF") {
+		if (home == ExifDirectory.Exif) {
 			ExifEntry? found = self.findIn(ExifDirectory.Exif, u16(tag));
 			if (found != null) {
 				return found;
@@ -335,13 +335,166 @@ public class ExifDocument {
 	} }
 }
 
-/// Pure-btrc TIFF/EXIF reader with byte-order dispatch, sub-IFD traversal, and offset/cycle protection.
+/// One entry of a directory as it is in the file.
+struct ExifRecord {
+	u16 tagId;
+	u16 fieldType;
+	u32 count;
+	/// The value, or its place if it has more than 4 bytes.
+	u32 valueOrPlace;
+}
+
+/// Reads the directories of an EXIF block, each of which can name others.
+class ExifDirectories {
+	MemoryRange<u8> tiff;
+	bool isBigEndian;
+	Vector<ExifEntry> entries = Vector<ExifEntry>();
+	/// What was left out.
+	Vector<string> problems = Vector<string>();
+	/// The directories to read, and which of them are done.
+	Vector<(i64, ExifDirectory)> queue = Vector<(i64, ExifDirectory)>();
+	Set<i64> visited = Set<i64>();
+	/// How many bytes all values have so far, and how many entries don't just name a directory.
+	i64 valueBytes = 0;
+	i64 values = 0;
+	/// Where the main directory's entry for the orientation is.
+	i64? orientationEntry = null;
+
+	ExifDirectories(MemoryRange<u8> tiff) {
+		if (tiff.length < TiffHeaderLE.byteSize()) {
+			throw FormatError("EXIF: truncated TIFF header");
+		}
+		bool isLittleEndian = tiff[0] == 'I' && tiff[1] == 'I';
+		if (!isLittleEndian && (tiff[0] != 'M' || tiff[1] != 'M')) {
+			throw FormatError("EXIF: invalid TIFF byte-order marker");
+		}
+		self.tiff = tiff;
+		self.isBigEndian = !isLittleEndian;
+		self.queue.push((i64(isLittleEndian ? TiffHeaderLE.decode(tiff, 0).ifd0Offset : TiffHeaderBE.decode(tiff, 0).ifd0Offset), ExifDirectory.Main));
+	}
+
+	ExifDocument read() {
+		for (i64 i = 0; i < self.queue.length; i += 1) {
+			var (offset, directory) = self.queue[i];
+			try {
+				self.readDirectory(offset, directory);
+			} catch (FormatError error) {
+				self.problems.push(error.message());
+			}
+		}
+		if (self.values == 0 && !self.problems.isEmpty) {
+			throw FormatError(self.problems[0]);
+		}
+		return ExifDocument(self.isBigEndian, self.entries, self.problems);
+	}
+
+	private void readDirectory(i64 offset, ExifDirectory directory) {
+		MemoryRange<u8> tiff = self.tiff;
+		if (offset < TiffHeaderLE.byteSize() || offset > tiff.length - 2) {
+			throw FormatError(f"EXIF: the {ExifDirectories.nameOf(directory)} directory is outside the data");
+		}
+		if (self.visited.has(offset)) {
+			throw FormatError(f"EXIF: the {ExifDirectories.nameOf(directory)} directory was read before");
+		}
+		if (self.visited.length >= EXIF_MAX_IFDS) {
+			throw FormatError(f"EXIF: there are more than {EXIF_MAX_IFDS} directories");
+		}
+		self.visited.add(offset);
+		i64 count = i64(ExifReader.readU16(tiff, offset, self.isBigEndian));
+		i64 start = offset + 2;
+		i64 size = TiffIfdEntryLE.byteSize();
+		i64 whole = Math.min((tiff.length - start) / size, EXIF_MAX_ENTRIES);
+		if (count > whole) {
+			self.problems.push(f"EXIF: the {ExifDirectories.nameOf(directory)} directory has {count} entries, of which {whole} are read");
+		}
+		for (i64 i = 0; i < Math.min(count, whole); i += 1) {
+			try {
+				self.readEntry(start + i * size, directory);
+			} catch (FormatError error) {
+				self.problems.push(error.message());
+			}
+		}
+		i64 next = start + count * size;
+		if (next <= tiff.length - 4) {
+			i64 place = i64(ExifReader.readU32(tiff, next, self.isBigEndian));
+			if (place > 0) {
+				self.queue.push((place, directory == ExifDirectory.Main ? ExifDirectory.Thumbnail : directory));
+			}
+		}
+	}
+
+	/// What a directory is called in messages.
+	@noThrow private static string nameOf(ExifDirectory directory) {
+		switch (directory) {
+			case ExifDirectory.Main:
+				return "main";
+			case ExifDirectory.Thumbnail:
+				return "thumbnail";
+			case ExifDirectory.Exif:
+				return "EXIF";
+			case ExifDirectory.Gps:
+				return "GPS";
+			case ExifDirectory.Interop:
+				return "interoperability";
+		}
+	}
+
+	private ExifRecord recordAt(i64 at) {
+		if (self.isBigEndian) {
+			TiffIfdEntryBE entry = TiffIfdEntryBE.decode(self.tiff, at);
+			return ExifRecord(entry.tagId, entry.fieldType, entry.count, entry.valueOrOffset);
+		}
+		TiffIfdEntryLE entry = TiffIfdEntryLE.decode(self.tiff, at);
+		return ExifRecord(entry.tagId, entry.fieldType, entry.count, entry.valueOrOffset);
+	}
+
+	private void readEntry(i64 at, ExifDirectory directory) {
+		ExifRecord record = self.recordAt(at);
+		ExifFieldType? type = exifFieldTypeFromCode(record.fieldType);
+		if (type == null) {
+			return;
+		}
+		// At most 2 to the power of 32 values of 8 bytes.
+		i64 bytes = i64(record.count) * exifTypeByteSize(type);
+		i64 place = bytes > 4 ? i64(record.valueOrPlace) : (at + 8);
+		if (place < TiffHeaderLE.byteSize() || bytes > self.tiff.length || place > self.tiff.length - bytes) {
+			throw FormatError(f"EXIF: the value of tag {record.tagId} is outside the data");
+		}
+		if (bytes > EXIF_MAX_TOTAL_BYTES - self.valueBytes) {
+			throw FormatError(f"EXIF: the values up to tag {record.tagId} have more than {EXIF_MAX_TOTAL_BYTES} bytes");
+		}
+		self.valueBytes += bytes;
+		self.entries.push(ExifEntry(record.tagId, type, record.count, ExifReader.decodeValue(self.tiff, place, type, record.count, bytes, self.isBigEndian), directory));
+		ExifDirectory? below = type == ExifFieldType.Long && record.count == 1 ? ExifDirectories.directoryOf(record.tagId, directory) : null;
+		if (below == null) {
+			self.values += 1;
+		} else if (record.valueOrPlace > 0) {
+			self.queue.push((i64(record.valueOrPlace), below));
+		}
+		if (record.tagId == u16(ExifTag.Orientation) && directory == ExifDirectory.Main && self.orientationEntry == null) {
+			self.orientationEntry = at;
+		}
+	}
+
+	/// The directory whose place the entry `tagId` of `directory` says, or `null` if it's an entry of another kind.
+	@noThrow private static ExifDirectory? directoryOf(u16 tagId, ExifDirectory directory) {
+		if (tagId == u16(ExifTag.ExifIFDPointer)) {
+			return ExifDirectory.Exif;
+		}
+		if (tagId == u16(ExifTag.GPSInfoIFDPointer)) {
+			return ExifDirectory.Gps;
+		}
+		return tagId == EXIF_INTEROP_POINTER && directory == ExifDirectory.Exif ? ExifDirectory.Interop : null;
+	}
+}
+
+/// Pure-btrc TIFF/EXIF reader.
 public class ExifReader {
-	@inline private static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? CodecOps.readU16BE(buf, off) : CodecOps.readU16LE(buf, off);
 	}
 
-	@inline private static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? CodecOps.readU32BE(buf, off) : CodecOps.readU32LE(buf, off);
 	}
 
@@ -353,7 +506,7 @@ public class ExifReader {
 		return be ? CodecOps.readI32BE(buf, off) : CodecOps.readI32LE(buf, off);
 	}
 
-	private static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
+	static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
 		if (ft == ExifFieldType.Ascii) {
 			i64 end = byteLen;
 			while (end > 0 && tiff[dataOff + end - 1] == 0) {
@@ -404,148 +557,62 @@ public class ExifReader {
 		}
 	}
 
-	private static i64 parseIfd(MemoryRange<u8> tiff, i64 ifdOffset, ExifDirectory directory, bool be, Set<i64> visited, Vector<ExifEntry> entries, Vector<(i64, ExifDirectory)> subIfds, i64 budgetUsed) {
-		i64 hdrSize = TiffHeaderLE.byteSize();
-		if (ifdOffset < hdrSize || ifdOffset > tiff.length - 2) {
-			throw FormatError("EXIF: IFD offset out of bounds");
+	/// How the picture of a file with the EXIF block `bytes` is stored, 1 to 8: 1 without a block, or if it doesn't say.
+	static i64 orientationOf(MemoryRange<u8>? bytes) {
+		if (bytes == null) {
+			return 1;
 		}
-		if (visited.has(ifdOffset)) {
-			throw FormatError("EXIF: cyclic IFD pointer detected");
+		try {
+			return ExifReader.parse(bytes).orientation;
+		} catch (FormatError damaged) {
+			return 1;
 		}
-		if (visited.length >= EXIF_MAX_IFDS) {
-			throw FormatError("EXIF: exceeded maximum IFD depth/count");
-		}
-		visited.add(ifdOffset);
-
-		i64 entryCount = i64(ExifReader.readU16(tiff, ifdOffset, be));
-		if (entryCount > EXIF_MAX_ENTRIES) {
-			throw FormatError("EXIF: IFD entry count exceeds safe limit");
-		}
-		i64 entriesStart = ifdOffset + 2;
-		i64 entrySize = TiffIfdEntryLE.byteSize();
-		if (entryCount > (tiff.length - entriesStart) / entrySize) {
-			throw FormatError("EXIF: truncated IFD entry table");
-		}
-
-		i64 totalUsed = budgetUsed;
-		for (i64 i = 0; i < entryCount; i += 1) {
-			i64 eOff = entriesStart + i * entrySize;
-			u16 tagId = 0;
-			u16 fieldTypeCode = 0;
-			u32 count = 0;
-			u32 valOrOff = 0;
-			if (be) {
-				TiffIfdEntryBE rec = TiffIfdEntryBE.decode(tiff, eOff);
-				tagId = rec.tagId;
-				fieldTypeCode = rec.fieldType;
-				count = rec.count;
-				valOrOff = rec.valueOrOffset;
-			} else {
-				TiffIfdEntryLE rec = TiffIfdEntryLE.decode(tiff, eOff);
-				tagId = rec.tagId;
-				fieldTypeCode = rec.fieldType;
-				count = rec.count;
-				valOrOff = rec.valueOrOffset;
-			}
-			ExifFieldType? ft = exifFieldTypeFromCode(fieldTypeCode);
-			if (ft == null) {
-				continue;
-			}
-			i64 compSize = exifTypeByteSize(ft);
-			i64 cnt64 = i64(count);
-			if (cnt64 > tiff.length / compSize) {
-				throw FormatError("EXIF: entry value byte size overflows buffer");
-			}
-			i64 byteLen = cnt64 * compSize;
-			if (byteLen > EXIF_MAX_TOTAL_BYTES - totalUsed) {
-				throw FormatError("EXIF: cumulative entry payload exceeds safe budget");
-			}
-			totalUsed += byteLen;
-
-			i64 dataOff = eOff + 8;
-			if (byteLen > 4) {
-				i64 valPtr = i64(valOrOff);
-				if (valPtr < hdrSize || valPtr > tiff.length || byteLen > tiff.length - valPtr) {
-					throw FormatError("EXIF: out-of-bounds value offset");
-				}
-				dataOff = valPtr;
-			}
-			ExifValue val = ExifReader.decodeValue(tiff, dataOff, ft, count, byteLen, be);
-			entries.push(ExifEntry(tagId, ft, count, val, directory));
-
-			ExifDirectory? below = null;
-			if (tagId == u16(ExifTag.ExifIFDPointer)) {
-				below = ExifDirectory.Exif;
-			} else if (tagId == u16(ExifTag.GPSInfoIFDPointer)) {
-				below = ExifDirectory.Gps;
-			} else if (tagId == EXIF_INTEROP_POINTER && directory == ExifDirectory.Exif) {
-				below = ExifDirectory.Interop;
-			}
-			if (below != null && ft == ExifFieldType.Long && count == 1) {
-				i64 subOff = i64(valOrOff);
-				if (subOff > 0 && subOff < hdrSize) {
-					throw FormatError("EXIF: sub-IFD offset points into TIFF header");
-				}
-				if (subOff >= hdrSize) {
-					subIfds.push((subOff, below));
-				}
-			}
-		}
-
-		i64 nextPtrOff = entriesStart + entryCount * entrySize;
-		if (nextPtrOff <= tiff.length - 4) {
-			i64 nextIfd = i64(ExifReader.readU32(tiff, nextPtrOff, be));
-			if (nextIfd > 0 && nextIfd < hdrSize) {
-				throw FormatError("EXIF: next-IFD pointer points into TIFF header");
-			}
-			if (nextIfd >= hdrSize) {
-				subIfds.push((nextIfd, directory == ExifDirectory.Main ? ExifDirectory.Thumbnail : directory));
-			}
-		}
-		return totalUsed;
 	}
 
-	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`.
+	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
+	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
 	public static ExifDocument parse(MemoryRange<u8> bytes) {
-		MemoryRange<u8> tiff = bytes;
-		if (bytes.length >= 14 && bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' && bytes[4] == 0 && bytes[5] == 0) {
-			tiff = bytes.sliceFrom(6);
-		}
-		if (tiff.length < TiffHeaderLE.byteSize()) {
-			throw FormatError("EXIF: truncated TIFF header");
-		}
-		bool isBE = false;
-		i64 ifd0Offset = 0;
-		if (tiff[0] == 'I' && tiff[1] == 'I') {
-			TiffHeaderLE hdr = TiffHeaderLE.decode(tiff, 0);
-			isBE = false;
-			ifd0Offset = i64(hdr.ifd0Offset);
-		} else if (tiff[0] == 'M' && tiff[1] == 'M') {
-			TiffHeaderBE hdr = TiffHeaderBE.decode(tiff, 0);
-			isBE = true;
-			ifd0Offset = i64(hdr.ifd0Offset);
-		} else {
-			throw FormatError("EXIF: invalid TIFF byte-order marker");
-		}
+		MemoryRange<u8> tiff = jpegHasExifPrefix(bytes, 0, bytes.length) ? bytes.sliceFrom(6) : bytes;
+		return ExifDirectories(tiff).read();
+	}
 
-		Set<i64> visited = Set<i64>();
-		Vector<ExifEntry> entries = Vector<ExifEntry>();
-		Vector<(i64, ExifDirectory)> queue = [(ifd0Offset, ExifDirectory.Main)];
-		i64 head = 0;
-		i64 budgetUsed = 0;
-		while (head < queue.length) {
-			var (off, directory) = queue[head];
-			head += 1;
-			try {
-				budgetUsed = ExifReader.parseIfd(tiff, off, directory, isBE, visited, entries, queue, budgetUsed);
-			} catch (FormatError e) {
-				// A damaged interoperability directory costs its one entry, not the rest of the document.
-				if (directory != ExifDirectory.Interop) {
-					throw e;
-				}
-			}
+	private static MemoryRange<u8> orientationEntry(i64 orientation, bool isBigEndian) {
+		u16 tag = u16(ExifTag.Orientation);
+		u16 type = u16(u8(ExifFieldType.Short));
+		// A value of two bytes stands at the start of the four.
+		return isBigEndian ? TiffIfdEntryBE(tag, type, 1, u32(orientation) << 16).encode() : TiffIfdEntryLE(tag, type, 1, u32(orientation)).encode();
+	}
+
+	/// An EXIF block that says nothing but the orientation.
+	static MemoryRange<u8> onlyOrientation(i64 orientation) {
+		ByteBuffer out = ByteBuffer(26);
+		out.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+		out.writeU16LE(1);
+		out.writeBytes(ExifReader.orientationEntry(orientation, false));
+		out.writeU32LE(0);
+		return out.take();
+	}
+
+	/// The EXIF block `bytes` with its orientation set to `orientation`, or `null` if it doesn't have one.
+	public static MemoryRange<u8>? withOrientation(MemoryRange<u8> bytes, i64 orientation) {
+		if (orientation < 1 || orientation > 8) {
+			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
-		return ExifDocument(isBE, entries);
+		i64 start = jpegHasExifPrefix(bytes, 0, bytes.length) ? 6 : 0;
+		try {
+			ExifDirectories directories = ExifDirectories(bytes.sliceFrom(start));
+			directories.read();
+			i64? at = directories.orientationEntry;
+			if (at == null) {
+				return null;
+			}
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(bytes.length);
+			out.copyRange(0, bytes, 0, bytes.length);
+			out.copyRange(start + at, ExifReader.orientationEntry(orientation, directories.isBigEndian), 0, TiffIfdEntryLE.byteSize());
+			return out;
+		} catch (FormatError damaged) {
+			return null;
+		}
 	}
 
 	/// Extracts the `APP1` (`Exif\0\0`) segment from a JPEG byte stream and delegates to `ExifReader.parse(...)`.
