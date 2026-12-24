@@ -102,14 +102,15 @@ class Text:
 
 
 def verify_ptx(path: str | Path) -> dict:
-    """What one file says: its entry point, the entry's parameters, the names of its instructions and the text."""
+    """What one file says: its entry point and the entry's parameters, its instructions, the sizes of items, the text."""
     text = Path(path).read_text()
     found = Text(text)
     assert [each.split()[0] for each in found.heads] == [".version", ".target", ".address_size", ".reqntid"], found.heads
     [(entry, parameters)] = found.entries.items()
     errors = gpu_devices.ptx_errors(text)
     assert not errors, f"{errors}\n---\n{text}"
-    return {"entry": entry, "parameters": parameters, "used": found.used, "text": text}
+    multiplied = {int(size) for size in re.findall(r"mul\.wide\.u32 [^;]*, (\d+);", text)}  # an index, by an item's size
+    return {"entry": entry, "parameters": parameters, "used": found.used, "multiplied": multiplied, "text": text}
 
 
 def verify_ptx_files(paths) -> dict[str, dict]:

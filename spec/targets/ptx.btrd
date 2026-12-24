@@ -345,6 +345,8 @@ irreducible conditional;
 @emit("(fit:{T} (get b32 sqrt.rn.f32 (wide:{T} {x})))") irreducible sqrtScalar;
 @emit("(get b32 mov.b32 {value})") irreducible float32Bits;
 @emit("(get b32 mov.b32 {bits})") irreducible fromFloat32Bits;
+@emit("(get b64 mov.b64 {value})") irreducible float64Bits;
+@emit("(get b64 mov.b64 {bits})") irreducible fromFloat64Bits;
 // The CPU has none for the short floats either.
 @when(T, f16, bf16) @partial irreducible fusedMultiplyAdd;
 @when(T, f64) @emit("(get b64 fma.rn.f64 {a} {b} {c})") irreducible fusedMultiplyAdd;

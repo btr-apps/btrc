@@ -116,9 +116,9 @@ class GpuCalls(GpuCase):
         self.assertEqual([len(each) for each in given[2:]], [4, 48, 64, 16, 8])
         wanted = [value for x, y, z, _ in zip(*[iter(numbers)] * 4)
                   for value in ((y + 4) * 3 + 0.5, (x * 2 + 5) * 3 + 0.25, (z * 6 + 6) * 3, 9.0)]
-        for target in ("metal", "cuda", "spirv"):
+        for target in ("metal", "ptx", "spirv"):
             with self.subTest(target=target):
-                text = KERNELS if target != "cuda" else KERNELS[:KERNELS.index("@gpu(pixel)")]
+                text = KERNELS if target != "ptx" else KERNELS[:KERNELS.index("@gpu(pixel)")]
                 path = self.built(self.package("Host", {"Kernels.btrc": text}), target).outputs[0]
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Host_qKernels_qbrighten", given, 32)
@@ -167,7 +167,7 @@ void tell(GpuCall call, string target) {
 
     def shaders(self, call: str, system: str, language: Path | None = None) -> tuple[dict, Path]:
         """The shaders that a program finds in one call, by their target, and the program's package."""
-        package = self.host("\n\t".join(f'tell({call}, "{target}");' for target in ("metal", "spirv", "cuda")))
+        package = self.host("\n\t".join(f'tell({call}, "{target}");' for target in ("metal", "spirv", "ptx")))
         with (package / "Main.btrc").open("a") as file:
             file.write(self.TELL)
         result = build(package, self.store, target=system, **({"language": language} if language else {}))
@@ -175,7 +175,7 @@ void tell(GpuCall call, string target) {
         lines = subprocess.run([result.executable], capture_output=True, text=True, timeout=60).stdout.splitlines()
         found = {}
         for at, line in enumerate(lines):
-            if line.startswith(("metal ", "spirv ", "cuda ")):
+            if line.startswith(("metal ", "spirv ", "ptx ")):
                 target, size = line.split()
                 found[target] = bytes(map(int, lines[at + 1:at + 1 + int(size)]))
         return found, package
@@ -224,20 +224,20 @@ void tell(GpuCall call, string target) {
         return copy
 
     def test_a_program_can_have_the_shaders_of_two_targets(self):
-        """As on Linux, where a program can use CUDA beside Vulkan. CUDA has no pixel shader, so `shade` has none for it."""
-        both = self.language(("spirv", ""), ("cuda", "|0"))
+        """As on Linux, where a program can use CUDA beside Vulkan. PTX has no pixel shader, so `shade` has none for it."""
+        both = self.language(("spirv", ""), ("ptx", "|0"))
         found, _ = self.shaders("Gpu.call(clear, output)", "", both)
-        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "cuda": True})
-        self.assertIn(b"Host_qKernels_qclear", found["cuda"])
+        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "ptx": True})
+        self.assertIn(b"Host_qKernels_qclear", found["ptx"])
         found, _ = self.shaders("Gpu.call(shade, picture, smooth, 1.0)", "", both)
-        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "cuda": False})
+        self.assertEqual({target: bool(data) for target, data in found.items()}, {"metal": False, "spirv": True, "ptx": False})
 
     def test_what_the_other_target_cant_have_is_an_error_where_it_is(self):
         package = self.host("show(Gpu.call(shade, picture, smooth, 1.0));")
-        only = self.language(("cuda", ""))
+        only = self.language(("ptx", ""))
         found = build(package, self.store, language=only).diagnostics
         self.assertEqual([each.partition(" error ")[2] for each in found],
-                         ["E0143: target 'cuda' doesn't support '@gpu'"], found)
+                         ["E0143: target 'ptx' doesn't support '@gpu'"], found)
         self.assertTrue(found[0].startswith("Kernels.btrc:26:1:"), found)
 
 
