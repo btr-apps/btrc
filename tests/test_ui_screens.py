@@ -288,7 +288,8 @@ void main() {
 			Console.print(f"{what}: {session.tree.textOf(percent.handle)} {device.text} {muted.value} {title.value}, {commands.undoCount} steps");
 		};
 		state("at first");
-		for step in [0.7, 0.6, 0.5] {
+		Vector<f64> places = [0.7, 0.6, 0.5];
+		for step in places {
 			host.dispatchSlider(slider.handle, step, false);
 		}
 		state("while dragging");
