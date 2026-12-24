@@ -12,7 +12,6 @@ from test_stdlib_game import _run_game_prog
 
 
 class SweptBoxes(unittest.TestCase):
-    @unittest.expectedFailure  # A move over more than 4,096 tiles goes through every wall.
     def test_a_long_move_ends_at_the_first_wall(self):
         lines = _run_game_prog("""import Library.Game.Math3D;
 import Library.Game.Tilemap;
