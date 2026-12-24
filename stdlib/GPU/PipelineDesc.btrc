@@ -137,7 +137,7 @@ public struct VertexBufferLayoutDesc {
 /// Complete cross-backend render pipeline descriptor supporting MRT color targets, depth-only
 /// passes, stencil state, color write masks, depth bias, MSAA sample counts, flat varyings,
 /// and shader specialization constants.
-public struct RenderPipelineDesc {
+public class RenderPipelineDesc {
 	string nameLabel;
 	string vertEntry;
 	string pixEntry;

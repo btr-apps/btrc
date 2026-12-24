@@ -64,15 +64,20 @@ const i64 WGPU_PUSH_SLOT_ALIGN = 256;
 	return out;
 }
 
+/// Returns true for 32-bit float formats that are not linearly filterable in core WebGPU without `float32-filterable`.
+@inline @realtime bool isWebGpuUnfilterableFloat(GpuFormat fmt) {
+	return fmt == GpuFormat.R32Float || fmt == GpuFormat.RG32Float || fmt == GpuFormat.RGBA32Float;
+}
+
 /// Maps portable `GPU_TEXTURE_USAGE_*` bits to W3C WebGPU `GPUTextureUsage` flags.
-/// Includes `RENDER_ATTACHMENT` on filterable mipmapped 2D/2DArray/Cube color textures so `generateMipmaps` validates cleanly.
+/// Includes `RENDER_ATTACHMENT` on linearly filterable mipmapped 2D/2DArray/Cube color textures so `generateMipmaps` validates cleanly.
 @inline @realtime u32 toWebGpuTextureUsage(u32 usage, GpuFormat format, GpuTextureDimension dimension, i32 sampleCount, i32 mipLevels) {
 	u32 out = WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_TEXTURE_BINDING;
 	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0 && !isDepth(format) && !isSrgbFormat(format) && sampleCount == 1) {
 		out |= WGPU_TEX_STORAGE_BINDING;
 	}
 	bool is2dFamily = dimension == GpuTextureDimension.D2 || dimension == GpuTextureDimension.D2Array || dimension == GpuTextureDimension.Cube;
-	bool autoMipBlit = mipLevels > 1 && is2dFamily && !isDepth(format) && !isInteger(format) && sampleCount == 1;
+	bool autoMipBlit = mipLevels > 1 && is2dFamily && !isDepth(format) && !isInteger(format) && !isWebGpuUnfilterableFloat(format) && sampleCount == 1;
 	if (dimension != GpuTextureDimension.D1 && ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(format) || sampleCount > 1 || autoMipBlit)) {
 		out |= WGPU_TEX_RENDER_ATTACHMENT;
 	}
@@ -272,6 +277,9 @@ class WebGpuFrameResources {
 
 	/// Returns a cached bilinear downsample `GPURenderPipeline` and linear `GPUSampler` for `fmt`.
 	(GPURenderPipeline, GPUSampler) mipBlitState(GPUDevice dev, GpuFormat fmt) {
+		if (isDepth(fmt) || isInteger(fmt) || isWebGpuUnfilterableFloat(fmt)) {
+			throw InvalidArgumentError("WebGPU mipmap blit requires a linearly filterable color format (32-bit float formats require optional float32-filterable)");
+		}
 		GPUSampler? samp = self.mipBlitSampler;
 		if (samp == null) {
 			samp = GPUDevice_createSampler(dev, "clamp-to-edge", "clamp-to-edge", "clamp-to-edge", "linear", "linear", "nearest", 0.0, 32.0, "", 1, "btrc-mip-linear");
@@ -453,8 +461,8 @@ void encodeWebGpuGenerateMipmaps(GPUDevice dev, GPUCommandEncoder enc, WebGpuFra
 	if (tex.mipLevels <= 1) {
 		return;
 	}
-	if (isDepth(tex.format) || isInteger(tex.format) || tex.sampleCount > 1 || (tex.dimension != GpuTextureDimension.D2 && tex.dimension != GpuTextureDimension.D2Array && tex.dimension != GpuTextureDimension.Cube)) {
-		throw InvalidArgumentError("WebGPU generateMipmaps requires a single-sampled filterable 2D/2DArray/Cube color texture");
+	if (isDepth(tex.format) || isInteger(tex.format) || isWebGpuUnfilterableFloat(tex.format) || tex.sampleCount > 1 || (tex.dimension != GpuTextureDimension.D2 && tex.dimension != GpuTextureDimension.D2Array && tex.dimension != GpuTextureDimension.Cube)) {
+		throw InvalidArgumentError("WebGPU generateMipmaps requires a single-sampled linearly filterable 2D/2DArray/Cube color texture");
 	}
 	GPUTexture rawTex = tex.requireTexture("generateMipmaps");
 	string fmtName = webgpuFormatName(tex.format);

@@ -75,6 +75,9 @@ public struct ColorAttachmentDesc {
 		if (textureId <= 0) {
 			throw InvalidArgumentError("ColorAttachmentDesc requires a positive textureId");
 		}
+		if (!Math.isFinite(f64(clearR)) || !Math.isFinite(f64(clearG)) || !Math.isFinite(f64(clearB)) || !Math.isFinite(f64(clearA))) {
+			throw InvalidArgumentError("ColorAttachmentDesc clear color components must be finite");
+		}
 		if (mipLevel < 0 || arrayLayer < 0 || resolveTargetId < 0 || resolveMipLevel < 0 || resolveArrayLayer < 0) {
 			throw InvalidArgumentError("ColorAttachmentDesc mip/layer/resolve indices must be non-negative");
 		}

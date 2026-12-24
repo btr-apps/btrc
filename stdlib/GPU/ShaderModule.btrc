@@ -79,7 +79,7 @@ public struct ShaderSpecConstant {
 }
 
 /// Immutable reflection metadata describing a shader entry point, workgroup size, bindings, and varyings.
-public struct ShaderReflection {
+public class ShaderReflection {
 	string entry;
 	Vector<ShaderBindingInfo> bindingList;
 	Vector<ShaderSpecConstant> specList;
@@ -142,7 +142,7 @@ public struct ShaderReflection {
 
 /// Immutable GPU shader module wrapping target-specific source text, compiler-embedded binary bytes,
 /// or a software-oracle shader reference along with reflection metadata.
-public struct ShaderModule {
+public class ShaderModule {
 	ShaderReflection refl;
 	string? srcText;
 	MemoryRange<u8>? binBytes;
