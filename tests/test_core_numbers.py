@@ -61,6 +61,23 @@ void main() {
 }
 """
 
+# The first argument names a function; the others are the bits of what to give it. `single` takes the root of an f32.
+MATH = """
+i32 main(Vector<string> args) {
+	string name = args[1];
+	for (i64 index = 2; index < args.length; index += 1) {
+		u64 bits = args[index].parseU64() || 0;
+		f64 x = Math.f64FromBits(bits);
+		if (name == "single") {
+			Console.print(u64(Math.f32ToBits(sqrt(Math.f32FromBits(u32(bits))))));
+		} else {
+			Console.print(Math.f64ToBits(name == "Math.sqrt" ? Math.sqrt(x) : sqrt(x)));
+		}
+	}
+	return 0;
+}
+"""
+
 
 class Program:
     """A package of one file, built once."""
@@ -217,6 +234,46 @@ class NumberText(unittest.TestCase):
     def test_text_that_is_no_number(self):
         texts = ["", "-", "+", ".", "e5", "1e", "1e+", "1.2.3", "1,5", "0x10", " 1", "1 ", "--1", "inf", "nan", "1_000"]
         self.assertEqual(self.program.lines(*(f"t{text}" for text in texts)), ["1 1"] * len(texts))
+
+
+class Functions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.program = Program(cls, "Functions", MATH)
+
+    def assert_roots(self, name: str, numbers: list[int], precision: int, lowest: int, infinity: int) -> None:
+        """Every root is the number nearest to the exact one. That is never a middle, so squares decide it."""
+        width = 1 << precision - 1
+
+        def value(raw: int) -> Fraction:
+            stored = raw // width
+            significand = raw if stored == 0 else raw % width + width
+            return significand * Fraction(2) ** (lowest + max(stored, 1) - 1)
+
+        roots = self.program.lines(name, *numbers)
+        for raw, root in zip(numbers, map(int, roots), strict=True):
+            below, above = ((value(root + step) + value(root)) / 2 for step in (-1, 1))
+            self.assertTrue(0 < root < infinity and below ** 2 < value(raw) < above ** 2, f"{name} of bits {raw}: {root}")
+
+    @unittest.expectedFailure  # Today: about one root in four has a wrong last bit.
+    def test_square_roots_are_correctly_rounded(self):
+        source = random.Random(5)
+        doubles = [raw for raw in (source.getrandbits(63) for _ in range(4000)) if raw >> 52 != 2047]
+        doubles += [1, 2, 3, (1 << 52) - 1, 1 << 52, (2047 << 52) - 1, bits(2.0), bits(9.0), bits(1.0) - 1, bits(1.0) + 1]
+        doubles += [source.getrandbits(source.randrange(2, 53)) | 1 for _ in range(500)]
+        for name in ("Math.sqrt", "sqrt"):
+            self.assert_roots(name, doubles, 53, -1074, 2047 << 52)
+        singles = [raw for raw in (source.getrandbits(31) for _ in range(4000)) if raw >> 23 != 255]
+        singles += [1, 2, 3, (1 << 23) - 1, 1 << 23, (255 << 23) - 1]
+        self.assert_roots("single", singles, 24, -149, 255 << 23)
+
+    def test_square_roots_of_zero_infinity_and_negative_numbers(self):
+        nan = 0x7FF8000000000000
+        given = [(0.0, bits(0.0)), (-0.0, bits(-0.0)), (math.inf, bits(math.inf)), (-math.inf, nan), (-1.0, nan),
+                 (-5e-324, nan), (math.nan, nan)]
+        for name in ("Math.sqrt", "sqrt"):
+            for value, expected in given:
+                self.assertEqual(self.program.lines(name, bits(value)), [str(expected)], f"{name}({value})")
 
 
 class Locale(unittest.TestCase):
