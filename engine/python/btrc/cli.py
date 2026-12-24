@@ -21,7 +21,7 @@ Commands:
   build <pkg>       Build a package
   run <pkg>         Build and run a package
   check <pkg>       Type-check a package without C compilation or linking
-  test <pkg>        Run package tests and fenced doc samples
+  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples
@@ -34,6 +34,8 @@ Commands:
 
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str,
             "--profile": str, "--out": str, "--interval": int, "--max-cycles": int}
+
+TEST_SECONDS = 60
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[str], str | None]:
@@ -68,16 +70,13 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     return vals, pos, deps, batches, None
 
 
-def emit_diags(diags: list[str]) -> bool:
-    for d in diags:
-        print(d, file=sys.stderr)
-    return bool(diags)
-
-
-def cmd_check(pkg: str, vals: dict) -> int:
+def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False):
+    """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], vals["--profile"], check_only=True)
-    return 1 if emit_diags(res.diagnostics) else 0
+                vals["--target"], profile or vals["--profile"], check_only=check_only)
+    for d in res.diagnostics:
+        print(d, file=sys.stderr)
+    return res
 
 
 def cmd_fmt(paths: list[str], vals: dict) -> int:
@@ -105,47 +104,44 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
     return 1 if (check_only and dirty) else 0
 
 
-def package_deps(root: Path) -> list[tuple[str, str]]:
-    """Reads declared `dependency` entries and their `@path` folders from `package.btrd`."""
-    pkg_file = root / "package.btrd"
-    if not pkg_file.exists():
-        return []
-    out: list[tuple[str, str]] = []
-    for decl in reader.read(pkg_file, "package.btrd"):
-        if decl.keyword == "dependency" and (ann := decl.annotation("path")) is not None:
-            out.append((decl.name, os.path.realpath(root / ann.text())))
-    return out
+def run_samples(paths: list, vals: dict, deps: dict[str, str | Path]) -> list[dict]:
+    """Runs the doc samples in `paths`, and prints each one that fails."""
+    results = docs.run_samples(paths, vals["--store"], vals["--language"], list(deps.items()), vals["--jobs"])
+    for item in results:
+        if not item["ok"]:
+            print(f"{item['file']}:{item['line']}: doc sample failed: {item['message']}", file=sys.stderr)
+    return results
 
 
-def cmd_test(pkg: str, vals: dict, raw_deps: list[str]) -> int:
+def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> int:
+    """Runs a package's program with `words`, its output shown as it comes, and then its doc samples."""
     root = Path(pkg).resolve()
-    dep_map = dict(package_deps(root))
-    for d in raw_deps:
-        if "=" in d:
-            k, v = d.split("=", 1)
-            dep_map[k] = v
-    res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], vals["--profile"])
-    if emit_diags(res.diagnostics):
+    res = built(root, vals)
+    if res.diagnostics:
         return 1
-    if res.executable is not None:
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            print(proc.stderr or f"executable exited with {proc.returncode}", file=sys.stderr)
-            return proc.returncode
-    results = docs.run_samples([root], vals["--store"], vals["--language"], list(dep_map.items()), vals["--jobs"])
-    failed = [r for r in results if not r["ok"]]
-    for item in failed:
-        print(f"{item['file']}:{item['line']}: doc sample failed: {item['message']}", file=sys.stderr)
-    return 1 if failed else 0
+    file = root / "package.btrd"
+    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "test"})
+    declared = reader.package(file.read_text(), str(file), loaded.meta)
+    uses = {name: root / path for name, path, _ in declared["uses"]}
+    if res.executable is None:
+        uses[declared["name"]] = root
+    else:
+        code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS).returncode
+        if code:
+            print(f"btrc-build: {declared['name']} failed: exit code {code}", file=sys.stderr)
+            return 1
+    results = run_samples([root], vals, uses | deps)
+    if res.executable is None and all(each["mode"] == "ignore" for each in results):
+        print(f"btrc-build: {declared['name']} has nothing to test: no program and no doc samples", file=sys.stderr)
+        return 1
+    return int(not all(each["ok"] for each in results))
 
 
 def cmd_bundle(pkg: str, vals: dict) -> int:
     out_dir = Path(vals["--out"] or os.path.join(pkg, "build", "bundle")).resolve()
     profile = vals["--profile"] or "release"
-    res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], profile)
-    if emit_diags(res.diagnostics):
+    res = built(pkg, vals, profile)
+    if res.diagnostics:
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[dict] = []
@@ -166,9 +162,8 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
 
 def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
     root = Path(pkg).resolve()
-    res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], "debug")
-    if emit_diags(res.diagnostics) or res.executable is None:
+    res = built(root, vals, "debug")
+    if res.diagnostics or res.executable is None:
         return 1
     script = root / "build" / "debug.lldb"
     esc_root = str(root).replace("\\", "\\\\").replace('"', '\\"')
@@ -194,10 +189,7 @@ def cmd_watch(pkg: str, vals: dict) -> int:
         snap = live.snapshot_sources(root, suffix)
         if snap != last:
             last = snap
-            res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                        vals["--target"], vals["--profile"])
-            for d in res.diagnostics:
-                print(d, file=sys.stderr)
+            res = built(root, vals)
             if not res.diagnostics and "--run" in vals["_flags"] and res.executable:
                 subprocess.run([res.executable], timeout=60)
         cycles += 1
@@ -218,19 +210,19 @@ def main(arguments: list[str] | None = None) -> int:
     cmd, rest = pos[0], pos[1:]
     try:
         return dispatch_cmd(cmd, rest, vals, deps, batches, args)
-    except (BuildError, LanguageError, OSError) as exc:
+    except (BuildError, LanguageError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"btrc-build: {exc}", file=sys.stderr)
         return 1
 
 
 def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches: list[str], args: list[str]) -> int:
+    named = dict(d.split("=", 1) for d in deps if "=" in d)
     if cmd in ("build", "run") and len(rest) == 1:
-        res = build(rest[0], vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                    vals["--target"], vals["--profile"])
+        res = built(rest[0], vals)
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        if emit_diags(res.diagnostics):
+        if res.diagnostics:
             return 1
         if cmd == "run":
             if res.executable is None:
@@ -239,21 +231,16 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
             return subprocess.run([res.executable]).returncode
         return 0
     if cmd == "check" and len(rest) == 1:
-        return cmd_check(rest[0], vals)
-    if cmd == "test" and len(rest) == 1:
-        return cmd_test(rest[0], vals, deps)
+        return int(bool(built(rest[0], vals, check_only=True).diagnostics))
+    if cmd == "test" and rest:
+        return cmd_test(rest[0], rest[1:], vals, named)
     if cmd == "fmt" and rest:
         return cmd_fmt(rest, vals)
     if cmd == "docs" and rest:
         docs.write_docs(rest, vals["--out"] or "docs", vals["--language"])
         return 0
     if cmd == "docs-test" and rest:
-        dep_pairs = [(d.split("=", 1)[0], d.split("=", 1)[1]) for d in deps if "=" in d]
-        results = docs.run_samples(rest, vals["--store"], vals["--language"], dep_pairs, vals["--jobs"])
-        failed = [r for r in results if not r["ok"]]
-        for item in failed:
-            print(f"{item['file']}:{item['line']}: {item['message']}", file=sys.stderr)
-        return 1 if failed else 0
+        return int(not all(each["ok"] for each in run_samples(rest, vals, named)))
     if cmd == "lsp" and len(rest) == 1:
         ws = ide.IdeWorkspace(rest[0], vals["--store"], vals["--language"], vals["--target"])
         try:

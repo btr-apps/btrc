@@ -160,8 +160,8 @@ public class TestSummary {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Whether zero test cases failed.
-	@inline @realtime public bool allPassed { get => self.failedCountVal == 0; }
+	/// Whether at least one test case ran and none failed. A filter that matches nothing hasn't passed.
+	@inline @realtime public bool allPassed { get => self.failedCountVal == 0 && self.passedCountVal > 0; }
 
 	/// Cumulative execution time in nanoseconds across all test cases.
 	@inline @realtime @range(min = 0) public i64 totalDurationNanos { get {
@@ -183,7 +183,7 @@ public class TestSummary {
 		obj["passed"] = JSONValue.Int(self.passedCountVal);
 		obj["failed"] = JSONValue.Int(self.failedCountVal);
 		obj["skipped"] = JSONValue.Int(self.skippedCountVal);
-		obj["all_passed"] = JSONValue.Bool(self.failedCountVal == 0);
+		obj["all_passed"] = JSONValue.Bool(self.allPassed);
 		obj["total_duration_ns"] = JSONValue.Int(self.totalDurationNsVal);
 		obj["results"] = JSONValue.Array(arr);
 		return JSONValue.Object(obj);
@@ -212,6 +212,9 @@ public class TestSummary {
 		}
 		string totalDur = Duration.fromNanos(self.totalDurationNsVal).toString();
 		sb.append(f"Summary: {self.passedCountVal} passed, {self.failedCountVal} failed, {self.skippedCountVal} skipped ({self.items.length} total in {totalDur})");
+		if (self.passedCountVal + self.failedCountVal == 0) {
+			sb.append(": no test ran");
+		}
 		return sb.toString();
 	}
 }

@@ -6,16 +6,20 @@ From the repository root:
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import cli  # noqa: E402
 from btrc.build import build  # noqa: E402
 
 CORE = ("Library.Core", "Library.System", "Library.Testing")
@@ -56,7 +60,7 @@ i32 main(Vector<string> args) {
 	TestSuite suite = TestSuite("Sums")
 		.add("adds", () => { Expect.equal(i64(1) + 1, 2); })
 		.add("subtracts", () => { Expect.equal(i64(3) - 1, 1); });
-	TestSummary summary = TestRunner().addSuite(suite).runAll(args.isEmpty ? "" : args[0]);
+	TestSummary summary = TestRunner().addSuite(suite).runAll(args.length > 1 ? args[1] : "");
 	Console.print(summary.toHumanSummary());
 	return summary.allPassed ? 0 : 1;
 }
@@ -68,22 +72,29 @@ i32 main(Vector<string> args) {
                              env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
         return ran.returncode, ran.stdout + ran.stderr
 
-    @unittest.expectedFailure  # Today: AttributeError, 'Declaration' object has no attribute 'annotation'.
     def test_a_package_with_dependencies_and_doc_samples(self):
-        self.package("Greeter", {"Greeter.btrc": 'public string greet(string name) {\n\treturn f"hello {name}";\n}\n'}, ())
-        sample = "/// A sample:\n///\n/// ```btrc\n/// import {0};\n/// Console.print({1});\n/// // expect: {2}\n/// ```\n"
-        polite = self.package("Polite", {"Polite.btrc": "import Greeter.Greeter;\n" + sample.format(
-            "Polite.Polite", 'politely("Ada")', "hello Ada, please") + 'public string politely(string name) {\n'
-            '\treturn greet(name) + ", please";\n}\n' + sample.format(
-            "Greeter.Greeter", 'greet("Ada")', "hello Ada") + "public i32 one() {\n\treturn 1;\n}\n"}, ("../Greeter",))
+        self.package("Greeter", {"Greeter.btrc": 'public string greet(string name) {\n\treturn f"hello {name}";\n}\n'},
+                     ("Library.Core",))
+        text = """import Greeter.Greeter;
+
+/// ```btrc
+/// import Polite.Polite;
+///
+/// void main() {
+/// 	Console.print(politely("Ada")); // => hello Ada, please
+/// }
+/// ```
+public string politely(string name) {
+	return greet(name) + ", please";
+}
+"""
+        polite = self.package("Polite", {"Polite.btrc": text}, ("Library.Core", "../Greeter"))
         self.assertEqual(self.command(polite), (0, ""))
-        text = (polite / "Polite.btrc").read_text()
-        (polite / "Polite.btrc").write_text(text.replace("hello Ada, please", "goodbye"))
+        (polite / "Polite.btrc").write_text(text.replace('", please"', '"!"'))
         code, output = self.command(polite)
         self.assertEqual(code, 1)
-        self.assertIn("Polite.btrc:4: doc sample failed", output)
+        self.assertRegex(output, r"Polite\.btrc:\d+: doc sample failed: .*expected=\['hello Ada, please'\] got=\['hello Ada!'\]")
 
-    @unittest.expectedFailure  # Today: AttributeError here too; without it, only `executable exited with 1`.
     def test_a_failing_test_is_named(self):
         code, output = self.command(self.package("Sums", {"Program.btrc": self.SUITE}))
         self.assertEqual(code, 1)
@@ -91,7 +102,6 @@ i32 main(Vector<string> args) {
         self.assertIn("[FAIL] Sums.subtracts", output)
         self.assertIn("exit code 1", output)
 
-    @unittest.expectedFailure  # Today: the command takes no filter, and `allPassed` is true when no test ran.
     def test_a_filter_that_matches_nothing_fails(self):
         sums = self.package("Sums", {"Program.btrc": self.SUITE})
         self.assertEqual(self.command(sums, "adds")[0], 0)
@@ -99,7 +109,13 @@ i32 main(Vector<string> args) {
         self.assertEqual(code, 1)
         self.assertIn("no test ran", output)
 
-    @unittest.expectedFailure  # Today: exits with 0 and says nothing.
+    def test_a_program_that_does_not_end_is_stopped(self):
+        text = "import Library.System.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
+        package, errors = self.package("Endless", {"Program.btrc": text}), io.StringIO()
+        with mock.patch.object(cli, "TEST_SECONDS", 1), redirect_stderr(errors):
+            self.assertEqual(cli.main(["test", str(package), "--store", str(self.store)]), 1)
+        self.assertIn("timed out after 1 seconds", errors.getvalue())
+
     def test_a_package_with_nothing_to_test_fails(self):
         code, output = self.command(self.package("Silent", {"Silent.btrc": "public i32 one() {\n\treturn 1;\n}\n"}, ()))
         self.assertEqual(code, 1)
