@@ -279,7 +279,11 @@ class CallsWithCallbacks(Interop):
 LISTENED = (
     "#include <stddef.h>\n#include <stdint.h>\n#define OBJECT_VERSION 3\nstruct names { const char *first; };\n"
     "struct object_events {\n    uint32_t version;\n    void (*added)(void *data, uint32_t id, const struct names *names);\n"
-    "    void (*removed)(void *data, uint32_t id);\n    int32_t (*count)(void *data), size;\n};\n"
+    "    void (*removed)(void *data, uint32_t id);\n    int32_t (*count)(void *data), size;\n    const struct names *names;\n};\n"
+    '#define OBJECT_NAME "object"\n#define OBJECT_LOWEST (-1)\nextern const int32_t object_size;\n'
+    "struct other_events {\n    void (*tiny)(void *data, int8_t at);\n    void (*many)(void *data, ...);\n"
+    "    void (*both[2])(void *data);\n    void (**far)(void *data);\n};\n"
+    "static inline void other_watch(const struct other_events *events, void *data) { (void)events; (void)data; }\n"
     "typedef struct { const struct object_events *events; void *data; } hook;\nstatic hook hooks[2];\n"
     "static inline int32_t object_listen(int32_t at, const void *events, void *data) {\n"
     "    hooks[at] = (hook){ events, data };\n    return (int32_t)hooks[at].events->version;\n}\n"
@@ -303,10 +307,11 @@ class CallbacksInRecords(Interop):
         '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
         '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
         'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
-        'values = { version = "OBJECT_VERSION", size = 8 }\n'
+        'values = { version = "OBJECT_VERSION", size = 8, removed = "null", count = "null" }\n'
         '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
         '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
-        '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n')
+        '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n'
+        'values = { added = "null", count = "null" }\n')
 
     def test_each_listener_gets_its_own_callback(self):
         program = (
@@ -325,21 +330,43 @@ class CallbacksInRecords(Interop):
         for old, new, message in (
                 ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
                 ("events.added", "events.version", "'version' of 'struct object_events' is no function"),
-                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, u32), not "
-                                                   "(void *, u32, const struct names *)"),
-                ("events.removed", "events.count", "'count' of 'struct object_events' gives i32, not void"),
+                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, unsigned), not "
+                                                   "(void *, unsigned, const struct names *)"),
+                ("events.removed", "events.count", "'count' of 'struct object_events' gives int, not void"),
                 ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
-                ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no constant"),
-                ("size = 8", "removed = 8", "'removed' of 'struct object_events' is no number"),
-                ('fn = "events.removed"', 'fn = "events.removed"\nvalues = 8', "'values' are for the other fields"),
-                ('fn = "events.removed"', 'fn = "events"\nvalues = { size = 8 }', "'values' are for the other fields"),
-                (', c-type = "unsigned int"', "", "takes (void *, u32, const struct names *), not (void *, "),
+                ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no whole number that"),
+                ("size = 8", 'size = "OBJECT_NAME"', "'OBJECT_NAME' is no whole number that"),
+                ("size = 8", 'size = "object_size"', "'object_size' is no whole number that"),
+                ("size = 8", "size = 5000000000", "5000000000 doesn't fit in 'size' of 'struct object_events'"),
+                ('"OBJECT_VERSION"', '"OBJECT_LOWEST"', "OBJECT_LOWEST doesn't fit in 'version'"),
+                ("size = 8", "names = 8", "'names' of 'struct object_events' is no number"),
+                ('removed = "null", count = "null"', 'removed = 8', "'values' has to say removed = \"null\", count = \"null\""),
+                ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
+                ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
+                ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
+                (', c-type = "unsigned int"', "", "takes (void *, unsigned, const struct names *), not (void *, "),
                 ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
                 ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
                 ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
             with self.subTest(new=new):
                 self.assertIn(old, self.BOTH)
                 self.refuses(message, self.BOTH.replace(old, new), LISTENED)
+
+    def test_a_function_that_c_would_not_accept_is_refused(self):
+        """Two types that btrc has one name for, such as `char` and `signed char`, are two types in C."""
+        manifest = (
+            '[[native.bindings.callbacks]]\nname = "Tiny"\nc-result = "void"\nparams = [\n'
+            '    { name = "data", c-type = "void *", role = "context" }, { name = "at", c-type = "signed char" }]\n'
+            '[[native.bindings.callbacks.calls]]\nsymbol = "other_watch"\nctx = "data"\nfn = "events.tiny"\n'
+            'values = { many = "null", both = "null" }\n')
+        self.assertEqual([], self.package(manifest, LISTENED, "void main() {\n}\n").diagnostics)
+        for old, new, message in (
+                ("signed char", "char", "takes (void *, signed char), not (void *, char)"),
+                ("events.tiny", "events.many", "'many' of 'struct other_events' takes any number of arguments"),
+                ("events.tiny", "events.both", "'both' of 'struct other_events' is no function"),
+                ("events.tiny", "events.far", "'far' of 'struct other_events' is no function")):
+            with self.subTest(new=new):
+                self.refuses(message, manifest.replace(old, new), LISTENED)
 
     def test_a_listener_of_pipewire(self):
         if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
@@ -354,7 +381,7 @@ class CallbacksInRecords(Interop):
             '    { name = "props", c-type = "const struct spa_dict *", role = "view", view = "ForeignReadView" }]\n'
             '[[native.bindings.callbacks.calls]]\nname = "listen"\nsymbol = "announce"\nctx = "data"\n'
             'fn = "events.global"\nfn-c-type = "struct pw_registry_events"\n'
-            'values = { version = "PW_VERSION_REGISTRY_EVENTS" }\n',
+            'values = { version = "PW_VERSION_REGISTRY_EVENTS", global_remove = "null" }\n',
             "#include <pipewire/pipewire.h>\nstatic inline void announce(const void *events, void *data) {\n"
             "    const struct pw_registry_events *each = events;\n"
             "    if (!each->global_remove) each->global(data, 7, 0, PW_TYPE_INTERFACE_Node, 3, NULL);\n}\n",
@@ -652,6 +679,16 @@ class WhatTheCompilerSees(Interop):
             'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
             'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
+    def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
+        """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
+        other = self.folder / "other"
+        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ "$@"\n')
+        other.chmod(0o755)
+        program = "void main() {\n\tConsole.print(one());\n}\n"
+        with mock.patch.dict(os.environ, BTRC_CC=str(other)):
+            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program).diagnostics)
+        self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
+
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
         posix = conventions.load_conventions(language)["posix"]
@@ -678,16 +715,6 @@ class LeftOut(Interop):
         "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
         "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
         "__attribute__((nonnull)) int each(int *a);\n")
-
-    def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
-        """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
-        other = self.folder / "other"
-        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ "$@"\n')
-        other.chmod(0o755)
-        program = "void main() {\n\tConsole.print(one());\n}\n"
-        with mock.patch.dict(os.environ, BTRC_CC=str(other)):
-            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program).diagnostics)
-        self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
 
     @staticmethod
     def leave_out(symbol: str, *names: str) -> str:

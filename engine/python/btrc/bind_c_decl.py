@@ -290,14 +290,16 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
         if lp > 0 and lp + 1 < len(cl) and (cl[lp + 1] == "*" or cl[lp + 1] in reader.s_block):
             if (rp1 := matched_close(cl, lp, "(", ")")) > 0:
                 if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
-                    pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
+                    inner = [tok for tok in cl[lp + 2:rp1 - 1] if tok not in s_qual]
+                    pname = next(filter(str.isidentifier, inner), "")
                     rp2 = (matched_close(cl, rp1, "(", ")") - 1
                            if rp1 < len(cl) and cl[rp1] == "(" else rp1)
                     fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
                                   if rp2 > rp1 else ([], False))
                     fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"],
-                                      in_nonnull_region=assume_nonnull)
+                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=None if "*" in inner else fn,
+                                      nullable=meta["nullable"], in_nonnull_region=assume_nonnull,
+                                      array_len=0 if "[" in inner else None)
                     params.append(RawParam(pname, tref))
                     continue
                 if rp1 == len(cl):

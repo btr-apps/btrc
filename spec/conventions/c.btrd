@@ -16,6 +16,13 @@ syntax enum_kw;
 syntax qualifiers;
 @syntax("restrict", "__restrict", "__restrict__", "register")
 syntax ptr_drop_qual;
+// What the name of a type says without: `signed long int` is `long`. A `signed char` is another type than `char`.
+@syntax("\\bsigned (?!char\\b)|(?<=ed|ng|rt) int\\b")
+syntax implied;
+// `__attribute__((mode(word)))` gives a type another width. A rule of kind `mode` says which type that is, and
+// without one the type can't be bound.
+@syntax("mode", "__mode__")
+syntax attribute_mode;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "_Noreturn")
 syntax storage;
 @syntax("__attribute__", "__asm", "__asm__", "__declspec", "_Alignas", "alignas",
