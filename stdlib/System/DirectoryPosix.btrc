@@ -3,7 +3,10 @@
 import Interop.Posix.FileSystem;
 import Interop.Posix.Process;
 import Interop.Posix.RawStat;
+import Library.System.CurrentTarget;
 import Library.System.Error;
+import Library.System.HostEnvBackend;
+import Library.System.PlatformTable;
 
 Vector<string> platformListDirectory(string path) {
 	try {
@@ -43,6 +46,19 @@ void platformSetCurrentDirectory(string path) {
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
+}
+
+string platformTempDirectory() {
+	for name in ["TMPDIR", "TEMP", "TMP"] {
+		string? given = lookupHostEnv(name);
+		if (given != null && !given.isEmpty) {
+			return given;
+		}
+	}
+	if (currentTargetOs() == TargetOs.Android) {
+		throw SystemError(SystemErrorKind.NotFound, 0, "Directory.tempDir", "", "Android has no folder for the temporary files of every program: set TMPDIR to the app's cache folder");
+	}
+	return "/tmp";
 }
 
 i64 platformFreeBytes(string path) {

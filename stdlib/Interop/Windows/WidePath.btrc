@@ -29,6 +29,17 @@ public string systemDirectory() {
 	return wideToUtf8(room);
 }
 
+/// The folder for temporary files, which `TMP`, `TEMP` or `USERPROFILE` names. It ends with `\`.
+public string temporaryDirectory() {
+	MemoryRange<u16> room = MemoryRange.allocate<u16>(PLAIN_PATH_LIMIT);
+	i64 needed = i64(GetTempPathW(room));
+	if (needed > room.length) {
+		room = MemoryRange.allocate<u16>(needed);
+		GetTempPathW(room);
+	}
+	return wideToUtf8(room);
+}
+
 /// `path` for a Windows call, with `\` between the names. A path that is too long for the plain form, also when only the current
 /// folder in front of it makes it so, becomes a full one in the form that has no limit: `\\?\C:\...` or `\\?\UNC\server\...`.
 /// Windows takes that form literally, so a path that comes in it stays as it is.

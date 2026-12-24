@@ -114,6 +114,10 @@ string platformCurrentDirectory() {
 	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetCurrentDirectoryW", "", "current directory path exceeds limit");
 }
 
+string platformTempDirectory() {
+	return temporaryDirectory();
+}
+
 /// Changes the current working directory via `SetCurrentDirectoryW`.
 void platformSetCurrentDirectory(string path) {
 	try {

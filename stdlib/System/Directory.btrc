@@ -1,14 +1,11 @@
 //! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
 
 import Library.System.Clock;
-import Library.System.CurrentTarget;
 import Library.System.DirectoryBackend;
-import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FolderBackend;
 import Library.System.Path;
-import Library.System.PlatformTable;
 
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
@@ -132,15 +129,11 @@ public class Directory {
 		return platformFreeBytes(path);
 	}
 
-	/// Returns the system temporary directory path, without a separator at the end.
+	/// The folder for temporary files, without a separator at the end: what `TMPDIR`, `TEMP` or `TMP` names, or else `/tmp`, and
+	/// on Windows what `GetTempPathW` says. Android has no such folder for every program, so without one of the variables it throws:
+	/// an app sets `TMPDIR` to its own cache folder, `Context.getCacheDir()`.
 	public static string tempDir() {
-		for name in ["TMPDIR", "TEMP", "TMP"] {
-			string? given = Env.get(name);
-			if (given != null && !given.isEmpty) {
-				return Path.trimTrailingSeps(given, hostPathStyle());
-			}
-		}
-		return currentTargetOs() == TargetOs.Windows ? "C:\\Windows\\Temp" : "/tmp";
+		return Path.trimTrailingSeps(platformTempDirectory(), hostPathStyle());
 	}
 
 	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.

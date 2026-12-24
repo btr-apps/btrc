@@ -18,6 +18,10 @@ string platformCurrentDirectory() {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.current", "", "host directories are not supported on WebAssembly");
 }
 
+string platformTempDirectory() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.tempDir", "", "host directories are not supported on WebAssembly");
+}
+
 void platformSetCurrentDirectory(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.setCurrent", path, "host directories are not supported on WebAssembly");
 }

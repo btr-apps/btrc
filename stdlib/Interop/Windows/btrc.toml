@@ -108,7 +108,7 @@ os = ["windows"]
 conventions = "win_path"
 conventions-file = "win_path.btrd"
 sdk-header = ["windows.h"]
-symbols = ["GetFullPathNameW", "GetSystemDirectoryW"]
+symbols = ["GetFullPathNameW", "GetSystemDirectoryW", "GetTempPathW"]
 
 [native.bindings.overrides.GetFullPathNameW.parameters]
 arg0 = "wide_text"
@@ -116,6 +116,8 @@ arg2 = "buffer:arg1"
 arg3 = "nullable"
 [native.bindings.overrides.GetSystemDirectoryW.parameters]
 arg0 = "buffer:arg1"
+[native.bindings.overrides.GetTempPathW.parameters]
+arg1 = "buffer:arg0"
 
 [[platform.modules]]
 os = ["windows"]
