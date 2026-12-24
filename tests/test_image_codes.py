@@ -97,10 +97,11 @@ class TestMediaCodes(unittest.TestCase):
         self.assertEqual(lines, [f"{what} true" for what, _ in checks])
 
     def test_each_matrix_follows_from_the_primaries(self):
-        self.assertEqual(set(_values("ColorTables.btrc", "ColorSpace")), set(SPACES))
-        body = "".join(f"\tshow(Color.matrixToXyzD65(ColorSpace.{v}));\n\tshow(Color.matrixFromXyzD65(ColorSpace.{v}));\n"
+        names = re.findall(r"public static const ColorSpace (\w+) =", (IMAGE / "ColorSpace.btrc").read_text())
+        self.assertEqual(set(names), set(SPACES))
+        body = "".join(f"\tshow(ColorSpace.{v}.gamut.toXyz);\n\tshow(ColorSpace.{v}.gamut.fromXyz);\n"
                        for v in SPACES)
-        lines = self._run(f"""import Library.Image.{{Color, ColorTables}};
+        lines = self._run(f"""import Library.Image.ColorSpace;
 
 /// Row by row. `m[c]` is a column.
 void show(f32x3x3 m) {{

@@ -1,8 +1,7 @@
 //! Menu: declarative `MenuItemSpec`, `Menu`, `MenuBar`, and `ContextMenu` backed on macOS by real
-//! `NSMenu` + `NSMenuItem` + `BtrcUiMenuTarget` dispatching straight into `CommandDispatcher`.
+//! `NSMenu` + `NSMenuItem` + `BtrcUiMenuTarget` dispatching straight into `Commands`.
 
-import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
+import Library.Commands.Commands;
 import Library.UI.Services.PlatformServices;
 
 /// Declarative menu item specification supporting commands, shortcuts, checkmarks, separators, and submenus.
@@ -59,10 +58,10 @@ class MenuChildNode {
 	}
 }
 
-/// Owned native or portable menu (`@closes`) dispatching item actions into `CommandDispatcher`.
+/// Owned native or portable menu (`@closes`) dispatching item actions into `Commands`.
 public class Menu {
 	private PlatformMenuPeer peer;
-	private CommandDispatcher? dispatcher;
+	private Commands? dispatcher;
 	private Function<void(string)>? customHandler;
 	private MenuChildNode? submenus = null;
 	/// How many times the items were set.
@@ -70,17 +69,17 @@ public class Menu {
 	private bool closedFlag = false;
 
 	/// Creates a menu titled `title` populated with `items`, dispatching selected ids to `commands` or `onSelect`.
-	public Menu(string title, Vector<MenuItemSpec> items, CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+	public Menu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
 		self.dispatcher = commands;
 		self.customHandler = onSelect;
-		CommandDispatcher? cmdRef = commands;
+		Commands? cmdRef = commands;
 		Function<void(string)>? cbRef = onSelect;
 		self.peer = PlatformMenuPeer(title, (string itemId) => {
 			if (cbRef != null) {
 				cbRef(itemId);
 			}
 			if (cmdRef != null && !itemId.isEmpty) {
-				cmdRef.execute(itemId, JSONValue.Object(Map<string, JSONValue>()));
+				cmdRef.execute(itemId);
 			}
 		});
 		self.setItems(items);
@@ -185,7 +184,7 @@ public class MenuBar {
 	private bool closedFlag = false;
 
 	/// Creates an application `MenuBar` bound optionally to `commands` or `onSelect`.
-	public MenuBar(CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+	public MenuBar(Commands? commands = null, Function<void(string)>? onSelect = null) {
 		Vector<MenuItemSpec> specs = Vector<MenuItemSpec>();
 		self.topSpecs = specs;
 		self.rootMenu = Menu("MainMenu", specs, commands, onSelect);
@@ -237,12 +236,12 @@ public class MenuBar {
 	}
 }
 
-/// Contextual popup menu (`@closes`) backed by `NSMenu` on macOS and dispatching into `CommandDispatcher`.
+/// Contextual popup menu (`@closes`) backed by `NSMenu` on macOS and dispatching into `Commands`.
 public class ContextMenu {
 	private Menu backing;
 	private bool closedFlag = false;
 
-	public ContextMenu(string title, Vector<MenuItemSpec> items, CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+	public ContextMenu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
 		self.backing = Menu(title, items, commands, onSelect);
 	}
 

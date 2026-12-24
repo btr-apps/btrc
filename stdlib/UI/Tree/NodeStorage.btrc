@@ -7,6 +7,8 @@ import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -131,6 +133,10 @@ class NodeStorage {
 	Vector<string> placeholders;
 	Vector<string> ariaLabels;
 	Map<i64, RgbaFrame> images;
+	/// How the picture of an image fills it, where that isn't `Fit`.
+	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
+	/// The shapes of the canvases that an app draws.
+	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
@@ -386,6 +392,8 @@ class NodeStorage {
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
 		self.images.remove(s);
+		self.imageFits.remove(s);
+		self.drawings.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -417,6 +425,8 @@ class NodeStorage {
 		self.ariaLabels[s] = "";
 		self.gridConfigs[s] = null;
 		self.images.remove(s);
+		self.imageFits.remove(s);
+		self.drawings.remove(s);
 		self.optionLists[s] = null;
 	}
 }
