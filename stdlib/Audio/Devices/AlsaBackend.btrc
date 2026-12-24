@@ -312,6 +312,10 @@ class AlsaStream extends DeviceStream {
 		self.pump = pump;
 	}
 
+	~AlsaStream() {
+		self.dispose();
+	}
+
 	override bool deviceIsLost() {
 		return self.pump.isBroken.get(MemoryOrder.Acquire);
 	}
@@ -343,9 +347,14 @@ class AlsaStream extends DeviceStream {
 		self.joinWorker();
 	}
 
-	@closes @noThrow public override void close() {
+	/// The worker holds the cards until it ends.
+	@noThrow private void dispose() {
 		self.joinWorker();
 		self.pump.closeDevices();
+	}
+
+	@closes @noThrow public override void close() {
+		self.dispose();
 	}
 }
 
