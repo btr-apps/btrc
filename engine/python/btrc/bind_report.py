@@ -24,8 +24,8 @@ C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 OV_VALUES = {
     "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
-                         "wsa", "nullWin", "invalidWin"}),
-    "result": frozenset({"retained", "borrowed", "owned", "text", "copy"}),
+                         "wsa", "nullWin", "invalidWin", "invalidErrno", "endErrno"}),
+    "result": frozenset({"retained", "borrowed", "owned", "text", "copy", "str_array"}),
     "thread": frozenset({"", "ui", "worker"}),
 }
 PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",

@@ -235,7 +235,7 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
-        non_c = ("nullErrno", "nullWin", "invalidWin", "jniException", "errno", "wsa")
+        non_c = ("nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa")
         res_ts = {fn.result.base, fn.result.raw}
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
                      and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")
@@ -291,7 +291,8 @@ def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw
                         signed_types: frozenset[str], int_types: frozenset[str]) -> bool:
     """True when `chk` is incompatible with the function's kind and classified result type."""
     return bool(
-        (chk in ("nullErrno", "nullWin", "invalidWin") and raw_res != raw_ptr)
+        (chk in ("nullErrno", "nullWin", "invalidWin", "invalidErrno") and raw_res != raw_ptr)
+        or (chk == "endErrno" and raw_res != raw_ptr and (ret_role != "scalar" or raw_res not in signed_types))
         or (chk == "jniException" and fn_kind != "jvm_fn")
         or (chk == "wsa" and not ((ret_role == "scalar" and raw_res in signed_types)
                                   or (ret_role == "handle" and raw_res in int_types)))

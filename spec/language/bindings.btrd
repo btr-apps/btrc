@@ -111,6 +111,10 @@ T externConst<T>(String symbol, Type<T> type);
 @extern @irreducible("@externErrno")
 i32 externErrno();
 
+/// Sets the calling thread's POSIX `errno` to 0, so that a call that reports an error only there can be told apart.
+@extern @irreducible("@externClearErrno;")
+Statement externClearErrno();
+
 /// Reads the calling thread's Windows last-error code.
 @extern @irreducible("@externWinError")
 i32 externWinError();
@@ -548,7 +552,7 @@ surface handle;
 	guardBlock = "\ttry {{\n{body}\n\t}} catch (IError e_prep) {{\n{closes}\n\t\tthrow e_prep;\n\t}}",
 	callVoid = "\t{raw_name}({args});",
 	callAssign = "\t{raw_result} raw_res = {raw_name}({args});",
-	statusKinds = "errno,nonZero,negative,winBool,nullErrno,wsa,nullWin,invalidWin,jniException",
+	statusKinds = "errno,nonZero,negative,winBool,nullErrno,wsa,nullWin,invalidWin,invalidErrno,endErrno,jniException",
 	status_errno = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_nonZero = "\tif (raw_res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
 	status_negative = "\tif (raw_res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
@@ -557,6 +561,11 @@ surface handle;
 	status_invalidWin = "\tif (@externIsInvalidHandle(raw_res)) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_wsa = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externWsaError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	status_nullErrno = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	status_invalidErrno = "\tif (@externIsInvalidHandle(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	nullRes = "@externIsNull(raw_res)",
+	failRes = "raw_res == {fail_val}",
+	status_endErrno = "\tif ({failed}) {{\n\t\ti32 err_code = @externErrno;\n\t\tif (err_code != 0) {{\n\t\t\tthrow PlatformError(\"{op}\", err_code);\n\t\t}}\n\t}}",
+	clearErrno = "\t@externClearErrno;",
 	status_jniException = "\tif (@externJniCheckException) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	retainStmt = "\t{retain_fn}({expr});",
 	wrapHandle = "{type}({expr})",
@@ -566,7 +575,8 @@ surface handle;
 	condNonZero = "{expr} != 0",
 	retainInd = "\t\t{retain_fn}({expr});\n",
 	callExpr = "{name}({args})",
-	wrapCopy = "\ti64 res_len = i64({length});\n\tif (@externIsNull(raw_res) && res_len > 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tMemoryRange<u8> res_out = MemoryRange.allocate<u8>(res_len > 0 ? res_len : 0);\n\t@externCopyBytesAt(@externRangeStart(res_out), raw_res, 0, res_len);",
+	wrapStrArray = "\tVector<string> res_out = Vector<string>();\n\tAddress<u8> str_out = @externHandleArrayGet(\"char *\", Address<u8>, raw_res, 0);\n\twhile (!@externIsNull(str_out)) {\n\t\ti64 str_len = @externStrLen(str_out);\n\t\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t\t@externCopyBytes(@externRangeStart(str_buf), str_out, str_len);\n\t\tres_out.push(string.fromBytes(str_buf, str_len));\n\t\tstr_out = @externHandleArrayGet(\"char *\", Address<u8>, raw_res, res_out.length);\n\t}",
+	wrapCopy = "\ti64 str_len = i64({length});\n\tif (@externIsNull(raw_res) && str_len > 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tMemoryRange<u8> res_out = MemoryRange.allocate<u8>(str_len > 0 ? str_len : 0);\n\t@externCopyBytesAt(@externRangeStart(res_out), raw_res, 0, str_len);",
 	wrapText = "\ti64 {out}_len = @externStrLen({expr});\n\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\tstring {out} = string.fromBytes({out}_buf, {out}_len);",
 	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}}",
 	attrUi = "@ui ",
@@ -614,6 +624,7 @@ surface wrapper;
 	optCstr = "public string? {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\tif (@externIsNull(raw_s)) {{\n\t\treturn null;\n\t}}\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
 	handle = "public {type} {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n{retain}\treturn {type}(raw_c);\n}}",
 	optHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif ({null_cond}) {{\n\t\treturn null;\n\t}}\n{retain}\treturn {type}(raw_c);\n}}",
+	strArray = "public {type} {name}() {{\n\tAddress<u8> raw_res = @externConst(\"{symbol}\", Address<u8>);\n{copy}\n\treturn res_out;\n}}",
 	nullPtr = "@externIsNull(raw_c)",
 	nullScalar = "raw_c == 0",
 	constRetain = "\t{retain_fn}(raw_c);\n")

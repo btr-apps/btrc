@@ -5,9 +5,10 @@
 convention posix;
 
 // LP64 and Darwin UNIX03 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
-@syntax("__LP64__", "_LP64", "__DARWIN_UNIX03")
+// glibc and Bionic set `__USE_GNU` for `_GNU_SOURCE`, which the Linux and Android targets compile with.
+@syntax("__LP64__", "_LP64", "__DARWIN_UNIX03", "__USE_GNU")
 syntax pp_true;
-@syntax("__LLP64__", "_WIN32", "_WIN64", "__USE_GNU", "__fortify_function", "__BIONIC_FORTIFY")
+@syntax("__LLP64__", "_WIN32", "_WIN64", "__fortify_function", "__BIONIC_FORTIFY")
 syntax pp_false;
 
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
@@ -30,6 +31,10 @@ syntax ignored;
 @syntax("__IOS_PROHIBITED", "__TVOS_PROHIBITED", "__WATCHOS_PROHIBITED", "__WATCHOS_UNAVAILABLE",
 	"__TVOS_UNAVAILABLE", "__SWIFT_UNAVAILABLE", "__THROW", "__wur", "__CLOCK_AVAILABILITY",
 	"__nodiscard", "__BIONIC_COMPLICATED_NULLNESS",
+	"__STDIO_INLINE", "__extern_inline", "__extern_always_inline", "__always_inline",
+	"__BIONIC_STDLIB_INLINE", "__BIONIC_STRINGS_INLINE", "__BIONIC_SWAB_INLINE", "__BIONIC_TERMIOS_INLINE",
+	"__BIONIC_TERMIOS_WINSIZE_INLINE", "__BIONIC_THREADS_INLINE", "__BIONIC_CTYPE_INLINE",
+	"__BIONIC_GET_DEVICE_API_LEVEL_INLINE",
 	"_LIBC_SINGLE", "_LIBC_UNSAFE_INDEXABLE", "_LIBC_CSTR", "_LIBC_NULL_TERMINATED",
 	"_LIBC_COUNT__PATH_MAX", "_LIBC_COUNT__L_CTERMID", "_LIBC_COUNT__MB_LEN_MAX",
 	"AVAILABLE_MAC_OS_X_VERSION_10_0_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_1_AND_LATER",

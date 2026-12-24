@@ -369,15 +369,15 @@ def classify_callback_fn(cls, pname: str, c_type: str, cbn: str, sym_key: str, i
 
 
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
-    """Validates and classifies a `result = "view:<ViewName>"` or `result = "copy"` override."""
-    vn, raw_ptr, byte = ov_res[5:], cls._mp("rawPtr"), cls._mp("rawByte")
-    copy = ov_res == "copy"
-    if rref.pointers != 1 or rref.array_len is not None or (
-            cls._buf_elem(rref) not in cls.byte_types if copy
+    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts."""
+    vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
+    if rref.pointers != 1 + texts or rref.array_len is not None or (
+            cls._buf_elem(rref) not in cls.byte_types if not vn or texts
             else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)):
         raise cls._err(f"result override '{ov_res}' is incompatible with '{sym_key}'")
-    if copy:
-        return ov_res, "", raw_ptr, cls._mp("rangeType").format(elem=byte), "manifest"
+    if texts or not vn:
+        return ov_res, "", raw_ptr, (cls._mp("vecType").format(elem=cls._mp("textType")) if texts else
+                                     cls._mp("rangeType").format(elem=cls._mp("rawByte"))), "manifest"
     cls.used_views.add(vn)
     return "view", vn, raw_ptr, vn, "manifest"
 

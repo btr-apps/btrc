@@ -10,6 +10,7 @@ import re
 
 from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv
 from .bind_c_decl import parse_variadic_types
+from .bind_const import classify_const
 from .bind_eval import parse_const_int
 from .bind_memory import resolve_lengths
 from .bind_rules import pascal_handle
@@ -289,17 +290,20 @@ class Classifier:
                             f"its type '{p.type.raw}' is not bindable")
         if extra := sorted(set(p_ov) - seen_ov):
             raise self._err(f"override for '{sym_key}' references unknown parameter '{extra[0]}'")
-        return self._finish_func(fn, sym_key, params, ov, name)
+        length = ov.get("length", "")
+        length = pnames[by_name[length]] if length in by_name else length
+        return self._finish_func(fn, sym_key, params, ov, name, length)
 
-    def _finish_func(self, fn: RawFunc, sym_key: str, params: list[BoundParam], ov: dict, name: str) -> BoundFunc:
+    def _finish_func(self, fn: RawFunc, sym_key: str, params: list[BoundParam], ov: dict, name: str,
+                     length: str) -> BoundFunc:
         rref, raw_void = self._resolve_alias(fn.result), self._mp("rawVoid")
         status = br.status_rule(fn, ov, self.conv, self._infallible)
         if br.is_callback_ref(rref, self.unit):
             raise self._err(f"callback result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
         ret_role, ret_type, raw_res, ret_null, ret_own, ret_h = "unit", raw_void, raw_void, False, "", ""
-        no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin")
+        no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin", "invalidErrno")
         ov_res, ret_tier, rtm = ov.get("result", ""), "convention", bv.type_map_for(self.conv, rref)
-        if ov_res.startswith("view:") or ov_res == "copy":
+        if ov_res.startswith("view:") or ov_res in ("copy", "str_array"):
             ret_role, ret_h, raw_res, ret_type, ret_tier = bv.classify_memory_result(self, ov_res, rref, sym_key)
         elif rref.seq_elem:
             if not (et := self._seq_elem_type(rref.seq_elem)) or et == raw_void:
@@ -359,42 +363,7 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt,
-                         ov.get("length", ""))
-
-    def classify_const(self, c: RawConst, sym_key: str, inline_lit: bool = False) -> BoundConst:
-        safe = self._alloc_top_name(c.name, "item")
-        if c.type_hint == "<int_lit>":
-            bt, cerr = br.int_lit_type(c.value, sym_key, self._mp("rawI64"), self._mp("rawU64"), self.type_ranges)
-            if cerr is not None:
-                raise self._err(cerr)
-            return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
-        cref = self._resolve_alias(RawTypeRef(
-            c.type_hint, c.type_hint, nullable=c.nullable, in_nonnull_region=c.in_nonnull,
-            c_tag=c.c_tag if self.conv.reader == "c" else ""))
-        if c.type_hint == "<cstr>" or self._has_rule("text", cref, "out") or self._has_rule("text", cref, "inp"):
-            if inline_lit:
-                raise self._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
-            is_null = not c.is_macro and (cref.nullable is True
-                                          or (cref.nullable is not False and not cref.in_nonnull_region))
-            return BoundConst(safe, c.name, "cstr", self._opt(self._mp("textType"), is_null),
-                              nullable=is_null, value=c.value)
-        if (h := self._match_handle(cref.raw, cref.c_tag)) is not None:
-            if inline_lit or h.ownership == "rec_alloc" or (self.conv.reader == "c" and cref.pointers == 0
-                                                            and br.is_ptr_union_val(cref.base, cref.c_tag, self.unit)):
-                raise self._err(f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
-            if h.release and not (h.ownership == "rc" and h.retain):
-                raise self._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
-            is_null = not c.is_macro and bool(cref.nullable is True or (
-                h.raw_type == self._mp("rawPtr") and cref.nullable is not False and not cref.in_nonnull_region))
-            return BoundConst(safe, c.name, "handle", self._opt(h.name, is_null), h.name, is_null, value=c.value)
-        if (not cref.c_tag and (tm := self.conv.type_maps.get(cref.raw)) and not tm.get("valueRecord")
-                and (bt := tm["to"]) != self._mp("rawVoid")):
-            if (self.conv.reader != "c" or inline_lit) and (
-                    cerr := br.check_const_scalar(c, sym_key, bt, self.surf, self.type_ranges)):
-                raise self._err(cerr)
-            return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
-        raise self._err(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
+                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length)
 
     def _not_c11(self, hp: str | None) -> bool:
         return hp is None or hp in self.unit.objc_paths or hp not in self.unit.c_included_paths
@@ -411,7 +380,7 @@ class Classifier:
                 inline = enforce_c_hdr and self._not_c11(c.header_path)
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
-                consts.append(self.classify_const(c, sym, inline))
+                consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
                 under, safe_vs, err = br.validate_choice_set(
                     td, sym, self.conv, self._mp("rawI32"), self.int_types, self.type_ranges, self._resolve_alias,

@@ -304,7 +304,7 @@ class Lengths(Interop):
             ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 0 0 false 0", "0: 0 0 false 0", "0: 0 0 false 0",
              "0: 0 0 false 0", "4: 0 0 7"],
             'symbols = ["samples_all", "samples_map"]\n' + VIEW_OF_PARAMETER + 'length = "length"\n'
-            '[native.bindings.overrides.samples_map]\nstatus = "negative"\nlength = "size"\n'
+            '[native.bindings.overrides.samples_map]\nstatus = "negative"\nlength = "arg0"\n'
             'parameters = { out = "out_view:ForeignWriteView" }\n', SAMPLES,
             SHOW + "void main() {\n\tfor (i64 at = 6; at < 9; at += 1) {\n\t\tConsole.print(show(samples_all(8), at));\n\t}\n"
             "\tConsole.print(show(samples_all(-1), 0));\n\tConsole.print(show(samples_all(1000), 0));\n"
@@ -433,7 +433,6 @@ QUEUE = (
 
 
 class ErrorNumbers(Interop):
-    @unittest.expectedFailure  # no status "endErrno"
     def test_the_end_is_no_error_unless_errno_says_so(self):
         self.prints(
             ["7 4", "end -1", "5 22"],
@@ -447,7 +446,6 @@ class ErrorNumbers(Interop):
             "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
             '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
 
-    @unittest.expectedFailure  # no status "invalidErrno"
     def test_an_address_of_minus_one_is_an_error(self):
         self.prints(
             ["3 12"],
@@ -456,7 +454,6 @@ class ErrorNumbers(Interop):
             "void main() {\n\tu8 third = queue_map(4).readByteAt(2);\n\ttry {\n\t\tqueue_map(5);\n"
             '\t} catch (PlatformError e) {\n\t\tConsole.print(f"{third} {e.code}");\n\t}\n}\n')
 
-    @unittest.expectedFailure  # a global `char **` isn't found
     def test_a_list_of_text_that_ends_with_null(self):
         override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
         self.prints(
@@ -467,7 +464,6 @@ class ErrorNumbers(Interop):
             'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
             '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
 
-    @unittest.expectedFailure  # __USE_GNU counts as not defined
     def test_the_functions_that_linux_declares_for_gnu_source(self):
         self.prints(
             ["7"], 'symbols = ["next_number"]\n',
@@ -476,7 +472,6 @@ class ErrorNumbers(Interop):
             'void main() {\n\tConsole.print(f"{next_number()}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux declare environ")
-    @unittest.expectedFailure  # needs all of the above
     def test_the_functions_of_linux_that_need_these(self):
         rules = {"opendir": "nullErrno", "readdir": "endErrno", "sysconf": "endErrno", "mmap": "invalidErrno"}
         (self.folder / "listed").mkdir()

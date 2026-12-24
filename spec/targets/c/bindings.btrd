@@ -252,6 +252,10 @@ irreducible externConst;
 @include("errno.h", "stdint.h")
 irreducible externErrno;
 
+@emit("errno = 0;")
+@include("errno.h")
+irreducible externClearErrno;
+
 @emit("((int32_t)GetLastError())")
 @include("stdint.h")
 irreducible externWinError;
