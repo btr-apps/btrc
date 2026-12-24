@@ -1,0 +1,71 @@
+//! Calls: calls of scripts to functions that aren't in their own engine: those of the host, and those of other engines.
+
+import Library.Scripting.{Error, Heap, Machine, Natives, Shared, Slot, Usage, Value};
+
+/// Each takes the `count` arguments from the registers from `first` on. While such a function runs, it can call the engine
+/// again, so the registers may be somewhere else afterwards.
+class OutsideCalls {
+	/// Calls a function of the host. What it returns is the script's own from then on, and counts as that.
+	static Slot ofHost(ScriptMachine machine, NativeFunction function, i64 first, i64 count) {
+		Function<ScriptValue(Vector<ScriptValue>)>? callback = function.callback;
+		if (callback == null) {
+			throw ScriptRuntimeError(f"unknown native function '{function.name}'");
+		}
+		if (!machine.permissions.isGranted(function.permission)) {
+			throw ScriptSandboxError(f"host function '{function.name}' needs the permission '{function.permission}'", machine.usage.counts.line);
+		}
+		Vector<ScriptValue> arguments = Vector<ScriptValue>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			arguments.push(machine.heap.valueOf(machine.stack.registers[first + i]));
+		}
+		ScriptValue result = callback(arguments);
+		machine.heap.releaseOpened(false);
+		return OutsideCalls.resultOf(machine, result);
+	}
+
+	private static Slot resultOf(ScriptMachine machine, ScriptValue result) {
+		if (result.isText) {
+			return machine.operations.newText(result.asText());
+		}
+		ScriptHeap heap = machine.heap;
+		Slot slot = heap.slotOf(result, Slot.ofNull());
+		HostContents? made = heap.sharedIn(slot) as HostContents?;
+		if (result.reference == null && made != null && made.isMadeByHost) {
+			machine.operations.pin(slot);
+			machine.operations.take(made.length(heap) + 1);
+			if (slot.kind == SlotKind.List) {
+				heap.lists.uncounted[slot.bits] = 0;
+			}
+			heap.addItems(slot, machine.operations.ownItems());
+		}
+		return slot;
+	}
+
+	/// Calls a function of another engine. It has the global variables of that one, and the host functions, the permissions and
+	/// the limits of the engine that calls it.
+	static Slot ofOther(ScriptMachine machine, Slot function, i64 first, i64 count) {
+		Vector<Slot> arguments = Vector<Slot>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			arguments.push(machine.stack.registers[first + i]);
+		}
+		return OutsideCalls.toOther(machine, function, arguments);
+	}
+
+	static Slot toOther(ScriptMachine machine, Slot function, Vector<Slot> arguments) {
+		LinkContents? link = machine.heap.linkOf(function);
+		ScriptMachine? other = link == null ? null : link.machine;
+		if (link == null || other == null) {
+			throw ScriptRuntimeError("invalid closure reference");
+		}
+		Vector<Slot> there = Vector<Slot>(arguments.length);
+		for argument in arguments {
+			there.push(other.heap.received(machine, argument));
+		}
+		try {
+			return machine.heap.received(other, other.runFor(machine, link.target, there));
+		} catch (ScriptRuntimeError error) {
+			machine.usage.counts.line = error.line;
+			throw error;
+		}
+	}
+}

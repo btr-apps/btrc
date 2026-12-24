@@ -188,7 +188,7 @@ class Pool {
 		self.busyWith = Storage.zeroed<i64>(seats);
 		self.loops = Storage.withRoom<PoolLoop>(seats * LOOP_LEVELS);
 		for (i64 i = 0; i < seats * LOOP_LEVELS; i += 1) {
-			Memory.initialize(self.loops.start, i, PoolLoop());
+			Memory.put(self.loops, self.loops.start, i, PoolLoop());
 			self.loops.count = i + 1;
 		}
 	}
@@ -204,7 +204,7 @@ class Pool {
 			}
 			i32 next = NO_POOL;
 			try {
-				Memory.initialize(place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
+				Memory.put<Memory, Pool>(null, place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
 				next = READY_POOL;
 			} finally {
 				Memory.atomicStore(Memory.read(state, 0), next, i32(MemoryOrder.Release));
@@ -468,7 +468,7 @@ class Pool {
 		LineCells users = LineCells(self.users.start);
 		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
 			if (users.trySet(place, 0, PLACE_IN_CHANGE, MemoryOrder.AcquireRelease)) {
-				Memory.initialize(self.sources.start, place, source);
+				Memory.put(self.sources, self.sources.start, place, source);
 				users.set(place, 1, MemoryOrder.Release);
 				i64 end = shared.get(PLACES_END, MemoryOrder.Relaxed);
 				while (end <= place && !shared.trySet(PLACES_END, end, place + 1, MemoryOrder.SequentiallyConsistent)) {

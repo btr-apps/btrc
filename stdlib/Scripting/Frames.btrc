@@ -60,6 +60,7 @@ struct FrameHandler {
 
 /// The frames of all runs, one after the other, and their registers.
 class FrameStack {
+	/// How many frames there may be now.
 	i64 maxDepth;
 
 	/// How many operands all frames together may have.
@@ -73,18 +74,19 @@ class FrameStack {
 	MemoryRange<FrameHandler> handlers = MemoryRange.allocate<FrameHandler>(FRAMES_FIRST_ROOM);
 	i64 handlerCount = 0;
 
-	/// The number of the frame that runs now, or -1.
+	/// The number of the frame that runs now, or -1, and the next instruction of its function.
 	i64 depth = -1;
-	private MovedFlag moved;
+	i64 at = 0;
+	private TableChanges changes;
 
-	FrameStack(i64 maxDepth, MovedFlag moved) {
+	FrameStack(i64 maxDepth, TableChanges changes) {
 		i64 room = Math.min(maxDepth, FRAMES_FIRST_ROOM);
 		self.maxDepth = maxDepth;
 		self.maxOperands = Math.max(FRAMES_MIN_OPERANDS, Math.satMul(maxDepth, FRAMES_OPERANDS_PER_CALL));
 		self.maxHandlers = Math.satMul(maxDepth, FRAMES_HANDLERS_PER_CALL);
 		self.frames = MemoryRange.allocate<Frame>(room);
 		self.returns = MemoryRange.allocate<i32>(room);
-		self.moved = moved;
+		self.changes = changes;
 	}
 
 	Frame current { get => self.frames[self.depth]; }
@@ -106,7 +108,7 @@ class FrameStack {
 				throw OutOfMemory(needed);
 			}
 			self.registers = largerRange<Slot>(self.registers, Math.max(needed, self.registers.length * 2));
-			self.moved.isSet = true;
+			self.changes.haveMoved = true;
 		}
 	}
 
@@ -114,10 +116,10 @@ class FrameStack {
 	void push(Frame frame) {
 		self.depth += 1;
 		if (self.depth == self.frames.length) {
-			i64 room = Math.min(self.maxDepth, self.depth * 2);
+			i64 room = Math.max(self.depth + 1, Math.min(self.maxDepth, self.depth * 2));
 			self.frames = largerRange<Frame>(self.frames, room);
 			self.returns = largerRange<i32>(self.returns, room);
-			self.moved.isSet = true;
+			self.changes.haveMoved = true;
 		}
 		self.frames[self.depth] = frame;
 	}
@@ -144,14 +146,14 @@ class FrameStack {
 		self.frames[self.depth] = frame;
 	}
 
-	/// Marks all values that the frames have in use: their variables and, of the operands, those that the code says. `at` is
-	/// where the frame that runs now is. Returns how many values it went through.
-	i64 mark(ScriptHeap heap, ScriptProgram program, i64 at) {
+	/// Marks all values that the frames have in use: their variables and, of the operands, those that the code says. Returns how
+	/// many values it went through.
+	i64 mark(ScriptHeap heap, ScriptProgram program) {
 		i64 passed = 0;
 		for (i64 i = 0; i <= self.depth; i += 1) {
 			Frame frame = self.frames[i];
 			FunctionEntry entry = program.functions[i64(frame.function)];
-			i64 place = i == self.depth ? at : i64(self.returns[i]);
+			i64 place = i == self.depth ? self.at : i64(self.returns[i]);
 			i64 base = i64(frame.base);
 			i64 operands = base + i64(entry.variables);
 			for (i64 register = base; register < operands; register += 1) {

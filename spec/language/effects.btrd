@@ -29,10 +29,9 @@ Effect noThrowEffect();
 
 /// Guarantees no throws, heap/arena allocations, or blocking operations are reachable.
 ///
-/// Letting go of an object isn't checked. If realtime code drops the last reference, an object that holds no objects or
-/// never had a second owner ends there, with its destructor. Any other waits until the thread that ran `main` looks for
-/// cycles (see `Runtime.collectCycles`), so as long as another thread runs code of the program. To avoid both, let the
-/// program keep a reference to what a callback uses until the callback has something else.
+/// An object whose last reference realtime code drops doesn't end there: neither its destructor nor `free` runs. It ends
+/// when ordinary code of its thread makes its next object, or with the thread. If other threads could reach the object,
+/// its thread is the one that runs `main`, which also ends such objects after each call from C.
 @irreducible("@realtime") @forbids(throws, allocates, arena, blocks)
 Effect realtimeEffect();
 
