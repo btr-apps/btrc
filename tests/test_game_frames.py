@@ -151,5 +151,123 @@ void main() { onStage(check); }
         self.assertEqual(lines, ["recorded: ticket 0, submitted 0 times", "submitted: true, 2 times"] * 2)
 
 
+CHANGES = SCENE + """
+import Library.Core.Runtime;
+
+const i64 SQUARES = 300;
+
+/// The vertex counts of the draws in `commands`, which name the squares here.
+string drawn(GpuCommandBuffer commands) {
+	StringBuilder all = StringBuilder();
+	for (i64 i = 0; i < commands.length; i += 1) {
+		switch (commands[i]) {
+			case GpuCommand.Draw(vertices, instances, _, first):
+				all.append(f"{vertices}x{instances}@{first} ");
+			default:
+				break;
+		}
+	}
+	return all.toString();
+}
+
+/// The most allocations that one frame made after `change`, over the later ones of 48 frames.
+i64 allocations(Stage stage, Scene scene, Camera3D cam, Function<void(i64)> change) {
+	i64 most = 0;
+	for (i64 i = 0; i < 48; i += 1) {
+		change(i);
+		i64 before = Runtime.allocationCount();
+		GpuCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		if (i >= 8) {
+			most = Math.max(most, Runtime.allocationCount() - before);
+		}
+		stage.renderer.discard(commands);
+	}
+	return most;
+}
+"""
+
+
+class ChangedScenes(unittest.TestCase):
+    @unittest.expectedFailure  # Every one of them builds all slots again, with 4 allocations.
+    def test_changes_that_no_picture_shows_build_nothing(self):
+        lines = _run_game_prog(CHANGES + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Vector<EntityId> squares = [];
+	for (i64 i = 0; i < SQUARES; i += 1) {
+		squares.push(place(scene, stage, f32x3(f32(i % 20) - f32(10.0), f32(i / 20) - f32(7.0), 0.0)));
+	}
+	Camera3D cam = front();
+	stage.draw(scene, cam);
+	Function<void(string, Function<void(EntityId, i64)>)> after = (string name, Function<void(EntityId, i64)> change) => {
+		i64 slots = stage.renderer.slotRebuildCount;
+		i64 commands = stage.renderer.commandRebuildCount;
+		i64 most = allocations(stage, scene, cam, (i64 i) => { for square in squares { change(square, i); } });
+		Console.print(f"{name}: {most} allocations, slots {stage.renderer.slotRebuildCount - slots}, commands {stage.renderer.commandRebuildCount - commands}");
+	};
+	after("velocity", (EntityId e, i64 i) => { scene.setVelocity(e, f32x3(f32(i), 0.0, 0.0)); });
+	after("flags", (EntityId e, i64 i) => { scene.setUserFlags(e, u32(i) << 5); });
+	after("more flags", (EntityId e, i64 i) => { if (i % 2 == 0) { scene.addUserFlags(e, 1 << 9); } else { scene.removeUserFlags(e, 1 << 9); } });
+	after("layers", (EntityId e, i64 i) => { scene.setLayerMask(e, u32(i)); });
+	after("collider", (EntityId e, i64 i) => { scene.setCollider(e, i % 2 == 0 ? ColliderComponent(ColliderShape.Sphere) : null); });
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [f"{name}: 0 allocations, slots 0, commands 0" for name in ("velocity", "flags", "more flags", "layers", "collider")])
+
+    @unittest.expectedFailure  # Sorting the slots allocates.
+    def test_changes_that_a_picture_shows_allocate_nothing(self):
+        lines = _run_game_prog(CHANGES + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Vector<EntityId> squares = [];
+	for (i64 i = 0; i < SQUARES; i += 1) {
+		squares.push(place(scene, stage, f32x3(f32(i % 20) - f32(10.0), f32(i / 20) - f32(7.0), 0.0)));
+	}
+	Camera3D cam = front();
+	i64 slots = stage.renderer.slotRebuildCount;
+	i64 most = allocations(stage, scene, cam, (i64 i) => { scene.setRenderable(squares[i * 5], Renderable(stage.pipe.id, 6, 0, 0, 0, 0, i32(i % 3))); });
+	Console.print(f"look: {most} allocations, slots {stage.renderer.slotRebuildCount - slots}");
+	most = allocations(stage, scene, cam, (i64 i) => { scene.setBounds(squares[i], Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(f32(i), 0.5, 0.5))); });
+	Console.print(f"bounds: {most} allocations");
+	most = allocations(stage, scene, cam, (i64 i) => { scene.destroy(squares[SQUARES - 1 - i]); });
+	Console.print(f"fewer: {most} allocations, slots {stage.renderer.retainedSlotCount}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["look: 0 allocations, slots 48", "bounds: 0 allocations", "fewer: 0 allocations, slots 252"])
+
+    def test_draws_are_in_the_order_of_their_keys_and_then_of_the_entities(self):
+        """200 squares with keys from 0 to 6. The vertex count names a square, and two in a row with the same one are one draw."""
+        keys = [i * i % 7 for i in range(200)]
+        order = sorted(range(200), key=lambda i: keys[i])
+        lines = _run_game_prog(CHANGES + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Vector<EntityId> squares = [];
+	for (i64 i = 0; i < 200; i += 1) {
+		squares.push(place(scene, stage, f32x3(0.0, 0.0, 0.0), i32(6 + i), i32(i * i % 7)));
+	}
+	Camera3D cam = front();
+	Console.print(drawn(stage.draw(scene, cam)));
+	// The last square takes the place of the first one, and gets the lowest key.
+	scene.destroy(squares[0]);
+	scene.setRenderable(squares[199], Renderable(stage.pipe.id, 205, 0, 0, 0, 0, -1));
+	Console.print(drawn(stage.draw(scene, cam)));
+	scene.setRenderable(squares[1], null);
+	scene.setVisible(squares[7], false);
+	Console.print(drawn(stage.draw(scene, cam)));
+}
+
+void main() { onStage(check); }
+""")
+        first = [6 + i for i in order]
+        second = [205] + [6 + i for i in order if i not in (0, 199)]
+        third = [n for n in second if n not in (7, 13)]
+        self.assertEqual(lines, ["".join(f"{n}x1@{place} " for place, n in enumerate(names)) for names in (first, second, third)])
+
+
 if __name__ == "__main__":
     unittest.main()
