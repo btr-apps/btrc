@@ -449,7 +449,7 @@ class VkEncoder {
 	}
 
 	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
-	@inline private void prepareBindings(VkSubmitSlot slot, u32 bindPoint) {
+	@inline private void prepareBindings(VkSubmitSlot slot, i32 bindPoint) {
 		if (!self.touched) {
 			return;
 		}
@@ -460,7 +460,7 @@ class VkEncoder {
 	}
 
 	/// Binds the descriptor sets of both stages, where they or their offsets changed.
-	private void bindLayout(VkSubmitSlot slot, u32 bindPoint) {
+	private void bindLayout(VkSubmitSlot slot, i32 bindPoint) {
 		VkLayoutEntry? layout = self.layout;
 		if (layout == null) {
 			return;
@@ -471,7 +471,7 @@ class VkEncoder {
 		self.rebind = false;
 	}
 
-	private void bindStage(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
+	private void bindStage(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
 		if (stage.bindings.isEmpty) {
 			return;
 		}

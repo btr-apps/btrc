@@ -235,7 +235,7 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension d
 
 /// What `physical` can do with images of `format`.
 GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
-	u32 vkFormat = u32(vulkanFormat(format));
+	i32 vkFormat = vulkanFormat(format);
 	VkFormatProperties told = VkFormatProperties();
 	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
 	u32 features = told.optimalTilingFeatures();
@@ -249,7 +249,7 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 		usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
 		VkImageFormatProperties drawn = VkImageFormatProperties();
 		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, toVkImageType(GpuTextureDimension.D2), VK_IMAGE_TILING_OPTIMAL, attachment, 0, drawn) == VK_SUCCESS) {
+		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, i32(toVkImageType(GpuTextureDimension.D2)), i32(VK_IMAGE_TILING_OPTIMAL), attachment, 0, drawn) == VK_SUCCESS) {
 			samples = drawn.sampleCounts() & EVERY_SAMPLE_COUNT;
 		}
 	}
@@ -268,9 +268,9 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysic
 		flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
 	}
 	u32 usage = toVkImageUsage(desc.usage, desc.format, desc.sampleCount);
-	u32 format = u32(vulkanFormat(desc.format));
+	i32 format = vulkanFormat(desc.format);
 	VkImageFormatProperties can = VkImageFormatProperties();
-	i32 rc = vkGetPhysicalDeviceImageFormatProperties(physical, format, toVkImageType(desc.dimension), VK_IMAGE_TILING_OPTIMAL, usage, flags, can);
+	i32 rc = vkGetPhysicalDeviceImageFormatProperties(physical, format, i32(toVkImageType(desc.dimension)), i32(VK_IMAGE_TILING_OPTIMAL), usage, flags, can);
 	u32 depth = u32(is3d ? desc.depthOrArrayLayers : 1);
 	u32 layers = u32(is3d ? 1 : desc.depthOrArrayLayers);
 	if (rc != VK_SUCCESS || u32(desc.width) > can.maxWidth() || u32(desc.height) > can.maxHeight() || depth > can.maxDepth() || layers > can.maxArrayLayers() || u32(desc.mipLevels) > can.maxMipLevels() || (can.sampleCounts() & u32(desc.sampleCount)) == 0) {
@@ -280,7 +280,7 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysic
 	ici.setSType(VK_STYPE_IMAGE_CREATE_INFO);
 	ici.setFlags(flags);
 	ici.setImageType(toVkImageType(desc.dimension));
-	ici.setFormat(format);
+	ici.setFormat(u32(format));
 	ici.setExtentWidth(u32(desc.width));
 	ici.setExtentHeight(u32(desc.height));
 	ici.setExtentDepth(depth);
