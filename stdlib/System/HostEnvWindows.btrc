@@ -70,12 +70,6 @@ void unsetHostEnv(string name) {
 	}
 }
 
-/// No-op on Windows where `GetEnvironmentStringsW` enumerates the live process environment block directly.
-void recordTrackedEnvKey(string key) {}
-
-/// No-op on Windows where `GetEnvironmentStringsW` reflects live `SetEnvironmentVariableW(name, NULL)` directly.
-void removeTrackedEnvKey(string key) {}
-
 /// Snapshots the entire live Windows process environment via `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`.
 Vector<string> readHostEnvironment() {
 	Vector<string> out = Vector<string>();

@@ -50,12 +50,6 @@ i64 hostPageSize() {
 	}
 }
 
-/// No-op on Apple where `NSProcessInfo.environment` reads live `_NSGetEnviron()` directly.
-void recordTrackedEnvKey(string key) {}
-
-/// No-op on Apple where `NSProcessInfo.environment` reflects live `unsetenv` directly.
-void removeTrackedEnvKey(string key) {}
-
 /// Snapshots the live process environment as `KEY=VALUE` entries from `NSProcessInfo.environment`.
 Vector<string> readHostEnvironment() {
 	Vector<string> out = Vector<string>();

@@ -173,13 +173,9 @@ class TestSystemProcess(unittest.TestCase):
     def test_memory_that_was_given_back_no_longer_counts(self):
         self.assertLess(int(self.run_tool("memory", "")), 150_000_000)
 
-    @unittest.expectedFailure
-    # What Console.print wrote stays in its buffer meanwhile, so "two" comes first.
     def test_console_and_stdio_keep_their_order(self):
         self.assertEqual(self.run_tool("mixed", ""), "one\ntwo\nthree")
 
-    @unittest.expectedFailure
-    # Each part of the character is a text of its own.
     def test_a_character_that_arrives_in_parts_is_read_whole(self):
         child = self.start("read", "4096", stdin=subprocess.PIPE)
         self.addCleanup(child.stdin.close)
@@ -188,15 +184,11 @@ class TestSystemProcess(unittest.TestCase):
             time.sleep(0.5)
         self.assertEqual(child.communicate(timeout=60)[0], "[a]\n[\u20ac b\ufffd]\n[\ufffd]\n")
 
-    @unittest.expectedFailure
-    # It returns one byte of the character at a time.
     def test_a_short_read_returns_whole_characters(self):
         self.assertEqual(self.run_tool("read", "1", given="a\u20acb"), "[a]\n[\u20ac]\n[b]")
 
     # Files
 
-    @unittest.expectedFailure
-    # The error looks like the end of the folder: the list is just shorter.
     def test_a_folder_that_cannot_be_read_to_its_end_is_an_error(self):
         if not shutil.which("strace"):
             self.fail("NOT TESTED: strace, which makes the system call fail, is not here")
@@ -208,8 +200,6 @@ class TestSystemProcess(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.stdout, "error of kind 11 5\n")
 
-    @unittest.expectedFailure
-    # Every failure is reported as "invalid argument" (22).
     def test_a_file_that_is_too_large_to_map_says_so(self):
         with open(self.dir / "huge", "wb") as file:
             try:
@@ -219,8 +209,6 @@ class TestSystemProcess(unittest.TestCase):
         self.assertEqual(self.run_tool("map", "huge"), "error of kind 11 12")
 
     @unittest.skipIf(os.geteuid() == 0, "root may read every folder")
-    @unittest.expectedFailure
-    # The folder is opened for reading, which a copy has no use for.
     def test_a_folder_that_may_be_written_but_not_read_takes_a_copy(self):
         (self.dir / "from").write_text("new")
         box = self.dir / "box"
@@ -233,26 +221,19 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_a_running_program_can_be_replaced(self):
         shutil.copy(shutil.which("sleep"), self.dir / "program")
+        (self.dir / "program").chmod(0o755)
         running = subprocess.Popen([self.dir / "program", "60"], stdout=subprocess.DEVNULL)
         self.addCleanup(running.wait)
         self.addCleanup(running.kill)
         (self.dir / "newer").write_text("new")
         self.assertEqual(self.run_tool("copy", "newer", "program"), "3")
 
-    if sys.platform.startswith("linux"):
-        # It fails with "text file busy".
-        test_a_running_program_can_be_replaced = unittest.expectedFailure(test_a_running_program_can_be_replaced)
-
-    @unittest.expectedFailure
-    # Opening works on every POSIX system, and removing is "permission denied" on a Mac.
     def test_a_folder_is_not_a_file(self):
         (self.dir / "folder").mkdir()
         for command in ("openRead", "remove", "copy"):
             with self.subTest(command):
                 self.assertRegex(self.run_tool(command, "folder", "other"), "^error IsDirectory")
 
-    @unittest.expectedFailure
-    # Windows would open a device, a stream of another file, or a file with a shorter name.
     def test_names_that_mean_something_else_on_windows_are_not_safe(self):
         for name in ("NUL", "sub/NUL", "aux.txt", "COM1", "com9.log", "LPT\u00b9", "CONIN$", "ab:c", "a/b:stream", "a.", "a /b"):
             with self.subTest(name):

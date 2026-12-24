@@ -15,6 +15,10 @@ interface MappedMemory {
 }
 
 /// A file that is open for reading as memory (`@closes`). An empty file works like any other.
+///
+/// Only map files that nothing shortens meanwhile. On macOS, iOS, Linux and Android a read past the new end stops the whole program
+/// with the signal SIGBUS, which no code here can catch. Read such files with `File.readAt`. Windows doesn't let a mapped file be
+/// shortened.
 public class MappedFile {
 	private MappedMemory? memory;
 	private i64 byteLength;

@@ -27,12 +27,6 @@ void unsetHostEnv(string name) {
 	webRequireEnvName(name);
 }
 
-/// Nothing to track, because `Env.set` always throws.
-void recordTrackedEnvKey(string key) {}
-
-/// Nothing to track, because `Env.set` always throws.
-void removeTrackedEnvKey(string key) {}
-
 /// Always empty.
 Vector<string> readHostEnvironment() {
 	return [];

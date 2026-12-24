@@ -57,7 +57,7 @@ status = "nullErrno"
 status = "nullErrno"
 
 [native.bindings.overrides.readdir]
-status = "none"
+status = "endErrno"
 
 [native.bindings.overrides.nanosleep.parameters]
 arg1 = "nullable"

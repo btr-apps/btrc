@@ -183,7 +183,7 @@ variadic = ["mode_t"]
 [native.bindings.overrides.fdopendir]
 status = "nullErrno"
 [native.bindings.overrides.readdir]
-status = "none"
+status = "endErrno"
 
 [[native.bindings.records]]
 name = "FolderEntry"
@@ -377,7 +377,8 @@ sdk-header = ["sys/mman.h"]
 symbols = ["mmap", "munmap", "PROT_READ", "MAP_PRIVATE"]
 
 [native.bindings.overrides.mmap]
-status = "none"
+status = "invalidErrno"
+length = "arg1"
 [native.bindings.overrides.mmap.parameters]
 arg0 = "nullable"
 [native.bindings.overrides.munmap.parameters]
@@ -768,6 +769,7 @@ arg1 = "nullable"
 arg5 = "nullable_wide_text"
 [native.bindings.overrides.MapViewOfFile]
 status = "nullWin"
+length = "arg4"
 
 [[native.bindings.records]]
 name = "WinByHandleFileInfo"
@@ -827,6 +829,16 @@ fields = [
 	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
 	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260 },
 ]
+
+[[native.bindings]]
+module = "Library.System.RawEnviron"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["environ"]
+
+[native.bindings.overrides.environ]
+result = "str_array"
 
 # What the C library still holds for its open files: Core's Console writes through it.
 [[native.bindings]]

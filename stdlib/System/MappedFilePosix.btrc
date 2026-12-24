@@ -10,8 +10,6 @@ import Library.System.RawFileStat;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
-const u64 POSIX_MAP_FAILED = 0xFFFFFFFFFFFFFFFF;
-
 class PosixMapping implements MappedMemory {
 	private MmapPtr memory;
 	private i64 length;
@@ -54,8 +52,8 @@ MappedFile platformMapFile(string path) {
 				return MappedFile(null, 0);
 			}
 			MmapPtr? memory = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
-			if (memory == null || memory.rawAddress() == POSIX_MAP_FAILED) {
-				throw SystemError(SystemErrorKind.Other, i32(EINVAL()), "mmap", path, "failed to memory-map file");
+			if (memory == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "mmap", path, "the mapping is at address 0");
 			}
 			return MappedFile(PosixMapping(memory, info.size), info.size);
 		} finally {
