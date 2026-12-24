@@ -68,13 +68,12 @@ class HostReconcileSink implements IUiReconcileSink {
 
 /// How far the drag of a slider is.
 public enum DragPhase {
-	/// The slider was moved, and the drag goes on.
-	Move,
-	/// The drag ended with this value.
-	End,
-	/// The drag was cancelled, and the slider has its old value again.
-	Cancel,
-}
+/// The slider was moved, and the drag goes on.
+Move,
+/// The drag ended with this value.
+End,
+/// The drag was cancelled, and the slider has its old value again.
+Cancel }
 
 /// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
 @realtime public u32 colorOver(u32 top, u32 below) {
@@ -804,7 +803,10 @@ public class ControlHost {
 		if (!self.uiTree.isValid(field)) {
 			return false;
 		}
-		self.textEndHandlers[field]?.(field, self.uiTree.textOf(field));
+		Function<void(Handle<View>, string)>? cb = self.textEndHandlers[field];
+		if (cb != null) {
+			cb(field, self.uiTree.textOf(field));
+		}
 		return true;
 	}
 
