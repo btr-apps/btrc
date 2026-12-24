@@ -11,7 +11,12 @@ from test_build import Workspace
 from test_language import Case
 
 COUNTED = """
-class Count { public static i64 made = 0; public static i64 ended = 0; public static i64 most = 0; }
+class Count {
+    public static i64 made = 0;
+    public static i64 ended = 0;
+    public static i64 most = 0;
+    public static void show() { Console.print(f"{Count.made} {Count.made - Count.ended}"); Count.made = 0; Count.ended = 0; }
+}
 class Leaf {
     public Leaf() { Count.made += 1; Count.most = Math.max(Count.most, Count.made - Count.ended); }
     ~Leaf() { Count.ended += 1; }
@@ -201,6 +206,42 @@ class Containers(Case):
             ~Node() { try { self.leaves.push(Leaf()); } catch (IError error) {} }
         }
         void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
+        """)
+
+    @unittest.expectedFailure  # none of them ever ends: the collector passes the new list by, and doesn't look at the cycle again
+    def test_what_a_destructor_adds_to_its_own_cycle_ends_with_it(self):
+        self.prints(["3 0", "41 0", "2 0"], *(
+            f"{name}(true).join(); for (i64 i = 0; i < 2; i += 1) {{ Runtime.collectCycles(); }} Count.show();"
+            for name in ("Few", "Many", "Boxed")), before=COUNTED + """
+        class Few {
+            Vector<Few> all = [];
+            bool first;
+            Leaf leaf = Leaf();
+            public Few(bool first) { self.first = first; }
+            public void join() { self.all.push(self); }
+            ~Few() {
+                try { if (self.first) { for (i64 i = 0; i < 2; i += 1) { self.all.push(Few(false)); } } } catch (IError e) { }
+            }
+        }
+        class Many {
+            Vector<Many> all = [];
+            bool first;
+            Leaf leaf = Leaf();
+            public Many(bool first) { self.first = first; }
+            public void join() { self.all.push(self); }
+            ~Many() {
+                try { if (self.first) { for (i64 i = 0; i < 40; i += 1) { self.all.push(Many(false)); } } } catch (IError e) { }
+            }
+        }
+        class Box { Boxed inside; Leaf leaf = Leaf(); public Box(Boxed inside) { self.inside = inside; } }
+        class Boxed {
+            Boxed? same = null;
+            Box? box = null;
+            Leaf leaf = Leaf();
+            public Boxed(bool first) { }
+            public void join() { self.same = self; }
+            ~Boxed() { try { self.box = Box(self); } catch (IError e) { } }
+        }
         """)
 
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
