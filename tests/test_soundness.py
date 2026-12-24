@@ -437,7 +437,8 @@ class Soundness(Case):
         self.prints(["4", "2"], *lines, before=use, Base=base,
                     Loud=loud.format("public override i64 size() { return 2; }"))
         workspace = self.program(lines, use, "Gallery", {"Base": base, "Loud": loud.format(
-            'static i64 calls = 0; public override i64 size() { Loud.calls += 1; Console.print("size"); return 2; }')})
+            'static i64 calls = 0; '
+            'public override i64 size() { Loud.calls += 1; Base made = Base(); Console.print("size"); return 2; }')})
         found = workspace.build().diagnostics
         self.assertEqual(4, len(found), found)  # one for each restriction that it breaks
         for who, effect in (("'tick'", "allocates"), ("'tick'", "blocks"), ("'draw'", "blocks"),
