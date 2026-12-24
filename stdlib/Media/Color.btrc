@@ -1,6 +1,7 @@
 //! Color: exact EOTF/OETF transfer functions, native `f32x3x3` chromatic adaptation matrices, Oklab, and ICC profile reader.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Text.UTF8;
 import Library.Media.{ColorTables, Image, ImageHeaders};
 
 /// ICC.1 fixed header size (`128` bytes), tag-count offset (`132`), and safety bounds.
@@ -401,7 +402,7 @@ public class IccProfile {
 					i64 sl = i64(strLen);
 					if (sl > 0 && sl <= s64 - 12) {
 						i64 trimmed = bytes[o64 + 12 + sl - 1] == 0 ? (sl - 1) : sl;
-						desc = string.fromBytes(bytes.slice(o64 + 12, trimmed), trimmed);
+						desc = UTF8.decodeLossy(bytes.slice(o64 + 12, trimmed));
 					}
 				}
 			}
