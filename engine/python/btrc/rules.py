@@ -52,7 +52,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             raise CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read")
     function = within(declaration, lambda parameter: parameter.has("body"))
     if checker.has_workgroup:
-        workgroups.check(function, declaration)
+        workgroups.check(checker.types, function, declaration)
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
         if declared is not None and declared.feature.kind == checker.language.top:

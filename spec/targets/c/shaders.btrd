@@ -1,5 +1,8 @@
 //! ISO C11 companion templates for `@gpu(...)` functions, their buffers and textures, and calls of them.
 
+@emit("{T}") type GpuAtomic;
+@emit("{T} *") type SharedArray;
+
 @emit("btrc__gpu_buffer__", types = "{helper.gpuTypes}", hash = "{helper.gpuHash}")
 type ReadBuffer;
 
@@ -14,6 +17,7 @@ type WriteBuffer;
 	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
 irreducible readBufferGet;
 
+@when(T, place) @emit("(({T} *){helper.gpuAtomicAt}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }}))") irreducible rwBufferGet;
 @emit("(*(btrc__gpu_any_{T}__ *){helper.gpuReach}({helper.gpuHere}, {buffer}, {index}, sizeof({T}), &({T}){{ 0 }}))",
 	helpers = "typedef {T} btrc__gpu_any_{T}__ __attribute__((aligned(1), may_alias));")
 irreducible rwBufferGet;
@@ -48,7 +52,9 @@ irreducible gpuWriteBufferParam;
 @include("stdint.h", "string.h")
 irreducible gpuValueParam;
 @emit("{helper.gpuTypes}static inline void {name}__at__(struct btrc__gpu_place__ *btrc__gpu_here__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\t(void)btrc__gpu_here__;\n\t{body:\n}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1} }};\n\tstruct btrc__gpu_place__ here__;\n\t{parameters.take:\n}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, btrc__gpu_x__, btrc__gpu_y__, btrc__gpu_z__);\n\t\tfor (uint32_t z__ = 0U; z__ < btrc__gpu_z__; z__++) {{\n\t\t\tfor (uint32_t y__ = 0U; y__ < btrc__gpu_y__; y__++) {{\n\t\t\t\tfor (uint32_t x__ = 0U; x__ < btrc__gpu_x__ && here__.failed__ < 0; x__++) {{\n\t\t\t\t\t{helper.gpuMove}(&here__, x__, y__, z__);\n\t\t\t\t\t{name}__at__(&here__{parameters.pass+:, });\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
+	waiting = "{helper.gpuTypes}enum {{ {name}__threads__ = {x:|64} * {y:|1} * {z:|1} }};\nstruct {name}__room__ {{\n\tchar none__;\n\t{kept:\n}\n}};\n\nstatic inline void {name}__group__(struct btrc__gpu_place__ *btrc__gpu_here__, struct {name}__room__ *room__{parameters+:, }) {{\n\tenum {{ btrc__gpu_x__ = {x:|64}, btrc__gpu_y__ = {y:|1}, btrc__gpu_z__ = {z:|1}, btrc__gpu_threads__ = {name}__threads__ }};\n\t{helper.gpuThreads} {{\n\t\t{body:\n}\n\t}}\n}}\n\nstatic int64_t {name}__run__(const btrc__gpu_run__ *run__, void *textures__, int64_t first__, int64_t end__) {{\n\tstruct btrc__gpu_place__ here__;\n\tstruct {name}__room__ *room__ = malloc(sizeof *room__);\n\t{parameters.take:\n}\n\tif (room__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.gpuBegin}(&here__, run__, textures__);\n\tfor (; first__ < end__ && here__.failed__ < 0; first__++) {{\n\t\t{helper.gpuGroup}(&here__, first__, {x:|64}, {y:|1}, {z:|1});\n\t\t{name}__group__(&here__, room__{parameters.pass+:, });\n\t}}\n\tfree(room__);\n\tbtrc__gpu_here__ = NULL;\n\treturn here__.failed__;\n}}\n\nbtrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 0U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\tcall__.run__ = {name}__run__;\n\tcall__.size__[0] = {x:|64}U;\n\tcall__.size__[1] = {y:|1}U;\n\tcall__.size__[2] = {z:|1}U;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
+@include("stdlib.h")
 irreducible gpuCompute;
 @emit("{helper.gpuTypes}btrc__gpu_call__ {name}({parameters:, |void}) {{\n\t_Static_assert(0U{parameters.count+: + } <= 31U, \"a shader has at most 31 parameters\");\n\t_Static_assert(0U{parameters.bytes+: + } <= 1024U, \"a shader takes at most 1024 bytes of values: put more in a buffer\");\n\t{helper.gpuShaders}\n\tbtrc__gpu_call__ call__;\n\t{helper.gpuStart}(&call__, \"{name}\", 1U, 0U{parameters.count+: + });\n\tcall__.shaders__ = shaders__;\n\t{parameters.slot:\n}\n\treturn call__;\n}}",
 	declarations = "btrc__gpu_call__ {name}({parameters:, |void});", inlineDeclarations = "static inline btrc__gpu_call__ {name}({parameters:, |void});")
@@ -75,9 +81,39 @@ irreducible gpuWorkgroupId;
 @partial irreducible gpuVertexIndex;
 @partial irreducible gpuInstanceIndex;
 @partial irreducible gpuPixelPosition;
-// The places of a group run one after the other, so none can wait for the rest.
-@emit("{helper.gpuHere}->failed__ = INT64_MAX") @include("stdint.h")
-irreducible workgroupBarrier;
+// The threads of a workgroup run one after another, in a loop. A wait ends that loop and starts the next one, and what a
+// thread keeps from one to the next is in `room__`, which also has the shared memory. The first thread clears that.
+@emit("}}\n{helper.gpuThreads} {{") irreducible waitForWorkgroup;
+@emit("if (at__ == 0U) {{\n\tmemset({name}, 0, sizeof {name});\n}}", member = "{T} {name}[{N}];", at = "room__->{name}")
+@include("string.h")
+irreducible sharedMemory;
+@when(T, place) @emit("(&{memory}[{helper.gpuWithin}(btrc__gpu_here__, {index}, {N})])") irreducible sharedElement;
+@emit("{memory}[{helper.gpuWithin}(btrc__gpu_here__, {index}, {N})]") irreducible sharedElement;
+
+// The place of an atomic element is its address. Other workgroups run on other cores, so a buffer needs real atomics.
+@emit("atomic_load_explicit((_Atomic({T}) *){place}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicGet;
+@emit("atomic_store_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicSet;
+@emit("atomic_exchange_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicExchange;
+@emit("btrc__gpu_try_set_{T}__({place}, {values:, })",
+	helpers = "static inline bool btrc__gpu_try_set_{T}__({T} *place__, {T} expected__, {T} desired__) {{\n\treturn atomic_compare_exchange_strong_explicit((_Atomic({T}) *)place__, &expected__, desired__, memory_order_relaxed, memory_order_relaxed);\n}}")
+@include("stdatomic.h", "stdbool.h")
+irreducible atomicTrySet;
+@when(T, integer) @emit("atomic_fetch_add_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicAdd;
+@emit("btrc__gpu_add_{T}__({place}, {value})",
+	helpers = "static inline {T} btrc__gpu_add_{T}__({T} *place__, {T} value__) {{\n\t{T} seen__ = atomic_load_explicit((_Atomic({T}) *)place__, memory_order_relaxed);\n\twhile (!atomic_compare_exchange_weak_explicit((_Atomic({T}) *)place__, &seen__, seen__ + value__, memory_order_relaxed, memory_order_relaxed)) {{\n\t}}\n\treturn seen__;\n}}")
+@include("stdatomic.h")
+irreducible atomicAdd;
+@emit("btrc__gpu_min_{T}__({place}, {value})",
+	helpers = "static inline {T} btrc__gpu_min_{T}__({T} *place__, {T} value__) {{\n\t{T} seen__ = atomic_load_explicit((_Atomic({T}) *)place__, memory_order_relaxed);\n\twhile (value__ < seen__ && !atomic_compare_exchange_weak_explicit((_Atomic({T}) *)place__, &seen__, value__, memory_order_relaxed, memory_order_relaxed)) {{\n\t}}\n\treturn seen__;\n}}")
+@include("stdatomic.h")
+irreducible atomicMin;
+@emit("btrc__gpu_max_{T}__({place}, {value})",
+	helpers = "static inline {T} btrc__gpu_max_{T}__({T} *place__, {T} value__) {{\n\t{T} seen__ = atomic_load_explicit((_Atomic({T}) *)place__, memory_order_relaxed);\n\twhile (value__ > seen__ && !atomic_compare_exchange_weak_explicit((_Atomic({T}) *)place__, &seen__, value__, memory_order_relaxed, memory_order_relaxed)) {{\n\t}}\n\treturn seen__;\n}}")
+@include("stdatomic.h")
+irreducible atomicMax;
+@emit("atomic_fetch_and_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicAnd;
+@emit("atomic_fetch_or_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicOr;
+@emit("atomic_fetch_xor_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicXor;
 @partial irreducible discardPixel;
 
 // Host code names a texture or a buffer by its number on the device, and can't read one.
@@ -157,8 +193,9 @@ helper gpuShaders;
 	helpers = "static inline _Noreturn void *btrc__gpu_only__(void) {{\n\tfputs(\"btrc: host code called a function that is for shaders\\n\", stderr);\n\tabort();\n}}")
 @include("stdio.h", "stdlib.h")
 helper gpuOnly;
-// Where a function is on the CPU: at which place of which group, and what was outside: a slot in the bits from 56 on, and
-// the place in its bytes below them, or -1. What a function reads there is 0, and what it writes there goes nowhere.
+// Where a function is on the CPU: at which place of which group, and its first fault, or -1: a slot in the bits from 56 on,
+// and below them the place outside its bytes. Instead of a slot there is 62 with the length of shared memory and the index
+// outside it, 61 when threads disagree about a loop, and 60 for an atomic number that isn't at a multiple of its size. What a function reads there is 0, and what it writes there goes nowhere.
 @emit("btrc__gpu_here_of__(btrc__gpu_here__)",
 	types = "{helper.gpuTypes}struct btrc__gpu_place__ {{\n\tconst btrc__gpu_run__ *run__;\n\tvoid *textures__;\n\tint64_t failed__;\n\tuint32_t global__[3];\n\tuint32_t local__[3];\n\tuint32_t group__[3];\n\tuint32_t first__[3];\n}};",
 	declarations = "extern _Thread_local struct btrc__gpu_place__ *btrc__gpu_here__;",
@@ -169,6 +206,19 @@ helper gpuHere;
 	helpers = "static inline void btrc__gpu_outside__(struct btrc__gpu_place__ *here__, btrc__gpu_buffer__ buffer__, uint64_t place__) {{\n\tint64_t slot__ = 0;\n\twhile (slot__ < 30 && (here__->run__->slots__[slot__].id__ != buffer__.id__ || here__->run__->slots__[slot__].offset__ != buffer__.offset__)) {{\n\t\tslot__++;\n\t}}\n\tif (here__->failed__ < 0) {{\n\t\there__->failed__ = slot__ << 56 | (int64_t)place__;\n\t}}\n}}\n\nstatic inline void *btrc__gpu_reach__(struct btrc__gpu_place__ *here__, btrc__gpu_buffer__ buffer__, uint32_t index__, size_t size__, void *outside__) {{\n\tuint64_t place__ = (uint64_t)index__ * size__;\n\tif (place__ + size__ > buffer__.offset__) {{\n\t\tbtrc__gpu_outside__(here__, buffer__, place__);\n\t\treturn outside__;\n\t}}\n\treturn (unsigned char *)(uintptr_t)buffer__.id__ + place__;\n}}")
 @include("stddef.h", "stdint.h")
 helper gpuReach;
+@emit("btrc__gpu_atomic_at__",
+	helpers = "static inline void *btrc__gpu_atomic_at__(struct btrc__gpu_place__ *here__, btrc__gpu_buffer__ buffer__, uint32_t index__, size_t size__, void *outside__) {{\n\tvoid *place__ = {helper.gpuReach}(here__, buffer__, index__, size__, outside__);\n\tif (((uintptr_t)place__ & (size__ - 1U)) == 0U) {{\n\t\treturn place__;\n\t}}\n\tif (here__->failed__ < 0) {{\n\t\there__->failed__ = INT64_C(60) << 56;\n\t}}\n\treturn outside__;\n}}")
+@include("stddef.h", "stdint.h")
+helper gpuAtomicAt;
+// Whether a loop in which threads wait for each other ends: when it does for all of them, or with a fault if only some go on.
+@emit("btrc__gpu_done__",
+	helpers = "static inline bool btrc__gpu_done__(struct btrc__gpu_place__ *here__, uint32_t yes__, uint32_t threads__) {{\n\tif (yes__ != 0U && yes__ != threads__ && here__->failed__ < 0) {{\n\t\there__->failed__ = INT64_C(61) << 56;\n\t}}\n\treturn yes__ != threads__;\n}}")
+@include("stdbool.h", "stdint.h")
+helper gpuDone;
+@emit("btrc__gpu_within__",
+	helpers = "static inline uint32_t btrc__gpu_within__(struct btrc__gpu_place__ *here__, uint32_t index__, uint32_t length__) {{\n\tif (index__ < length__) {{\n\t\treturn index__;\n\t}}\n\tif (here__->failed__ < 0) {{\n\t\there__->failed__ = INT64_C(62) << 56 | (int64_t)length__ << 32 | index__;\n\t}}\n\treturn 0U;\n}}")
+@include("stdint.h")
+helper gpuWithin;
 @emit("btrc__gpu_ask__",
 	helpers = "typedef struct {{\n\t{helper.object} object__;\n\tvoid (*invoke__)(void *, uint32_t *);\n}} btrc__gpu_reader__;\nstatic inline void btrc__gpu_ask__(struct btrc__gpu_place__ *here__, uint32_t *ask__) {{\n\tif (here__->failed__ < 0) {{\n\t\t((btrc__gpu_reader__ *)here__->textures__)->invoke__(here__->textures__, ask__);\n\t\tif ({helper.error} == NULL) {{\n\t\t\treturn;\n\t\t}}\n\t\there__->failed__ = INT64_MAX;\n\t}}\n\tmemset(ask__, 0, 4 * sizeof ask__[0]);\n}}")
 @include("stddef.h", "stdint.h", "string.h")
@@ -189,6 +239,14 @@ helper gpuGroup;
 	helpers = "static inline void btrc__gpu_move__(struct btrc__gpu_place__ *here__, uint32_t x__, uint32_t y__, uint32_t z__) {{\n\there__->local__[0] = x__;\n\there__->local__[1] = y__;\n\there__->local__[2] = z__;\n\there__->global__[0] = here__->first__[0] + x__;\n\there__->global__[1] = here__->first__[1] + y__;\n\there__->global__[2] = here__->first__[2] + z__;\n}}")
 @include("stdint.h")
 helper gpuMove;
+@emit("btrc__gpu_turn__",
+	helpers = "static inline bool btrc__gpu_turn__(struct btrc__gpu_place__ *here__, uint32_t at__, uint32_t x__, uint32_t y__) {{\n\t{helper.gpuMove}(here__, at__ % x__, at__ / x__ % y__, at__ / x__ / y__);\n\treturn here__->failed__ < 0;\n}}")
+@include("stdbool.h", "stdint.h")
+helper gpuTurn;
+// The loop over the threads of a workgroup, which ends early after a fault. `at__` numbers them row after row.
+@emit("for (uint32_t at__ = 0U; at__ < btrc__gpu_threads__ && {helper.gpuTurn}(btrc__gpu_here__, at__, btrc__gpu_x__, btrc__gpu_y__); at__++)")
+@include("stdint.h")
+helper gpuThreads;
 @emit("btrc__gpu_start__",
 	helpers = "{helper.gpuTypes}static inline void btrc__gpu_start__(btrc__gpu_call__ *call__, const char *name__, uint32_t stage__, uint32_t count__) {{\n\tcall__->run__ = NULL;\n\tcall__->name__ = name__;\n\tcall__->length__ = (uint32_t)strlen(name__);\n\tcall__->stage__ = stage__;\n\tcall__->count__ = count__;\n\tcall__->used__ = 0U;\n\tcall__->size__[0] = call__->size__[1] = call__->size__[2] = 1U;\n}}")
 @include("stdint.h", "string.h")
@@ -205,6 +263,7 @@ helper gpuFind;
 
 @emit("{function}({arguments:, })") irreducible gpuCall;
 @emit("{buffer}") irreducible readOnlyBuffer;
+@emit("{buffer}") irreducible atomicBuffer;
 @emit("{buffer}") irreducible writeOnlyBuffer;
 @emit("(btrc__gpu_buffer__){{ {id}, {offset} }}") irreducible gpuBufferOf;
 @emit("(btrc__gpu_texture__){{ {id} }}") irreducible gpuTextureOf;

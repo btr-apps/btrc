@@ -7,7 +7,8 @@ its own, such as C, writes the code between two waits as a loop over the threads
 
 from collections.abc import Iterator
 
-from .flow_analysis import declared, escapes, every
+from . import layout
+from .flow_analysis import declared, escapes, every, given, reassigned
 from .inference import Core
 from .symbol_table import CheckError
 
@@ -38,9 +39,10 @@ def body(function: Core | None) -> list[Core]:
         value for parameter, value in zip(function.feature.parameters, function.values) if parameter.has("body"))
 
 
-def check(function: Core | None, declaration: Core) -> None:
-    """Refuses a statement for a whole workgroup that only some of its threads may come to."""
-    around = {id(node): loops for node, loops, _ in level(body(function))}
+def check(types, function: Core | None, declaration: Core) -> None:
+    """Refuses a statement for a whole workgroup that only some of its threads may come to, and more shared memory than
+    every target has."""
+    around, shared = {id(node): loops for node, loops, _ in level(body(function))}, 0
     for node in every(declaration):
         if node is function or (mark := node.feature.annotation("workgroup")) is None:
             continue
@@ -48,6 +50,15 @@ def check(function: Core | None, declaration: Core) -> None:
         if loops is None or loops and not wait:
             raise CheckError(node.word, CODE, f"'{node.feature.label}' is for the body of a compute function"
                                               f"{' or a loop there' * wait}, where every thread of a workgroup comes")
+        if not wait:
+            size, align = layout.type_layout(types, node.resolve("T")[1]) or (0, 1)
+            shared += -(-size // align) * align * int(node.resolve("N")[1])
+            if shared > mark.number("most"):
+                raise CheckError(node.word, "E0103", f"a workgroup shares {shared} bytes here, and {mark.number('most')} "
+                                                     "is the most that every target has")
+        for local in reassigned(body(function)) & {*given(function)}:
+            raise CheckError(node.word, CODE, f"a whole workgroup runs this function together, so it can't assign to its "
+                                              f"parameter '{local.text}': copy it into a variable")
         for loop in loops:
             if escapes(loop.values):
                 raise CheckError(loop.word, CODE, "threads wait for each other in this loop, so none can leave it or "

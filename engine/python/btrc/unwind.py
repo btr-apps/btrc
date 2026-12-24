@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, flow_analysis, ownership, releases
+from . import closure_emit, flow_analysis, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -316,11 +316,13 @@ class Control(TypeWriter):
             texts[p.name] = self.slot(core, slots[p.name])[0]
             if p in framed:
                 subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
-        if not any(subs.values()) and emit.template.slots:
+        waiting = "waiting" in emit.named and workgroups.marks(core)
+        if not waiting and not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
         void = not value or core.type is None or self.types[core.type].void
-        named = emit.named["hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
+        named = emit.named["waiting" if waiting else
+                           "hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
         vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
         text = self.fill(named, subs=subs, types=core.types, **vals)
         if not value:

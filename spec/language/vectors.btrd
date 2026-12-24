@@ -108,7 +108,7 @@ type WriteBuffer<T : gpuElement>;
 ///
 /// Every target has `u32` and `i32`. `i64`, `u64` and `f32` are there on the CPU and with CUDA, and elsewhere they are
 /// an error of the build.
-@is(place, gpuStored)
+@is(place, gpuStored) @layout(1, 1)
 type GpuAtomic<T : gpuAtomic>;
 
 /// The type of a `@shared` variable.
@@ -440,9 +440,9 @@ Vec4<f32> gpuPixelPosition();
 
 /// Memory that the threads of one workgroup share: `@shared f32[64] tile;`. There is one for each workgroup, zero when
 /// the workgroup starts, so it stands in the body of the `@gpu(compute)` function itself. The variables of a function
-/// can take 32 KiB together. What one thread writes, another can read after the next `Gpu.waitForWorkgroup()`.
+/// can take 16 KiB together. What one thread writes, another can read after the next `Gpu.waitForWorkgroup()`.
 /// An index that is out of range ends a run on the CPU with an error. On a GPU nothing checks it.
-@irreducible("@shared type name;") @workgroup @effect(gpuComputeOnly)
+@irreducible("@shared type name;") @workgroup(most = 16384) @effect(gpuComputeOnly)
 Statement sharedMemory<T : gpuStored, N : Number>(Type<FixedArray<T, N>> type,
 	@declares Variable<SharedArray<T, N>> name);
 
