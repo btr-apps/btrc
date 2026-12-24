@@ -6,7 +6,6 @@ import Library.Net.RawMacTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TrustSetting;
 import Library.System.Error;
-import Library.System.ErrorTable;
 
 /// `errSecNoTrustSettings`: nobody set anything in that domain.
 const i32 APPLE_NO_TRUST_SETTINGS = -25263;

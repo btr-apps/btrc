@@ -23,7 +23,7 @@ const i64 TLS_MAX_U8_LEN = 255;
 const i64 TLS_MAX_U16_LEN = 65535;
 const i64 TLS_MAX_U24_LEN = 16777215;
 
-/// The handshake messages that carry extensions, one bit each, as `messages` in `tables/tls_wire.btrd` adds them up.
+/// The handshake messages that carry extensions, one bit each, as `tlsExtensionMessages` adds them up.
 enum TlsExtensionMessage : u8 { ClientHello = 1, ServerHello = 2, HelloRetryRequest = 4, EncryptedExtensions = 8, Certificate = 16, CertificateRequest = 32, NewSessionTicket = 64 }
 
 /// The extensions of one handshake message, one after the other.
