@@ -567,10 +567,10 @@ annotation scope;
 /// too, and then no thread leaves the loop or the body early. Without it, the statement declares memory that the threads
 /// share, and `most` is how many bytes one function can have of that.
 ///
-/// A template named `sharing` is for a function with such memory. On a target that runs the threads of a workgroup in turn,
-/// `waiting` is for each node with either statement in it, and `kept` for a declaration of a variable that a thread keeps
-/// while the others run. `declared` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is
-/// where a thread finds it.
+/// A template named `waiting` is for a node with either statement in it, and `sharing` for one with such memory in it. On a
+/// target that runs the threads of a workgroup in turn, `kept` is for a declaration of a variable that a thread keeps while
+/// the others run. `declared` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is where
+/// a thread finds it.
 @on(feature) @takes(0, 1) @words(wait) @named(most)
 annotation workgroup;
 

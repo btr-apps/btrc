@@ -23,6 +23,7 @@ irreducible feature. The compiler's phases read those files and know no language
     lengths.py         how many items a program wrote, and the check of an array's index
     elements.py        changes a part of an element where it is stored
     rules.py           the checks that need a whole function, such as: every path returns a value
+    workgroups.py      what the threads of a GPU's workgroup do together, and how a CPU runs them in turn
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
