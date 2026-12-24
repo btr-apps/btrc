@@ -45,6 +45,63 @@ class IdeTests(unittest.TestCase):
         self.assertIsNotNone(h_after)
         self.assertEqual(h_after["type"], "i64")
 
+    def test_one_error_for_a_broken_line_inside_a_class(self):
+        ws = Workspace(self)
+        before = ("public class Counter {\n\tprivate i64 count = 0;\n\tpublic i64 next(Counter other) {\n"
+                  "\t\ti64 seen = other.count;\n")
+        after = ("\t\tif (seen > 1) {\n\t\t\tself.count += seen;\n\t\t}\n\t\treturn self.count;\n\t}\n"
+                 "\tpublic i64 last() {\n\t\treturn self.count;\n\t}\n}\n\npublic i64 one() {\n\treturn 1;\n}\n")
+        labels = ["Counter", "Counter.next", "Counter.last", "one"]
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        for typed, column, message in (
+                ("i64 more = seen", 18, "expected ';', found 'if'"), ("self.", 8, "expected a name, found 'if'"),
+                ("self.next(", 13, "expected ')', found 'if'"), ("i64 = ;", 9, "expected an expression, found ';'"),
+                ("i64 more = ;", 14, "expected an expression, found ';'"),
+                ("while (", 10, "expected an expression, found 'if'"), ("] ] seen", 3, "expected a statement, found ']'"),
+                ("string text = \"abc;", 17, "a string is in double quotes on one line")):
+            server.set_buffer("Broken.btrc", f"{before}\t\t{typed}\n{after}")
+            found = [(d["line"], d["column"], d["code"], d["message"]) for d in server.diagnostics("Broken.btrc")]
+            self.assertEqual(found, [(5, column, "E0001", message)], typed)
+            self.assertEqual([each["name"] for each in server.symbols("Broken.btrc")], labels, typed)
+            self.assertEqual(server.hover("Broken.btrc", 9, 15)["type"], "i64", typed)  # behind the broken line
+        # What only lacks a symbol is checked, so its variable is known in the lines behind it.
+        server.set_buffer("Broken.btrc", f"{before}\t\ti64 more = seen\n{after}".replace("+= seen", "+= more"))
+        self.assertEqual(server.hover("Broken.btrc", 7, 18)["symbol"], "more")
+        # What is left out makes no errors elsewhere: here a variable, a result and a parameter.
+        for typed, line in (("i64 count = \n\treturn count;", 2), ("return 1 +", 2), ("", 1)):
+            server.set_buffer("Left.btrc", f"i64 left(i64 a{'' if typed else ', '}) {{\n\t{typed}\n\treturn a;\n}}\n\n"
+                                           "i64 other() {\n\treturn left(1);\n}\n")
+            self.assertEqual([d["line"] for d in server.diagnostics("Left.btrc")], [line], typed)
+        # A member that isn't finished is left out, and those around it stay.
+        server.set_buffer("Broken.btrc", f"{before}{after}".replace("\tpublic i64 last", "\tpublic i64\n\tpublic i64 last"))
+        self.assertEqual([d["line"] for d in server.diagnostics("Broken.btrc")], [10])
+        self.assertEqual([each["name"] for each in server.symbols("Broken.btrc")], labels)
+
+    def test_contracts_and_a_file_for_another_system(self):
+        ws = Workspace(self)
+        here = "macos" if sys.platform == "darwin" else "linux"
+        ws.write("Elsewhere.btrc", "public i64 far(i64 x) {\n\treturn x + 1;\n}\n")
+        with (ws.package / "btrc.toml").open("a") as file:
+            file.write('\n[[platform.modules]]\nos = ["windows"]\nmodules = ["Elsewhere.btrc"]\n')
+        ws.write("Half.btrc", "public class Half {\n\tpublic i64 n;\n\t@requires(n > 0) public Half(i64 n) {\n"
+                              "\t\tself.n = n;\n\t}\n}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language, here)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.diagnostics("Half.btrc"), [])
+        self.assertEqual(server.hover("Half.btrc", 4, 12)["type"], "i64")
+        # The build for this system leaves the file out, so only its syntax is checked. One for its own system knows it.
+        there = ide.IdeWorkspace(ws.package, ws.store, ws.language, "windows")
+        self.addCleanup(there.shutdown)
+        self.assertEqual(there.hover("Elsewhere.btrc", 2, 9)["type"], "i64")
+        self.assertIsNone(server.hover("Elsewhere.btrc", 2, 9))
+        self.assertIsNone(server.definition("Elsewhere.btrc", 2, 9))
+        self.assertEqual(server.completions("Elsewhere.btrc", 2, 9), [])
+        for each in (server, there):
+            self.assertEqual(each.diagnostics("Elsewhere.btrc"), [])
+            each.set_buffer("Elsewhere.btrc", "public i64 far(i64 x) {\n\treturn x +\n}\n")
+            self.assertEqual([d["line"] for d in each.diagnostics("Elsewhere.btrc")], [2])
+
     def test_hover_definition_completions_and_symbols_across_modules(self):
         ws = Workspace(self)
         ws.write("Shapes.btrc", (
