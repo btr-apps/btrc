@@ -251,6 +251,54 @@ void test() {
 """)
         self.assertEqual(lines, ["same"] * 8)
 
+    def test_a_search_leaves_the_variables_of_functions_that_are_in_use(self):
+        """A search has gone through a function that is in use, or started before there was one. Then its variable gets an
+        object that the search never sees, since it was in a list at the end of the search. Another function has the same
+        variable, and nothing refers to that one. The variable has to keep its object: for a function in a list (`pairs`), in
+        a call that is running (`locals`), and in a function that runs and is nowhere else (`runs`)."""
+        hide = "let hide = () => { let r = {}; r.f = () => [v, r]; return 0; }; hide(); hide = 0;"
+        check = "waste(n); v = take(); let id = v.id; waste(n); return v.id == id;"
+        first = ("let late = []; let made = 0; let taken = 0; for (let i = 0; i < 200; i += 1) { push(late, {id: made}); made += 1; }")
+        second = (
+            "fn take() { let at = taken % 200; let x = late[at]; late[at] = {id: made}; made += 1; taken += 1; return x; }"
+            " fn waste(n) { for (let i = 0; i < n; i += 1) { let r = {}; r.r = r; } return n; }"
+            f" fn pair(n) {{ let v = 0; {hide} waste(n); return {{get: () => v, set: (x) => {{ v = x; return x.id; }}}}; }}"
+            f" fn local(n) {{ let v = 0; {hide} {check} }} fn locals(n) {{ return local(n); }}"
+            f" fn running(n) {{ let v = 0; {hide} return () => {{ {check} }}; }} fn runs(n) {{ return running(n)(); }}"
+            " let all = []; fn pairs(n) { all = []; for (let i = 0; i < 300; i += 1) { push(all, {pair: pair(n), id: 0 - 1});"
+            " if (i >= 20) { let p = all[i - 20]; p.id = p.pair.set(take()); } } waste(4000);"
+            " for (let i = 0; i < 280; i += 1) { if (all[i].pair.get().id != all[i].id) { return false; } } return true; }")
+        lines = self.program(f"""
+string outcome(string name, i64 size, i64 calls) {{
+	ScriptEngine engine = engineOf(20000);
+	Vector<ScriptValue> list = [];
+	for (i64 i = 0; i < 100000; i += 1) {{ list.push(ScriptValue.ofInt(i)); }}
+	engine.eval("{first}");
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	engine.eval("{second}");
+""" + """
+	i64 right = 0;
+	for (i64 i = 0; i < calls; i += 1) {
+		try {
+			right += engine.call(name, [ScriptValue.ofInt(size)]).asBool() ? 1 : 0;
+		} catch (ScriptError e) {
+			return f"{name} {size}: {e.message()}";
+		}
+	}
+	return f"{name} {size}: {right}";
+}
+
+void test() {
+	Console.print(outcome("pairs", 10, 2));
+	Console.print(outcome("pairs", 25, 2));
+	for size in [i64(1500), 2000, 3000] {
+		Console.print(outcome("locals", size, 5));
+		Console.print(outcome("runs", size, 5));
+	}
+}
+""")
+        self.assertEqual(lines, ["pairs 10: 2", "pairs 25: 2", *(f"{name} {size}: 5" for size in (1500, 2000, 3000) for name in ("locals", "runs"))])
+
     def test_closing_an_engine_frees_what_the_host_has_let_go(self):
         lines = self.program("""
 WeakRef<Vector<ScriptValue>> cycleIn(ScriptEngine engine) {

@@ -13,7 +13,7 @@ from test_stdlib_scripting_structs import _SharedStoreTestCase
 
 # A text of 64 KB is the work of 1,024 instructions.
 TEXT_BYTES = 65536
-TURNS = 20
+ITERATIONS = 20
 
 PROGRAM = HEADER + """
 import Library.Scripting.Bytecode;
@@ -58,13 +58,13 @@ class ScriptWork(_SharedStoreTestCase):
         return self._run(DEPS, PROGRAM + body)
 
     def count_steps(self, steps: dict[str, tuple[str, str]]) -> dict[str, int]:
-        """How much more 20 turns of a loop count with each step in them than without it, for one turn."""
+        """How much more 20 iterations of a loop count with each step in them than without it, for one iteration."""
         body = "".join(
-            f'\tConsole.print(counted("{setup}", "for (let i = 0; i < {TURNS}; i += 1) {{ {step} }} 0"));\n'
+            f'\tConsole.print(counted("{setup}", "for (let i = 0; i < {ITERATIONS}; i += 1) {{ {step} }} 0"));\n'
             for setup, step in [("0", "0;"), *steps.values()])
         empty, *counts = map(int, self.program("\nvoid main() {\n" + body.replace("\\", "\\\\") + "}\n"))
         self.assertEqual(len(counts), len(steps))
-        return {name: (count - empty) // TURNS for name, count in zip(steps, counts)}
+        return {name: (count - empty) // ITERATIONS for name, count in zip(steps, counts)}
 
     def test_a_step_that_goes_through_a_text_counts_its_length(self):
         counts = self.count_steps({
@@ -104,7 +104,7 @@ class ScriptWork(_SharedStoreTestCase):
         self.assertEqual({name: count for name, count in counts.items() if not least[name] <= count <= 2 * least[name] + 40}, {})
 
     def test_the_length_of_a_name_costs_nothing_when_the_script_runs(self):
-        """1,000 turns with a name of 1 MB, in at most 200 times the time that going over it once takes."""
+        """1,000 iterations with a name of 1 MB, in at most 200 times the time that going over it once takes."""
         lines = self._run([*DEPS, "Library.System"], HEADER + """
 import Library.Scripting.Bytecode;
 import Library.System.ProcessMetrics;
