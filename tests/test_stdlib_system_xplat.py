@@ -48,7 +48,7 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "typedef FILETIME *LPFILETIME;\n"
         "typedef struct { DWORD dwPageSize; DWORD dwNumberOfProcessors; } SYSTEM_INFO;\n"
         "typedef SYSTEM_INFO *LPSYSTEM_INFO;\n"
-        "typedef struct { BYTE ACLineStatus; BYTE BatteryFlag; BYTE BatteryLifePercent; } SYSTEM_POWER_STATUS;\n"
+        "typedef struct { BYTE ACLineStatus; BYTE BatteryFlag; BYTE BatteryLifePercent; BYTE SystemStatusFlag; } SYSTEM_POWER_STATUS;\n"
         "typedef struct { DWORD nLength; LPVOID lpSecurityDescriptor; BOOL bInheritHandle; } SECURITY_ATTRIBUTES;\n"
         "typedef SECURITY_ATTRIBUTES *LPSECURITY_ATTRIBUTES;\n"
         "typedef struct { ULONG_PTR Internal; ULONG_PTR InternalHigh; union { struct { DWORD Offset; DWORD OffsetHigh; }; LPVOID Pointer; }; HANDLE hEvent; } OVERLAPPED;\n"
@@ -67,21 +67,31 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "#define GENERIC_READ 2147483648U\n#define GENERIC_WRITE 1073741824U\n"
         "#define FILE_SHARE_READ 1U\n#define FILE_SHARE_WRITE 2U\n#define FILE_SHARE_DELETE 4U\n"
         "#define CREATE_NEW 1U\n#define CREATE_ALWAYS 2U\n#define OPEN_EXISTING 3U\n#define OPEN_ALWAYS 4U\n"
-        "#define FILE_APPEND_DATA 4U\n"
+        "#define FILE_APPEND_DATA 4U\n#define FILE_READ_ATTRIBUTES 128U\n#define SYNCHRONIZE 1048576U\n"
         "#define FILE_ATTRIBUTE_READONLY 1U\n#define FILE_ATTRIBUTE_DIRECTORY 16U\n"
         "#define FILE_ATTRIBUTE_NORMAL 128U\n#define FILE_ATTRIBUTE_REPARSE_POINT 1024U\n"
         "#define FILE_FLAG_BACKUP_SEMANTICS 33554432U\n#define FILE_FLAG_OVERLAPPED 1073741824U\n#define FILE_FLAG_FIRST_PIPE_INSTANCE 524288U\n"
-        "#define PIPE_ACCESS_OUTBOUND 2U\n#define PIPE_TYPE_BYTE 0U\n#define PIPE_WAIT 0U\n"
+        "typedef enum _JOBOBJECTINFOCLASS { JobObjectBasicLimitInformation = 2, JobObjectExtendedLimitInformation = 9 } JOBOBJECTINFOCLASS;\n"
+        "typedef struct { LARGE_INTEGER PerProcessUserTimeLimit; LARGE_INTEGER PerJobUserTimeLimit; DWORD LimitFlags; SIZE_T MinimumWorkingSetSize; SIZE_T MaximumWorkingSetSize; DWORD ActiveProcessLimit; ULONG_PTR Affinity; DWORD PriorityClass; DWORD SchedulingClass; } JOBOBJECT_BASIC_LIMIT_INFORMATION;\n"
+        "typedef struct { ULONGLONG ReadOperationCount; ULONGLONG WriteOperationCount; ULONGLONG OtherOperationCount; ULONGLONG ReadTransferCount; ULONGLONG WriteTransferCount; ULONGLONG OtherTransferCount; } IO_COUNTERS;\n"
+        "typedef struct { JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation; IO_COUNTERS IoInfo; SIZE_T ProcessMemoryLimit; SIZE_T JobMemoryLimit; SIZE_T PeakProcessMemoryUsed; SIZE_T PeakJobMemoryUsed; } JOBOBJECT_EXTENDED_LIMIT_INFORMATION;\n"
+        "#define JOB_OBJECT_LIMIT_BREAKAWAY_OK 2048U\n#define CREATE_SUSPENDED 4U\n#define ERROR_ACCESS_DENIED 5U\n"
+        "HANDLE CreateJobObjectW(LPSECURITY_ATTRIBUTES lpJobAttributes, LPCWSTR lpName);\n"
+        "BOOL SetInformationJobObject(HANDLE hJob, JOBOBJECTINFOCLASS JobObjectInformationClass, LPVOID lpJobObjectInformation, DWORD cbJobObjectInformationLength);\n"
+        "BOOL AssignProcessToJobObject(HANDLE hJob, HANDLE hProcess);\n"
+        "BOOL TerminateJobObject(HANDLE hJob, UINT uExitCode);\n"
+        "DWORD ResumeThread(HANDLE hThread);\n"
+        "#define PIPE_ACCESS_OUTBOUND 2U\n#define PIPE_TYPE_BYTE 0U\n#define PIPE_WAIT 0U\n#define PIPE_REJECT_REMOTE_CLIENTS 8U\n"
         "#define FILE_BEGIN 0U\n#define FILE_CURRENT 1U\n#define FILE_END 2U\n"
         "#define MOVEFILE_REPLACE_EXISTING 1U\n#define MOVEFILE_WRITE_THROUGH 8U\n"
         "#define PAGE_READONLY 2U\n#define FILE_MAP_READ 4U\n"
         "#define SYMBOLIC_LINK_FLAG_DIRECTORY 1U\n#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 2U\n"
         "#define VOLUME_NAME_DOS 0U\n"
-        "#define ERROR_NO_MORE_FILES 18U\n#define ERROR_FILE_EXISTS 80U\n#define ERROR_BROKEN_PIPE 109U\n"
+        "#define ERROR_FILE_NOT_FOUND 2U\n#define ERROR_NO_MORE_FILES 18U\n#define ERROR_FILE_EXISTS 80U\n#define ERROR_BROKEN_PIPE 109U\n"
         "#define ERROR_BUFFER_OVERFLOW 111U\n#define ERROR_ALREADY_EXISTS 183U\n"
         "#define ERROR_ENVVAR_NOT_FOUND 203U\n#define ERROR_IO_INCOMPLETE 996U\n#define ERROR_IO_PENDING 997U\n#define ERROR_TIMEOUT 1460U\n"
         "#define INVALID_SET_FILE_POINTER 4294967295U\n"
-        "#define INFINITE 4294967295U\n#define WAIT_OBJECT_0 0U\n#define WAIT_TIMEOUT 258U\n"
+        "#define INFINITE 4294967295U\n#define WAIT_OBJECT_0 0U\n#define WAIT_ABANDONED 128U\n#define WAIT_TIMEOUT 258U\n#define WAIT_FAILED 4294967295U\n"
         "#define CREATE_UNICODE_ENVIRONMENT 1024U\n"
         "#define PROCESS_TERMINATE 1U\n#define PROCESS_QUERY_LIMITED_INFORMATION 4096U\n"
         "#define PROCESS_SYNCHRONIZE 1048576U\n#define STILL_ACTIVE 259U\n"
@@ -89,6 +99,7 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "#define FILE_TYPE_CHAR 2U\n#define HANDLE_FLAG_INHERIT 1U\n#define STARTF_USESTDHANDLES 256U\n"
         "typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID);\n"
         "DWORD GetLastError(void);\n"
+        "void SetLastError(DWORD dwErrCode);\n"
         "HANDLE CreateThread(LPVOID sa, size_t sz, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD fl, LPDWORD tid);\n"
         "HANDLE LoadLibraryA(const char *name); void *GetProcAddress(HANDLE mod, const char *name);\n"
         "BOOL CloseHandle(HANDLE hObject);\n"
@@ -137,9 +148,13 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "void GetSystemInfo(LPSYSTEM_INFO lpSystemInfo);\n"
         "DWORD GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize);\n"
         "DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);\n"
+        "DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, BOOL bWaitAll, DWORD dwMilliseconds);\n"
         "BOOL CreatePipe(PHANDLE hReadPipe, PHANDLE hWritePipe, LPSECURITY_ATTRIBUTES lpPipeAttributes, DWORD nSize);\n"
         "HANDLE CreateNamedPipeW(LPCWSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode, DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize, DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes);\n"
         "HANDLE CreateEventW(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCWSTR lpName);\n"
+        "BOOL ResetEvent(HANDLE hEvent);\n"
+        "HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES lpMutexAttributes, BOOL bInitialOwner, LPCWSTR lpName);\n"
+        "BOOL ReleaseMutex(HANDLE hMutex);\n"
         "BOOL GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped, LPDWORD lpNumberOfBytesTransferred, BOOL bWait);\n"
         "BOOL CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped);\n"
         "BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize, LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, LPDWORD lpBytesLeftThisMessage);\n"
@@ -156,6 +171,17 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode);\n"
         "BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);\n"
         "BOOL GetProcessTimes(HANDLE hProcess, LPFILETIME lpCreationTime, LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime);\n"
+        "#endif\n"
+    ),
+    "usr/include/tlhelp32.h": (
+        "#ifndef __BTRC_TLHELP32_H\n#define __BTRC_TLHELP32_H\n"
+        "#include <windows.h>\n"
+        "#define TH32CS_SNAPPROCESS 2U\n"
+        "typedef struct tagPROCESSENTRY32W { DWORD dwSize; DWORD cntUsage; DWORD th32ProcessID; ULONG_PTR th32DefaultHeapID; DWORD th32ModuleID; DWORD cntThreads; DWORD th32ParentProcessID; LONG pcPriClassBase; DWORD dwFlags; WCHAR szExeFile[260]; } PROCESSENTRY32W;\n"
+        "typedef PROCESSENTRY32W *LPPROCESSENTRY32W;\n"
+        "HANDLE CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID);\n"
+        "BOOL Process32FirstW(HANDLE hSnapshot, LPPROCESSENTRY32W lppe);\n"
+        "BOOL Process32NextW(HANDLE hSnapshot, LPPROCESSENTRY32W lppe);\n"
         "#endif\n"
     ),
     "usr/include/processthreadsapi.h": (
@@ -467,6 +493,8 @@ void main() {
                     "InitializeConditionVariable",
                     "SleepConditionVariableSRW",
                     "GetSystemPowerStatus",
+                    "SystemStatusFlag",
+                    "SetLastError",
                     "GetEnvironmentVariableW",
                     "SetEnvironmentVariableW",
                     "GetEnvironmentStringsW",
@@ -476,10 +504,26 @@ void main() {
                     "GetModuleFileNameW",
                     "CreateProcessW",
                     "CreateNamedPipeW",
+                    "PIPE_REJECT_REMOTE_CLIENTS",
+                    "BCryptGenRandom",
+                    "CreateMutexW",
+                    "ReleaseMutex",
                     "CreateEventW",
+                    "ResetEvent",
+                    "WaitForMultipleObjects",
+                    "CREATE_SUSPENDED",
+                    "AssignProcessToJobObject",
+                    "TerminateJobObject",
+                    "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
+                    "ResumeThread",
+                    "CreateToolhelp32Snapshot",
+                    "WAIT_FAILED",
+                    "WAIT_ABANDONED",
                     "GetOverlappedResult",
                     "CancelIoEx",
                     "FILE_FLAG_OVERLAPPED",
+                    "FILE_READ_ATTRIBUTES",
+                    "SYNCHRONIZE",
                     "STARTF_USESTDHANDLES",
                     "hStdInput",
                     "hStdOutput",
@@ -510,7 +554,7 @@ void main() {
                     "GetConsoleMode",
                 ):
                     self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
-                for forbidden in ("SetStdHandle", "OpenProcess", "SetFilePointer(", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
+                for forbidden in ("SetStdHandle", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
                     self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
 
                 if unw:
