@@ -331,8 +331,6 @@ i32 main(Vector<string> args) {
         done = subprocess.run([self.executable, "all"], capture_output=True, text=True, timeout=30)
         self.assertEqual((done.stdout.splitlines(), done.returncode), (["true", "1"], 0))
 
-    # Today each `[` looks for its `]` through the rest of the pattern, and makes a list of all characters up to there.
-    @unittest.expectedFailure
     def test_a_glob_of_open_classes_takes_as_long_as_it_is(self):
         self.run_program("OpenGlob", """
 import Library.Core.Text.Glob;
