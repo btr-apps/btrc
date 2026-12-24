@@ -25,6 +25,10 @@ helper freeObj;
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
+@emit("btrc__nap__", helpers = "static inline void btrc__nap__(void) {{\n\tSleep(1);\n}}")
+@include("windows.h")
+helper nap;
+
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
 	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tif (th__->tid__ != NULL) {{\n\t\tCloseHandle(th__->tid__);\n\t}}\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
@@ -54,7 +58,7 @@ helper liveImpl;
 // Windows has a program's arguments as UTF-16, and `main` would get them in the code page of the system. An argument
 // with half a surrogate pair, which a file name can have, keeps it as three bytes. Output is what the program wrote:
 // C would write "\r\n" for each "\n".
-@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);",
+@emit("int wmain(int argc__, wchar_t **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = btrc__utf8_args__(argc__, argv__);\n\t(void)_setmode(_fileno(stdout), _O_BINARY);\n\t(void)_setmode(_fileno(stderr), _O_BINARY);\n\t{helper.ownThread} = true;",
 	helpers = "static char **btrc__utf8_args__(int count__, wchar_t **args__) {{\n\tchar **out__ = calloc((size_t)count__ + 1, sizeof(char *));\n\tif (out__ == NULL) {{\n\t\tabort();\n\t}}\n\tfor (int i__ = 0; i__ < count__; i__++) {{\n\t\tconst wchar_t *from__ = args__[i__];\n\t\tchar *to__ = malloc(wcslen(from__) * 3 + 1);\n\t\tif (to__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tout__[i__] = to__;\n\t\twhile (*from__ != 0) {{\n\t\t\tuint32_t code__ = *from__++;\n\t\t\tif (code__ >= 0xD800 && code__ < 0xDC00 && *from__ >= 0xDC00 && *from__ < 0xE000) {{\n\t\t\t\tcode__ = 0x10000 + ((code__ - 0xD800) << 10) + (uint32_t)(*from__++ - 0xDC00);\n\t\t\t}}\n\t\t\tint more__ = (code__ >= 0x80) + (code__ >= 0x800) + (code__ >= 0x10000);\n\t\t\t*to__++ = (char)((more__ == 0 ? 0 : (0xFF00 >> (more__ + 1)) & 0xFF) | (int)(code__ >> (6 * more__)));\n\t\t\twhile (more__-- > 0) {{\n\t\t\t\t*to__++ = (char)(0x80 | ((code__ >> (6 * more__)) & 0x3F));\n\t\t\t}}\n\t\t}}\n\t\t*to__ = 0;\n\t}}\n\treturn out__;\n}}")
 @include("fcntl.h", "io.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "wchar.h")
 helper entryStart;

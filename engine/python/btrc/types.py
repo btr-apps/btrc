@@ -50,6 +50,7 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = self.has_lambdas = False  # fast-path flags for rules.py
+        self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
@@ -244,7 +245,7 @@ class Checker(Flow):
             self.setup_variadic(core)
         try:
             if feature.callable in ("expression", "statements", "reference", "bound"):
-                self.has_lambdas = self.has_lambdas or feature.callable in ("expression", "statements")
+                self.has_lambdas = self.has_lambdas or feature.callable != "reference"
                 return closures.fit(self, core, function)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)

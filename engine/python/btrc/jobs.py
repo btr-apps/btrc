@@ -451,6 +451,7 @@ def check(job: dict) -> bytes:
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
         extra = {"effects": eff} if eff else {}
+        extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance

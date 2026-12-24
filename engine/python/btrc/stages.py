@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
+from . import bind_lazy, captures, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
@@ -467,7 +467,8 @@ class Stages(Run):
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.
             first, table = declaration["first"], declaration["tokens"]
-            for token, code, message in each["diagnostics"] if each else []:
+            for token, code, message in each["diagnostics"] + (
+                    yield from captures.report(self, path, declaration, each)) if each else []:
                 if code:  # an error without a code is reported by the declaration it is about
                     item = [first + (table[token] if table else token), code, message]
                     if item not in errors:
