@@ -390,6 +390,56 @@ i32 main(Vector<string> args) {{
         self.assertEqual(found[len(cases):], list(cases.values()))
 
 
+class DeflateCodes(Text):
+    def block(self, literals: dict[int, int], distances: list[int], data: list[tuple[int, int]]) -> bytes:
+        """A last block whose codes have the given lengths, followed by the bits of `data`."""
+        lengths = [literals.get(symbol, 0) for symbol in range(257)] + distances
+        # Each length from 0 to 15 has a code of 4 bits, which goes in with its first bit lowest.
+        order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+        fields = [(1, 1), (2, 2), (0, 5), (len(distances) - 1, 5), (15, 4)] + [(4 if symbol < 16 else 0, 3) for symbol in order]
+        fields += [(int(f"{length:04b}"[::-1], 2), 4) for length in lengths] + data
+        bits, count = 0, 0
+        for value, width in fields:
+            bits, count = bits | value << count, count + width
+        return bits.to_bytes((count + 7) // 8 + 4, "little")
+
+    @unittest.expectedFailure  # The four incomplete codes are accepted.
+    def test_only_the_codes_that_zlib_takes(self):
+        a, end = ord("a"), 256
+        blocks = [
+            self.block({a: 1, end: 1}, [0], [(0, 1), (1, 1)]), self.block({end: 1}, [0], [(0, 1)]), self.block({a: 1, end: 1}, [1], [(0, 1), (1, 1)]),
+            self.block({a: 1, end: 1}, [1, 1], [(0, 1), (1, 1)]),
+            # Some bits have no meaning, in the literals and in the distances.
+            self.block({a: 2, end: 2}, [0], [(0, 2), (2, 2)]), self.block({end: 2}, [0], [(0, 2)]), self.block({a: 1, end: 1}, [2], [(0, 1), (1, 1)]),
+            self.block({a: 1, end: 1}, [1, 2], [(0, 1), (1, 1)]),
+            # There are too many codes, or none for the end.
+            self.block({a: 1, ord("b"): 1, end: 1}, [0], [(0, 1), (1, 1)]), self.block({a: 1, ord("b"): 1}, [0], [(0, 1), (0, 32)]),
+        ]
+        self.run_program("DeflateCodes", """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{Deflate, CompressionError};
+
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		try {
+			Console.print("=" + Bytes.toString(Deflate.decompress(Bytes.hexDecode(args[at]))));
+		} catch (CompressionError error) {
+			Console.print("error");
+		}
+	}
+	return 0;
+}
+""")
+        wants = []
+        for block in blocks:
+            try:
+                wants.append("=" + zlib.decompressobj(-15).decompress(block).decode())
+            except zlib.error:
+                wants.append("error")
+        self.assertEqual(wants, ["=a", "=", "=a", "=a", *["error"] * 6])
+        self.assertEqual(self.run_again([block.hex() for block in blocks]), wants)
+
+
 class BrotliStreams(Text):
     # Streams that brotli 1.2.0 wrote, with the length and the CRC-32 of what is in them.
     WRITTEN_ELSEWHERE = [
