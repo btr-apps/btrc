@@ -29,7 +29,7 @@ LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout th
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
-OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
+OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
 
