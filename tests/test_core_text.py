@@ -556,5 +556,52 @@ i32 main(Vector<string> args) {
         self.assertEqual(self.run_again(texts), ["|".join(text) for text in texts])
 
 
+class BrokenText(Text):
+    # Text with half a character: what is left of it is one broken part, however many bytes that has.
+    HALVES = """
+Vector<string> halves() {
+	string three = "中";
+	string four = "😀";
+	return ["a" + three.slice(0, 2) + "b", "a" + four.slice(0, 3), four.slice(2, 4), three.slice(0, 1) + three.slice(0, 2) + "é"];
+}
+"""
+
+    @unittest.expectedFailure  # toUpper, toLower, displayWidth, graphemes and JSON.stringify take each byte for a broken part.
+    def test_a_broken_part_is_one_character_everywhere(self):
+        lines = self.run_program("BrokenParts", self.HALVES + """
+import Library.Core.Bytes.Bytes;
+import Library.Core.Data.JSON;
+import Library.Core.Text.{Unicode, UTF8};
+
+void main() {
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		bool texts = Unicode.toLower(text) == repaired && Unicode.toUpper(text) == Unicode.toUpper(repaired) && Unicode.normalizeNFC(text) == repaired;
+		bool json = JSON.stringify(JSONValue.Text(text)) == JSON.stringify(JSONValue.Text(repaired));
+		Console.print(f"{text.split("").length} {UTF8.codePointCount(text)} {Unicode.displayWidth(text)} {Unicode.graphemes(text).length} {texts} {json}");
+	}
+}
+""")
+        self.assertEqual(lines, [f"{count} {count} {count} {count} true true" for count in (3, 2, 2, 3)])
+
+    @unittest.expectedFailure  # TOML.stringify writes the bytes of the broken part.
+    def test_what_is_written_can_be_read_again(self):
+        lines = self.run_program("BrokenWritten", self.HALVES + """
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.UTF8;
+
+void main() {
+	for text in halves() {
+		string repaired = UTF8.decodeLossy(text.toBytes());
+		Map<string, TOMLValue> toml = {text: TOMLValue.Text(text)};
+		Map<string, JSONValue> json = {text: JSONValue.Text(text)};
+		string? fromTOML = TOML.asString(TOML.parse(TOML.stringify(toml))[repaired] || TOMLValue.Bool(false));
+		Console.print(f"{fromTOML == repaired} {JSON.read(JSON.stringify(JSONValue.Object(json)))[repaired].text == repaired}");
+	}
+}
+""")
+        self.assertEqual(lines, ["true true"] * 4)
+
+
 if __name__ == "__main__":
     unittest.main()
