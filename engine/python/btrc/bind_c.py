@@ -412,6 +412,8 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     plain, unit = reader(), RawUnit(statements=statements)
     plain.unit = unit
     plain.read(text)
+    if not words:  # the declarations stand in no header
+        unit.c_included_paths = {*unit.c_included_paths, None}
     has = unit.functions.keys() | unit.consts.keys() | unit.sized.keys() | unit.types.keys() | unit.tags.keys()
     if others or words and not has.issuperset(wanted):
         full = reader()

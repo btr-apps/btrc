@@ -90,13 +90,13 @@ f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
 
 
 class Program(unittest.TestCase):
-    def run_lines(self, body: str) -> list[str]:
-        """Builds and runs a program with the devices' modules, and returns the lines it prints."""
+    def run_lines(self, body: str, *packages: str) -> list[str]:
+        """Builds and runs a program with the devices' modules and `packages`, and returns the lines it prints."""
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
             pkg = Path(raw) / "App"
             pkg.mkdir()
             (pkg / "btrc.toml").write_text(
-                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
+                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System", *packages))
             (pkg / "Main.btrc").write_text(IMPORTS + body)
             res = build(pkg, Path(raw) / "store", jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)

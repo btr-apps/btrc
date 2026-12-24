@@ -175,7 +175,7 @@ class Methods(Interop):
         "static inline Unit *unit_make(void) {\n    static const UnitVtbl table = { unit_add, unit_reset, unit_share, NULL,\n"
         "        unit_other, unit_fill };\n    static Unit unit = { &table, 0 };\n    return &unit;\n}\n"
         "typedef struct Plugin {\n    void *reserved;\n    int32_t (*Count)(void *self, int32_t from);\n} Plugin;\n"
-        "static int32_t plugin_count(void *self, int32_t from) { return from + ((Plugin **)self)[0]->reserved != NULL; }\n"
+        "static int32_t plugin_count(void *self, int32_t from) { return from + (((Plugin **)self)[0]->reserved != NULL); }\n"
         "static inline Plugin **plugin_make(void) {\n    static Plugin plugin = { NULL, plugin_count };\n"
         "    static Plugin *made = &plugin;\n    return &made;\n}\n"
         "struct face { const char *type; uint32_t version; struct { const void *funcs; void *data; } cb; };\n"
@@ -190,7 +190,7 @@ class Methods(Interop):
     RULES = BOX_RULES + "".join(
         f'\n@map(pattern = "{pattern}", name = "{name}", ownership = "borrowed")\nhandle {name.lower()}_handle;\n'
         for pattern, name in (("^Unit\\\\s*\\\\*$", "Unit"), ("^Plugin\\\\s*\\\\*\\\\s*\\\\*$", "Plugin"))) + (
-        '\n@map(kind = "status", types = "HRESULT", check = "negative")\nrule hresult;\n')
+        '\n@map(kind = "status", types = "HRESULT", check = "negative", consumes = "true")\nrule hresult;\n')
     CORE = (
         '[native.bindings.resources.Core]\ntypes = ["struct pw_core"]\nownership = "borrowed"\n'
         'methods = { record = "struct face", table = "cb.funcs", functions = "struct {type}_methods", first = "cb.data" }\n')
@@ -198,11 +198,11 @@ class Methods(Interop):
 
     def test_the_header_says_all_of_a_method(self):
         self.prints(
-            ["5 12 6 1", "-5", "3 3", "0 0", "1 47"],
+            ["5 12 6 1", "-5", "3 3", "0 0", "4 47"],
             f'symbols = [{self.MADE}, "Unit_Add", "Unit_Reset", "Unit_Share", "Unit_Other", "Unit_Fill", "Plugin_Count", '
             '"pw_core_sync"]\n[native.bindings.overrides]\nUnit_Add = { parameters = { sum = "out" } }\n'
             'Unit_Other = { result = "handle:Unit" }\nunit_make = { result = "handle:Unit" }\n'
-            'plugin_make = { result = "handle:Plugin" }\n'
+            'plugin_make = { result = "handle:Plugin" }\ncore_make = { result = "handle:Core" }\n'
             'pw_core_sync = { realtime = true }\n' + self.CORE, self.HEADER,
             "@realtime i32 later(Core core) {\n\treturn pw_core_sync(core, 7);\n}\n\n"
             "void main() {\n\tUnit unit = unit_make();\n\ti32 first = Unit_Add(unit, 5);\n"
@@ -219,7 +219,8 @@ class Methods(Interop):
         self.prints(
             ["Unit_Gone", "pw_core_ping", "pw_core_sync"],
             f'symbols = [{self.MADE}, "Unit_Gone", "pw_core_ping", "pw_core_sync"]\n[native.bindings.overrides]\n'
-            'unit_make = { result = "handle:Unit" }\nplugin_make = { result = "handle:Plugin" }\n' + self.CORE, self.HEADER,
+            'unit_make = { result = "handle:Unit" }\nplugin_make = { result = "handle:Plugin" }\n'
+            'core_make = { result = "handle:Core" }\n' + self.CORE, self.HEADER,
             "void main() {\n" + "".join(
                 f"\ttry {{\n\t\ti32 got = {call};\n\t}} catch (PlatformError error) {{\n\t\tConsole.print(error.operation);\n\t}}\n"
                 for call in ("Unit_Gone(unit_make())", "pw_core_ping(core_make(1))", "pw_core_sync(core_make(0), 1)"))

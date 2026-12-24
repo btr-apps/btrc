@@ -39,15 +39,18 @@ def declared(conv, unit, stated: dict[str, tuple], constant: str, entry: dict, e
 
     helpers = [(handle["pattern"], handle[way]) for handle in conv.handles for way in ("retain", "release")
                if handle.get(way) in stated]
-    gives_back = words([each.get(way, "") for each in entry.get("records", ()) for way in ("release", "destroy")])
+    owned = (*entry.get("records", ()), *entry.get("resources", {}).values())
+    gives_back = words([each.get(way, "") for each in owned for way in ("retain", "release", "destroy")])
     others = words({key: part for key, part in entry.items() if key not in ("symbols", "on")})
     todo = [stated[name] for name in (*others, *(f"{tag} {name}" for tag in tags for name in others)) if used(name)]
     called = [name for table in entry.get("tables", ()) for name in (table["lookup"], *table["functions"])]
+    for call in (call for callback in entry.get("callbacks", ()) for call in callback.get("calls", ())):
+        called += [call["symbol"], *(value for value in map(str, call.get("values", {}).values()) if value in unit.consts)]
     overrides = entry.get("overrides", {})
     for name in (*(overrides.get(each, {}).get("of", each) for each in entry.get("symbols", ())), *called,
                  *sorted(gives_back)):
-        if rule := next((rule for *_, rule in bind_com.readings(bind_com.method_rules(entry), name) if rule), None):
-            leads = words([rule["of"], rule["functions"]])
+        if leads := next((words([of, rule["functions"]]) for of, method, rule in bind_com.readings(
+                bind_com.method_rules(entry), name) if rule and method in stated.get(rule["functions"], ())), None):
             todo += [stated[each] for tag in ("", *tags) for word in leads if used(each := f"{tag} {word}".strip())]
             continue
         real = name in unit.functions and unit.functions[name].symbol or name
@@ -106,7 +109,9 @@ def fewer(statement: tuple, values: list[tuple[str, int]], every: set[str], whol
 def joined(statement: tuple, names: list[str]) -> str:
     """The tokens as a person would write them."""
     text = ""
-    for before, word in zip(["", *statement], statement):
+    for before, word, after in zip(["", *statement], statement, [*statement[1:], ""]):
+        if (before, word, after) == ("[", "0", "]"):  # GNU C's array at the end of a structure, which C11 writes as []
+            continue
         tight = before in ("", "(", "[", "*") or word in (",", ";", ")", "[", "]") or word == "(" and (
             before == ")" or before in names)
         text += word if tight else f" {word}"

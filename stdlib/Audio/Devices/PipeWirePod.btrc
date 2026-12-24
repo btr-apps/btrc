@@ -10,33 +10,34 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 /// format.addInt(key, 48000);
 /// SpaPod written = format.finish();
 /// ```
-class PipeWirePod {
-	private SpaPodArray pairs;
-	private i64 count = 0;
+public class PipeWirePod {
+	/// Its memory, of which the first `count` pairs are written.
+	public const SpaPodArray pairs;
+	public i64 count = 0;
 
 	/// Makes room for an object of at most `most` pairs.
-	PipeWirePod(i64 most, i64 type, i64 id) {
+	public PipeWirePod(i64 most, i64 type, i64 id) {
 		self.pairs = SpaPodArray(most);
 		self.add(0, SPA_TYPE_Object());
 		self.add(type, id);
 	}
 
 	/// Gives the property `key` a value of an enum.
-	void addId(i64 key, i64 value) {
+	public void addId(i64 key, i64 value) {
 		self.add(key, 0);
 		self.add(4, SPA_TYPE_Id());
 		self.add(value, 0);
 	}
 
 	/// Gives the property `key` a number.
-	void addInt(i64 key, i64 value) {
+	public void addInt(i64 key, i64 value) {
 		self.add(key, 0);
 		self.add(4, SPA_TYPE_Int());
 		self.add(value, 0);
 	}
 
 	/// Gives the property `key` a list of an enum's values.
-	void addIds(i64 key, Vector<u32> values) {
+	public void addIds(i64 key, Vector<u32> values) {
 		self.add(key, 0);
 		self.add(8 + values.length * 4, SPA_TYPE_Array());
 		self.add(4, SPA_TYPE_Id());
@@ -46,7 +47,7 @@ class PipeWirePod {
 	}
 
 	/// Writes the size of the body into the header, and returns the object. It keeps the memory alive.
-	SpaPod finish() {
+	public SpaPod finish() {
 		SpaPod header = self.pairs.at(0);
 		header.setSize(u32((self.count - 1) * 8));
 		return header;
