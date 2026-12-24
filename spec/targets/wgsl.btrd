@@ -37,11 +37,11 @@ type Mat3;
 @emit("mat4x4<{T}>", eq = "btrc_qeq_{name}",
 	helpers = "fn btrc_qeq_{name}(a: mat4x4<{T}>, b: mat4x4<{T}>) -> bool {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
 type Mat4;
-@when(T, vector) @emit("all(a[i] == b[i])") helper equalItem<T>;
-@when(T, matrix, struct, array) @emit("{T.eq}(a[i], b[i])") helper equalItem<T>;
-@emit("a[i] == b[i]") helper equalItem<T>;
+@when(T, vector) @emit("all(a_q[i_q] == b_q[i_q])") helper equalItem<T>;
+@when(T, matrix, struct, array) @emit("{T.eq}(a_q[i_q], b_q[i_q])") helper equalItem<T>;
+@emit("a_q[i_q] == b_q[i_q]") helper equalItem<T>;
 @emit("array<{T}, {N}>", eq = "btrc_qeq_{name}",
-	helpers = "fn btrc_qeq_{name}(a_qp: array<{T}, {N}>, b_qp: array<{T}, {N}>) -> bool {{\n\tvar a = a_qp;\n\tvar b = b_qp;\n\tfor (var i = 0; i < {N}; i++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+	helpers = "fn btrc_qeq_{name}(a_qp: array<{T}, {N}>, b_qp: array<{T}, {N}>) -> bool {{\n\tvar a_q = a_qp;\n\tvar b_q = b_qp;\n\tfor (var i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
 type FixedArray;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 

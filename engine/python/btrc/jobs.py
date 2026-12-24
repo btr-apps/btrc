@@ -227,22 +227,19 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                         else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))
-                if not (must <= required[feature.name] and may <= possible[feature.name]
-                        and op_may <= ops[feature.name]):
-                    required[feature.name] |= must
-                    possible[feature.name] |= may
-                    ops[feature.name] |= op_may
-                    changed = True
+                for names, more in ((required, must), (possible, may), (ops, op_may)):
+                    if not more <= names[feature.name]:
+                        names[feature.name] |= more
+                        changed = True
                 for marked in (named_feat, lam_feat):
                     if feature.name not in marked and any(each.name in marked for each in overloads):
                         marked.add(feature.name)
                         changed = True
     for feature in language.features:
         feature.prelude = tuple(sorted(required[feature.name]))
-    language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
-                              if any(each.name in named_feat for each in overloads)}
-    language.lambda_patterns = frozenset(i for i, overloads in enumerate(language.grammar.patterns)
-                                         if any(each.name in lam_feat for each in overloads))
+    language.pattern_named, language.lambda_patterns = (
+        frozenset(i for i, overloads in enumerate(language.grammar.patterns) if any(
+            each.name in marked for each in overloads)) for marked in (named_feat, lam_feat))
     language.lambda_tags = tuple(f"[{NODE},{i}," for i in language.lambda_patterns)
     language.pattern_members = [
         tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),

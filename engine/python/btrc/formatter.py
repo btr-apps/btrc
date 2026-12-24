@@ -12,7 +12,7 @@ from pathlib import Path
 from . import jobs
 from .build import LANGUAGE
 from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
-from .loader import LITERAL, ONE, REPEAT, TYPE, Language
+from .loader import LITERAL, ONE, REPEAT, Language
 from .parser import LEAF, MANY, NODE, ParseError, Parser
 
 class FormatError(RuntimeError):
@@ -170,9 +170,6 @@ def format_source(source: str, loaded: Language) -> str:
         if 0 < idx < n and idx not in raw_gaps:
             breaks[idx] = True
 
-    def is_array(node: list) -> bool:
-        return node[0] == NODE and (each := loaded.grammar.patterns[node[1]][0]).right and each.kind == TYPE
-
     def starts_line(idx: int) -> bool:
         return 0 < idx < n and "\n" in source[tokens.ends[idx - 1]:tokens.starts[idx]]
 
@@ -195,13 +192,6 @@ def format_source(source: str, loaded: Language) -> str:
             for ch in node[1]:
                 cur, cur_t = walk_node(ch, base, bound_end, cur_t)
             return cur, cur_t
-        nested = [node]  # in `f32[2][3]` the outer type comes first, and the source has the element's type first
-        while is_array(nested[-1]) and is_array(inner := nested[-1][4][0]) and inner[2] > node[2]:
-            nested.append(inner)
-        if len(nested) > 1:
-            node = nested[-1][4][0]
-            for each in nested:
-                node = [*each[:4], [node, *each[4][1:]]]
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
         pitems, is_interp = spacing_cache[id(feat)]

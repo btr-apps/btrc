@@ -10,7 +10,7 @@ from collections.abc import Callable
 from .lexer import number, unescape
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE
-from .reader import LENGTH, LanguageError, qualifiers, qualify_type
+from .reader import LanguageError, qualifiers, qualify_type
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -32,12 +32,21 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     if node[0] == MANY:  # each of several, as the arguments of a generic type are written
         return ",".join(written(language, each, leaf, context) for each in node[1])
     if node[0] != NODE:
-        res = leaf(node, context)
+        res = str(number(node[2])) if node[0] == LEAF and node[2][0].isdecimal() else leaf(node, context)
         return language.aliases.get(res, res)
     feature = language.grammar.patterns[node[1]][0]
     if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
         return next(written(language, child, leaf, context) for index, child in zip(feature.order, node[4])
                     if feature.parameters[index].kind == TYPE)
+    if feature.right:  # `f32[2][3]` is two arrays of three: the last length that is written is the innermost
+        lengths = []
+        while node[0] == NODE and language.grammar.patterns[node[1]][0].right:
+            lengths.append(written(language, node[4][1], leaf, context))
+            node = node[4][0]
+        made = written(language, node, leaf, context)
+        for each in lengths:
+            made = f"{split(feature.of)[0]}<{made},{each}>"
+        return made
     forbids, bad_eff, found = [], False, {}
     for index, child in zip(feature.order, node[4]):
         param = feature.parameters[index]
@@ -51,7 +60,7 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
                     else:
                         forbids.extend(e for e in one_forbids if e not in forbids)
         else:
-            found[param.of] = str(number(child[2])) if param.kind == LENGTH else written(language, child, leaf, context)
+            found[param.of] = written(language, child, leaf, context)
     if feature.of in found:
         made = found[feature.of]
     else:
@@ -226,9 +235,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "Function":
                 is_virt = virt and access != "private" and not inlined and not found.get("constraints")
                 found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined), ("mutating", mut),
-                                                ("accessor", accessor), ("closes", closes)) if v})
-                if rng is not None:
-                    found["result_range"] = rng
+                                                ("accessor", accessor), ("closes", closes),
+                                                ("result_range", rng)) if v})
                 closes, rng = False, None
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
                 if align > 0:
@@ -245,15 +253,13 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "Variable":
                 val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
                 if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
-                    vp = next(iter(language.grammar.patterns[val_node[1]][0].parameters), None)
-                    if vp is not None and vp.kind == "Number":
-                        parsed = number(val_node[4][0][2])
-                        if isinstance(parsed, int):
-                            found["const_value"] = -parsed if vp.has("negative") else parsed
-                    elif vp is not None and vp.kind == "Character":
-                        found["const_value"] = ord(unescape(val_node[4][0][2], "'"))
-                    elif vp is not None and vp.kind == "Variable":
-                        found["const_alias"] = val_node[4][0][2]
+                    [vp, *_], text = language.grammar.patterns[val_node[1]][0].parameters, val_node[4][0][2]
+                    if vp.kind == "Number" and isinstance(parsed := number(text), int):
+                        found["const_value"] = -parsed if vp.has("negative") else parsed
+                    elif vp.kind == "Character":
+                        found["const_value"] = ord(unescape(text, "'"))
+                    elif vp.kind == "Variable":
+                        found["const_alias"] = text
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append(
