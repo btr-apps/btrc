@@ -1,7 +1,6 @@
 # Declarative table packs, OS-dispatched backends, platform module filters, and native bindings for Library.System.
 
 generate = [
-	{ module = "Library.System.TerminalTable", schema = ["tables/terminal_vt.btrd"], template = "tables/emit_terminal_vt.btrd" },
 	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
 ]
 

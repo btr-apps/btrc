@@ -29,14 +29,12 @@ public class Terminal {
 
 	/// ANSI SGR reset sequence (`ESC[0m`).
 	public static string ansiReset() {
-		string code = vtStyleCode(SgrStyle.Reset);
-		return f"{Terminal.csiPrefix()}{code}m";
+		return f"{Terminal.csiPrefix()}{i32(SgrStyle.Reset)}m";
 	}
 
 	/// Wraps `text` in a typed `SgrStyle` attribute (e.g., `SgrStyle.Bold`, `SgrStyle.Underline`).
 	public static string style(string text, SgrStyle style) {
-		string code = vtStyleCode(style);
-		return f"{Terminal.csiPrefix()}{code}m{text}{Terminal.ansiReset()}";
+		return f"{Terminal.csiPrefix()}{i32(style)}m{text}{Terminal.ansiReset()}";
 	}
 
 	/// Wraps `text` in typed foreground and/or background `AnsiColor` attributes.
@@ -44,24 +42,22 @@ public class Terminal {
 		if (fg == null && bg == null) {
 			return text;
 		}
-		string fgCode = fg != null ? vtFgColorCode(fg) : "";
-		string bgCode = bg != null ? vtBgColorCode(bg) : "";
+		string fgCode = fg != null ? f"{i32(fg)}" : "";
+		string bgCode = bg != null ? f"{i32(bg) + ANSI_BACKGROUND}" : "";
 		string params = !fgCode.isEmpty && !bgCode.isEmpty ? f"{fgCode};{bgCode}" : (!fgCode.isEmpty ? fgCode : bgCode);
 		return f"{Terminal.csiPrefix()}{params}m{text}{Terminal.ansiReset()}";
 	}
 
 	/// Builds a CSI sequence for a typed `CsiCommand` with optional parameters.
 	public static string csi(CsiCommand command, string params = "") {
-		string suffix = vtCsiCode(command);
-		return f"{Terminal.csiPrefix()}{params}{suffix}";
+		return f"{Terminal.csiPrefix()}{params}{csiCode(command)}";
 	}
 
 	/// Returns the VT100 sequence to position the cursor at 1-based `(row, col)`.
 	public static string moveCursor(i64 row, i64 col) {
 		i64 r = Math.max(1, row);
 		i64 c = Math.max(1, col);
-		string suffix = vtCsiCode(CsiCommand.CursorPos);
-		return f"{Terminal.csiPrefix()}{r};{c}{suffix}";
+		return Terminal.csi(CsiCommand.CursorPos, f"{r};{c}");
 	}
 
 	/// Returns the VT100 sequence to clear the screen and move the cursor home.
