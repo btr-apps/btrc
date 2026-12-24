@@ -1,0 +1,108 @@
+//! PlanSwitch: replaces what an audio thread works from while it is working.
+//!
+//! A plan is an object built ahead of time that holds all an audio thread needs for a block. One control thread publishes
+//! plans in one atomic step; audio threads pin the current one for the length of a block. Neither side waits for the other,
+//! and a plan is freed on the control thread, after every audio thread has left it.
+//! ```btrc ignore
+//! import Library.Audio.Realtime.PlanSwitch;
+//!
+//! class Scale { public f32 factor; public Scale(f32 factor) { self.factor = factor; } }
+//!
+//! void main() {
+//! 	PlanSwitch<Scale> scale = PlanSwitch<Scale>();
+//! 	scale.publish(Scale(0.5));
+//! 	i64? pin = scale.enter();
+//! 	if (pin != null) {
+//! 		Console.print(scale.plan(pin).factor || 1.0); // => 0.5
+//! 		scale.leave(pin);
+//! 	}
+//! }
+//! ```
+
+import Library.Core.Pools.BankSwitch;
+
+/// What one bank holds: a plan, or nothing.
+class PlanSlot<T> {
+	T? plan;
+
+	PlanSlot(T? plan) {
+		self.plan = plan;
+	}
+}
+
+/// The plan one or more audio threads follow, and the ones they are about to leave.
+///
+/// Let go of every reference `plan` returned before calling `leave`: a reference that outlives the pin could be the last one,
+/// and the plan would then be freed on the audio thread.
+public class PlanSwitch<T> {
+	/// One published, one that a block in progress may still use, and one to fill.
+	BankSwitch<PlanSlot<T>> banks;
+
+	/// Starts with no plan.
+	public PlanSwitch() {
+		self.banks = BankSwitch<PlanSlot<T>>([PlanSlot<T>(null), PlanSlot<T>(null), PlanSlot<T>(null)], false);
+	}
+
+	/// Makes `plan` the one the next block uses, and frees the ones no block is using. Control thread only.
+	public void publish(T plan) {
+		while (true) {
+			i64? spare = self.banks.tryStage();
+			if (spare != null) {
+				self.banks.setStagingBank(spare, PlanSlot<T>(plan));
+				self.banks.publish(spare);
+				self.freeReplaced();
+				return;
+			}
+			// Two audio threads are each inside a different replaced plan; one of them is a block away from leaving.
+		}
+	}
+
+	/// Returns once no audio thread is inside a replaced plan, which takes at most one block. Control thread only.
+	public void waitForReplaced() {
+		while (!self.freeReplaced()) {}
+	}
+
+	/// The published plan and the replaced ones a block may still be using. Control thread only.
+	public Vector<T> plansInUse() {
+		self.freeReplaced();
+		Vector<T> held = Vector<T>();
+		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
+			T? plan = self.plan(i);
+			if (plan != null) {
+				held.push(plan);
+			}
+		}
+		return held;
+	}
+
+	/// Whether every replaced plan is free now.
+	private bool freeReplaced() {
+		bool all = true;
+		i64? current = self.banks.publishedBank;
+		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
+			if (current == null || i != current) {
+				all = self.banks.setStagingBank(i, PlanSlot<T>(null)) && all;
+			}
+		}
+		return all;
+	}
+
+	/// Pins the current plan, or returns `null` when there is none. Call `leave` with the result when the block is done.
+	@inline @dsp public i64? enter() {
+		return self.banks.enter();
+	}
+
+	/// The plan that `enter` pinned.
+	@inline @dsp public T? plan(i64 pin) {
+		PlanSlot<T>? slot = self.banks.bank(pin);
+		if (slot == null) {
+			return null;
+		}
+		return slot.plan;
+	}
+
+	/// Gives up a pin.
+	@inline @dsp public void leave(i64 pin) {
+		self.banks.leave(pin);
+	}
+}
