@@ -186,7 +186,6 @@ class Shaders(unittest.TestCase):
         self.assertEqual(result.diagnostics, [])
         return Path(result.outputs[0])
 
-    @unittest.expectedFailure  # the index is read after the call, and SPIR-V and DXIL get a variable's name for its value
     def test_a_buffer_is_read_in_the_order_that_a_shader_is_written_in(self):
         bump = "Shaders_qKernels_qbump(btrc_q, dst, i)"
         for line, first, last in (
@@ -201,14 +200,12 @@ class Shaders(unittest.TestCase):
             with self.subTest(target):
                 self.outputs("dst[0] = dst[i] + bump(dst, i) + dst[i]; dst[dst[i]] = bump(dst, i);", target)
 
-    @unittest.expectedFailure  # it is read after the call
     def test_an_index_is_read_before_the_call_that_changes_it_in_spirv(self):
         code = verify_spirv(self.outputs("dst[dst[i]] = bump(dst, i);", "spirv").read_bytes())["ops"]
         places = {operands[1] for operation, operands in code if operation == 65}  # OpAccessChain
         steps = [operation for operation, operands in code if operation == 57 or operation == 61 and operands[2] in places]
         self.assertEqual(steps[-2:], [61, 57])  # the kernel's: OpLoad from the buffer, OpFunctionCall
 
-    @unittest.expectedFailure  # `g.x` gets one
     def test_what_no_call_can_change_needs_no_variable_in_a_shader(self):
         text = self.outputs("dst[0] = bump(dst, i) + g.x;", "metal").read_text()
         self.assertIn("\tdst[0u] = (uint)((uint)Shaders_qKernels_qbump(btrc_q, dst, i) + (uint)g.x);\n", text)

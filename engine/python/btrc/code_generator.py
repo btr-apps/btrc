@@ -159,8 +159,7 @@ class Writer(Control):
             self.current_word = prev_word
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
-        if id(core) in self.held:
-            return self.local(self.held[id(core)]), 0, ""
+        core = self.held.get(id(core), core)
         if (first := ownership.first(self, core)) is not None:
             return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)

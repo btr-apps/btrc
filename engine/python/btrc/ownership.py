@@ -294,12 +294,24 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
-def changeable(core: Core, mutated: set[Local]) -> bool:
+def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
     """Whether an operand reads something that other code can change, or calls a function."""
-    return any(releases.called(node) or node.feature.callable == "apply" or any(
-        parameter.takes == "Field" or isinstance(value, Local) and (
-            value.boxed or value.weak or value.module is not None or value in mutated)
-        for parameter, value in zip(node.feature.parameters, node.values)) for node in every(core))
+    def part(node: Core) -> bool:
+        """Whether a node is a variable, or a field of a value, which changes with the variable that has the value."""
+        value = node.values[0]
+        return isinstance(value, Local) or isinstance(value, Core) and not types[value.type].heap and any(
+            parameter.takes == "Field" for parameter in node.feature.parameters)
+
+    return any(releases.called(node) or node.feature.callable == "apply"
+               or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
+                   value.boxed or value.weak or value.module is not None or value in mutated) for value in node.values)
+               for node in every(core))
+
+
+def indexes(place: Core) -> list[tuple[Parameter, Core]]:
+    """The operands that a place is found with, after the object or the variable that it is in."""
+    given = operands(place)
+    return indexes(given[0][1]) + given[1:] if given else []
 
 
 def first(writer, core: Core) -> tuple[str, Core] | None:
@@ -318,12 +330,12 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     kept = next((each for each in places if each and id(each[1]) not in writer.held), None)
     if kept is not None and runs(core if itself else core.values[1:]):
         return kept
-    written = [each for each in in_order(core) if not each[0].has("lvalue")]
+    written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
     mutated = layout.mutated_locals(writer.types, [each for _, each in written], every, variable) if any(ran) else ()
-    reads = [any(ran) and changeable(each, mutated) for _, each in written]
+    reads = [any(ran) and changeable(writer.types, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
@@ -336,7 +348,9 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     """A node inside a temporary for something that it has to find first, which lasts until the statement ends."""
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
-    local = writer.held[id(owner)] = Local(name, owner.type, False, True)
+    local = Local(name, owner.type, False, True)
+    read = writer.held[id(owner)] = Core(writer.target.language.reads, [local], owner.word)
+    read.type, read.types = owner.type, {read.feature.result: owner.type}
     made = Core(feature, [local, kept, core], core.word)
     made.type, made.types = core.type, {feature.result: core.type, feature.parameters[0].of: owner.type}
     text = writer.emit_core(made)
