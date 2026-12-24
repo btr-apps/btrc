@@ -6,14 +6,6 @@ import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
-class PoolBucket {
-	public Vector<MemoryRange<u8>> items;
-
-	public PoolBucket() {
-		self.items = Vector<MemoryRange<u8>>();
-	}
-}
-
 /// Bucketed pool of power-of-two sized `MemoryRange<u8>` buffers with a retained-bytes cap.
 public class BufferPool {
 	i64 maxBytes;
@@ -21,7 +13,8 @@ public class BufferPool {
 	i64 idleCount = 0;
 	i64 hits = 0;
 	i64 misses = 0;
-	Vector<PoolBucket> buckets;
+	/// The idle buffers of 64 bytes, of 128 bytes, and so on.
+	Vector<Vector<MemoryRange<u8>>> buckets;
 
 	/// Creates a buffer pool retaining up to `maxRetainedBytes` of idle buffers (default 16 MiB).
 	public BufferPool(i64 maxRetainedBytes = 16777216) {
@@ -29,9 +22,9 @@ public class BufferPool {
 			throw InvalidArgumentError("maxRetainedBytes must be non-negative");
 		}
 		self.maxBytes = maxRetainedBytes;
-		self.buckets = Vector<PoolBucket>(32);
+		self.buckets = Vector<Vector<MemoryRange<u8>>>(32);
 		for (i64 i = 0; i < 32; i += 1) {
-			self.buckets.push(PoolBucket());
+			self.buckets.push([]);
 		}
 	}
 
@@ -78,8 +71,7 @@ public class BufferPool {
 			self.misses += 1;
 			return MemoryRange.allocate<u8>(size);
 		}
-		PoolBucket bucket = self.buckets[idx];
-		MemoryRange<u8>? recycled = bucket.items.pop();
+		MemoryRange<u8>? recycled = self.buckets[idx].pop();
 		if (recycled != null) {
 			self.retained -= recycled.length;
 			self.idleCount -= 1;
@@ -101,9 +93,9 @@ public class BufferPool {
 		if (idx < 0) {
 			return false;
 		}
-		PoolBucket bucket = self.buckets[idx];
+		Vector<MemoryRange<u8>> bucket = self.buckets[idx];
 		u64 addr = buf.addressIdentity();
-		for item in bucket.items {
+		for item in bucket {
 			if (item.addressIdentity() == addr) {
 				throw StateError("BufferPool: double release of buffer");
 			}
@@ -111,7 +103,7 @@ public class BufferPool {
 		if (buf.length > self.maxBytes - self.retained) {
 			return false;
 		}
-		bucket.items.push(buf);
+		bucket.push(buf);
 		self.retained += buf.length;
 		self.idleCount += 1;
 		return true;
@@ -119,8 +111,8 @@ public class BufferPool {
 
 	/// Drops all retained idle buffers from the pool.
 	public void clear() {
-		for b in self.buckets {
-			b.items.clear();
+		for bucket in self.buckets {
+			bucket.clear();
 		}
 		self.retained = 0;
 		self.idleCount = 0;

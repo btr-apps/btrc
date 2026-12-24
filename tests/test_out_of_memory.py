@@ -484,7 +484,7 @@ void main() {
 """)
 
     def test_a_tile_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid System.WorkScheduler", """
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.TilePyramid", """
 class Count { public i64 count = 0; }
 class Tiles {
 	public TilePyramidCache cache;
@@ -504,8 +504,8 @@ bool isWhole(TilePyramidCache cache, i64 tiles) {
 	return found == cache.residentCount && found == cache.activeSlotCount;
 }
 /// One tile more for a cache with `size` of them, or more detail of the last one that `isThere`.
-bool isFailing(WorkScheduler scheduler, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, scheduler));
+bool isFailing(JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, jobs));
 	TilePyramidCache cache = tiles.cache;
 	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(4);
 	for (i64 index = 0; index < size; index += 1) { cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.LowRes, pixels); }
@@ -529,20 +529,16 @@ bool isFailing(WorkScheduler scheduler, i64 slots, i64 size, bool isThere, i64 a
 void main() {
 	Count wrong = Count();
 	i64 failures = 0;
-	WorkScheduler scheduler = WorkScheduler(1);
-	try {
-		for (i64 slots = 1; slots < 20; slots += 1) {
-			for (i64 size = 0; size < 24; size += 1) {
-				for (i64 again = 0; again < 3; again += 1) {
-					i64 at = 1;
-					while (isFailing(scheduler, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
-					at = 1;
-					while (size > 0 && isFailing(scheduler, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
-				}
+	JobGroup jobs = JobGroup(1, 1);
+	for (i64 slots = 1; slots < 20; slots += 1) {
+		for (i64 size = 0; size < 24; size += 1) {
+			for (i64 again = 0; again < 3; again += 1) {
+				i64 at = 1;
+				while (isFailing(jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
+				at = 1;
+				while (size > 0 && isFailing(jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
 			}
 		}
-	} finally {
-		scheduler.close();
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
 }

@@ -45,6 +45,32 @@ Declaration externHeader(String header);
 @extern @irreducible("@externLocalHeader(header);")
 Declaration externLocalHeader(String header);
 
+/// Stops a C compiler for another processor than the one that defines `macro`: the headers of the module were read
+/// for that one, and a constant or a record can be another elsewhere.
+@extern @irreducible("@externProcessor(macro);")
+Declaration externProcessor(String macro);
+
+/// Stops the C compiler: only the headers of another `system` were there to read. The program can be checked, and to
+/// build it `$SDKROOT` has to name the SDK of the target.
+@extern @irreducible("@externHeadersOf(system);")
+Declaration externHeadersOf(String system);
+
+/// Lets the C compiler check that a number of the C type `cType` is one of `type`, as the binder read it.
+@extern @irreducible("@externNumberCheck(cType, type);")
+Declaration externNumberCheck<T : plain>(String cType, Type<T> type);
+
+/// Lets the C compiler check that the constant `symbol` has the `value` that the binder read.
+@extern @irreducible("@externValueCheck(symbol, value);")
+Declaration externValueCheck(String symbol, String value);
+
+/// Lets the C compiler check that the variable `symbol` has the type that the binder read.
+@extern @irreducible("@externVariableCheck(symbol, cType);")
+Declaration externVariableCheck(String symbol, String cType);
+
+/// Lets the C compiler check that the function `symbol` has the result and the parameters that the binder read.
+@extern @irreducible("@externFunctionCheck(symbol, cResult, cTypes);")
+Declaration externFunctionCheck(String symbol, String cResult, String cTypes);
+
 /// One ABI-annotated parameter of a foreign function declaration.
 @extern @irreducible("@abi(cType) type name")
 ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> name);
@@ -57,9 +83,23 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
+/// One parameter that gets a constant of the header, such as `SQLITE_TRANSIENT`, and not what btrc passes.
+@extern @irreducible("@abiConstant(value) type name")
+ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
+
 /// One `T *` out-parameter converting a C struct result back into a btrc value struct.
 @extern @irreducible("@abiOutStruct(cType) type name")
 ExternParam externOutStructParam<T : struct>(String cType, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
+
+/// An array of `count` C structs, made from as many btrc values.
+@extern @irreducible("@abiArray(cType, count) type name")
+ExternParam externArrayParam<T : struct>(String cType, i64 count, Type<Address<T>> type,
+	@declares Variable<Address<T>> name);
+
+/// An array of `count` C structs, made from as many btrc values, which get what C writes to it.
+@extern @irreducible("@abiInoutArray(cType, count) type name")
+ExternParam externInoutArrayParam<T : struct>(String cType, i64 count, Type<Address<T>> type,
 	@declares Variable<Address<T>> name);
 
 /// One `T *` in-out scalar parameter bridged via a C11 local of exact C ABI type `cType` (strict-aliasing & 32-bit safe).
@@ -265,6 +305,11 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 /// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
 /// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 ///
+/// A rule for whoever writes a manifest, because nothing checks it yet: if C can call the closure on a thread of its own
+/// while the program runs, which is what `thread = "worker"` and `realtime` are for, the closure must not change an object
+/// that other code reads. It can set an `Atomic` or hand its work to the program's own thread. A loop reads a length once
+/// and leaves out the checks that it proves, so a list that gets shorter meanwhile would be read outside its memory.
+///
 /// A call from C to one that isn't `realtime` can wait on a thread that the program didn't start: while the program looks
 /// for cycles, until it has found them. That takes up to 25 milliseconds for 100,000 objects that it reaches. So where C
 /// says that a callback must not block, the callback should only pass on that something happened.
@@ -445,6 +490,14 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
+	processor = "@externProcessor(\"{macro}\");",
+	otherSystem = "@externHeadersOf(\"{system}\");",
+	numberCheck = "@externNumberCheck(\"{c_type}\", {type});",
+	valueCheck = "@externValueCheck(\"{symbol}\", \"{value}\");",
+	variableCheck = "@externVariableCheck(\"{symbol}\", \"{c_type}\");",
+	functionCheck = "@externFunctionCheck(\"{symbol}\", \"{c_result}\", \"{c_types}\");",
+	cPositive = "{value}ULL",
+	cNegative = "(-{value}LL - 1)",
 	objcRuntime = "@externObjcRuntime;",
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
@@ -461,6 +514,9 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
+	abiArrayParam = "@abiArray(\"{c_type}\", {count}) {raw_type} {name}",
+	abiInoutArrayParam = "@abiInoutArray(\"{c_type}\", {count}) {raw_type} {name}",
+	abiConstantParam = "@abiConstant(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",
@@ -585,7 +641,8 @@ surface handle;
 	condNonZero = "{expr} != 0",
 	retainInd = "\t\t{retain_fn}({expr});\n",
 	callExpr = "{name}({args})",
-	wrapStrArray = "\tVector<string> res_out = Vector<string>();\n\tAddress<u8> str_out = @externHandleArrayGet(\"char *\", Address<u8>, raw_res, 0);\n\twhile (!@externIsNull(str_out)) {\n\t\ti64 str_len = @externStrLen(str_out);\n\t\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t\t@externCopyBytes(@externRangeStart(str_buf), str_out, str_len);\n\t\tres_out.push(string.fromSystemBytes(str_buf, str_len));\n\t\tstr_out = @externHandleArrayGet(\"char *\", Address<u8>, raw_res, res_out.length);\n\t}",
+	wrapStrArray = "\tVector<string> res_out = Vector<string>();\n\tAddress<u8> str_out = @externHandleArrayGet(\"char *\", Address<u8>, {list}, 0);\n\twhile (!@externIsNull(str_out)) {{\n\t\ti64 str_len = @externStrLen(str_out);\n\t\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t\t@externCopyBytes(@externRangeStart(str_buf), str_out, str_len);\n\t\tres_out.push(string.fromBytes(str_buf, str_len));\n\t\tstr_out = @externHandleArrayGet(\"char *\", Address<u8>, {list}, res_out.length);\n\t}}",
+	listBehind = "@externHandleArrayGet(\"char **\", Address<u8>, {list}, 0)",
 	wrapCopy = "\ti64 str_len = i64({length});\n\tif (@externIsNull(raw_res) && str_len > 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\tMemoryRange<u8> res_out = MemoryRange.allocate<u8>(str_len > 0 ? str_len : 0);\n\t@externCopyBytesAt(@externRangeStart(res_out), raw_res, 0, str_len);",
 	wrapText = "\ti64 {out}_len = @externStrLen({expr});\n\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\tstring {out} = string.fromSystemBytes({out}_buf, {out}_len);",
 	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromSystemBytes({out}_buf, {out}_len);\n\t}}",

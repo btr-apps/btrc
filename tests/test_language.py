@@ -25,7 +25,9 @@ GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
 void **btrc__error_slot__(void);
 void (**btrc__report_slot__(void))(void *);
 int32_t Hello__Geometry__square(int32_t x);
+#define Hello__Geometry__square__fails__ 0
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
+#define Hello__Geometry__sumOfSquares__fails__ 0
 
 static inline bool btrc__failed__(void) {
 	return (*btrc__error_slot__()) != NULL;
@@ -41,7 +43,7 @@ int32_t Hello__Geometry__sumOfSquares(int32_t n) {
 		int32_t i = 1;
 		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
 			int32_t call__1 = Hello__Geometry__square(i);
-			if (btrc__failed__()) {
+			if (Hello__Geometry__square__fails__) {
 				return (int32_t){ 0 };
 			}
 			total = (int32_t)((uint32_t)total + (uint32_t)call__1);
@@ -143,6 +145,12 @@ class Programs(Case):
         workspace = self.prints(["10", "true"], "i32 int = 1;", "i32 printf = 2;", "i32 EOF = 3;", "i32 puts = 4;",
                                 "Console.print(int + printf + EOF + puts);", "Console.print(true);")
         for name in ("int__1", "printf__1", "EOF__1", "puts__1"):
+            self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
+
+    def test_a_name_from_a_function_that_the_target_supplies_is_reserved_before_anything_calls_it(self):
+        """So the name of a variable doesn't depend on which of these functions a build has met before."""
+        workspace = self.prints(["3"], "i32 fwrite = 1;", "i32 slot = 2;", "Console.print(fwrite + slot);")
+        for name in ("fwrite__1", "slot__1"):
             self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
 
     def test_a_function_can_return_from_every_branch_or_from_a_block(self):

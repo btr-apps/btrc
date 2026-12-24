@@ -1,6 +1,8 @@
 //! Memory: the functions that reach memory by its address. Only this package can call them:
 //! every other package reaches memory through its classes.
 
+import Library.Core.Storage;
+
 /// Where the calling thread counts the heap allocations that it makes, an `i64`. Each thread that lives has its own.
 const i32 OWN_ALLOCATIONS = 0;
 /// How many threads the machine can run at once, an `i64`.
@@ -11,15 +13,6 @@ const i32 OWN_SEAT = 2;
 const i32 OWN_THREADS = 3;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
 const i32 OWN_POOL = 4;
-
-/// What has memory for values: a `Storage<T>`. A `MemoryRange<U>` keeps it alive by this interface.
-interface IStoragePin {
-	@realtime @send void pin();
-	@realtime @send void unpin();
-	@realtime @send void fence();
-	@realtime @send u64 backingStartAddress();
-	@realtime @send i64 backingByteCapacity();
-}
 
 /// Memory by its address. The target supplies each of these.
 class Memory {

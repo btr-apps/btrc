@@ -1,0 +1,60 @@
+//! Spline: a smooth curve through any number of points.
+
+import Library.Geometry.{Bezier, Point};
+
+/// A smooth curve through points, made of one `Bezier` between each two of them.
+/// ```btrc
+/// import Library.Geometry.{Point, Spline};
+///
+/// void main() {
+/// 	Spline path = Spline.through([Point(0.0, 0.0), Point(10.0, 20.0), Point(30.0, 0.0)]);
+/// 	Console.print(f"{path.curves.length} {path.at(0.5)}"); // => 2 (10, 20)
+/// }
+/// ```
+public class Spline {
+	/// The curves, each from where the one before ends.
+	public Vector<Bezier> curves;
+
+	Spline(Vector<Bezier> curves) {
+		self.curves = curves;
+	}
+
+	/// The curve through `points`, in their order. At each point it goes the way from the one before to the one after
+	/// (Catmull and Rom). A closed one goes on from the last point to the first.
+	public static Spline through(Vector<Point> points, bool closed = false) {
+		i64 count = points.length;
+		if (count < 2) {
+			throw InvalidArgumentError("a spline needs two points");
+		}
+		i64 curves = closed ? count : count - 1;
+		Vector<Bezier> made = Vector<Bezier>(curves);
+		for (i64 i = 0; i < curves; i += 1) {
+			Point start = points[i];
+			Point end = points[(i + 1) % count];
+			Point before = i > 0 ? points[i - 1] : closed ? points[count - 1] : start;
+			Point after = i + 2 < count ? points[i + 2] : closed ? points[(i + 2) % count] : end;
+			made.push(Bezier(start, start + (end - before) * (1.0 / 6.0), end - (after - start) * (1.0 / 6.0), end));
+		}
+		return Spline(made);
+	}
+
+	/// The point at `t`, which goes from 0 at the first point to 1 at the last. Each curve takes the same part of it.
+	@realtime public Point at(f64 t) {
+		Vector<Bezier> curves = self.curves;
+		f64 place = Math.clamp(t, 0.0, 1.0) * f64(curves.length);
+		i64 curve = Math.min(i64(place), curves.length - 1);
+		if (curve < 0 || curve >= curves.length) {
+			return Point();
+		}
+		return curves[curve].at(place - f64(curve));
+	}
+
+	/// The path as straight lines, none more than `tolerance` off, from the first point to the last.
+	public Vector<Point> toLines(f64 tolerance = 0.25) {
+		Vector<Point> points = [self.curves[0].start];
+		for curve in self.curves {
+			curve.addTo(points, tolerance);
+		}
+		return points;
+	}
+}

@@ -1,95 +1,45 @@
-"""Foreign-header locator, preprocessor scanner (`#if`/`#include`/`#define`), and token utilities.
+"""Foreign-header locator and token utilities.
 
-Handles comment/continuation stripping, balanced bracket skipping, top-level delimiter splitting,
-preprocessor conditional filtering, source-ordered `#include`/`#define` extraction, and header
-graph walking. All directive and SDK search-path rules come declaratively from `Convention`.
+Handles comment/continuation stripping, balanced bracket skipping and top-level delimiter splitting. All SDK
+search-path rules come declaratively from `Convention`.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
-from .bind_eval import cast_spec, eval_int, eval_int_typed, eval_pp_cond  # noqa: F401
+from .bind_eval import C_TOKEN, cast_spec, eval_int, eval_int_typed  # noqa: F401
 from .conventions import Convention
 
 BRACKET_PAIR = {"(": ")", "[": "]", "{": "}"}
 BRACKET_CLOSE = frozenset(")]}")
 
-C_COMMENT = re.compile(
-    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|'
-    r"'(?:\\[^\n]|[^'\\\n])*(?:'|\\?(?:\n|$))", re.DOTALL)
-C_TOKEN = re.compile(
-    r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
-    r'"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|\'(?:\\[^\n]|[^\'\\\n])*(?:\'|\\?(?:\n|$))|'
-    r'\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
-PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
-INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
-DEF_NAME = re.compile(r'^([A-Za-z_]\w*)(.*)$')
-DEF_PARAMS = re.compile(r'^\(([\w\s,]*)\)([^#]*)$')
+def sdk_folders(conv: Convention, role: str) -> list[Path]:
+    """The folders of `$SDKROOT` with headers, or with frameworks."""
+    sdk = os.environ.get("SDKROOT")
+    return [Path(sdk, each) for each in conv.syntax.get(role, ()) if Path(sdk, each).is_dir()] if sdk else []
 
 
-def strip_comments(text: str) -> str:
-    """Strips C/C++ comments and line continuations while preserving string literals."""
-    joined = text.replace("\\\r\n", "").replace("\\\n", "")
-    return C_COMMENT.sub(lambda m: m.group() if m.group()[0] in ('"', "'") else " ", joined)
+def sdk_flags(conv: Convention, cc: str, is_sdk: bool = True) -> list[str]:
+    """What tells a compiler for another system where the headers in `$SDKROOT` are, and the ones that come with any
+    compiler, such as stddef.h."""
+    basic = subprocess.run([cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
+    folders = [(flag, str(each)) for flag, role in (("-isystem", "sdk_folders"), ("-iframework", "sdk_frameworks"))
+               for each in sdk_folders(conv, role)] if is_sdk else []
+    return [part for pair in [*folders, ("-isystem", basic)] for part in pair]
 
 
-def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
-                      current_dir: Path | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
-    cands = ([] if is_sdk else (([current_dir / name] if current_dir is not None else [])
-                                + [qd / name for qd in quote_dirs if qd != current_dir]))
-    return cands + [base / name for base in search_dirs]
-
-
-def sdk_depth(conv: Convention) -> int:
-    """Declarative transitive `#include` depth for SDK headers (child rules override parent)."""
-    for r in conv.rules_of("sdk_depth"):
-        if (d := r.get("depth", "")).isdigit():
-            return max(1, min(8, int(d)))
-    return 2
-
-
-def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
-    sdk, out = os.environ.get("SDKROOT", ""), []
-    for r in (conv.rules_of("sdk_path") if conv else ()):
-        rk, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
-        if pat and (not sp or sp in name):
-            head, _, rest = name.partition(sp) if sp else ("", "", "")
-            rel = pat.format(name=name, head=head, rest=rest)
-            if (rk == "sdk" and sdk) or rk == "abs":
-                out.append(Path(sdk) / rel if rk == "sdk" else Path(rel))
-    return out
-
-
-def header_candidates(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                      conv: Convention | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
-    """Candidate paths for a local or SDK header using declarative `sdk_path` convention rules."""
-    cands = _local_candidates(name, is_sdk, search_dirs, current_dir, quote_dirs)
-    return cands + _sdk_candidates(name, conv) if is_sdk else cands
-
-
-def resolve_header_traced(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                          conv: Convention | None = None, sdk_fallback: bool = False,
-                          quote_dirs: list[Path] = ()) -> tuple[Path | None, list[Path], bool]:
-    """Resolves a header, returning `(resolved_or_None, missing_local_candidates, resolved_as_sdk)`."""
-    missed: list[Path] = []
-    for c in _local_candidates(name, is_sdk, search_dirs, current_dir, quote_dirs):
-        if c.is_file():
-            return c.resolve(), missed, is_sdk
-        missed.append(c)
-    if is_sdk or sdk_fallback:
-        for c in _sdk_candidates(name, conv):
-            if c.is_file():
-                return c.resolve(), missed, True
-    return None, missed, is_sdk
-
-
-def resolve_header(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                   conv: Convention | None = None, quote_dirs: list[Path] = ()) -> Path | None:
-    """Resolves a system SDK or local header using `header_candidates`."""
-    return resolve_header_traced(name, is_sdk, search_dirs, current_dir, conv, quote_dirs=quote_dirs)[0]
+def system_of_headers(conv: Convention, target: str, host: str) -> str:
+    """The system whose headers are there: the one that `$SDKROOT` has a header of, `target` if it has none that only
+    another system's SDK has, and `host` without `$SDKROOT`."""
+    found = [rule["systems"].split(",") for rule in conv.rules_of("sdk_of")
+             if any((folder / rule["header"]).is_file() for folder in sdk_folders(conv, "sdk_folders"))]
+    if not os.environ.get("SDKROOT"):
+        return host
+    return target if not found or any(target in each for each in found) else found[0][0]
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
@@ -305,30 +255,6 @@ def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allo
     return find_top_tok(toks, targets, allow_angle) >= 0
 
 
-def expand_type_macros(toks: list[str], macros: dict[str, str], words: frozenset[str], tag_kws: frozenset[str],
-                       known) -> list[str]:
-    """`toks` with each object-like macro that stands for C type words replaced by them, as glibc's
-    `__STD_TYPE __OFF_T_TYPE __off_t;` and musl's `typedef _Int64 off_t;` need, or taken out where it stands for
-    nothing, as Linux's `__bitwise` does. A macro that is in `known`, or that stands for anything else, stays."""
-    def type_words(name: str, depth: int = 0) -> list[str] | None:
-        if name not in macros or name in known or depth > 16:
-            return None
-        out = []
-        for tok in C_TOKEN.findall(macros[name]):
-            part = [tok] if tok in words or (out and out[-1] in tag_kws) else type_words(tok, depth + 1)
-            if part is None:
-                return None
-            out += part
-        return out
-
-    if macros.keys().isdisjoint(toks):
-        return toks
-    out = []
-    for tok in toks:
-        out += [tok] if (found := type_words(tok)) is None else found
-    return out
-
-
 def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pattern, ...]:
     """Compiles handle regexes whose foreign C type is an Objective-C object type (`id`)."""
     return tuple(re.compile(h["pattern"]) for h in conv.handles if h.get("cType") in objc_types and h.get("pattern"))
@@ -353,7 +279,7 @@ def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
                   ptr_ops: frozenset[str] = frozenset({"*"}), not_macros=None) -> int:
     """Finds the end index of a C/ObjC declaration statement starting at `pos`.
 
-    With `not_macros`, a call of any other name that a word follows ends there: it is a macro with no `;`.
+    With `not_macros`, a call of any other name that a word follows ends there: it is a macro whose header isn't here.
     """
     if (not_macros is not None and toks[pos].isidentifier() and toks[pos] not in not_macros
             and toks[pos + 1:pos + 2] == ["("]
@@ -401,6 +327,9 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
             i = skip_balanced(stmt, i + 1, "(", ")")
             continue
         if t == "(":
+            if i and stmt[i + 2:i + 4] == [")", "("] and stmt[i + 1].isidentifier() and stmt[i + 1] not in non_fn_names:
+                stmt, n = [*stmt[:i], stmt[i + 1], *stmt[i + 3:]], n - 2  # `void (free)(void *)`: no macro replaces it
+                continue
             if (i == 0 or not stmt[i - 1].isidentifier() or stmt[i - 1] in non_fn_names
                     or (i + 1 < n and stmt[i + 1] in ptr_ops)):
                 return None
@@ -411,61 +340,3 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
             return None if has_top_tok(tail[:brace], ("=",)) else (stmt[:i], stmt[i + 1:rp], tail[:brace])
         i += 1
     return None
-
-
-def _iter_c11_lines(text: str, conv: Convention):
-    """Yields `(pp_kw_or_empty, rest_or_line)` skipping inactive C11/ABI preprocessor branches."""
-    s_if, s_ifdef, s_ifndef, s_elif, s_else, s_endif, s_t, s_f, s_def = (
-        conv.syntax_set(r) for r in ("pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_else", "pp_endif",
-                                     "pp_true", "pp_false", "pp_defined"))
-    stack: list[list[int]] = []
-    for line in strip_comments(text).splitlines():
-        m = PP_LINE.match(line)
-        if not m:
-            if all(st[0] for st in stack):
-                yield "", line
-            continue
-        kw, rest = m.group(1), m.group(2).strip()
-        if kw in s_ifdef or kw in s_ifndef:
-            sym = (rest.split() or [""])[0]
-            v = (1 if sym in s_t else (-1 if sym in s_f else 0)) * (1 if kw in s_ifdef else -1)
-            stack.append([0 if v == -1 else 1, 1 if v == 1 else 0])
-        elif kw in s_if:
-            v = eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
-            stack.append([0 if v == -1 else 1, 1 if v == 1 else 0])
-        elif kw in s_else and stack:
-            stack[-1][0] = 0 if stack[-1][1] else 1
-        elif kw in s_elif and stack:
-            v = -1 if stack[-1][1] else eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
-            stack[-1][0], stack[-1][1] = (0 if v == -1 else 1), (1 if (stack[-1][1] or v == 1) else 0)
-        elif kw in s_endif and stack:
-            stack.pop()
-        elif all(st[0] for st in stack):
-            yield kw, rest
-
-
-def scan_c_source(text: str, conv: Convention,
-                  collect_includes: bool) -> tuple[list[str], list[tuple[int, str, object]]]:
-    """Strips comments and inactive `#if` blocks, returning `(tokens, source_ordered_directives)`.
-
-    A `def` is `(name, body, parameters or None)`. Its body is None after `#undef`, and for a macro that makes
-    tokens with `#` or takes any number of arguments, which has no body to put in the place of a call.
-    """
-    toks, dirs = [], []
-    s_inc, s_def, s_undef = (conv.syntax_set(r) for r in ("pp_include", "pp_define", "pp_undef"))
-    for kw, rest in _iter_c11_lines(text, conv):
-        if not kw:
-            toks.extend(C_TOKEN.findall(rest))
-        elif kw in s_inc and collect_includes and (im := INC_ARG.match(rest)):
-            dirs.append((len(toks), "inc", (im.group(1), rest.startswith("<"))))
-        elif kw in s_def and (dm := DEF_NAME.match(rest)):
-            dn, tail, params = dm.group(1), dm.group(2), None
-            if tail.startswith("("):
-                call = DEF_PARAMS.match(tail)
-                params = tuple(call.group(1).replace(",", " ").split()) if call else ()
-                dirs.append((len(toks), "def", (dn, call and call.group(2), params)))
-            elif not tail.strip() or tail[0] in (" ", "\t"):
-                dirs.append((len(toks), "def", (dn, tail.strip(), None)))
-        elif kw in s_undef and (dm := DEF_NAME.match(rest)):
-            dirs.append((len(toks), "def", (dm.group(1), None, None)))
-    return toks, dirs

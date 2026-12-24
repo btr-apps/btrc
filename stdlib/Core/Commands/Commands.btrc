@@ -619,7 +619,7 @@ public struct CommandOutcome {
 	}
 }
 
-class RegisteredCommand {
+struct RegisteredCommand {
 	CommandSpec spec;
 	Function<CommandOutcome(JSONValue)> handler;
 

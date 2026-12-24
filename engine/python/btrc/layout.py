@@ -2,8 +2,9 @@
 lvalue root tracking, and constant-initializer emission helpers.
 """
 
+from . import releases
 from .inference import Core
-from .loader import ACCESS, HELPER, TYPE, VALUE, Language
+from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import LEAF, MANY, NODE
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
@@ -65,7 +66,7 @@ def check_value_cycle(types, type, name: Word) -> None:
             return False
         seen.add(target_name)
         if t.instance_of is not None:
-            return any(contains(e) for a in t.arguments.values() for e in (a if isinstance(a, tuple) else (a,)))
+            return any(map(contains, releases.arguments(t)))
         return any(contains(e) for e in value_parts(t))
 
     if any(contains(e) for e in value_parts(type)):
@@ -109,10 +110,12 @@ def type_layout(types, name: str, visiting: set[str] | None = None) -> tuple[int
     if name in vis or (t := types.get(name)) is None:
         return None
     if t.layout is not None:
-        return t.layout
+        return t.layout[:2]
     if t.instance_of is not None and (gen := types.generic.get(t.instance_of)) and gen.layout:
-        sub = type_layout(types, next(iter(t.arguments.values())), vis)
-        return (sub[0] * gen.layout[0], sub[0] * gen.layout[1]) if sub else None
+        sub, (count, align) = type_layout(types, next(iter(t.arguments.values())), vis), gen.layout[:2]
+        if count in t.arguments:
+            return (sub[0] * int(t.arguments[count]), sub[1]) if sub else None
+        return (sub[0] * count, sub[0] * align) if sub else None
     if isinstance(t, UserType) and t.shape is not None:
         if (under := t.shape.get("underlying")) is not None:
             return type_layout(types, under, vis)
@@ -144,6 +147,35 @@ def aggregate_layout(types, user: UserType, visiting: set[str] | None = None) ->
         first_k = next(iter(by_name))
         by_name[first_k]["field_align"] = max(by_name[first_k]["align"], total_align)
     return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": max(0, total_size - cur)}
+
+
+def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
+    """How many bytes a value takes at least: without what is between fields, and one for a type parameter. An enum
+    takes what its number does, or its largest case."""
+    type = types.get(name)
+    if type is None or type.heap or type.native or name in inside:
+        return 8
+    generic = types.generic.get(type.instance_of)
+    count = generic.layout[0] if generic is not None and generic.layout else 1
+    times, shape = str(type.arguments.get(count, count)), type.shape or {}
+    cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
+             if "tag" in each] or [[shape["underlying"]] if "underlying" in shape else releases.inside(type)]
+    return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * max(1, *(sum(
+        size_of(types, each, (*inside, name)) for each in case if not each.isdecimal()) for case in cases))
+
+
+def check_size(checker, word: Word, name: str, stored: bool,
+               advice: str = "put it in an object's field, or use a MemoryRange") -> None:
+    """Refuses a value that is too large: a type can have so many bytes, and a variable on a thread's stack far
+    fewer. The numbers are in @layout of the type of an array. What an instance of a generic function has was
+    written by someone who doesn't know its types, so it isn't refused there."""
+    limits = next((each.layout[2:] for each in checker.language.generic.values()
+                   if each.layout and each.layout[2]), (float("inf"),) * 2)
+    size, limit = size_of(checker.types, name), limits[not stored]
+    if size > limit and not checker.table.own.get("types"):
+        what = f"'{word.text}'" if word.text.isidentifier() else "this"
+        raise CheckError(word, "E0103", f"{what} takes {size} bytes, and {limit} is the most " + (
+            "a type can have" if stored else f"on the stack: {advice}"))
 
 
 def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) -> tuple[list, str]:
@@ -229,14 +261,24 @@ def root_value_local(types, expr) -> Local | None:
     while isinstance(cur, Core) and cur.values is not None and cur.feature.annotation("lvalue") is not None:
         if len(cur.values) == 1 and isinstance(cur.values[0], Local):
             return cur.values[0]
-        ps = cur.feature.parameters
-        if (any(p.has("memberOf") and p.takes == "Field" for p in ps)
-                and not any(p.takes == "Function" and not p.has("declares") for p in ps)):
-            cur = next((v for p, v in zip(ps, cur.values) if p.takes == "value" and isinstance(v, Core)), None)
-        else:
-            cur = None
-        if cur is None or not cur.type or (bt := types.get(cur.type)) is None or bt.heap:
-            return None
+        cur = projected(types, cur)
+    return None
+
+
+def length(types, name: str) -> int:
+    """How many elements the values of a type with a length have."""
+    return int(types[name].arguments[types.generic[types[name].instance_of].layout[0]])
+
+
+def projected(types, core: Core) -> Core | None:
+    """The value that this expression is a part of, as `pair` in `pair.left` and in `pair[0]`. None if it is
+    a part of an object, or of nothing."""
+    ps = core.feature.parameters
+    if core.feature.otherwise or (any(p.has("memberOf") and p.takes == "Field" for p in ps)
+                                  and not any(map(releases.calls, ps))):
+        base = next((v for p, v in zip(ps, core.values) if p.takes == "value" and isinstance(v, Core)), None)
+        if base is not None and base.type and (found := types.get(base.type)) is not None and not found.heap:
+            return base
     return None
 
 
@@ -252,16 +294,19 @@ def static_field(types, node: Core) -> list | None:
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
     """Validates an assignment or `@mut` receiver target recursively through value-type projections."""
     ps = target.feature.parameters
+    setter = checker.language.setters.get(target.feature.name)
+    if direct and setter is not None and setter.part:
+        return  # elements.py replaces it
     if target.feature.annotation("lvalue") is None or (direct and (
-            target.feature.name in checker.language.setters
-            or any(p.takes == "Function" and not p.has("declares") for p in ps))):
+            setter is not None or any(map(releases.calls, ps)))):
         raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         if named[2]:
-            raise CheckError(target.word, "E0108", f"'{target.word.text}' is a constant, so it can't be assigned")
-    elif any(p.has("memberOf") and p.takes == "Field" for p in ps):
+            name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
+            raise CheckError(target.word, "E0108", f"'{name.text}' is a constant, so it can't be assigned")
+    elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)) and not bt.heap:
             check_assignable(checker, feature, base, True)
@@ -283,11 +328,10 @@ def check_mutating_call(checker, core: Core, function: dict, word: Word) -> None
 
 def is_mutating(core: Core) -> bool:
     """Whether `core` is a mutating member definition or a call to a mutating member."""
-    ps = list(zip(core.feature.parameters, core.values or ()))
     if "Function" in core.feature.declares:
-        return any(p.has("self") and isinstance(v, Local) and v.by_ref for p, v in ps)
-    return any(p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
-               and v.get("mutating") for p, v in ps)
+        return any(p.has("self") and isinstance(v, Local) and v.by_ref
+                   for p, v in zip(core.feature.parameters, core.values or ()))
+    return core.values is not None and bool(releases.called(core).get("mutating"))
 
 
 def is_mut_receiver(core: Core, param) -> bool:
@@ -428,51 +472,3 @@ def padded_field_text(writer, core: Core, text: str, name: str = "paddedField") 
         return _pad(writer, core, fm["pad_before"], "padDeclType")
     pad = _pad(writer, core, fm["pad_before"], "padType")
     return f"{pad} {text}" if pad else text
-
-
-def static_init_cat(language: Language, target=None) -> str | None:
-    """Category required by mutable static member variables (for example `staticInit`), if supported."""
-    mem = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
-    for f in language.features:
-        if f.body is None and f.kind in mem and "Variable" in f.declares:
-            vp = next((p for p in f.parameters if p.has("declares") and p.takes == "Variable"), None)
-            val = next((p for p in f.parameters if p.takes == "value"), None)
-            if vp is not None and not vp.has("immutable") and val is not None:
-                if target is not None and all(e.partial for e in target.emits.get(f.name, ())):
-                    return None
-                return f.generics.get(val.kind)
-    return None
-
-
-def _needs_init(target, t) -> bool:
-    return (target is not None and t is not None
-            and any(not e.partial and len(e.when) == 1 and "init" in e.named
-                    and e.takes(next(iter(e.when)), t)
-                    for emits in target.emits.values() for e in emits))
-
-
-def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
-    """Whether `core` emits as a target compile-time constant expression without runtime helper calls."""
-    if core.feature.assigns or core.feature.generated == "defaultArgument" or core.feature.annotation("extern"):
-        return False
-    ct = types.get(core.type) if types is not None and core.type else None
-    if ok_ctor:
-        if not _needs_init(target, ct):
-            return True
-        try:
-            return "braceInit" in target.type_emit(ct, types, core.word).named
-        except CheckError:
-            return False
-    try:
-        emit = target.emit(core, types)
-    except CheckError:
-        return False
-    if emit.partial or emit.needs or emit.around or (_needs_init(target, ct) and "init" not in emit.named):
-        return False
-    for _, line in emit.template.lines:
-        for i, part in enumerate(line):
-            if hasattr(part, "name"):
-                nxt = line[i + 1] if i + 1 < len(line) else ""
-                if part.name == HELPER or (part.named and isinstance(nxt, str) and nxt.lstrip().startswith("(")):
-                    return False
-    return True

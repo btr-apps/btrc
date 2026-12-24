@@ -66,6 +66,14 @@ target cuda;
 	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn {Vec3<T>.eq}(a.col[0], b.col[0]) && {Vec3<T>.eq}(a.col[1], b.col[1]) && {Vec3<T>.eq}(a.col[2], b.col[2]);\n}}") type Mat3;
 @emit("{name}", layouts = "struct {name} {{\n\t{Vec4<T>} col[4];\n}};", eq = "btrc_qeq_{name}",
 	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a, {name} b) {{\n\treturn {Vec4<T>.eq}(a.col[0], b.col[0]) && {Vec4<T>.eq}(a.col[1], b.col[1]) && {Vec4<T>.eq}(a.col[2], b.col[2]) && {Vec4<T>.eq}(a.col[3], b.col[3]);\n}}") type Mat4;
+@when(T, vector, matrix, struct, array) @emit("{T.eq}(a_q.items[i_q], b_q.items[i_q])") helper equalItem<T>;
+@emit("a_q.items[i_q] == b_q.items[i_q]") helper equalItem<T>;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};", eq = "btrc_qeq_{name}",
+	helpers = "static __device__ inline bool btrc_qeq_{name}({name} a_q, {name} b_q) {{\n\tfor (int i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+type FixedArray;
+@emit("btrc_qfill_{FixedArray<T,N>}({value})", init = "{FixedArray<T,N>}{{ {{ {value.init:, } }} }}",
+	helpers = "static __device__ inline {FixedArray<T,N>} btrc_qfill_{FixedArray<T,N>}({T} value_q) {{\n\t{FixedArray<T,N>} made_q;\n\tfor (int i_q = 0; i_q < {length}; i_q++) {{\n\t\tmade_q.items[i_q] = value_q;\n\t}}\n\treturn made_q;\n}}")
+irreducible arrayFill;
 @emit("const {T}*") type ReadBuffer;
 @emit("{T}*") type ReadWriteBuffer;
 @emit("{T}*") type WriteBuffer;
@@ -77,9 +85,9 @@ target cuda;
 @emit("{E}* {name}") irreducible gpuWriteBufferParam;
 @emit("{T} {name}") irreducible gpuValueParam;
 
-@when(T, vector, matrix, struct) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@when(T, vector, matrix, struct, array) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
 @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
-@when(T, vector, matrix, struct) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@when(T, vector, matrix, struct, array) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
 @emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
 
 @emit("",

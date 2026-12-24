@@ -1,6 +1,6 @@
 //! Starts a child on every POSIX system. `Process.run` and `Process.spawn` differ only in where the child's three standard streams lead.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.ProcessRun;
 import Library.System.RawFolder;

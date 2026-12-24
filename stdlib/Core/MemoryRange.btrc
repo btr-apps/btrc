@@ -1,48 +1,41 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
+import Library.Core.Atomic;
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Error;
+import Library.Core.IHashable;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.Storage;
-import Library.Core.Vector;
 
-/// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
-public class MemoryRange<T> implements IIterable<T> {
-	IStoragePin? owned;
-	Address<T> rangeAddr;
-	i64 count;
-	i64 baseOffset;
+/// A bounds-checked view of `length` elements of type `T`, which keeps the memory that it looks at alive. It is a value:
+/// a copy or a part of it looks at the same memory, and making one allocates nothing.
+public struct MemoryRange<T> implements IIterable<T>, IHashable {
+	private IStoragePin? owned;
+	private Address<T> rangeAddr;
+	private i64 size;
 
-	/// With a `list`, the range has all values of it and the other arguments don't count. It reads them here, once its own
-	/// object is made: making one can start the cycle collector, whose destructors can change the list. From here on the
-	/// range is open, so nothing can.
-	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0, Vector<T>? list = null) {
-		self.owned = list == null ? owned : list.storage;
-		self.rangeAddr = list == null ? rangeAddr : list.storage.start;
-		self.count = list == null ? count : list.storage.count;
-		self.baseOffset = baseOffset;
-		self.owned?.pin();
-	}
-
-	~MemoryRange() {
-		self.owned?.unpin();
+	@inline @noThrow MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 size) {
+		self.owned = owned;
+		self.rangeAddr = rangeAddr;
+		self.size = size;
 	}
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
 	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
 		Storage<T> storage = Storage.zeroed<T>(count);
-		return MemoryRange<T>(storage, storage.start, count, 0);
+		return MemoryRange<T>(storage, storage.start, count);
 	}
 
 	/// Where the first element is. The range keeps it alive.
 	@inline @realtime Address<T> address { get => self.rangeAddr; }
 
 	/// Number of elements in the range.
-	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.size; }
 
 	/// Whether the range contains zero elements.
-	@inline @realtime public bool isEmpty { get => self.count == 0; }
+	@inline @realtime public bool isEmpty { get => self.size == 0; }
 
 	@inline @realtime T getUnchecked(i64 index) {
 		return @loadElement(self.rangeAddr, index);
@@ -54,68 +47,68 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	/// Reads the element at `index`.
 	@proven(index < length => getUnchecked) @inline @send public T get(i64 index) {
-		if (index < 0 || index >= self.count) {
-			return throwOutside<T>(index, self.count);
+		if (index < 0 || index >= self.size) {
+			return throwOutside<T>(index, self.size);
 		}
 		return @loadElement(self.rangeAddr, index);
 	}
 
 	/// Reads the element at `index`.
 	@proven(index < length => getUnchecked) @inline @send public T operator [](i64 index) {
-		if (index < 0 || index >= self.count) {
-			return throwOutside<T>(index, self.count);
+		if (index < 0 || index >= self.size) {
+			return throwOutside<T>(index, self.size);
 		}
 		return @loadElement(self.rangeAddr, index);
 	}
 
 	/// Writes `value` at `index`.
 	@proven(index < length => setUnchecked) @inline public void operator []=(i64 index, T value) {
-		if (index < 0 || index >= self.count) {
-			throwOutside<T>(index, self.count);
+		if (index < 0 || index >= self.size) {
+			throwOutside<T>(index, self.size);
 			return;
 		}
 		@storeElement(self.rangeAddr, index, value);
 	}
 
 	/// Returns a sub-range starting at `offset` with `length` elements.
-	@send public MemoryRange<T> subrange(i64 offset, i64 length) {
-		if (offset < 0 || length < 0 || offset > self.count - length) {
-			return throwOutsideRange<MemoryRange<T>>(offset, length, self.count);
+	@inline @send public MemoryRange<T> subrange(i64 offset, i64 length) {
+		if (offset < 0 || length < 0 || offset > self.size - length) {
+			return throwOutsideRange<MemoryRange<T>>(offset, length, self.size);
 		}
-		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset < 0 ? -1 : self.baseOffset + offset);
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length);
 	}
 
 	/// Alias for `subrange(offset, length)`: returns a sub-range starting at `offset` with `length` elements.
-	@send public MemoryRange<T> slice(i64 offset, i64 length) {
+	@inline @send public MemoryRange<T> slice(i64 offset, i64 length) {
 		return self.subrange(offset, length);
 	}
 
 	/// Returns a sub-range from `offset` through the end of this range.
-	@send public MemoryRange<T> sliceFrom(i64 offset) {
-		if (offset < 0 || offset > self.count) {
-			throw IndexError(offset, self.count);
+	@inline @send public MemoryRange<T> sliceFrom(i64 offset) {
+		if (offset < 0 || offset > self.size) {
+			return throwOutside<MemoryRange<T>>(offset, self.size);
 		}
-		return self.slice(offset, self.count - offset);
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), self.size - offset);
 	}
 
 	/// Returns a sub-range of the first `length` elements.
-	@send public MemoryRange<T> sliceTo(i64 length) {
-		if (length < 0 || length > self.count) {
-			throw IndexError(length, self.count);
+	@inline @send public MemoryRange<T> sliceTo(i64 length) {
+		if (length < 0 || length > self.size) {
+			return throwOutside<MemoryRange<T>>(length, self.size);
 		}
-		return self.slice(0, length);
+		return MemoryRange<T>(self.owned, self.rangeAddr, length);
 	}
 
 	/// Fills every slot of this range with `value`.
 	@inline @dsp public void fill(T value) {
-		for (i64 i = 0; i < self.count; i += 1) {
+		for (i64 i = 0; i < self.size; i += 1) {
 			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
 	/// Fills `count` elements starting at `offset` with `value`, returning `false` without throwing if out of range.
 	@inline @dsp public bool tryFillRange(T value, i64 offset, i64 count) {
-		if (offset < 0 || count < 0 || offset > self.count || self.count - offset < count) {
+		if (offset < 0 || count < 0 || offset > self.size || self.size - offset < count) {
 			return false;
 		}
 		for (i64 i = 0; i < count; i += 1) {
@@ -124,10 +117,10 @@ public class MemoryRange<T> implements IIterable<T> {
 		return true;
 	}
 
-	/// Fills `count` elements starting at `offset` with `value`, throwing `IndexError` if out of range.
+	/// Fills `count` elements starting at `offset` with `value`, throwing `RangeError` if out of range.
 	@send public void fillRange(T value, i64 offset, i64 count) {
 		if (!self.tryFillRange(value, offset, count)) {
-			throw IndexError(offset < 0 ? offset : offset + count, self.count);
+			throwOutsideRange<bool>(offset, count, self.size);
 		}
 	}
 
@@ -137,10 +130,10 @@ public class MemoryRange<T> implements IIterable<T> {
 		if (dstOffset < 0 || srcOffset < 0 || count < 0) {
 			return false;
 		}
-		if (dstOffset > self.count || self.count - dstOffset < count) {
+		if (dstOffset > self.size || self.size - dstOffset < count) {
 			return false;
 		}
-		if (srcOffset > source.count || source.count - srcOffset < count) {
+		if (srcOffset > source.size || source.size - srcOffset < count) {
 			return false;
 		}
 		if (count == 0) {
@@ -169,28 +162,33 @@ public class MemoryRange<T> implements IIterable<T> {
 		return true;
 	}
 
-	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, throwing `IndexError` if out of range.
+	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`. The `RangeError` that
+	/// it throws has the numbers of the range that is too short: the source's, or else this one's.
 	@send public void copyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
-		if (!self.tryCopyRange(dstOffset, source, srcOffset, count)) {
-			throw IndexError(dstOffset < 0 ? dstOffset : count, self.count);
+		if (self.tryCopyRange(dstOffset, source, srcOffset, count)) {
+			return;
+		}
+		if (count < 0 || srcOffset < 0 || srcOffset > source.size - count) {
+			throwOutsideRange<bool>(srcOffset, count, source.size);
+		} else {
+			throwOutsideRange<bool>(dstOffset, count, self.size);
 		}
 	}
 
 	/// Copies elements from `source` into this range (up to the shorter length), safe for overlapping slices.
 	@realtime @send public void copyFrom(MemoryRange<T> source) {
-		i64 n = Math.min(self.count, source.count);
+		i64 n = Math.min(self.size, source.size);
 		self.tryCopyRange(0, source, 0, n);
 	}
 
 	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
 	@when(T : bitwise) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
-		if (elemBytes > 1 && self.count > I64_MAX / elemBytes) {
+		if (elemBytes > 1 && self.size > I64_MAX / elemBytes) {
 			throw InvalidArgumentError("byte length overflow");
 		}
-		i64 total = self.count * elemBytes;
-		i64 byteOff = self.baseOffset < 0 ? -1 : self.baseOffset * elemBytes;
-		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, byteOff);
+		i64 total = self.size * elemBytes;
+		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total);
 	}
 
 	/// Zero-copy aligned bitwise value reinterpretation, checking divisibility and alignment.
@@ -198,30 +196,39 @@ public class MemoryRange<T> implements IIterable<T> {
 		i64 srcSize = @sizeOf<T>();
 		i64 dstSize = @sizeOf<U>();
 		i64 dstAlign = @alignOf<U>();
-		if (srcSize > 1 && self.count > I64_MAX / srcSize) {
+		if (srcSize > 1 && self.size > I64_MAX / srcSize) {
 			throw InvalidArgumentError("byte length overflow");
 		}
-		i64 totalBytes = self.count * srcSize;
+		i64 totalBytes = self.size * srcSize;
 		if (totalBytes % dstSize != 0) {
 			throw InvalidArgumentError("byte length is not divisible by target element size");
 		}
 		if (@addressInt(self.rangeAddr) % u64(dstAlign) != 0) {
 			throw InvalidArgumentError("memory address is not aligned to target element alignment");
 		}
-		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize, self.baseOffset == 0 ? 0 : -1);
+		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize);
 	}
 
 	/// Elementwise equality comparison against `other`.
 	@when(T : IEquatable) public bool operator ==(MemoryRange<T> other) {
-		if (self.count != other.count) {
+		if (self.size != other.size) {
 			return false;
 		}
-		for (i64 i = 0; i < self.count; i += 1) {
+		for (i64 i = 0; i < self.size; i += 1) {
 			if (@loadElement(self.rangeAddr, i) != @loadElement(other.rangeAddr, i)) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	/// The hash of the elements, so that equal ranges have the same one.
+	public u64 hashCode() {
+		u64 hash = FNV1A64_OFFSET_BASIS;
+		for (i64 i = 0; i < self.size; i += 1) {
+			hash = (hash ^ @hashWith<IHashable>(@loadElement(self.rangeAddr, i))) * FNV1A64_PRIME;
+		}
+		return hash;
 	}
 
 	@inline @realtime u64 addressIdentity() {
@@ -234,13 +241,48 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	@inline @realtime bool coversFullBacking() {
 		IStoragePin? s = self.owned;
-		if (self.baseOffset != 0 || s == null) {
+		if (s == null) {
 			return false;
 		}
 		i64 elemBytes = @sizeOf<T>();
-		if (elemBytes > 1 && self.count > I64_MAX / elemBytes) {
+		if (elemBytes > 1 && self.size > I64_MAX / elemBytes) {
 			return false;
 		}
-		return @addressInt(self.rangeAddr) == s.backingStartAddress() && (self.count * elemBytes) == s.backingByteCapacity();
+		return @addressInt(self.rangeAddr) == s.backingStartAddress() && (self.size * elemBytes) == s.backingByteCapacity();
+	}
+}
+
+/// Keeps what holds a fixed array, a variable or an object, for as long as there is a range over the array.
+public class ArrayPin<T> implements IStoragePin {
+	Function<Address<T>()> place;
+	i64 count;
+	Atomic<i64> fenced = Atomic<i64>(0);
+
+	public ArrayPin(Function<Address<T>()> place, i64 count) {
+		self.place = place;
+		self.count = count;
+	}
+
+	/// The array's elements.
+	public MemoryRange<T> range() {
+		return MemoryRange<T>(self, self.place(), self.count);
+	}
+
+	/// A fixed array never moves or grows, so an open range stops nothing.
+	@realtime @send public void pin() {}
+
+	@realtime @send public void unpin() {}
+
+	@realtime @send public void fence() {
+		self.fenced.add(0, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// The memory is a part of a variable or an object, so nobody can take all of it over.
+	@realtime @send public u64 backingStartAddress() {
+		return 0;
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		return -1;
 	}
 }

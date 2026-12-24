@@ -171,7 +171,8 @@ class Pool {
 			self.loops.count = i + 1;
 		}
 		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
-			Memory.atomicStore(self.gateOf(place), GATE_CLOSED, i32(MemoryOrder.Relaxed));
+			i64 gate = Pool.gateOf(place);
+			Memory.atomicStore(Memory.read(self.gates.start, gate), GATE_CLOSED, i32(MemoryOrder.Relaxed));
 		}
 	}
 
@@ -334,8 +335,7 @@ class Pool {
 		if (self.wakeOne() || shared.get(STARTED, MemoryOrder.Relaxed) >= self.helperCount) {
 			return;
 		}
-		if (shared.trySet(LOOKING, 0, 1, MemoryOrder.SequentiallyConsistent)
-			&& !self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed))) {
+		if (shared.trySet(LOOKING, 0, 1, MemoryOrder.SequentiallyConsistent) && !self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed))) {
 			shared.set(LOOKING, 0, MemoryOrder.SequentiallyConsistent);
 		}
 	}
@@ -406,13 +406,15 @@ class Pool {
 		return self.mostUrgent() >= 0;
 	}
 
-	@inline @noThrow @realtime @send private AtomicCell<i32> gateOf(i64 place) {
-		return Memory.read(self.gates.start, (place + 1) * GATE_CELLS);
+	/// Where the gate of the queue at `place` is in `gates`. It isn't given itself, since that would be a copy.
+	@inline @noThrow @realtime @send private static i64 gateOf(i64 place) {
+		return (place + 1) * GATE_CELLS;
 	}
 
 	/// Keeps the queue at `place` open until this thread leaves. Returns false if it is closed.
 	@noThrow @realtime @send bool enter(i64 place) {
-		if (Memory.atomicFetchAdd(self.gateOf(place), 1, i32(MemoryOrder.AcquireRelease)) < GATE_CLOSED) {
+		i64 gate = Pool.gateOf(place);
+		if (Memory.atomicFetchAdd(Memory.read(self.gates.start, gate), 1, i32(MemoryOrder.AcquireRelease)) < GATE_CLOSED) {
 			return true;
 		}
 		self.leave(place);
@@ -420,9 +422,9 @@ class Pool {
 	}
 
 	@noThrow @realtime @send void leave(i64 place) {
-		AtomicCell<i32> gate = self.gateOf(place);
-		if (Memory.atomicFetchAdd(gate, -1, i32(MemoryOrder.AcquireRelease)) > GATE_CLOSED) {
-			Thread.wake(gate, true);
+		i64 gate = Pool.gateOf(place);
+		if (Memory.atomicFetchAdd(Memory.read(self.gates.start, gate), -1, i32(MemoryOrder.AcquireRelease)) > GATE_CLOSED) {
+			Thread.wake(Memory.read(self.gates.start, gate), true);
 		}
 	}
 
@@ -442,10 +444,10 @@ class Pool {
 		}
 		MutexGuard<bool> guard = self.opening.lock();
 		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
-			if (Memory.atomicLoad(self.gateOf(place), i32(MemoryOrder.Acquire)) == GATE_CLOSED
-				&& Memory.read(self.sources.start, place) == null) {
+			i64 gate = Pool.gateOf(place);
+			if (Memory.atomicLoad(Memory.read(self.gates.start, gate), i32(MemoryOrder.Acquire)) == GATE_CLOSED && Memory.read(self.sources.start, place) == null) {
 				Memory.write(self.sources.start, place, source);
-				Memory.atomicFetchAdd(self.gateOf(place), -GATE_CLOSED, i32(MemoryOrder.AcquireRelease));
+				Memory.atomicFetchAdd(Memory.read(self.gates.start, gate), -GATE_CLOSED, i32(MemoryOrder.AcquireRelease));
 				return place;
 			}
 		}
@@ -454,13 +456,13 @@ class Pool {
 
 	/// Closes the gate of a queue and waits until every thread has left it. The calling one may be inside with a job.
 	@noThrow @blocking(threadWait) @send void shut(i64 place) {
+		i64 gate = Pool.gateOf(place);
 		i64 seat = Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1;
 		i32 own = seat >= 0 && Memory.read(self.busyWith.start, seat) == place + 1 ? 1 : 0;
-		AtomicCell<i32> gate = self.gateOf(place);
-		i32 inside = Memory.atomicFetchAdd(gate, GATE_CLOSED, i32(MemoryOrder.AcquireRelease)) + GATE_CLOSED;
+		i32 inside = Memory.atomicFetchAdd(Memory.read(self.gates.start, gate), GATE_CLOSED, i32(MemoryOrder.AcquireRelease)) + GATE_CLOSED;
 		while (inside > GATE_CLOSED + own) {
-			Thread.wait(gate, inside, I64_MAX);
-			inside = Memory.atomicLoad(gate, i32(MemoryOrder.Acquire));
+			Thread.wait(Memory.read(self.gates.start, gate), inside, I64_MAX);
+			inside = Memory.atomicLoad(Memory.read(self.gates.start, gate), i32(MemoryOrder.Acquire));
 		}
 	}
 

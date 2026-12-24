@@ -35,7 +35,7 @@ class ShortWeierstrass {
 	private i64 n;
 	private MontgomeryContext field;
 	private MemoryRange<u64> b;
-	/// Two tables of 16 points for multiples of the base point, as `tables/nist_points.btrd` says.
+	/// Two tables of 16 points for multiples of the base point, as `NistPoints` says.
 	private MemoryRange<u64> base;
 	private MemoryRange<u64> work;
 	private MemoryRange<u64> t0;

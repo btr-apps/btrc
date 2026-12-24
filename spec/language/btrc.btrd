@@ -615,12 +615,12 @@ T subtract<T : number>(T a, T b);
 
 /// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
 /// a result: an `i32` shifts by `b & 31`.
-@irreducible("a << b", precedence = 11)
+@irreducible("a << b", precedence = 11) @bounds(leftShift)
 T shiftLeft<T : integer>(T a, T b);
 
 /// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count
 /// are used.
-@irreducible("a >> b", precedence = 11)
+@irreducible("a >> b", precedence = 11) @bounds(rightShift)
 T shiftRight<T : integer>(T a, T b);
 
 /// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.
@@ -763,7 +763,7 @@ void assign<T>(@lvalue T left, @retains T value);
 
 /// An expression in parentheses is that expression. The C that is written has parentheses where C
 /// needs them, which is not always where the program has them.
-@reducible("(inner)")
+@reducible("(inner)") @bounds(same)
 T group<T>(T inner) {
 	inner
 }

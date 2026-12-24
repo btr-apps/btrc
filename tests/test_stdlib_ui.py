@@ -1,6 +1,6 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies zero `Library.Media` dependency, catalogs that miss nothing,
+Verifies zero `Library.Image` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, reactive `StateCell`/
@@ -73,7 +73,7 @@ class TestStdlibUi(UiProgram):
     def test_a_catalog_misses_nothing(self):
         """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
         for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
-                             ("ThemeCatalog", "ColorToken"), ("IconCatalog", "IconKind")):
+                             ("ThemeCatalog", "Ink"), ("IconCatalog", "IconKind")):
             with self.subTest(enum=enum):
                 source = (UI_STDLIB / f"{module}.btrc").read_text()
                 values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
@@ -96,7 +96,7 @@ class TestStdlibUi(UiProgram):
             self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
+        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, Corner, and refresh rate errors."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -108,7 +108,7 @@ void main() {
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(RadiusToken.Sm) == 4 && radiusPx(RadiusToken.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary), themeColorRgba(ThemeMode.Dark, ColorToken.Canvas)) >= 4.5;
+	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, Ink.TextPrimary), themeColorRgba(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -220,7 +220,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Core.Reactive.Reactive;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
@@ -335,7 +335,8 @@ void main() {
         lines = self._run_ui_prog("""import Library.System.WorkScheduler;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{PanZoom, Rect};
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
@@ -370,8 +371,8 @@ void main() {
 	bool millionOk = bound > 0 && bound <= 25 && pool.totalMountedCount <= 25 && Math.absFloat(rel999500.y) < 1.0 && rel999500.height == 32.0 && pinMovedOff;
 
 	// PanZoom2D camera anchor invariance + value-struct copy independence & plain POD storage.
-	Camera2D cam = Camera2D(10.0, 20.0, 1.0);
-	Camera2D camCopy = cam;
+	PanZoom cam = PanZoom(10.0, 20.0, 1.0);
+	PanZoom camCopy = cam;
 	camCopy.panBy(99.0, 99.0);
 	var (wbx, wby) = cam.viewportToWorld(200.0, 150.0);
 	cam.zoomAt(2.5, 200.0, 150.0);
@@ -379,8 +380,8 @@ void main() {
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
 	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
-	tcBuf[0] = themeColor(ThemeMode.Dark, ColorToken.Accent);
-	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, ColorToken.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
+	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
 	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -585,7 +586,7 @@ void main() {
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
 		RgbaFrame light2x = shot(ses);
 		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
-		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, ColorToken.Canvas));
+		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, Ink.Canvas));
 		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;
 
 		Vector<UiInspectNode> nodes = ses.inspectTree();
@@ -605,7 +606,7 @@ void main() {
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.IconCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -836,7 +837,8 @@ void main() {
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
         lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -912,7 +914,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples (zero Library.Media!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
+        """Runs all stdlib/UI doc samples (zero Library.Image!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
             ("Library.System", ROOT / "stdlib" / "System"),

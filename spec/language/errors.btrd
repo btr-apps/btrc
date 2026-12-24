@@ -22,7 +22,7 @@ T divideUnchecked<T : integer>(T a, T b);
 T remainderUnchecked<T : integer>(T a, T b);
 
 /// Checked signed integer division: throws `ArithmeticError` on zero; wraps `MIN / -1` to `MIN`.
-@reducible("a / b", precedence = 13)
+@reducible("a / b", precedence = 13) @bounds(dividedBy)
 T divideSigned<T : signed>(T a, T b) {
 	ArithmeticError.divideSigned(a, b)
 }
