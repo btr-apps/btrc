@@ -1,46 +1,35 @@
-//! MetalPool: scoped Apple `NSAutoreleasePool` drainage for CLI and worker threads.
+//! MetalPool: zero-allocation scoped Apple `NSAutoreleasePool` push/drain helpers for CLI and worker threads.
 
 import Library.GPU.RawApplePool;
 
-/// Caches an `NSAutoreleasePool` initializer `NSInvocation` so Foundation and Metal autoreleased
-/// temporaries are drained deterministically at the end of every backend scope.
+/// Caches the `NSAutoreleasePool` class and `"new"` KVC selector so Foundation and Metal
+/// autoreleased temporaries are drained deterministically with zero closure allocations.
 class MetalAutoreleaseHelper {
 	PoolClass? poolClass;
-	NSInvocation? cachedInitInv;
+	NSString? keyNew;
 
 	MetalAutoreleaseHelper() {
-		PoolClass? cls = objc_lookUpClass("NSAutoreleasePool");
-		NSInvocation? inv = null;
-		if (cls != null) {
-			NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("@@:");
-			inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
-			if (inv != null) {
-				NSInvocation_setSelector(inv, sel_registerName("init"));
-			}
-		}
-		self.poolClass = cls;
-		self.cachedInitInv = inv;
+		self.poolClass = objc_lookUpClass("NSAutoreleasePool");
+		self.keyNew = NSString_stringWithUTF8String("new");
 	}
 
-	/// Executes `action` inside a fresh `NSAutoreleasePool` that always drains in `finally`.
-	void withPool(Function<void()> action) {
+	/// Pushes a fresh `NSAutoreleasePool` on the current thread via `+[NSAutoreleasePool new]`.
+	PoolRef? pushPool() {
 		PoolClass? cls = self.poolClass;
-		NSInvocation? initInv = self.cachedInitInv;
-		if (cls == null || initInv == null) {
-			action();
-			return;
+		NSString? key = self.keyNew;
+		if (cls == null || key == null) {
+			return null;
 		}
-		PoolRef? pool = class_createInstance(cls, 0);
+		return NSObject_valueForKey(cls, key);
+	}
+
+	/// Drains and releases `pool` pushed by `pushPool()` without throwing.
+	@noThrow void drainPool(PoolRef? pool) {
 		if (pool == null) {
-			action();
 			return;
 		}
-		NSInvocation_setTarget(initInv, pool);
-		NSInvocation_invoke(initInv);
 		try {
-			action();
-		} finally {
 			NSAutoreleasePool_drain(pool);
-		}
+		} catch (IError ignored) {}
 	}
 }

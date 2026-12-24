@@ -1,0 +1,737 @@
+//! MetalRender: live Apple Metal render pipeline state, isolated VB/UBO slot layout,
+//! MRT / depth-only / MSAA resolve / stencil state, sampler state, and render command encoding.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.MetalBlit;
+import Library.GPU.MetalQueue;
+import Library.GPU.MetalShaderCache;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+const u64 MTL_INDEX_TYPE_UINT16 = 0;
+const u64 MTL_INDEX_TYPE_UINT32 = 1;
+const u64 MTL_SAMPLER_MIP_NEAREST = 1;
+const u64 MTL_SAMPLER_MIP_LINEAR = 2;
+const u64 MTL_STORE_ACTION_MULTISAMPLE_RESOLVE = 2;
+const u64 MTL_STORE_ACTION_STORE_AND_RESOLVE = 3;
+const u64 MTL_COLOR_WRITE_RED = 8;
+const u64 MTL_COLOR_WRITE_GREEN = 4;
+const u64 MTL_COLOR_WRITE_BLUE = 2;
+const u64 MTL_COLOR_WRITE_ALPHA = 1;
+/// Metal buffer index isolation: vertex buffer slot `s` (`0..7`) maps to `30 - s` (`30..23`),
+/// leaving buffer indices `0..22` free for uniform/storage/push-constant buffers on BOTH stages.
+const u64 MTL_VB_BASE_INDEX = 30;
+const i32 MTL_MAX_UNIFORM_SLOTS = 23;
+
+/// Converts canonical RGBA color write mask (`R=1,G=2,B=4,A=8`) to Apple Metal `MTLColorWriteMask` (`R=8,G=4,B=2,A=1`).
+@inline @realtime u64 metalColorWriteMask(u8 mask) {
+	u64 out = 0;
+	if ((mask & COLOR_WRITE_RED) != 0) {
+		out |= MTL_COLOR_WRITE_RED;
+	}
+	if ((mask & COLOR_WRITE_GREEN) != 0) {
+		out |= MTL_COLOR_WRITE_GREEN;
+	}
+	if ((mask & COLOR_WRITE_BLUE) != 0) {
+		out |= MTL_COLOR_WRITE_BLUE;
+	}
+	if ((mask & COLOR_WRITE_ALPHA) != 0) {
+		out |= MTL_COLOR_WRITE_ALPHA;
+	}
+	return out;
+}
+
+/// Maps logical vertex buffer slot `slot` (`0..7`) to isolated Metal buffer index `30 - slot`.
+@inline @realtime u64 metalVertexBufferIndex(i32 slot) {
+	return MTL_VB_BASE_INDEX - u64(slot);
+}
+
+/// Compiled live Metal `MTLSamplerState` entry tracked by `MetalGpuBackend`.
+class MetalSamplerEntry {
+	MtlObject state;
+	SamplerDesc desc;
+
+	MetalSamplerEntry(MtlObject state, SamplerDesc desc) {
+		self.state = state;
+		self.desc = desc;
+	}
+}
+
+/// Compiled live Metal `MTLRenderPipelineState` and optional `MTLDepthStencilState` entry.
+class MetalRenderPipelineEntry {
+	MtlObject pso;
+	MtlObject? depthStencilState;
+	RenderPipelineDesc desc;
+
+	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc) {
+		self.pso = pso;
+		self.depthStencilState = depthStencilState;
+		self.desc = desc;
+	}
+}
+
+@inline @realtime f64 sanitizeMetalClearChannel(f32 c, GpuFormat fmt) {
+	if (!Math.isFinite(f64(c))) {
+		return 0.0;
+	}
+	if (!isFloat(fmt) && !isInteger(fmt)) {
+		return f64(Math.clamp01(c));
+	}
+	return f64(c);
+}
+
+/// Builds a live `MTLSamplerState` from `desc` on `dev` (including LOD clamps and ClampToBorder color).
+MetalSamplerEntry buildMetalSampler(MtlObject dev, MetalInvocationBridge bridge, SamplerDesc desc) {
+	MtlObject sd = bridge.newObjcObject("MTLSamplerDescriptor");
+	MTLSamplerDescriptor_setMinFilter(sd, u64(metalFilterMode(desc.minFilter)));
+	MTLSamplerDescriptor_setMagFilter(sd, u64(metalFilterMode(desc.magFilter)));
+	MTLSamplerDescriptor_setMipFilter(sd, desc.mipFilter == GpuFilterMode.Linear ? MTL_SAMPLER_MIP_LINEAR : MTL_SAMPLER_MIP_NEAREST);
+	MTLSamplerDescriptor_setSAddressMode(sd, u64(metalAddressMode(desc.addressU)));
+	MTLSamplerDescriptor_setTAddressMode(sd, u64(metalAddressMode(desc.addressV)));
+	MTLSamplerDescriptor_setRAddressMode(sd, u64(metalAddressMode(desc.addressW)));
+	MTLSamplerDescriptor_setMaxAnisotropy(sd, u64(desc.maxAnisotropy));
+	MTLSamplerDescriptor_setNormalizedCoordinates(sd, true);
+	MTLSamplerDescriptor_setLodMinClamp(sd, desc.lodMinClamp);
+	MTLSamplerDescriptor_setLodMaxClamp(sd, desc.lodMaxClamp);
+	if (desc.addressU == GpuAddressMode.ClampToBorder || desc.addressV == GpuAddressMode.ClampToBorder || desc.addressW == GpuAddressMode.ClampToBorder) {
+		MTLSamplerDescriptor_setBorderColor(sd, u64(metalBorderColor(desc.borderColor)));
+	}
+	GpuCompareOp? cmp = desc.compareOp;
+	if (cmp != null) {
+		MTLSamplerDescriptor_setCompareFunction(sd, u64(metalCompareOp(cmp)));
+	}
+	MtlObject? state = MTLDevice_newSamplerStateWithDescriptor(dev, sd);
+	if (state == null) {
+		throw StateError("MTLDevice.newSamplerStateWithDescriptor: returned null");
+	}
+	return MetalSamplerEntry(state, desc);
+}
+
+MtlObject buildMetalStencilDescriptor(MetalInvocationBridge bridge, StencilFaceState face, u32 readMask, u32 writeMask) {
+	MtlObject st = bridge.newObjcObject("MTLStencilDescriptor");
+	MTLStencilDescriptor_setStencilCompareFunction(st, u64(metalCompareOp(face.compareOp)));
+	MTLStencilDescriptor_setStencilFailureOperation(st, u64(metalStencilOp(face.failOp)));
+	MTLStencilDescriptor_setDepthFailureOperation(st, u64(metalStencilOp(face.depthFailOp)));
+	MTLStencilDescriptor_setDepthStencilPassOperation(st, u64(metalStencilOp(face.passOp)));
+	MTLStencilDescriptor_setReadMask(st, readMask & STENCIL_MASK_ALL);
+	MTLStencilDescriptor_setWriteMask(st, writeMask & STENCIL_MASK_ALL);
+	return st;
+}
+
+/// Builds a live `MTLRenderPipelineState` and optional `MTLDepthStencilState` from `desc`.
+/// Supports MRT (up to 8 targets), depth-only passes (`pixelShader == null`), MSAA `sampleCount`,
+/// per-target write masks, stencil faces, specialization constants, and isolated VB indices `30..23`.
+MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalInvocationBridge bridge, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc) {
+	if (desc.vertexEntry.isEmpty) {
+		throw StateError("Metal render pipeline requires non-empty vertexEntry");
+	}
+	if (!desc.isDepthOnly && desc.pixelEntry.isEmpty) {
+		throw StateError("Metal render pipeline with color targets requires non-empty pixelEntry");
+	}
+	MtlObject vertFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
+	MtlObject? fragFn = null;
+	if (!desc.pixelEntry.isEmpty) {
+		fragFn = shaderCache.resolveFunction(dev, bridge, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
+	}
+
+	MtlObject rpd = bridge.newObjcObject("MTLRenderPipelineDescriptor");
+	if (!desc.label.isEmpty) {
+		MTLRenderPipelineDescriptor_setLabel(rpd, MetalInvocationBridge.makeNSString(desc.label));
+	}
+	MTLRenderPipelineDescriptor_setVertexFunction(rpd, vertFn);
+	if (fragFn != null) {
+		MTLRenderPipelineDescriptor_setFragmentFunction(rpd, fragFn);
+	}
+	MTLRenderPipelineDescriptor_setRasterSampleCount(rpd, u64(desc.sampleCount));
+
+	if (!desc.vertexLayouts.isEmpty || !desc.vertexAttributes.isEmpty) {
+		MtlObject? vd = MTLVertexDescriptor_vertexDescriptor();
+		if (vd == null) {
+			throw StateError("MTLVertexDescriptor.vertexDescriptor returned null");
+		}
+		MtlObject? layArr = MTLVertexDescriptor_layouts(vd);
+		MtlObject? attrArr = MTLVertexDescriptor_attributes(vd);
+		if (layArr == null || attrArr == null) {
+			throw StateError("MTLVertexDescriptor layouts/attributes array was null");
+		}
+		for lay in desc.vertexLayouts {
+			if (lay.bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
+				throw InvalidArgumentError("Metal vertex buffer slot must be in 0..7");
+			}
+			u64 mtlIdx = metalVertexBufferIndex(lay.bufferSlot);
+			MtlObject? ld = MTLVertexBufferLayoutDescriptorArray_objectAtIndexedSubscript(layArr, mtlIdx);
+			if (ld != null) {
+				MTLVertexBufferLayoutDescriptor_setStride(ld, u64(lay.stride));
+				MTLVertexBufferLayoutDescriptor_setStepFunction(ld, u64(metalVertexStepFunction(lay.stepMode)));
+				MTLVertexBufferLayoutDescriptor_setStepRate(ld, u64(lay.stepRate));
+			}
+		}
+		for attr in desc.vertexAttributes {
+			if (attr.bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
+				throw InvalidArgumentError("Metal vertex attribute bufferSlot must be in 0..7");
+			}
+			MtlObject? ad = MTLVertexAttributeDescriptorArray_objectAtIndexedSubscript(attrArr, u64(attr.location));
+			if (ad != null) {
+				MTLVertexAttributeDescriptor_setFormat(ad, u64(metalVertexFormat(attr.format)));
+				MTLVertexAttributeDescriptor_setOffset(ad, u64(attr.offset));
+				MTLVertexAttributeDescriptor_setBufferIndex(ad, metalVertexBufferIndex(attr.bufferSlot));
+			}
+		}
+		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, vd);
+	}
+
+	Vector<ColorTargetState> targets = desc.colorTargets;
+	if (!targets.isEmpty) {
+		MtlObject? caArr = MTLRenderPipelineDescriptor_colorAttachments(rpd);
+		if (caArr == null) {
+			throw StateError("MTLRenderPipelineDescriptor.colorAttachments returned null");
+		}
+		for (i64 i = 0; i < targets.length; i += 1) {
+			ColorTargetState t = targets[i];
+			MtlObject? ca = MTLRenderPipelineColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, u64(i));
+			if (ca == null) {
+				throw StateError("MTLRenderPipelineDescriptor colorAttachment slot was null");
+			}
+			MTLRenderPipelineColorAttachmentDescriptor_setPixelFormat(ca, u64(metalPixelFormat(t.format)));
+			MTLRenderPipelineColorAttachmentDescriptor_setWriteMask(ca, metalColorWriteMask(t.writeMask));
+			if (t.blendEnabled) {
+				MTLRenderPipelineColorAttachmentDescriptor_setBlendingEnabled(ca, true);
+				MTLRenderPipelineColorAttachmentDescriptor_setSourceRGBBlendFactor(ca, u64(metalBlendFactor(t.srcColorBlend)));
+				MTLRenderPipelineColorAttachmentDescriptor_setDestinationRGBBlendFactor(ca, u64(metalBlendFactor(t.dstColorBlend)));
+				MTLRenderPipelineColorAttachmentDescriptor_setRgbBlendOperation(ca, u64(metalBlendOp(t.colorBlendOp)));
+				MTLRenderPipelineColorAttachmentDescriptor_setSourceAlphaBlendFactor(ca, u64(metalBlendFactor(t.srcAlphaBlend)));
+				MTLRenderPipelineColorAttachmentDescriptor_setDestinationAlphaBlendFactor(ca, u64(metalBlendFactor(t.dstAlphaBlend)));
+				MTLRenderPipelineColorAttachmentDescriptor_setAlphaBlendOperation(ca, u64(metalBlendOp(t.alphaBlendOp)));
+			}
+		}
+	}
+
+	MtlObject? dss = null;
+	GpuFormat? dFmt = desc.depthFormat;
+	if (dFmt != null) {
+		u64 mtlDepthFmt = u64(metalPixelFormat(dFmt));
+		MTLRenderPipelineDescriptor_setDepthAttachmentPixelFormat(rpd, mtlDepthFmt);
+		if (hasStencil(dFmt)) {
+			MTLRenderPipelineDescriptor_setStencilAttachmentPixelFormat(rpd, mtlDepthFmt);
+		}
+		MtlObject dsd = bridge.newObjcObject("MTLDepthStencilDescriptor");
+		MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(desc.depthCompare)));
+		MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, desc.depthWrite);
+		if (hasStencil(dFmt)) {
+			StencilFaceState? front = desc.stencilFront;
+			StencilFaceState? back = desc.stencilBack;
+			if (front != null) {
+				MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(bridge, front, desc.stencilReadMask, desc.stencilWriteMask));
+			}
+			if (back != null) {
+				MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(bridge, back, desc.stencilReadMask, desc.stencilWriteMask));
+			}
+		}
+		dss = MTLDevice_newDepthStencilStateWithDescriptor(dev, dsd);
+		if (dss == null) {
+			throw StateError("MTLDevice.newDepthStencilStateWithDescriptor: returned null");
+		}
+	}
+
+	var (pso, err) = MTLDevice_newRenderPipelineStateWithDescriptor_error(dev, rpd);
+	if (pso == null) {
+		string reason = MetalInvocationBridge.describeError(err);
+		throw StateError(f"Metal render pipeline creation failed: {reason}");
+	}
+	return MetalRenderPipelineEntry(pso, dss, desc);
+}
+
+/// Encodes a validated clamped scissor rectangle onto `enc` (collapsing off-target / 0-size to `0x0`, never 1x1).
+void encodeMetalScissor(MtlObject enc, MetalInvocationBridge bridge, i32 passW, i32 passH, i32 x, i32 y, i32 width, i32 height) {
+	if (x >= passW || y >= passH || width <= 0 || height <= 0) {
+		bridge.invokeSetScissorRect(enc, 0, 0, 0, 0);
+		return;
+	}
+	i64 cx = x < 0 ? 0 : i64(x);
+	i64 cy = y < 0 ? 0 : i64(y);
+	i64 endX = i64(x) + i64(width);
+	i64 endY = i64(y) + i64(height);
+	if (endX > i64(passW)) {
+		endX = i64(passW);
+	}
+	if (endY > i64(passH)) {
+		endY = i64(passH);
+	}
+	i64 cw = endX > cx ? (endX - cx) : 0;
+	i64 ch = endY > cy ? (endY - cy) : 0;
+	bridge.invokeSetScissorRect(enc, u64(cx), u64(cy), u64(cw), u64(ch));
+}
+
+/// Encodes a non-indexed instanced draw call onto `enc`.
+void encodeMetalDraw(MtlObject enc, MetalRenderPipelineEntry pipe, i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance, MetalCommandBatch batch) {
+	u64 prim = u64(metalTopology(pipe.desc.topology));
+	MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(enc, prim, u64(firstVertex), u64(vertexCount), u64(instanceCount), u64(firstInstance));
+	batch.recordPendingDraw();
+}
+
+/// Encodes an alignment- and bounds-validated indexed instanced draw call onto `enc`.
+void encodeMetalDrawIndexed(MtlObject enc, MetalRenderPipelineEntry pipe, MetalBufferEntry idxBuf, i64 idxOffset, bool index32, i32 indexCount, i32 instanceCount, i32 firstIndex, i32 baseVertex, i32 firstInstance, MetalCommandBatch batch) {
+	i64 elemBytes = index32 ? 4 : 2;
+	i64 elemPos = i64(firstIndex);
+	if (elemPos < 0 || elemPos > (I64_MAX - idxOffset) / elemBytes) {
+		throw IndexError(elemPos, idxBuf.byteLength);
+	}
+	i64 byteOff = idxOffset + elemPos * elemBytes;
+	if ((byteOff & (elemBytes - 1)) != 0) {
+		throw InvalidArgumentError("Metal indexBufferOffset must be aligned to index element size");
+	}
+	i64 byteSpan = i64(indexCount) * elemBytes;
+	if (byteOff < 0 || byteOff > idxBuf.byteLength || byteSpan > idxBuf.byteLength - byteOff) {
+		throw IndexError(byteOff, idxBuf.byteLength);
+	}
+	u64 prim = u64(metalTopology(pipe.desc.topology));
+	u64 idxType = index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16;
+	MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(enc, prim, u64(indexCount), idxType, idxBuf.buffer, u64(byteOff), u64(instanceCount), i64(baseVertex), u64(firstInstance));
+	batch.recordPendingDraw();
+}
+
+/// Preallocated per-pass Metal render encoder state tracked during command submission.
+class MetalRenderPassState {
+	MtlObject? enc = null;
+	Vector<MetalTextureEntry?> colorTexs;
+	i32 activeColorCount = 0;
+	MetalTextureEntry? depthTex = null;
+	i32 passW = 1;
+	i32 passH = 1;
+	i32 passSamples = 1;
+	MetalRenderPipelineEntry? pipe = null;
+	MetalBufferEntry? indexBuf = null;
+	i64 indexOff = 0;
+	bool index32 = true;
+
+	MetalRenderPassState() {
+		self.colorTexs = Vector<MetalTextureEntry?>(i64(MAX_COLOR_ATTACHMENTS));
+		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
+			self.colorTexs.push(null);
+		}
+	}
+
+	@inline @realtime bool isActive { get => self.enc != null; }
+
+	@noThrow void reset() {
+		self.enc = null;
+		try {
+			for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
+				self.colorTexs[i64(i)] = null;
+			}
+		} catch (IError ignored) {}
+		self.activeColorCount = 0;
+		self.depthTex = null;
+		self.passW = 1;
+		self.passH = 1;
+		self.passSamples = 1;
+		self.pipe = null;
+		self.indexBuf = null;
+		self.indexOff = 0;
+		self.index32 = true;
+	}
+
+	/// Begins a single-target (+ optional depth) Metal render pass with ZERO BTRC descriptor heap allocations.
+	void beginSingleTargetPass(MetalCommandBatch batch, MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> textures, i64 colorTexId, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 cr, f32 cg, f32 cb, f32 ca, i64 depthTexId, GpuLoadOp dLoadOp, GpuStoreOp dStoreOp, f32 cDepth) {
+		MtlObject? rpd = MTLRenderPassDescriptor_renderPassDescriptor();
+		if (rpd == null) {
+			throw StateError("MTLRenderPassDescriptor.renderPassDescriptor returned null");
+		}
+		MtlObject? caArr = MTLRenderPassDescriptor_colorAttachments(rpd);
+		if (caArr == null) {
+			throw StateError("MTLRenderPassDescriptor.colorAttachments returned null");
+		}
+		self.reset();
+		MetalTextureEntry? cTex = textures[colorTexId];
+		if (cTex == null) {
+			throw StateError("BeginRenderPass references unknown or closed target texture");
+		}
+		if (isDepth(cTex.format)) {
+			throw InvalidArgumentError("BeginRenderPass color attachment must not use a depth format");
+		}
+		MtlObject? caDesc = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, 0);
+		if (caDesc == null) {
+			throw StateError("MTLRenderPassDescriptor colorAttachment slot was null");
+		}
+		MTLRenderPassAttachmentDescriptor_setTexture(caDesc, cTex.requireTexture("BeginRenderPass color target"));
+		MTLRenderPassAttachmentDescriptor_setLevel(caDesc, 0);
+		if (cTex.dimension == GpuTextureDimension.D3) {
+			MTLRenderPassAttachmentDescriptor_setDepthPlane(caDesc, 0);
+		} else {
+			MTLRenderPassAttachmentDescriptor_setSlice(caDesc, 0);
+		}
+		MTLRenderPassAttachmentDescriptor_setLoadAction(caDesc, u64(metalLoadOp(loadOp)));
+		MTLRenderPassAttachmentDescriptor_setStoreAction(caDesc, u64(metalStoreOp(storeOp)));
+		if (loadOp == GpuLoadOp.Clear) {
+			bridge.invokeSetClearColor(caDesc, sanitizeMetalClearChannel(cr, cTex.format), sanitizeMetalClearChannel(cg, cTex.format), sanitizeMetalClearChannel(cb, cTex.format), sanitizeMetalClearChannel(ca, cTex.format));
+		}
+		self.colorTexs[0] = cTex;
+		self.activeColorCount = 1;
+		i32 pw = cTex.width;
+		i32 ph = cTex.height;
+		i32 samples = cTex.sampleCount;
+		MetalTextureEntry? dTex = null;
+		if (depthTexId > 0) {
+			dTex = textures[depthTexId];
+			if (dTex == null) {
+				throw StateError("BeginRenderPass references unknown or closed depth texture");
+			}
+			if (!isDepth(dTex.format)) {
+				throw InvalidArgumentError("BeginRenderPass depthTargetId must use a depth format");
+			}
+			if (dTex.width != pw || dTex.height != ph || dTex.sampleCount != samples) {
+				throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
+			}
+			MtlObject? da = MTLRenderPassDescriptor_depthAttachment(rpd);
+			if (da == null) {
+				throw StateError("MTLRenderPassDescriptor.depthAttachment returned null");
+			}
+			MtlObject mtlDepthTex = dTex.requireTexture("BeginRenderPass depth target");
+			MTLRenderPassAttachmentDescriptor_setTexture(da, mtlDepthTex);
+			MTLRenderPassAttachmentDescriptor_setLevel(da, 0);
+			MTLRenderPassAttachmentDescriptor_setSlice(da, 0);
+			MTLRenderPassAttachmentDescriptor_setLoadAction(da, u64(metalLoadOp(dLoadOp)));
+			MTLRenderPassAttachmentDescriptor_setStoreAction(da, u64(metalStoreOp(dStoreOp)));
+			if (dLoadOp == GpuLoadOp.Clear) {
+				MTLRenderPassDepthAttachmentDescriptor_setClearDepth(da, f64(cDepth));
+			}
+			if (hasStencil(dTex.format)) {
+				MtlObject? sa = MTLRenderPassDescriptor_stencilAttachment(rpd);
+				if (sa == null) {
+					throw StateError("MTLRenderPassDescriptor.stencilAttachment returned null");
+				}
+				MTLRenderPassAttachmentDescriptor_setTexture(sa, mtlDepthTex);
+				MTLRenderPassAttachmentDescriptor_setLevel(sa, 0);
+				MTLRenderPassAttachmentDescriptor_setSlice(sa, 0);
+				MTLRenderPassAttachmentDescriptor_setLoadAction(sa, u64(metalLoadOp(dLoadOp)));
+				MTLRenderPassAttachmentDescriptor_setStoreAction(sa, u64(metalStoreOp(dStoreOp)));
+				if (dLoadOp == GpuLoadOp.Clear) {
+					MTLRenderPassStencilAttachmentDescriptor_setClearStencil(sa, 0);
+				}
+			}
+		}
+		self.passW = pw;
+		self.passH = ph;
+		self.passSamples = samples;
+		self.depthTex = dTex;
+		MtlObject rEnc = batch.beginRenderEncoder(rpd);
+		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(rEnc, 0.0, 0.0, 0.0, 0.0);
+		self.enc = rEnc;
+	}
+
+	void beginPassDesc(MetalCommandBatch batch, MetalInvocationBridge bridge, Map<i64, MetalTextureEntry> textures, RenderPassDesc passDesc) {
+		MtlObject? rpd = MTLRenderPassDescriptor_renderPassDescriptor();
+		if (rpd == null) {
+			throw StateError("MTLRenderPassDescriptor.renderPassDescriptor returned null");
+		}
+		MtlObject? caArr = MTLRenderPassDescriptor_colorAttachments(rpd);
+		if (caArr == null) {
+			throw StateError("MTLRenderPassDescriptor.colorAttachments returned null");
+		}
+		self.reset();
+		i32 pw = 0;
+		i32 ph = 0;
+		i32 samples = 0;
+		for (i64 i = 0; i < passDesc.colorAttachments.length; i += 1) {
+			ColorAttachmentDesc ca = passDesc.colorAttachments[i];
+			MetalTextureEntry? cTex = textures[ca.textureId];
+			if (cTex == null) {
+				throw StateError("BeginRenderPass references unknown or closed target texture");
+			}
+			if (isDepth(cTex.format)) {
+				throw InvalidArgumentError("BeginRenderPass color attachment must not use a depth format");
+			}
+			if (ca.mipLevel >= cTex.mipLevels || ca.arrayLayer >= cTex.sliceCountForMip(ca.mipLevel)) {
+				throw IndexError(i64(ca.mipLevel), i64(cTex.mipLevels));
+			}
+			i32 cw = textureMipExtent(cTex.width, ca.mipLevel);
+			i32 ch = textureMipExtent(cTex.height, ca.mipLevel);
+			if (pw == 0) {
+				pw = cw;
+				ph = ch;
+				samples = cTex.sampleCount;
+			} else if (cw != pw || ch != ph || cTex.sampleCount != samples) {
+				throw InvalidArgumentError("BeginRenderPass attachment dimensions and sampleCount must match");
+			}
+			MtlObject? caDesc = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, u64(i));
+			if (caDesc == null) {
+				throw StateError("MTLRenderPassDescriptor colorAttachment slot was null");
+			}
+			MTLRenderPassAttachmentDescriptor_setTexture(caDesc, cTex.requireTexture("BeginRenderPass color target"));
+			MTLRenderPassAttachmentDescriptor_setLevel(caDesc, u64(ca.mipLevel));
+			if (cTex.dimension == GpuTextureDimension.D3) {
+				MTLRenderPassAttachmentDescriptor_setDepthPlane(caDesc, u64(ca.arrayLayer));
+			} else {
+				MTLRenderPassAttachmentDescriptor_setSlice(caDesc, u64(ca.arrayLayer));
+			}
+			MTLRenderPassAttachmentDescriptor_setLoadAction(caDesc, u64(metalLoadOp(ca.loadOp)));
+			if (ca.resolveTargetId > 0) {
+				if (ca.resolveTargetId == ca.textureId) {
+					throw InvalidArgumentError("BeginRenderPass resolveTargetId must differ from color textureId");
+				}
+				if (cTex.sampleCount <= 1) {
+					throw InvalidArgumentError("BeginRenderPass resolveTargetId requires a multisampled color attachment (sampleCount > 1)");
+				}
+				MetalTextureEntry? resTex = textures[ca.resolveTargetId];
+				if (resTex == null) {
+					throw StateError("BeginRenderPass resolveTargetId references unknown or closed texture");
+				}
+				if (resTex.sampleCount != 1) {
+					throw InvalidArgumentError("BeginRenderPass resolveTargetId must be single-sampled (sampleCount == 1)");
+				}
+				if (resTex.dimension == GpuTextureDimension.D1 || resTex.dimension == GpuTextureDimension.D3) {
+					throw InvalidArgumentError("BeginRenderPass resolveTargetId must be a 2D, 2DArray, or Cube texture");
+				}
+				if (ca.resolveMipLevel >= resTex.mipLevels || ca.resolveArrayLayer >= resTex.sliceCountForMip(ca.resolveMipLevel)) {
+					throw IndexError(i64(ca.resolveMipLevel), i64(resTex.mipLevels));
+				}
+				if (resTex.format != cTex.format || textureMipExtent(resTex.width, ca.resolveMipLevel) != cw || textureMipExtent(resTex.height, ca.resolveMipLevel) != ch) {
+					throw InvalidArgumentError("BeginRenderPass resolve target format/dimensions must match color attachment");
+				}
+				MTLRenderPassAttachmentDescriptor_setResolveTexture(caDesc, resTex.requireTexture("BeginRenderPass resolve target"));
+				MTLRenderPassAttachmentDescriptor_setResolveLevel(caDesc, u64(ca.resolveMipLevel));
+				MTLRenderPassAttachmentDescriptor_setResolveSlice(caDesc, u64(ca.resolveArrayLayer));
+				u64 storeAct = ca.storeOp == GpuStoreOp.Store ? MTL_STORE_ACTION_STORE_AND_RESOLVE : MTL_STORE_ACTION_MULTISAMPLE_RESOLVE;
+				MTLRenderPassAttachmentDescriptor_setStoreAction(caDesc, storeAct);
+			} else {
+				MTLRenderPassAttachmentDescriptor_setStoreAction(caDesc, u64(metalStoreOp(ca.storeOp)));
+			}
+			if (ca.loadOp == GpuLoadOp.Clear) {
+				bridge.invokeSetClearColor(caDesc, sanitizeMetalClearChannel(ca.clearR, cTex.format), sanitizeMetalClearChannel(ca.clearG, cTex.format), sanitizeMetalClearChannel(ca.clearB, cTex.format), sanitizeMetalClearChannel(ca.clearA, cTex.format));
+			}
+			self.colorTexs[i] = cTex;
+			self.activeColorCount = i32(i) + 1;
+		}
+		DepthStencilAttachmentDesc? ds = passDesc.depthStencilAttachment;
+		MetalTextureEntry? dTex = null;
+		if (ds != null) {
+			dTex = textures[ds.textureId];
+			if (dTex == null) {
+				throw StateError("BeginRenderPass references unknown or closed depth texture");
+			}
+			if (!isDepth(dTex.format)) {
+				throw InvalidArgumentError("BeginRenderPass depthTargetId must use a depth format");
+			}
+			if (ds.mipLevel >= dTex.mipLevels || ds.arrayLayer >= dTex.sliceCountForMip(ds.mipLevel)) {
+				throw IndexError(i64(ds.mipLevel), i64(dTex.mipLevels));
+			}
+			i32 dw = textureMipExtent(dTex.width, ds.mipLevel);
+			i32 dh = textureMipExtent(dTex.height, ds.mipLevel);
+			if (pw == 0) {
+				pw = dw;
+				ph = dh;
+				samples = dTex.sampleCount;
+			} else if (dw != pw || dh != ph || dTex.sampleCount != samples) {
+				throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
+			}
+			MtlObject? da = MTLRenderPassDescriptor_depthAttachment(rpd);
+			if (da == null) {
+				throw StateError("MTLRenderPassDescriptor.depthAttachment returned null");
+			}
+			MtlObject mtlDepthTex = dTex.requireTexture("BeginRenderPass depth target");
+			MTLRenderPassAttachmentDescriptor_setTexture(da, mtlDepthTex);
+			MTLRenderPassAttachmentDescriptor_setLevel(da, u64(ds.mipLevel));
+			MTLRenderPassAttachmentDescriptor_setSlice(da, u64(ds.arrayLayer));
+			MTLRenderPassAttachmentDescriptor_setLoadAction(da, u64(metalLoadOp(ds.depthLoadOp)));
+			MTLRenderPassAttachmentDescriptor_setStoreAction(da, u64(metalStoreOp(ds.depthStoreOp)));
+			if (ds.depthLoadOp == GpuLoadOp.Clear) {
+				MTLRenderPassDepthAttachmentDescriptor_setClearDepth(da, f64(ds.clearDepth));
+			}
+			if (hasStencil(dTex.format)) {
+				MtlObject? sa = MTLRenderPassDescriptor_stencilAttachment(rpd);
+				if (sa == null) {
+					throw StateError("MTLRenderPassDescriptor.stencilAttachment returned null");
+				}
+				MTLRenderPassAttachmentDescriptor_setTexture(sa, mtlDepthTex);
+				MTLRenderPassAttachmentDescriptor_setLevel(sa, u64(ds.mipLevel));
+				MTLRenderPassAttachmentDescriptor_setSlice(sa, u64(ds.arrayLayer));
+				MTLRenderPassAttachmentDescriptor_setLoadAction(sa, u64(metalLoadOp(ds.stencilLoadOp)));
+				MTLRenderPassAttachmentDescriptor_setStoreAction(sa, u64(metalStoreOp(ds.stencilStoreOp)));
+				if (ds.stencilLoadOp == GpuLoadOp.Clear) {
+					MTLRenderPassStencilAttachmentDescriptor_setClearStencil(sa, ds.clearStencil & STENCIL_MASK_ALL);
+				}
+			}
+		}
+		self.passW = pw;
+		self.passH = ph;
+		self.passSamples = samples;
+		self.depthTex = dTex;
+		MtlObject rEnc = batch.beginRenderEncoder(rpd);
+		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(rEnc, 0.0, 0.0, 0.0, 0.0);
+		self.enc = rEnc;
+	}
+
+	void endPass(MetalCommandBatch batch) {
+		batch.endActiveEncoder();
+		self.reset();
+	}
+
+	void setPipeline(MetalRenderPipelineEntry? rp) {
+		MtlObject? rEnc = self.enc;
+		if (rp == null || rEnc == null) {
+			throw StateError("unknown or closed Metal render pipeline");
+		}
+		RenderPipelineDesc desc = rp.desc;
+		if (desc.sampleCount != self.passSamples) {
+			throw StateError("render pipeline sampleCount does not match active render pass attachments");
+		}
+		Vector<ColorTargetState> targets = desc.colorTargets;
+		if (i32(targets.length) != self.activeColorCount) {
+			throw StateError("render pipeline colorTargets count does not match active render pass");
+		}
+		for (i32 i = 0; i < self.activeColorCount; i += 1) {
+			MetalTextureEntry? cTex = self.colorTexs[i64(i)];
+			if (cTex == null || cTex.format != targets[i64(i)].format) {
+				throw StateError("render pipeline colorFormat does not match active render pass color target");
+			}
+		}
+		GpuFormat? dFmt = desc.depthFormat;
+		MetalTextureEntry? dTex = self.depthTex;
+		if (dFmt != null) {
+			if (dTex == null || dTex.format != dFmt) {
+				throw StateError("render pipeline depthFormat does not match active render pass depth target");
+			}
+		} else if (dTex != null) {
+			throw StateError("render pipeline has no depthFormat but render pass has an active depth attachment");
+		}
+		MTLRenderCommandEncoder_setRenderPipelineState(rEnc, rp.pso);
+		MtlObject? dss = rp.depthStencilState;
+		if (dss != null) {
+			MTLRenderCommandEncoder_setDepthStencilState(rEnc, dss);
+		}
+		MTLRenderCommandEncoder_setCullMode(rEnc, u64(metalCullMode(desc.cullMode)));
+		MTLRenderCommandEncoder_setFrontFacingWinding(rEnc, u64(metalFrontFaceWinding(desc.frontFace)));
+		MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(rEnc, desc.depthBias, desc.depthBiasSlopeScale, desc.depthBiasClamp);
+		self.pipe = rp;
+	}
+
+	void bindBuffer(i32 slot, MetalBufferEntry buf, i64 offset = 0) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc == null) {
+			return;
+		}
+		if (slot < 0 || slot >= MTL_MAX_UNIFORM_SLOTS) {
+			throw InvalidArgumentError("render buffer bind slot must be in 0..22 (slots 23..30 reserved for vertex buffers)");
+		}
+		MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(rEnc, buf.buffer, u64(offset), u64(slot));
+		MTLRenderCommandEncoder_setFragmentBuffer_offset_atIndex(rEnc, buf.buffer, u64(offset), u64(slot));
+	}
+
+	void setPushConstants(i32 slot, u32 stageMask, MemoryRange<u8> bytes) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc == null) {
+			return;
+		}
+		if (slot < 0 || slot >= MTL_MAX_UNIFORM_SLOTS) {
+			throw InvalidArgumentError("render push-constant slot must be in 0..22");
+		}
+		if ((stageMask & SHADER_STAGE_VERTEX) != 0) {
+			MTLRenderCommandEncoder_setVertexBytes_length_atIndex(rEnc, bytes, u64(slot));
+		}
+		if ((stageMask & SHADER_STAGE_PIXEL) != 0) {
+			MTLRenderCommandEncoder_setFragmentBytes_length_atIndex(rEnc, bytes, u64(slot));
+		}
+	}
+
+	void bindTexture(i32 slot, MetalTextureEntry tex, i32 maxTexSlots) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc == null) {
+			return;
+		}
+		if (slot < 0 || slot >= maxTexSlots) {
+			throw InvalidArgumentError("render texture bind slot exceeds Metal 31-slot limit");
+		}
+		MtlObject mtlTex = tex.requireTexture("BindTexture");
+		MTLRenderCommandEncoder_setVertexTexture_atIndex(rEnc, mtlTex, u64(slot));
+		MTLRenderCommandEncoder_setFragmentTexture_atIndex(rEnc, mtlTex, u64(slot));
+	}
+
+	void bindSampler(i32 slot, MetalSamplerEntry samp, i32 maxSampSlots) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc == null) {
+			return;
+		}
+		if (slot < 0 || slot >= maxSampSlots) {
+			throw InvalidArgumentError("render sampler bind slot exceeds Metal 16-slot limit");
+		}
+		MTLRenderCommandEncoder_setVertexSamplerState_atIndex(rEnc, samp.state, u64(slot));
+		MTLRenderCommandEncoder_setFragmentSamplerState_atIndex(rEnc, samp.state, u64(slot));
+	}
+
+	void setVertexBuffer(i32 slot, MetalBufferEntry vb, i64 off) {
+		if (slot < 0 || slot >= MAX_VERTEX_BUFFER_SLOTS) {
+			throw IndexError(i64(slot), i64(MAX_VERTEX_BUFFER_SLOTS));
+		}
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(rEnc, vb.buffer, u64(off), metalVertexBufferIndex(slot));
+		}
+	}
+
+	@inline @realtime void setIndexBuffer(MetalBufferEntry ib, i64 off, bool index32) {
+		self.indexBuf = ib;
+		self.indexOff = off;
+		self.index32 = index32;
+	}
+
+	void setViewport(MetalInvocationBridge bridge, f32 vx, f32 vy, f32 vw, f32 vh, f32 mn, f32 mx) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			bridge.invokeSetViewport(rEnc, f64(vx), f64(vy), f64(vw), f64(vh), f64(mn), f64(mx));
+		}
+	}
+
+	void setScissor(MetalInvocationBridge bridge, i32 sx, i32 sy, i32 sw, i32 sh) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			encodeMetalScissor(rEnc, bridge, self.passW, self.passH, sx, sy, sw, sh);
+		}
+	}
+
+	void setBlendColor(f32 r, f32 g, f32 b, f32 a) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(rEnc, r, g, b, a);
+		}
+	}
+
+	void setStencilReference(u32 frontRef, u32 backRef) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(rEnc, frontRef & STENCIL_MASK_ALL, backRef & STENCIL_MASK_ALL);
+		}
+	}
+
+	void setDepthBias(f32 bias, f32 slopeScale, f32 clamp) {
+		MtlObject? rEnc = self.enc;
+		if (rEnc != null) {
+			MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(rEnc, bias, slopeScale, clamp);
+		}
+	}
+
+	void draw(i32 vc, i32 ic, i32 fv, i32 fi, MetalCommandBatch batch) {
+		MtlObject? rEnc = self.enc;
+		MetalRenderPipelineEntry? rp = self.pipe;
+		if (rEnc == null || rp == null) {
+			throw StateError("Draw requires a bound render pipeline");
+		}
+		encodeMetalDraw(rEnc, rp, vc, ic, fv, fi, batch);
+	}
+
+	void drawIndexed(i32 ic, i32 inst, i32 fi, i32 bv, i32 finst, MetalCommandBatch batch) {
+		MtlObject? rEnc = self.enc;
+		MetalRenderPipelineEntry? rp = self.pipe;
+		if (rEnc == null || rp == null) {
+			throw StateError("DrawIndexed requires a bound render pipeline");
+		}
+		MetalBufferEntry? ib = self.indexBuf;
+		if (ib == null) {
+			throw StateError("DrawIndexed requires a bound index buffer");
+		}
+		encodeMetalDrawIndexed(rEnc, rp, ib, self.indexOff, self.index32, ic, inst, fi, bv, finst, batch);
+	}
+}

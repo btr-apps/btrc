@@ -1,0 +1,269 @@
+//! SoftwarePasses: software render-pass setup, pipeline-vs-attachment format validation,
+//! MSAA resolve copy, and buffer/texture transfer execution helpers for `SoftwareGpuBackend`.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.GPU.SoftwareTexOps;
+
+/// Validates and executes buffer-to-buffer copy in `buffers`.
+void execSoftwareCopyBufToBuf(Map<i64, SoftwareBufferData> buffers, i64 srcId, i64 srcOff, i64 dstId, i64 dstOff, i64 count) {
+	if (count <= 0) {
+		throw InvalidArgumentError("copyBufferToBuffer byteCount must be positive");
+	}
+	SoftwareBufferData? src = buffers[srcId];
+	SoftwareBufferData? dst = buffers[dstId];
+	if (src == null || dst == null) {
+		throw StateError("copyBufferToBuffer references unknown or closed buffer");
+	}
+	if (srcOff < 0 || srcOff > src.bytes.length || count > src.bytes.length - srcOff) {
+		throw IndexError(srcOff, src.bytes.length);
+	}
+	if (dstOff < 0 || dstOff > dst.bytes.length || count > dst.bytes.length - dstOff) {
+		throw IndexError(dstOff, dst.bytes.length);
+	}
+	dst.bytes.copyRange(dstOff, src.bytes, srcOff, count);
+}
+
+/// Validates and executes 2D buffer<->texture region copy at `(mipLevel, layer)`.
+void execSoftwareCopyTexRegion(Map<i64, SoftwareBufferData> buffers, Map<i64, SoftwareTextureData> textures, bool bufToTex, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 layer, i32 texX, i32 texY, i32 width, i32 height) {
+	SoftwareBufferData? buf = buffers[bufId];
+	SoftwareTextureData? td = textures[texId];
+	if (buf == null || td == null) {
+		throw StateError("texture copy references unknown or closed resource");
+	}
+	if (td.sampleCount > 1) {
+		throw InvalidArgumentError("buffer-texture copy does not support multisampled textures");
+	}
+	if (hasStencil(td.format)) {
+		throw InvalidArgumentError("CopyBufferToTexture/CopyTextureToBuffer is not supported for combined depth-stencil formats; use readTextureMipBytes");
+	}
+	if (mipLevel < 0 || mipLevel >= td.mipLevels) {
+		throw IndexError(i64(mipLevel), i64(td.mipLevels));
+	}
+	i32 maxSlices = td.sliceCountForMip(mipLevel);
+	if (layer < 0 || layer >= maxSlices) {
+		throw IndexError(i64(layer), i64(maxSlices));
+	}
+	i32 mipW = textureMipExtent(td.width, mipLevel);
+	i32 mipH = textureMipExtent(td.height, mipLevel);
+	if (texX < 0 || texY < 0 || width <= 0 || height <= 0 || width > mipW || height > mipH || texX > mipW - width || texY > mipH - height) {
+		throw InvalidArgumentError("texture copy region exceeds mip dimensions");
+	}
+	i64 bpp = bytesPerPixel(td.format);
+	i64 copyRowBytes = checkedMulPositive(i64(width), bpp, "texture copy row bytes");
+	if (bufRowPitch < copyRowBytes) {
+		throw InvalidArgumentError("buffer rowPitch smaller than copied row bytes");
+	}
+	if (bufOff < 0 || bufOff > buf.bytes.length) {
+		throw IndexError(bufOff, buf.bytes.length);
+	}
+	i64 avail = buf.bytes.length - bufOff;
+	if (height > 1) {
+		i64 stepRows = i64(height - 1);
+		if (bufRowPitch > avail / stepRows || copyRowBytes > avail - stepRows * bufRowPitch) {
+			throw IndexError(bufOff, buf.bytes.length);
+		}
+	} else if (copyRowBytes > avail) {
+		throw IndexError(bufOff, buf.bytes.length);
+	}
+	MipLevelLayout mip = td.mips[i64(mipLevel)];
+	i64 sliceBase = td.sliceBaseOffset(mipLevel, layer);
+	for (i32 row = 0; row < height; row += 1) {
+		i64 bOff = bufOff + i64(row) * bufRowPitch;
+		i64 tOff = sliceBase + i64(texY + row) * mip.rowPitch + i64(texX) * bpp;
+		if (bufToTex) {
+			td.bytes.copyRange(tOff, buf.bytes, bOff, copyRowBytes);
+		} else {
+			buf.bytes.copyRange(bOff, td.bytes, tOff, copyRowBytes);
+		}
+	}
+}
+
+/// Configures a single color target (+ optional depth target) with ZERO per-pass heap allocations.
+i32 beginSoftwareSingleTargetPass(Map<i64, SoftwareTextureData> textures, SoftwareResourceTable resources, SoftwareRasterizer rasterizer, MemoryRange<u8> clearScratch, i64 colorTexId, GpuLoadOp loadOp, f32 cr, f32 cg, f32 cb, f32 ca, i64 depthTexId, GpuLoadOp dLoadOp, f32 cDepth) {
+	resources.clearBindings();
+	rasterizer.clearVertexBuffers();
+	rasterizer.clearTargets();
+	SoftwareTextureData? cTex = textures[colorTexId];
+	if (cTex == null) {
+		throw StateError("BeginRenderPass references unknown or closed target texture");
+	}
+	if (isDepth(cTex.format)) {
+		throw InvalidArgumentError("BeginRenderPass color attachment must not use a depth format");
+	}
+	i32 passW = cTex.width;
+	i32 passH = cTex.height;
+	i32 passSamples = cTex.sampleCount;
+	rasterizer.setColorTarget(0, cTex, 0, 0);
+	if (loadOp == GpuLoadOp.Clear) {
+		fillClearSurface(cTex.bytes, cTex.sliceBaseOffset(0, 0), passW, passH, cTex.mips[0].rowPitch, cTex.format, cr, cg, cb, ca, clearScratch);
+	}
+	if (depthTexId > 0) {
+		SoftwareTextureData? dTex = textures[depthTexId];
+		if (dTex == null) {
+			throw StateError("BeginRenderPass references unknown or closed depth texture");
+		}
+		if (!isDepth(dTex.format)) {
+			throw InvalidArgumentError("BeginRenderPass depthTargetId must use a depth format");
+		}
+		if (dTex.width != passW || dTex.height != passH || dTex.sampleCount != passSamples) {
+			throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
+		}
+		rasterizer.setDepthTarget(dTex, 0, 0);
+		if (dLoadOp == GpuLoadOp.Clear) {
+			fillClearSurface(dTex.bytes, dTex.sliceBaseOffset(0, 0), passW, passH, dTex.mips[0].rowPitch, dTex.format, cDepth, cDepth, cDepth, 1.0, clearScratch);
+			if (hasStencil(dTex.format)) {
+				fillClearStencilSurface(dTex.bytes, dTex.sliceBaseOffset(0, 0), passW, passH, dTex.mips[0].rowPitch, dTex.format, 0);
+			}
+		}
+	}
+	rasterizer.resetPassState(passW, passH);
+	return passSamples;
+}
+
+/// Configures active color/depth/stencil attachments on `rasterizer` and applies clear ops with zero allocs.
+i32 beginSoftwareRenderPass(Map<i64, SoftwareTextureData> textures, SoftwareResourceTable resources, SoftwareRasterizer rasterizer, MemoryRange<u8> clearScratch, RenderPassDesc passDesc) {
+	resources.clearBindings();
+	rasterizer.clearVertexBuffers();
+	rasterizer.clearTargets();
+	i32 passW = 0;
+	i32 passH = 0;
+	i32 passSamples = 0;
+	for (i64 i = 0; i < passDesc.colorAttachments.length; i += 1) {
+		ColorAttachmentDesc ca = passDesc.colorAttachments[i];
+		SoftwareTextureData? cTex = textures[ca.textureId];
+		if (cTex == null) {
+			throw StateError("BeginRenderPass references unknown or closed target texture");
+		}
+		if (isDepth(cTex.format)) {
+			throw InvalidArgumentError("BeginRenderPass color attachment must not use a depth format");
+		}
+		if (ca.mipLevel >= cTex.mipLevels || ca.arrayLayer >= cTex.sliceCountForMip(ca.mipLevel)) {
+			throw IndexError(i64(ca.mipLevel), i64(cTex.mipLevels));
+		}
+		i32 cw = textureMipExtent(cTex.width, ca.mipLevel);
+		i32 ch = textureMipExtent(cTex.height, ca.mipLevel);
+		if (passW == 0) {
+			passW = cw;
+			passH = ch;
+			passSamples = cTex.sampleCount;
+		} else if (cw != passW || ch != passH || cTex.sampleCount != passSamples) {
+			throw InvalidArgumentError("BeginRenderPass attachment dimensions and sampleCount must match");
+		}
+		if (ca.resolveTargetId > 0) {
+			if (ca.resolveTargetId == ca.textureId) {
+				throw InvalidArgumentError("BeginRenderPass resolveTargetId must differ from color textureId");
+			}
+			if (cTex.sampleCount <= 1) {
+				throw InvalidArgumentError("BeginRenderPass resolveTargetId requires a multisampled color attachment (sampleCount > 1)");
+			}
+			SoftwareTextureData? resTex = textures[ca.resolveTargetId];
+			if (resTex == null) {
+				throw StateError("BeginRenderPass resolveTargetId references unknown or closed texture");
+			}
+			if (resTex.sampleCount != 1) {
+				throw InvalidArgumentError("BeginRenderPass resolveTargetId must be single-sampled (sampleCount == 1)");
+			}
+			if (resTex.dimension == GpuTextureDimension.D1 || resTex.dimension == GpuTextureDimension.D3) {
+				throw InvalidArgumentError("BeginRenderPass resolveTargetId must be a 2D, 2DArray, or Cube texture");
+			}
+			if (ca.resolveMipLevel >= resTex.mipLevels || ca.resolveArrayLayer >= resTex.sliceCountForMip(ca.resolveMipLevel)) {
+				throw IndexError(i64(ca.resolveMipLevel), i64(resTex.mipLevels));
+			}
+			if (resTex.format != cTex.format || textureMipExtent(resTex.width, ca.resolveMipLevel) != cw || textureMipExtent(resTex.height, ca.resolveMipLevel) != ch) {
+				throw InvalidArgumentError("BeginRenderPass resolve target format/dimensions must match color attachment");
+			}
+		}
+		rasterizer.setColorTarget(i32(i), cTex, ca.mipLevel, ca.arrayLayer);
+		if (ca.loadOp == GpuLoadOp.Clear) {
+			fillClearSurface(cTex.bytes, cTex.sliceBaseOffset(ca.mipLevel, ca.arrayLayer), cw, ch, cTex.mips[i64(ca.mipLevel)].rowPitch, cTex.format, ca.clearR, ca.clearG, ca.clearB, ca.clearA, clearScratch);
+		}
+	}
+	DepthStencilAttachmentDesc? ds = passDesc.depthStencilAttachment;
+	if (ds != null) {
+		SoftwareTextureData? dTex = textures[ds.textureId];
+		if (dTex == null) {
+			throw StateError("BeginRenderPass references unknown or closed depth texture");
+		}
+		if (!isDepth(dTex.format)) {
+			throw InvalidArgumentError("BeginRenderPass depthTargetId must use a depth format");
+		}
+		if (ds.mipLevel >= dTex.mipLevels || ds.arrayLayer >= dTex.sliceCountForMip(ds.mipLevel)) {
+			throw IndexError(i64(ds.mipLevel), i64(dTex.mipLevels));
+		}
+		i32 dw = textureMipExtent(dTex.width, ds.mipLevel);
+		i32 dh = textureMipExtent(dTex.height, ds.mipLevel);
+		if (passW == 0) {
+			passW = dw;
+			passH = dh;
+			passSamples = dTex.sampleCount;
+		} else if (dw != passW || dh != passH || dTex.sampleCount != passSamples) {
+			throw InvalidArgumentError("BeginRenderPass depth texture dimensions and sampleCount must match color targets");
+		}
+		rasterizer.setDepthTarget(dTex, ds.mipLevel, ds.arrayLayer);
+		if (ds.depthLoadOp == GpuLoadOp.Clear) {
+			fillClearSurface(dTex.bytes, dTex.sliceBaseOffset(ds.mipLevel, ds.arrayLayer), dw, dh, dTex.mips[i64(ds.mipLevel)].rowPitch, dTex.format, ds.clearDepth, ds.clearDepth, ds.clearDepth, 1.0, clearScratch);
+		}
+		if (hasStencil(dTex.format) && ds.stencilLoadOp == GpuLoadOp.Clear) {
+			fillClearStencilSurface(dTex.bytes, dTex.sliceBaseOffset(ds.mipLevel, ds.arrayLayer), dw, dh, dTex.mips[i64(ds.mipLevel)].rowPitch, dTex.format, u8(ds.clearStencil & STENCIL_MASK_ALL));
+		}
+	}
+	rasterizer.resetPassState(passW, passH);
+	return passSamples;
+}
+
+/// Validates render pipeline formats and sample counts against active software pass attachments.
+void validateSoftwarePipelineAgainstPass(SoftwareRasterizer rasterizer, RenderPipelineDesc desc, i32 passSamples) {
+	if (desc.sampleCount != passSamples) {
+		throw StateError("render pipeline sampleCount does not match active render pass attachments");
+	}
+	Vector<ColorTargetState> targets = desc.colorTargets;
+	if (i32(targets.length) != rasterizer.activeColorCount) {
+		throw StateError("render pipeline colorTargets count does not match active render pass");
+	}
+	for (i32 i = 0; i < rasterizer.activeColorCount; i += 1) {
+		SoftwareTextureData? cTex = rasterizer.colorTexs[i64(i)];
+		if (cTex == null || cTex.format != targets[i64(i)].format) {
+			throw StateError("render pipeline colorFormat does not match active render pass color target");
+		}
+	}
+	GpuFormat? dFmt = desc.depthFormat;
+	SoftwareTextureData? dTex = rasterizer.depthTex;
+	if (dFmt != null) {
+		if (dTex == null || dTex.format != dFmt) {
+			throw StateError("render pipeline depthFormat does not match active render pass depth target");
+		}
+	} else if (dTex != null) {
+		throw StateError("render pipeline has no depthFormat but render pass has an active depth attachment");
+	}
+}
+
+/// Copies any configured MSAA resolve attachments at `EndRenderPass`.
+void resolveSoftwareRenderPassTargets(Map<i64, SoftwareTextureData> textures, RenderPassDesc? passDesc) {
+	if (passDesc == null) {
+		return;
+	}
+	for ca in passDesc.colorAttachments {
+		if (ca.resolveTargetId > 0) {
+			SoftwareTextureData? src = textures[ca.textureId];
+			SoftwareTextureData? dst = textures[ca.resolveTargetId];
+			if (src != null && dst != null) {
+				i32 w = textureMipExtent(src.width, ca.mipLevel);
+				i32 h = textureMipExtent(src.height, ca.mipLevel);
+				i64 rowBytes = i64(w) * bytesPerPixel(src.format);
+				i64 srcPitch = src.mips[i64(ca.mipLevel)].rowPitch;
+				i64 dstPitch = dst.mips[i64(ca.resolveMipLevel)].rowPitch;
+				i64 srcBase = src.sliceBaseOffset(ca.mipLevel, ca.arrayLayer);
+				i64 dstBase = dst.sliceBaseOffset(ca.resolveMipLevel, ca.resolveArrayLayer);
+				for (i32 y = 0; y < h; y += 1) {
+					dst.bytes.copyRange(dstBase + i64(y) * dstPitch, src.bytes, srcBase + i64(y) * srcPitch, rowBytes);
+				}
+			}
+		}
+	}
+}

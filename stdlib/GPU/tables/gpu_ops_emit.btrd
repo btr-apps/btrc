@@ -21,7 +21,7 @@ render fn_req_compute;
 render fn_outside;
 
 @render("fn_opcode",
-	body = "/// Stable numeric opcode for `cmd` (`1..19`).\n@inline @realtime @range(min = 1) public u8 commandOpcode(GpuCommand cmd) {{\n\tswitch (cmd) {{\n{@opcode_cases}\n\t}}\n}}")
+	body = "/// Stable numeric opcode for `cmd` (`1..32`).\n@inline @realtime @range(min = 1) public u8 commandOpcode(GpuCommand cmd) {{\n\tswitch (cmd) {{\n{@opcode_cases}\n\t}}\n}}")
 render fn_opcode;
 
 @render("fn_name",

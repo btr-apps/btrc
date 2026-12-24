@@ -318,6 +318,11 @@ public class FrameStream {
 		return self.inFlightCount;
 	}
 
+	/// Records a backend-level dropped frame (e.g. `CAMetalLayer.nextDrawable` timeout).
+	@inline @realtime void recordDroppedFrame() {
+		self.dropped += 1;
+	}
+
 	/// Acquires the next available swapchain slot without blocking, retiring completed fences first.
 	/// Returns `null` and increments `droppedFrameCount` if every slot is still in flight.
 	/// Pass `nowNs` for deterministic clock injection, or omit (`null`) to sample `Clock.monotonicNanos()`.

@@ -1,28 +1,32 @@
 //! Device: polymorphic GPU device, limits, buffers, textures, samplers, `@closes` pipelines,
-//! atomic timeline fences, and validated command queue backed by `IGpuBackend`.
+//! atomic timeline fences, and async-capable validated command queue backed by `IGpuBackend`.
 
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
+import Library.GPU.FormatMath;
 import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 
 /// Buffer usage flag bit constants.
-public const u32 BUFFER_USAGE_VERTEX = 1;
-public const u32 BUFFER_USAGE_INDEX = 2;
-public const u32 BUFFER_USAGE_UNIFORM = 4;
-public const u32 BUFFER_USAGE_STORAGE = 8;
-public const u32 BUFFER_USAGE_COPY_SRC = 16;
-public const u32 BUFFER_USAGE_COPY_DST = 32;
-public const u32 BUFFER_USAGE_MAP_READ = 64;
-public const u32 BUFFER_USAGE_MAP_WRITE = 128;
+public const u32 BUFFER_USAGE_VERTEX = GPU_BUFFER_USAGE_VERTEX;
+public const u32 BUFFER_USAGE_INDEX = GPU_BUFFER_USAGE_INDEX;
+public const u32 BUFFER_USAGE_UNIFORM = GPU_BUFFER_USAGE_UNIFORM;
+public const u32 BUFFER_USAGE_STORAGE = GPU_BUFFER_USAGE_STORAGE;
+public const u32 BUFFER_USAGE_COPY_SRC = GPU_BUFFER_USAGE_COPY_SRC;
+public const u32 BUFFER_USAGE_COPY_DST = GPU_BUFFER_USAGE_COPY_DST;
+public const u32 BUFFER_USAGE_MAP_READ = GPU_BUFFER_USAGE_MAP_READ;
+public const u32 BUFFER_USAGE_MAP_WRITE = GPU_BUFFER_USAGE_MAP_WRITE;
 
 /// Texture usage flag bit constants.
-public const u32 TEXTURE_USAGE_COPY_SRC = 1;
-public const u32 TEXTURE_USAGE_COPY_DST = 2;
-public const u32 TEXTURE_USAGE_SAMPLED = 4;
-public const u32 TEXTURE_USAGE_STORAGE = 8;
-public const u32 TEXTURE_USAGE_RENDER_TARGET = 16;
+public const u32 TEXTURE_USAGE_COPY_SRC = GPU_TEXTURE_USAGE_COPY_SRC;
+public const u32 TEXTURE_USAGE_COPY_DST = GPU_TEXTURE_USAGE_COPY_DST;
+public const u32 TEXTURE_USAGE_SAMPLED = GPU_TEXTURE_USAGE_SAMPLED;
+public const u32 TEXTURE_USAGE_STORAGE = GPU_TEXTURE_USAGE_STORAGE;
+public const u32 TEXTURE_USAGE_RENDER_TARGET = GPU_TEXTURE_USAGE_RENDER_TARGET;
 
 @inline @realtime bool isPowerOfTwoI64(i64 v) {
 	return v > 0 && (v & (v - 1)) == 0;
@@ -62,50 +66,17 @@ public class GpuLimits {
 		self.wgSizeZ = maxComputeWorkgroupSizeZ;
 	}
 
-	@inline @realtime @range(min = 1) public i64 maxBufferBytes { get {
-		i64 v = self.maxBufBytes;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxTextureDimension2D { get {
-		i32 v = self.maxTexDim2D;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxTextureArrayLayers { get {
-		i32 v = self.maxTexLayers;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i64 minUniformBufferOffsetAlignment { get {
-		i64 v = self.minUniformAlign;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i64 minStorageBufferOffsetAlignment { get {
-		i64 v = self.minStorageAlign;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i64 textureRowPitchAlignment { get {
-		i64 v = self.texRowPitchAlign;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxBindGroups { get {
-		i32 v = self.bindGroupsMax;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxVertexBuffers { get {
-		i32 v = self.vertexBuffersMax;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeX { get {
-		i32 v = self.wgSizeX;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeY { get {
-		i32 v = self.wgSizeY;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeZ { get {
-		i32 v = self.wgSizeZ;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime @range(min = 1) public i64 maxBufferBytes { get => clampMin1I64(self.maxBufBytes); }
+	@inline @realtime @range(min = 1) public i32 maxTextureDimension2D { get => clampMin1I32(self.maxTexDim2D); }
+	@inline @realtime @range(min = 1) public i32 maxTextureArrayLayers { get => clampMin1I32(self.maxTexLayers); }
+	@inline @realtime @range(min = 1) public i64 minUniformBufferOffsetAlignment { get => clampMin1I64(self.minUniformAlign); }
+	@inline @realtime @range(min = 1) public i64 minStorageBufferOffsetAlignment { get => clampMin1I64(self.minStorageAlign); }
+	@inline @realtime @range(min = 1) public i64 textureRowPitchAlignment { get => clampMin1I64(self.texRowPitchAlign); }
+	@inline @realtime @range(min = 1) public i32 maxBindGroups { get => clampMin1I32(self.bindGroupsMax); }
+	@inline @realtime @range(min = 1) public i32 maxVertexBuffers { get => clampMin1I32(self.vertexBuffersMax); }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeX { get => clampMin1I32(self.wgSizeX); }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeY { get => clampMin1I32(self.wgSizeY); }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeZ { get => clampMin1I32(self.wgSizeZ); }
 }
 
 /// Selected immutable GPU backend descriptor and shader-target pairing derived from declarative tables.
@@ -130,12 +101,10 @@ public class GpuBackend {
 	@inline @realtime public bool supportsGraphics { get => self.canGraphics; }
 	@inline @realtime public bool supportsReadback { get => self.canReadback; }
 
-	/// Returns the standard backend descriptor for `kind` from generated `PipelineState` tables.
 	public static GpuBackend forKind(GpuBackendKind kind) {
 		return GpuBackend(kind, backendShaderTarget(kind), backendSupportsCompute(kind), backendSupportsGraphics(kind), backendSupportsReadback(kind));
 	}
 
-	/// Deterministic CPU software reference backend descriptor.
 	public static GpuBackend software() {
 		return GpuBackend.forKind(GpuBackendKind.Software);
 	}
@@ -171,33 +140,28 @@ public class GpuAdapterInfo {
 public class GpuFence {
 	Atomic<i64> completed;
 	Atomic<i64> submitted;
+	IGpuBackend? ownerBackend;
 
-	/// Creates a timeline fence starting at `initialValue`.
-	public GpuFence(i64 initialValue = 0) {
+	public GpuFence(i64 initialValue = 0, IGpuBackend? backend = null) {
 		if (initialValue < 0) {
 			throw InvalidArgumentError("fence initialValue must be non-negative");
 		}
 		self.completed = Atomic<i64>(initialValue);
 		self.submitted = Atomic<i64>(initialValue);
+		self.ownerBackend = backend;
 	}
 
-	/// Highest timeline value known completed on the GPU.
 	@inline @realtime public i64 completedValue { get => self.completed.get(MemoryOrder.Acquire); }
-
-	/// Highest timeline ticket issued for submission.
 	@inline @realtime public i64 submittedValue { get => self.submitted.get(MemoryOrder.Acquire); }
 
-	/// Wait-free poll checking whether `value` has been signaled on the GPU (`@inline @realtime`).
 	@inline @realtime public bool isSignaled(i64 value) {
 		return self.completed.get(MemoryOrder.Acquire) >= value;
 	}
 
-	/// Allocates the next monotonic submission ticket value.
 	@realtime public i64 nextTicket() {
 		return self.submitted.add(1, MemoryOrder.SequentiallyConsistent) + 1;
 	}
 
-	/// Advances the completed timeline value monotonically to at least `value`.
 	@realtime public void signal(i64 value) {
 		while (true) {
 			i64 cur = self.completed.get(MemoryOrder.Acquire);
@@ -210,10 +174,21 @@ public class GpuFence {
 		}
 	}
 
-	/// Spins up to `maxSpins` iterations until `completedValue >= value`.
 	public bool waitFor(i64 value, i64 maxSpins = 100000) {
 		if (self.isSignaled(value)) {
 			return true;
+		}
+		IGpuBackend? backend = self.ownerBackend;
+		if (backend != null && !backend.isClosed) {
+			if (value <= self.submittedValue) {
+				backend.waitForFence(value);
+				i64 done = backend.pollCompletedFence();
+				if (done > 0) {
+					self.signal(done);
+				}
+				return self.isSignaled(value);
+			}
+			return false;
 		}
 		for (i64 i = 0; i < maxSpins; i += 1) {
 			if (self.isSignaled(value)) {
@@ -246,25 +221,14 @@ public class GpuBuffer {
 	}
 
 	@inline @realtime public i64 id { get => self.resId; }
-	@inline @realtime @range(min = 0) public i64 byteLength { get {
-		i64 v = self.byteLen;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 alignedByteLength { get {
-		i64 v = self.alignedLen;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 1) public i64 alignment { get {
-		i64 v = self.alignBytes;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime @range(min = 0) public i64 byteLength { get => clampMin0I64(self.byteLen); }
+	@inline @realtime @range(min = 0) public i64 alignedByteLength { get => clampMin0I64(self.alignedLen); }
+	@inline @realtime @range(min = 1) public i64 alignment { get => clampMin1I64(self.alignBytes); }
 	@inline @realtime public u32 usage { get => self.usageFlags; }
 	@inline @realtime public string label { get => self.nameLabel; }
-
-	/// Whether this buffer or its owning backend has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	/// Copies `src` bytes into this buffer starting at `dstOffset` (bounds-checked against logical `byteLength`).
+	/// Copies `src` bytes asynchronously into shared GPU memory at `dstOffset`; callers must fence-synchronize buffers still read by in-flight submissions.
 	public void writeBytes(i64 dstOffset, MemoryRange<u8> src) {
 		if (self.isClosed) {
 			throw StateError("cannot write to closed GpuBuffer");
@@ -275,7 +239,6 @@ public class GpuBuffer {
 		self.ownerBackend.writeBufferBytes(self.resId, dstOffset, src);
 	}
 
-	/// Copies `len` bytes from `srcOffset` into `dst[dstOffset .. dstOffset + len)` with zero heap allocations.
 	public void readInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
 		if (self.isClosed) {
 			throw StateError("cannot read from closed GpuBuffer");
@@ -296,7 +259,6 @@ public class GpuBuffer {
 		self.ownerBackend.readBufferInto(self.resId, srcOffset, dst, dstOffset, len);
 	}
 
-	/// Returns a fresh `MemoryRange<u8>` copy of `[srcOffset, srcOffset + length)` after bounds validation.
 	public MemoryRange<u8> readBytes(i64 srcOffset, i64 length) {
 		if (self.isClosed) {
 			throw StateError("cannot read from closed GpuBuffer");
@@ -320,7 +282,6 @@ public class GpuBuffer {
 		self.ownerBackend.destroyBuffer(self.resId);
 	}
 
-	/// Releases backing storage and removes this buffer from the backend table.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}
@@ -330,7 +291,7 @@ public class GpuBuffer {
 	}
 }
 
-/// GPU 2D or 2D-array texture with immutable mip geometry, checked pitch math, and `@closes` lifecycle.
+/// GPU 1D/2D/2DArray/3D/Cube/MSAA texture with immutable mip geometry and `@closes` lifecycle.
 public class GpuTexture {
 	IGpuBackend ownerBackend;
 	i64 resId;
@@ -338,19 +299,23 @@ public class GpuTexture {
 	i32 texH;
 	i32 layers;
 	i32 mips;
+	i32 samples;
+	GpuTextureDimension dim;
 	GpuFormat texFmt;
 	u32 usageFlags;
 	i64 totalByteLen;
 	string nameLabel;
 	bool closedFlag = false;
 
-	GpuTexture(IGpuBackend backend, i64 id, i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 totalBytes, string label) {
+	GpuTexture(IGpuBackend backend, i64 id, i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 totalBytes, string label, GpuTextureDimension dimension = GpuTextureDimension.D2, i32 sampleCount = 1) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.texW = width;
 		self.texH = height;
 		self.layers = arrayLayers;
 		self.mips = mipLevels;
+		self.samples = sampleCount;
+		self.dim = dimension;
 		self.texFmt = format;
 		self.usageFlags = usage;
 		self.totalByteLen = totalBytes;
@@ -358,53 +323,27 @@ public class GpuTexture {
 	}
 
 	@inline @realtime public i64 id { get => self.resId; }
-	@inline @realtime @range(min = 1) public i32 width { get {
-		i32 v = self.texW;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 height { get {
-		i32 v = self.texH;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 arrayLayers { get {
-		i32 v = self.layers;
-		return v >= 1 ? v : 1;
-	} }
-	@inline @realtime @range(min = 1) public i32 mipLevels { get {
-		i32 v = self.mips;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.texW); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.texH); }
+	@inline @realtime @range(min = 1) public i32 arrayLayers { get => clampMin1I32(self.layers); }
+	@inline @realtime @range(min = 1) public i32 mipLevels { get => clampMin1I32(self.mips); }
+	@inline @realtime @range(min = 1) public i32 sampleCount { get => clampMin1I32(self.samples); }
+	@inline @realtime public GpuTextureDimension dimension { get => self.dim; }
 	@inline @realtime public GpuFormat format { get => self.texFmt; }
 	@inline @realtime public u32 usage { get => self.usageFlags; }
-	@inline @realtime @range(min = 0) public i64 totalBytes { get {
-		i64 v = self.totalByteLen;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 totalBytes { get => clampMin0I64(self.totalByteLen); }
 	@inline @realtime public string label { get => self.nameLabel; }
 
-	/// Maximum full mip chain level count `floor(log2(max(width, height))) + 1` (`0` if non-positive).
-	@inline @realtime public static i32 calculateMipLevels(i32 width, i32 height) {
-		if (width <= 0 || height <= 0) {
-			return 0;
-		}
-		i32 dim = width > height ? width : height;
-		i32 levels = 1;
-		while (dim > 1) {
-			dim >>= 1;
-			levels += 1;
-		}
-		return levels;
+	@inline @realtime public static i32 calculateMipLevels(i32 width, i32 height, i32 depth = 1) {
+		return calculateTextureMipLevels(width, height, depth);
 	}
 
-	/// Extent along one axis at `mipLevel`, clamped to at least `1`.
 	@inline @realtime @range(min = 1) public static i32 mipExtent(i32 baseExtent, i32 mipLevel) {
 		return textureMipExtent(baseExtent, mipLevel);
 	}
 
-	/// Whether this texture or its owning backend has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	/// Aligned row pitch in bytes for `mipLevel`.
 	public i64 mipRowPitch(i32 mipLevel) {
 		if (self.isClosed) {
 			throw StateError("texture is closed");
@@ -412,7 +351,6 @@ public class GpuTexture {
 		return self.ownerBackend.textureMipRowPitch(self.resId, mipLevel);
 	}
 
-	/// Byte size of one layer's `mipLevel` surface.
 	public i64 mipByteSize(i32 mipLevel) {
 		if (self.isClosed) {
 			throw StateError("texture is closed");
@@ -420,7 +358,6 @@ public class GpuTexture {
 		return self.ownerBackend.textureMipByteSize(self.resId, mipLevel);
 	}
 
-	/// Returns a fresh byte copy of `mipLevel` at `layer` for inspection or readback verification.
 	public MemoryRange<u8> readMipBytes(i32 mipLevel = 0, i32 layer = 0) {
 		if (self.isClosed) {
 			throw StateError("cannot read from closed GpuTexture");
@@ -436,7 +373,6 @@ public class GpuTexture {
 		self.ownerBackend.destroyTexture(self.resId);
 	}
 
-	/// Releases backing texture memory and unregisters this texture from the backend.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}
@@ -446,42 +382,52 @@ public class GpuTexture {
 	}
 }
 
-/// Immutable texture sampler state descriptor.
+/// Backend-owned texture sampler handle with immutable descriptor and `@closes` lifecycle.
 public class GpuSampler {
-	GpuFilterMode minF;
-	GpuFilterMode magF;
-	GpuFilterMode mipF;
-	GpuAddressMode addrU;
-	GpuAddressMode addrV;
-	GpuAddressMode addrW;
-	i32 aniso;
-	GpuCompareOp? cmpOp;
+	IGpuBackend ownerBackend;
+	i64 resId;
+	SamplerDesc samplerDesc;
+	bool closedFlag = false;
 
-	public GpuSampler(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null) {
-		if (maxAnisotropy < 1 || maxAnisotropy > 16) {
-			throw InvalidArgumentError("maxAnisotropy must be in 1..16");
-		}
-		self.minF = minFilter;
-		self.magF = magFilter;
-		self.mipF = mipFilter;
-		self.addrU = addressU;
-		self.addrV = addressV;
-		self.addrW = addressW;
-		self.aniso = maxAnisotropy;
-		self.cmpOp = compareOp;
+	GpuSampler(IGpuBackend backend, i64 id, SamplerDesc desc) {
+		self.ownerBackend = backend;
+		self.resId = id;
+		self.samplerDesc = desc;
 	}
 
-	@inline @realtime public GpuFilterMode minFilter { get => self.minF; }
-	@inline @realtime public GpuFilterMode magFilter { get => self.magF; }
-	@inline @realtime public GpuFilterMode mipFilter { get => self.mipF; }
-	@inline @realtime public GpuAddressMode addressU { get => self.addrU; }
-	@inline @realtime public GpuAddressMode addressV { get => self.addrV; }
-	@inline @realtime public GpuAddressMode addressW { get => self.addrW; }
-	@inline @realtime public i32 maxAnisotropy { get => self.aniso; }
-	@inline @realtime public GpuCompareOp? compareOp { get => self.cmpOp; }
+	@inline @realtime public i64 id { get => self.resId; }
+	@inline @realtime public SamplerDesc desc { get => self.samplerDesc; }
+	@inline @realtime public GpuFilterMode minFilter { get => self.samplerDesc.minFilter; }
+	@inline @realtime public GpuFilterMode magFilter { get => self.samplerDesc.magFilter; }
+	@inline @realtime public GpuFilterMode mipFilter { get => self.samplerDesc.mipFilter; }
+	@inline @realtime public GpuAddressMode addressU { get => self.samplerDesc.addressU; }
+	@inline @realtime public GpuAddressMode addressV { get => self.samplerDesc.addressV; }
+	@inline @realtime public GpuAddressMode addressW { get => self.samplerDesc.addressW; }
+	@inline @realtime @range(min = 1) public i32 maxAnisotropy { get => self.samplerDesc.maxAnisotropy; }
+	@inline @realtime public GpuCompareOp? compareOp { get => self.samplerDesc.compareOp; }
+	@inline @realtime public f32 lodMinClamp { get => self.samplerDesc.lodMinClamp; }
+	@inline @realtime public f32 lodMaxClamp { get => self.samplerDesc.lodMaxClamp; }
+	@inline @realtime public GpuBorderColor borderColor { get => self.samplerDesc.borderColor; }
+	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	@noThrow private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		self.ownerBackend.destroySampler(self.resId);
+	}
+
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~GpuSampler() {
+		self.closeInternal();
+	}
 }
 
-/// Immutable render pipeline state configuration descriptor.
+/// Immutable legacy render pipeline state configuration descriptor.
 public class GpuPipelineDesc {
 	string nameLabel;
 	GpuFormat colorFmt;
@@ -533,18 +479,19 @@ public class GpuRenderPipeline {
 	IGpuBackend ownerBackend;
 	i64 resId;
 	GpuPipelineDesc pipelineDesc;
+	RenderPipelineDesc fullDesc;
 	bool closedFlag = false;
 
-	GpuRenderPipeline(IGpuBackend backend, i64 id, GpuPipelineDesc desc) {
+	GpuRenderPipeline(IGpuBackend backend, i64 id, GpuPipelineDesc desc, RenderPipelineDesc renderDesc) {
 		self.ownerBackend = backend;
 		self.resId = id;
 		self.pipelineDesc = desc;
+		self.fullDesc = renderDesc;
 	}
 
 	@inline @realtime public i64 id { get => self.resId; }
 	@inline @realtime public GpuPipelineDesc desc { get => self.pipelineDesc; }
-
-	/// Whether this render pipeline or its owning backend has been closed.
+	@inline @realtime public RenderPipelineDesc renderDesc { get => self.fullDesc; }
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
 	@noThrow private void closeInternal() {
@@ -555,7 +502,6 @@ public class GpuRenderPipeline {
 		self.ownerBackend.destroyRenderPipeline(self.resId);
 	}
 
-	/// Releases this render pipeline and removes it from the backend table.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}
@@ -589,11 +535,9 @@ public class GpuComputePipeline {
 	@inline @realtime public i64 id { get => self.resId; }
 	@inline @realtime public string label { get => self.nameLabel; }
 	@inline @realtime public string entryPoint { get => self.entry; }
-	@inline @realtime public i32 workgroupX { get => self.wgX; }
-	@inline @realtime public i32 workgroupY { get => self.wgY; }
-	@inline @realtime public i32 workgroupZ { get => self.wgZ; }
-
-	/// Whether this compute pipeline or its owning backend has been closed.
+	@inline @realtime @range(min = 1) public i32 workgroupX { get => clampMin1I32(self.wgX); }
+	@inline @realtime @range(min = 1) public i32 workgroupY { get => clampMin1I32(self.wgY); }
+	@inline @realtime @range(min = 1) public i32 workgroupZ { get => clampMin1I32(self.wgZ); }
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
 	@noThrow private void closeInternal() {
@@ -604,7 +548,6 @@ public class GpuComputePipeline {
 		self.ownerBackend.destroyComputePipeline(self.resId);
 	}
 
-	/// Releases this compute pipeline and removes it from the backend table.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}
@@ -614,7 +557,7 @@ public class GpuComputePipeline {
 	}
 }
 
-/// GPU submission queue validating and executing `GpuCommandBuffer` batches and advancing timeline fences.
+/// GPU submission queue validating and executing `GpuCommandBuffer` batches and tracking async timeline fences.
 public class GpuQueue {
 	IGpuBackend gpuImpl;
 	GpuLimits deviceLimits;
@@ -624,35 +567,80 @@ public class GpuQueue {
 	GpuQueue(IGpuBackend backend, GpuLimits limits) {
 		self.gpuImpl = backend;
 		self.deviceLimits = limits;
-		self.queueFence = GpuFence(0);
+		self.queueFence = GpuFence(0, backend);
 	}
 
-	/// Monotonic timeline fence signaled on every completed submission.
 	@inline @realtime public GpuFence fence { get => self.queueFence; }
-
-	/// Total command buffers submitted to this queue.
-	@inline @realtime @range(min = 0) public i64 submittedBatches { get {
-		i64 v = self.batches;
-		return v >= 0 ? v : 0;
-	} }
-
-	/// Current completed timeline fence value.
+	@inline @realtime @range(min = 0) public i64 submittedBatches { get => clampMin0I64(self.batches); }
 	@inline @realtime public i64 completedFence { get => self.queueFence.completedValue; }
 
-	/// Validates and executes `cmdBuf` on the active `IGpuBackend`, returning the signaled fence value.
+	/// Polls backend async completion status without blocking and advances the timeline fence.
+	public i64 poll() {
+		if (self.gpuImpl.isClosed) {
+			return self.queueFence.completedValue;
+		}
+		i64 done = self.gpuImpl.pollCompletedFence();
+		if (done > 0) {
+			self.queueFence.signal(done);
+		}
+		return self.queueFence.completedValue;
+	}
+
+	/// Blocks until timeline fence `ticket` has completed on the device.
+	public void waitFor(i64 ticket) {
+		if (self.gpuImpl.isClosed) {
+			return;
+		}
+		self.gpuImpl.waitForFence(ticket);
+		self.poll();
+	}
+
+	/// Blocks until all submitted GPU work has completed and advances the timeline fence.
+	public void waitIdle() {
+		if (self.gpuImpl.isClosed) {
+			return;
+		}
+		self.gpuImpl.waitUntilIdle();
+		self.poll();
+	}
+
+	/// Validates and submits `cmdBuf` on the active `IGpuBackend`, returning its monotonic timeline ticket.
 	public i64 submit(GpuCommandBuffer cmdBuf) {
 		if (self.gpuImpl.isClosed) {
 			throw StateError("cannot submit to closed GpuDevice");
 		}
-		self.gpuImpl.submitCommandBuffer(cmdBuf, self.deviceLimits.maxBindGroups, self.deviceLimits.maxVertexBuffers);
-		self.batches += 1;
+		i64 pendingTicket = self.queueFence.submittedValue + 1;
+		self.gpuImpl.submitCommandBuffer(cmdBuf, self.deviceLimits.maxBindGroups, self.deviceLimits.maxVertexBuffers, pendingTicket);
 		i64 ticket = self.queueFence.nextTicket();
-		self.queueFence.signal(ticket);
+		self.batches += 1;
+		self.poll();
+		return ticket;
+	}
+
+	/// Submits `cmdBuf` and presents `frame` on `swapchain` in one command buffer without blocking.
+	public i64 submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i64? nowNs = null) {
+		if (self.gpuImpl.isClosed) {
+			throw StateError("cannot submitAndPresent to closed GpuDevice");
+		}
+		if (swapchain.isClosed) {
+			throw StateError("cannot submitAndPresent to closed swapchain");
+		}
+		if (!frame.isAcquired) {
+			throw StateError("SwapchainFrame is not currently acquired");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("submitAndPresent timestamp must be non-negative");
+		}
+		i64 pendingTicket = self.queueFence.submittedValue + 1;
+		self.gpuImpl.submitAndPresent(cmdBuf, swapchain, frame, self.deviceLimits.maxBindGroups, self.deviceLimits.maxVertexBuffers, pendingTicket, nowNs);
+		i64 ticket = self.queueFence.nextTicket();
+		self.batches += 1;
+		self.poll();
 		return ticket;
 	}
 }
 
-/// Top-level GPU logical device creating buffers, textures, pipelines, and command encoders.
+/// Top-level GPU logical device creating buffers, textures, pipelines, swapchains, and command encoders.
 public class GpuDevice {
 	IGpuBackend gpuImpl;
 	GpuAdapterInfo adapter;
@@ -674,7 +662,6 @@ public class GpuDevice {
 	@inline @realtime public GpuLimits limits { get => self.deviceLimits; }
 	@inline @realtime public GpuQueue queue { get => self.mainQueue; }
 
-	/// Creates a logical GPU device backed by any `IGpuBackend` implementation.
 	public static GpuDevice create(IGpuBackend backend, GpuAdapterInfo adapterInfo) {
 		if (backend.kind != adapterInfo.backend) {
 			throw InvalidArgumentError("GpuDevice backend.kind must match adapterInfo.backend");
@@ -685,34 +672,21 @@ public class GpuDevice {
 		return GpuDevice(backend, adapterInfo, desc, lim, q);
 	}
 
-	/// Creates a deterministic CPU software reference GPU device runnable on any host or CI sandbox.
 	public static GpuDevice createSoftware(string name = "btrc Software Reference GPU", GpuLimits? customLimits = null) {
 		GpuLimits lim = customLimits || GpuLimits();
 		GpuAdapterInfo info = GpuAdapterInfo(name, "btrc", GpuBackendKind.Software, true, true, lim);
 		return GpuDevice.create(SoftwareGpuBackend(), info);
 	}
 
-	/// Whether this device has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }
-
-	/// Returns whether `texture` is open and owned by this exact `GpuDevice` (`@inline @realtime`).
 	@inline @realtime public bool ownsTexture(GpuTexture texture) {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
-
-	/// Total draws executed on this device.
 	@inline @realtime public i64 executedDraws { get => self.gpuImpl.executedDraws; }
-
-	/// Total compute dispatches executed on this device.
 	@inline @realtime public i64 executedDispatches { get => self.gpuImpl.executedDispatches; }
-
-	/// Total copy commands executed on this device.
 	@inline @realtime public i64 executedCopies { get => self.gpuImpl.executedCopies; }
-
-	/// Total resource barriers validated on this device.
 	@inline @realtime public i64 executedBarriers { get => self.gpuImpl.executedBarriers; }
 
-	/// Allocates a validated GPU buffer with overflow-safe alignment (logical view clamped to `byteLength`).
 	public GpuBuffer createBuffer(i64 byteLength, u32 usage, i64 alignment = 256, string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create buffer on closed GpuDevice");
@@ -725,7 +699,6 @@ public class GpuDevice {
 		return GpuBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
-	/// Allocates a validated GPU 2D or 2D-array texture with full overflow-checked mip layout.
 	public GpuTexture createTexture(i32 width, i32 height, GpuFormat format, u32 usage, i32 mipLevels = 1, i32 arrayLayers = 1, string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create texture on closed GpuDevice");
@@ -736,32 +709,63 @@ public class GpuDevice {
 		if (arrayLayers <= 0 || arrayLayers > self.limits.maxTextureArrayLayers) {
 			throw InvalidArgumentError("texture arrayLayers out of device limits");
 		}
-		i32 maxMips = GpuTexture.calculateMipLevels(width, height);
+		if (isSrgbFormat(format) && (usage & TEXTURE_USAGE_STORAGE) != 0) {
+			throw InvalidArgumentError("sRGB textures do not support TEXTURE_USAGE_STORAGE");
+		}
+		i32 maxMips = GpuTexture.calculateMipLevels(width, height, 1);
 		if (mipLevels <= 0 || mipLevels > maxMips) {
 			throw InvalidArgumentError("texture mipLevels out of valid range");
 		}
 		var (id, totalBytes) = self.gpuImpl.createTexture(width, height, arrayLayers, mipLevels, format, usage, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes, label);
-		return GpuTexture(self.gpuImpl, id, width, height, arrayLayers, mipLevels, format, usage, totalBytes, label);
+		GpuTextureDimension dim = arrayLayers > 1 ? GpuTextureDimension.D2Array : GpuTextureDimension.D2;
+		return GpuTexture(self.gpuImpl, id, width, height, arrayLayers, mipLevels, format, usage, totalBytes, label, dim, 1);
 	}
 
-	/// Creates an immutable sampler descriptor.
-	public GpuSampler createSampler(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null) {
+	public GpuTexture createTextureWithDesc(GpuTextureDesc desc) {
+		if (self.isClosed) {
+			throw StateError("cannot create texture on closed GpuDevice");
+		}
+		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
+			throw InvalidArgumentError("texture dimensions out of device limits");
+		}
+		if (desc.depthOrArrayLayers > self.limits.maxTextureArrayLayers) {
+			throw InvalidArgumentError("texture depthOrArrayLayers out of device limits");
+		}
+		i32 depthAxis = desc.dimension == GpuTextureDimension.D3 ? desc.depthOrArrayLayers : 1;
+		i32 maxMips = GpuTexture.calculateMipLevels(desc.width, desc.height, depthAxis);
+		if (desc.mipLevels > maxMips) {
+			throw InvalidArgumentError("texture mipLevels out of valid range");
+		}
+		var (id, totalBytes) = self.gpuImpl.createTextureWithDesc(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
+		return GpuTexture(self.gpuImpl, id, desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, desc.usage, totalBytes, desc.label, desc.dimension, desc.sampleCount);
+	}
+
+	public GpuSampler createSamplerFromDesc(SamplerDesc desc) {
 		if (self.isClosed) {
 			throw StateError("cannot create sampler on closed GpuDevice");
 		}
-		return GpuSampler(minFilter, magFilter, mipFilter, addressU, addressV, addressW, maxAnisotropy, compareOp);
+		i64 id = self.gpuImpl.createSampler(desc);
+		return GpuSampler(self.gpuImpl, id, desc);
 	}
 
-	/// Registers a render pipeline with this device (`@closes`).
-	public GpuRenderPipeline createRenderPipeline(GpuPipelineDesc desc) {
+	public GpuSampler createSampler(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null) {
+		return self.createSamplerFromDesc(SamplerDesc(minFilter, magFilter, mipFilter, addressU, addressV, addressW, maxAnisotropy, compareOp));
+	}
+
+	public GpuRenderPipeline createRenderPipelineFromDesc(RenderPipelineDesc desc) {
 		if (self.isClosed) {
 			throw StateError("cannot create render pipeline on closed GpuDevice");
 		}
-		i64 id = self.gpuImpl.createRenderPipeline(desc.label, desc.colorFormat, desc.vertexEntry, desc.pixelEntry);
-		return GpuRenderPipeline(self.gpuImpl, id, desc);
+		i64 id = self.gpuImpl.createRenderPipeline(desc);
+		GpuPipelineDesc compat = GpuPipelineDesc(desc.label, desc.colorFormat, desc.depthFormat, desc.topology, desc.cullMode, desc.blendEnabled, desc.srcColorBlend, desc.dstColorBlend, desc.colorBlendOp, desc.depthCompare, desc.depthWrite, desc.vertexEntry, desc.pixelEntry);
+		return GpuRenderPipeline(self.gpuImpl, id, compat, desc);
 	}
 
-	/// Registers a compute pipeline with this device (`@closes`).
+	public GpuRenderPipeline createRenderPipeline(GpuPipelineDesc desc) {
+		RenderPipelineDesc full = RenderPipelineDesc(desc.label, null, null, desc.vertexEntry, desc.pixelEntry, null, null, desc.colorFormat, desc.depthFormat, desc.topology, desc.cullMode, FrontFaceWinding.CounterClockwise, desc.blendEnabled, desc.srcColorBlend, desc.dstColorBlend, desc.colorBlendOp, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha, desc.colorBlendOp, desc.depthCompare, desc.depthWrite);
+		return self.createRenderPipelineFromDesc(full);
+	}
+
 	public GpuComputePipeline createComputePipeline(string entryPoint, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create compute pipeline on closed GpuDevice");
@@ -773,7 +777,32 @@ public class GpuDevice {
 		return GpuComputePipeline(self.gpuImpl, id, label, entryPoint, workgroupX, workgroupY, workgroupZ);
 	}
 
-	/// Creates a fresh command encoder.
+	public GpuComputePipeline createComputePipelineFromShader(ShaderModule shader, string label = "", Vector<ShaderSpecConstant>? specializationConstants = null) {
+		if (self.isClosed) {
+			throw StateError("cannot create compute pipeline on closed GpuDevice");
+		}
+		if (shader.stage != GpuShaderStage.Compute) {
+			throw InvalidArgumentError("createComputePipeline requires a Compute stage ShaderModule");
+		}
+		ShaderReflection refl = shader.reflection;
+		if (refl.workgroupX > self.limits.maxComputeWorkgroupSizeX || refl.workgroupY > self.limits.maxComputeWorkgroupSizeY || refl.workgroupZ > self.limits.maxComputeWorkgroupSizeZ) {
+			throw InvalidArgumentError("compute workgroup dimensions exceed device limits");
+		}
+		string effLabel = !label.isEmpty ? label : shader.label;
+		i64 id = self.gpuImpl.createComputePipelineFromShader(shader, effLabel, specializationConstants);
+		return GpuComputePipeline(self.gpuImpl, id, effLabel, refl.entryPoint, refl.workgroupX, refl.workgroupY, refl.workgroupZ);
+	}
+
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle = 0) {
+		if (self.isClosed) {
+			throw StateError("cannot create swapchain on closed GpuDevice");
+		}
+		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
+			throw InvalidArgumentError("swapchain dimensions exceed device maxTextureDimension2D");
+		}
+		return self.gpuImpl.createSwapchain(desc, nativeSurfaceHandle);
+	}
+
 	public GpuCommandEncoder createCommandEncoder(string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create command encoder on closed GpuDevice");
@@ -781,12 +810,10 @@ public class GpuDevice {
 		return GpuCommandEncoder(label);
 	}
 
-	/// Current tracked barrier state for buffer `id`, or `null` if unknown/closed.
 	public GpuResourceState? bufferState(i64 id) {
 		return self.gpuImpl.bufferState(id);
 	}
 
-	/// Current tracked barrier state for texture `id`, or `null` if unknown/closed.
 	public GpuResourceState? textureState(i64 id) {
 		return self.gpuImpl.textureState(id);
 	}
@@ -799,7 +826,6 @@ public class GpuDevice {
 		self.gpuImpl.closeBackend();
 	}
 
-	/// Closes the logical device and releases all backend-tracked resources.
 	@closes @noThrow public void close() {
 		self.closeInternal();
 	}

@@ -2,9 +2,9 @@
 //! (Metal, Vulkan, Direct3D 12, WebGPU, and CUDA). Missing or extra rows in any backend
 //! table are rejected at compile time with `E0146`.
 
-@schema(fields = "code, bpp, channels, srgb, depth, is_float, is_int",
-	required = "code, bpp, channels, srgb, depth, is_float, is_int",
-	types = "code:num, bpp:num, channels:num, srgb:flag, depth:flag, is_float:flag, is_int:flag")
+@schema(fields = "code, bpp, channels, srgb, depth, stencil, is_float, is_int, is_signed",
+	required = "code, bpp, channels, srgb, depth, stencil, is_float, is_int, is_signed",
+	types = "code:num, bpp:num, channels:num, srgb:flag, depth:flag, stencil:flag, is_float:flag, is_int:flag, is_signed:flag")
 schema pixel_format;
 
 @schema(fields = "val", required = "val", types = "val:num", join = "pixel_format", complete)
@@ -25,27 +25,33 @@ schema webgpu_format;
 	join = "pixel_format", complete)
 schema cuda_format;
 
-// Canonical pixel formats (18 formats covering 8/16/32-bit UNORM, sRGB, float, uint, packed HDR, and depth/stencil).
-@row("pixel_format", code = 1, bpp = 1, channels = 1, srgb = "false", depth = "false", is_float = "false", is_int = "false") row R8Unorm;
-@row("pixel_format", code = 2, bpp = 2, channels = 2, srgb = "false", depth = "false", is_float = "false", is_int = "false") row RG8Unorm;
-@row("pixel_format", code = 3, bpp = 4, channels = 4, srgb = "false", depth = "false", is_float = "false", is_int = "false") row RGBA8Unorm;
-@row("pixel_format", code = 4, bpp = 4, channels = 4, srgb = "true", depth = "false", is_float = "false", is_int = "false") row RGBA8UnormSrgb;
-@row("pixel_format", code = 5, bpp = 4, channels = 4, srgb = "false", depth = "false", is_float = "false", is_int = "false") row BGRA8Unorm;
-@row("pixel_format", code = 6, bpp = 4, channels = 4, srgb = "true", depth = "false", is_float = "false", is_int = "false") row BGRA8UnormSrgb;
-@row("pixel_format", code = 7, bpp = 2, channels = 1, srgb = "false", depth = "false", is_float = "true", is_int = "false") row R16Float;
-@row("pixel_format", code = 8, bpp = 4, channels = 2, srgb = "false", depth = "false", is_float = "true", is_int = "false") row RG16Float;
-@row("pixel_format", code = 9, bpp = 8, channels = 4, srgb = "false", depth = "false", is_float = "true", is_int = "false") row RGBA16Float;
-@row("pixel_format", code = 10, bpp = 4, channels = 1, srgb = "false", depth = "false", is_float = "true", is_int = "false") row R32Float;
-@row("pixel_format", code = 11, bpp = 8, channels = 2, srgb = "false", depth = "false", is_float = "true", is_int = "false") row RG32Float;
-@row("pixel_format", code = 12, bpp = 16, channels = 4, srgb = "false", depth = "false", is_float = "true", is_int = "false") row RGBA32Float;
-@row("pixel_format", code = 13, bpp = 4, channels = 1, srgb = "false", depth = "false", is_float = "false", is_int = "true") row R32Uint;
-@row("pixel_format", code = 14, bpp = 8, channels = 2, srgb = "false", depth = "false", is_float = "false", is_int = "true") row RG32Uint;
-@row("pixel_format", code = 15, bpp = 16, channels = 4, srgb = "false", depth = "false", is_float = "false", is_int = "true") row RGBA32Uint;
-@row("pixel_format", code = 16, bpp = 4, channels = 4, srgb = "false", depth = "false", is_float = "false", is_int = "false") row RGB10A2Unorm;
-@row("pixel_format", code = 17, bpp = 4, channels = 1, srgb = "false", depth = "true", is_float = "true", is_int = "false") row D32Float;
-@row("pixel_format", code = 18, bpp = 4, channels = 2, srgb = "false", depth = "true", is_float = "false", is_int = "false") row D24PlusStencil8;
+// Canonical pixel formats (23 formats covering 8/16/32-bit UNORM, sRGB, float, uint/sint, packed HDR, and depth/stencil).
+@row("pixel_format", code = 1, bpp = 1, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row R8Unorm;
+@row("pixel_format", code = 2, bpp = 2, channels = 2, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row RG8Unorm;
+@row("pixel_format", code = 3, bpp = 4, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row RGBA8Unorm;
+@row("pixel_format", code = 4, bpp = 4, channels = 4, srgb = "true", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row RGBA8UnormSrgb;
+@row("pixel_format", code = 5, bpp = 4, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row BGRA8Unorm;
+@row("pixel_format", code = 6, bpp = 4, channels = 4, srgb = "true", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row BGRA8UnormSrgb;
+@row("pixel_format", code = 7, bpp = 2, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row R16Float;
+@row("pixel_format", code = 8, bpp = 4, channels = 2, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row RG16Float;
+@row("pixel_format", code = 9, bpp = 8, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row RGBA16Float;
+@row("pixel_format", code = 10, bpp = 4, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row R32Float;
+@row("pixel_format", code = 11, bpp = 8, channels = 2, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row RG32Float;
+@row("pixel_format", code = 12, bpp = 16, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row RGBA32Float;
+@row("pixel_format", code = 13, bpp = 4, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "true", is_signed = "false") row R32Uint;
+@row("pixel_format", code = 14, bpp = 8, channels = 2, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "true", is_signed = "false") row RG32Uint;
+@row("pixel_format", code = 15, bpp = 16, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "true", is_signed = "false") row RGBA32Uint;
+@row("pixel_format", code = 16, bpp = 4, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row RGB10A2Unorm;
+@row("pixel_format", code = 17, bpp = 4, channels = 1, srgb = "false", depth = "true", stencil = "false", is_float = "true", is_int = "false", is_signed = "false") row D32Float;
+@row("pixel_format", code = 18, bpp = 4, channels = 2, srgb = "false", depth = "true", stencil = "true", is_float = "false", is_int = "false", is_signed = "false") row D24PlusStencil8;
+@row("pixel_format", code = 19, bpp = 8, channels = 2, srgb = "false", depth = "true", stencil = "true", is_float = "true", is_int = "false", is_signed = "false") row D32FloatStencil8;
+@row("pixel_format", code = 20, bpp = 2, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row R16Unorm;
+@row("pixel_format", code = 21, bpp = 8, channels = 4, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "false", is_signed = "false") row RGBA16Unorm;
+@row("pixel_format", code = 22, bpp = 2, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "true", is_signed = "false") row R16Uint;
+@row("pixel_format", code = 23, bpp = 4, channels = 1, srgb = "false", depth = "false", stencil = "false", is_float = "false", is_int = "true", is_signed = "true") row R32Sint;
 
 // Apple Metal (`MTLPixelFormat`) mapping.
+// D24PlusStencil8 maps to MTLPixelFormatDepth32Float_Stencil8 (260) because 255 is unsupported on Apple Silicon and iOS.
 @row("metal_format", val = 10) row R8Unorm;
 @row("metal_format", val = 30) row RG8Unorm;
 @row("metal_format", val = 70) row RGBA8Unorm;
@@ -63,7 +69,12 @@ schema cuda_format;
 @row("metal_format", val = 123) row RGBA32Uint;
 @row("metal_format", val = 90) row RGB10A2Unorm;
 @row("metal_format", val = 252) row D32Float;
-@row("metal_format", val = 255) row D24PlusStencil8;
+@row("metal_format", val = 260) row D24PlusStencil8;
+@row("metal_format", val = 260) row D32FloatStencil8;
+@row("metal_format", val = 20) row R16Unorm;
+@row("metal_format", val = 110) row RGBA16Unorm;
+@row("metal_format", val = 23) row R16Uint;
+@row("metal_format", val = 54) row R32Sint;
 
 // Vulkan (`VkFormat`) mapping.
 @row("vulkan_format", val = 9) row R8Unorm;
@@ -84,6 +95,11 @@ schema cuda_format;
 @row("vulkan_format", val = 64) row RGB10A2Unorm;
 @row("vulkan_format", val = 126) row D32Float;
 @row("vulkan_format", val = 129) row D24PlusStencil8;
+@row("vulkan_format", val = 130) row D32FloatStencil8;
+@row("vulkan_format", val = 70) row R16Unorm;
+@row("vulkan_format", val = 91) row RGBA16Unorm;
+@row("vulkan_format", val = 74) row R16Uint;
+@row("vulkan_format", val = 99) row R32Sint;
 
 // Direct3D 12 (`DXGI_FORMAT`) mapping.
 @row("d3d12_format", val = 61) row R8Unorm;
@@ -104,6 +120,11 @@ schema cuda_format;
 @row("d3d12_format", val = 24) row RGB10A2Unorm;
 @row("d3d12_format", val = 40) row D32Float;
 @row("d3d12_format", val = 45) row D24PlusStencil8;
+@row("d3d12_format", val = 20) row D32FloatStencil8;
+@row("d3d12_format", val = 56) row R16Unorm;
+@row("d3d12_format", val = 11) row RGBA16Unorm;
+@row("d3d12_format", val = 57) row R16Uint;
+@row("d3d12_format", val = 43) row R32Sint;
 
 // WebGPU (`GPUTextureFormat`) mapping.
 @row("webgpu_format", label = "r8unorm") row R8Unorm;
@@ -124,6 +145,11 @@ schema cuda_format;
 @row("webgpu_format", label = "rgb10a2unorm") row RGB10A2Unorm;
 @row("webgpu_format", label = "depth32float") row D32Float;
 @row("webgpu_format", label = "depth24plus-stencil8") row D24PlusStencil8;
+@row("webgpu_format", label = "depth32float-stencil8") row D32FloatStencil8;
+@row("webgpu_format", label = "r16unorm") row R16Unorm;
+@row("webgpu_format", label = "rgba16unorm") row RGBA16Unorm;
+@row("webgpu_format", label = "r16uint") row R16Uint;
+@row("webgpu_format", label = "r32sint") row R32Sint;
 
 // CUDA (`cudaChannelFormatDesc`: bit widths x/y/z/w and channel kind) mapping.
 @row("cuda_format", bx = 8, by = 0, bz = 0, bw = 0, kind = "Unsigned") row R8Unorm;
@@ -144,3 +170,8 @@ schema cuda_format;
 @row("cuda_format", bx = 10, by = 10, bz = 10, bw = 2, kind = "Unsigned") row RGB10A2Unorm;
 @row("cuda_format", bx = 32, by = 0, bz = 0, bw = 0, kind = "Float") row D32Float;
 @row("cuda_format", bx = 24, by = 8, bz = 0, bw = 0, kind = "Unsigned") row D24PlusStencil8;
+@row("cuda_format", bx = 32, by = 8, bz = 0, bw = 0, kind = "Float") row D32FloatStencil8;
+@row("cuda_format", bx = 16, by = 0, bz = 0, bw = 0, kind = "Unsigned") row R16Unorm;
+@row("cuda_format", bx = 16, by = 16, bz = 16, bw = 16, kind = "Unsigned") row RGBA16Unorm;
+@row("cuda_format", bx = 16, by = 0, bz = 0, bw = 0, kind = "Unsigned") row R16Uint;
+@row("cuda_format", bx = 32, by = 0, bz = 0, bw = 0, kind = "Signed") row R32Sint;

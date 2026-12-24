@@ -19,7 +19,7 @@ render enum_cuda;
 	body = "/// Cross-platform GPU texture and render-target pixel formats.\npublic enum GpuFormat : u8 {{\n{@variants}\n}}")
 render enum_format;
 
-@render("query_fns", body = "{@fn_bpp}\n\n{@fn_ch}\n\n{@fn_srgb}\n\n{@fn_depth}\n\n{@fn_float}\n\n{@fn_int}")
+@render("query_fns", body = "{@fn_bpp}\n\n{@fn_ch}\n\n{@fn_srgb}\n\n{@fn_depth}\n\n{@fn_stencil}\n\n{@fn_float}\n\n{@fn_int}\n\n{@fn_signed}")
 render query_fns;
 
 @render("fn_bpp",
@@ -38,6 +38,10 @@ render fn_srgb;
 	body = "/// Whether `fmt` is a depth or depth-stencil attachment format.\n@inline @realtime public bool isDepth(GpuFormat fmt) {{\n\tswitch (fmt) {{\n{@depth_cases}\n\t}}\n}}")
 render fn_depth;
 
+@render("fn_stencil",
+	body = "/// Whether `fmt` includes a stencil channel.\n@inline @realtime public bool hasStencil(GpuFormat fmt) {{\n\tswitch (fmt) {{\n{@stencil_cases}\n\t}}\n}}")
+render fn_stencil;
+
 @render("fn_float",
 	body = "/// Whether `fmt` stores floating-point channels.\n@inline @realtime public bool isFloat(GpuFormat fmt) {{\n\tswitch (fmt) {{\n{@float_cases}\n\t}}\n}}")
 render fn_float;
@@ -45,6 +49,10 @@ render fn_float;
 @render("fn_int",
 	body = "/// Whether `fmt` stores unnormalized integer channels.\n@inline @realtime public bool isInteger(GpuFormat fmt) {{\n\tswitch (fmt) {{\n{@int_cases}\n\t}}\n}}")
 render fn_int;
+
+@render("fn_signed",
+	body = "/// Whether `fmt` stores signed integer channels.\n@inline @realtime public bool isSignedInteger(GpuFormat fmt) {{\n\tswitch (fmt) {{\n{@signed_cases}\n\t}}\n}}")
+render fn_signed;
 
 @render("fn_row_pitch",
 	body = "/// Overflow-safe aligned row byte pitch for a scanline of `width` pixels.\n/// Returns `null` when `align <= 0` or on `i64` overflow, and `0` when `width <= 0`.\n@inline @realtime public i64? rowPitch(GpuFormat fmt, i64 width, i64 align = 256) {{\n\treturn alignedRowPitch(bytesPerPixel(fmt), width, align);\n}}")
@@ -93,6 +101,10 @@ render srgb_cases;
 	body = "\t\tcase GpuFormat.{name}: return {depth};")
 render depth_cases;
 
+@render("stencil_cases", each = "pixel_format", sort = "code", sep = "\n",
+	body = "\t\tcase GpuFormat.{name}: return {stencil};")
+render stencil_cases;
+
 @render("float_cases", each = "pixel_format", sort = "code", sep = "\n",
 	body = "\t\tcase GpuFormat.{name}: return {is_float};")
 render float_cases;
@@ -100,6 +112,10 @@ render float_cases;
 @render("int_cases", each = "pixel_format", sort = "code", sep = "\n",
 	body = "\t\tcase GpuFormat.{name}: return {is_int};")
 render int_cases;
+
+@render("signed_cases", each = "pixel_format", sort = "code", sep = "\n",
+	body = "\t\tcase GpuFormat.{name}: return {is_signed};")
+render signed_cases;
 
 @render("metal_cases", each = "pixel_format", sort = "code", sep = "\n",
 	body = "\t\tcase GpuFormat.{name}: return {metal_format.val};")

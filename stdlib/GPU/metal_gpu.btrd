@@ -1,14 +1,14 @@
 //! Package-local Apple Metal GPU binding convention extending `apple`.
 //!
-//! Unifies Metal ObjC protocol objects (`id<MTLDevice>`, `id<MTLCommandQueue>`, `id<MTLBuffer>`,
-//! `id<MTLLibrary>`, `id<MTLFunction>`, `id<MTLComputePipelineState>`, `id<MTLCommandBuffer>`,
-//! `id<MTLComputeCommandEncoder>`, `id<MTLBlitCommandEncoder>`, `id<MTLTexture>`) plus `NSObject` /
-//! `id` onto one RC `MtlObject` handle, binds `MTLBuffer.contents` / `memcpy` / `bcopy` /
-//! `NSInvocation.setArgument:atIndex:` via borrowed `RawVoidPtr`, and keeps all Metal SDK bindings
-//! strictly scalar/pointer with zero native `.c`/`.m` shims.
+//! Unifies Metal ObjC protocol/descriptor objects, `CAMetalLayer`, `CAMetalDrawable`,
+//! `CGColorSpaceRef`, `NSObject`, `Class`, and `id` onto one RC `MtlObject` handle
+//! with zero native `.c`/`.m` shims.
 
 @extends(apple) @reader(c)
 convention metal_gpu;
+
+@syntax("__BLOCKS__")
+syntax pp_true;
 
 @syntax("OBJC_RETURNS_RETAINED")
 syntax returns_retained;
@@ -19,17 +19,42 @@ syntax ignored;
 @syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
 syntax bare_ignored;
 
-@map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+@map(pattern = "^Class$", name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", abiType = "Class", unify = "true")
 handle metal_objc_class;
 
 @map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "RawVoidPtr", ownership = "borrowed",
 	rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle metal_void_ptr;
 
-@map(pattern = "^(NSObject|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
+@map(pattern = "^FILE\\s*\\*$", name = "MemFile", ownership = "unique", release = "fclose",
+	rawType = "Address<u8>", cType = "FILE *")
+handle metal_mem_file;
+
+@map(pattern = "^(NSObject|NSURL|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLCompileOptions|MTLFunctionConstantValues|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
-handle metal_unified_obj;
+handle metal_core_obj;
+
+@map(pattern = "^(MTLRenderPipelineDescriptor|MTLRenderPipelineColorAttachmentDescriptor|MTLRenderPipelineColorAttachmentDescriptorArray|MTLRenderPipelineState|MTLVertexDescriptor|MTLVertexBufferLayoutDescriptor|MTLVertexBufferLayoutDescriptorArray|MTLVertexAttributeDescriptor|MTLVertexAttributeDescriptorArray)\\s*\\*$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_render_pipe_obj;
+
+@map(pattern = "^(MTLDepthStencilDescriptor|MTLDepthStencilState|MTLStencilDescriptor|MTLSamplerDescriptor|MTLSamplerState|MTLRenderPassDescriptor|MTLRenderPassAttachmentDescriptor|MTLRenderPassColorAttachmentDescriptor|MTLRenderPassColorAttachmentDescriptorArray|MTLRenderPassDepthAttachmentDescriptor|MTLRenderPassStencilAttachmentDescriptor|MTLRenderCommandEncoder)\\s*\\*$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_render_pass_obj;
+
+@map(pattern = "^(CALayer|CAMetalLayer|CAMetalDrawable|MTLDrawable)\\s*\\*$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_swapchain_obj;
+
+@map(pattern = "^CGColorSpaceRef$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", abiType = "CGColorSpaceRef", unify = "true")
+handle metal_cg_colorspace;
 
 @map(pattern = "^id$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
@@ -54,5 +79,59 @@ rule metal_enum_storage_mode;
 @map(kind = "enum_scalar", foreign = "MTLCommandBufferStatus", to = "u64")
 rule metal_enum_cb_status;
 
-@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation,-framework,QuartzCore,-lobjc")
+@map(kind = "enum_scalar", foreign = "MTLVertexFormat", to = "u64")
+rule metal_enum_vtx_fmt;
+
+@map(kind = "enum_scalar", foreign = "MTLVertexStepFunction", to = "u64")
+rule metal_enum_vtx_step;
+
+@map(kind = "enum_scalar", foreign = "MTLBlendFactor", to = "u64")
+rule metal_enum_blend_factor;
+
+@map(kind = "enum_scalar", foreign = "MTLBlendOperation", to = "u64")
+rule metal_enum_blend_op;
+
+@map(kind = "enum_scalar", foreign = "MTLColorWriteMask", to = "u64")
+rule metal_enum_color_mask;
+
+@map(kind = "enum_scalar", foreign = "MTLCompareFunction", to = "u64")
+rule metal_enum_cmp_fn;
+
+@map(kind = "enum_scalar", foreign = "MTLStencilOperation", to = "u64")
+rule metal_enum_stencil_op;
+
+@map(kind = "enum_scalar", foreign = "MTLSamplerMinMagFilter", to = "u64")
+rule metal_enum_samp_filter;
+
+@map(kind = "enum_scalar", foreign = "MTLSamplerMipFilter", to = "u64")
+rule metal_enum_samp_mip;
+
+@map(kind = "enum_scalar", foreign = "MTLSamplerAddressMode", to = "u64")
+rule metal_enum_samp_addr;
+
+@map(kind = "enum_scalar", foreign = "MTLSamplerBorderColor", to = "u64")
+rule metal_enum_samp_border;
+
+@map(kind = "enum_scalar", foreign = "MTLLoadAction", to = "u64")
+rule metal_enum_load_action;
+
+@map(kind = "enum_scalar", foreign = "MTLStoreAction", to = "u64")
+rule metal_enum_store_action;
+
+@map(kind = "enum_scalar", foreign = "MTLPrimitiveType", to = "u64")
+rule metal_enum_prim_type;
+
+@map(kind = "enum_scalar", foreign = "MTLIndexType", to = "u64")
+rule metal_enum_idx_type;
+
+@map(kind = "enum_scalar", foreign = "MTLCullMode", to = "u64")
+rule metal_enum_cull_mode;
+
+@map(kind = "enum_scalar", foreign = "MTLWinding", to = "u64")
+rule metal_enum_winding;
+
+@map(kind = "enum_scalar", foreign = "MTLDataType", to = "u64")
+rule metal_enum_data_type;
+
+@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation,-framework,QuartzCore,-framework,CoreGraphics,-lobjc")
 rule metal_fw_link;

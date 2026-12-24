@@ -1,0 +1,7 @@
+//! Package-local CoreAnimation binding convention enabling `__OBJC__` blocks in `QuartzCore/CATransaction.h`.
+
+@extends(apple) @reader(c)
+convention metal_ca;
+
+@syntax("__OBJC__")
+syntax pp_true;

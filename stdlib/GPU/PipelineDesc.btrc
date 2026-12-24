@@ -1,0 +1,509 @@
+//! PipelineDesc: shared vertex layouts, render pipeline descriptors, sampler descriptors,
+//! and display-paced `IGpuSwapchain` / `SwapchainDesc` / `SwapchainFrame` contracts.
+
+import Library.Core.Time.Duration;
+import Library.GPU.Formats;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+const i32 MAX_SAMPLER_ANISOTROPY = 16;
+const f32 DEFAULT_SAMPLER_LOD_MAX = 32.0;
+
+/// Byte width of one attribute element for `fmt`.
+@inline @realtime @range(min = 4) public i64 vertexFormatByteSize(VertexFormat fmt) {
+	switch (fmt) {
+		case VertexFormat.Float:
+			return 4;
+		case VertexFormat.Float2:
+			return 8;
+		case VertexFormat.Float3:
+			return 12;
+		case VertexFormat.Float4:
+			return 16;
+		case VertexFormat.Int:
+			return 4;
+		case VertexFormat.Int2:
+			return 8;
+		case VertexFormat.Int3:
+			return 12;
+		case VertexFormat.Int4:
+			return 16;
+		case VertexFormat.Uint:
+			return 4;
+		case VertexFormat.Uint2:
+			return 8;
+		case VertexFormat.Uint3:
+			return 12;
+		case VertexFormat.Uint4:
+			return 16;
+		case VertexFormat.Uchar4Unorm:
+			return 4;
+		case VertexFormat.Half2:
+			return 4;
+		case VertexFormat.Half4:
+			return 8;
+		case VertexFormat.Ushort2Unorm:
+			return 4;
+		case VertexFormat.Ushort4Unorm:
+			return 8;
+		case VertexFormat.Snorm8x4:
+			return 4;
+		case VertexFormat.Unorm10_10_10_2:
+			return 4;
+	}
+}
+
+/// Single vertex shader input attribute binding within a vertex buffer slot (`0..7`).
+public class VertexAttributeDesc {
+	i32 loc;
+	i32 bufSlot;
+	i64 byteOff;
+	VertexFormat attrFmt;
+
+	public VertexAttributeDesc(i32 location, i32 bufferSlot, i64 offset, VertexFormat format) {
+		if (location < 0 || location >= MAX_VERTEX_ATTRIBUTES) {
+			throw InvalidArgumentError("VertexAttributeDesc location must be in 0..15");
+		}
+		if (bufferSlot < 0 || bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
+			throw InvalidArgumentError("VertexAttributeDesc bufferSlot must be in 0..7");
+		}
+		if (offset < 0) {
+			throw InvalidArgumentError("VertexAttributeDesc offset must be non-negative");
+		}
+		self.loc = location;
+		self.bufSlot = bufferSlot;
+		self.byteOff = offset;
+		self.attrFmt = format;
+	}
+
+	@inline @realtime @range(min = 0) public i32 location { get {
+		i32 v = self.loc;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 bufferSlot { get {
+		i32 v = self.bufSlot;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 offset { get {
+		i64 v = self.byteOff;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public VertexFormat format { get => self.attrFmt; }
+}
+
+/// Stride and step-rate configuration for one vertex buffer binding slot (`0..7`).
+public class VertexBufferLayoutDesc {
+	i32 bufSlot;
+	i64 byteStride;
+	VertexStepMode mode;
+	i32 rate;
+
+	public VertexBufferLayoutDesc(i32 bufferSlot, i64 stride, VertexStepMode stepMode = VertexStepMode.PerVertex, i32 stepRate = 1) {
+		if (bufferSlot < 0 || bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
+			throw InvalidArgumentError("VertexBufferLayoutDesc bufferSlot must be in 0..7");
+		}
+		if (stride < 0) {
+			throw InvalidArgumentError("VertexBufferLayoutDesc stride must be non-negative");
+		}
+		if (stepRate <= 0) {
+			throw InvalidArgumentError("VertexBufferLayoutDesc stepRate must be positive");
+		}
+		if (stepMode == VertexStepMode.PerVertex && stepRate != 1) {
+			throw InvalidArgumentError("VertexBufferLayoutDesc PerVertex stepMode requires stepRate == 1");
+		}
+		self.bufSlot = bufferSlot;
+		self.byteStride = stride;
+		self.mode = stepMode;
+		self.rate = stepRate;
+	}
+
+	@inline @realtime @range(min = 0) public i32 bufferSlot { get {
+		i32 v = self.bufSlot;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 stride { get {
+		i64 v = self.byteStride;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public VertexStepMode stepMode { get => self.mode; }
+	@inline @realtime @range(min = 1) public i32 stepRate { get {
+		i32 v = self.rate;
+		return v >= 1 ? v : 1;
+	} }
+}
+
+/// Complete cross-backend render pipeline descriptor supporting MRT color targets, depth-only
+/// passes, stencil state, color write masks, depth bias, MSAA sample counts, flat varyings,
+/// and shader specialization constants.
+public class RenderPipelineDesc {
+	string nameLabel;
+	ShaderModule? vertMod;
+	ShaderModule? pixMod;
+	string vertEntry;
+	string pixEntry;
+	Vector<VertexBufferLayoutDesc> layouts;
+	Vector<VertexAttributeDesc> attribs;
+	Vector<ColorTargetState> targets;
+	GpuFormat colorFmt;
+	GpuFormat? depthFmt;
+	GpuTopology primTopology;
+	GpuCullMode faceCull;
+	FrontFaceWinding winding;
+	bool blendOn;
+	GpuBlendFactor srcColor;
+	GpuBlendFactor dstColor;
+	GpuBlendOp opColor;
+	GpuBlendFactor srcAlpha;
+	GpuBlendFactor dstAlpha;
+	GpuBlendOp opAlpha;
+	u8 writeMaskVal;
+	GpuCompareOp depthCmp;
+	bool depthWr;
+	u32 flatMask;
+	Vector<ShaderSpecConstant> specVals;
+	i32 samples;
+	StencilFaceState? frontStencil;
+	StencilFaceState? backStencil;
+	u32 sReadMask;
+	u32 sWriteMask;
+	f32 dBias;
+	f32 dBiasSlope;
+	f32 dBiasClamp;
+
+	public RenderPipelineDesc(string label = "", ShaderModule? vertexShader = null, ShaderModule? pixelShader = null, string vertexEntry = "", string pixelEntry = "", Vector<VertexBufferLayoutDesc>? vertexLayouts = null, Vector<VertexAttributeDesc>? vertexAttributes = null, GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, FrontFaceWinding frontFace = FrontFaceWinding.CounterClockwise, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One, GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp alphaBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, u32 flatVaryingMask = 0) {
+		if (vertexShader != null && vertexShader.stage != GpuShaderStage.Vertex) {
+			throw InvalidArgumentError("RenderPipelineDesc vertexShader must have Vertex stage");
+		}
+		if (pixelShader != null && pixelShader.stage != GpuShaderStage.Pixel) {
+			throw InvalidArgumentError("RenderPipelineDesc pixelShader must have Pixel stage");
+		}
+		if (isDepth(colorFormat)) {
+			throw InvalidArgumentError("RenderPipelineDesc colorFormat must not be a depth format");
+		}
+		if (depthFormat != null && !isDepth(depthFormat)) {
+			throw InvalidArgumentError("RenderPipelineDesc depthFormat must be a depth format");
+		}
+		Vector<ColorTargetState> resolvedTargets = Vector<ColorTargetState>();
+		resolvedTargets.push(ColorTargetState(colorFormat, blendEnabled, srcColorBlend, dstColorBlend, colorBlendOp, srcAlphaBlend, dstAlphaBlend, alphaBlendOp, COLOR_WRITE_ALL));
+		string resolvedVert = !vertexEntry.isEmpty ? vertexEntry : (vertexShader.entryPoint || "");
+		string resolvedPix = !pixelEntry.isEmpty ? pixelEntry : (pixelShader.entryPoint || "");
+		u32 combinedFlat = flatVaryingMask;
+		if (vertexShader != null) {
+			combinedFlat |= vertexShader.reflection.flatVaryingMask;
+		}
+		if (pixelShader != null) {
+			combinedFlat |= pixelShader.reflection.flatVaryingMask;
+		}
+		self.nameLabel = label;
+		self.vertMod = vertexShader;
+		self.pixMod = pixelShader;
+		self.vertEntry = resolvedVert;
+		self.pixEntry = resolvedPix;
+		self.layouts = vertexLayouts || Vector<VertexBufferLayoutDesc>();
+		self.attribs = vertexAttributes || Vector<VertexAttributeDesc>();
+		self.targets = resolvedTargets;
+		self.colorFmt = colorFormat;
+		self.depthFmt = depthFormat;
+		self.primTopology = topology;
+		self.faceCull = cullMode;
+		self.winding = frontFace;
+		self.blendOn = blendEnabled;
+		self.srcColor = srcColorBlend;
+		self.dstColor = dstColorBlend;
+		self.opColor = colorBlendOp;
+		self.srcAlpha = srcAlphaBlend;
+		self.dstAlpha = dstAlphaBlend;
+		self.opAlpha = alphaBlendOp;
+		self.writeMaskVal = COLOR_WRITE_ALL;
+		self.depthCmp = depthCompare;
+		self.depthWr = depthWrite;
+		self.flatMask = combinedFlat;
+		self.specVals = Vector<ShaderSpecConstant>();
+		self.samples = 1;
+		self.frontStencil = null;
+		self.backStencil = null;
+		self.sReadMask = STENCIL_MASK_ALL;
+		self.sWriteMask = STENCIL_MASK_ALL;
+		self.dBias = 0.0;
+		self.dBiasSlope = 0.0;
+		self.dBiasClamp = 0.0;
+	}
+
+	/// Creates an MRT, depth-only, stencil, MSAA, or specialized `RenderPipelineDesc` from grouped state descriptors.
+	public static RenderPipelineDesc create(string label, ShaderModule? vertexShader, ShaderModule? pixelShader = null, Vector<VertexBufferLayoutDesc>? vertexLayouts = null, Vector<VertexAttributeDesc>? vertexAttributes = null, Vector<ColorTargetState>? colorTargets = null, DepthStencilState? depthStencil = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, FrontFaceWinding frontFace = FrontFaceWinding.CounterClockwise, i32 sampleCount = 1, u32 flatVaryingMask = 0, Vector<ShaderSpecConstant>? specializationConstants = null, string vertexEntry = "", string pixelEntry = "") {
+		if (!isValidSampleCount(sampleCount)) {
+			throw InvalidArgumentError("RenderPipelineDesc sampleCount must be 1, 2, 4, or 8");
+		}
+		Vector<ColorTargetState> targets = colorTargets || [ColorTargetState()];
+		if (targets.length > i64(MAX_COLOR_ATTACHMENTS)) {
+			throw InvalidArgumentError("RenderPipelineDesc supports at most 8 colorTargets");
+		}
+		if (targets.isEmpty && depthStencil == null) {
+			throw InvalidArgumentError("RenderPipelineDesc requires at least one color target or a DepthStencilState");
+		}
+		ColorTargetState? primary = targets.isEmpty ? null : targets[0];
+		GpuFormat primaryFmt = primary.format || GpuFormat.RGBA8Unorm;
+		GpuFormat? dFmt = depthStencil.format;
+		GpuCompareOp dCmp = depthStencil.depthCompare || GpuCompareOp.Less;
+		bool dWr = depthStencil.depthWrite == true;
+		bool blendOn = primary.blendEnabled == true;
+		GpuBlendFactor srcC = primary.srcColorBlend || GpuBlendFactor.SrcAlpha;
+		GpuBlendFactor dstC = primary.dstColorBlend || GpuBlendFactor.OneMinusSrcAlpha;
+		GpuBlendOp opC = primary.colorBlendOp || GpuBlendOp.Add;
+		GpuBlendFactor srcA = primary.srcAlphaBlend || GpuBlendFactor.One;
+		GpuBlendFactor dstA = primary.dstAlphaBlend || GpuBlendFactor.OneMinusSrcAlpha;
+		GpuBlendOp opA = primary.alphaBlendOp || GpuBlendOp.Add;
+		RenderPipelineDesc desc = RenderPipelineDesc(label, vertexShader, pixelShader, vertexEntry, pixelEntry, vertexLayouts, vertexAttributes, primaryFmt, dFmt, topology, cullMode, frontFace, blendOn, srcC, dstC, opC, srcA, dstA, opA, dCmp, dWr, flatVaryingMask);
+		desc.targets = targets;
+		desc.writeMaskVal = primary.writeMask || COLOR_WRITE_ALL;
+		desc.samples = sampleCount;
+		desc.specVals = specializationConstants || Vector<ShaderSpecConstant>();
+		if (depthStencil != null) {
+			desc.frontStencil = depthStencil.stencilFront;
+			desc.backStencil = depthStencil.stencilBack;
+			desc.sReadMask = depthStencil.stencilReadMask;
+			desc.sWriteMask = depthStencil.stencilWriteMask;
+			desc.dBias = depthStencil.depthBias;
+			desc.dBiasSlope = depthStencil.depthBiasSlopeScale;
+			desc.dBiasClamp = depthStencil.depthBiasClamp;
+		}
+		return desc;
+	}
+
+	@inline @realtime public string label { get => self.nameLabel; }
+	@inline @realtime public ShaderModule? vertexShader { get => self.vertMod; }
+	@inline @realtime public ShaderModule? pixelShader { get => self.pixMod; }
+	@inline @realtime public string vertexEntry { get => self.vertEntry; }
+	@inline @realtime public string pixelEntry { get => self.pixEntry; }
+	@inline @realtime public Vector<VertexBufferLayoutDesc> vertexLayouts { get => self.layouts; }
+	@inline @realtime public Vector<VertexAttributeDesc> vertexAttributes { get => self.attribs; }
+	@inline @realtime public Vector<ColorTargetState> colorTargets { get => self.targets; }
+	@inline @realtime public bool isDepthOnly { get => self.targets.isEmpty; }
+	@inline @realtime public GpuFormat colorFormat { get => self.colorFmt; }
+	@inline @realtime public GpuFormat? depthFormat { get => self.depthFmt; }
+	@inline @realtime public GpuTopology topology { get => self.primTopology; }
+	@inline @realtime public GpuCullMode cullMode { get => self.faceCull; }
+	@inline @realtime public FrontFaceWinding frontFace { get => self.winding; }
+	@inline @realtime public bool blendEnabled { get => self.blendOn; }
+	@inline @realtime public GpuBlendFactor srcColorBlend { get => self.srcColor; }
+	@inline @realtime public GpuBlendFactor dstColorBlend { get => self.dstColor; }
+	@inline @realtime public GpuBlendOp colorBlendOp { get => self.opColor; }
+	@inline @realtime public GpuBlendFactor srcAlphaBlend { get => self.srcAlpha; }
+	@inline @realtime public GpuBlendFactor dstAlphaBlend { get => self.dstAlpha; }
+	@inline @realtime public GpuBlendOp alphaBlendOp { get => self.opAlpha; }
+	@inline @realtime public u8 colorWriteMask { get => self.writeMaskVal; }
+	@inline @realtime public GpuCompareOp depthCompare { get => self.depthCmp; }
+	@inline @realtime public bool depthWrite { get => self.depthWr; }
+	@inline @realtime public u32 flatVaryingMask { get => self.flatMask; }
+	@inline @realtime public Vector<ShaderSpecConstant> specializationConstants { get => self.specVals; }
+	@inline @realtime @range(min = 1) public i32 sampleCount { get {
+		i32 v = self.samples;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public StencilFaceState? stencilFront { get => self.frontStencil; }
+	@inline @realtime public StencilFaceState? stencilBack { get => self.backStencil; }
+	@inline @realtime public u32 stencilReadMask { get => self.sReadMask; }
+	@inline @realtime public u32 stencilWriteMask { get => self.sWriteMask; }
+	@inline @realtime public f32 depthBias { get => self.dBias; }
+	@inline @realtime public f32 depthBiasSlopeScale { get => self.dBiasSlope; }
+	@inline @realtime public f32 depthBiasClamp { get => self.dBiasClamp; }
+}
+
+/// Immutable sampler state configuration passed to `IGpuBackend.createSampler`.
+public class SamplerDesc {
+	GpuFilterMode minF;
+	GpuFilterMode magF;
+	GpuFilterMode mipF;
+	GpuAddressMode addrU;
+	GpuAddressMode addrV;
+	GpuAddressMode addrW;
+	i32 aniso;
+	GpuCompareOp? cmpOp;
+	f32 lodMin;
+	f32 lodMax;
+	GpuBorderColor border;
+	string nameLabel;
+
+	public SamplerDesc(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null, string label = "", f32 lodMinClamp = 0.0, f32 lodMaxClamp = DEFAULT_SAMPLER_LOD_MAX, GpuBorderColor borderColor = GpuBorderColor.TransparentBlack) {
+		if (maxAnisotropy < 1 || maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
+			throw InvalidArgumentError("SamplerDesc maxAnisotropy must be in 1..16");
+		}
+		if (!Math.isFinite(f64(lodMinClamp)) || !Math.isFinite(f64(lodMaxClamp)) || lodMinClamp < 0.0 || lodMaxClamp < lodMinClamp) {
+			throw InvalidArgumentError("SamplerDesc lod clamps must be finite with 0 <= lodMinClamp <= lodMaxClamp");
+		}
+		self.minF = minFilter;
+		self.magF = magFilter;
+		self.mipF = mipFilter;
+		self.addrU = addressU;
+		self.addrV = addressV;
+		self.addrW = addressW;
+		self.aniso = maxAnisotropy;
+		self.cmpOp = compareOp;
+		self.lodMin = lodMinClamp;
+		self.lodMax = lodMaxClamp;
+		self.border = borderColor;
+		self.nameLabel = label;
+	}
+
+	@inline @realtime public GpuFilterMode minFilter { get => self.minF; }
+	@inline @realtime public GpuFilterMode magFilter { get => self.magF; }
+	@inline @realtime public GpuFilterMode mipFilter { get => self.mipF; }
+	@inline @realtime public GpuAddressMode addressU { get => self.addrU; }
+	@inline @realtime public GpuAddressMode addressV { get => self.addrV; }
+	@inline @realtime public GpuAddressMode addressW { get => self.addrW; }
+	@inline @realtime @range(min = 1) public i32 maxAnisotropy { get {
+		i32 v = self.aniso;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public GpuCompareOp? compareOp { get => self.cmpOp; }
+	@inline @realtime public f32 lodMinClamp { get => self.lodMin; }
+	@inline @realtime public f32 lodMaxClamp { get => self.lodMax; }
+	@inline @realtime public GpuBorderColor borderColor { get => self.border; }
+	@inline @realtime public string label { get => self.nameLabel; }
+}
+
+/// Configuration descriptor for creating a display-paced `IGpuSwapchain`.
+/// Callers must pass the live display `refreshRateHz` queried at runtime (no hardcoded 60 Hz default).
+public class SwapchainDesc {
+	i32 w;
+	i32 h;
+	i64 hz;
+	GpuFormat fmt;
+	i32 count;
+	GpuPresentMode mode;
+	GpuColorSpace space;
+	bool fbOnly;
+	bool opaqueLayer;
+	string nameLabel;
+
+	public SwapchainDesc(i32 width, i32 height, i64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
+		if (width <= 0 || height <= 0) {
+			throw InvalidArgumentError("SwapchainDesc dimensions must be positive");
+		}
+		if (isDepth(format)) {
+			throw InvalidArgumentError("SwapchainDesc format must be a color format");
+		}
+		if (bufferCount < 2 || bufferCount > 3) {
+			throw InvalidArgumentError("SwapchainDesc bufferCount must be 2 or 3");
+		}
+		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
+			throw InvalidArgumentError("SwapchainDesc refreshRateHz must be in 1..NANOS_PER_SECOND");
+		}
+		self.w = width;
+		self.h = height;
+		self.hz = refreshRateHz;
+		self.fmt = format;
+		self.count = bufferCount;
+		self.mode = presentMode;
+		self.space = colorSpace;
+		self.fbOnly = framebufferOnly;
+		self.opaqueLayer = opaque;
+		self.nameLabel = label;
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get {
+		i32 v = self.w;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 height { get {
+		i32 v = self.h;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i64 refreshRateHz { get {
+		i64 v = self.hz;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public GpuFormat format { get => self.fmt; }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get {
+		i32 v = self.count;
+		return v >= 2 ? v : 2;
+	} }
+	@inline @realtime public GpuPresentMode presentMode { get => self.mode; }
+	@inline @realtime public bool vsync { get => self.mode != GpuPresentMode.Immediate; }
+	@inline @realtime public GpuColorSpace colorSpace { get => self.space; }
+	@inline @realtime public bool framebufferOnly { get => self.fbOnly; }
+	@inline @realtime public bool opaque { get => self.opaqueLayer; }
+	@inline @realtime public string label { get => self.nameLabel; }
+}
+
+/// Preallocated reusable swapchain frame slot returned by `IGpuSwapchain.acquireNextDrawable`
+/// with zero per-frame heap allocations.
+public class SwapchainFrame {
+	i64 fIdx = 0;
+	i32 sIdx;
+	i64 texId;
+	i32 w;
+	i32 h;
+	GpuFormat fmt;
+	i64 acqNs = 0;
+	bool active = false;
+
+	SwapchainFrame(i32 slotIndex, i64 textureId, i32 width, i32 height, GpuFormat format) {
+		self.sIdx = slotIndex;
+		self.texId = textureId;
+		self.w = width;
+		self.h = height;
+		self.fmt = format;
+	}
+
+	@inline @realtime @range(min = 0) public i64 frameIndex { get {
+		i64 v = self.fIdx;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 slotIndex { get {
+		i32 v = self.sIdx;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public i64 textureId { get => self.texId; }
+	@inline @realtime @range(min = 1) public i32 width { get {
+		i32 v = self.w;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 height { get {
+		i32 v = self.h;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public GpuFormat format { get => self.fmt; }
+	@inline @realtime public i64 acquireNs { get => self.acqNs; }
+	@inline @realtime public bool isAcquired { get => self.active; }
+
+	@inline @realtime void beginAcquire(i64 frameIndex, i64 textureId, i32 width, i32 height, i64 acquireNs) {
+		self.fIdx = frameIndex;
+		self.texId = textureId;
+		self.w = width;
+		self.h = height;
+		self.acqNs = acquireNs;
+		self.active = true;
+	}
+
+	@inline @realtime void markPresented() {
+		self.active = false;
+	}
+}
+
+/// Polymorphic display-paced swapchain contract backed by `CAMetalLayer`, Vulkan KHR, DXGI, WebGPU, or software ring.
+public interface IGpuSwapchain {
+	@realtime @range(min = 1) i32 width { get; }
+	@realtime @range(min = 1) i32 height { get; }
+	@realtime GpuFormat format { get; }
+	@realtime @range(min = 1) i64 refreshRateHz { get; }
+	@realtime @range(min = 2) i32 bufferCount { get; }
+	@realtime GpuPresentMode presentMode { get; }
+	@realtime GpuColorSpace colorSpace { get; }
+	@realtime bool isClosed { get; }
+	@realtime FrameStream frameStream { get; }
+
+	/// Acquires the next drawable frame slot without per-frame heap allocations, or `null` if all slots are busy.
+	SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null);
+
+	/// Presents `frame` and records frame-pacing telemetry against `submittedFence`.
+	void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null);
+
+	/// Resizes the swapchain drawable backing store to `(width, height)`.
+	void resize(i32 width, i32 height);
+
+	/// Releases swapchain resources and backing drawables.
+	@closes @noThrow void close();
+}

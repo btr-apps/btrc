@@ -1,0 +1,401 @@
+//! MetalEncoder: command buffer interpreter translating `GpuCommandBuffer` opcodes (`1..32`)
+//! into live Apple Metal render, compute (with 16 sampler slots), and blit encoders.
+
+import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
+import Library.GPU.Formats;
+import Library.GPU.MetalBlit;
+import Library.GPU.MetalQueue;
+import Library.GPU.MetalRender;
+import Library.GPU.MetalTransfer;
+import Library.GPU.PipelineState;
+import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+
+const i64 MTL_ENC_MAX_BUFFER_SLOTS = 31;
+const i64 MTL_ENC_MAX_TEXTURE_SLOTS = 31;
+const i64 MTL_ENC_MAX_SAMPLER_SLOTS = 16;
+const i64 MTL_ENC_BUFFER_OFFSET_ALIGN_MASK = 3;
+
+/// Preallocated reusable compute bind slot table (zero per-pass allocations).
+class MetalBindSlots {
+	MemoryRange<i64> bufIds;
+	MemoryRange<i64> bufOffsets;
+	Vector<MemoryRange<u8>?> pushBytes;
+	MemoryRange<i64> texIds;
+	MemoryRange<i64> sampIds;
+
+	MetalBindSlots() {
+		MemoryRange<i64> bIds = MemoryRange.allocate<i64>(MTL_ENC_MAX_BUFFER_SLOTS);
+		MemoryRange<i64> bOffs = MemoryRange.allocate<i64>(MTL_ENC_MAX_BUFFER_SLOTS);
+		Vector<MemoryRange<u8>?> pushes = Vector<MemoryRange<u8>?>(MTL_ENC_MAX_BUFFER_SLOTS);
+		for (i64 i = 0; i < MTL_ENC_MAX_BUFFER_SLOTS; i += 1) {
+			pushes.push(null);
+		}
+		MemoryRange<i64> tIds = MemoryRange.allocate<i64>(MTL_ENC_MAX_TEXTURE_SLOTS);
+		MemoryRange<i64> sIds = MemoryRange.allocate<i64>(MTL_ENC_MAX_SAMPLER_SLOTS);
+		bIds.fill(0);
+		bOffs.fill(0);
+		tIds.fill(0);
+		sIds.fill(0);
+		self.bufIds = bIds;
+		self.bufOffsets = bOffs;
+		self.pushBytes = pushes;
+		self.texIds = tIds;
+		self.sampIds = sIds;
+	}
+
+	@noThrow void clear() {
+		self.bufIds.fill(0);
+		self.bufOffsets.fill(0);
+		try {
+			for (i64 i = 0; i < MTL_ENC_MAX_BUFFER_SLOTS; i += 1) {
+				self.pushBytes[i] = null;
+			}
+		} catch (IError ignored) {}
+		self.texIds.fill(0);
+		self.sampIds.fill(0);
+	}
+}
+
+/// Encodes a live Metal compute dispatch including buffers, push constants, textures, and 16 sampler slots.
+void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots, Map<i64, MetalBufferEntry> buffers, Map<i64, MetalTextureEntry> textures, Map<i64, MetalSamplerEntry> samplers, MetalComputePipelineEntry pipe, bool overflowBufSlot, bool overflowTexSlot, bool overflowSampSlot, i32 groupsX, i32 groupsY, i32 groupsZ, MetalCommandBatch batch) {
+	u64 maxTg = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
+	if (MetalInvocationBridge.threadgroupExceedsLimit(pipe.workgroupX, pipe.workgroupY, pipe.workgroupZ, maxTg)) {
+		throw InvalidArgumentError("compute pipeline workgroup size exceeds pipeline maxTotalThreadsPerThreadgroup");
+	}
+	if (overflowBufSlot) {
+		throw InvalidArgumentError("compute dispatch buffer bind slot exceeds Metal 31-slot argument limit");
+	}
+	if (overflowTexSlot) {
+		throw InvalidArgumentError("compute dispatch texture bind slot exceeds Metal 31-slot argument limit");
+	}
+	if (overflowSampSlot) {
+		throw InvalidArgumentError("compute dispatch sampler bind slot exceeds Metal 16-slot argument limit");
+	}
+	MtlObject enc = batch.computeEncoder();
+	MTLComputeCommandEncoder_setComputePipelineState(enc, pipe.pso);
+	for (i64 slot = 0; slot < MTL_ENC_MAX_BUFFER_SLOTS; slot += 1) {
+		u32 bit = u32(1) << u32(slot);
+		MemoryRange<u8>? pushData = slots.pushBytes[slot];
+		if (pushData != null) {
+			MTLComputeCommandEncoder_setBytes_length_atIndex(enc, pushData, u64(slot));
+			batch.everBoundBufMask |= bit;
+		} else {
+			i64 bid = slots.bufIds[slot];
+			if (bid != 0) {
+				MetalBufferEntry? buf = buffers[bid];
+				if (buf != null) {
+					MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buf.buffer, u64(slots.bufOffsets[slot]), u64(slot));
+					batch.everBoundBufMask |= bit;
+				}
+			} else if ((batch.everBoundBufMask & bit) != 0) {
+				MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, null, 0, u64(slot));
+				batch.everBoundBufMask &= ~bit;
+			}
+		}
+	}
+	for (i64 slot = 0; slot < MTL_ENC_MAX_TEXTURE_SLOTS; slot += 1) {
+		u32 bit = u32(1) << u32(slot);
+		i64 tid = slots.texIds[slot];
+		if (tid != 0) {
+			MetalTextureEntry? tex = textures[tid];
+			if (tex != null) {
+				MTLComputeCommandEncoder_setTexture_atIndex(enc, tex.requireTexture("compute dispatch"), u64(slot));
+				batch.everBoundTexMask |= bit;
+			}
+		} else if ((batch.everBoundTexMask & bit) != 0) {
+			MTLComputeCommandEncoder_setTexture_atIndex(enc, null, u64(slot));
+			batch.everBoundTexMask &= ~bit;
+		}
+	}
+	for (i64 slot = 0; slot < MTL_ENC_MAX_SAMPLER_SLOTS; slot += 1) {
+		u32 bit = u32(1) << u32(slot);
+		i64 sid = slots.sampIds[slot];
+		if (sid != 0) {
+			MetalSamplerEntry? samp = samplers[sid];
+			if (samp != null) {
+				MTLComputeCommandEncoder_setSamplerState_atIndex(enc, samp.state, u64(slot));
+				batch.everBoundSampMask |= bit;
+			}
+		} else if ((batch.everBoundSampMask & bit) != 0) {
+			MTLComputeCommandEncoder_setSamplerState_atIndex(enc, null, u64(slot));
+			batch.everBoundSampMask &= ~bit;
+		}
+	}
+	bridge.invokeDispatchThreadgroups(enc, u64(groupsX), u64(groupsY), u64(groupsZ), u64(pipe.workgroupX), u64(pipe.workgroupY), u64(pipe.workgroupZ));
+	batch.recordPendingDispatch();
+}
+
+/// Encodes all commands in `cmdBuf` onto `batch`, returning `(extraSyncCmdBufs, barriersExecuted)`.
+(i64, i64) encodeMetalCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, MetalCommandBatch batch, MtlObject dev, MtlObject queue, MetalQueueTracker tracker, MetalInvocationBridge bridge, MetalRenderPassState rState, MetalBindSlots slots, Map<i64, MetalBufferEntry> buffers, Map<i64, MetalTextureEntry> textures, Map<i64, MetalSamplerEntry> samplers, Map<i64, MetalRenderPipelineEntry> renderPipelines, Map<i64, MetalComputePipelineEntry> computePipelines) {
+	rState.reset();
+	slots.clear();
+	i64? activeComputePipeline = null;
+	bool overflowBufSlot = false;
+	bool overflowTexSlot = false;
+	bool overflowSampSlot = false;
+	i64 extraCmds = 0;
+	i64 barriers = 0;
+	try {
+		for cmd in cmdBuf {
+			switch (cmd) {
+				case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, cr, cg, cb, ca):
+					slots.clear();
+					rState.beginSingleTargetPass(batch, bridge, textures, targetId, loadOp, storeOp, cr, cg, cb, ca, 0, GpuLoadOp.Load, GpuStoreOp.Store, 1.0);
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, cr, cg, cb, ca, depthId, dLoadOp, dStoreOp, cDepth):
+					slots.clear();
+					rState.beginSingleTargetPass(batch, bridge, textures, targetId, loadOp, storeOp, cr, cg, cb, ca, depthId, dLoadOp, dStoreOp, cDepth);
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.BeginRenderPassDesc(descIdx):
+					slots.clear();
+					rState.beginPassDesc(batch, bridge, textures, cmdBuf.passDescAt(descIdx));
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.EndRenderPass:
+					rState.endPass(batch);
+					slots.clear();
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.BeginComputePass:
+					batch.endActiveEncoder();
+					activeComputePipeline = null;
+					slots.clear();
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.EndComputePass:
+					batch.endActiveEncoder();
+					activeComputePipeline = null;
+					slots.clear();
+					overflowBufSlot = false;
+					overflowTexSlot = false;
+					overflowSampSlot = false;
+				case GpuCommand.SetRenderPipeline(pid):
+					rState.setPipeline(renderPipelines[pid]);
+				case GpuCommand.SetComputePipeline(pid):
+					if (!computePipelines.has(pid)) {
+						throw StateError("unknown or closed compute pipeline");
+					}
+					activeComputePipeline = pid;
+				case GpuCommand.SetBindGroup(gi, rid):
+					if (gi < 0 || gi >= maxBindGroups) {
+						throw IndexError(i64(gi), i64(maxBindGroups));
+					}
+					MetalBufferEntry? buf = buffers[rid];
+					if (buf != null) {
+						if (rState.isActive) {
+							rState.bindBuffer(gi, buf, 0);
+						} else if (gi >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
+							overflowBufSlot = true;
+						} else {
+							slots.pushBytes[i64(gi)] = null;
+							slots.bufIds[i64(gi)] = rid;
+							slots.bufOffsets[i64(gi)] = 0;
+						}
+					} else {
+						MetalTextureEntry? tex = textures[rid];
+						if (tex != null) {
+							if (rState.isActive) {
+								rState.bindTexture(gi, tex, i32(MTL_ENC_MAX_TEXTURE_SLOTS));
+							} else if (gi >= i32(MTL_ENC_MAX_TEXTURE_SLOTS)) {
+								overflowTexSlot = true;
+							} else {
+								slots.texIds[i64(gi)] = rid;
+							}
+						} else {
+							MetalSamplerEntry? samp = samplers[rid];
+							if (samp == null) {
+								throw StateError("SetBindGroup references unknown or closed resource");
+							}
+							if (rState.isActive) {
+								rState.bindSampler(gi, samp, i32(MTL_ENC_MAX_SAMPLER_SLOTS));
+							} else if (gi >= i32(MTL_ENC_MAX_SAMPLER_SLOTS)) {
+								overflowSampSlot = true;
+							} else {
+								slots.sampIds[i64(gi)] = rid;
+							}
+						}
+					}
+				case GpuCommand.BindBuffer(sl, bid, off):
+					if (sl < 0 || sl >= maxBindGroups) {
+						throw IndexError(i64(sl), i64(maxBindGroups));
+					}
+					if ((off & MTL_ENC_BUFFER_OFFSET_ALIGN_MASK) != 0) {
+						throw InvalidArgumentError("BindBuffer offset must be a multiple of 4 bytes");
+					}
+					MetalBufferEntry? buf = buffers[bid];
+					if (buf == null) {
+						throw StateError("BindBuffer references unknown or closed buffer");
+					}
+					if (off < 0 || off >= buf.byteLength) {
+						throw IndexError(off, buf.byteLength);
+					}
+					if (rState.isActive) {
+						rState.bindBuffer(sl, buf, off);
+					} else if (sl >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
+						overflowBufSlot = true;
+					} else {
+						slots.pushBytes[i64(sl)] = null;
+						slots.bufIds[i64(sl)] = bid;
+						slots.bufOffsets[i64(sl)] = off;
+					}
+				case GpuCommand.SetPushConstants(sl, sm, dataIdx):
+					if (sl < 0 || sl >= maxBindGroups) {
+						throw IndexError(i64(sl), i64(maxBindGroups));
+					}
+					MemoryRange<u8> payload = cmdBuf.pushPayloadAt(dataIdx);
+					if (rState.isActive) {
+						rState.setPushConstants(sl, sm, payload);
+					} else if ((sm & SHADER_STAGE_COMPUTE) != 0) {
+						if (sl >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
+							overflowBufSlot = true;
+						} else {
+							slots.pushBytes[i64(sl)] = payload;
+							slots.bufIds[i64(sl)] = 0;
+						}
+					}
+				case GpuCommand.BindTexture(sl, tid):
+					if (sl < 0 || sl >= maxBindGroups) {
+						throw IndexError(i64(sl), i64(maxBindGroups));
+					}
+					MetalTextureEntry? tex = textures[tid];
+					if (tex == null) {
+						throw StateError("BindTexture references unknown or closed texture");
+					}
+					if (rState.isActive) {
+						rState.bindTexture(sl, tex, i32(MTL_ENC_MAX_TEXTURE_SLOTS));
+					} else if (sl >= i32(MTL_ENC_MAX_TEXTURE_SLOTS)) {
+						overflowTexSlot = true;
+					} else {
+						slots.texIds[i64(sl)] = tid;
+					}
+				case GpuCommand.BindSampler(sl, sid):
+					if (sl < 0 || sl >= maxBindGroups) {
+						throw IndexError(i64(sl), i64(maxBindGroups));
+					}
+					MetalSamplerEntry? samp = samplers[sid];
+					if (samp == null) {
+						throw StateError("BindSampler references unknown or closed sampler");
+					}
+					if (rState.isActive) {
+						rState.bindSampler(sl, samp, i32(MTL_ENC_MAX_SAMPLER_SLOTS));
+					} else if (sl >= i32(MTL_ENC_MAX_SAMPLER_SLOTS)) {
+						overflowSampSlot = true;
+					} else {
+						slots.sampIds[i64(sl)] = sid;
+					}
+				case GpuCommand.SetVertexBuffer(sl, bid, off):
+					if (sl < 0 || sl >= maxVertexBuffers || sl >= MAX_VERTEX_BUFFER_SLOTS) {
+						throw IndexError(i64(sl), i64(maxVertexBuffers));
+					}
+					MetalBufferEntry? vb = buffers[bid];
+					if (vb == null) {
+						throw StateError("SetVertexBuffer references unknown or closed buffer");
+					}
+					if (off < 0 || off >= vb.byteLength) {
+						throw IndexError(off, vb.byteLength);
+					}
+					rState.setVertexBuffer(sl, vb, off);
+				case GpuCommand.SetIndexBuffer(bid, off, i32Flag):
+					MetalBufferEntry? ib = buffers[bid];
+					if (ib == null) {
+						throw StateError("SetIndexBuffer references unknown or closed buffer");
+					}
+					if (off < 0 || off >= ib.byteLength) {
+						throw IndexError(off, ib.byteLength);
+					}
+					rState.setIndexBuffer(ib, off, i32Flag);
+				case GpuCommand.SetViewport(vx, vy, vw, vh, mn, mx):
+					rState.setViewport(bridge, vx, vy, vw, vh, mn, mx);
+				case GpuCommand.SetScissor(sx, sy, sw, sh):
+					rState.setScissor(bridge, sx, sy, sw, sh);
+				case GpuCommand.SetBlendColor(r, g, b, a):
+					rState.setBlendColor(r, g, b, a);
+				case GpuCommand.SetStencilReference(fr, br):
+					rState.setStencilReference(fr, br);
+				case GpuCommand.SetDepthBias(bias, ss, cl):
+					rState.setDepthBias(bias, ss, cl);
+				case GpuCommand.Draw(vc, ic, fv, fi):
+					rState.draw(vc, ic, fv, fi, batch);
+				case GpuCommand.DrawIndexed(ic, inst, fi, bv, finst):
+					rState.drawIndexed(ic, inst, fi, bv, finst, batch);
+				case GpuCommand.Dispatch(gx, gy, gz):
+					if (activeComputePipeline == null) {
+						throw StateError("Dispatch requires a bound compute pipeline");
+					}
+					MetalComputePipelineEntry? pipe = computePipelines[activeComputePipeline];
+					if (pipe == null) {
+						throw StateError("unknown or closed compute pipeline");
+					}
+					execMetalComputeDispatch(bridge, slots, buffers, textures, samplers, pipe, overflowBufSlot, overflowTexSlot, overflowSampSlot, gx, gy, gz, batch);
+				case GpuCommand.CopyBufferToBuffer(sb, so, db, doff, cnt):
+					execMetalCopyBufToBuf(tracker, buffers, sb, so, db, doff, cnt, batch);
+				case GpuCommand.CopyBufferToTexture(sb, so, srp, dt, mip, dx, dy, w, h):
+					extraCmds += execMetalCopyTexRegion(bridge, dev, queue, tracker, buffers, textures, true, sb, so, srp, dt, mip, 0, dx, dy, w, h, batch);
+				case GpuCommand.CopyBufferToTextureLayer(sb, so, srp, dt, mip, lay, dx, dy, w, h):
+					extraCmds += execMetalCopyTexRegion(bridge, dev, queue, tracker, buffers, textures, true, sb, so, srp, dt, mip, lay, dx, dy, w, h, batch);
+				case GpuCommand.CopyTextureToBuffer(st, mip, sx, sy, w, h, db, doff, drp):
+					extraCmds += execMetalCopyTexRegion(bridge, dev, queue, tracker, buffers, textures, false, db, doff, drp, st, mip, 0, sx, sy, w, h, batch);
+				case GpuCommand.CopyTextureToBufferLayer(st, mip, lay, sx, sy, w, h, db, doff, drp):
+					extraCmds += execMetalCopyTexRegion(bridge, dev, queue, tracker, buffers, textures, false, db, doff, drp, st, mip, lay, sx, sy, w, h, batch);
+				case GpuCommand.CopyTextureToTexture(st, sm, sl, sx, sy, dt, dm, dl, dx, dy, w, h):
+					execMetalCopyTexToTex(bridge, textures, st, sm, sl, sx, sy, dt, dm, dl, dx, dy, w, h, batch);
+				case GpuCommand.GenerateMipmaps(tid):
+					MetalTextureEntry? td = textures[tid];
+					if (td == null) {
+						throw StateError("GenerateMipmaps references unknown or closed texture");
+					}
+					if (td.sampleCount > 1) {
+						throw InvalidArgumentError("GenerateMipmaps does not support multisampled textures");
+					}
+					if (isDepth(td.format)) {
+						throw InvalidArgumentError("GenerateMipmaps does not support depth formats");
+					}
+					if (isInteger(td.format)) {
+						throw InvalidArgumentError("GenerateMipmaps does not support integer formats");
+					}
+					if (td.dimension == GpuTextureDimension.D1) {
+						throw InvalidArgumentError("GenerateMipmaps does not support 1D textures");
+					}
+					if (td.mipLevels > 1) {
+						MTLBlitCommandEncoder_generateMipmapsForTexture(batch.blitEncoder(), td.requireTexture("GenerateMipmaps"));
+						batch.recordPendingCopy();
+					} else {
+						batch.recordCompletedCopy();
+					}
+				case GpuCommand.TextureBarrier(tid, beforeState, afterState):
+					MetalTextureEntry? td = textures[tid];
+					if (td == null) {
+						throw StateError("TextureBarrier references unknown or closed texture");
+					}
+					if (beforeState != GpuResourceState.Undefined && td.state != beforeState) {
+						throw StateError("TextureBarrier beforeState does not match tracked texture state");
+					}
+					td.state = afterState;
+					barriers += 1;
+				case GpuCommand.BufferBarrier(bid, beforeState, afterState):
+					MetalBufferEntry? bd = buffers[bid];
+					if (bd == null) {
+						throw StateError("BufferBarrier references unknown or closed buffer");
+					}
+					if (beforeState != GpuResourceState.Undefined && bd.state != beforeState) {
+						throw StateError("BufferBarrier beforeState does not match tracked buffer state");
+					}
+					bd.state = afterState;
+					barriers += 1;
+			}
+		}
+	} finally {
+		rState.reset();
+		slots.clear();
+	}
+	return (extraCmds, barriers);
+}

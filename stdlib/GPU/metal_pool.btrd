@@ -12,8 +12,11 @@ syntax ignored;
 @syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
 syntax bare_ignored;
 
-@map(pattern = "^Class$", name = "PoolClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+@map(pattern = "^Class$", name = "PoolClass", ownership = "borrowed", rawType = "Address<u8>", cType = "id", abiType = "Class", unify = "true")
 handle pool_objc_class;
+
+@map(pattern = "^NSObject\\s*\\*$", name = "PoolClass", ownership = "borrowed", rawType = "Address<u8>", cType = "id", unify = "true")
+handle pool_objc_nsobj;
 
 @map(pattern = "^id$", name = "PoolRef", ownership = "borrowed", rawType = "Address<u8>", cType = "id", unify = "true")
 handle pool_ref_id;

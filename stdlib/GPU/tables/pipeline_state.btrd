@@ -26,7 +26,7 @@ schema webgpu_state;
 	types = "order:num, compute:flag, graphics:flag, readback:flag")
 schema backend_profile;
 
-// 11 pipeline and resource-barrier state enums.
+// 19 pipeline, vertex, sampler, texture, swapchain, and resource-barrier state enums.
 @row("state_enum", order = 1, fn_suffix = "BlendFactor", doc = "Color and alpha blend factors.") row GpuBlendFactor;
 @row("state_enum", order = 2, fn_suffix = "BlendOp", doc = "Blend arithmetic operations.") row GpuBlendOp;
 @row("state_enum", order = 3, fn_suffix = "CompareOp", doc = "Depth, stencil, and sampler comparison operators.") row GpuCompareOp;
@@ -38,6 +38,14 @@ schema backend_profile;
 @row("state_enum", order = 9, fn_suffix = "AddressMode", doc = "Texture coordinate wrap and clamp modes.") row GpuAddressMode;
 @row("state_enum", order = 10, fn_suffix = "ShaderStage", doc = "Programmable GPU shader pipeline stages.") row GpuShaderStage;
 @row("state_enum", order = 11, fn_suffix = "ResourceState", doc = "Resource synchronization states tracked across GPU barriers.") row GpuResourceState;
+@row("state_enum", order = 12, fn_suffix = "VertexFormat", doc = "Canonical cross-backend vertex input attribute formats.") row VertexFormat;
+@row("state_enum", order = 13, fn_suffix = "VertexStepFunction", doc = "Vertex buffer fetch step frequency (per-vertex or per-instance).") row VertexStepMode;
+@row("state_enum", order = 14, fn_suffix = "FrontFaceWinding", doc = "Front-facing triangle winding order in screen space.") row FrontFaceWinding;
+@row("state_enum", order = 15, fn_suffix = "StencilOp", doc = "Stencil buffer update operations on stencil/depth test outcomes.") row GpuStencilOp;
+@row("state_enum", order = 16, fn_suffix = "BorderColor", doc = "Sampler border color used with ClampToBorder address mode.") row GpuBorderColor;
+@row("state_enum", order = 17, fn_suffix = "TextureDimension", doc = "GPU texture dimensionality and view topology.") row GpuTextureDimension;
+@row("state_enum", order = 18, fn_suffix = "PresentMode", doc = "Swapchain presentation synchronization mode.") row GpuPresentMode;
+@row("state_enum", order = 19, fn_suffix = "ColorSpace", doc = "Swapchain display color space and HDR/EDR transfer encoding.") row GpuColorSpace;
 
 // GpuBlendFactor variants.
 @row("state_val", parent = "GpuBlendFactor", code = 0) row Zero;
@@ -296,22 +304,27 @@ schema backend_profile;
 @row("state_val", parent = "GpuAddressMode", code = 0) row ClampToEdge;
 @row("state_val", parent = "GpuAddressMode", code = 1) row Repeat;
 @row("state_val", parent = "GpuAddressMode", code = 2) row MirrorRepeat;
+@row("state_val", parent = "GpuAddressMode", code = 3) row ClampToBorder;
 
 @row("metal_state", parent = "GpuAddressMode", val = 0) row ClampToEdge;
 @row("metal_state", parent = "GpuAddressMode", val = 2) row Repeat;
 @row("metal_state", parent = "GpuAddressMode", val = 3) row MirrorRepeat;
+@row("metal_state", parent = "GpuAddressMode", val = 5) row ClampToBorder;
 
 @row("vulkan_state", parent = "GpuAddressMode", val = 2) row ClampToEdge;
 @row("vulkan_state", parent = "GpuAddressMode", val = 0) row Repeat;
 @row("vulkan_state", parent = "GpuAddressMode", val = 1) row MirrorRepeat;
+@row("vulkan_state", parent = "GpuAddressMode", val = 3) row ClampToBorder;
 
 @row("d3d12_state", parent = "GpuAddressMode", val = 3) row ClampToEdge;
 @row("d3d12_state", parent = "GpuAddressMode", val = 1) row Repeat;
 @row("d3d12_state", parent = "GpuAddressMode", val = 2) row MirrorRepeat;
+@row("d3d12_state", parent = "GpuAddressMode", val = 4) row ClampToBorder;
 
 @row("webgpu_state", parent = "GpuAddressMode", label = "clamp-to-edge") row ClampToEdge;
 @row("webgpu_state", parent = "GpuAddressMode", label = "repeat") row Repeat;
 @row("webgpu_state", parent = "GpuAddressMode", label = "mirror-repeat") row MirrorRepeat;
+@row("webgpu_state", parent = "GpuAddressMode", label = "clamp-to-border") row ClampToBorder;
 
 // GpuShaderStage variants.
 @row("state_val", parent = "GpuShaderStage", code = 0) row Vertex;
@@ -382,3 +395,257 @@ schema backend_profile;
 @row("webgpu_state", parent = "GpuResourceState", label = "shader-write") row ShaderWrite;
 @row("webgpu_state", parent = "GpuResourceState", label = "render-target") row RenderTarget;
 @row("webgpu_state", parent = "GpuResourceState", label = "present") row Present;
+
+// VertexFormat variants (19 formats including packed normalized vertices).
+@row("state_val", parent = "VertexFormat", code = 0) row Float;
+@row("state_val", parent = "VertexFormat", code = 1) row Float2;
+@row("state_val", parent = "VertexFormat", code = 2) row Float3;
+@row("state_val", parent = "VertexFormat", code = 3) row Float4;
+@row("state_val", parent = "VertexFormat", code = 4) row Int;
+@row("state_val", parent = "VertexFormat", code = 5) row Int2;
+@row("state_val", parent = "VertexFormat", code = 6) row Int3;
+@row("state_val", parent = "VertexFormat", code = 7) row Int4;
+@row("state_val", parent = "VertexFormat", code = 8) row Uint;
+@row("state_val", parent = "VertexFormat", code = 9) row Uint2;
+@row("state_val", parent = "VertexFormat", code = 10) row Uint3;
+@row("state_val", parent = "VertexFormat", code = 11) row Uint4;
+@row("state_val", parent = "VertexFormat", code = 12) row Uchar4Unorm;
+@row("state_val", parent = "VertexFormat", code = 13) row Half2;
+@row("state_val", parent = "VertexFormat", code = 14) row Half4;
+@row("state_val", parent = "VertexFormat", code = 15) row Ushort2Unorm;
+@row("state_val", parent = "VertexFormat", code = 16) row Ushort4Unorm;
+@row("state_val", parent = "VertexFormat", code = 17) row Snorm8x4;
+@row("state_val", parent = "VertexFormat", code = 18) row Unorm10_10_10_2;
+
+@row("metal_state", parent = "VertexFormat", val = 28) row Float;
+@row("metal_state", parent = "VertexFormat", val = 29) row Float2;
+@row("metal_state", parent = "VertexFormat", val = 30) row Float3;
+@row("metal_state", parent = "VertexFormat", val = 31) row Float4;
+@row("metal_state", parent = "VertexFormat", val = 32) row Int;
+@row("metal_state", parent = "VertexFormat", val = 33) row Int2;
+@row("metal_state", parent = "VertexFormat", val = 34) row Int3;
+@row("metal_state", parent = "VertexFormat", val = 35) row Int4;
+@row("metal_state", parent = "VertexFormat", val = 36) row Uint;
+@row("metal_state", parent = "VertexFormat", val = 37) row Uint2;
+@row("metal_state", parent = "VertexFormat", val = 38) row Uint3;
+@row("metal_state", parent = "VertexFormat", val = 39) row Uint4;
+@row("metal_state", parent = "VertexFormat", val = 9) row Uchar4Unorm;
+@row("metal_state", parent = "VertexFormat", val = 25) row Half2;
+@row("metal_state", parent = "VertexFormat", val = 27) row Half4;
+@row("metal_state", parent = "VertexFormat", val = 19) row Ushort2Unorm;
+@row("metal_state", parent = "VertexFormat", val = 21) row Ushort4Unorm;
+@row("metal_state", parent = "VertexFormat", val = 12) row Snorm8x4;
+@row("metal_state", parent = "VertexFormat", val = 41) row Unorm10_10_10_2;
+
+@row("vulkan_state", parent = "VertexFormat", val = 100) row Float;
+@row("vulkan_state", parent = "VertexFormat", val = 103) row Float2;
+@row("vulkan_state", parent = "VertexFormat", val = 106) row Float3;
+@row("vulkan_state", parent = "VertexFormat", val = 109) row Float4;
+@row("vulkan_state", parent = "VertexFormat", val = 99) row Int;
+@row("vulkan_state", parent = "VertexFormat", val = 102) row Int2;
+@row("vulkan_state", parent = "VertexFormat", val = 105) row Int3;
+@row("vulkan_state", parent = "VertexFormat", val = 108) row Int4;
+@row("vulkan_state", parent = "VertexFormat", val = 98) row Uint;
+@row("vulkan_state", parent = "VertexFormat", val = 101) row Uint2;
+@row("vulkan_state", parent = "VertexFormat", val = 104) row Uint3;
+@row("vulkan_state", parent = "VertexFormat", val = 107) row Uint4;
+@row("vulkan_state", parent = "VertexFormat", val = 37) row Uchar4Unorm;
+@row("vulkan_state", parent = "VertexFormat", val = 83) row Half2;
+@row("vulkan_state", parent = "VertexFormat", val = 97) row Half4;
+@row("vulkan_state", parent = "VertexFormat", val = 77) row Ushort2Unorm;
+@row("vulkan_state", parent = "VertexFormat", val = 91) row Ushort4Unorm;
+@row("vulkan_state", parent = "VertexFormat", val = 38) row Snorm8x4;
+@row("vulkan_state", parent = "VertexFormat", val = 64) row Unorm10_10_10_2;
+
+@row("d3d12_state", parent = "VertexFormat", val = 41) row Float;
+@row("d3d12_state", parent = "VertexFormat", val = 16) row Float2;
+@row("d3d12_state", parent = "VertexFormat", val = 6) row Float3;
+@row("d3d12_state", parent = "VertexFormat", val = 2) row Float4;
+@row("d3d12_state", parent = "VertexFormat", val = 43) row Int;
+@row("d3d12_state", parent = "VertexFormat", val = 18) row Int2;
+@row("d3d12_state", parent = "VertexFormat", val = 8) row Int3;
+@row("d3d12_state", parent = "VertexFormat", val = 4) row Int4;
+@row("d3d12_state", parent = "VertexFormat", val = 42) row Uint;
+@row("d3d12_state", parent = "VertexFormat", val = 17) row Uint2;
+@row("d3d12_state", parent = "VertexFormat", val = 7) row Uint3;
+@row("d3d12_state", parent = "VertexFormat", val = 3) row Uint4;
+@row("d3d12_state", parent = "VertexFormat", val = 28) row Uchar4Unorm;
+@row("d3d12_state", parent = "VertexFormat", val = 34) row Half2;
+@row("d3d12_state", parent = "VertexFormat", val = 10) row Half4;
+@row("d3d12_state", parent = "VertexFormat", val = 35) row Ushort2Unorm;
+@row("d3d12_state", parent = "VertexFormat", val = 11) row Ushort4Unorm;
+@row("d3d12_state", parent = "VertexFormat", val = 31) row Snorm8x4;
+@row("d3d12_state", parent = "VertexFormat", val = 24) row Unorm10_10_10_2;
+
+@row("webgpu_state", parent = "VertexFormat", label = "float32") row Float;
+@row("webgpu_state", parent = "VertexFormat", label = "float32x2") row Float2;
+@row("webgpu_state", parent = "VertexFormat", label = "float32x3") row Float3;
+@row("webgpu_state", parent = "VertexFormat", label = "float32x4") row Float4;
+@row("webgpu_state", parent = "VertexFormat", label = "sint32") row Int;
+@row("webgpu_state", parent = "VertexFormat", label = "sint32x2") row Int2;
+@row("webgpu_state", parent = "VertexFormat", label = "sint32x3") row Int3;
+@row("webgpu_state", parent = "VertexFormat", label = "sint32x4") row Int4;
+@row("webgpu_state", parent = "VertexFormat", label = "uint32") row Uint;
+@row("webgpu_state", parent = "VertexFormat", label = "uint32x2") row Uint2;
+@row("webgpu_state", parent = "VertexFormat", label = "uint32x3") row Uint3;
+@row("webgpu_state", parent = "VertexFormat", label = "uint32x4") row Uint4;
+@row("webgpu_state", parent = "VertexFormat", label = "unorm8x4") row Uchar4Unorm;
+@row("webgpu_state", parent = "VertexFormat", label = "float16x2") row Half2;
+@row("webgpu_state", parent = "VertexFormat", label = "float16x4") row Half4;
+@row("webgpu_state", parent = "VertexFormat", label = "unorm16x2") row Ushort2Unorm;
+@row("webgpu_state", parent = "VertexFormat", label = "unorm16x4") row Ushort4Unorm;
+@row("webgpu_state", parent = "VertexFormat", label = "snorm8x4") row Snorm8x4;
+@row("webgpu_state", parent = "VertexFormat", label = "unorm10-10-10-2") row Unorm10_10_10_2;
+
+// VertexStepMode variants.
+@row("state_val", parent = "VertexStepMode", code = 0) row PerVertex;
+@row("state_val", parent = "VertexStepMode", code = 1) row PerInstance;
+@row("metal_state", parent = "VertexStepMode", val = 1) row PerVertex;
+@row("metal_state", parent = "VertexStepMode", val = 2) row PerInstance;
+@row("vulkan_state", parent = "VertexStepMode", val = 0) row PerVertex;
+@row("vulkan_state", parent = "VertexStepMode", val = 1) row PerInstance;
+@row("d3d12_state", parent = "VertexStepMode", val = 0) row PerVertex;
+@row("d3d12_state", parent = "VertexStepMode", val = 1) row PerInstance;
+@row("webgpu_state", parent = "VertexStepMode", label = "vertex") row PerVertex;
+@row("webgpu_state", parent = "VertexStepMode", label = "instance") row PerInstance;
+
+// FrontFaceWinding variants (Metal MTLWinding: Clockwise=0, CounterClockwise=1).
+@row("state_val", parent = "FrontFaceWinding", code = 0) row CounterClockwise;
+@row("state_val", parent = "FrontFaceWinding", code = 1) row Clockwise;
+@row("metal_state", parent = "FrontFaceWinding", val = 1) row CounterClockwise;
+@row("metal_state", parent = "FrontFaceWinding", val = 0) row Clockwise;
+@row("vulkan_state", parent = "FrontFaceWinding", val = 0) row CounterClockwise;
+@row("vulkan_state", parent = "FrontFaceWinding", val = 1) row Clockwise;
+@row("d3d12_state", parent = "FrontFaceWinding", val = 1) row CounterClockwise;
+@row("d3d12_state", parent = "FrontFaceWinding", val = 0) row Clockwise;
+@row("webgpu_state", parent = "FrontFaceWinding", label = "ccw") row CounterClockwise;
+@row("webgpu_state", parent = "FrontFaceWinding", label = "cw") row Clockwise;
+
+// GpuStencilOp variants.
+@row("state_val", parent = "GpuStencilOp", code = 0) row Keep;
+@row("state_val", parent = "GpuStencilOp", code = 1) row Zero;
+@row("state_val", parent = "GpuStencilOp", code = 2) row Replace;
+@row("state_val", parent = "GpuStencilOp", code = 3) row IncrementClamp;
+@row("state_val", parent = "GpuStencilOp", code = 4) row DecrementClamp;
+@row("state_val", parent = "GpuStencilOp", code = 5) row Invert;
+@row("state_val", parent = "GpuStencilOp", code = 6) row IncrementWrap;
+@row("state_val", parent = "GpuStencilOp", code = 7) row DecrementWrap;
+
+@row("metal_state", parent = "GpuStencilOp", val = 0) row Keep;
+@row("metal_state", parent = "GpuStencilOp", val = 1) row Zero;
+@row("metal_state", parent = "GpuStencilOp", val = 2) row Replace;
+@row("metal_state", parent = "GpuStencilOp", val = 3) row IncrementClamp;
+@row("metal_state", parent = "GpuStencilOp", val = 4) row DecrementClamp;
+@row("metal_state", parent = "GpuStencilOp", val = 5) row Invert;
+@row("metal_state", parent = "GpuStencilOp", val = 6) row IncrementWrap;
+@row("metal_state", parent = "GpuStencilOp", val = 7) row DecrementWrap;
+
+@row("vulkan_state", parent = "GpuStencilOp", val = 0) row Keep;
+@row("vulkan_state", parent = "GpuStencilOp", val = 1) row Zero;
+@row("vulkan_state", parent = "GpuStencilOp", val = 2) row Replace;
+@row("vulkan_state", parent = "GpuStencilOp", val = 3) row IncrementClamp;
+@row("vulkan_state", parent = "GpuStencilOp", val = 4) row DecrementClamp;
+@row("vulkan_state", parent = "GpuStencilOp", val = 5) row Invert;
+@row("vulkan_state", parent = "GpuStencilOp", val = 6) row IncrementWrap;
+@row("vulkan_state", parent = "GpuStencilOp", val = 7) row DecrementWrap;
+
+@row("d3d12_state", parent = "GpuStencilOp", val = 1) row Keep;
+@row("d3d12_state", parent = "GpuStencilOp", val = 2) row Zero;
+@row("d3d12_state", parent = "GpuStencilOp", val = 3) row Replace;
+@row("d3d12_state", parent = "GpuStencilOp", val = 4) row IncrementClamp;
+@row("d3d12_state", parent = "GpuStencilOp", val = 5) row DecrementClamp;
+@row("d3d12_state", parent = "GpuStencilOp", val = 6) row Invert;
+@row("d3d12_state", parent = "GpuStencilOp", val = 7) row IncrementWrap;
+@row("d3d12_state", parent = "GpuStencilOp", val = 8) row DecrementWrap;
+
+@row("webgpu_state", parent = "GpuStencilOp", label = "keep") row Keep;
+@row("webgpu_state", parent = "GpuStencilOp", label = "zero") row Zero;
+@row("webgpu_state", parent = "GpuStencilOp", label = "replace") row Replace;
+@row("webgpu_state", parent = "GpuStencilOp", label = "increment-clamp") row IncrementClamp;
+@row("webgpu_state", parent = "GpuStencilOp", label = "decrement-clamp") row DecrementClamp;
+@row("webgpu_state", parent = "GpuStencilOp", label = "invert") row Invert;
+@row("webgpu_state", parent = "GpuStencilOp", label = "increment-wrap") row IncrementWrap;
+@row("webgpu_state", parent = "GpuStencilOp", label = "decrement-wrap") row DecrementWrap;
+
+// GpuBorderColor variants.
+@row("state_val", parent = "GpuBorderColor", code = 0) row TransparentBlack;
+@row("state_val", parent = "GpuBorderColor", code = 1) row OpaqueBlack;
+@row("state_val", parent = "GpuBorderColor", code = 2) row OpaqueWhite;
+@row("metal_state", parent = "GpuBorderColor", val = 0) row TransparentBlack;
+@row("metal_state", parent = "GpuBorderColor", val = 1) row OpaqueBlack;
+@row("metal_state", parent = "GpuBorderColor", val = 2) row OpaqueWhite;
+@row("vulkan_state", parent = "GpuBorderColor", val = 0) row TransparentBlack;
+@row("vulkan_state", parent = "GpuBorderColor", val = 2) row OpaqueBlack;
+@row("vulkan_state", parent = "GpuBorderColor", val = 4) row OpaqueWhite;
+@row("d3d12_state", parent = "GpuBorderColor", val = 0) row TransparentBlack;
+@row("d3d12_state", parent = "GpuBorderColor", val = 1) row OpaqueBlack;
+@row("d3d12_state", parent = "GpuBorderColor", val = 2) row OpaqueWhite;
+@row("webgpu_state", parent = "GpuBorderColor", label = "transparent-black") row TransparentBlack;
+@row("webgpu_state", parent = "GpuBorderColor", label = "opaque-black") row OpaqueBlack;
+@row("webgpu_state", parent = "GpuBorderColor", label = "opaque-white") row OpaqueWhite;
+
+// GpuTextureDimension variants.
+@row("state_val", parent = "GpuTextureDimension", code = 0) row D1;
+@row("state_val", parent = "GpuTextureDimension", code = 1) row D2;
+@row("state_val", parent = "GpuTextureDimension", code = 2) row D2Array;
+@row("state_val", parent = "GpuTextureDimension", code = 3) row D3;
+@row("state_val", parent = "GpuTextureDimension", code = 4) row Cube;
+@row("metal_state", parent = "GpuTextureDimension", val = 0) row D1;
+@row("metal_state", parent = "GpuTextureDimension", val = 2) row D2;
+@row("metal_state", parent = "GpuTextureDimension", val = 3) row D2Array;
+@row("metal_state", parent = "GpuTextureDimension", val = 7) row D3;
+@row("metal_state", parent = "GpuTextureDimension", val = 5) row Cube;
+@row("vulkan_state", parent = "GpuTextureDimension", val = 0) row D1;
+@row("vulkan_state", parent = "GpuTextureDimension", val = 1) row D2;
+@row("vulkan_state", parent = "GpuTextureDimension", val = 5) row D2Array;
+@row("vulkan_state", parent = "GpuTextureDimension", val = 2) row D3;
+@row("vulkan_state", parent = "GpuTextureDimension", val = 3) row Cube;
+@row("d3d12_state", parent = "GpuTextureDimension", val = 2) row D1;
+@row("d3d12_state", parent = "GpuTextureDimension", val = 3) row D2;
+@row("d3d12_state", parent = "GpuTextureDimension", val = 3) row D2Array;
+@row("d3d12_state", parent = "GpuTextureDimension", val = 4) row D3;
+@row("d3d12_state", parent = "GpuTextureDimension", val = 3) row Cube;
+@row("webgpu_state", parent = "GpuTextureDimension", label = "1d") row D1;
+@row("webgpu_state", parent = "GpuTextureDimension", label = "2d") row D2;
+@row("webgpu_state", parent = "GpuTextureDimension", label = "2d-array") row D2Array;
+@row("webgpu_state", parent = "GpuTextureDimension", label = "3d") row D3;
+@row("webgpu_state", parent = "GpuTextureDimension", label = "cube") row Cube;
+
+// GpuPresentMode variants.
+@row("state_val", parent = "GpuPresentMode", code = 0) row Fifo;
+@row("state_val", parent = "GpuPresentMode", code = 1) row Immediate;
+@row("state_val", parent = "GpuPresentMode", code = 2) row Mailbox;
+@row("metal_state", parent = "GpuPresentMode", val = 1) row Fifo;
+@row("metal_state", parent = "GpuPresentMode", val = 0) row Immediate;
+@row("metal_state", parent = "GpuPresentMode", val = 1) row Mailbox;
+@row("vulkan_state", parent = "GpuPresentMode", val = 2) row Fifo;
+@row("vulkan_state", parent = "GpuPresentMode", val = 0) row Immediate;
+@row("vulkan_state", parent = "GpuPresentMode", val = 1) row Mailbox;
+@row("d3d12_state", parent = "GpuPresentMode", val = 1) row Fifo;
+@row("d3d12_state", parent = "GpuPresentMode", val = 0) row Immediate;
+@row("d3d12_state", parent = "GpuPresentMode", val = 0) row Mailbox;
+@row("webgpu_state", parent = "GpuPresentMode", label = "fifo") row Fifo;
+@row("webgpu_state", parent = "GpuPresentMode", label = "immediate") row Immediate;
+@row("webgpu_state", parent = "GpuPresentMode", label = "mailbox") row Mailbox;
+
+// GpuColorSpace variants.
+@row("state_val", parent = "GpuColorSpace", code = 0) row Srgb;
+@row("state_val", parent = "GpuColorSpace", code = 1) row DisplayP3;
+@row("state_val", parent = "GpuColorSpace", code = 2) row Rec2020;
+@row("state_val", parent = "GpuColorSpace", code = 3) row ExtendedLinearFloat16;
+@row("metal_state", parent = "GpuColorSpace", val = 0) row Srgb;
+@row("metal_state", parent = "GpuColorSpace", val = 1) row DisplayP3;
+@row("metal_state", parent = "GpuColorSpace", val = 2) row Rec2020;
+@row("metal_state", parent = "GpuColorSpace", val = 3) row ExtendedLinearFloat16;
+@row("vulkan_state", parent = "GpuColorSpace", val = 0) row Srgb;
+@row("vulkan_state", parent = "GpuColorSpace", val = 1000104001) row DisplayP3;
+@row("vulkan_state", parent = "GpuColorSpace", val = 1000104008) row Rec2020;
+@row("vulkan_state", parent = "GpuColorSpace", val = 1000104002) row ExtendedLinearFloat16;
+@row("d3d12_state", parent = "GpuColorSpace", val = 0) row Srgb;
+@row("d3d12_state", parent = "GpuColorSpace", val = 27) row DisplayP3;
+@row("d3d12_state", parent = "GpuColorSpace", val = 12) row Rec2020;
+@row("d3d12_state", parent = "GpuColorSpace", val = 1) row ExtendedLinearFloat16;
+@row("webgpu_state", parent = "GpuColorSpace", label = "srgb") row Srgb;
+@row("webgpu_state", parent = "GpuColorSpace", label = "display-p3") row DisplayP3;
+@row("webgpu_state", parent = "GpuColorSpace", label = "rec2020") row Rec2020;
+@row("webgpu_state", parent = "GpuColorSpace", label = "extended-linear-srgb") row ExtendedLinearFloat16;

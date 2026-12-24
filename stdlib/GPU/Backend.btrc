@@ -3,10 +3,13 @@
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 
 /// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
-/// `GpuRenderPipeline`, `GpuComputePipeline`, and `GpuQueue`.
+/// `GpuSampler`, `GpuRenderPipeline`, `GpuComputePipeline`, `IGpuSwapchain`, and `GpuQueue`.
 public interface IGpuBackend {
 	/// Target backend family implemented by this instance.
 	@realtime GpuBackendKind kind { get; }
@@ -29,7 +32,7 @@ public interface IGpuBackend {
 	/// Allocates a linear GPU buffer of `byteLength` (backing `alignedByteLength`) and returns its positive ID.
 	i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
 
-	/// Copies `src` bytes into buffer `bufferId` at `dstOffset`.
+	/// Copies `src` bytes asynchronously into shared buffer memory at `dstOffset`; callers must fence-synchronize buffers still read by in-flight submissions.
 	void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src);
 
 	/// Copies `byteCount` bytes from buffer `bufferId` starting at `srcOffset` into `dst[dstOffset .. dstOffset + byteCount)`.
@@ -43,6 +46,9 @@ public interface IGpuBackend {
 
 	/// Allocates a 2D or 2D-array texture with validated mip chain and returns `(textureId, totalBytes)`.
 	(i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label);
+
+	/// Allocates a 1D/2D/2DArray/3D/Cube/MSAA texture from `desc` and returns `(textureId, totalBytes)`.
+	(i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes);
 
 	/// Aligned row pitch in bytes for `mipLevel` of texture `textureId`.
 	i64 textureMipRowPitch(i64 textureId, i32 mipLevel);
@@ -59,20 +65,44 @@ public interface IGpuBackend {
 	/// Current tracked resource barrier state for texture `textureId`, or `null` if unknown/closed.
 	GpuResourceState? textureState(i64 textureId);
 
-	/// Registers a render pipeline and returns its positive ID.
-	i64 createRenderPipeline(string label, GpuFormat colorFormat, string vertexEntry, string pixelEntry);
+	/// Allocates a texture sampler state object and returns its positive ID.
+	i64 createSampler(SamplerDesc desc);
+
+	/// Releases sampler `samplerId` and removes it from backend tracking.
+	@noThrow void destroySampler(i64 samplerId);
+
+	/// Compiles and registers a render pipeline from `desc` and returns its positive ID.
+	i64 createRenderPipeline(RenderPipelineDesc desc);
 
 	/// Releases render pipeline `pipelineId` and removes it from backend tracking.
 	@noThrow void destroyRenderPipeline(i64 pipelineId);
 
-	/// Registers a compute pipeline and returns its positive ID.
+	/// Registers a compute pipeline by entry name and workgroup geometry and returns its positive ID.
 	i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label);
+
+	/// Compiles and registers a compute pipeline from a `ShaderModule` with optional specialization overrides.
+	i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
 
 	/// Releases compute pipeline `pipelineId` and removes it from backend tracking.
 	@noThrow void destroyComputePipeline(i64 pipelineId);
 
-	/// Validates and executes all recorded commands in `cmdBuf`.
-	void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers);
+	/// Creates a display-paced `IGpuSwapchain` bound to optional `nativeSurfaceHandle` (`0` for offscreen/self-managed).
+	IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle);
+
+	/// Validates and executes all recorded commands in `cmdBuf` synchronously or asynchronously under `fenceTicket`.
+	void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0);
+
+	/// Validates and submits `cmdBuf` and presents `frame` on `swapchain` within a single command buffer.
+	void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs);
+
+	/// Non-blocking poll returning the highest timeline fence ticket completed by the device.
+	i64 pollCompletedFence();
+
+	/// Blocks until timeline ticket `ticket` has completed on the device.
+	void waitForFence(i64 ticket);
+
+	/// Blocks until all submitted device work has completed.
+	void waitUntilIdle();
 
 	/// Tears down the backend and frees all tracked resources.
 	@noThrow void closeBackend();

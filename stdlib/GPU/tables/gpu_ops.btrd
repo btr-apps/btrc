@@ -113,3 +113,93 @@ schema op_field;
 @row("op_field", parent = "BufferBarrier", pos = 0, type = "i64") row bufferId;
 @row("op_field", parent = "BufferBarrier", pos = 1, type = "GpuResourceState") row beforeState;
 @row("op_field", parent = "BufferBarrier", pos = 2, type = "GpuResourceState") row afterState;
+
+@row("gpu_op", code = 20, label = "BIND_TEXTURE", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "false") row BindTexture;
+@row("op_field", parent = "BindTexture", pos = 0, type = "i32") row slot;
+@row("op_field", parent = "BindTexture", pos = 1, type = "i64") row textureId;
+
+@row("gpu_op", code = 21, label = "BIND_SAMPLER", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "false") row BindSampler;
+@row("op_field", parent = "BindSampler", pos = 0, type = "i32") row slot;
+@row("op_field", parent = "BindSampler", pos = 1, type = "i64") row samplerId;
+
+@row("gpu_op", code = 22, label = "BEGIN_RENDER_PASS_WITH_DEPTH", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row BeginRenderPassWithDepth;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 0, type = "i64") row colorTargetId;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 1, type = "GpuLoadOp") row loadOp;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 2, type = "GpuStoreOp") row storeOp;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 3, type = "f32") row clearR;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 4, type = "f32") row clearG;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 5, type = "f32") row clearB;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 6, type = "f32") row clearA;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 7, type = "i64") row depthTargetId;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 8, type = "GpuLoadOp") row depthLoadOp;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 9, type = "GpuStoreOp") row depthStoreOp;
+@row("op_field", parent = "BeginRenderPassWithDepth", pos = 10, type = "f32") row clearDepth;
+
+@row("gpu_op", code = 23, label = "BEGIN_RENDER_PASS_DESC", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row BeginRenderPassDesc;
+@row("op_field", parent = "BeginRenderPassDesc", pos = 0, type = "i32") row passDescIndex;
+
+@row("gpu_op", code = 24, label = "BIND_BUFFER", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "false") row BindBuffer;
+@row("op_field", parent = "BindBuffer", pos = 0, type = "i32") row slot;
+@row("op_field", parent = "BindBuffer", pos = 1, type = "i64") row bufferId;
+@row("op_field", parent = "BindBuffer", pos = 2, type = "i64") row offset;
+
+@row("gpu_op", code = 25, label = "SET_PUSH_CONSTANTS", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "false") row SetPushConstants;
+@row("op_field", parent = "SetPushConstants", pos = 0, type = "i32") row slot;
+@row("op_field", parent = "SetPushConstants", pos = 1, type = "u32") row stageMask;
+@row("op_field", parent = "SetPushConstants", pos = 2, type = "i32") row dataIndex;
+
+@row("gpu_op", code = 26, label = "SET_BLEND_COLOR", has_fields = "true", req_render = "true", req_compute = "false", outside_ok = "false") row SetBlendColor;
+@row("op_field", parent = "SetBlendColor", pos = 0, type = "f32") row r;
+@row("op_field", parent = "SetBlendColor", pos = 1, type = "f32") row g;
+@row("op_field", parent = "SetBlendColor", pos = 2, type = "f32") row b;
+@row("op_field", parent = "SetBlendColor", pos = 3, type = "f32") row a;
+
+@row("gpu_op", code = 27, label = "SET_STENCIL_REFERENCE", has_fields = "true", req_render = "true", req_compute = "false", outside_ok = "false") row SetStencilReference;
+@row("op_field", parent = "SetStencilReference", pos = 0, type = "u32") row frontRef;
+@row("op_field", parent = "SetStencilReference", pos = 1, type = "u32") row backRef;
+
+@row("gpu_op", code = 28, label = "SET_DEPTH_BIAS", has_fields = "true", req_render = "true", req_compute = "false", outside_ok = "false") row SetDepthBias;
+@row("op_field", parent = "SetDepthBias", pos = 0, type = "f32") row bias;
+@row("op_field", parent = "SetDepthBias", pos = 1, type = "f32") row slopeScale;
+@row("op_field", parent = "SetDepthBias", pos = 2, type = "f32") row clamp;
+
+@row("gpu_op", code = 29, label = "COPY_BUFFER_TO_TEXTURE_LAYER", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row CopyBufferToTextureLayer;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 0, type = "i64") row srcBufferId;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 1, type = "i64") row srcOffset;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 2, type = "i64") row srcRowPitch;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 3, type = "i64") row dstTextureId;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 4, type = "i32") row mipLevel;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 5, type = "i32") row arrayLayer;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 6, type = "i32") row dstX;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 7, type = "i32") row dstY;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 8, type = "i32") row width;
+@row("op_field", parent = "CopyBufferToTextureLayer", pos = 9, type = "i32") row height;
+
+@row("gpu_op", code = 30, label = "COPY_TEXTURE_TO_BUFFER_LAYER", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row CopyTextureToBufferLayer;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 0, type = "i64") row srcTextureId;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 1, type = "i32") row mipLevel;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 2, type = "i32") row arrayLayer;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 3, type = "i32") row srcX;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 4, type = "i32") row srcY;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 5, type = "i32") row width;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 6, type = "i32") row height;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 7, type = "i64") row dstBufferId;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 8, type = "i64") row dstOffset;
+@row("op_field", parent = "CopyTextureToBufferLayer", pos = 9, type = "i64") row dstRowPitch;
+
+@row("gpu_op", code = 31, label = "COPY_TEXTURE_TO_TEXTURE", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row CopyTextureToTexture;
+@row("op_field", parent = "CopyTextureToTexture", pos = 0, type = "i64") row srcTextureId;
+@row("op_field", parent = "CopyTextureToTexture", pos = 1, type = "i32") row srcMip;
+@row("op_field", parent = "CopyTextureToTexture", pos = 2, type = "i32") row srcLayer;
+@row("op_field", parent = "CopyTextureToTexture", pos = 3, type = "i32") row srcX;
+@row("op_field", parent = "CopyTextureToTexture", pos = 4, type = "i32") row srcY;
+@row("op_field", parent = "CopyTextureToTexture", pos = 5, type = "i64") row dstTextureId;
+@row("op_field", parent = "CopyTextureToTexture", pos = 6, type = "i32") row dstMip;
+@row("op_field", parent = "CopyTextureToTexture", pos = 7, type = "i32") row dstLayer;
+@row("op_field", parent = "CopyTextureToTexture", pos = 8, type = "i32") row dstX;
+@row("op_field", parent = "CopyTextureToTexture", pos = 9, type = "i32") row dstY;
+@row("op_field", parent = "CopyTextureToTexture", pos = 10, type = "i32") row width;
+@row("op_field", parent = "CopyTextureToTexture", pos = 11, type = "i32") row height;
+
+@row("gpu_op", code = 32, label = "GENERATE_MIPMAPS", has_fields = "true", req_render = "false", req_compute = "false", outside_ok = "true") row GenerateMipmaps;
+@row("op_field", parent = "GenerateMipmaps", pos = 0, type = "i64") row textureId;

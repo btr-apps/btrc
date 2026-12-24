@@ -1,4 +1,8 @@
-//! FormatMath: overflow-safe aligned row byte pitch computation for GPU textures and transfer buffers.
+//! FormatMath: overflow-safe aligned row byte pitch, alignment, checked multiplication,
+//! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
+
+import Library.GPU.Formats;
+import Library.GPU.PipelineState;
 
 /// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
 /// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
@@ -32,4 +36,138 @@
 		return null;
 	}
 	return raw + pad;
+}
+
+/// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
+@inline @realtime public bool isSrgbFormat(GpuFormat format) {
+	return format == GpuFormat.RGBA8UnormSrgb || format == GpuFormat.BGRA8UnormSrgb;
+}
+
+/// Overflow-safe checked alignment helper for positive power-of-two alignments.
+i64 checkedAlignUp(i64 size, i64 alignment) {
+	if (size <= 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0) {
+		throw InvalidArgumentError("buffer size must be positive and alignment must be a positive power of two");
+	}
+	i64 mask = alignment - 1;
+	if (size > I64_MAX - mask) {
+		throw InvalidArgumentError("buffer aligned byte size overflows i64");
+	}
+	return (size + mask) & ~mask;
+}
+
+/// Overflow-safe checked positive `i64` multiplication.
+i64 checkedMulPositive(i64 a, i64 b, string what) {
+	if (a <= 0 || b <= 0) {
+		throw InvalidArgumentError(f"{what}: dimensions must be positive");
+	}
+	if (a > I64_MAX / b) {
+		throw InvalidArgumentError(f"{what}: byte size overflows i64");
+	}
+	return a * b;
+}
+
+/// Extent along one texture axis at `mipLevel`, clamped to at least `1`.
+@inline @realtime @range(min = 1) i32 textureMipExtent(i32 baseExtent, i32 mipLevel) {
+	if (baseExtent <= 1 || mipLevel <= 0) {
+		return baseExtent > 0 ? baseExtent : 1;
+	}
+	if (mipLevel >= 30) {
+		return 1;
+	}
+	i32 shifted = baseExtent >> mipLevel;
+	return shifted > 0 ? shifted : 1;
+}
+
+/// Maximum valid mip count for a 1D/2D/3D texture of extents `(width, height, depth)`.
+@inline @realtime i32 calculateTextureMipLevels(i32 width, i32 height, i32 depth = 1) {
+	if (width <= 0 || height <= 0 || depth <= 0) {
+		return 0;
+	}
+	i32 dim = Math.max(width, Math.max(height, depth));
+	i32 levels = 1;
+	while (dim > 1) {
+		dim >>= 1;
+		levels += 1;
+	}
+	return levels;
+}
+
+/// Clamps an arbitrary `f64` safely into `[lo, hi]` before `i32` conversion (zero C11 UB on NaN/Inf/huge floats).
+@inline @realtime i32 clampFiniteToI32(f64 v, i32 lo, i32 hi) {
+	if (!Math.isFinite(v)) {
+		return lo;
+	}
+	f64 loF = f64(lo);
+	if (v <= loF) {
+		return lo;
+	}
+	f64 hiF = f64(hi);
+	if (v >= hiF) {
+		return hi;
+	}
+	return i32(v);
+}
+
+/// Evaluates `GpuCompareOp` on floating-point candidate `incoming` against stored `current`.
+@inline @realtime bool evalCompareOp(GpuCompareOp op, f32 incoming, f32 current) {
+	switch (op) {
+		case GpuCompareOp.Never:
+			return false;
+		case GpuCompareOp.Less:
+			return incoming < current;
+		case GpuCompareOp.Equal:
+			return incoming == current;
+		case GpuCompareOp.LessEqual:
+			return incoming <= current;
+		case GpuCompareOp.Greater:
+			return incoming > current;
+		case GpuCompareOp.NotEqual:
+			return incoming != current;
+		case GpuCompareOp.GreaterEqual:
+			return incoming >= current;
+		case GpuCompareOp.Always:
+			return true;
+	}
+}
+
+/// Clamps `v` to at least `0` with a statically proven `@range(min = 0)` contract.
+@inline @realtime @range(min = 0) i64 clampMin0I64(i64 v) {
+	return v >= 0 ? v : 0;
+}
+
+/// Clamps `v` to at least `0` with a statically proven `@range(min = 0)` contract.
+@inline @realtime @range(min = 0) i32 clampMin0I32(i32 v) {
+	return v >= 0 ? v : 0;
+}
+
+/// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
+@inline @realtime @range(min = 1) i64 clampMin1I64(i64 v) {
+	return v >= 1 ? v : 1;
+}
+
+/// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
+@inline @realtime @range(min = 1) i32 clampMin1I32(i32 v) {
+	return v >= 1 ? v : 1;
+}
+
+/// Clamps `v` to at least `2` with a statically proven `@range(min = 2)` contract.
+@inline @realtime @range(min = 2) i32 clampMin2I32(i32 v) {
+	return v >= 2 ? v : 2;
+}
+
+/// Layout geometry for a single texture mip level shared across software and hardware GPU backends.
+class MipLevelLayout {
+	i64 byteOffset;
+	i64 rowPitch;
+	i64 byteSize;
+	i64 sliceStride;
+	i32 depthSlices;
+
+	MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize, i64 sliceStride = 0, i32 depthSlices = 1) {
+		self.byteOffset = byteOffset;
+		self.rowPitch = rowPitch;
+		self.byteSize = byteSize;
+		self.sliceStride = sliceStride > 0 ? sliceStride : byteSize;
+		self.depthSlices = depthSlices > 0 ? depthSlices : 1;
+	}
 }
