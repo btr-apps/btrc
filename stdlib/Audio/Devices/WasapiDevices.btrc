@@ -1,7 +1,7 @@
 //! The audio endpoints of Windows (`mmdeviceapi.h`): what they are called, which is the default, and when they change.
 
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.RawWasapi;
+import Library.Audio.Devices.Windows.RawWasapi;
 import Library.Audio.Devices.WasapiFormat;
 import Library.Core.Atomic;
 import Library.Core.Text.UTF8;
@@ -72,6 +72,7 @@ class WasapiFactory {
 	ComGuid enumeratorClass = comGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
 	ComGuid enumeratorId = comGuid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
 	ComGuid clientId = comGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
+	ComGuid modernClientId = comGuid(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
 	ComGuid shortClientId = comGuid(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
 
 	public WasapiFactory() {}
@@ -94,6 +95,15 @@ class WasapiFactory {
 		return deviceActivate(device, self.clientId, COM_IN_PROCESS, null);
 	}
 
+	/// The same as an `IAudioClient2`, which can be told what it is for, or `null` before Windows 8.
+	@send public IAudioClient? modernClient(IMMDevice device) {
+		try {
+			return deviceActivate(device, self.modernClientId, COM_IN_PROCESS, null);
+		} catch (IError olderWindows) {
+			return null;
+		}
+	}
+
 	/// The same as an `IAudioClient3`, which has short periods, or `null` before Windows 10.
 	@send public IAudioClient? shortClient(IMMDevice device) {
 		try {
@@ -110,9 +120,13 @@ class WasapiDevices {
 		return u32(isInput ? eCapture() : eRender());
 	}
 
-	/// ID of the default endpoint in one direction.
+	/// ID of the default endpoint in one direction, or empty when there is none, as after the last one was unplugged.
 	public static string defaultId(IMMDeviceEnumerator devices, bool isInput) {
-		return WasapiDevices.idOf(deviceEnumGetDefaultEndpoint(devices, WasapiDevices.flow(isInput), u32(eConsole())));
+		try {
+			return WasapiDevices.idOf(deviceEnumGetDefaultEndpoint(devices, WasapiDevices.flow(isInput), u32(eConsole())));
+		} catch (PlatformError noDefault) {
+			return "";
+		}
 	}
 
 	private static string idOf(IMMDevice device) {
@@ -204,7 +218,7 @@ class WasapiDevices {
 			usual = periods.usual > 0 ? periods.usual : usual;
 			least = periods.least > 0 ? periods.least : usual;
 		}
-		return AudioDeviceChannels(AudioDeviceChannels.numbered(mix.channels), WasapiDevices.rates(client, mix), mix.sampleRate, usual, least, Math.max(usual, WASAPI_MOST_FRAMES), isDefault);
+		return AudioDeviceChannels(AudioDeviceChannels.numbered(mix.channels), WasapiDevices.rates(client, mix), mix.sampleRate, usual, least, Math.max(usual, WASAPI_MOST_FRAMES), isDefault, AudioDeviceChannels.fromMask(mix.speakers, mix.channels));
 	}
 
 	/// Appends the endpoints in one direction that are plugged in and switched on.

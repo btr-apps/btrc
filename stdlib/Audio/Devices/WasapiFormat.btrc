@@ -3,7 +3,7 @@
 //! Windows mixes shared streams in 32-bit float. A device that one program has for itself takes only what its hardware
 //! takes, mostly whole numbers, so the samples are converted here.
 
-import Library.Audio.Devices.RawWasapi;
+import Library.Audio.Devices.Windows.RawWasapi;
 
 /// Kinds of samples, in the order in which a device is asked for them.
 enum WasapiSample : u8 { Float32 = 0, Int32 = 1, Int24In32 = 2, Int24 = 3, Int16 = 4 }
