@@ -69,7 +69,8 @@ public class Vector<T> implements IIterable<T> {
 		Memory.write(self.storage.start, index, value);
 	}
 
-	/// Where the value at an index is stored, for a change to a part of it: `items[0].x = 5`.
+	/// Where the value at an index is stored, for a change to a part of it: `items[0].x = 5`. What a
+	/// method changed before it threw stays changed.
 	@proven(index < length => placeUnchecked) @inline @ui Address<T> place(i64 index) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);

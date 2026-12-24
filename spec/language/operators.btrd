@@ -48,7 +48,8 @@ void remainderAssign<T>(@lvalue T left, T value) {
 @irreducible("object[index]", precedence = 15) @lvalue
 R indexGet<O : composite, K, R>(O object, K index, @overload Function<R> op);
 
-/// Assigns an element by index: `items[0] = value`.
+/// Assigns an element by index: `items[0] = value`. A change to a part of it, as `items[0].x = 5` or
+/// `items[0].scale(2)`, is made where it is stored, so what a method changed before it threw stays changed.
 @assignTarget(indexGet, part = elementPlace, call = elementCall)
 void indexSet<O : composite, K, V>(O object, K index, V value, @overload Function<void> op);
 
