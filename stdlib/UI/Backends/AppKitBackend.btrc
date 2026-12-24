@@ -7,8 +7,8 @@
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live snapshots without Screen Recording permission.
 
-import Library.Core.Collections.Handle;
-import Library.Geometry.{PanZoom, Rect};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
@@ -205,19 +205,9 @@ public class AppKitWindow {
 /// Live macOS AppKit `IUiBackend` and `IFrameCapture` with native interactive controls,
 /// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
 public class AppKitBackend implements IUiBackend, IFrameCapture {
-	Map<Handle<View>, NSView> views;
-	Map<Handle<View>, NSView> scrollDocs;
-	Map<Handle<View>, NSView> scrollClips;
-	Map<Handle<View>, Vector<Handle<View>>> scrollChildren;
-	Map<Handle<View>, f64> scrollContentW;
-	Map<Handle<View>, f64> scrollContentH;
-	Map<Handle<View>, ControlKind> kinds;
-	Map<Handle<View>, Handle<View>> parents;
-	Map<Handle<View>, f64> worldX;
-	Map<Handle<View>, f64> worldY;
-	Map<Handle<View>, f64> worldW;
-	Map<Handle<View>, f64> worldH;
-	ActionTargetTable actionTargets;
+	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	const ObjcSel action = actionSelector();
 	AppKitWindow? hostWindow = null;
 	@weak ControlHost? eventHost = null;
 	Handle<View> windowNodeHandle = Handle();
@@ -231,19 +221,6 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Creates an `AppKitBackend` using direct by-value `CGRect`/`CGSize`/`CGPoint` AppKit messaging.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
-		self.views = Map<Handle<View>, NSView>();
-		self.scrollDocs = Map<Handle<View>, NSView>();
-		self.scrollClips = Map<Handle<View>, NSView>();
-		self.scrollChildren = Map<Handle<View>, Vector<Handle<View>>>();
-		self.scrollContentW = Map<Handle<View>, f64>();
-		self.scrollContentH = Map<Handle<View>, f64>();
-		self.kinds = Map<Handle<View>, ControlKind>();
-		self.parents = Map<Handle<View>, Handle<View>>();
-		self.worldX = Map<Handle<View>, f64>();
-		self.worldY = Map<Handle<View>, f64>();
-		self.worldW = Map<Handle<View>, f64>();
-		self.worldH = Map<Handle<View>, f64>();
-		self.actionTargets = ActionTargetTable();
 		self.hostWindow = null;
 		self.eventHost = null;
 		self.themeMode = theme;
@@ -321,8 +298,11 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (app == null) {
 			return;
 		}
-		for v in self.views.values() {
-			NSAppearanceCustomization_setAppearance(v, app);
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			NodePeer? peer = self.peers[self.peers.handleAt(slot)];
+			if (peer != null) {
+				NSAppearanceCustomization_setAppearance(peer.view, app);
+			}
 		}
 	}
 
@@ -339,15 +319,16 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			if (hwRoot != null) {
 				self.applyFrame(hwRoot, 0.0, 0.0, width, height);
 			}
-		} else if (!self.windowNodeHandle.isNone) {
-			NSView? rv = self.views[self.windowNodeHandle];
-			if (rv != null) {
-				self.applyFrame(rv, 0.0, 0.0, width, height);
+		} else {
+			NSView? root = self.viewOf(self.windowNodeHandle);
+			if (root != null) {
+				self.applyFrame(root, 0.0, 0.0, width, height);
 			}
 		}
-		if (!self.windowNodeHandle.isNone) {
-			self.worldW[self.windowNodeHandle] = width;
-			self.worldH[self.windowNodeHandle] = height;
+		NodePlace? known = self.places[self.windowNodeHandle];
+		if (known != null) {
+			Rect? rect = known.rect;
+			self.places[self.windowNodeHandle] = NodePlace(known.parent, Rect(rect == null ? 0.0 : rect.x, rect == null ? 0.0 : rect.y, width, height));
 		}
 	}
 
@@ -358,6 +339,34 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			throw InvalidArgumentError(f"AppKitBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		self.scaleOverride = scale;
+	}
+
+	/// The view of `handle`. With a `kind`, only if it is one of that kind.
+	private NSView? viewOf(Handle<View> handle, ControlKind? kind = null) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && (kind == null || peer.kind == kind) ? peer.view : null;
+	}
+
+	private ScrollPeer? scrollOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer == null ? null : peer.scroll;
+	}
+
+	/// Where `handle` is in the window, or null if it isn't arranged yet.
+	private Rect? rectOf(Handle<View> handle) {
+		NodePlace? place = self.places[handle];
+		return place == null ? null : place.rect;
+	}
+
+	/// The point of the window at which the coordinates of the views in `parent` begin.
+	private Point originIn(Handle<View> parent) {
+		Rect rect = self.rectOf(parent) || Rect(0.0, 0.0, 0.0, 0.0);
+		NodePeer? peer = self.peers[parent];
+		if (peer == null || peer.scroll == null) {
+			return Point(rect.x, rect.y);
+		}
+		CgRect seen = NSScrollView_documentVisibleRect(peer.view);
+		return Point(rect.x - seen.origin.x, rect.y - seen.origin.y);
 	}
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
@@ -373,21 +382,21 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
 	public Rect? nativeFrameOf(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
+		NSView? v = self.viewOf(handle);
 		return v != null ? self.readViewFrame(v) : null;
 	}
 
 	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
 	public string? nativeControlClassOf(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
+		NSView? v = self.viewOf(handle);
 		return v != null ? appKitText(NSView_className(v)) : null;
 	}
 
 	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
 	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
+		NSView? v = self.viewOf(handle);
 		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
 		return spoken != null ? appKitText(spoken) : null;
 	}
@@ -395,21 +404,19 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
 	public bool? nativeSwitchStateOf(Handle<View> handle) {
 		self.ensureOpen();
-		if (self.kinds[handle] != ControlKind.Switch) {
-			return null;
-		}
-		NSView? v = self.views[handle];
+		NSView? v = self.viewOf(handle, ControlKind.Switch);
 		return v != null ? (NSSwitch_state(v) != 0) : null;
 	}
 
 	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
 	public i64? nativeSelectedIndexOf(Handle<View> handle) {
 		self.ensureOpen();
-		ControlKind? k = self.kinds[handle];
-		NSView? v = self.views[handle];
-		if (v == null || k == null) {
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
 			return null;
 		}
+		ControlKind k = peer.kind;
+		NSView v = peer.view;
 		if (k == ControlKind.Picker) {
 			return NSPopUpButton_indexOfSelectedItem(v);
 		}
@@ -422,11 +429,12 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
 	public f64? nativeProgressOf(Handle<View> handle) {
 		self.ensureOpen();
-		ControlKind? k = self.kinds[handle];
-		NSView? v = self.views[handle];
-		if (v == null || k == null) {
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
 			return null;
 		}
+		ControlKind k = peer.kind;
+		NSView v = peer.view;
 		if (k == ControlKind.ProgressIndicator) {
 			return NSProgressIndicator_doubleValue(v);
 		}
@@ -439,18 +447,14 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Returns whether an `Image` / `Canvas` `NSImageView` currently has a non-null native `NSImage`.
 	public bool nativeHasImageOf(Handle<View> handle) {
 		self.ensureOpen();
-		ControlKind? k = self.kinds[handle];
-		NSView? v = self.views[handle];
-		if (v == null || (k != ControlKind.Image && k != ControlKind.Canvas)) {
-			return false;
-		}
-		return NSImageView_image(v) != null;
+		NSView? v = self.viewOf(handle, ControlKind.Image) || self.viewOf(handle, ControlKind.Canvas);
+		return v != null && NSImageView_image(v) != null;
 	}
 
 	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
 	public string? nativeAppearanceNameOf(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
+		NSView? v = self.viewOf(handle);
 		if (v == null) {
 			return null;
 		}
@@ -465,21 +469,15 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
 	public bool isNativeFlipped(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? doc = self.scrollDocs[handle];
-		if (doc != null) {
-			return NSView_isFlipped(doc);
-		}
-		NSView? v = self.views[handle];
-		return v != null ? NSView_isFlipped(v) : false;
+		ScrollPeer? scroll = self.scrollOf(handle);
+		NSView? v = scroll != null ? scroll.document : self.viewOf(handle);
+		return v != null && NSView_isFlipped(v);
 	}
 
 	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
 	public Rect? scrollVisibleRectOf(Handle<View> handle) {
 		self.ensureOpen();
-		if (self.kinds[handle] != ControlKind.Viewport) {
-			return null;
-		}
-		NSView? sv = self.views[handle];
+		NSView? sv = self.viewOf(handle, ControlKind.Viewport);
 		if (sv == null) {
 			return null;
 		}
@@ -490,34 +488,20 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Scrolls a native `NSScrollView` `Viewport` to `(x, y)` via `NSClipView.scrollToPoint:` + `reflectScrolledClipView:`.
 	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
 		self.ensureOpen();
-		if (!Math.isFinite(x) || !Math.isFinite(y) || self.kinds[handle] != ControlKind.Viewport) {
+		NodePeer? peer = self.peers[handle];
+		ScrollPeer? scroll = self.scrollOf(handle);
+		if (peer == null || scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
 			return false;
 		}
-		NSView? sv = self.views[handle];
-		if (sv == null) {
-			return false;
-		}
-		NSView? clip = self.scrollClips[handle];
-		if (clip == null) {
-			return false;
-		}
-		NSClipView_scrollToPoint(clip, CgPoint(x, y));
-		NSScrollView_reflectScrolledClipView(sv, clip);
-		Vector<Handle<View>>? kids = self.scrollChildren[handle];
-		if (kids != null && !kids.isEmpty) {
-			CgRect vis = NSScrollView_documentVisibleRect(sv);
-			f64 visX = vis.origin.x;
-			f64 visY = vis.origin.y;
-			f64 px = self.worldX[handle] || 0.0;
-			f64 py = self.worldY[handle] || 0.0;
-			for c in kids {
-				f64? cw = self.worldW[c];
-				f64? ch = self.worldH[c];
-				NSView? cv = self.views[c];
-				if (cw != null && ch != null && cv != null) {
-					f64 relX = (self.worldX[c] || 0.0) - px + visX;
-					f64 relY = (self.worldY[c] || 0.0) - py + visY;
-					self.applyFrame(cv, relX, relY, cw, ch);
+		NSClipView_scrollToPoint(scroll.clip, CgPoint(x, y));
+		NSScrollView_reflectScrolledClipView(peer.view, scroll.clip);
+		if (!scroll.children.isEmpty) {
+			Point origin = self.originIn(handle);
+			for child in scroll.children {
+				NSView? view = self.viewOf(child);
+				Rect? rect = self.rectOf(child);
+				if (view != null && rect != null) {
+					self.applyFrame(view, rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
 				}
 			}
 		}
@@ -527,31 +511,27 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Reads current `NSScrollView.magnification` on a `Viewport` peer, or `null`.
 	public f64? viewportMagnificationOf(Handle<View> handle) {
 		self.ensureOpen();
-		if (self.kinds[handle] != ControlKind.Viewport) {
-			return null;
-		}
-		NSView? sv = self.views[handle];
+		NSView? sv = self.viewOf(handle, ControlKind.Viewport);
 		return sv != null ? NSScrollView_magnification(sv) : null;
 	}
 
 	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
 	public bool triggerNativeClick(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
-		ControlKind? k = self.kinds[handle];
-		if (v == null || k == null || !isInteractiveAppKitControl(k)) {
+		NodePeer? peer = self.peers[handle];
+		if (peer == null || peer.target == null) {
 			return false;
 		}
-		NSControl_performClick(v, null);
+		NSControl_performClick(peer.view, null);
 		return true;
 	}
 
 	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
 	public bool triggerNativeAction(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.views[handle];
-		ActionTarget? called = self.actionTargets.targets[handle];
-		return v != null && called != null && NSControl_sendAction_to(v, self.actionTargets.selector, called.target);
+		NodePeer? peer = self.peers[handle];
+		ActionTarget? called = peer == null ? null : peer.target;
+		return peer != null && called != null && NSControl_sendAction_to(peer.view, self.action, called.target);
 	}
 
 	void handleNativeAction(Handle<View> handle) {
@@ -559,11 +539,12 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			return;
 		}
 		ControlHost? host = self.eventHost;
-		ControlKind? k = self.kinds[handle];
-		NSView? v = self.views[handle];
-		if (host == null || k == null || v == null || !host.tree.isValid(handle)) {
+		NodePeer? peer = self.peers[handle];
+		if (host == null || peer == null || !host.tree.isValid(handle)) {
 			return;
 		}
+		ControlKind k = peer.kind;
+		NSView v = peer.view;
 		if (k == ControlKind.Button) {
 			host.dispatchClick(handle);
 		} else if (k == ControlKind.Switch) {
@@ -595,75 +576,63 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.ensureOpen();
-		self.kinds[handle] = kind;
+		// A view that is still in the slot belongs to a node that ended. Its target has to be closed.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
 		AppKitWindow? hw = self.hostWindow;
-		NSView? winRoot = (hw != null && !hw.isClosed) ? hw.rootView : null;
-		NSView? created = createNativeControlView(kind, winRoot, self.scrollDocs, handle);
-		if (kind == ControlKind.Window) {
-			self.windowNodeHandle = handle;
+		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null);
+		if (made == null) {
+			throw PlatformError("AppKit made no view", -1);
 		}
-		if (created != null) {
-			NSAppearance? app = appearanceForTheme(self.themeMode);
-			if (app != null) {
-				NSAppearanceCustomization_setAppearance(created, app);
-			}
-			self.views[handle] = created;
-			// Each read of a scroll view's clip view wraps it anew, so a scroll takes the one kept here.
-			NSView? clip = kind == ControlKind.Viewport ? NSScrollView_contentView(created) : null;
-			if (clip != null) {
-				self.scrollClips[handle] = clip;
-			}
-			if (isInteractiveAppKitControl(kind)) {
-				self.actionTargets.attach(handle, created, UiActionTarget((u64 _sender) => {
-					try {
-						@weak(self)?.handleNativeAction(handle);
-					} catch (IError ignored) {}
-				}));
-			}
+		NSAppearance? app = appearanceForTheme(self.themeMode);
+		if (app != null) {
+			NSAppearanceCustomization_setAppearance(made, app);
 		}
+		ScrollPeer? scroll = kind == ControlKind.Viewport ? ScrollPeer(made) : null;
+		self.places[handle] = NodePlace(Handle(), null);
+		if (!isInteractiveAppKitControl(kind)) {
+			self.peers[handle] = NodePeer(kind, made, null, scroll);
+			self.windowNodeHandle = kind == ControlKind.Window ? handle : self.windowNodeHandle;
+			return;
+		}
+		ActionTarget called = ActionTarget(UiActionTarget((u64 _sender) => {
+			try {
+				@weak(self)?.handleNativeAction(handle);
+			} catch (IError ignored) {}
+		}));
+		try {
+			self.peers[handle] = NodePeer(kind, made, called, null);
+		} catch (IError error) {
+			called.target.close();
+			throw error;
+		}
+		NSControl_setTarget(made, called.target);
+		NSControl_setAction(made, self.action);
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
 		self.ensureOpen();
-		ControlKind? kindOpt = self.kinds[handle];
-		NSView? v = self.views[handle];
-		if (v != null) {
-			if (kindOpt != null && isInteractiveAppKitControl(kindOpt)) {
-				NSControl_setTarget(v, null);
-				NSControl_setAction(v, null);
-			}
-			if (kindOpt != ControlKind.Window) {
-				NSView_removeFromSuperview(v);
-			}
-			self.views.remove(handle);
+		NodePeer? peer = self.peers.remove(handle);
+		NodePlace? place = self.places.remove(handle);
+		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
+		if (place != null) {
+			self.removeScrollChild(place.parent, handle);
 		}
-		self.actionTargets.clearHandle(handle);
-		if (self.windowNodeHandle == handle) {
-			self.windowNodeHandle = Handle();
+		if (peer != null) {
+			peer.end();
 		}
-		self.scrollDocs.remove(handle);
-		self.scrollClips.remove(handle);
-		self.scrollChildren.remove(handle);
-		self.scrollContentW.remove(handle);
-		self.scrollContentH.remove(handle);
-		Handle<View> oldParent = self.parents.remove(handle) || Handle();
-		if (!oldParent.isNone) {
-			Vector<Handle<View>>? kids = self.scrollChildren[oldParent];
-			if (kids != null) {
-				self.removeScrollChild(kids, handle);
-			}
-		}
-		self.kinds.remove(handle);
-		self.worldX.remove(handle);
-		self.worldY.remove(handle);
-		self.worldW.remove(handle);
-		self.worldH.remove(handle);
 	}
 
-	private void removeScrollChild(Vector<Handle<View>> kids, Handle<View> child) {
-		for (i64 i = 0; i < kids.length; i += 1) {
-			if (kids[i] == child) {
-				kids.removeAt(i);
+	private void removeScrollChild(Handle<View> parent, Handle<View> child) {
+		ScrollPeer? scroll = self.scrollOf(parent);
+		if (scroll == null) {
+			return;
+		}
+		for (i64 i = 0; i < scroll.children.length; i += 1) {
+			if (scroll.children[i] == child) {
+				scroll.children.removeAt(i);
 				return;
 			}
 		}
@@ -671,70 +640,55 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
-		self.parents[child] = parent;
-		if (self.scrollDocs.has(parent)) {
-			Vector<Handle<View>>? kids = self.scrollChildren[parent];
-			if (kids == null) {
-				Vector<Handle<View>> created = Vector<Handle<View>>();
-				created.push(child);
-				self.scrollChildren[parent] = created;
-			} else {
-				kids.push(child);
-			}
+		NodePeer? above = self.peers[parent];
+		NSView? view = self.viewOf(child);
+		if (above == null || view == null) {
+			return;
 		}
-		NSView? container = self.scrollDocs[parent] || self.views[parent];
-		NSView? cv = self.views[child];
-		if (container != null && cv != null) {
-			NSView_addSubview(container, cv);
+		self.places[child] = NodePlace(parent, self.rectOf(child));
+		ScrollPeer? scroll = above.scroll;
+		if (scroll != null) {
+			scroll.children.push(child);
 		}
+		NSView_addSubview(scroll != null ? scroll.document : above.view, view);
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
-		self.parents.remove(child);
-		Vector<Handle<View>>? kids = self.scrollChildren[parent];
-		if (kids != null) {
-			self.removeScrollChild(kids, child);
-		}
-		NSView? cv = self.views[child];
-		if (cv != null) {
-			NSView_removeFromSuperview(cv);
-		}
-	}
-
-	private void syncScrollDocExtent(Handle<View> handle) {
-		NSView? doc = self.scrollDocs[handle];
-		if (doc == null) {
+		NSView? view = self.viewOf(child);
+		if (view == null) {
 			return;
 		}
-		f64 vpW = self.worldW[handle] || 0.0;
-		f64 vpH = self.worldH[handle] || 0.0;
-		f64 cw = self.scrollContentW[handle] || 0.0;
-		f64 ch = self.scrollContentH[handle] || 0.0;
-		f64 safeW = Math.clamp(Math.max(vpW, cw), 1.0, MAX_NATIVE_DOC_EXTENT);
-		f64 safeH = Math.clamp(Math.max(vpH, ch), 1.0, MAX_NATIVE_DOC_EXTENT);
-		self.applyFrame(doc, 0.0, 0.0, safeW, safeH);
+		self.places[child] = NodePlace(Handle(), self.rectOf(child));
+		self.removeScrollChild(parent, child);
+		NSView_removeFromSuperview(view);
+	}
+
+	/// Makes the document of the scroll view `handle` as large as its content, or as what is seen of it if that is larger.
+	private void syncScrollDocExtent(Handle<View> handle, ScrollPeer scroll) {
+		Rect seen = self.rectOf(handle) || Rect(0.0, 0.0, 0.0, 0.0);
+		f64 width = Math.clamp(Math.max(seen.width, scroll.content.width), 1.0, MAX_NATIVE_DOC_EXTENT);
+		f64 height = Math.clamp(Math.max(seen.height, scroll.content.height), 1.0, MAX_NATIVE_DOC_EXTENT);
+		self.applyFrame(scroll.document, 0.0, 0.0, width, height);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.ensureOpen();
-		ControlKind? kindOpt = self.kinds[handle];
-		if (kindOpt == null) {
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
 			return;
 		}
-		ControlKind kind = kindOpt;
+		ControlKind kind = peer.kind;
+		NSView v = peer.view;
 		if (kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			AppKitWindow? hw = self.hostWindow;
 			if (hw != null && !hw.isClosed) {
 				hw.setTitle(tree.titleOf(handle));
 			}
 		}
-		NSView? v = self.views[handle];
-		if (v == null) {
-			return;
-		}
 		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.themeMode);
-		if (kind == ControlKind.Viewport && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode vm = tree.viewportModeOf(handle);
 			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
 			NSScrollView_setHasHorizontalScroller(v, vm == ViewportMode.ScrollX || vm == ViewportMode.PanZoom2D);
@@ -747,9 +701,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			}
 			f64 cw = tree.viewportContentWidthOf(handle);
 			f64 ch = tree.viewportContentHeightOf(handle);
-			self.scrollContentW[handle] = cw;
-			self.scrollContentH[handle] = ch;
-			self.syncScrollDocExtent(handle);
+			scroll.content = Size(cw, ch);
+			self.syncScrollDocExtent(handle, scroll);
 			f64 sx = tree.viewportScrollXOf(handle);
 			f64 sy = tree.viewportScrollYOf(handle);
 			f64 mappedX = cw > MAX_NATIVE_DOC_EXTENT ? (sx * (MAX_NATIVE_DOC_EXTENT / cw)) : sx;
@@ -772,32 +725,17 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
 			throw InvalidArgumentError("AppKitBackend.arrangeNode requires finite non-negative geometry");
 		}
-		self.worldX[handle] = x;
-		self.worldY[handle] = y;
-		self.worldW[handle] = width;
-		self.worldH[handle] = height;
-		NSView? v = self.views[handle];
-		if (v == null) {
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		if (peer == null || known == null) {
 			return;
 		}
-		Handle<View> parentHandle = self.parents[handle] || Handle();
-		if (parentHandle.isNone) {
-			self.applyFrame(v, x, y, width, height);
-		} else {
-			f64 relX = x - (self.worldX[parentHandle] || 0.0);
-			f64 relY = y - (self.worldY[parentHandle] || 0.0);
-			if (self.scrollDocs.has(parentHandle)) {
-				NSView? parentSv = self.views[parentHandle];
-				if (parentSv != null) {
-					CgRect vis = NSScrollView_documentVisibleRect(parentSv);
-					relX += vis.origin.x;
-					relY += vis.origin.y;
-				}
-			}
-			self.applyFrame(v, relX, relY, width, height);
-		}
-		if (self.scrollDocs.has(handle)) {
-			self.syncScrollDocExtent(handle);
+		self.places[handle] = NodePlace(known.parent, Rect(x, y, width, height));
+		Point origin = self.originIn(known.parent);
+		self.applyFrame(peer.view, x - origin.x, y - origin.y, width, height);
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			self.syncScrollDocExtent(handle, scroll);
 		}
 	}
 
@@ -828,20 +766,15 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (ov != null) {
 			scale = ov;
 		}
-		if (rootView == null && !self.windowNodeHandle.isNone) {
-			rootView = self.views[self.windowNodeHandle];
-		}
+		rootView = rootView || self.viewOf(self.windowNodeHandle);
 		if (rootView == null) {
 			throw StateError("AppKitBackend.captureFrame requires a mounted Window node or attached AppKitWindow");
 		}
 		Rect r = self.readViewFrame(rootView);
-		f64 logW = r.width;
-		f64 logH = r.height;
-		if ((logW < 1.0 || logH < 1.0) && !self.windowNodeHandle.isNone) {
-			logW = self.worldW[self.windowNodeHandle] || logW;
-			logH = self.worldH[self.windowNodeHandle] || logH;
+		if (r.width < 1.0 || r.height < 1.0) {
+			r = self.rectOf(self.windowNodeHandle) || r;
 		}
-		captureNativeView(rootView, logW, logH, scale, self.themeMode, into);
+		captureNativeView(rootView, r.width, r.height, scale, self.themeMode, into);
 	}
 
 	@noThrow private void closeInternal() {
@@ -856,34 +789,14 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				CATransaction_commit();
 			} catch (IError ignored) {}
 		}
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			try {
+				self.peers[self.peers.handleAt(slot)]?.end();
+			} catch (IError ignored) {}
+		}
 		try {
-			Vector<Handle<View>> allHandles = self.views.keys();
-			for h in allHandles {
-				ControlKind? k = self.kinds[h];
-				NSView? v = self.views[h];
-				if (v != null && k != null) {
-					if (isInteractiveAppKitControl(k)) {
-						NSControl_setTarget(v, null);
-						NSControl_setAction(v, null);
-					}
-					if (k != ControlKind.Window) {
-						NSView_removeFromSuperview(v);
-					}
-				}
-			}
-			self.actionTargets.clearAll();
-			self.scrollDocs.clear();
-			self.scrollClips.clear();
-			self.scrollChildren.clear();
-			self.scrollContentW.clear();
-			self.scrollContentH.clear();
-			self.views.clear();
-			self.kinds.clear();
-			self.parents.clear();
-			self.worldX.clear();
-			self.worldY.clear();
-			self.worldW.clear();
-			self.worldH.clear();
+			self.peers.clear();
+			self.places.clear();
 		} catch (IError ignored) {}
 		self.hostWindow = null;
 		self.eventHost = null;
