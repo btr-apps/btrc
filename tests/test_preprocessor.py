@@ -93,20 +93,22 @@ class Preprocessor(unittest.TestCase):
             found = {int(tok) for tok in reader.toks if tok.isdigit()}
             self.assertEqual([], [asks[i] for i in sorted(says ^ found)], target)
 
-    @unittest.mock.patch.dict(os.environ, SDKROOT="")  # the system's own headers add to these
+    @unittest.mock.patch.dict(os.environ, SDKROOT="")  # a system's headers add to these, and clang skips them without a host
     def test_a_header_of_the_compiler_defines_what_the_conventions_say(self):
         for target in TRIPLES:
             reader = self.reader(target)
+            reader.text(self.clang(target, "", "-dM", "-ffreestanding"))
+            known = self.macros(reader).keys()  # the Mac's compiler has more than the table of its target
             for rule in reader.conv.rules_of("compiler_header"):
                 for header in rule["header"].split(",") if rule["text"] else ():
                     reader, says, include = self.reader(target), self.reader(target), f"#include <{header}>\n"
                     before = self.macros(reader)
                     reader.text(include)
-                    says.text(self.clang(target, include, "-dM"))
+                    says.text(self.clang(target, include, "-dM", "-ffreestanding"))
                     ours, theirs = self.macros(reader), self.macros(says)
                     self.assertEqual({}, {name: (theirs.get(name), macro) for name, macro in ours.items()
                                           if name not in before and theirs.get(name) != macro}, f"{header} for {target}")
-                    self.assertEqual([], [name for name in theirs.keys() - ours.keys()
+                    self.assertEqual([], [name for name in theirs.keys() - ours.keys() - known
                                           if not FLAGS.fullmatch(name) and not re.fullmatch(r"_\w+_H_*", name)], f"{header} for {target}")
 
     def test_the_lines_that_count_are_the_ones_the_compiler_reads(self):
