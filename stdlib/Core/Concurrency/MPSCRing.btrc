@@ -1,13 +1,13 @@
-//! MpscRing: lock-free multi-producer single-consumer bounded ring buffer with CAS sequence slots.
+//! MPSCRing: lock-free multi-producer single-consumer bounded ring buffer with CAS sequence slots.
 //!
 //! Uses a single contiguous `AtomicCell<i64>` sequence array so multiple producer threads can call
 //! `tryPush` concurrently while a single consumer thread drains via `tryPop`, with zero realtime
 //! allocations and zero RC traffic on the hot path.
 //! ```btrc
-//! import Library.Core.Concurrency.MpscRing;
+//! import Library.Core.Concurrency.MPSCRing;
 //!
 //! void main() {
-//! 	MpscRing<i64> q = MpscRing<i64>(8);
+//! 	MPSCRing<i64> q = MPSCRing<i64>(8);
 //! 	q.tryPush(7);
 //! 	q.tryPush(9);
 //! 	i64? a = q.tryPop();
@@ -32,7 +32,7 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
-public class MpscRing<T : plain> {
+public class MPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	Storage<AtomicCell<i64>> seqs;
 	i64 cap;
@@ -41,9 +41,9 @@ public class MpscRing<T : plain> {
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
 
 	/// Creates a power-of-two MPSC ring holding at least `minCapacity` items (rounded up, `<= 2^20`).
-	public MpscRing(i64 minCapacity) {
+	public MPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > MPSC_MAX_CAPACITY) {
-			throw InvalidArgumentError("MpscRing capacity must be in [1, 2^20]");
+			throw InvalidArgumentError("MPSCRing capacity must be in [1, 2^20]");
 		}
 		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		self.cap = cap;

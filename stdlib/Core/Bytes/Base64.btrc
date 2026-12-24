@@ -1,6 +1,6 @@
 //! Base64: RFC 4648 standard and URL-safe Base64 using branchless constant-time sextet conversion.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -17,9 +17,9 @@ public class Base64 {
 	/// Encodes a 6-bit value (`0..63`) to ASCII without tables or secret-dependent branches.
 	@inline @realtime public static u8 encodeSextet(u8 sextet, bool urlSafe) {
 		u8 v = sextet & 0x3F;
-		u8 isUpper = Ascii.inRangeU8(v, 0, 25);
-		u8 isLower = Ascii.inRangeU8(v, 26, 51);
-		u8 isDigit = Ascii.inRangeU8(v, 52, 61);
+		u8 isUpper = ASCII.inRangeU8(v, 0, 25);
+		u8 isLower = ASCII.inRangeU8(v, 26, 51);
+		u8 isDigit = ASCII.inRangeU8(v, 52, 61);
 		u8 is62 = Base64.isZeroU8(v ^ 62);
 		u8 is63 = Base64.isZeroU8(v ^ 63);
 		u8 ch62 = urlSafe ? '-' : '+';
@@ -29,9 +29,9 @@ public class Base64 {
 
 	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
 	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
-		u8 isUpper = Ascii.inRangeU8(ch, 'A', 'Z');
-		u8 isLower = Ascii.inRangeU8(ch, 'a', 'z');
-		u8 isDigit = Ascii.inRangeU8(ch, '0', '9');
+		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'Z');
+		u8 isLower = ASCII.inRangeU8(ch, 'a', 'z');
+		u8 isDigit = ASCII.inRangeU8(ch, '0', '9');
 		u8 ch62 = urlSafe ? '-' : '+';
 		u8 ch63 = urlSafe ? '_' : '/';
 		u8 is62 = Base64.isZeroU8(ch ^ ch62);
@@ -102,7 +102,7 @@ public class Base64 {
 	}
 
 	/// Encodes `data` with RFC 4648 URL-safe Base64 (`-`, `_`, optional `=` padding).
-	public static string encodeUrl(MemoryRange<u8> data, bool pad = false) {
+	public static string encodeURL(MemoryRange<u8> data, bool pad = false) {
 		return Base64.encode(data, true, pad);
 	}
 
@@ -184,7 +184,7 @@ public class Base64 {
 	}
 
 	/// Decodes RFC 4648 URL-safe Base64 (accepting padded or unpadded forms).
-	public static MemoryRange<u8> decodeUrl(string text) {
+	public static MemoryRange<u8> decodeURL(string text) {
 		return Base64.decode(text, true, false);
 	}
 }

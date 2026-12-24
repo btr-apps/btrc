@@ -1,6 +1,6 @@
 //! Pure-btrc Web platform types and Secure Context origin checks.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 
 const i64 MAX_PORT_DIGITS = 5;
 const i64 MAX_PORT = 65535;
@@ -32,7 +32,7 @@ bool isValidPortTail(string text, i64 start) {
 		if (ch == '/') {
 			break;
 		}
-		if (!Ascii.isDigit(ch)) {
+		if (!ASCII.isDigit(ch)) {
 			return false;
 		}
 		digits += 1;
@@ -73,7 +73,7 @@ bool isHttpsOrigin(string origin) {
 			u8 ch = origin.byteAt(i);
 			if (ch == ':') {
 				hasColon = true;
-			} else if (!Ascii.isHexDigit(ch) && ch != '.') {
+			} else if (!ASCII.isHexDigit(ch) && ch != '.') {
 				return false;
 			}
 			i += 1;

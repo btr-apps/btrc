@@ -1,6 +1,6 @@
 //! ThemeMath: zero-allocation packed RGBA8 helpers, sRGB linearization, and WCAG 2.1 contrast math.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 
 const f64 SRGB_CHANNEL_MAX = 255.0;
 const f64 SRGB_LINEAR_THRESHOLD = 0.04045;
@@ -75,7 +75,7 @@ public string normalizeThemeModeKey(string raw) {
 	for (i64 i = 0; i < raw.length; i += 1) {
 		u8 b = raw.byteAt(i);
 		if (b != ' ' && b != '\t' && b != '_' && b != '-') {
-			sb.appendByte(Ascii.toLowerByte(b));
+			sb.appendByte(ASCII.toLowerByte(b));
 		}
 	}
 	return sb.toString();

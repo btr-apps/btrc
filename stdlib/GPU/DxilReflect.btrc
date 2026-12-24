@@ -143,7 +143,7 @@ void addDxilVariable(Vector<ShaderVariable> found, MemoryRange<u8> code, i64 par
 	if (start < 0 || start > code.length - name.length - 1 || code[start + name.length] != 0) {
 		return;
 	}
-	if (string.fromBytes(code.subrange(start, name.length), name.length).toUpperAscii() != name) {
+	if (string.fromBytes(code.subrange(start, name.length), name.length).toUpperASCII() != name) {
 		return;
 	}
 	u32 type = dxilWord(code, element + 12, entry);

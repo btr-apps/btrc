@@ -31,25 +31,26 @@ struct Slot {
 	public i64 n = 0;
 	public P p = P(0);
 	public Function<i64()>? run = null;
-	public @mut void make(i64 id) { P made = after(P(id)); self.p = made; self.n = id; }
+	public @mut void make(Held held, i64 id) { P made = after(held, P(id)); self.p = made; self.n = id; }
 }
 class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public O() {} }
 class Last {
-	public static Last? one = null;
 	Function<void()> act;
 	public Last(Function<void()> act) { self.act = act; }
 	~Last() { try { Function<void()> f = self.act; f(); } catch (IError e) { } }
 }
+class Held { public Last? last = null; }
 /// Gives `value` back, and ends the object that acts before that.
-T after<T>(T value) {
-	Last.one = null;
+T after<T>(Held held, T value) {
+	held.last = null;
 	return value;
 }
 void main() {
 	Vector<string> said = [];
 	O o = O();
 	i64 k = 3;
-	Last.one = Last(() => { said.push("acts"); %s said.push("done"); });
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); %s said.push("done"); });
 	try { %s } catch (Error e) { Console.print(e.message()); }
 	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
 	Console.print(string.join(said, " "));
@@ -243,9 +244,9 @@ void main() {
         for act, change, expected in (
                 ("o.list.clear();", "o.list[0].run = () => k;", None),
                 ("o.list = [];", "o.list[0].run = () => k;", None),
-                ("o.list.clear();", "o.list[0].make(9);", ["9 9", "acts"]),
-                ("o.list = [];", "o.list[0].make(9);", ["none", "acts done"]),
-                ("o.list.clear();", "o.list[0].p = after(P(5));", ["index 0 out of range for length 0", "none", "acts done"])):
+                ("o.list.clear();", "o.list[0].make(held, 9);", ["9 9", "acts"]),
+                ("o.list = [];", "o.list[0].make(held, 9);", ["none", "acts done"]),
+                ("o.list.clear();", "o.list[0].p = after(held, P(5));", ["index 0 out of range for length 0", "none", "acts done"])):
             with self.subTest(act=act, change=change):
                 self.prints(LOST % (act, change), expected or ["1 0", ""])
 
