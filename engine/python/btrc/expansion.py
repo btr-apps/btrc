@@ -11,6 +11,7 @@ instructions, definitions and records there are comes from the target's `.btrd` 
 - `(type %type (%part offset)...)`: a type with parts.
 - `(fn %name ((%a %type)...) (%result %type) statements...)`: a function. `ref` in place of a type makes the parameter
   the place that the argument names, and not a variable of its own.
+- `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
 - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 
@@ -179,7 +180,7 @@ class Expansion(Lowerer):
             return self.steps(rest)
         if h == "part":
             return self.part(self.place(rest[0]), int(rest[1]))
-        if h == "invoke":
+        if h == "expand":
             return self.call(*rest)
         if h == "def":
             self.defs.setdefault(rest[0], rest[1:])

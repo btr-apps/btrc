@@ -115,6 +115,18 @@ KERNELS = {
     "divided": Kernel("i32", "return a / 7 + a % 5 - i32(u32(a) / 9 + u32(a) % 11);", (whole("i32"),)),
     "bits": Kernel("u32", "return Math.f32ToBits(a * 3.0) ^ Math.f32ToBits(Math.f32FromBits(b >> 2) + 1.0);",
                    (reals("f32", 1), whole("u32"))),
+    # Every kind of f32 as an integer: it stops at the type's lowest and highest value, and NaN gives 0.
+    "stopped": Kernel("i64x4", "f32 x = Math.f32FromBits(a); return i64x4(i64(i32(x)) ^ i64(u32(x)) << 1, i64(x), i64(u64(x)), "
+                               "i64(i8(x)) * 7 + i64(u8(x)) * 77777 + i64(i16(x)) * 777777777 + i64(u16(x)) * 7777777777777);",
+                      (("u32", "noise(i, 0) ^ (i % 4 == 0 ? 0x40000000 : 0)"),), count=4096),
+    "stoppedHalf": Kernel("i64x3", "f16 x = f16(Math.f32FromBits(a)); return i64x3(i64(x), i64(u32(x)) + i64(u64(x)) * 3, "
+                                   "i64(i8(x)) * 7 + i64(u8(x)) * 77777 + i64(i16(x)) * 777777777 + i64(u16(x)) * 7777777777777);",
+                          (("u32", "(noise(i, 0) & 0x8FFFFFFF) + 0x30000000 + (i % 256 << 20)"),), count=4096),
+    "rounded": Kernel("f32x4", "return f32x4(f32(a), f32(b), f32(i32(a)), f32(u32(b)));",
+                      (("i64", "i64(noise(i, 0)) * i64(noise(i, 1)) >> (i % 40)"), ("u64", "u64(noise(i, 2)) << 32 >> (i % 40) | u64(noise(i, 3)) >> (i % 32)")),
+                      count=4096),
+    "hashed": Kernel("u64", "u64 x = 14695981039346656037; x = (x ^ u64(a)) * 1099511628211; return x ^ 18446744073709551615;",
+                     (whole("u32"),)),
     # Numbers. In every other one of the inputs of `fused` the product is rounded away: a sum that rounds once has
     # what it lost, and one that rounds twice is 0.
     "math": Kernel("f32", "return (a - b) / (a * a + 1.0) + sqrt(b * b) - -a;", (reals("f32", 1), reals("f32", 1, 1))),
