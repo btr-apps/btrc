@@ -141,6 +141,10 @@ class Members(Inference):
                 raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
                                                          f"type, so nothing takes these")
             return
+        if without := core.feature.parameters[index].annotation("without"):
+            kept = [n for n, each in enumerate(expected) if str(without.values[0]) not in self.types[each].categories]
+            function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")}}
+            expected = function["parameters"]
         labels, defaults, lazy = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
         named = any(each.feature.named_argument for each in value)
         if not defaults and not named and len(value) != len(expected):

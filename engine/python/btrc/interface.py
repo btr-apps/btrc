@@ -197,7 +197,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         elif parameter.has("trace"):
             found.setdefault("traced", []).append(child[2])
         elif parameter.has("declares"):
-            found["parameters"].append(types.get(parameter.of, parameter.of))
+            given, type = parameter.annotation("given"), types.get(parameter.of, parameter.of)
+            found["parameters"].append(type if given is None else f"{given.values[0]}<{type}>")
             found["labels"].append(child[2])
             if closes:
                 found.setdefault("closes_params", []).append(len(found["parameters"]) - 1)

@@ -60,12 +60,12 @@ Declaration alignDeclaration(Number<i64> alignment, Declaration declaration);
 ///
 /// In memory it is like any other struct, so its fields are read and changed at full speed.
 @irreducible("@layout(little) declaration") @contextual("little")
-@derives(packed) @derives(packed, grant = record, minFields = 1)
+@derives(packed, fields = "numbers, arrays of them and structs that have it too") @derives(packed, grant = record, minFields = 1)
 Declaration littleEndianLayout(Declaration declaration);
 
 /// The same with the highest byte of a number first, as the headers of networks have it: `@layout(big) struct UdpHeader`.
 @irreducible("@layout(big) declaration") @contextual("big")
-@derives(packed) @derives(packed, grant = record, minFields = 1) @derives(packed, grant = bigEndian)
+@derives(packed, fields = "numbers, arrays of them and structs that have it too") @derives(packed, grant = record, minFields = 1) @derives(packed, grant = bigEndian)
 Declaration bigEndianLayout(Declaration declaration);
 
 /// How many bytes a struct with a layout has in a file, which can be fewer than in memory.

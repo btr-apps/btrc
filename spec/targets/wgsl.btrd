@@ -98,16 +98,39 @@ irreducible gpuValueParam;
 	wgslBind = "@group(0) @binding({n}) var<uniform> {enclosing}_qb{n}: {T};",
 	wgslInit = "var {name}: {T} = {enclosing}_qb{n};")
 irreducible gpuValueParam;
+@emit("", cornerParam = "{name}_qin: {T}", cornerPlace = "{T.place}({name}_qin)", wgslInit = "var {name}: {T} = {name}_qin;")
+irreducible gpuCornerParam;
+@emit("",
+	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: array<{T}>;",
+	wgslInit = "var {name}: {T} = {enclosing}_qb{n}[btrc_qvid_qin];")
+irreducible gpuVertexInput;
+@emit("",
+	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: array<{T}>;",
+	wgslInit = "var {name}: {T} = {enclosing}_qb{n}[btrc_qiid_qin];")
+irreducible gpuInstanceInput;
 
 @when(T, bool) @emit("{name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
-@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})") irreducible field;
+@when(T, vector) @when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
+@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
 @when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
-@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
+@when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
 @when(T, bool) @emit("{name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
-@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})") irreducible uninitializedField;
+@when(T, vector) @when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible uninitializedField;
+@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible uninitializedField;
 @when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
-@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
+@when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible uninitializedField;
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible uninitializedField;
 
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "@builtin(position) @align({fieldAlign}) @size({fieldSize}) {name}: {type},", place = "{name}")
+irreducible positionField;
+@when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible flatField;
+@emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible flatField;
+
+@when(T, gpuCorner)
+@emit("{next}\nfn {name}_qplace(corner__: {name}) -> vec4<f32> {{\n\treturn corner__.{members.place:};\n}}",
+	layouts = "struct {name} {{\n\t{members.vary:\n}\n}};", declarations = "{next}", place = "{name}_qplace")
+irreducible structDeclaration;
 @emit("fn {name}_qstart(made: ptr<function, {name}>) {{\n\t{members.start:\n}\n}}\nfn {name}_qeq(a__: {name}, b__: {name}) -> bool {{\n\treturn true {members.eq: };\n}}",
 	layouts = "struct {name} {{\n\t{members:\n|empty__: u32,}\n}};",
 	declarations = "{members.staticDecls:\n}",
@@ -169,19 +192,22 @@ irreducible staticMethod;
 @emit("@compute @workgroup_size({x:|64}, {y:|1}, {z:|1})\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuCompute;
+@emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid_qin: u32, @builtin(instance_index) btrc_qiid_qin: u32) -> {result} {{\n\t{helper.vid} = btrc_qvid_qin;\n\t{helper.iid} = btrc_qiid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	bindings = "{parameters.wgslBind:\n}")
+irreducible gpuVertexCorner;
 @emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid_qin: u32, @builtin(instance_index) btrc_qiid_qin: u32) -> @builtin(position) {result} {{\n\t{helper.vid} = btrc_qvid_qin;\n\t{helper.iid} = btrc_qiid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuVertex;
-@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@fragment\nfn {name}({parameters.cornerParam:, |@builtin(position) btrc_qfpos_qin: vec4<f32>}) -> @location(0) {result} {{\n\t{helper.fpos} = {parameters.cornerPlace:|btrc_qfpos_qin};\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuPixel;
-@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@fragment\nfn {name}({parameters.cornerParam:, |@builtin(position) btrc_qfpos_qin: vec4<f32>}) -> @location(0) {result} {{\n\t{helper.fpos} = {parameters.cornerPlace:|btrc_qfpos_qin};\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuPixel2;
-@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@fragment\nfn {name}({parameters.cornerParam:, |@builtin(position) btrc_qfpos_qin: vec4<f32>}) -> @location(0) {result} {{\n\t{helper.fpos} = {parameters.cornerPlace:|btrc_qfpos_qin};\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuPixel3;
-@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@fragment\nfn {name}({parameters.cornerParam:, |@builtin(position) btrc_qfpos_qin: vec4<f32>}) -> @location(0) {result} {{\n\t{helper.fpos} = {parameters.cornerPlace:|btrc_qfpos_qin};\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuPixel4;
 

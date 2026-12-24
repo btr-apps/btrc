@@ -72,6 +72,12 @@ irreducible gpuGlobalId;
 irreducible gpuLocalId;
 @emit("({Vec3<u32>}){{ {{ {helper.gpuHere}->group__[0], {helper.gpuHere}->group__[1], {helper.gpuHere}->group__[2], 0U }} }}")
 irreducible gpuWorkgroupId;
+@partial irreducible gpuCornerParam;
+@partial irreducible gpuVertexInput;
+@partial irreducible gpuInstanceInput;
+@partial irreducible gpuVertexCorner;
+@partial irreducible positionField;
+@partial irreducible flatField;
 @partial irreducible gpuVertexIndex;
 @partial irreducible gpuInstanceIndex;
 @partial irreducible gpuPixelPosition;

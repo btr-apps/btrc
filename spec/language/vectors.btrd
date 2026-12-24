@@ -17,17 +17,17 @@ type bf16;
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit, gpuVarying, gpuBlended)
 @components(2) @layout(2, 2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit, gpuVarying, gpuBlended)
 @components(3) @layout(4, 4)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit)
+@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuParam, IEquatable) @derives(staticInit, gpuVarying, gpuBlended)
 @components(4) @layout(4, 4)
 type Vec4<T : number>;
 
@@ -361,8 +361,36 @@ GpuParameter gpuRwBufferParam<E : gpuElement>(Type<ReadWriteBuffer<E>> type, @de
 @irreducible("type name")
 GpuParameter gpuWriteBufferParam<E : gpuElement>(Type<WriteBuffer<E>> type, @declares Variable<WriteBuffer<E>> name);
 
-@irreducible("type name")
+@irreducible("type name") @overload
 GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
+
+/// What the vertex function gave for this pixel: a struct with a `@position`. A call of the pixel function leaves it out.
+@irreducible("type name") @effect(gpuPixelOnly)
+GpuParameter gpuCornerParam<T : gpuCorner>(Type<T> type, @declares Variable<T> name);
+
+/// An element of a buffer that the call gives: the one for the corner that a vertex function is at, by
+/// `Gpu.vertexIndex()`, or with `instance` the one for the instance, by `Gpu.instanceIndex()`.
+///
+///     @gpu(vertex) public Corner corner(@vertexInput Point point, @vertexInput(instance) Sprite sprite) { ... }
+///     Gpu.call(corner, points.argument(), sprites.argument())
+@irreducible("@vertexInput type name") @effect(gpuVertexOnly)
+GpuParameter gpuVertexInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+
+@irreducible("@vertexInput(instance) type name") @contextual("instance") @effect(gpuVertexOnly)
+GpuParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(ReadBuffer) Variable<T> name);
+
+/// The field of a vertex function's result that says where the corner is on the screen, before the division by its `w`. In
+/// the pixel function it is where the pixel is, as `Gpu.pixelPosition()` gives it. The struct's other fields are numbers
+/// of 32 bits and vectors of them, at most 15, and a pixel gets a blend of what the three corners of its triangle have.
+///
+///     struct Corner { @position f32x4 place; f32x2 at; u32 layer; @flat f32x4 tint; }
+@irreducible("@position [[exported]] type name;")
+@derives(gpuVarying, grant = gpuCorner, fields = "numbers of 32 bits and vectors of them")
+Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<Vec4<f32>> name);
+
+/// A field that every pixel gets from the first corner of its triangle, without a blend. A whole number always is one.
+@irreducible("@flat [[exported]] type name;")
+Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Field<T> name);
 
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
 ///
@@ -374,7 +402,12 @@ GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> n
 Declaration gpuCompute(@constant Number<u16> x, @constant Number<u16> y, @constant Number<u16> z,
 	GpuExport exported, Type<void> result, @declares Function<void> name, GpuParameter parameters, @body Statement body);
 
-/// GPU vertex shader entry point (must return `f32x4`; not callable from shader code).
+/// GPU vertex shader entry point. It returns where the corner is on the screen, or a struct that has that in its `@position`.
+@irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
+Declaration gpuVertexCorner<T : gpuCorner>(GpuExport exported, Type<T> result, @declares Function<T> name,
+	GpuParameter parameters, @body Statement body);
+
 @irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,

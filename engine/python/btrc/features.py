@@ -60,7 +60,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: @overload on a `Function` feature names one or more pattern strings")
             feature.overloads = tuple(texts)
             feature.overload_category = str(category) if category is not None else None
-        elif shorthand is not None and feature.kind == VALUE and not overload.values and not overload.named:
+        elif not overload.values and not overload.named and (shorthand is not None or feature.kind != VALUE):
             feature.derived = True
         else:
             raise LanguageError(f"{where}: @overload on a feature goes on a `Function` feature with pattern strings, "

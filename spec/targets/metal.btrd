@@ -84,7 +84,35 @@ irreducible gpuRwBufferParam;
 irreducible gpuWriteBufferParam;
 @emit("{type} {name}", name = "{name}_qin", gpuInit = "{T} {name} = {name}_qin;", implParam = "{T} {name}", gpuParam = "constant {T}& {name}_qin [[buffer({n})]]")
 irreducible gpuValueParam;
+@emit("", gpuInit = "", cornerParam = "{T} {name} [[stage_in]]", cornerPlace = "{T.place}({name})")
+irreducible gpuCornerParam;
+@emit("", name = "{name}_qin[btrc_qvid]", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
+irreducible gpuVertexInput;
+@emit("", name = "{name}_qin[btrc_qiid]", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
+irreducible gpuInstanceInput;
 
+// A field, and as `vary` what it is in a struct that goes from the corners of a triangle to its pixels.
+@when(T, vector) @when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible field;
+@when(T, vector) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible field;
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible field;
+@emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible field;
+@when(T, vector) @when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible uninitializedField;
+@when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible uninitializedField;
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@when(T, gpuBlended) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible uninitializedField;
+@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible uninitializedField;
+@emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[position]];", place = "{name}")
+irreducible positionField;
+@when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible flatField;
+@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible flatField;
+
+@when(T, gpuCorner)
+@emit("{next}", types = "{next}", declarations = "{next}",
+	layouts = "struct alignas({align}) {name} {{\n\t{members.vary:\n}\n}};",
+	helpers = "{next}\nstatic inline float4 {name}_qplace({name} corner__) {{\n\treturn corner__.{members.place:};\n}}",
+	place = "{name}_qplace")
+irreducible structDeclaration;
 @emit("",
 	types = "struct {name};",
 	layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};",
@@ -145,15 +173,17 @@ irreducible staticMethod;
 
 @emit("[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuCompute;
+@emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {result} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {name}_qimpl(btrc_q{parameters.name+:, });\n}}")
+irreducible gpuVertexCorner;
 @emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {helper.vout}{{ {name}_qimpl(btrc_q{parameters.name+:, }) }};\n}}")
 irreducible gpuVertex;
-@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.cornerParam:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.cornerPlace:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel;
-@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.cornerParam:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.cornerPlace:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel2;
-@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.cornerParam:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.cornerPlace:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel3;
-@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.cornerParam:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.cornerPlace:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel4;
 
 @emit("{function}(btrc_q{arguments+:, })") irreducible call;
