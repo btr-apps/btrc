@@ -151,6 +151,14 @@ void check<C>(Turn turn, string name, Function<C()> make, Function<string(C)> sh
 	}
 }
 
+string idsOf(IIterable<Item> items) {
+	string text = "";
+	for item in items {
+		text = f"{text} {item.id}";
+	}
+	return text;
+}
+
 void vectors(Turn turn) {
 	Vector<Step<Vector<Item>>> steps = [];
 	steps.push(Step<Vector<Item>>("push", (c) => {
@@ -194,6 +202,21 @@ void vectors(Turn turn) {
 		c.reverse();
 		return "";
 	}));
+	steps.push(Step<Vector<Item>>("slice", (c) => {
+		return idsOf(c.slice(1, 3));
+	}));
+	steps.push(Step<Vector<Item>>("insert at the end", (c) => {
+		c.insert(3, Item(8, turn));
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("extend", (c) => {
+		c.extend(c);
+		return "";
+	}));
+	steps.push(Step<Vector<Item>>("sort", (c) => {
+		c.sortBy((a, b) => b.id - a.id);
+		return "";
+	}));
 	steps.push(Step<Vector<Item>>("clone", (c) => {
 		return f"{c.clone().length}";
 	}));
@@ -204,11 +227,7 @@ void vectors(Turn turn) {
 		c.push(Item(3, turn));
 		return c;
 	}, (c) => {
-		string text = "";
-		for item in c {
-			text = f"{text} {item.id}";
-		}
-		return text;
+		return idsOf(c);
 	}, steps);
 }
 

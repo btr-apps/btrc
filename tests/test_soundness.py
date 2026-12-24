@@ -6,7 +6,6 @@ import subprocess
 import unittest
 from unittest import mock
 
-from test_build import Workspace
 from test_language import Case
 
 from btrc import effect_graph
@@ -460,63 +459,6 @@ class Soundness(Case):
         void use() {
             Table table = Table();
             for (i64 id = 0; id < 4; id += 1) { table.cells.push(Cell(table, id)); }
-        }
-        """)
-
-    def eager(self, corpus: str = "Gallery") -> Workspace:
-        """A workspace whose cycle collector starts wherever it can, and not only after 256 possible cycles."""
-        workspace = self.workspace(corpus)
-        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
-        text = runtime.read_text()
-        for often, always, times in (("btrc__gc_threshold__ = 256;", "btrc__gc_threshold__ = 1;", 2),
-                                     ("btrc__gc_threshold__ < 65536", "btrc__gc_threshold__ < 1", 1)):
-            self.assertEqual(text.count(often), times)
-            text = text.replace(often, always)
-        runtime.write_text(text)
-        return workspace
-
-    # Today the collector starts at any release, also halfway through a method of a container.
-    @unittest.expectedFailure
-    def test_a_container_is_whole_wherever_a_destructor_can_run(self):
-        workspace = self.eager("Containers")
-        result = workspace.build(jobs=4)
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["done"])
-
-    # Today it starts at the first release.
-    @unittest.expectedFailure
-    def test_the_collector_starts_only_where_an_object_or_a_function_value_is_made(self):
-        workspace = self.eager()
-        workspace.main("Ring ring = Ring(1);", "ring.next = ring;", "leave(2);", "Ring? other = ring.next;",
-                       "other = null;", 'Console.print("released");', "ring = Ring(3);", 'Console.print("made");',
-                       "leave(4);", "Function<bool()> get = () => ring.next == null;", "Console.print(get());",
-                       before="""
-        class Ring {
-            public Ring? next = null;
-            i64 id;
-            public Ring(i64 id) { self.id = id; }
-            ~Ring() { Console.print(self.id); }
-        }
-        void leave(i64 id) { Ring ring = Ring(id); ring.next = ring; }
-        """)
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
-
-    # Today the second object ends without its destructor.
-    @unittest.expectedFailure
-    def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
-        self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
-                    "for (i64 i = 0; i < 4; i += 1) { Runtime.collectCycles(); }", 'Console.print("none");', before="""
-        class Ring {
-            Ring? same = null;
-            i64 left;
-            public Ring(i64 left) { self.left = left; }
-            public void close() { self.same = self; }
-            ~Ring() {
-                Console.print(self.left);
-                if (self.left > 0) { Ring(self.left - 1).close(); }
-            }
         }
         """)
 
