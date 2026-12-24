@@ -28,7 +28,7 @@ from .run import BuildError, describe
 from .stages import Stages
 from .store import digest
 
-LINE_MARKER = re.compile(r"[ \t]*\x00L(\d+)\x00|\x00N(\d+)\x00")
+LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
 
 
 def order_section(items: list) -> list[str]:
@@ -172,8 +172,9 @@ class Program(Embedded, Stages):
                 "digest": digest(b"".join(made.values()))}
 
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
-        """Resolves a declaration's own markers: `\x00L<tok>\x00` into the target's line directive, and
-        `\x00N<tok>\x00` into the number of the line that the token is on."""
+        """Resolves a declaration's own markers. `\x00N<tok>\x00` is the number of the line that the token is on.
+        After `\x00L<tok>\x00` each line of code gets the target's directive for that line, up to the next
+        such marker, since the target's compiler counts on by itself."""
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
@@ -183,15 +184,21 @@ class Program(Embedded, Stages):
         rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
         tpl = self.target.line_template.replace("{file}", rel)
         resolved = []
-        for (lbl, n), each in zip(decls, made):
-            defn = each["definition"]
-            first, table = dmap.get((lbl, n), (0, None))
-            def emit_line(m: re.Match) -> str:
-                tok = int(m[1] or m[2])
-                idx = first + (table[tok] if table and tok < len(table) else tok)
-                ln = location(source, starts[min(idx, len(starts) - 1)])[0]
-                return tpl.replace("{line}", str(ln)) if m[1] else str(ln)
-            resolved.append({**each, "definition": LINE_MARKER.sub(emit_line, defn)})
+        for key, each in zip(decls, made):
+            first, table = dmap.get(key, (0, None))
+
+            def line(m: re.Match) -> str:
+                tok = int(m[2])
+                index = first + (table[tok] if table and tok < len(table) else tok)
+                return str(location(source, starts[min(index, len(starts) - 1)])[0])
+
+            lines, directive = [], ""
+            for text in each["definition"].split("\n"):
+                if (found := LINE_MARKER.search(text)) and found[1] == "L":
+                    directive = tpl.replace("{line}", line(found))
+                else:
+                    lines += [directive] * bool(directive and text.strip()) + [LINE_MARKER.sub(line, text)]
+            resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
