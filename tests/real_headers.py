@@ -28,7 +28,7 @@ STORE = Path("/nix/store")
 # The folders of zig's headers that together are one system's.
 LINUX_PARTS = {"x86_64": ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any"),
                "aarch64": ("aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any")}
-WINDOWS_LIBRARIES = ("-lbcrypt", "-lpsapi", "-ladvapi32")
+WINDOWS_LIBRARIES = ("-lbcrypt", "-lpsapi", "-ladvapi32", "-municode")
 
 
 def not_tested(what: str) -> None:
