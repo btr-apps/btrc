@@ -1,0 +1,31 @@
+//! The open descriptors of this program on Linux and Android.
+
+import Library.System.ProcFile;
+import Library.System.RawDescriptors;
+
+const i32 FIRST_OTHER_FD = 3;
+
+/// How many descriptors the system has room for in this program now. Every open one is below that. 0 without `/proc`.
+i32 descriptorSlots() {
+	try {
+		MemoryRange<u8> text = MemoryRange.allocate<u8>(STATUS_BYTES);
+		return i32(numberAfter(text, readProcFile("/proc/self/status", text), "FDSize:"));
+	} catch (PlatformError none) {
+		return 0;
+	}
+}
+
+/// What a child would get besides the three standard streams. This package marks every descriptor in the call that opens it, so these
+/// are the ones that something else has opened. Without `/proc` nothing tells how far to look, and this returns none.
+Vector<i32> inheritedDescriptors() {
+	Vector<i32> found = [];
+	i32 slots = descriptorSlots();
+	for (i32 fd = FIRST_OTHER_FD; fd < slots; fd += 1) {
+		// It's negative for one that isn't open.
+		i64 flags = i64(fcntl(fd, i32(F_GETFD()), 0));
+		if (flags >= 0 && (flags & FD_CLOEXEC()) == 0) {
+			found.push(fd);
+		}
+	}
+	return found;
+}

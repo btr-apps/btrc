@@ -292,6 +292,9 @@ public class Process {
 	/// The child reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead. It belongs to
 	/// the same terminal as this program: it can ask there for a password, and Ctrl-C ends both.
 	///
+	/// The child gets no other file, pipe or connection that this program has open, not even one that is marked to be inherited. On
+	/// Linux and Android that takes `/proc`. There is no way yet to hand it one on purpose, as `make` does for its job server.
+	///
 	/// This returns when the child has ended and both of its output streams are at their end. A process that the child leaves behind
 	/// in the background may hold those open for longer than the child itself. On Windows one that `cmd` started always does.
 	///

@@ -1,5 +1,6 @@
 //! What starting a child takes on Linux.
 
+import Library.System.OpenDescriptors;
 import Library.System.RawSpawn;
 
 /// None: Linux has no flag that keeps the other descriptors from the child.
@@ -12,6 +13,13 @@ import Library.System.RawSpawn;
 
 void startInFolder(SpawnFileActions actions, string cwd) {
 	posix_spawn_file_actions_addchdir_np(actions, cwd);
+}
+
+/// Closes every other descriptor in the child.
+void closeOthers(SpawnFileActions actions) {
+	for fd in inheritedDescriptors() {
+		posix_spawn_file_actions_addclose(actions, fd);
+	}
 }
 
 /// Asks whether a program may be run by the user that this program acts as, not the one who started it.

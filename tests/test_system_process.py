@@ -564,12 +564,12 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_child_does_not_wait_for_a_neighbour(self):
         self.assertEqual(self.run_tool("neighbours", ""), "fast")
 
-    @unittest.skipUnless(sys.platform == "darwin", "no other system has a flag for that")
     def test_a_child_gets_no_other_descriptor(self):
-        with open(self.tool, "rb") as file:
-            done = subprocess.run([self.tool, "shell", f"[ -e /dev/fd/{file.fileno()} ] && echo open || echo closed"],
-                                  pass_fds=[file.fileno()], capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.stdout, "0 7 closed\n")
+        for command, output in (("shell", "0 7 closed\n"), ("spawn", "closed\n0\n")):
+            with self.subTest(command), open(self.tool, "rb") as file:
+                done = subprocess.run([self.tool, command, f"[ -e /dev/fd/{file.fileno()} ] && echo open || echo closed"],
+                                      pass_fds=[file.fileno()], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.stdout, output)
 
     @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_child_gets_every_byte_of_a_variable(self):

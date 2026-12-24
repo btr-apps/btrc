@@ -59,6 +59,7 @@ modules = [
 	{ module = "Library.System.SpawnTarget", os = ["ios", "ipados"], file = "SpawnAppleMobile.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["linux"], file = "SpawnLinux.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
+	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
 	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
@@ -126,6 +127,19 @@ symbols = [
 
 [native.bindings.overrides.fcntl]
 variadic = ["int"]
+
+# A question for every number that a descriptor can have, most of which are free.
+[[native.bindings]]
+module = "Library.System.RawDescriptors"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h"]
+symbols = ["fcntl", "F_GETFD", "FD_CLOEXEC"]
+
+[native.bindings.overrides.fcntl]
+status = "none"
+variadic = ["int"]
+
 [[native.bindings]]
 module = "Library.System.RawAppleFcntl"
 os = ["macos", "ios", "ipados"]
@@ -244,7 +258,7 @@ conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
@@ -254,6 +268,7 @@ posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullabl
 posix_spawn_file_actions_init.status = "nonZero"
 posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
@@ -264,10 +279,10 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["spawn.h", "fcntl.h"]
+sdk-header = ["spawn.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
+	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
@@ -276,6 +291,7 @@ posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullabl
 posix_spawn_file_actions_init.status = "nonZero"
 posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"
+posix_spawn_file_actions_addclose.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"

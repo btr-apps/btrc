@@ -51,6 +51,7 @@ i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, strin
 			addStream(actions, streams.input, i32(STDIN_FILENO()));
 			addStream(actions, streams.output, i32(STDOUT_FILENO()));
 			addStream(actions, streams.errors, i32(STDERR_FILENO()));
+			closeOthers(actions);
 			return posix_spawn(path, actions, attr, argv, envp);
 		} finally {
 			posix_spawnattr_destroy(attr);
