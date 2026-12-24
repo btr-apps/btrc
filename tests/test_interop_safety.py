@@ -232,6 +232,42 @@ class LateCallbacks(Interop):
         self.let_go("handle")
 
 
+EACH = (
+    "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
+    "static inline int32_t each_byte(const char *label, const uint8_t *data, size_t length, seen_fn seen,\n"
+    "                                void *user, int32_t *total, const char *hint) {\n"
+    "    if (strcmp(label, \"ok\") != 0) return -1;\n    *total = hint ? (int32_t)strlen(hint) : 0;\n"
+    "    for (size_t i = 0; i < length; i++) { seen(user, data[i]); *total += data[i]; }\n    return 0;\n}\n")
+
+
+class CallsWithCallbacks(Interop):
+    MANIFEST = (
+        '[native.bindings.overrides.each_byte]\nstatus = "negative"\n'
+        'parameters = { label = "text", data = "buffer:length", total = "out", hint = "nullable_text" }\n'
+        '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+        'calls = [{ symbol = "each_byte", fn = "seen", ctx = "user" }]\n')
+
+    @unittest.expectedFailure  # an override can't name 'each_byte', and without one "param 'label' not bindable"
+    def test_a_call_with_a_callback_takes_all_that_others_take(self):
+        self.prints(
+            ["6 6", "9 12", "refused"], self.MANIFEST, EACH,
+            "class Sum {\n\tpublic i32 value = 0;\n}\n\nvoid main() {\n\tSum sum = Sum();\n\tSeen seen = Seen((i32 byte) => {\n"
+            "\t\tsum.value += byte;\n\t});\n\ttry {\n\t\tMemoryRange<u8> data = MemoryRange.allocate<u8>(3);\n"
+            "\t\tfor (i64 i = 0; i < 3; i += 1) {\n\t\t\tdata[i] = u8(i + 1);\n\t\t}\n"
+            '\t\ti32 total = each_byte(seen, "ok", data, null);\n\t\tConsole.print(f"{total} {sum.value}");\n'
+            '\t\ttotal = each_byte(seen, "ok", data, "abc");\n\t\tConsole.print(f"{total} {sum.value}");\n'
+            '\t\ttotal = each_byte(seen, "wrong", data, null);\n\t} catch (PlatformError e) {\n'
+            '\t\tConsole.print("refused");\n\t} finally {\n\t\tseen.close();\n\t}\n}\n')
+
+    @unittest.expectedFailure  # this builds, and C reads the callback's context as text
+    def test_the_context_of_a_callback_is_a_context_argument(self):
+        self.refuses(
+            "'name' of 'say'", '[[native.bindings.callbacks]]\nname = "Seen"\nsig-type = "seen_fn"\n'
+            'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
+            "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+
 class Constants(Interop):
     SHOW = 'void main() {\n\tConsole.print(f"{CALL()} {PLAIN()} {CALL() == expected()}");\n}\n'
 
