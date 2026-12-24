@@ -25,7 +25,10 @@ class Control(TypeWriter):
     def fresh_name(self, base: str) -> str:
         count = self.counts[base] = self.counts.get(base, 0) + 1
         reserved = base in self.target.identifiers or self.target.reserves(base)
-        return base if count == 1 and not reserved else f"{base}{self.target.separator}{count}"
+        separator = self.target.separator
+        if f"{base}{separator}{{n}}" in self.target.identifiers:  # a word that the templates number: failed__{n}
+            separator += "0n"
+        return base if count == 1 and not reserved else f"{base}{separator}{count}"
 
     def raw_local(self, local: Local) -> str:
         """A variable's target identifier (or captured env access), without dereferencing a box."""
@@ -116,7 +119,9 @@ class Control(TypeWriter):
             "virtual", "abstract", "overrides", "inline", "constructor", "names"))
         name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
-        check = self.fill(h_emit.named["flagged" if flag else "known" if name else "failed"], n=num, expr=name)
+        failed = self.fill(h_emit.named["failed"])  # what it needs comes before this function, which can be inline
+        check = failed if not (flag or name) else self.fill(
+            h_emit.named["flagged" if flag else "known"], n=num, expr=name)
         fails, self.fails = self.fails, set()
         unwind = self.unwind(False)
         if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
@@ -394,7 +399,8 @@ class Control(TypeWriter):
         emit = self.target.emit(core, self.types)
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
         owner = core.types.get(tp.of) if tp is not None else None
-        key = "visitSlot" if any(releases.owned(self.types, owner)) else "noVisitSlot"
+        weak = any(len(info) > 3 and info[3] for each in self.types.chain(owner) for info in each.fields.values())
+        key = "visitSlot" if weak or any(releases.owned(self.types, owner)) else "noVisitSlot"
         return emit.named[key].fill(lambda s: self.slot(core, s)[0]) if key in emit.named else ""
 
     def cleanup_slot(self, core: Core, slot: Slot) -> str:

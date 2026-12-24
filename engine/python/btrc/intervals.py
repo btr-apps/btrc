@@ -12,6 +12,8 @@ from .changes import assigned_fields, call_parts, changes, ends_objects, field, 
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
+from .loader import split
+from .reader import PLACE
 from .symbol_table import CheckError, Local, UserType, Word
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
@@ -79,13 +81,20 @@ def unwrap_expr(core: Core) -> Core:
     return core
 
 
+def fixed_fields(types, type) -> dict:
+    """The fields of a type that never change, but for a constructor of its own, which can assign them."""
+    return {} if split(type.name)[0] == types.starting else (type.shape or {}).get("fixed", {})
+
+
 def getter_key(types, fn: dict, base, name: str) -> tuple | None:
     """What a getter gives, read through `base`. Only code of a @native package changes the length that
     one of its types checks indexes against. A getter that gives nothing but fixed fields always gives the
     same. Another one can give something else each time. One of a @native type that only reads fields has no key,
     since another thread can change them between two reads that nothing is between, as in a ring."""
     found = owner(types, fn)
-    if found is not None and not types.starting and any(
+    if found is not None and name in found.fields:
+        return "fixed" if name in fixed_fields(types, found) else "stored", base, name
+    if found is not None and split(found.name)[0] != types.starting and any(
             each.get("gives") for each in found.functions.get(name, ()) if each.get("accessor") == "get"):
         return "fixed", base, name
     native = found is not None and found.shape and found.shape.get("native")
@@ -93,6 +102,11 @@ def getter_key(types, fn: dict, base, name: str) -> tuple | None:
             proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ())):
         return "prop", base, name
     return None if native and fn.get("result_range") else ("computed", base, name)
+
+
+def const_range(type, name: str) -> list | None:
+    """What a const field says that its value is in."""
+    return (type.shape or {}).get("consts", {}).get(name)
 
 
 def expr_key(node, checker):
@@ -114,7 +128,7 @@ def expr_key(node, checker):
     found, name = field(cur)
     if found is None or releases.is_weak_expr(types, cur) or (base := expr_key(found, checker)) is None:
         return None
-    whole = None if types.starting else (types[found.type].shape or {}).get("fixed", {}).get(name)
+    whole = fixed_fields(types, types[found.type]).get(name)
     kind = types[cur.type]  # an index writes to what an immutable structure looks at, not to the structure
     fixed = whole is not None and (kind.heap or (whole or isinstance(kind, UserType)) and steady(types, cur.type))
     return "fixed" if fixed else "stored", base, name
@@ -122,8 +136,10 @@ def expr_key(node, checker):
 
 def steady(types, name: str) -> bool:
     """Whether a value of this type changes only where its variable or field is assigned. A @mut method can change
-    a structure in place."""
+    a structure in place, and any thread a cell."""
     type = types[name]
+    if PLACE in type.categories:
+        return False
     if isinstance(type, UserType) and not type.heap:
         return bool(type.shape.get("immutable")) and all(
             steady(types, type.of(each)) for _, each in type.shape.get("layout_fields", ()))
@@ -180,8 +196,9 @@ def form(node: Core, env: Env, checker) -> Sum | None:
                  for i, truth in zip(guards(cur.feature), (True, False)) if i is not None]
         return number(min(a for a, _ in sides), max(b for _, b in sides)) if len(sides) == 2 and all(
             sides) else number(*t_iv)
-    parts = call_parts(cur)
-    if parts is not None and (rr := parts[1].get("result_range")):
+    object, name = field(cur)
+    if rr := parts[1].get("result_range") if (parts := call_parts(cur)) is not None else object is not None and (
+            name in fixed_fields(checker.types, holder := checker.types[object.type])) and const_range(holder, name):
         t_iv = max(t_iv[0], rr[0]), min(t_iv[1], rr[1] if rr[1] is not None else t_iv[1])
     if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
         env.types[k] = (1, t_iv[1]) if isinstance(k, str) else t_iv

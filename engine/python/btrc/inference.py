@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "others", "closure", "checked")
+                 "loose", "converted", "use", "narrowed", "others", "closure", "checked", "raw")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -55,8 +55,8 @@ class Core:
         self.feature, self.values, self.word = other.feature, other.values, other.word
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
-        self.deferred, self.converted, self.others, self.closure = (
-            other.deferred, other.converted, other.others, other.closure)
+        self.deferred, self.converted, self.others, self.closure, self.checked = (
+            other.deferred, other.converted, other.others, other.closure, other.checked)
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,

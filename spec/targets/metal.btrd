@@ -8,7 +8,13 @@
 	"void", "return", "if", "else", "for", "while", "do", "break", "continue", "switch", "case", "default",
 	"struct", "typedef", "static", "inline", "const", "true", "false", "metal", "using", "namespace",
 	"auto", "class", "enum", "union", "sizeof", "main", "dot", "cross", "sqrt", "length", "normalize",
-	"transpose", "all", "any", "select", "discard_fragment", "threadgroup_barrier")
+	"transpose", "all", "any", "select", "discard_fragment", "threadgroup_barrier",
+	"alignas", "alignof", "and", "and_eq", "asm", "bitand", "bitor", "catch", "char8_t", "char16_t", "char32_t", "co_await", "co_return", "co_yield",
+	"compl", "concept", "const_cast", "consteval", "constexpr", "constinit", "decltype", "delete", "double", "dynamic_cast", "explicit", "export",
+	"extern", "friend", "goto", "mutable", "new", "noexcept", "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private", "protected", "public",
+	"register", "reinterpret_cast", "requires", "signed", "static_assert", "static_cast", "template", "this", "thread_local", "throw", "try", "typeid",
+	"typename", "unsigned", "virtual", "volatile", "wchar_t", "xor", "xor_eq", "bfloat3", "clz", "ctz", "popcount", "reverse_bits", "sampler",
+	"numeric_limits")
 @binary("->", precedence = 1, family = "member")
 @binary("?", ":", right, precedence = 13, family = "conditional")
 @unary(cast, precedence = 2)
@@ -233,6 +239,10 @@ irreducible gpuSamplerParam;
 @emit("{texture}.sample({sampler}, {at}, level({level}))") irreducible sampleLevel2D;
 @emit("{texture}.sample({sampler}, {at}, {layer}, level({level}))") irreducible sampleLevel2DArray;
 @emit("{texture}.sample({sampler}, {at}, level({level}))") irreducible sampleLevel3D;
+// Apple's document doesn't say what a number outside the type's range gives.
+@emit("btrc_qwhole", helpers = "template <typename T> static inline T btrc_qwhole(float x) {{\n\treturn x >= (float)numeric_limits<T>::max() ? numeric_limits<T>::max() : x > (float)numeric_limits<T>::min() ? (T)x : x != x ? (T)0 : numeric_limits<T>::min();\n}}") helper whole;
+@when(From, floating) @when(To, integer) @emit("{helper.whole}<{To}>({value})") irreducible narrow;
+@emit("({To}){value}") irreducible narrow;
 @emit("btrc_qsize", helpers = "template <typename T> static inline uint2 btrc_qsize(T t, uint level) {{\n\treturn uint2(t.get_width(level), t.get_height(level));\n}}") helper size;
 @emit("btrc_qsize3", helpers = "template <typename T> static inline uint3 btrc_qsize3(T t, uint level) {{\n\treturn uint3(t.get_width(level), t.get_height(level), t.get_depth(level));\n}}") helper size3;
 @emit("{helper.size}({texture}, {level})") irreducible size2D;

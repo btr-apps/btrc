@@ -1,6 +1,6 @@
 //! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
 
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.DirectoryBackend;
 import Library.System.File;
 import Library.System.FolderBackend;
@@ -36,14 +36,18 @@ public struct DirEntry {
 /// Each folder is opened by its whole path. So if something else puts a link in the place of a folder further up while the walk is
 /// beneath it, the walk goes on where that link leads.
 ///
-/// ```btrc
-/// DirectoryWalk walk = DirectoryWalk("project");
-/// DirEntry? entry = walk.next();
-/// while (entry != null) {
-/// 	if (entry.name == ".git") {
-/// 		walk.skip();
+/// ```btrc compile-only
+/// import Library.System.Directory;
+///
+/// void main() {
+/// 	DirectoryWalk walk = DirectoryWalk("project");
+/// 	DirEntry? entry = walk.next();
+/// 	while (entry != null) {
+/// 		if (entry.name == ".git") {
+/// 			walk.skip();
+/// 		}
+/// 		entry = walk.next();
 /// 	}
-/// 	entry = walk.next();
 /// }
 /// ```
 public class DirectoryWalk {

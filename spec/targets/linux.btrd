@@ -1,8 +1,11 @@
 //! Linux target overlay extending `c`: ELF dynamic-export live flag, and Linux probe guard.
 
 @extends(c)
+@default(system = "Linux")
 @flags("-lpthread", "-ldl", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
+@flags("-shared", "-Wl,-soname,{file}", "-Wl,-Bsymbolic", stage = link, profile = shared, replace)
+@flags("-Wl,-rpath,$ORIGIN", stage = beside)
 @predefined("_LP64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608", "__ELF__", "__FLOAT128__",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
 	"__FLT16_EPSILON__=9.765625e-4F16", "__FLT16_HAS_DENORM__", "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__",
@@ -50,6 +53,7 @@
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target linux;
 
-// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
-@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ NULL, NULL, 0U }} }};")
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
+// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
+@emit("static const _Alignas(16) unsigned char spirv__[] = {{ {compiled.spirv:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"spirv\", spirv__, sizeof spirv__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;

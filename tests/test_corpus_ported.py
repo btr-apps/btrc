@@ -510,9 +510,9 @@ void main() {
 """, deps=("Library.Core", "Library.Net", "Library.Scripting"))
         self.assertEqual(lines, ["true"])
 
-    def test_json_tape_and_toml_tape_zero_alloc_queries(self):
+    def test_json_tape_queries_and_a_toml_tree(self):
         lines = _run(r"""
-import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Math;
 
 void main() {
@@ -560,25 +560,13 @@ void main() {
 	Console.print(jtOk && roundTrip == treeTrip && badZero && badSur && badTrail);
 
 	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
-	TOMLTape tt = TOMLTape.parse(tomlSrc);
-	i64? linesIdx = tt.findPath("size.lines");
-	i64? ratioIdx = tt.findPath("size.ratio");
-	i64? activeIdx = tt.findPath("size.active");
-	i64? itemsIdx = tt.findPath("items");
-	bool ttOk = false;
-	if (linesIdx != null && ratioIdx != null && activeIdx != null && itemsIdx != null) {
-		i64? secondItem = tt.elementAt(itemsIdx, 1);
-		i64? secondName = secondItem != null ? tt.findField(secondItem, "name") : null;
-		if (secondItem != null && secondName != null) {
-			ttOk = tt.intAt(linesIdx) == 18600 && Math.absFloat(tt.floatAt(ratioIdx) - 9.5) < 1e-12
-				&& tt.boolAt(activeIdx) && tt.countAt(itemsIdx) == 2
-				&& tt.textEquals(secondName, "beta") && tt.textAt(secondName) == "beta"
-				&& tt.findPath("size.nope") == null && tt.findPath("") == null
-				&& tt.findField(secondItem, "missing") == null
-				&& tt.elementAt(itemsIdx, 9) == null && tt.elementAt(itemsIdx, -1) == null;
-		}
-	}
-	Console.print(ttOk);
+	Map<string, TOMLValue> root = TOML.parse(tomlSrc);
+	TOMLValue none = TOMLValue.Bool(false);
+	Map<string, TOMLValue> size = TOML.asTable(root.getOr("size", none)) || root;
+	Vector<TOMLValue> items = TOML.asArray(root.getOr("items", none)) || [];
+	Map<string, TOMLValue> second = items.length == 2 ? TOML.asTable(items[1]) || root : root;
+	Console.print(TOML.asInt(size.getOr("lines", none)) == 18600 && TOML.asFloat(size.getOr("ratio", none)) == 9.5
+		&& TOML.asBool(size.getOr("active", none)) == true && !size.has("nope") && TOML.asString(second.getOr("name", none)) == "beta");
 }
 """, deps=("Library.Core",))
         self.assertEqual(lines, ["true", "true"])
@@ -619,7 +607,7 @@ void main() {
 
     def test_core_sin_eating_helpers(self):
         lines = _run("""
-import Library.Core.Bytes.{Ascii, CodecOps};
+import Library.Core.Bytes.{Ascii, Bits};
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 
@@ -635,11 +623,11 @@ void main() {
 	bool ascOk = Ascii.hexNibble('a') == 10 && Ascii.hexNibble('F') == 15 && Ascii.hexNibble('9') == 9
 		&& Ascii.hexNibble('z') == -1 && Ascii.isSpace('\\t') && Ascii.toLowerByte('Z') == 'z'
 		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
-	u16 subH = CodecOps.f32ToF16Bits(Math.f32FromBits(0x33400000));
-	u16 oneH = CodecOps.f32ToF16Bits(1.5);
-	u16 bf = CodecOps.f32ToBf16Bits(-2.5);
-	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(CodecOps.f16BitsToF32(oneH)) - 1.5) < 1e-6
-		&& Math.absFloat(f64(CodecOps.bf16BitsToF32(bf)) + 2.5) < 1e-6;
+	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
+	u16 oneH = Bits.f32ToF16Bits(1.5);
+	u16 bf = Bits.f32ToBf16Bits(-2.5);
+	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(Bits.f16BitsToF32(oneH)) - 1.5) < 1e-6
+		&& Math.absFloat(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
 	JSONValue jv = JSON.parse("{\\"k\\": \\"hi\\", \\"n\\": 42}");
 	Map<string, JSONValue>? obj = JSON.asObject(jv);
 	bool jsonOk = obj != null && JSON.asString(obj.get("k") || JSONValue.Null) == "hi"

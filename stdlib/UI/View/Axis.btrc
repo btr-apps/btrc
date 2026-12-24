@@ -1,0 +1,4 @@
+//! Axis: in which direction a view goes.
+
+/// A direction on the screen, or both.
+public enum Axis : u8 { Horizontal = 0, Vertical = 1, Both = 2 }

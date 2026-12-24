@@ -1,4 +1,4 @@
-"""GPU shader targets: Metal (`metal`), WebGPU (`wgsl`), CUDA (`cuda`), Vulkan (`spirv`),
+"""GPU shader targets: Metal (`metal`), WebGPU (`wgsl`), NVIDIA (`ptx`), Vulkan (`spirv`),
 and Direct3D 12 (`dxil`).
 
 Validates shared btrc shader packages across all 5 GPU targets with structural verifiers,
@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import bitstream, encoder  # noqa: E402
 from btrc.build import build  # noqa: E402
 from dxil_container import verify_dxil  # noqa: E402
+from ptx_text import verify_ptx_files  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -185,59 +186,6 @@ public f32x4 p1(f32x4 c) {
 public f32 p2(f32 c) { return c * 0.5; }
 """
 
-CUDA_STUB_HEADER = """
-#pragma once
-#include <stdint.h>
-#include <math.h>
-#define __global__
-#define __device__
-#define __host__
-#define __align__(n) alignas(n)
-struct uint3 { unsigned x, y, z; };
-extern uint3 blockIdx, blockDim, threadIdx;
-inline void __syncthreads() {}
-#define OPERATORS(T, p) inline T __##p##add_rn(T a, T b) { return a + b; } \\
-    inline T __##p##sub_rn(T a, T b) { return a - b; } inline T __##p##mul_rn(T a, T b) { return a * b; }
-OPERATORS(float, f) OPERATORS(double, d)
-struct __half {
-    unsigned short raw;
-    __half() = default;
-    __half(float v) : raw((unsigned short)v) {}
-    operator float() const { return (float)raw; }
-};
-struct __nv_bfloat16 {
-    unsigned short raw;
-    __nv_bfloat16() = default;
-    __nv_bfloat16(float v) : raw((unsigned short)v) {}
-    operator float() const { return (float)raw; }
-};
-inline __half __float2half(float x) { return __half(x); }
-inline float __half2float(__half x) { return (float)x; }
-inline __half __double2half(double x) { return __half((float)x); }
-inline __nv_bfloat16 __float2bfloat16(float x) { return __nv_bfloat16(x); }
-inline float __bfloat162float(__nv_bfloat16 x) { return (float)x; }
-inline __nv_bfloat16 __double2bfloat16(double x) { return __nv_bfloat16((float)x); }
-inline __half operator+(__half a, __half b) { return __half((float)a + (float)b); }
-inline __half operator-(__half a, __half b) { return __half((float)a - (float)b); }
-inline __half operator*(__half a, __half b) { return __half((float)a * (float)b); }
-inline __half operator/(__half a, __half b) { return __half((float)a / (float)b); }
-inline __half operator-(__half a) { return __half(-(float)a); }
-inline bool operator==(__half a, __half b) { return (float)a == (float)b; }
-inline bool operator!=(__half a, __half b) { return (float)a != (float)b; }
-inline bool operator<(__half a, __half b) { return (float)a < (float)b; }
-inline bool operator<=(__half a, __half b) { return (float)a <= (float)b; }
-inline bool operator>(__half a, __half b) { return (float)a > (float)b; }
-inline bool operator>=(__half a, __half b) { return (float)a >= (float)b; }
-inline __nv_bfloat16 operator+(__nv_bfloat16 a, __nv_bfloat16 b) { return __nv_bfloat16((float)a + (float)b); }
-inline __nv_bfloat16 operator-(__nv_bfloat16 a, __nv_bfloat16 b) { return __nv_bfloat16((float)a - (float)b); }
-inline __nv_bfloat16 operator*(__nv_bfloat16 a, __nv_bfloat16 b) { return __nv_bfloat16((float)a * (float)b); }
-inline __nv_bfloat16 operator/(__nv_bfloat16 a, __nv_bfloat16 b) { return __nv_bfloat16((float)a / (float)b); }
-inline __nv_bfloat16 operator-(__nv_bfloat16 a) { return __nv_bfloat16(-(float)a); }
-inline bool operator==(__nv_bfloat16 a, __nv_bfloat16 b) { return (float)a == (float)b; }
-inline bool operator!=(__nv_bfloat16 a, __nv_bfloat16 b) { return (float)a != (float)b; }
-"""
-
-
 def find_oracle(pattern: str) -> str | None:
     hits = sorted(glob.glob(pattern))
     return hits[-1] if hits else None
@@ -265,21 +213,6 @@ def verify_metal_live(path: str, expect_fns: tuple[str, ...] = ()) -> None:
     assert proc.returncode == 0, proc.stderr
     for fn in expect_fns:
         assert fn in proc.stdout, f"missing {fn} in {proc.stdout!r}"
-
-
-def verify_cuda_syntax(path: str) -> None:
-    cc = shutil.which("clang++") or shutil.which("cc")
-    if not cc:
-        return
-    with tempfile.TemporaryDirectory(prefix="btrc-cuda-inc-") as inc:
-        (Path(inc) / "cuda_fp16.h").write_text(CUDA_STUB_HEADER)
-        (Path(inc) / "cuda_bf16.h").write_text("#pragma once\n")
-        src = '#include "cuda_fp16.h"\n' + Path(path).read_text()
-        proc = subprocess.run(
-            [cc, "-x", "c++", "-std=c++17", f"-I{inc}", "-fsyntax-only", "-"],
-            input=src, capture_output=True, text=True, timeout=20,
-        )
-        assert proc.returncode == 0, f"{proc.stderr}\n---\n{src}"
 
 
 def verify_spirv(data: bytes) -> dict:
@@ -349,7 +282,7 @@ class GpuTargets(unittest.TestCase):
             (pkg / fname).write_text(src)
         return pkg, store
 
-    def test_metal_wgsl_cuda_all_stages_and_live_oracles(self):
+    def test_metal_wgsl_ptx_all_stages_and_live_oracles(self):
         pkg, store = self.make_pkg({"Kernels.btrc": SHADER_ALL_STAGES})
         r_m = build(pkg, store, target="metal")
         self.assertEqual(r_m.diagnostics, [])
@@ -370,7 +303,7 @@ class GpuTargets(unittest.TestCase):
             p = subprocess.run([naga, r_w.outputs[0]], capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 0, f"{p.stdout}\n{p.stderr}\n---\n{wgsl}")
 
-        # CUDA compute + fp16/bf16/f64 + f16<->bf16 casts + const f16 + standalone mat4MulMat + live clang++ syntax check.
+        # PTX of f16, bf16 and f64, of their conversions, of an f16 constant and of a product of matrices.
         cu_src = (
             SHADER_COMPUTE_ONLY
             + "\nconst f16 HALF_K = 1.5;\n"
@@ -383,19 +316,19 @@ class GpuTargets(unittest.TestCase):
             "}\n"
         )
         cp, cs = self.make_pkg({"Kernels.btrc": cu_src})
-        r_c = build(cp, cs, target="cuda")
+        r_c = build(cp, cs, target="ptx")
         self.assertEqual(r_c.diagnostics, [])
-        cu = Path(r_c.outputs[0]).read_text()
-        self.assertIn("#include <cuda_fp16.h>", cu)
-        self.assertIn("#include <cuda_bf16.h>", cu)
-        self.assertIn('extern "C" __global__ void Shaders_qKernels_qscaleBuf(', cu)
-        verify_cuda_syntax(r_c.outputs[0])
+        found = verify_ptx_files(r_c.outputs)
+        self.assertEqual(set(found), {"scaleBuf", "wide"})
+        self.assertEqual(found["wide"]["parameters"], [".param .u64 p0", ".param .u64 p1", ".param .u64 p2"])
+        self.assertLessEqual({"cvt.f32.f16", "cvt.rn.f16.f32", "add.rn.f64", "st.global.b64"}, found["wide"]["used"])
+        self.assertLessEqual({2, 8}, found["wide"]["multiplied"])
 
     def test_cross_module_generics_inline_loops_short_circuit_and_wide_types(self):
         pkg, store = self.make_pkg({"Helpers.btrc": SHADER_HELPERS, "Kernels.btrc": SHADER_STRESS})
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(target=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [])
@@ -405,8 +338,9 @@ class GpuTargets(unittest.TestCase):
                 elif tgt == "wgsl" and naga and not in_sandbox():
                     p = subprocess.run([naga, kernel_out], capture_output=True, text=True, timeout=20)
                     self.assertEqual(p.returncode, 0, p.stderr)
-                elif tgt == "cuda":
-                    verify_cuda_syntax(kernel_out)
+                elif tgt == "ptx":
+                    [info] = verify_ptx_files(res.outputs).values()
+                    self.assertEqual(info["entry"], "Shaders_qKernels_qstress")  # `bump` is written in place
                 elif tgt == "spirv":
                     info = verify_spirv(Path(kernel_out).read_bytes())
                     opcodes = {op for op, _ in info["ops"]}
@@ -426,17 +360,17 @@ class GpuTargets(unittest.TestCase):
                     if info["ir"]:
                         self.assertIn("@Shaders_qKernels_qstress", info["ir"])
 
-        # Wide integers + f16 + u8 -> i16 across Metal, CUDA, SPIR-V, and DXIL.
+        # Wide integers + f16 + u8 -> i16 across Metal, PTX, SPIR-V, and DXIL.
         wp, ws = self.make_pkg({"Kernels.btrc": SHADER_WIDE})
-        for tgt in ("metal", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "ptx", "spirv", "dxil"):
             with self.subTest(wide=tgt):
                 res = build(wp, ws, target=tgt)
                 self.assertEqual(res.diagnostics, [])
                 out = res.outputs[0]
                 if tgt == "metal":
                     verify_metal_live(out, ("Shaders_qKernels_qwide",))
-                elif tgt == "cuda":
-                    verify_cuda_syntax(out)
+                elif tgt == "ptx":
+                    verify_ptx_files(res.outputs)
                 elif tgt == "spirv":
                     verify_spirv(Path(out).read_bytes())
                     if spv_val and not in_sandbox():
@@ -482,7 +416,7 @@ class GpuTargets(unittest.TestCase):
             "}\n"
         )
         pkg, store = self.make_pkg({"Kernels.btrc": src}, deps=(("Library.Core", str(core)),))
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(prelude=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [])
@@ -507,8 +441,8 @@ class GpuTargets(unittest.TestCase):
             ("wgsl", "@gpu(compute) public void bad(i64 x) { i64 y = x + 1; }\n", "type 'i64'"),
             ("wgsl", "@gpu(compute) public void bad(f16 x) { f16 y = x + 1.0; }\n", "type 'f16'"),
             ("wgsl", "f32 bad(ReadBuffer<f32> b) { return b[0]; }\n", "type 'ReadBuffer<f32>'"),
-            ("cuda", "@gpu(vertex) public f32x4 v() { return f32x4(1.0); }\n", "doesn't support '@gpu'"),
-            ("cuda", "@gpu(pixel) public f32x4 p() { return f32x4(1.0); }\n", "doesn't support '@gpu'"),
+            ("ptx", "@gpu(vertex) public f32x4 v() { return f32x4(1.0); }\n", "doesn't support '@gpu'"),
+            ("ptx", "@gpu(pixel) public f32x4 p() { return f32x4(1.0); }\n", "doesn't support '@gpu'"),
             ("spirv", "@gpu(compute) public void bad(f64 x) { f64 y = x + 1.0; }\n", "type 'f64'"),
             ("dxil", "class Obj { public i32 x = 1; }\n", "doesn't support 'class'"),
         )
@@ -566,12 +500,12 @@ class GpuTargets(unittest.TestCase):
         # Coexistence, 0-file no-op, and 4-job byte-identical determinism across all 5 targets.
         cp, cs = self.make_pkg({"Kernels.btrc": SHADER_COMPUTE_ONLY})
         outs1 = {t: [Path(out).read_bytes() for out in build(cp, cs, jobs=1, target=t).outputs]
-                 for t in ("metal", "wgsl", "cuda", "spirv", "dxil")}
-        for t in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+                 for t in ("metal", "wgsl", "ptx", "spirv", "dxil")}
+        for t in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             r = build(cp, cs, jobs=1, target=t)
             self.assertEqual((r.files_read, r.lookups, r.ran()), (0, 0, []))
         cp2, cs2 = self.make_pkg({"Kernels.btrc": SHADER_COMPUTE_ONLY})
-        for t in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for t in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             self.assertEqual([Path(out).read_bytes() for out in build(cp2, cs2, jobs=4, target=t).outputs], outs1[t])
 
     def test_round2_edge_cases_early_return_forward_const_mut_params_buffers_and_clarify(self):
@@ -598,7 +532,7 @@ class GpuTargets(unittest.TestCase):
         pkg, store = self.make_pkg({"Kernels.btrc": edge_src})
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(edge=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [])
@@ -611,8 +545,8 @@ class GpuTargets(unittest.TestCase):
                     if naga and not in_sandbox():
                         p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
-                elif tgt == "cuda":
-                    verify_cuda_syntax(out)
+                elif tgt == "ptx":
+                    verify_ptx_files(res.outputs)
                 elif tgt == "spirv":
                     verify_spirv(Path(out).read_bytes())
                     if spv_val and not in_sandbox():
@@ -667,7 +601,7 @@ class GpuTargets(unittest.TestCase):
         self.assertEqual(len(r_bm.diagnostics), 1)
         self.assertIn("error E0143: target 'metal' doesn't support type 'bf16x4x4'", r_bm.diagnostics[0])
 
-        # CUDA: const vector/matrix/f16x4 at module scope compile cleanly with clang++.
+        # PTX of constant vectors and matrices, f16x4 among them.
         cu_const = (
             "const f32x4 CS = f32x4(1.0);\n"
             "const f32x4x4 CM = f32x4x4(2.0);\n"
@@ -679,9 +613,9 @@ class GpuTargets(unittest.TestCase):
             "}\n"
         )
         cp3, cs3 = self.make_pkg({"Kernels.btrc": cu_const})
-        r_cu = build(cp3, cs3, target="cuda")
+        r_cu = build(cp3, cs3, target="ptx")
         self.assertEqual(r_cu.diagnostics, [])
-        verify_cuda_syntax(r_cu.outputs[0])
+        self.assertEqual(set(verify_ptx_files(r_cu.outputs)), {"k"})
 
     def test_round3_prelude_effects_buffer_partial_consts_and_helper_stage_intrinsics(self):
         # 1. Transitive 2-hop @prelude E0136 (direct + default-arg) & unrelated broken @prelude fn (no KeyError).
@@ -740,7 +674,7 @@ class GpuTargets(unittest.TestCase):
         self.assertTrue(any("error E0136" in d for d in r_inn.diagnostics), r_inn.diagnostics)
 
         # 2. gpuBuffer reassignment and `?:` ternary report truthful E0143 on wgsl/spirv/dxil,
-        # while working natively as pointers on metal and cuda.
+        # while working natively as pointers on metal and ptx.
         buf_assign = (
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
             "\tu32 i = Gpu.globalId().x;\n\tvar cur = s1;\n\tif (i > 0) { cur = s2; }\n\tdst[i] = cur[i];\n}\n"
@@ -760,14 +694,14 @@ class GpuTargets(unittest.TestCase):
                     br = build(bp, bs, target=tgt)
                     self.assertGreaterEqual(len(br.diagnostics), 1)
                     self.assertTrue(all("error E0143" in d for d in br.diagnostics), br.diagnostics)
-            for tgt in ("metal", "cuda"):
+            for tgt in ("metal", "ptx"):
                 with self.subTest(buf_ok=tgt):
                     br = build(bp, bs, target=tgt)
                     self.assertEqual(br.diagnostics, [])
                     if tgt == "metal":
                         verify_metal_live(br.outputs[0], ("Shaders_qKernels_qk",))
                     else:
-                        verify_cuda_syntax(br.outputs[0])
+                        verify_ptx_files(br.outputs)
 
         # 3. Forward-to-forward consts, shorthand splats/diags over const, vector-op const, matrix-eq const,
         # and helpers calling stage intrinsics across all 5 GPU targets + live oracles.
@@ -796,9 +730,9 @@ class GpuTargets(unittest.TestCase):
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
         fp, fs = self.make_pkg({"Kernels.btrc": full_src})
         fp_gfx, fs_gfx = self.make_pkg({"Kernels.btrc": full_src + stage_helpers})
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(r3_full=tgt):
-                use_p, use_s = (fp, fs) if tgt == "cuda" else (fp_gfx, fs_gfx)
+                use_p, use_s = (fp, fs) if tgt == "ptx" else (fp_gfx, fs_gfx)
                 res = build(use_p, use_s, target=tgt)
                 self.assertEqual(res.diagnostics, [])
                 out = res.outputs[0]
@@ -807,8 +741,8 @@ class GpuTargets(unittest.TestCase):
                 elif tgt == "wgsl" and naga and not in_sandbox():
                     p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                     self.assertEqual(p.returncode, 0, p.stderr)
-                elif tgt == "cuda":
-                    verify_cuda_syntax(out)
+                elif tgt == "ptx":
+                    verify_ptx_files(res.outputs)
                 elif tgt == "spirv":
                     verify_spirv(Path(out).read_bytes())
                     if spv_val and not in_sandbox():
@@ -854,7 +788,7 @@ class GpuTargets(unittest.TestCase):
         r_hc_wgsl = build(hc_p, hc_s, target="wgsl")
         self.assertEqual(len(r_hc_wgsl.diagnostics), 1)
         self.assertIn("error E0143: target 'wgsl'", r_hc_wgsl.diagnostics[0])
-        for tgt in ("metal", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "ptx", "spirv", "dxil"):
             with self.subTest(hoist_const=tgt):
                 self.assertEqual(build(hc_p, hc_s, target=tgt).diagnostics, [])
         # Broken non-prelude dependency (empty-code signature propagation) reports E0102 on dxil, NOT E0900.
@@ -905,7 +839,7 @@ class GpuTargets(unittest.TestCase):
         pkg, store = self.make_pkg({"Kernels.btrc": src})
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+        for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
             with self.subTest(gpu_struct=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
@@ -921,9 +855,9 @@ class GpuTargets(unittest.TestCase):
                     if naga and not in_sandbox():
                         p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, f"{p.stderr}\n---\n{wgsl}")
-                elif tgt == "cuda":
-                    self.assertIn("__align__(64)", Path(out).read_text())
-                    verify_cuda_syntax(out)
+                elif tgt == "ptx":
+                    [info] = verify_ptx_files(res.outputs).values()
+                    self.assertLessEqual({32, 64}, info["multiplied"])  # the strides of Particle and AlignedCell
                 elif tgt == "spirv":
                     info = verify_spirv(Path(out).read_bytes())
                     offs = [ops[3] for op, ops in info["ops"] if op == 72 and len(ops) >= 4 and ops[2] == 35]

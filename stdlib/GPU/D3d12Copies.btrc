@@ -61,9 +61,9 @@ class D3d12CopyEncoder {
 		if (have != null && have.allocated >= byteLength) {
 			return have;
 		}
-		D3d12BufferEntry made = createD3d12Buffer(self.device, D3D12_HEAP_TYPE_DEFAULT, byteLength, 0);
+		D3d12BufferEntry made = createD3d12Buffer(self.submits.gpu.memory, D3D12_HEAP_TYPE_DEFAULT, byteLength, 0);
 		if (have != null) {
-			self.submits.retire(self.submits.nextSerial, have.resource, null);
+			self.submits.retire(self.submits.nextSerial, have.placed, null);
 		}
 		self.between = made;
 		return made;

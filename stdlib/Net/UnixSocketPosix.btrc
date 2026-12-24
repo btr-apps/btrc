@@ -4,7 +4,7 @@ import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
 import Library.Net.UnixSocket;
 import Library.Net.UnixSocketHooks;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i64 SUN_PATH_STORAGE_BYTES = 104;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
@@ -310,15 +310,15 @@ class PlatformUnixStream {
 /// Package-private owned POSIX `AF_UNIX` listening socket (`@closes`) with unlink-before-close cleanup.
 class PlatformUnixListener {
 	private i32 rawFd;
-	private string boundPath;
+	const string path;
 	private Atomic<i32> closed;
 
-	PlatformUnixListener(i32 rawFd, string boundPath) {
+	PlatformUnixListener(i32 rawFd, string path) {
 		if (rawFd < 0) {
 			throw InvalidArgumentError("PlatformUnixListener requires a non-negative file descriptor");
 		}
 		self.rawFd = rawFd;
-		self.boundPath = boundPath;
+		self.path = path;
 		self.closed = Atomic<i32>(0);
 	}
 
@@ -336,7 +336,7 @@ class PlatformUnixListener {
 		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
 			// Unlink before closing so no concurrent process can bind this path before unlink runs.
 			try {
-				unlink(self.boundPath);
+				unlink(self.path);
 			} catch (IError ignored) {}
 			try {
 				close(self.rawFd);
@@ -356,8 +356,6 @@ class PlatformUnixListener {
 	}
 
 	/// Bound filesystem path of this listener.
-	@inline @realtime string path { get => self.boundPath; }
-
 	/// Whether this listener has been closed.
 	@inline @realtime bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
 
@@ -403,7 +401,7 @@ class PlatformUnixListener {
 				if (e.code == i32(EINTR())) {
 					continue;
 				}
-				throw e.at(self.boundPath);
+				throw e.at(self.path);
 			}
 		}
 		return null;

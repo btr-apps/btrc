@@ -1,7 +1,7 @@
 //! ContainerHeaders: the fixed records of WAV files, FLAC streams and Standard MIDI Files, field by field.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -20,16 +20,16 @@ struct WavRiffHeader {
 	}
 
 	static WavRiffHeader decode(MemoryRange<u8> buf, i64 at) {
-		if (CodecOps.readU32BE(buf, at) != FOURCC_RIFF || CodecOps.readU32BE(buf, at + 8) != FOURCC_WAVE) {
+		if (Bytes.readU32BE(buf, at) != FOURCC_RIFF || Bytes.readU32BE(buf, at + 8) != FOURCC_WAVE) {
 			throw FormatError("WAV: the file doesn't start with RIFF and WAVE");
 		}
-		return WavRiffHeader(CodecOps.readU32LE(buf, at + 4));
+		return WavRiffHeader(Bytes.readU32LE(buf, at + 4));
 	}
 
 	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		CodecOps.writeU32BE(buf, at, FOURCC_RIFF);
-		CodecOps.writeU32LE(buf, at + 4, self.chunkSize);
-		CodecOps.writeU32BE(buf, at + 8, FOURCC_WAVE);
+		Bytes.writeU32BE(buf, at, FOURCC_RIFF);
+		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
+		Bytes.writeU32BE(buf, at + 8, FOURCC_WAVE);
 	}
 }
 
@@ -43,12 +43,12 @@ struct WavChunkHeader {
 	}
 
 	static WavChunkHeader decode(MemoryRange<u8> buf, i64 at) {
-		return WavChunkHeader(CodecOps.readU32BE(buf, at), CodecOps.readU32LE(buf, at + 4));
+		return WavChunkHeader(Bytes.readU32BE(buf, at), Bytes.readU32LE(buf, at + 4));
 	}
 
 	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		CodecOps.writeU32BE(buf, at, self.chunkId);
-		CodecOps.writeU32LE(buf, at + 4, self.chunkSize);
+		Bytes.writeU32BE(buf, at, self.chunkId);
+		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
 	}
 }
 
@@ -67,22 +67,22 @@ struct WavFmtPcm {
 
 	static WavFmtPcm decode(MemoryRange<u8> buf, i64 at) {
 		WavFmtPcm fmt = WavFmtPcm();
-		fmt.audioFormat = CodecOps.readU16LE(buf, at);
-		fmt.numChannels = CodecOps.readU16LE(buf, at + 2);
-		fmt.sampleRate = CodecOps.readU32LE(buf, at + 4);
-		fmt.byteRate = CodecOps.readU32LE(buf, at + 8);
-		fmt.blockAlign = CodecOps.readU16LE(buf, at + 12);
-		fmt.bitsPerSample = CodecOps.readU16LE(buf, at + 14);
+		fmt.audioFormat = Bytes.readU16LE(buf, at);
+		fmt.numChannels = Bytes.readU16LE(buf, at + 2);
+		fmt.sampleRate = Bytes.readU32LE(buf, at + 4);
+		fmt.byteRate = Bytes.readU32LE(buf, at + 8);
+		fmt.blockAlign = Bytes.readU16LE(buf, at + 12);
+		fmt.bitsPerSample = Bytes.readU16LE(buf, at + 14);
 		return fmt;
 	}
 
 	void encodeInto(MemoryRange<u8> buf, i64 at) {
-		CodecOps.writeU16LE(buf, at, self.audioFormat);
-		CodecOps.writeU16LE(buf, at + 2, self.numChannels);
-		CodecOps.writeU32LE(buf, at + 4, self.sampleRate);
-		CodecOps.writeU32LE(buf, at + 8, self.byteRate);
-		CodecOps.writeU16LE(buf, at + 12, self.blockAlign);
-		CodecOps.writeU16LE(buf, at + 14, self.bitsPerSample);
+		Bytes.writeU16LE(buf, at, self.audioFormat);
+		Bytes.writeU16LE(buf, at + 2, self.numChannels);
+		Bytes.writeU32LE(buf, at + 4, self.sampleRate);
+		Bytes.writeU32LE(buf, at + 8, self.byteRate);
+		Bytes.writeU16LE(buf, at + 12, self.blockAlign);
+		Bytes.writeU16LE(buf, at + 14, self.bitsPerSample);
 	}
 }
 
@@ -97,10 +97,10 @@ struct WavFmtExtension {
 
 	static WavFmtExtension decode(MemoryRange<u8> buf, i64 at) {
 		// The size of the extension is at 0, the bits of a sample that count at 2, and the positions of the speakers at 4.
-		if (CodecOps.readU16BE(buf, at + 10) != 0 || CodecOps.readU32BE(buf, at + 12) != 0x00001000 || CodecOps.readU64BE(buf, at + 16) != 0x800000AA00389B71) {
+		if (Bytes.readU16BE(buf, at + 10) != 0 || Bytes.readU32BE(buf, at + 12) != 0x00001000 || Bytes.readU64BE(buf, at + 16) != 0x800000AA00389B71) {
 			throw FormatError("WAV: the subformat of the fmt chunk isn't one of a plain format tag");
 		}
-		return WavFmtExtension(CodecOps.readU16LE(buf, at + 8));
+		return WavFmtExtension(Bytes.readU16LE(buf, at + 8));
 	}
 }
 
@@ -116,10 +116,10 @@ struct FlacStreamInfoHeader {
 	}
 
 	static FlacStreamInfoHeader decode(MemoryRange<u8> buf, i64 at) {
-		return FlacStreamInfoHeader(CodecOps.readU16BE(buf, at), CodecOps.readU16BE(buf, at + 2), CodecOps.readU64BE(buf, at + 10));
+		return FlacStreamInfoHeader(Bytes.readU16BE(buf, at), Bytes.readU16BE(buf, at + 2), Bytes.readU64BE(buf, at + 10));
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU16BE(self.minBlockSize);
 		out.writeU16BE(self.maxBlockSize);
 		out.writeU24BE(0); // the size of the smallest frame, 0 when the encoder doesn't say
@@ -139,13 +139,13 @@ struct MidiMthdHeader {
 	}
 
 	static MidiMthdHeader decode(MemoryRange<u8> buf) {
-		if (CodecOps.readU32BE(buf, 0) != FOURCC_MTHD || CodecOps.readU32BE(buf, 4) != 6) {
+		if (Bytes.readU32BE(buf, 0) != FOURCC_MTHD || Bytes.readU32BE(buf, 4) != 6) {
 			throw FormatError("MIDI: the file doesn't start with a header of six bytes");
 		}
-		return MidiMthdHeader(CodecOps.readU16BE(buf, 8), CodecOps.readU16BE(buf, 10), CodecOps.readU16BE(buf, 12));
+		return MidiMthdHeader(Bytes.readU16BE(buf, 8), Bytes.readU16BE(buf, 10), Bytes.readU16BE(buf, 12));
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU32BE(FOURCC_MTHD);
 		out.writeU32BE(6);
 		out.writeU16BE(self.formatType);
@@ -163,13 +163,13 @@ struct MidiMtrkHeader {
 	}
 
 	static MidiMtrkHeader decode(MemoryRange<u8> buf, i64 at) {
-		if (CodecOps.readU32BE(buf, at) != FOURCC_MTRK) {
+		if (Bytes.readU32BE(buf, at) != FOURCC_MTRK) {
 			throw FormatError("MIDI: this is no track");
 		}
-		return MidiMtrkHeader(CodecOps.readU32BE(buf, at + 4));
+		return MidiMtrkHeader(Bytes.readU32BE(buf, at + 4));
 	}
 
-	void write(ByteBuffer out) {
+	void write(ByteWriter out) {
 		out.writeU32BE(FOURCC_MTRK);
 		out.writeU32BE(self.trackLength);
 	}

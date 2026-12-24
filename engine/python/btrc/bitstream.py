@@ -1,10 +1,12 @@
-"""Bitstream writer, literal packer, MD5 digest, and container packer for `@format(bitstream)`.
+"""Bitstream writer, literal packer, MD5 digest, and container packer for `@format(bitstream)`, and the lines of
+`@format(text)`.
 
 Knows no container or bitcode specification: all bitstream widths, subblock/record control codes,
 container fields, magic tags, and checksum modes come from the target's `.btrd` templates.
 """
 
 import array
+import re
 import sys
 
 MD5_S = (7, 12, 17, 22) * 4 + (5, 9, 14, 20) * 4 + (4, 11, 16, 23) * 4 + (6, 10, 15, 21) * 4
@@ -44,8 +46,8 @@ def atom_words(atom: str) -> list[int | str]:
     tag, _, text = atom.partition(":")
     if atom.startswith(("%", "$")) or text.startswith("%"):
         return [atom]
-    if tag == "fl32":
-        return [pack_flt("f", float(text))]
+    if tag in ("fl32", "fl64"):
+        return [pack_flt("f" if tag == "fl32" else "d", float(text))]
     if tag == "fl16":
         return [pack_f16(float(text))]
     if tag == "w64":
@@ -58,6 +60,8 @@ def atom_words(atom: str) -> list[int | str]:
         raw = unquote(text).encode()
         raw += bytes(4 - len(raw) % 4)
         return [int.from_bytes(raw[i:i + 4], "little") for i in range(0, len(raw), 4)]
+    if tag == "sum":
+        return [sum(map(int, text.split("+")))]
     if tag == "ascii":
         return list(unquote(text).encode())
     return [int(atom, 0) & 0xFFFFFFFF]
@@ -218,6 +222,19 @@ class Assembler:
         return bytes(out)
 
 
+def written(nodes: list) -> bytes:
+    """The nodes as lines. A definition or an instruction is a pattern, in which `#0` is its symbol, `#1` the first
+    operand and `#*` all of them. A float with a tag, like `fl32:0.5`, is its bits in hexadecimal digits."""
+    lines = []
+    for node in flat(nodes):
+        _, symbol, _, *text = node if isinstance(node, tuple) else ("", "", "", node)
+        pattern, *operands = flat(text)
+        lines.append(re.sub(r"#(\d|\*)", lambda spot: ", ".join(operands) if spot[1] == "*"
+                            else [symbol, *operands][int(spot[1])], unquote(pattern)))
+    return re.sub(r"fl(16|32|64):[-+.\w]+", lambda spot: f"{atom_words(spot[0])[0]:0{int(spot[1]) // 4}X}",
+                  "\n".join([*lines, ""])).encode()
+
+
 def lval_chain(lowerer, lval):
     """Unwraps an extract/conversion lvalue chain into `(cur_ld, conv_ty, steps)`."""
     conv_op = lowerer.cfg.get("conv_lval")
@@ -227,6 +244,8 @@ def lval_chain(lowerer, lval):
     while isinstance(cur, list) and cur and cur[0] == "res" and int(cur[1]) in ext_ops:
         steps.append(cur[4])
         cur = cur[3]
+    if isinstance(cur, list) and cur and cur[0] == "item":
+        cur = element(lowerer, cur)
     conv_ty = None
     if (isinstance(cur, list) and len(cur) > 3 and cur[0] == "res" and int(cur[1]) == conv_op
             and isinstance(cur[3], list) and cur[3] and cur[3][0] == "ld"):
@@ -234,6 +253,37 @@ def lval_chain(lowerer, lval):
     if not (isinstance(cur, list) and cur and cur[0] == "ld"):
         return None
     return cur, conv_ty, steps
+
+
+def element(lowerer, node: list) -> list:
+    """The read of an array's element, `(item type stored-type pointer stored-pointer array-pointer array index)`,
+    whose place in the array it finds. An array that is in no place gets a variable."""
+    _, ty, stored, ptr_ty, stored_ptr, array_ptr, values, index = node
+    cur, conv_ty, steps = lval_chain(lowerer, values) or (None, None, [])
+    if cur is None or lowerer.constant(cur):
+        array, conv_ty, steps = variable(lowerer, array_ptr, values), None, []
+    else:
+        array = lowerer.expr(cur[2])
+    at, (op, step_ty) = lowerer.fresh(), (lowerer.cfg[k] for k in ("index_op", "index_type"))
+    lowerer.emit_tpl("item", {"$ty": stored_ptr if conv_ty else ptr_ty, "$out": at, "$ptr": array, "steps": [
+        *(lowerer.expr(["kon", op, step_ty, step]) for step in reversed(steps)), lowerer.expr(index)]})
+    if not conv_ty or stored == ty:
+        return ["ld", ty, at]
+    return ["res", lowerer.cfg["conv_lval"], ty, ["ld", stored, at]]
+
+
+def variable(lowerer, ptr_ty: str, value: list) -> str:
+    """A variable that holds a value. A constant's is filled once, where the function starts."""
+    name, blocks = lowerer.constant(value), lowerer.blocks
+    if name in lowerer.tables:
+        return lowerer.tables[name]
+    out = lowerer.fresh()
+    lowerer.emit_tpl("var_loc", {"$vt": ptr_ty, "$vn": out}, lowerer.entry_vars)
+    if name:
+        lowerer.tables[name], lowerer.blocks = out, [("", lowerer.first)]
+    lowerer.emit_tpl("st", {"$ptr": out, "$val": lowerer.expr(value), "$ty": ""})
+    lowerer.blocks = blocks
+    return out
 
 
 def made(lowerer, op: int, ty, *ops) -> str:

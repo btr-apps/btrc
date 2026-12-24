@@ -69,7 +69,7 @@ EXPECTED = (
     ("client alert", "21 2 bytes, sealed alike"),
     ("server alert", "21 2 bytes, sealed alike"),
 )
-PROGRAM = """import Library.Core.Bytes.{Bytes, Hex};
+PROGRAM = """import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
 import Library.Net.{TlsKeySchedule, TlsWireTable, TlsWireTypes};
 
@@ -95,8 +95,8 @@ class Direction {
 		MemoryRange<u8> again = MemoryRange.allocate<u8>(sealed.length);
 		again.copyRange(5, content, 0, content.length);
 		TlsContentType contentType = kind == 21 ? TlsContentType.Alert : kind == 22 ? TlsContentType.Handshake : TlsContentType.ApplicationData;
-		i64 length = self.sender.seal(contentType, again, content.length);
-		bool alike = length == sealed.length && ConstantTime.equals(again, sealed);
+		MemoryRange<u8> record = self.sender.seal(contentType, again, content.length);
+		bool alike = record.length == sealed.length && ConstantTime.equals(again, sealed);
 		Console.print(f"{what}: {kind} {content.length} bytes, {alike ? "sealed alike" : "sealed otherwise"}");
 		return content;
 	}
@@ -106,7 +106,7 @@ void main() {
 	HashAlgorithm hash = HashAlgorithm.SHA256;
 	MemoryRange<u8> clientKey = Hex.decode(Runtime.arg(1));
 	MemoryRange<u8> serverKey = Hex.decode(Runtime.arg(2));
-	ByteBuffer transcript = ByteBuffer(1024);
+	ByteWriter transcript = ByteWriter(1024);
 	transcript.writeBytes(Hex.decode(Runtime.arg(3)));
 	transcript.writeBytes(Hex.decode(Runtime.arg(4)));
 	MemoryRange<u8> shared = X25519.scalarMult(clientKey, X25519.publicKey(serverKey));

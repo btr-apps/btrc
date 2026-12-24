@@ -17,15 +17,13 @@ interface IStoragePin {
 /// storage is one allocation. Storage with no room takes none: it is one constant object that all of them share, so
 /// whoever sets `count` or `capacity` checks first that there is room.
 ///
-/// The values are to the storage what fields are to an object: they end with it. Every destructor of a cycle has run by
-/// then, so none of them finds a container whose values have ended.
+/// The values are to the storage what fields are to an object: they end with it.
 ///
-/// A release can end an object, whose destructor can use the container that let it go. An object or a function value
-/// that is made can start the cycle collector, which runs destructors too. A key's `==` is program code as well.
+/// A release can end an object, whose destructor can use the container that let it go. A key's `==` is program code as well.
 /// So every container keeps three rules:
 /// - What it read before such a place it reads again after it.
 /// - It writes its whole new state first and lets the old values go last. `Memory.take` moves a value out of its slot,
-///   `Memory.write` puts the new value in place before the old one ends, and `shorten` ends several values.
+///   `Memory.replace` puts the new value in place before the old one ends, and `shorten` ends several values.
 /// - One number says how many values there are: `count`.
 /// New storage runs no program code, and neither does a move of values to it.
 class Storage<T> implements IStoragePin {
@@ -68,7 +66,7 @@ class Storage<T> implements IStoragePin {
 	@send static Storage<T> filled(i64 count, T value) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		for (i64 index = 0; index < count; index += 1) {
-			Memory.initialize(made.start, index, value);
+			Memory.put(made, made.start, index, value);
 		}
 		if (count > 0) {
 			made.count = count;
@@ -79,7 +77,7 @@ class Storage<T> implements IStoragePin {
 	/// Puts the first value in storage that has none. A task's thread does this for the one that started it. That's no
 	/// race, because the starter waits for the thread to end and reads the value only after it.
 	@send void begin(T value) {
-		Memory.initialize(self.start, 0, value);
+		Memory.put(self, self.start, 0, value);
 		self.count = 1;
 	}
 

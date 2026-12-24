@@ -1,7 +1,7 @@
 """Shader math that means the same on every target: see spec/language/gpu.btrd.
 
 Each case is one btrc function of a number. This test runs it in a program on the CPU and in a
-compute kernel on the GPU, and compares the bits: Metal on a Mac, CUDA and Vulkan on a machine with
+compute kernel on the GPU, and compares the bits: Metal on a Mac, PTX and Vulkan on a machine with
 NVIDIA's driver. WGSL runs through naga on Metal, and is held to the bound that the language states.
 """
 
@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import gpu_devices
+from ptx_text import verify_ptx
 from test_gpu import ROOT, build, find_oracle, in_sandbox, verify_spirv
 from manifests import manifest
 
@@ -101,6 +102,21 @@ WHOLE = {
     "snorm8": "packSnorm4x8(f32x4(wide(i), near(i) * 0.5, normal(i), other(i)))",
     "unorm16": "packUnorm2x16(f32x2(normal(i), near(i) * 0.5))",
     "snorm16": "packSnorm2x16(f32x2(near(i) * 0.5, normal(i)))",
+}
+# A number that a whole type doesn't have: `wide` gives every exponent, both infinities and NaN.
+LIMITED = {
+    "i32": "u32(i32(wide(i)))",
+    "u32": "u32(wide(i))",
+    "vector lane": "u32(i32(f32x2(wide(i), other(i)).y))",
+}
+LIMITED_HERE = {  # types that WGSL doesn't have
+    "i8": "u32(i32(i8(wide(i))))",
+    "u8": "u32(u8(wide(i)))",
+    "i16": "u32(i32(i16(wide(i))))",
+    "u16": "u32(u16(wide(i)))",
+    "i64": "u32(i64(wide(i)) >> 32) ^ u32(i64(wide(i)))",
+    "u64": "u32(u64(wide(i)) >> 32) ^ u32(u64(wide(i)))",
+    "i8 from f16": "u32(i32(i8(f16(floor(clamp(normal(i), -1024.0, 1024.0))))))",
 }
 # For each function: what gives its exact value, and the most units in the last place that its result may be off.
 FUNCTIONS = {
@@ -193,7 +209,7 @@ class GpuCase(unittest.TestCase):
 
     def cases(self, cases: dict[str, str], inputs: str) -> str:
         """`result(case, i)`: the bits of one case for one input."""
-        lines = [f"\tif (which == {n}) {{\n\t\treturn {value if name in WHOLE else f'bits({value})'};\n\t}}"
+        lines = [f"\tif (which == {n}) {{\n\t\treturn {value if name in {**WHOLE, **LIMITED, **LIMITED_HERE} else f'bits({value})'};\n\t}}"
                  for n, (name, value) in enumerate(cases.items())]
         return f"import Library.Core.Math;\n{inputs}\npublic u32 result(u32 which, u32 i) {{\n" + "\n".join(lines) + "\n\treturn 0;\n}\n"
 
@@ -211,6 +227,8 @@ void main() {{
 
     def validate(self, target: str, path: str) -> None:
         """Gives the shader to the validator of its format, where this machine has it."""
+        if target == "ptx":
+            verify_ptx(path)
         tool, options = {"spirv": ("/nix/store/*spirv-tools*/bin/spirv-val", ["--target-env", "vulkan1.2"]),
                          "wgsl": ("/nix/store/*naga*/bin/naga", [])}.get(target, ("", []))
         if tool and (validator := find_oracle(tool)) and not in_sandbox():
@@ -240,7 +258,7 @@ public void table(WriteBuffer<u32> output) {{
     def compare(self, cases: dict[str, str], inputs: str) -> None:
         wanted = self.on_the_cpu(cases, inputs)
         self.assertEqual(len(wanted), len(cases) * COUNT)
-        for target, fast in (("metal", False), ("metal", True), ("cuda", False), ("spirv", False)):
+        for target, fast in (("metal", False), ("metal", True), ("ptx", False), ("spirv", False)):
             with self.subTest(target=target, fast=fast):
                 got = self.on_the_gpu(target, cases, inputs, fast)
                 if got is None:
@@ -258,11 +276,14 @@ class GpuMath(GpuCase):
     def test_small_functions_have_the_cpus_bits(self):
         self.compare({**SMALL, **WHOLE}, INPUTS)
 
+    def test_whole_types_stop_at_their_limits(self):
+        self.compare({**LIMITED, **LIMITED_HERE}, INPUTS)
+
     def test_functions_have_the_cpus_bits(self):
         self.compare(SHARED, INPUTS)
 
     def test_wgsl_is_valid(self):
-        self.shader("wgsl", {**PRODUCTS, **SMALL, **WHOLE, **SHARED}, INPUTS)
+        self.shader("wgsl", {**PRODUCTS, **SMALL, **WHOLE, **LIMITED, **SHARED}, INPUTS)
 
     def test_wgsl_is_near_the_cpu(self):
         """WGSL lets a device regroup sums and fuse products, so the results have other bits, but not many units away."""
@@ -354,9 +375,11 @@ class GpuTextures(GpuCase):
         texel = lambda first: [float(first + n) for n in range(4)]
         wanted = [*(texel(4 * n) for n in range(16)), *(texel(164 + 4 * n) for n in range(16)), *(texel(1064 + 4 * n) for n in range(16)),
                   *[texel(30)] * 16, *[texel(164 + 16)] * 16, *[[4.0, 4.0, 2.0, 3.0]] * 16, *[texel(60)] * 16]
-        for target in ("metal", "spirv"):
+        for target in ("metal", "ptx", "spirv"):
             with self.subTest(target=target):
-                path = self.built(self.package("Shaders", {"Kernels.btrc": TEXTURES}), target).outputs[0]
+                text = TEXTURES if target != "ptx" else TEXTURES[:TEXTURES.index("@gpu(pixel)")]
+                outputs = self.built(self.package("Shaders", {"Kernels.btrc": text}), target).outputs
+                path = next((path for path in outputs if ".readAll." in path), outputs[0])
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Shaders_qKernels_qreadAll", given, 128)
                 if made is None:
@@ -364,10 +387,76 @@ class GpuTextures(GpuCase):
                 numbers = struct.unpack("<512f", made[-1])
                 self.assertEqual([list(numbers[4 * n:4 * n + 4]) for n in range(112)], wanted)
 
-    def test_wgsl_textures_are_valid_and_cuda_refuses_them(self):
+    def test_wgsl_textures_are_valid_and_ptx_has_no_pixel_function(self):
         package = self.package("Shaders", {"Kernels.btrc": TEXTURES})
         self.validate("wgsl", self.built(package, "wgsl").outputs[0])
-        self.assertIn("E0143: target 'cuda' doesn't support", build(package, self.store, target="cuda").diagnostics[0])
+        self.assertIn("E0143: target 'ptx' doesn't support '@gpu'", build(package, self.store, target="ptx").diagnostics[0])
+
+
+# Arrays in a buffer, in a value, in a constant and in a function's own variables, with indexes that only the GPU knows.
+ARRAYS = """
+public struct Light { public f32x3 at; public f32 power; }
+public struct Mark { public bool on; public i32 count; }
+public struct Scene { public f32[4] weights; public Light[2] lights; public Mat4<f32>[2] turns; public f32[2][3] rows; }
+public const f32[16] CURVE = [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75];
+
+f32[3] three(f32 first) { return [first, first * 2, first * 3]; }
+
+f32 marked(u32 i) {
+	Mark[2] marks = [Mark(true, 3), Mark(false, 4)];
+	bool[4] flags = [false; 4];
+	flags[(i >> 1) & 3] = marks[i & 1].on;
+	marks[i & 1].count += 5;
+	return (flags[1] ? 100.0 : 0.0) + f32(marks[1].count);
+}
+
+@gpu(compute)
+public void step(ReadBuffer<Scene> scenes, ReadWriteBuffer<f32[4]> rows, WriteBuffer<f32> output, f32[4] gains, Mat4<f32> turn) {
+	u32 i = Gpu.globalId().x;
+	f32 sum = scenes[i].weights[i & 3] + scenes[i].lights[i & 1].at.y + scenes[i].rows[i & 1][1] + three(gains[i & 3])[i & 1];
+	for (u32 n = 0; n < 16; n += 1) { sum += CURVE[n] * CURVE[(n + i) & 15]; }
+	rows[i][i & 3] += sum;
+	Scene s = scenes[i];
+	if (s.lights == scenes[i].lights && s.weights == scenes[i].weights) { sum += 1000.0; }
+	s.turns[i & 1] = turn;
+	s.lights[i & 1].at.x = 5.0;
+	if (s.lights == scenes[i].lights) { sum += 2000.0; }
+	output[i] = sum + matmul(s.turns[1], f32x4(1, 2, 3, 4)).x + marked(i) + s.lights[0].at.x;
+}
+"""
+
+
+class GpuArrays(GpuCase):
+    def test_arrays_are_read_and_written_by_index(self):
+        scenes, rows, wanted, wanted_rows = b"", [], [], []
+        curve, turn = [n / 4 for n in range(16)], [float(n * n) for n in range(16)]
+        for i in range(64):
+            weights, lights = [i + k / 4 for k in range(4)], [[i, i + 0.5, 0, 1], [i, i + 0.25, 0, 1]]
+            turns, table = [[float(i + n + 16 * k) for n in range(16)] for k in range(2)], [i + n / 8 for n in range(6)]
+            scenes += struct.pack("<50f8x", *weights, *lights[0], *lights[1], *turns[0], *turns[1], *table)
+            rows += [float(i)] * 4
+            total = weights[i & 3] + lights[i & 1][1] + table[3 * (i & 1) + 1] + ((i & 3) + 1) * ((i & 1) + 1)
+            total += sum(curve[n] * curve[(n + i) & 15] for n in range(16))
+            wanted_rows += [i + (total if k == i & 3 else 0) for k in range(4)]
+            total += 1000 + (2000 if i == 5 else 0)
+            last = turn if i & 1 else turns[1]
+            total += sum(last[4 * column] * (column + 1) for column in range(4))
+            total += (100 if i & 7 == 2 else 0) + (9 if i & 1 else 4)
+            wanted.append(total + (i if i & 1 else 5))
+        given = [scenes, struct.pack("<256f", *rows), bytes(256), gpu_devices.StructValue(struct.pack("<4f", 1, 2, 3, 4)),
+                 gpu_devices.Value(struct.pack("<16f", *turn))]
+        for target in ("metal", "ptx", "spirv"):
+            with self.subTest(target=target):
+                path = self.built(self.package("Shaders", {"Kernels.btrc": ARRAYS}), target).outputs[0]
+                self.validate(target, path)
+                made = gpu_devices.run(target, path, "Shaders_qKernels_qstep", given, 64)
+                if made is None:
+                    self.skipTest(f"no device for {target} here")
+                self.assertEqual(list(struct.unpack("<64f", made[2])), wanted)
+                self.assertEqual(list(struct.unpack("<256f", made[1])), wanted_rows)
+
+    def test_wgsl_arrays_are_valid(self):
+        self.validate("wgsl", self.built(self.package("Shaders", {"Kernels.btrc": ARRAYS}), "wgsl").outputs[0])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
-//! TlsWireCodec: strict RFC 8446 handshake wire encoders/decoders, downgrade canary checks, and extension validation.
+//! TlsWireCodec: reads and writes the handshake messages of RFC 8446. A message that breaks a rule is refused with the alert it asks for.
 
-import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Net.IpAddr;
+import Library.Net.TlsBlocks;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.Net.TlsWireTypes;
@@ -12,47 +13,42 @@ const i64 TLS_MAX_SESSION_ID_BYTES = 32;
 const i64 TLS_MAX_SNI_BYTES = 255;
 const i64 TLS_MAX_ALPN_PROTO_BYTES = 255;
 const i64 TLS_MAX_CERT_CHAIN_LEN = 16;
-const i64 TLS_DOWNGRADE_CANARY_LEN = 8;
-const i64 TLS_DOWNGRADE_OFFSET = 24;
+/// How the random of a TLS 1.3 server ends when it selects TLS 1.2, with a last byte of 1, or something older, with 0 (RFC 8446, 4.1.3).
+const u64 TLS_DOWNGRADE_CANARY = 0x444F574E47524400;
 const u32 TLS_MAX_TICKET_LIFETIME_SECS = 604800;
 const u16 TLS_SSL_VERSION_30 = 0x0300;
 const u8 TLS_SNI_HOST_NAME_TYPE = 0;
 const u8 TLS_OCSP_STATUS_TYPE = 1;
 const u8 TLS_PSK_DHE_KE_MODE = 1;
-const i64 TLS_MAX_U8_LEN = 255;
-const i64 TLS_MAX_U16_LEN = 65535;
-const i64 TLS_MAX_U24_LEN = 16777215;
 
 /// The handshake messages that carry extensions, one bit each, as `tlsExtensionMessages` adds them up.
 enum TlsExtensionMessage : u8 { ClientHello = 1, ServerHello = 2, HelloRetryRequest = 4, EncryptedExtensions = 8, Certificate = 16, CertificateRequest = 32, NewSessionTicket = 64 }
 
 /// The extensions of one handshake message, one after the other.
 class TlsExtensionReader {
-	private TlsCursor cursor;
+	private TlsReader list;
 	private TlsExtensionMessage message;
-	private Vector<u16> seen;
+	private Vector<u16> seen = Vector<u16>();
 	/// The type of the extension that `next` has moved to, and its content.
-	u16 kind = 0;
-	MemoryRange<u8> data;
+	private u16 kind = 0;
+	private MemoryRange<u8> data;
 
-	/// Reads the extension list of `length` bytes that `body` has next.
-	TlsExtensionReader(TlsCursor body, TlsExtensionMessage message) {
-		i64 length = i64(body.readU16BE());
-		MemoryRange<u8> list = body.readBytes(length);
-		self.cursor = TlsCursor(list);
+	/// Reads the extension list that `body` has next.
+	TlsExtensionReader(TlsReader body, TlsExtensionMessage message) {
+		MemoryRange<u8> all = body.readBlock(2);
+		self.list = TlsReader(all);
+		self.data = all;
 		self.message = message;
-		self.seen = Vector<u16>();
-		self.data = list;
 	}
 
 	/// Moves to the next extension and returns whether there is one. One that comes twice, or that is known and has no place in this
 	/// message, ends the handshake.
 	bool next() {
-		if (self.cursor.remaining == 0) {
+		if (self.list.isEOF) {
 			return false;
 		}
-		self.kind = self.cursor.readU16BE();
-		self.data = self.cursor.readBytes(i64(self.cursor.readU16BE()));
+		self.kind = self.list.readU16BE();
+		self.data = self.list.readBlock(2);
 		if (self.seen.contains(self.kind)) {
 			throw TlsError(f"extension {self.kind} comes twice in one message", TlsAlertDescription.IllegalParameter);
 		}
@@ -61,6 +57,32 @@ class TlsExtensionReader {
 			throw TlsError(f"extension {self.kind} has no place in this message", TlsAlertDescription.IllegalParameter);
 		}
 		return true;
+	}
+
+	/// Whether `next` has moved to an extension of this type.
+	bool isAt(TlsExtensionType kind) {
+		return self.kind == u16(kind);
+	}
+
+	/// A reader for the content of the extension.
+	TlsReader content() {
+		return TlsReader(self.data);
+	}
+
+	/// The content of the one block, with its length in `prefix` bytes, that the extension has to consist of.
+	MemoryRange<u8> onlyBlock(i64 prefix, i64 least) {
+		TlsReader reader = self.content();
+		MemoryRange<u8> block = reader.readBlock(prefix, least);
+		reader.expectEnd();
+		return block;
+	}
+
+	/// The same for a list of 16-bit numbers.
+	Vector<u16> onlyNumbers(i64 prefix) {
+		TlsReader reader = self.content();
+		Vector<u16> numbers = reader.readNumbers(prefix);
+		reader.expectEnd();
+		return numbers;
 	}
 
 	bool has(TlsExtensionType kind) {
@@ -79,37 +101,11 @@ class TlsWireCodec {
 		return Hex.decode("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C");
 	}
 
-	static MemoryRange<u8> downgradeCanaryTls12() {
-		return Hex.decode("444F574E47524401");
-	}
-
-	static MemoryRange<u8> downgradeCanaryTls11() {
-		return Hex.decode("444F574E47524400");
-	}
-
-	/// Wraps `body` in a 4-byte RFC 8446 handshake header (`msg_type(1) || len(3) || body`).
-	static MemoryRange<u8> frameHandshake(TlsHandshakeType msgType, MemoryRange<u8> body) {
-		if (body.length > TLS_MAX_U24_LEN) {
-			throw TlsError("TLS handshake message exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(4 + body.length);
-		out[0] = u8(msgType);
-		out[1] = u8((body.length >> 16) & 0xFF);
-		out[2] = u8((body.length >> 8) & 0xFF);
-		out[3] = u8(body.length & 0xFF);
-		if (body.length > 0) {
-			out.copyRange(4, body, 0, body.length);
-		}
-		return out;
-	}
-
-	static void writeExtension(ByteBuffer dst, TlsExtensionType extType, MemoryRange<u8> extData) {
-		if (extData.length > TLS_MAX_U16_LEN) {
-			throw TlsError("TLS extension payload exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		dst.writeU16BE(u16(extType));
-		dst.writeU16BE(u16(extData.length));
-		dst.writeBytes(extData);
+	/// A message of the type `kind` with this body.
+	static MemoryRange<u8> frameHandshake(TlsHandshakeType kind, MemoryRange<u8> body) {
+		TlsWriter out = TlsWriter();
+		out.writeMessage(kind, () => out.writeBytes(body));
+		return out.take();
 	}
 
 	/// Normalizes an SNI hostname: strips trailing `.`, returns `""` for IP literals (including `[::1]`), and rejects invalid/oversize names.
@@ -163,35 +159,33 @@ class TlsWireCodec {
 		return null;
 	}
 
-	static MemoryRange<u8> encodeAlpnExtension(Vector<string> protocols) {
-		ByteBuffer list = ByteBuffer(64);
-		for proto in protocols {
-			MemoryRange<u8> pb = proto.toBytes();
-			if (pb.length == 0 || pb.length > TLS_MAX_ALPN_PROTO_BYTES) {
-				throw TlsError("ALPN protocol label must be 1..255 bytes", TlsAlertDescription.IllegalParameter);
+	private static void writeAlpn(TlsWriter out, Vector<string> protocols) {
+		out.writeExtension(TlsExtensionType.Alpn, () => out.writeBlock(2, () => {
+			for label in protocols {
+				if (label.isEmpty || label.length > TLS_MAX_ALPN_PROTO_BYTES) {
+					throw TlsError("ALPN protocol label must be 1..255 bytes", TlsAlertDescription.IllegalParameter);
+				}
+				out.writeBytesBlock(1, label.toBytes());
 			}
-			list.writeU8(u8(pb.length));
-			list.writeBytes(pb);
-		}
-		if (list.length > TLS_MAX_U16_LEN) {
-			throw TlsError("ALPN protocol list exceeds 16-bit wire length limit", TlsAlertDescription.IllegalParameter);
-		}
-		ByteBuffer ext = ByteBuffer(2 + list.length);
-		ext.writeU16BE(u16(list.length));
-		ext.writeBytes(list.toMemoryRange());
-		return ext.toMemoryRange();
+		}));
 	}
 
-	static MemoryRange<u8> encodeSigAlgorithmsList(Vector<TlsSignatureScheme> sigs) {
-		if (sigs.length * 2 > TLS_MAX_U16_LEN) {
-			throw TlsError("signature_algorithms list exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer buf = ByteBuffer(2 + sigs.length * 2);
-		buf.writeU16BE(u16(sigs.length * 2));
-		for s in sigs {
-			buf.writeU16BE(u16(s));
-		}
-		return buf.toMemoryRange();
+	private static void writeSchemes(TlsWriter out, TlsExtensionType kind, Vector<TlsSignatureScheme> schemes) {
+		out.writeExtension(kind, () => out.writeBlock(2, () => {
+			for scheme in schemes {
+				out.writeU16BE(u16(scheme));
+			}
+		}));
+	}
+
+	/// Writes a key share: a group and a public key for it (RFC 8446, 4.2.8).
+	private static void writeShare(TlsWriter out, TlsNamedGroup group, MemoryRange<u8> share) {
+		out.writeU16BE(u16(group));
+		out.writeBytesBlock(2, share);
+	}
+
+	private static void writeCookie(TlsWriter out, MemoryRange<u8> cookie) {
+		out.writeExtension(TlsExtensionType.Cookie, () => out.writeBytesBlock(2, cookie));
 	}
 
 	/// Default `signature_algorithms` offered for TLS 1.3 `CertificateVerify`.
@@ -204,92 +198,58 @@ class TlsWireCodec {
 		return [TlsSignatureScheme.EcdsaSecp256r1Sha256, TlsSignatureScheme.EcdsaSecp384r1Sha384, TlsSignatureScheme.Ed25519, TlsSignatureScheme.RsaPssRsaeSha256, TlsSignatureScheme.RsaPssRsaeSha384, TlsSignatureScheme.RsaPssRsaeSha512, TlsSignatureScheme.RsaPssPssSha256, TlsSignatureScheme.RsaPssPssSha384, TlsSignatureScheme.RsaPssPssSha512, TlsSignatureScheme.RsaPkcs1Sha256, TlsSignatureScheme.RsaPkcs1Sha384, TlsSignatureScheme.RsaPkcs1Sha512];
 	}
 
-	/// Builds a framed RFC 8446 `ClientHello` returning `(framedMsg, didOfferSni)`.
+	/// A `ClientHello`, and whether it names the server.
 	static (MemoryRange<u8>, bool) buildClientHello(MemoryRange<u8> clientRandom, MemoryRange<u8> sessionId, string serverName, Vector<TlsCipherSuite> suites, Vector<TlsNamedGroup> groups, Vector<string> alpnProtocols, TlsNamedGroup shareGroup, MemoryRange<u8> sharePub, MemoryRange<u8>? cookie, bool requestOcspStapling) {
 		if (clientRandom.length != TLS_RANDOM_BYTES || sessionId.length > TLS_MAX_SESSION_ID_BYTES) {
 			throw TlsError("ClientHello random or legacy_session_id length out of bounds", TlsAlertDescription.InternalError);
 		}
-		if (suites.length * 2 > TLS_MAX_U16_LEN || groups.length * 2 > TLS_MAX_U16_LEN || sharePub.length > TLS_MAX_U16_LEN - 4) {
-			throw TlsError("ClientHello list or key_share length exceeds wire bounds", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer body = ByteBuffer(512);
-		body.writeU16BE(TLS_LEGACY_VERSION);
-		body.writeBytes(clientRandom);
-		body.writeU8(u8(sessionId.length));
-		body.writeBytes(sessionId);
-		body.writeU16BE(u16(suites.length * 2));
-		for s in suites {
-			body.writeU16BE(u16(s));
-		}
-		body.writeU8(1);
-		body.writeU8(0);
-
-		ByteBuffer exts = ByteBuffer(320);
 		string sniHost = TlsWireCodec.normalizeSniHost(serverName);
-		bool offeredSni = !sniHost.isEmpty;
-		if (offeredSni) {
-			MemoryRange<u8> nameBytes = sniHost.toBytes();
-			ByteBuffer sni = ByteBuffer(5 + nameBytes.length);
-			sni.writeU16BE(u16(3 + nameBytes.length));
-			sni.writeU8(TLS_SNI_HOST_NAME_TYPE);
-			sni.writeU16BE(u16(nameBytes.length));
-			sni.writeBytes(nameBytes);
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.ServerName, sni.toMemoryRange());
-		}
-
-		ByteBuffer sv = ByteBuffer(3);
-		sv.writeU8(2);
-		sv.writeU16BE(TLS_VERSION_13);
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SupportedVersions, sv.toMemoryRange());
-
-		ByteBuffer sg = ByteBuffer(2 + groups.length * 2);
-		sg.writeU16BE(u16(groups.length * 2));
-		for g in groups {
-			sg.writeU16BE(u16(g));
-		}
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SupportedGroups, sg.toMemoryRange());
-
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithms, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertVerifySigSchemes()));
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithmsCert, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertSigSchemes()));
-
-		ByteBuffer ks = ByteBuffer(6 + sharePub.length);
-		ks.writeU16BE(u16(4 + sharePub.length));
-		ks.writeU16BE(u16(shareGroup));
-		ks.writeU16BE(u16(sharePub.length));
-		ks.writeBytes(sharePub);
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.KeyShare, ks.toMemoryRange());
-
-		ByteBuffer psk = ByteBuffer(2);
-		psk.writeU8(1);
-		psk.writeU8(TLS_PSK_DHE_KE_MODE);
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.PskKeyExchangeModes, psk.toMemoryRange());
-
-		if (!alpnProtocols.isEmpty) {
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.Alpn, TlsWireCodec.encodeAlpnExtension(alpnProtocols));
-		}
-		if (requestOcspStapling) {
-			ByteBuffer sr = ByteBuffer(5);
-			sr.writeU8(TLS_OCSP_STATUS_TYPE);
-			sr.writeU16BE(0);
-			sr.writeU16BE(0);
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.StatusRequest, sr.toMemoryRange());
-		}
-		if (cookie != null) {
-			if (cookie.length > TLS_MAX_U16_LEN - 2) {
-				throw TlsError("ClientHello cookie exceeds 16-bit wire length limit", TlsAlertDescription.IllegalParameter);
-			}
-			ByteBuffer ck = ByteBuffer(2 + cookie.length);
-			ck.writeU16BE(u16(cookie.length));
-			ck.writeBytes(cookie);
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.Cookie, ck.toMemoryRange());
-		}
-
-		if (exts.length > TLS_MAX_U16_LEN) {
-			throw TlsError("ClientHello extensions exceed 16-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		body.writeU16BE(u16(exts.length));
-		body.writeBytes(exts.toMemoryRange());
-		return (TlsWireCodec.frameHandshake(TlsHandshakeType.ClientHello, body.toMemoryRange()), offeredSni);
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.ClientHello, () => {
+			out.writeU16BE(TLS_LEGACY_VERSION);
+			out.writeBytes(clientRandom);
+			out.writeBytesBlock(1, sessionId);
+			out.writeBlock(2, () => {
+				for suite in suites {
+					out.writeU16BE(u16(suite));
+				}
+			});
+			// No compression.
+			out.writeBlock(1, () => out.writeU8(0));
+			out.writeBlock(2, () => {
+				if (!sniHost.isEmpty) {
+					out.writeExtension(TlsExtensionType.ServerName, () => out.writeBlock(2, () => {
+						out.writeU8(TLS_SNI_HOST_NAME_TYPE);
+						out.writeBytesBlock(2, sniHost.toBytes());
+					}));
+				}
+				out.writeExtension(TlsExtensionType.SupportedVersions, () => out.writeBlock(1, () => out.writeU16BE(TLS_VERSION_13)));
+				out.writeExtension(TlsExtensionType.SupportedGroups, () => out.writeBlock(2, () => {
+					for group in groups {
+						out.writeU16BE(u16(group));
+					}
+				}));
+				TlsWireCodec.writeSchemes(out, TlsExtensionType.SignatureAlgorithms, TlsWireCodec.defaultCertVerifySigSchemes());
+				TlsWireCodec.writeSchemes(out, TlsExtensionType.SignatureAlgorithmsCert, TlsWireCodec.defaultCertSigSchemes());
+				out.writeExtension(TlsExtensionType.KeyShare, () => out.writeBlock(2, () => TlsWireCodec.writeShare(out, shareGroup, sharePub)));
+				out.writeExtension(TlsExtensionType.PskKeyExchangeModes, () => out.writeBlock(1, () => out.writeU8(TLS_PSK_DHE_KE_MODE)));
+				if (!alpnProtocols.isEmpty) {
+					TlsWireCodec.writeAlpn(out, alpnProtocols);
+				}
+				if (requestOcspStapling) {
+					out.writeExtension(TlsExtensionType.StatusRequest, () => {
+						// Any responder, and no extensions.
+						out.writeU8(TLS_OCSP_STATUS_TYPE);
+						out.writeU16BE(0);
+						out.writeU16BE(0);
+					});
+				}
+				if (cookie != null) {
+					TlsWireCodec.writeCookie(out, cookie);
+				}
+			});
+		});
+		return (out.take(), !sniHost.isEmpty);
 	}
 
 	/// A ServerHello without `supported_versions` selects TLS 1.2 or older (RFC 8446 appendix D.1).
@@ -297,538 +257,376 @@ class TlsWireCodec {
 		return TlsError("the server speaks nothing newer than TLS 1.2, which this client doesn't", TlsAlertDescription.ProtocolVersion);
 	}
 
-	/// Strictly parses RFC 8446 `ServerHello` / `HelloRetryRequest`, checking downgrade canaries and forbidding unsolicited extensions.
-	static ParsedServerHello parseServerHello(MemoryRange<u8> body) {
-		TlsCursor cur = TlsCursor(body);
-		if (cur.readU16BE() != TLS_LEGACY_VERSION) {
-			throw TlsError("ServerHello legacy_version must be 0x0303", TlsAlertDescription.ProtocolVersion);
+	/// The session ID that `reader` has next.
+	private static MemoryRange<u8> readSessionId(TlsReader reader) {
+		MemoryRange<u8> id = reader.readBlock(1);
+		if (id.length > TLS_MAX_SESSION_ID_BYTES) {
+			throw TlsReader.malformed("a legacy_session_id of more than 32 bytes");
 		}
-		MemoryRange<u8> rand = cur.readBytes(TLS_RANDOM_BYTES);
-		bool isHrr = ConstantTime.equals(rand, TlsWireCodec.hrrSentinelRandom());
-		if (!isHrr) {
-			MemoryRange<u8> tail8 = rand.slice(TLS_DOWNGRADE_OFFSET, TLS_DOWNGRADE_CANARY_LEN);
-			if (ConstantTime.equals(tail8, TlsWireCodec.downgradeCanaryTls12()) || ConstantTime.equals(tail8, TlsWireCodec.downgradeCanaryTls11())) {
-				throw TlsError("TLS 1.3 downgrade canary detected in ServerHello.random", TlsAlertDescription.IllegalParameter);
+		return id;
+	}
+
+	private static void requireShareLength(TlsNamedGroup group, MemoryRange<u8> share) {
+		if (share.length != tlsNamedGroupPublicKeyBytes(group)) {
+			throw TlsError("a key_share whose public key has the wrong length for its group", TlsAlertDescription.IllegalParameter);
+		}
+	}
+
+	/// The schemes of a list that this library knows.
+	private static Vector<TlsSignatureScheme> knownSchemes(Vector<u16> numbers) {
+		Vector<TlsSignatureScheme> schemes = Vector<TlsSignatureScheme>();
+		for number in numbers {
+			TlsSignatureScheme? scheme = tlsSignatureSchemeFromWire(number);
+			if (scheme != null) {
+				schemes.push(scheme);
 			}
 		}
-		i64 sidLen = i64(cur.readU8());
-		if (sidLen > TLS_MAX_SESSION_ID_BYTES) {
-			throw TlsError("ServerHello legacy_session_id_echo exceeds 32 bytes", TlsAlertDescription.DecodeError);
+		return schemes;
+	}
+
+	/// Reads a `ServerHello` or `HelloRetryRequest`. It refuses a server that was made to choose an older version, and extensions that this
+	/// client didn't ask for.
+	static ParsedServerHello parseServerHello(MemoryRange<u8> body) {
+		TlsReader reader = TlsReader(body);
+		if (reader.readU16BE() != TLS_LEGACY_VERSION) {
+			throw TlsError("ServerHello legacy_version must be 0x0303", TlsAlertDescription.ProtocolVersion);
 		}
-		MemoryRange<u8> sidEcho = cur.readBytes(sidLen);
-		TlsCipherSuite? suite = tlsCipherSuiteFromWire(cur.readU16BE());
+		MemoryRange<u8> random = reader.readBytes(TLS_RANDOM_BYTES);
+		bool isRetry = ConstantTime.equals(random, TlsWireCodec.hrrSentinelRandom());
+		if (!isRetry && (Bytes.readU64BE(random, TLS_RANDOM_BYTES - 8) & ~u64(1)) == TLS_DOWNGRADE_CANARY) {
+			throw TlsError("TLS 1.3 downgrade canary detected in ServerHello.random", TlsAlertDescription.IllegalParameter);
+		}
+		MemoryRange<u8> sessionId = TlsWireCodec.readSessionId(reader);
+		TlsCipherSuite? suite = tlsCipherSuiteFromWire(reader.readU16BE());
 		if (suite == null) {
 			throw TlsError("ServerHello selected unsupported cipher suite", TlsAlertDescription.IllegalParameter);
 		}
-		if (cur.readU8() != 0) {
+		if (reader.readU8() != 0) {
 			throw TlsError("ServerHello legacy_compression_method must be 0", TlsAlertDescription.IllegalParameter);
 		}
-		if (cur.remaining == 0) {
+		if (reader.isEOF) {
 			throw TlsWireCodec.serverIsTooOld();
 		}
-		TlsExtensionReader ext = TlsExtensionReader(cur, isHrr ? TlsExtensionMessage.HelloRetryRequest : TlsExtensionMessage.ServerHello);
-		cur.expectEnd();
+		TlsExtensionReader extension = TlsExtensionReader(reader, isRetry ? TlsExtensionMessage.HelloRetryRequest : TlsExtensionMessage.ServerHello);
+		reader.expectEnd();
 
-		bool sawVer13 = false;
-		TlsNamedGroup? selGroup = null;
-		MemoryRange<u8>? peerShare = null;
-		MemoryRange<u8>? cookie = null;
-
-		while (ext.next()) {
-			if (ext.kind == u16(TlsExtensionType.SupportedVersions)) {
-				if (ext.data.length != 2 || CodecOps.readU16BE(ext.data, 0) != TLS_VERSION_13) {
+		ParsedServerHello hello = ParsedServerHello(random, sessionId, suite, isRetry);
+		while (extension.next()) {
+			TlsReader content = extension.content();
+			if (extension.isAt(TlsExtensionType.SupportedVersions)) {
+				if (content.length != 2 || content.readU16BE() != TLS_VERSION_13) {
 					throw TlsError("ServerHello selected a version that wasn't offered", TlsAlertDescription.IllegalParameter);
 				}
-				sawVer13 = true;
-			} else if (ext.kind == u16(TlsExtensionType.KeyShare)) {
-				TlsCursor ksc = TlsCursor(ext.data);
-				u16 gWire = ksc.readU16BE();
-				TlsNamedGroup? grp = tlsNamedGroupFromWire(gWire);
-				if (grp == null) {
+			} else if (extension.isAt(TlsExtensionType.KeyShare)) {
+				TlsNamedGroup? group = tlsNamedGroupFromWire(content.readU16BE());
+				if (group == null) {
 					throw TlsError("ServerHello key_share selected unsupported named group", TlsAlertDescription.IllegalParameter);
 				}
-				selGroup = grp;
-				if (!isHrr) {
-					i64 pubLen = i64(ksc.readU16BE());
-					if (pubLen != tlsNamedGroupPublicKeyBytes(grp)) {
-						throw TlsError("ServerHello key_share public key length mismatch", TlsAlertDescription.IllegalParameter);
-					}
-					peerShare = ksc.readBytes(pubLen);
+				hello.selectedGroup = group;
+				if (!isRetry) {
+					MemoryRange<u8> share = content.readBlock(2);
+					TlsWireCodec.requireShareLength(group, share);
+					hello.peerKeyShare = share;
 				}
-				ksc.expectEnd();
-			} else if (ext.kind == u16(TlsExtensionType.Cookie)) {
-				TlsCursor ckc = TlsCursor(ext.data);
-				i64 ckLen = i64(ckc.readU16BE());
-				if (ckLen == 0) {
-					throw TlsError("empty cookie extension in HelloRetryRequest", TlsAlertDescription.DecodeError);
-				}
-				cookie = ckc.readBytes(ckLen);
-				ckc.expectEnd();
+				content.expectEnd();
+			} else if (extension.isAt(TlsExtensionType.Cookie)) {
+				hello.cookie = extension.onlyBlock(2, 1);
 			} else {
-				throw ext.unsolicited();
+				throw extension.unsolicited();
 			}
 		}
-		if (!sawVer13) {
+		if (!extension.has(TlsExtensionType.SupportedVersions)) {
 			throw TlsWireCodec.serverIsTooOld();
 		}
-		if (isHrr) {
-			if (selGroup == null && cookie == null) {
+		if (isRetry) {
+			if (hello.selectedGroup == null && hello.cookie == null) {
 				throw TlsError("HelloRetryRequest contains neither key_share nor cookie", TlsAlertDescription.IllegalParameter);
 			}
-		} else if (selGroup == null || peerShare == null) {
+		} else if (hello.peerKeyShare == null) {
 			throw TlsError("ServerHello missing key_share extension", TlsAlertDescription.MissingExtension);
 		}
-		return ParsedServerHello(rand, sidEcho, suite, isHrr, selGroup, peerShare, cookie);
+		return hello;
 	}
 
-	/// Strictly parses RFC 8446 `EncryptedExtensions`, rejecting duplicates and unsolicited/unoffered extensions.
+	/// Reads the `EncryptedExtensions`, which may answer only what this client has offered.
 	static ParsedEncryptedExtensions parseEncryptedExtensions(MemoryRange<u8> body, bool offeredSni, Vector<string> offeredAlpn) {
-		TlsCursor cur = TlsCursor(body);
-		TlsExtensionReader ext = TlsExtensionReader(cur, TlsExtensionMessage.EncryptedExtensions);
-		cur.expectEnd();
-		string alpn = "";
-		bool sniAcked = false;
-		while (ext.next()) {
-			if (ext.kind == u16(TlsExtensionType.ServerName)) {
-				if (!offeredSni) {
-					throw TlsError("unsolicited server_name in EncryptedExtensions", TlsAlertDescription.UnsupportedExtension);
-				}
-				if (ext.data.length != 0) {
-					throw TlsError("non-empty server_name extension in EncryptedExtensions", TlsAlertDescription.DecodeError);
-				}
-				sniAcked = true;
-			} else if (ext.kind == u16(TlsExtensionType.Alpn)) {
-				if (offeredAlpn.isEmpty) {
-					throw TlsError("unsolicited ALPN extension in EncryptedExtensions", TlsAlertDescription.UnsupportedExtension);
-				}
-				TlsCursor ac = TlsCursor(ext.data);
-				i64 listLen = i64(ac.readU16BE());
-				TlsCursor lc = TlsCursor(ac.readBytes(listLen));
-				ac.expectEnd();
-				i64 pLen = i64(lc.readU8());
-				if (pLen == 0) {
-					throw TlsError("empty ALPN protocol in EncryptedExtensions", TlsAlertDescription.DecodeError);
-				}
-				string? selected = TlsWireCodec.firstOffered(offeredAlpn, [lc.readBytes(pLen)]);
-				lc.expectEnd();
+		TlsReader reader = TlsReader(body);
+		TlsExtensionReader extension = TlsExtensionReader(reader, TlsExtensionMessage.EncryptedExtensions);
+		reader.expectEnd();
+		ParsedEncryptedExtensions found = ParsedEncryptedExtensions();
+		while (extension.next()) {
+			if (extension.isAt(TlsExtensionType.ServerName) && offeredSni) {
+				extension.content().expectEnd();
+				found.serverNameAcked = true;
+			} else if (extension.isAt(TlsExtensionType.Alpn) && !offeredAlpn.isEmpty) {
+				// A list of exactly one label.
+				TlsReader list = TlsReader(extension.onlyBlock(2, 1));
+				string? selected = TlsWireCodec.firstOffered(offeredAlpn, [list.readBlock(1, 1)]);
+				list.expectEnd();
 				if (selected == null) {
 					throw TlsError("server selected unoffered ALPN protocol", TlsAlertDescription.IllegalParameter);
 				}
-				alpn = selected;
-			} else if (ext.kind == u16(TlsExtensionType.SupportedGroups)) {
-				TlsCursor sgc = TlsCursor(ext.data);
-				i64 gLen = i64(sgc.readU16BE());
-				if (gLen == 0 || (gLen & 1) != 0) {
-					throw TlsError("malformed supported_groups in EncryptedExtensions", TlsAlertDescription.DecodeError);
-				}
-				sgc.readBytes(gLen);
-				sgc.expectEnd();
+				found.alpnProtocol = selected;
+			} else if (extension.isAt(TlsExtensionType.SupportedGroups)) {
+				extension.onlyNumbers(2);
 			} else {
-				throw ext.unsolicited();
+				throw extension.unsolicited();
 			}
 		}
-		return ParsedEncryptedExtensions(alpn, sniAcked);
+		return found;
 	}
 
-	/// Strictly parses RFC 8446 `Certificate` message, enforcing chain count cap and rejecting unsolicited `CertificateEntry` extensions.
+	/// Reads a `Certificate` message of up to `TLS_MAX_CERT_CHAIN_LEN` certificates.
 	static ParsedCertificateMsg parseCertificateMessage(MemoryRange<u8> body, bool offeredStatusRequest) {
-		TlsCursor cur = TlsCursor(body);
-		i64 ctxLen = i64(cur.readU8());
-		MemoryRange<u8> reqCtx = cur.readBytes(ctxLen);
-		i64 listLen = i64(cur.readU24BE());
-		TlsCursor lc = TlsCursor(cur.readBytes(listLen));
-		cur.expectEnd();
-		Vector<MemoryRange<u8>> certs = Vector<MemoryRange<u8>>();
-		MemoryRange<u8>? leafOcsp = null;
-		i64 certIdx = 0;
-		while (lc.remaining > 0) {
-			if (certIdx >= TLS_MAX_CERT_CHAIN_LEN) {
+		TlsReader reader = TlsReader(body);
+		ParsedCertificateMsg shown = ParsedCertificateMsg(reader.readBlock(1));
+		TlsReader list = TlsReader(reader.readBlock(3));
+		reader.expectEnd();
+		while (!list.isEOF) {
+			if (shown.certsDer.length >= TLS_MAX_CERT_CHAIN_LEN) {
 				throw TlsError("peer Certificate message exceeds maximum chain length", TlsAlertDescription.BadCertificate);
 			}
-			i64 cLen = i64(lc.readU24BE());
-			if (cLen == 0) {
-				throw TlsError("zero-length certificate entry in TLS Certificate message", TlsAlertDescription.DecodeError);
-			}
-			certs.push(lc.readBytes(cLen));
-			TlsExtensionReader ext = TlsExtensionReader(lc, TlsExtensionMessage.Certificate);
-			while (ext.next()) {
-				if (ext.kind == u16(TlsExtensionType.StatusRequest) && offeredStatusRequest) {
-					TlsCursor oc = TlsCursor(ext.data);
-					if (oc.readU8() != TLS_OCSP_STATUS_TYPE) {
-						throw TlsError("unsupported CertificateStatusType in CertificateEntry", TlsAlertDescription.IllegalParameter);
-					}
-					i64 respLen = i64(oc.readU24BE());
-					if (respLen == 0) {
-						throw TlsError("empty OCSP response in status_request extension", TlsAlertDescription.DecodeError);
-					}
-					MemoryRange<u8> ocspBytes = oc.readBytes(respLen);
-					oc.expectEnd();
-					if (certIdx == 0) {
-						leafOcsp = ocspBytes;
-					}
-				} else {
-					throw ext.unsolicited();
+			shown.certsDer.push(list.readBlock(3, 1));
+			TlsExtensionReader extension = TlsExtensionReader(list, TlsExtensionMessage.Certificate);
+			while (extension.next()) {
+				if (!extension.isAt(TlsExtensionType.StatusRequest) || !offeredStatusRequest) {
+					throw extension.unsolicited();
+				}
+				TlsReader status = extension.content();
+				if (status.readU8() != TLS_OCSP_STATUS_TYPE) {
+					throw TlsError("unsupported CertificateStatusType in CertificateEntry", TlsAlertDescription.IllegalParameter);
+				}
+				MemoryRange<u8> response = status.readBlock(3, 1);
+				status.expectEnd();
+				if (shown.certsDer.length == 1) {
+					shown.leafOcspResponse = response;
 				}
 			}
-			certIdx += 1;
 		}
-		return ParsedCertificateMsg(reqCtx, certs, leafOcsp);
+		return shown;
 	}
 
-	/// Strictly parses RFC 8446 §4.3.2 `CertificateRequest` message.
+	/// Reads a `CertificateRequest` (RFC 8446, 4.3.2).
 	static ParsedCertificateRequest parseCertificateRequest(MemoryRange<u8> body) {
-		TlsCursor cur = TlsCursor(body);
-		i64 ctxLen = i64(cur.readU8());
-		MemoryRange<u8> ctx = cur.readBytes(ctxLen);
-		if (ctxLen != 0) {
+		TlsReader reader = TlsReader(body);
+		ParsedCertificateRequest request = ParsedCertificateRequest(reader.readBlock(1));
+		if (!request.requestContext.isEmpty) {
 			throw TlsError("CertificateRequest context must be empty during the handshake", TlsAlertDescription.IllegalParameter);
 		}
-		TlsExtensionReader ext = TlsExtensionReader(cur, TlsExtensionMessage.CertificateRequest);
-		cur.expectEnd();
-		Vector<TlsSignatureScheme> sigs = Vector<TlsSignatureScheme>();
-		while (ext.next()) {
-			if (ext.kind == u16(TlsExtensionType.SignatureAlgorithms)) {
-				TlsCursor sac = TlsCursor(ext.data);
-				i64 sLen = i64(sac.readU16BE());
-				if (sLen == 0 || (sLen & 1) != 0) {
-					throw TlsError("empty or odd signature_algorithms in CertificateRequest", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor sar = TlsCursor(sac.readBytes(sLen));
-				sac.expectEnd();
-				while (sar.remaining > 0) {
-					TlsSignatureScheme? ss = tlsSignatureSchemeFromWire(sar.readU16BE());
-					if (ss != null) {
-						sigs.push(ss);
-					}
-				}
+		TlsExtensionReader extension = TlsExtensionReader(reader, TlsExtensionMessage.CertificateRequest);
+		reader.expectEnd();
+		while (extension.next()) {
+			if (extension.isAt(TlsExtensionType.SignatureAlgorithms)) {
+				request.sigSchemes = TlsWireCodec.knownSchemes(extension.onlyNumbers(2));
 			}
 		}
-		if (!ext.has(TlsExtensionType.SignatureAlgorithms)) {
+		if (!extension.has(TlsExtensionType.SignatureAlgorithms)) {
 			throw TlsError("CertificateRequest missing mandatory signature_algorithms extension", TlsAlertDescription.MissingExtension);
 		}
-		return ParsedCertificateRequest(ctx, sigs);
+		return request;
 	}
 
-	/// Strictly parses and validates RFC 8446 §4.6.1 `NewSessionTicket`.
-	static ParsedNewSessionTicket parseNewSessionTicket(MemoryRange<u8> body) {
-		TlsCursor cur = TlsCursor(body);
-		u32 lifetime = cur.readU32BE();
-		if (lifetime > TLS_MAX_TICKET_LIFETIME_SECS) {
+	/// Refuses a `NewSessionTicket` that breaks a rule (RFC 8446, 4.6.1). This client resumes nothing, so it keeps nothing of it.
+	static void checkNewSessionTicket(MemoryRange<u8> body) {
+		TlsReader reader = TlsReader(body);
+		if (reader.readU32BE() > TLS_MAX_TICKET_LIFETIME_SECS) {
 			throw TlsError("NewSessionTicket ticket_lifetime exceeds RFC 8446 7-day maximum", TlsAlertDescription.IllegalParameter);
 		}
-		u32 ageAdd = cur.readU32BE();
-		i64 nonceLen = i64(cur.readU8());
-		MemoryRange<u8> nonce = cur.readBytes(nonceLen);
-		i64 ticketLen = i64(cur.readU16BE());
-		if (ticketLen == 0) {
-			throw TlsError("NewSessionTicket ticket must not be empty", TlsAlertDescription.DecodeError);
-		}
-		MemoryRange<u8> ticket = cur.readBytes(ticketLen);
-		TlsExtensionReader ext = TlsExtensionReader(cur, TlsExtensionMessage.NewSessionTicket);
-		cur.expectEnd();
-		while (ext.next()) {}
-		return ParsedNewSessionTicket(lifetime, ageAdd, nonce, ticket);
+		// The age's offset and the nonce.
+		reader.skip(4);
+		reader.readBlock(1);
+		// The ticket.
+		reader.readBlock(2, 1);
+		TlsExtensionReader extension = TlsExtensionReader(reader, TlsExtensionMessage.NewSessionTicket);
+		reader.expectEnd();
+		while (extension.next()) {}
 	}
 
-	/// Strictly parses RFC 8446 `ClientHello`.
+	/// Reads the names of a ClientHello's `server_name`, of which one may be a host's.
+	private static string readServerName(MemoryRange<u8> list) {
+		TlsReader names = TlsReader(list);
+		string? host = null;
+		while (!names.isEOF) {
+			u8 kind = names.readU8();
+			MemoryRange<u8> name = names.readBlock(2);
+			if (kind == TLS_SNI_HOST_NAME_TYPE) {
+				if (host != null || name.isEmpty) {
+					throw TlsReader.malformed("a second or an empty host_name");
+				}
+				host = TlsWireCodec.serverNameOf(name);
+			}
+		}
+		return host || "";
+	}
+
+	/// Reads the key shares of a ClientHello: the number of each group, once, and a public key.
+	private static Vector<(u16, MemoryRange<u8>)> readShares(MemoryRange<u8> list) {
+		TlsReader reader = TlsReader(list);
+		Vector<u16> seen = Vector<u16>();
+		Vector<(u16, MemoryRange<u8>)> shares = Vector<(u16, MemoryRange<u8>)>();
+		while (!reader.isEOF) {
+			u16 number = reader.readU16BE();
+			if (seen.contains(number)) {
+				throw TlsError("duplicate named group in ClientHello key_share", TlsAlertDescription.IllegalParameter);
+			}
+			seen.push(number);
+			shares.push((number, reader.readBlock(2)));
+		}
+		return shares;
+	}
+
+	/// Reads a `ClientHello`.
 	static ParsedClientHello parseClientHello(MemoryRange<u8> body) {
-		TlsCursor cur = TlsCursor(body);
+		TlsReader reader = TlsReader(body);
 		// Which version the client wants is in `supported_versions` alone, but SSL 3.0 and older are refused (RFC 8446 section 4.2.1, D.5).
-		if (cur.readU16BE() <= TLS_SSL_VERSION_30) {
+		if (reader.readU16BE() <= TLS_SSL_VERSION_30) {
 			throw TlsError("the client offers SSL 3.0 or older", TlsAlertDescription.ProtocolVersion);
 		}
-		cur.readBytes(TLS_RANDOM_BYTES);
-		i64 sidLen = i64(cur.readU8());
-		if (sidLen > TLS_MAX_SESSION_ID_BYTES) {
-			throw TlsError("ClientHello legacy_session_id exceeds 32 bytes", TlsAlertDescription.DecodeError);
-		}
-		MemoryRange<u8> sid = cur.readBytes(sidLen);
-		i64 csLen = i64(cur.readU16BE());
-		if (csLen == 0 || (csLen & 1) != 0) {
-			throw TlsError("invalid ClientHello cipher_suites length", TlsAlertDescription.DecodeError);
-		}
-		Vector<u16> suites = Vector<u16>(csLen >> 1);
-		for (i64 i = 0; i < (csLen >> 1); i += 1) {
-			suites.push(cur.readU16BE());
-		}
-		MemoryRange<u8> compression = cur.readBytes(i64(cur.readU8()));
-		if (cur.remaining == 0) {
+		reader.skip(TLS_RANDOM_BYTES);
+		MemoryRange<u8> sessionId = TlsWireCodec.readSessionId(reader);
+		ParsedClientHello hello = ParsedClientHello(sessionId, reader.readNumbers(2));
+		MemoryRange<u8> compression = reader.readBlock(1);
+		if (reader.isEOF) {
 			throw TlsError("the client speaks nothing newer than TLS 1.2", TlsAlertDescription.ProtocolVersion);
 		}
-		TlsExtensionReader ext = TlsExtensionReader(cur, TlsExtensionMessage.ClientHello);
-		cur.expectEnd();
+		TlsExtensionReader extension = TlsExtensionReader(reader, TlsExtensionMessage.ClientHello);
+		reader.expectEnd();
 
-		string sni = "";
-		bool tls13 = false;
-		Vector<TlsNamedGroup> groups = Vector<TlsNamedGroup>();
-		Vector<TlsSignatureScheme> sigs = Vector<TlsSignatureScheme>();
-		Vector<TlsSignatureScheme> certSigs = Vector<TlsSignatureScheme>();
-		Vector<MemoryRange<u8>> alpn = Vector<MemoryRange<u8>>();
-		Vector<(TlsNamedGroup, MemoryRange<u8>)> shares = Vector<(TlsNamedGroup, MemoryRange<u8>)>();
-		i64 keyShareCount = 0;
-		MemoryRange<u8>? cookie = null;
-
-		u16 last = 0;
-		while (ext.next()) {
-			if (ext.kind == u16(TlsExtensionType.ServerName)) {
-				TlsCursor sc = TlsCursor(ext.data);
-				i64 sl = i64(sc.readU16BE());
-				if (sl == 0) {
-					throw TlsError("empty SNI extension in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor sr = TlsCursor(sc.readBytes(sl));
-				sc.expectEnd();
-				bool sawHostName = false;
-				while (sr.remaining > 0) {
-					u8 nType = sr.readU8();
-					i64 nLen = i64(sr.readU16BE());
-					MemoryRange<u8> nBytes = sr.readBytes(nLen);
-					if (nType == TLS_SNI_HOST_NAME_TYPE) {
-						if (sawHostName || nLen == 0) {
-							throw TlsError("duplicate or empty host_name in ClientHello SNI", TlsAlertDescription.DecodeError);
-						}
-						sawHostName = true;
-						sni = TlsWireCodec.serverNameOf(nBytes);
+		bool pskIsLast = false;
+		while (extension.next()) {
+			if (extension.isAt(TlsExtensionType.ServerName)) {
+				hello.serverName = TlsWireCodec.readServerName(extension.onlyBlock(2, 1));
+			} else if (extension.isAt(TlsExtensionType.SupportedVersions)) {
+				hello.supportsTls13 = extension.onlyNumbers(1).contains(TLS_VERSION_13);
+			} else if (extension.isAt(TlsExtensionType.SupportedGroups)) {
+				for number in extension.onlyNumbers(2) {
+					TlsNamedGroup? group = tlsNamedGroupFromWire(number);
+					if (group != null && !hello.supportedGroups.contains(group)) {
+						hello.supportedGroups.push(group);
 					}
 				}
-			} else if (ext.kind == u16(TlsExtensionType.SupportedVersions)) {
-				TlsCursor svc = TlsCursor(ext.data);
-				i64 vLen = i64(svc.readU8());
-				if (vLen == 0 || (vLen & 1) != 0) {
-					throw TlsError("invalid ClientHello supported_versions length", TlsAlertDescription.DecodeError);
+			} else if (extension.isAt(TlsExtensionType.SignatureAlgorithms)) {
+				hello.sigSchemes = TlsWireCodec.knownSchemes(extension.onlyNumbers(2));
+			} else if (extension.isAt(TlsExtensionType.SignatureAlgorithmsCert)) {
+				hello.certSigSchemes = TlsWireCodec.knownSchemes(extension.onlyNumbers(2));
+			} else if (extension.isAt(TlsExtensionType.Alpn)) {
+				TlsReader labels = TlsReader(extension.onlyBlock(2, 1));
+				while (!labels.isEOF) {
+					hello.alpnProtocols.push(labels.readBlock(1, 1));
 				}
-				TlsCursor svr = TlsCursor(svc.readBytes(vLen));
-				svc.expectEnd();
-				while (svr.remaining > 0) {
-					if (svr.readU16BE() == TLS_VERSION_13) {
-						tls13 = true;
+			} else if (extension.isAt(TlsExtensionType.KeyShare)) {
+				for entry in TlsWireCodec.readShares(extension.onlyBlock(2, 0)) {
+					var (number, share) = entry;
+					hello.keyShareCount += 1;
+					TlsNamedGroup? group = tlsNamedGroupFromWire(number);
+					if (group != null) {
+						TlsWireCodec.requireShareLength(group, share);
+						hello.keyShares.push((group, share));
 					}
 				}
-			} else if (ext.kind == u16(TlsExtensionType.SupportedGroups)) {
-				TlsCursor sgc = TlsCursor(ext.data);
-				i64 gLen = i64(sgc.readU16BE());
-				if (gLen == 0 || (gLen & 1) != 0) {
-					throw TlsError("empty or odd supported_groups in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor sgr = TlsCursor(sgc.readBytes(gLen));
-				sgc.expectEnd();
-				while (sgr.remaining > 0) {
-					TlsNamedGroup? ng = tlsNamedGroupFromWire(sgr.readU16BE());
-					if (ng != null && !groups.contains(ng)) {
-						groups.push(ng);
-					}
-				}
-			} else if (ext.kind == u16(TlsExtensionType.SignatureAlgorithms)) {
-				TlsCursor sac = TlsCursor(ext.data);
-				i64 sLen = i64(sac.readU16BE());
-				if (sLen == 0 || (sLen & 1) != 0) {
-					throw TlsError("empty or odd signature_algorithms in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor sar = TlsCursor(sac.readBytes(sLen));
-				sac.expectEnd();
-				while (sar.remaining > 0) {
-					TlsSignatureScheme? ss = tlsSignatureSchemeFromWire(sar.readU16BE());
-					if (ss != null) {
-						sigs.push(ss);
-					}
-				}
-			} else if (ext.kind == u16(TlsExtensionType.SignatureAlgorithmsCert)) {
-				TlsCursor sac = TlsCursor(ext.data);
-				i64 sLen = i64(sac.readU16BE());
-				if (sLen == 0 || (sLen & 1) != 0) {
-					throw TlsError("empty or odd signature_algorithms_cert in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor sar = TlsCursor(sac.readBytes(sLen));
-				sac.expectEnd();
-				while (sar.remaining > 0) {
-					TlsSignatureScheme? ss = tlsSignatureSchemeFromWire(sar.readU16BE());
-					if (ss != null) {
-						certSigs.push(ss);
-					}
-				}
-			} else if (ext.kind == u16(TlsExtensionType.Alpn)) {
-				TlsCursor ac = TlsCursor(ext.data);
-				i64 aLen = i64(ac.readU16BE());
-				if (aLen == 0) {
-					throw TlsError("empty ALPN extension in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				TlsCursor ar = TlsCursor(ac.readBytes(aLen));
-				ac.expectEnd();
-				while (ar.remaining > 0) {
-					i64 pLen = i64(ar.readU8());
-					if (pLen == 0) {
-						throw TlsError("zero-length ALPN protocol in ClientHello", TlsAlertDescription.DecodeError);
-					}
-					alpn.push(ar.readBytes(pLen));
-				}
-			} else if (ext.kind == u16(TlsExtensionType.KeyShare)) {
-				TlsCursor ksc = TlsCursor(ext.data);
-				i64 kLen = i64(ksc.readU16BE());
-				TlsCursor ksr = TlsCursor(ksc.readBytes(kLen));
-				ksc.expectEnd();
-				Vector<u16> seenShareGroups = Vector<u16>();
-				while (ksr.remaining > 0) {
-					u16 gWire = ksr.readU16BE();
-					i64 pubLen = i64(ksr.readU16BE());
-					MemoryRange<u8> pub = ksr.readBytes(pubLen);
-					if (seenShareGroups.contains(gWire)) {
-						throw TlsError("duplicate named group in ClientHello key_share", TlsAlertDescription.IllegalParameter);
-					}
-					seenShareGroups.push(gWire);
-					keyShareCount += 1;
-					TlsNamedGroup? ng = tlsNamedGroupFromWire(gWire);
-					if (ng != null) {
-						if (pubLen != tlsNamedGroupPublicKeyBytes(ng)) {
-							throw TlsError("ClientHello key_share public key length mismatch", TlsAlertDescription.IllegalParameter);
-						}
-						shares.push((ng, pub));
-					}
-				}
-			} else if (ext.kind == u16(TlsExtensionType.Cookie)) {
-				TlsCursor ckc = TlsCursor(ext.data);
-				i64 ckLen = i64(ckc.readU16BE());
-				if (ckLen == 0) {
-					throw TlsError("empty cookie in ClientHello", TlsAlertDescription.DecodeError);
-				}
-				cookie = ckc.readBytes(ckLen);
-				ckc.expectEnd();
+			} else if (extension.isAt(TlsExtensionType.Cookie)) {
+				hello.cookie = extension.onlyBlock(2, 1);
 			}
-			last = ext.kind;
+			pskIsLast = extension.isAt(TlsExtensionType.PreSharedKey);
 		}
-		bool offersPsk = ext.has(TlsExtensionType.PreSharedKey);
-		if (tls13) {
+		hello.offeredEarlyData = extension.has(TlsExtensionType.EarlyData);
+		if (hello.supportsTls13) {
 			if (compression.length != 1 || compression[0] != 0) {
 				throw TlsError("ClientHello legacy_compression_methods must be exactly [0]", TlsAlertDescription.IllegalParameter);
 			}
-			if (!ext.has(TlsExtensionType.SupportedGroups) || !ext.has(TlsExtensionType.SignatureAlgorithms) || !ext.has(TlsExtensionType.KeyShare)) {
+			if (!extension.has(TlsExtensionType.SupportedGroups) || !extension.has(TlsExtensionType.SignatureAlgorithms) || !extension.has(TlsExtensionType.KeyShare)) {
 				throw TlsError("TLS 1.3 ClientHello missing supported_groups, signature_algorithms or key_share", TlsAlertDescription.MissingExtension);
 			}
 			// This server resumes nothing and so ignores what is in these two, but not a client that breaks their rules.
-			if (offersPsk && last != u16(TlsExtensionType.PreSharedKey)) {
-				throw TlsError("pre_shared_key isn't the last extension of the ClientHello", TlsAlertDescription.IllegalParameter);
-			}
-			if (offersPsk && !ext.has(TlsExtensionType.PskKeyExchangeModes)) {
-				throw TlsError("pre_shared_key without psk_key_exchange_modes", TlsAlertDescription.MissingExtension);
+			if (extension.has(TlsExtensionType.PreSharedKey)) {
+				if (!pskIsLast) {
+					throw TlsError("pre_shared_key isn't the last extension of the ClientHello", TlsAlertDescription.IllegalParameter);
+				}
+				if (!extension.has(TlsExtensionType.PskKeyExchangeModes)) {
+					throw TlsError("pre_shared_key without psk_key_exchange_modes", TlsAlertDescription.MissingExtension);
+				}
 			}
 		}
-		return ParsedClientHello(sid, suites, sni, tls13, groups, sigs, certSigs, alpn, shares, keyShareCount, cookie, ext.has(TlsExtensionType.EarlyData));
+		return hello;
 	}
 
-	/// Builds a framed RFC 8446 `ServerHello` or `HelloRetryRequest` (omits `key_share` in HRR when `group == null && pubShare == null`).
+	/// A `ServerHello`, or a `HelloRetryRequest`, which has no `pubShare`, and a `group` only if it asks for another.
 	static MemoryRange<u8> buildServerHello(MemoryRange<u8> random, MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup? group, MemoryRange<u8>? pubShare, MemoryRange<u8>? cookie) {
-		if (random.length != TLS_RANDOM_BYTES || sessionIdEcho.length > TLS_MAX_SESSION_ID_BYTES) {
-			throw TlsError("ServerHello random or session_id length out of bounds", TlsAlertDescription.InternalError);
+		if (random.length != TLS_RANDOM_BYTES || sessionIdEcho.length > TLS_MAX_SESSION_ID_BYTES || (pubShare != null && group == null)) {
+			throw TlsError("ServerHello with a random, session ID or key share that can't be", TlsAlertDescription.InternalError);
 		}
-		ByteBuffer body = ByteBuffer(256);
-		body.writeU16BE(TLS_LEGACY_VERSION);
-		body.writeBytes(random);
-		body.writeU8(u8(sessionIdEcho.length));
-		body.writeBytes(sessionIdEcho);
-		body.writeU16BE(u16(suite));
-		body.writeU8(0);
-		ByteBuffer exts = ByteBuffer(160);
-		ByteBuffer sv = ByteBuffer(2);
-		sv.writeU16BE(TLS_VERSION_13);
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SupportedVersions, sv.toMemoryRange());
-		if (pubShare != null) {
-			if (group == null || pubShare.length > TLS_MAX_U16_LEN - 4) {
-				throw TlsError("ServerHello key_share group missing or share exceeds wire limit", TlsAlertDescription.InternalError);
-			}
-			ByteBuffer ks = ByteBuffer(4 + pubShare.length);
-			ks.writeU16BE(u16(group));
-			ks.writeU16BE(u16(pubShare.length));
-			ks.writeBytes(pubShare);
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.KeyShare, ks.toMemoryRange());
-		} else if (group != null) {
-			ByteBuffer ks = ByteBuffer(2);
-			ks.writeU16BE(u16(group));
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.KeyShare, ks.toMemoryRange());
-		}
-		if (cookie != null) {
-			if (cookie.length > TLS_MAX_U16_LEN - 2) {
-				throw TlsError("HelloRetryRequest cookie exceeds wire limit", TlsAlertDescription.InternalError);
-			}
-			ByteBuffer ck = ByteBuffer(2 + cookie.length);
-			ck.writeU16BE(u16(cookie.length));
-			ck.writeBytes(cookie);
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.Cookie, ck.toMemoryRange());
-		}
-		if (exts.length > TLS_MAX_U16_LEN) {
-			throw TlsError("ServerHello extensions exceed 16-bit wire limit", TlsAlertDescription.InternalError);
-		}
-		body.writeU16BE(u16(exts.length));
-		body.writeBytes(exts.toMemoryRange());
-		return TlsWireCodec.frameHandshake(TlsHandshakeType.ServerHello, body.toMemoryRange());
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.ServerHello, () => {
+			out.writeU16BE(TLS_LEGACY_VERSION);
+			out.writeBytes(random);
+			out.writeBytesBlock(1, sessionIdEcho);
+			out.writeU16BE(u16(suite));
+			out.writeU8(0);
+			out.writeBlock(2, () => {
+				out.writeExtension(TlsExtensionType.SupportedVersions, () => out.writeU16BE(TLS_VERSION_13));
+				if (group != null) {
+					TlsNamedGroup chosen = group;
+					out.writeExtension(TlsExtensionType.KeyShare, () => {
+						if (pubShare != null) {
+							TlsWireCodec.writeShare(out, chosen, pubShare);
+						} else {
+							out.writeU16BE(u16(chosen));
+						}
+					});
+				}
+				if (cookie != null) {
+					TlsWireCodec.writeCookie(out, cookie);
+				}
+			});
+		});
+		return out.take();
 	}
 
-	/// Builds a framed RFC 8446 `EncryptedExtensions` message.
+	/// The `EncryptedExtensions` of a server that has selected this protocol, or none if the text is empty.
 	static MemoryRange<u8> buildEncryptedExtensions(string selectedAlpn) {
-		ByteBuffer exts = ByteBuffer(64);
-		if (!selectedAlpn.isEmpty) {
-			TlsWireCodec.writeExtension(exts, TlsExtensionType.Alpn, TlsWireCodec.encodeAlpnExtension([selectedAlpn]));
-		}
-		if (exts.length > TLS_MAX_U16_LEN) {
-			throw TlsError("EncryptedExtensions payload exceeds 16-bit wire limit", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer body = ByteBuffer(2 + exts.length);
-		body.writeU16BE(u16(exts.length));
-		body.writeBytes(exts.toMemoryRange());
-		return TlsWireCodec.frameHandshake(TlsHandshakeType.EncryptedExtensions, body.toMemoryRange());
-	}
-
-	/// Builds a framed RFC 8446 `CertificateRequest` message for mutual TLS client authentication.
-	static MemoryRange<u8> buildCertificateRequest(MemoryRange<u8> requestContext) {
-		if (requestContext.length > TLS_MAX_U8_LEN) {
-			throw TlsError("CertificateRequest context exceeds 255 bytes", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer exts = ByteBuffer(64);
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithms, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertVerifySigSchemes()));
-		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithmsCert, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertSigSchemes()));
-		if (exts.length > TLS_MAX_U16_LEN) {
-			throw TlsError("CertificateRequest extensions exceed 16-bit wire limit", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer body = ByteBuffer(3 + requestContext.length + exts.length);
-		body.writeU8(u8(requestContext.length));
-		body.writeBytes(requestContext);
-		body.writeU16BE(u16(exts.length));
-		body.writeBytes(exts.toMemoryRange());
-		return TlsWireCodec.frameHandshake(TlsHandshakeType.CertificateRequest, body.toMemoryRange());
-	}
-
-	/// Builds a framed RFC 8446 `Certificate` message.
-	static MemoryRange<u8> buildCertificate(MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDer) {
-		if (requestContext.length > TLS_MAX_U8_LEN) {
-			throw TlsError("Certificate request_context exceeds 255 bytes", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer list = ByteBuffer(2048);
-		for cert in certsDer {
-			if (cert.length > TLS_MAX_U24_LEN) {
-				throw TlsError("Certificate entry exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.EncryptedExtensions, () => out.writeBlock(2, () => {
+			if (!selectedAlpn.isEmpty) {
+				TlsWireCodec.writeAlpn(out, [selectedAlpn]);
 			}
-			list.writeU24BE(u32(cert.length));
-			list.writeBytes(cert);
-			list.writeU16BE(0);
-		}
-		if (list.length > TLS_MAX_U24_LEN) {
-			throw TlsError("Certificate list exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer body = ByteBuffer(4 + requestContext.length + list.length);
-		body.writeU8(u8(requestContext.length));
-		body.writeBytes(requestContext);
-		body.writeU24BE(u32(list.length));
-		body.writeBytes(list.toMemoryRange());
-		return TlsWireCodec.frameHandshake(TlsHandshakeType.Certificate, body.toMemoryRange());
+		}));
+		return out.take();
 	}
 
-	/// Builds a framed RFC 8446 `CertificateVerify` message.
+	/// The `CertificateRequest` that asks a client for its certificate.
+	static MemoryRange<u8> buildCertificateRequest(MemoryRange<u8> requestContext) {
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.CertificateRequest, () => {
+			out.writeBytesBlock(1, requestContext);
+			out.writeBlock(2, () => {
+				TlsWireCodec.writeSchemes(out, TlsExtensionType.SignatureAlgorithms, TlsWireCodec.defaultCertVerifySigSchemes());
+				TlsWireCodec.writeSchemes(out, TlsExtensionType.SignatureAlgorithmsCert, TlsWireCodec.defaultCertSigSchemes());
+			});
+		});
+		return out.take();
+	}
+
+	/// A `Certificate` message without extensions.
+	static MemoryRange<u8> buildCertificate(MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDer) {
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.Certificate, () => {
+			out.writeBytesBlock(1, requestContext);
+			out.writeBlock(3, () => {
+				for certificate in certsDer {
+					out.writeBytesBlock(3, certificate);
+					out.writeU16BE(0);
+				}
+			});
+		});
+		return out.take();
+	}
+
 	static MemoryRange<u8> buildCertificateVerify(TlsSignatureScheme scheme, MemoryRange<u8> signature) {
-		if (signature.length > TLS_MAX_U16_LEN) {
-			throw TlsError("CertificateVerify signature exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
-		}
-		ByteBuffer body = ByteBuffer(4 + signature.length);
-		body.writeU16BE(u16(scheme));
-		body.writeU16BE(u16(signature.length));
-		body.writeBytes(signature);
-		return TlsWireCodec.frameHandshake(TlsHandshakeType.CertificateVerify, body.toMemoryRange());
+		TlsWriter out = TlsWriter();
+		out.writeMessage(TlsHandshakeType.CertificateVerify, () => {
+			out.writeU16BE(u16(scheme));
+			out.writeBytesBlock(2, signature);
+		});
+		return out.take();
 	}
 }

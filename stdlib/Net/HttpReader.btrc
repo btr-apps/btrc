@@ -1,6 +1,6 @@
 //! HttpReader: reads the head, the lines and the body of an HTTP/1.1 message (RFC 9112), from a connection or from bytes that are all there.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.Net.Http;
 import Library.Net.SocketDeadline;
@@ -150,7 +150,7 @@ class HttpReader {
 	}
 
 	/// Adds `count` bytes to `body`, or all that follow for null, in which case there may be at most `maxBytes`.
-	private void append(ByteBuffer body, i64? count, i64 maxBytes) {
+	private void append(ByteWriter body, i64? count, i64 maxBytes) {
 		i64 left = count || maxBytes;
 		while (true) {
 			i64 take = Math.min(left, self.buffered);
@@ -174,7 +174,7 @@ class HttpReader {
 
 	/// Reads a chunked body with its trailer lines, which are checked and dropped.
 	MemoryRange<u8> readChunked(i64 maxBodyBytes, i64 maxTrailerBytes) {
-		ByteBuffer body = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
+		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
 		MemoryRange<u8> lineEnd = MemoryRange.allocate<u8>(2);
 		while (true) {
 			i64 size = HttpReader.chunkSize(self.readLine(maxTrailerBytes), maxBodyBytes);
@@ -295,7 +295,7 @@ class HttpReader {
 		if (!untilEnd) {
 			return MemoryRange.allocate<u8>(0);
 		}
-		ByteBuffer body = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
+		ByteWriter body = ByteWriter(HTTP_BODY_INIT_CAPACITY);
 		self.append(body, null, maxBodyBytes);
 		return body.toMemoryRange();
 	}

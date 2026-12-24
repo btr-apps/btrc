@@ -32,6 +32,8 @@ from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
 
+LIBRARIES = ("manifest", "libraries", "linked", "c source", "header", "runtime", "runtime object")  # in libraries.py
+
 
 class BuildError(RuntimeError):
     def __init__(self, code: str, message: str):
@@ -52,10 +54,10 @@ class Run:
         self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
-        self.others = {}
+        self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
-        steps, in_workers, value, outputs = [], 0, None, ()
+        steps, in_workers, value = [], 0, {}
         try:
             if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
                 self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
@@ -67,7 +69,7 @@ class Run:
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
-            self.flags, self.link_flags = chosen_flags, self.target.link_flags_for(self.profile)
+            self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
@@ -100,19 +102,21 @@ class Run:
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
-            diagnostics, executable, outputs = value["diagnostics"], value["executable"], value.get("outputs", ())
+            diagnostics, executable = value["diagnostics"], value["executable"]
         except Again as changed:
             self.store.save()
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
-            diagnostics, executable = [f"error E0900: {changed} changed each time the build read it"], None
+            diagnostics, value = [f"error E0900: {changed} changed each time the build read it"], {}
+            executable = None
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
-            diagnostics, executable = [f"error {code}: {error}"], None
+            diagnostics, executable, value = [f"error {code}: {error}"], None, {}
         self.store.save()
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
-                      time.perf_counter() - started, in_workers, outputs)
+                      time.perf_counter() - started, in_workers, value.get("outputs", ()),
+                      value.get("why", ""))
 
     @staticmethod
     def no_compiler() -> str:
@@ -129,7 +133,7 @@ class Run:
                 "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
                 "bind entry": self.bind_entry_rule, "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule,
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
-                "scope": self.scope, "healthy": self.healthy}
+                "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
 
     # Before and after the queries
 
@@ -206,7 +210,7 @@ class Run:
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "bind entry")
+                    if node[0] in ("bindings", "bind entry", "libraries")
                     for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
@@ -216,7 +220,8 @@ class Run:
         record = {
             "store": str(self.store.root), "identity": self.identity, "environment": env,
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
-            "outputs_list": list(value.get("outputs", ())), "suffixes": list(self.inputs.suffixes),
+            "outputs_list": list(value.get("outputs", ())), "why": value.get("why", ""),
+            "suffixes": list(self.inputs.suffixes),
             "roots": self.roots, "list": self.inputs.files(self.compiles), "inputs": live_stamps,
             "tools": self.tools, "watched": self.watched, "folders": self.folders,
             "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
@@ -226,7 +231,8 @@ class Run:
         if not self.inputs.target:
             self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
-        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
+        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
+                         | {*self.roots})
 
     # Helpers for rules
 
@@ -273,9 +279,7 @@ class Run:
 
     def scoped_dir(self, kind: str, root: str) -> str:
         """Writable target- and package-scoped build subdirectory, such as `bindings`."""
-        base = Path(self.output) / kind
-        if not self.target.default:
-            base = base / self.target_name
+        base = Path(self.output) / kind / self.target_name
         return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
     def owned_root(self, path: str, kind: str) -> str | None:
@@ -292,12 +296,8 @@ class Run:
     def bindings_rule(self, root: str):
         """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
-        toml_path, lock_path = os.path.join(root, "btrc.toml"), os.path.join(root, "btrc.lock")
-        toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
-        if toml_d is None:
-            return {"modules": [], "digests": {}, "lazy": {}, "link_flags": [], "local_incs": {}, "deps": [],
-                    "absent": [], "names": {}, "diagnostics": []}
-        return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
+        lock_path = os.path.join(root, "btrc.lock")
+        return (yield from bind_gen.bindings(self, root, lock_path, (yield [("file", lock_path)])[0]))
 
     def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
         from . import bind_gen
@@ -306,6 +306,10 @@ class Run:
     def bind_inc_rule(self, owner: str, path: str):
         from . import bind_lazy
         return (yield from bind_lazy.bind_inc(self, owner, path))
+
+    def libraries_rule(self, *asked):
+        from . import libraries
+        return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
 
     def link_flags_rule(self):
         """Deduplicated linker flags across eager and reachable lazy bindings."""
@@ -334,8 +338,9 @@ class Run:
 
     def table(self):
         n = len(self.roots)
-        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots)]
-        packages, bound = answers[:n], answers[n:]
+        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
+                         *(("libraries", r) for r in self.roots)]
+        packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
         modules, names, owner, generated, companions = {}, {}, {}, [], {}
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
@@ -352,7 +357,7 @@ class Run:
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
-        bind_diags = [each for info in bound for each in info["diagnostics"]]
+        bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, gname in binfo["modules"]:
                 generated.append(gpath)
@@ -453,9 +458,9 @@ class Run:
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
             [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        [tools] = yield ([("toolchain",)] if self.target.extends else Peek([("toolchain",)]))
-        if self.target.extends and not tools.get("ok", True):
-            return {"path": made["path"], "cross": True}
+        [tools] = yield ([("toolchain",)] if self.target.foreign else Peek([("toolchain",)]))
+        if self.target.foreign and not tools.get("ok", True):
+            return {"path": made["path"], "cross": tools["why"] or "it can't"}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,
                "command": None if inc_dirs else (tools and tools["compile"])}
@@ -470,22 +475,27 @@ class Run:
         self.write(out, output)
         return {"digest": digest(output), "path": out}
 
-    def link(self, name: str, objects: list[dict], compiler: str, link_flags: tuple[str, ...] = ()):
-        """Links objects into the program `build/bin/<target>/<name>`."""
-        flags = list(link_flags) or list((yield [("link flags",)])[0])
+    def link(self, name: str, objects: list[dict], compiler: str):
+        """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it."""
+        flags, more = yield [("link flags",), ("linked",)]
+        archive = self.target.flags_of("archive", self.profile)
+        objects = [*objects, *more["objects"]]
         [tools] = yield Peek([("toolchain",)])
-        ext = self.target.probe_ext
-        job = {"cc": self.inputs.cc, "digests": {f["path"]: f["digest"] for f in objects}, "ext": ext,
-               "command": tools and tools["link"], "link_flags": flags, "target_link_flags": self.link_flags}
-        if flags or job["command"] is None:
+        ext, library = self.target.probe_ext, self.target.flags_of("name", self.profile)
+        file = library[0].format(name=name) if library else f"{name}.{ext}" if ext else name
+        job = {"cc": self.inputs.cc, "digests": {f["path"]: f["digest"] for f in objects},
+               "command": None if archive or more["flags"] or flags else tools and tools["link"], "archive": archive,
+               "file": file, "flags": [*more["flags"], *self.link_flags, *flags]}
+        if job["command"] is None:
             self.settle()
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, self.target_name, compiler, [f["digest"] for f in objects],
-                               self.link_flags, flags, ext), process=True)
+                               self.link_flags, flags, more["flags"], more["digests"], archive, file), process=True,
+                           reads={path: self.stamps.get(path) for path in more["files"]})
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        location = os.path.join(self.output, "bin", out_tag, f"{name}.{ext}" if ext else name)
+        location = os.path.join(self.output, "lib" if library else "bin", out_tag, file)
         self.write(location, output, executable=True)
-        return location
+        return location, more["beside"]
 
 
 def in_order(step: tuple) -> tuple:

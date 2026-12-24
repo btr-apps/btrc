@@ -1,6 +1,6 @@
 //! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
 
-import Library.Core.Bytes.{Ascii, Bytes};
+import Library.Core.Bytes.{Ascii, ByteWriter};
 import Library.Net.DnsPackets;
 import Library.Net.HostLookup;
 import Library.Net.IpAddr;
@@ -78,7 +78,7 @@ public class Dns {
 
 	/// Encodes a standard RFC 1035 DNS query packet (default QTYPE `A`, QCLASS `IN`, max 255-byte QNAME).
 	public static MemoryRange<u8> encodeQuery(string domain, u16 id, u16 qtype = DNS_TYPE_A) {
-		ByteBuffer pkt = ByteBuffer(64);
+		ByteWriter pkt = ByteWriter(64);
 		DnsHeader hdr = DnsHeader(id, DNS_FLAG_RD, 1, 0, 0, 0);
 		pkt.writeBytes(hdr.encode());
 		string clean = domain.trim();
@@ -243,12 +243,8 @@ public class Dns {
 			return [SocketAddr(literal, port)];
 		}
 		try {
-			Vector<SocketAddr> endpoints = Vector<SocketAddr>();
-			HostAddresses found = lookUpHost(bare, deadlineNs);
-			for (i64 i = 0; i < found.length; i += 1) {
-				endpoints.push(found.at(i, port));
-			}
-			return endpoints;
+			// A resolver knows nothing of ports.
+			return lookUpHost(bare, deadlineNs).map((found) => SocketAddr(found.addr, port, found.scopeId));
 		} catch (PlatformError e) {
 			if (bare.toLowerAscii() != "localhost") {
 				throw e;

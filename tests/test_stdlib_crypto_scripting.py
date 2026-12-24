@@ -567,7 +567,7 @@ void main() {{
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPush s = SecretStreamPush.init(MemoryRange.allocate<u8>(32)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPull s = SecretStreamPull.init(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(24)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.ShortWeierstrass;\nvoid main() { CurvePoint(4); }\n", "E0115"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.ShortWeierstrass;\nvoid main() { CurvePoint<4>(); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.X25519;\nvoid main() { X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.round, 0); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Errors, RSA};\nvoid main() { RSA.mgf1(HashAlgorithm.SHA256, MemoryRange.allocate<u8>(4), 4); }\n", "E0115"),

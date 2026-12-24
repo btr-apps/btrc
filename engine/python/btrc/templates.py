@@ -16,7 +16,7 @@ floating-point addition differs from integer addition, and the one without is fo
 import re
 from collections.abc import Callable
 
-from . import layout
+from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
@@ -30,6 +30,7 @@ BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "r
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
+OF_HELPER = ("n", "fields", "size", "offset", "count")  # and those of a helper that is written for a type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
 
@@ -72,6 +73,8 @@ class Template:
         self.precedence, self.operator = target.scan(tokens)
         target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
                                   if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p != ".")
+        target.identifiers.update(w + "{n}" for w, slot in zip(tokens, tokens[1:])
+                                  if isinstance(w, str) and isinstance(slot, Slot) and slot.name == "n")
 
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""
@@ -82,6 +85,11 @@ class Template:
             if text.strip() or len(line) == 1:
                 made.append(text)
         return "\n".join(made)
+
+
+def encoded(part: str) -> str:
+    """A part of a name in the target. One that no program can write there starts with a digit."""
+    return part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
 
 
 def ends(token: Slot | str) -> bool:
@@ -119,16 +127,16 @@ class Emit:
             ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
             + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
             + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
+            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound"))
+            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares)
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))
-        main_own = (*own[:1], *extra_own)
+        main_own = (*(own if own == OF_HELPER else own[:1]), *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
@@ -162,11 +170,11 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name, self.partial = language, name, bool(declaration.all("partial"))
-        self.default = bool(declaration.all("default")) or (not language.pruned_targets and len(language.targets) == 1)
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
-        (self.base_flags, self.profile_flags, self.base_link_flags,
-         self.profile_link_flags, self.line_profiles) = parse_flags(declaration)
+        # Whether its programs can be for another system than this computer's, so that `cc` may not make them.
+        self.foreign = bool(self.extends) and default_of(file) != meta.system()
+        self.stages, self.line_profiles = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
@@ -213,7 +221,7 @@ class Target:
                         if includes(each):
                             raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
-        all_profs = set(self.profile_flags) | set(self.profile_link_flags)
+        all_profs = {profile for _, profile in self.stages}
         self.profile_templates = frozenset(
             k[8:] for decls in file.templates["irreducible"].values() for each in decls
             if (em := optional_only(each, "emit")) is not None
@@ -244,7 +252,7 @@ class Target:
             if any(each.generics != generics for each in written) or len(generics) > 1:
                 raise LanguageError(f"{written[0].where}: helper '{helper}' takes at most one type parameter")
             feature = Feature(helper, VALUE, None, generics, [], [], None, written[0].where)
-            emits = self.templates(feature, written, ("n",) if generics else (COMPILED,))
+            emits = self.templates(feature, written, OF_HELPER if generics else (COMPILED,))
             for each in emits:
                 each.param = next(iter(generics), None)
             (self.type_helpers if generics else self.helpers)[helper] = emits
@@ -286,15 +294,13 @@ class Target:
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
-        if not profile:
-            return [*self.base_flags, *self.profile_flags.get("default", ())]
-        if profile not in self.profile_flags and profile not in self.profile_link_flags:
+        if profile and all(profile != each for _, each in self.stages):
             return None
-        return [*self.base_flags, *self.profile_flags.get(profile, ())]
+        return self.flags_of("compile", profile)
 
-    def link_flags_for(self, profile: str = "") -> list[str]:
-        """Target linker flags for `profile` (or default when empty)."""
-        return [*self.base_link_flags, *self.profile_link_flags.get(profile or "default", ())]
+    def flags_of(self, stage: str, profile: str = "") -> list[str]:
+        """What `@flags` says for one stage and one profile, or for the default one."""
+        return [*self.stages.get((stage, "*"), ()), *self.stages.get((stage, profile or "default"), ())]
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""
@@ -319,7 +325,7 @@ class Target:
             feature = Feature(name, function["result"], None, generics, parameters, [], None, written[0].where)
             feature.language = self.language
             self.emits[name] = self.templates(feature, written)
-            self.supplies[name] = signature, feature
+            self.supplies[name] = signature, feature, bool(function.get("forbids"))
         return self.supplies[name][1] if written else None
 
     def templates(self, owner: Feature | Type, written: list[Declaration], own: tuple = ()) -> list[Emit]:
@@ -460,8 +466,7 @@ class Target:
         """The name in the target of a function or type: its module's parts and its own, joined by
         the separator. Non-identifier operator names and overload numbers are encoded with a leading
         digit so they never collide with program identifiers on any target."""
-        parts = [part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
-                 for part in [*module.split("."), *(name.split(".", 1) if "." in name else [name])]]
+        parts = [*map(encoded, module.split(".")), *map(encoded, name.split(".", 1))]
         parts += [f"0n{n}"] * bool(n) + ([str(len(types)), *map(self.identifier, types)] if types else [])
         return self.separator.join(parts)
 
@@ -471,7 +476,7 @@ class Target:
         a number."""
         forbids, base = qualifiers(type)
         head, arguments = split(base)
-        prefix = [f"0e{len(forbids)}", *sorted(forbids)] if forbids else []
+        prefix = [f"0e{len(forbids)}", *map(encoded, sorted(forbids))] if forbids else []
         return self.separator.join([*prefix, *head.split("."), str(len(arguments)), *map(self.identifier, arguments)])
 
     def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:
@@ -482,16 +487,22 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
+def default_of(file: TargetFile) -> str | None:
+    """The system that the target's @default names, "" if it names none, and None without @default."""
+    said = optional_only(file.target, "default")
+    return None if said is None else str(said.named.get("system", ""))
+
+
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
-    """Selects and compiles one target of `language`: `name` if given, the sole target, or the
-    unique `@default` target."""
+    """Selects and compiles one target of `language`: `name` if given, the sole target, or the unique @default target
+    for this computer."""
     if not language.targets:
         raise LanguageError(f"{language.name}: no target declared")
     if name and name not in language.targets:
         raise LanguageError(f"{language.name}: unknown target '{name}'")
-    defaults = [each for each, file in language.targets.items() if file.target.all("default")]
+    defaults = meta.defaults({each: default_of(file) for each, file in language.targets.items()})
     if not name and len(defaults) > 1:
-        raise LanguageError(f"{language.name}: more than one target has @default")
+        raise LanguageError(f"{language.name}: more than one target has @default for this computer")
     if not name and not defaults and len(language.targets) > 1:
         raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
     chosen = name or [*defaults, *language.targets][0]

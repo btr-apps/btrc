@@ -3,10 +3,10 @@
 # `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
 # unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
 # `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
-# 20 thin composed layouts & widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
+# screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
@@ -44,8 +44,6 @@ symbols = [
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
 os = ["macos"]
-conventions = "appkit_ui"
-conventions-file = "appkit_ui.btrd"
 sdk-header = [
 	"limits.h", "objc/NSObjCRuntime.h", "objc/runtime.h",
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
@@ -118,6 +116,18 @@ symbols = [
 	"NSScrollView.setMagnification:", "NSScrollView.setMinMagnification:", "NSScrollView.setMaxMagnification:",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
 ]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+NSView = { types = [
+	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSTextField", "NSSearchField", "NSSlider", "NSSwitch",
+	"NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView", "NSImage", "NSImageRep",
+	"NSBitmapImageRep", "NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
+	"CALayer", "NSNumber", "CGColorRef", "CGContextRef", "id",
+] }
+NSData = { types = ["NSData", "CFDataRef"] }
+BitmapPlanesPtr = { types = ["unsigned char **"], ownership = "borrowed", nullable = true }
+CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -196,8 +206,6 @@ methods = [
 [[native.bindings]]
 module = "Library.UI.RawAppKitServices"
 os = ["macos"]
-conventions = "appkit_svc"
-conventions-file = "appkit_svc.btrd"
 sdk-header = [
 	"objc/runtime.h",
 	"Foundation/NSKeyValueCoding.h",
@@ -289,6 +297,14 @@ symbols = [
 	"NSStatusItem.setMenu:",
 	"NSStatusItem.menu",
 ]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+SvcObj = { types = [
+	"NSString", "NSURL", "NSArray", "NSMutableArray", "NSMenu", "NSMenuItem", "NSImage", "NSStatusBarButton", "NSButton",
+	"NSControl", "NSView", "NSResponder", "id",
+] }
+NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 
 [[native.bindings.delegates]]
 name = "UiMenuTarget"

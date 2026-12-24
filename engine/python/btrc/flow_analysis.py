@@ -249,6 +249,8 @@ class Flow(Members):
         found = []
         for each in child[1]:
             made = self.node(each, expansion)
+            if isinstance(made, Core):
+                made.raw = each, expansion  # as it is written, for a @lazy parameter
             found += made if isinstance(made, list) else [made]
         return found
 
@@ -353,7 +355,7 @@ def marked(node: Core, mark: str, takes: str = ""):
 def steps(node: Core) -> list:
     """The statements inside a node, such as those of an arm of a switch."""
     return next((value for parameter, value in zip(node.feature.parameters, node.values)
-                 if parameter.takes == "code" and not parameter.has("binds")), [])
+                 if parameter.takes == "code" and not (parameter.has("binds") or parameter.has("matches"))), [])
 
 
 def declared(node: Core) -> list[Local]:
@@ -379,7 +381,9 @@ def every(code) -> list[Core]:
     """Each node of some checked code, and every node inside it."""
     found = []
     for each in code if isinstance(code, list) else [code]:
-        if isinstance(each, Core) and each.values is not None:
+        if isinstance(each, list):
+            found += every(each)
+        elif isinstance(each, Core) and each.values is not None:
             found.append(each)
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []

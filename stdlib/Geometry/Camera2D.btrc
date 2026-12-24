@@ -1,0 +1,192 @@
+//! Camera2D: what part of a world in two dimensions a view of a game shows.
+//! ```btrc
+//! import Library.Geometry.Camera2D;
+//!
+//! void main() {
+//! 	Camera2D camera = Camera2D(800.0, 600.0, 2.0);
+//! 	camera.position = f32x2(100.0, 50.0);
+//! 	f32x2 pixel = camera.worldToScreen(f32x2(110.0, 50.0));
+//! 	Console.print(f"{pixel.x} {pixel.y}"); // => 420 300
+//! }
+//! ```
+
+import Library.Geometry.{Bounds, Vectors};
+
+const f32 CAMERA_MIN_ZOOM = 0.001;
+const f32 CAMERA_MAX_ZOOM = 10000.0;
+
+/// A camera that can pan, zoom and turn. Its position is the center of the view. In the world y points up, as in `Camera3D`;
+/// pixels count down from the top left corner of the view. `PanZoom` is for views of a document, which start at a corner.
+///
+/// Numbers that aren't finite, and a zoom or a size that isn't above 0, are an `InvalidArgumentError`.
+public struct Camera2D {
+	private f32x2 center = f32x2(0.0, 0.0);
+	private f32 scale = 1.0;
+	private f32 angle = 0.0;
+	private f32x2 view;
+	private f32 minZoom = 0.05;
+	private f32 maxZoom = 64.0;
+	private Bounds2D? limits = null;
+
+	/// A box that `visibleWorld` fills in, because making one can fail.
+	private Bounds2D box = Bounds2D(f32x2(0.0, 0.0), f32x2(0.0, 0.0));
+
+	public Camera2D(f32 viewportWidth = 1280.0, f32 viewportHeight = 720.0, f32 zoom = 1.0) {
+		self.view = Camera2D.checkedSize(viewportWidth, viewportHeight);
+		self.scale = Camera2D.checkedZoom(zoom, 0.05, 64.0);
+	}
+
+	private static f32x2 checkedSize(f32 width, f32 height) {
+		if (!Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || width <= 0.0 || height <= 0.0) {
+			throw InvalidArgumentError("a camera's view needs a finite size above 0");
+		}
+		return f32x2(width, height);
+	}
+
+	private static f32 checkedZoom(f32 zoom, f32 low, f32 high) {
+		if (!Math.isFinite(f64(zoom)) || zoom <= 0.0) {
+			throw InvalidArgumentError("a camera's zoom must be finite and above 0");
+		}
+		return Math.clamp(zoom, low, high);
+	}
+
+	/// Where the center of the view is in the world. It stays where `worldBounds` allows.
+	@get @inline @realtime public f32x2 position() {
+		return self.center;
+	}
+
+	@set public void position(f32x2 value) {
+		if (!isFiniteVec2(value)) {
+			throw InvalidArgumentError("a camera's position must be finite");
+		}
+		self.center = value;
+		self.stayInside();
+	}
+
+	/// How many pixels one unit of the world has. It stays between the limits of `setZoomLimits`, 0.05 and 64 at first.
+	@get @inline @realtime public f32 zoom() {
+		return self.scale;
+	}
+
+	@set public void zoom(f32 value) {
+		self.scale = Camera2D.checkedZoom(value, self.minZoom, self.maxZoom);
+		self.stayInside();
+	}
+
+	/// How far the camera is turned, counterclockwise and in radians.
+	@get @inline @realtime public f32 rotation() {
+		return self.angle;
+	}
+
+	@set public void rotation(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			throw InvalidArgumentError("a camera's rotation must be finite");
+		}
+		self.angle = value;
+		self.stayInside();
+	}
+
+	@inline @realtime public f32 viewportWidth { get => self.view.x; }
+	@inline @realtime public f32 viewportHeight { get => self.view.y; }
+
+	/// The size of the view in pixels.
+	@inline @realtime public f32x2 viewportSize { get => self.view; }
+
+	/// The part of the world that the view stays in, or null for all of it. If the view shows more than that, its center stays
+	/// in the center of it.
+	@inline @realtime public Bounds2D? worldBounds { get => self.limits; set {
+		self.limits = value;
+		self.stayInside();
+	} }
+
+	/// Whether two cameras show the same, and go on doing so when both are changed in the same way.
+	@inline @realtime public bool operator ==(Camera2D other) {
+		Bounds2D? mine = self.limits;
+		Bounds2D? theirs = other.limits;
+		bool sameLimits = mine == null || theirs == null ? mine == null && theirs == null : mine.min == theirs.min && mine.max == theirs.max;
+		return sameLimits && self.center == other.center && self.scale == other.scale && self.angle == other.angle && self.view == other.view && self.minZoom == other.minZoom && self.maxZoom == other.maxZoom;
+	}
+
+	@mut @realtime private void stayInside() {
+		Bounds2D? limits = self.limits;
+		if (limits == null) {
+			return;
+		}
+		// Half the size of the box around the turned view.
+		f32 c = f32(Math.absFloat(Math.cos(f64(self.angle))));
+		f32 s = f32(Math.absFloat(Math.sin(f64(self.angle))));
+		f32x2 half = f32x2(self.view.x * c + self.view.y * s, self.view.x * s + self.view.y * c) * (f32(0.5) / self.scale);
+		f32x2 low = limits.min + half;
+		f32x2 high = limits.max - half;
+		f32x2 middle = limits.center;
+		self.center = f32x2(low.x <= high.x ? Math.clamp(self.center.x, low.x, high.x) : middle.x, low.y <= high.y ? Math.clamp(self.center.y, low.y, high.y) : middle.y);
+	}
+
+	/// Moves the camera by `deltaWorld` in the world.
+	@mut public void pan(f32x2 deltaWorld) {
+		self.position = self.center + deltaWorld;
+	}
+
+	/// Keeps the zoom between `low` and `high`, which can be 0.001 to 10,000.
+	@mut public void setZoomLimits(f32 low, f32 high) {
+		if (!Math.isFinite(f64(low)) || !Math.isFinite(f64(high)) || low <= 0.0 || high < low) {
+			throw InvalidArgumentError("a camera's zoom limits must be finite and above 0, the lower one first");
+		}
+		self.minZoom = Math.clamp(low, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
+		self.maxZoom = Math.clamp(high, self.minZoom, CAMERA_MAX_ZOOM);
+		self.scale = Math.clamp(self.scale, self.minZoom, self.maxZoom);
+		self.stayInside();
+	}
+
+	/// Changes the size of the view, in pixels.
+	@mut public void setViewport(f32 width, f32 height) {
+		self.view = Camera2D.checkedSize(width, height);
+		self.stayInside();
+	}
+
+	/// The pixel that shows `worldPos`, or the center of the view if that isn't finite.
+	@inline @realtime public f32x2 worldToScreen(f32x2 worldPos) {
+		if (!isFiniteVec2(worldPos)) {
+			return self.view * f32(0.5);
+		}
+		f32x2 d = worldPos - self.center;
+		f32 c = f32(Math.cos(f64(self.angle)));
+		f32 s = f32(Math.sin(f64(self.angle)));
+		return f32x2(self.view.x * f32(0.5) + (d.x * c + d.y * s) * self.scale, self.view.y * f32(0.5) - (d.y * c - d.x * s) * self.scale);
+	}
+
+	/// The place that the pixel `screenPos` shows, or the camera's position if that isn't finite.
+	@inline @realtime public f32x2 screenToWorld(f32x2 screenPos) {
+		if (!isFiniteVec2(screenPos)) {
+			return self.center;
+		}
+		f32 x = (screenPos.x - self.view.x * f32(0.5)) / self.scale;
+		f32 y = (self.view.y * f32(0.5) - screenPos.y) / self.scale;
+		f32 c = f32(Math.cos(f64(self.angle)));
+		f32 s = f32(Math.sin(f64(self.angle)));
+		return f32x2(x * c - y * s + self.center.x, x * s + y * c + self.center.y);
+	}
+
+	/// The box around everything that the view shows. With a turned camera its corners aren't shown.
+	@realtime public Bounds2D visibleWorld { get {
+		f32x2 a = self.screenToWorld(f32x2(0.0, 0.0));
+		f32x2 b = self.screenToWorld(f32x2(self.view.x, 0.0));
+		f32x2 c = self.screenToWorld(f32x2(0.0, self.view.y));
+		f32x2 d = self.screenToWorld(self.view);
+		Bounds2D seen = self.box;
+		seen.min = f32x2(Math.min(Math.min(a.x, b.x), Math.min(c.x, d.x)), Math.min(Math.min(a.y, b.y), Math.min(c.y, d.y)));
+		seen.max = f32x2(Math.max(Math.max(a.x, b.x), Math.max(c.x, d.x)), Math.max(Math.max(a.y, b.y), Math.max(c.y, d.y)));
+		return seen;
+	} }
+
+	/// The matrix that takes a place `(x, y, 0, 1)` of the world to the view, whose sides are at -1 and 1.
+	@realtime public f32x4x4 viewProjectionMatrix { get {
+		f32 sx = f32(2.0) * self.scale / self.view.x;
+		f32 sy = f32(2.0) * self.scale / self.view.y;
+		f32 c = f32(Math.cos(f64(self.angle)));
+		f32 s = f32(Math.sin(f64(self.angle)));
+		f32 tx = -(self.center.x * c + self.center.y * s) * sx;
+		f32 ty = -(self.center.y * c - self.center.x * s) * sy;
+		return f32x4x4(f32x4(c * sx, -s * sy, 0.0, 0.0), f32x4(s * sx, c * sy, 0.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0), f32x4(tx, ty, 0.0, 1.0));
+	} }
+}

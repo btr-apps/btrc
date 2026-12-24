@@ -1,0 +1,252 @@
+//! ByteWriter: puts numbers, bytes and text one after the other, and grows as it needs.
+//! ```btrc
+//! import Library.Core.Bytes.ByteWriter;
+//!
+//! void main() {
+//! 	ByteWriter writer = ByteWriter();
+//! 	writer.writeString("AB");
+//! 	writer.writeU16BE(0x4344);
+//! 	Console.print(writer.toString()); // => ABCD
+//! }
+//! ```
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.MemoryRange;
+import Library.Core.Storage;
+import Library.Core.String;
+
+/// Writes bytes from the first to the last. `LE` puts the lowest byte of a number first, `BE` the highest.
+///
+/// For a number at a fixed offset, `Bytes.writeU32LE(data, offset, value)` needs no writer.
+public class ByteWriter {
+	Storage<u8> storage;
+
+	/// Makes room for `capacity` bytes.
+	public ByteWriter(i64 capacity = 0) {
+		if (capacity < 0) {
+			throw InvalidArgumentError("ByteWriter capacity must be non-negative");
+		}
+		self.storage = Storage.withRoom<u8>(capacity);
+	}
+
+	/// How many bytes have been written.
+	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
+
+	@inline @realtime public bool isEmpty { get => self.storage.count == 0; }
+
+	/// How many bytes there is memory for.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.storage.capacity; }
+
+	/// A byte that was written.
+	@inline public u8 operator [](i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			return throwOutside<u8>(index, self.storage.count);
+		}
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces a byte that was written.
+	@inline public void operator []=(i64 index, u8 value) {
+		if (index < 0 || index >= self.storage.count) {
+			throwOutside<u8>(index, self.storage.count);
+			return;
+		}
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Makes room for `additional` bytes more, so that writing them needs no memory.
+	public void reserve(i64 additional) {
+		if (additional <= self.storage.capacity - self.storage.count) {
+			return;
+		}
+		if (additional > I64_MAX - self.storage.count) {
+			throw OutOfMemory(additional);
+		}
+		i64 twice = Math.min(self.storage.capacity, I64_MAX / 2) * 2;
+		self.storage = self.storage.moved(Math.max(self.storage.count + additional, Math.max(32, twice)));
+	}
+
+	/// Forgets what was written and keeps the memory.
+	public void clear() {
+		self.storage.shorten(0);
+	}
+
+	/// Adds `count` bytes, and returns where they begin. The caller fills them at once.
+	@inline private i64 extend(i64 count) {
+		self.reserve(count);
+		i64 start = self.storage.count;
+		self.storage.count = start + count;
+		return start;
+	}
+
+	/// Adds the bytes of a struct with a `@layout`.
+	public void write<S : record>(S value) {
+		i64 start = self.extend(@layoutSize<S>());
+		@storeLayout(Memory.offset(self.storage.start, start), value);
+	}
+
+	public void writeU8(u8 value) {
+		i64 start = self.extend(1);
+		Memory.initialize(self.storage.start, start, value);
+	}
+
+	public void writeI8(i8 value) {
+		self.writeU8(u8(value));
+	}
+
+	public void writeU16LE(u16 value) {
+		i64 start = self.extend(2);
+		Bytes.store<u16>(self.storage.start, start, value);
+	}
+
+	public void writeU16BE(u16 value) {
+		self.writeU16LE(Bits.bswap16(value));
+	}
+
+	public void writeI16LE(i16 value) {
+		self.writeU16LE(u16(value));
+	}
+
+	public void writeI16BE(i16 value) {
+		self.writeU16BE(u16(value));
+	}
+
+	/// Writes the low 24 bits of `value`, the lowest byte first.
+	public void writeU24LE(u32 value) {
+		i64 start = self.extend(3);
+		Bytes.store<u16>(self.storage.start, start, u16(value & 0xFFFF));
+		Memory.initialize(self.storage.start, start + 2, u8((value >> 16) & 0xFF));
+	}
+
+	/// Writes the low 24 bits of `value`, the highest byte first.
+	public void writeU24BE(u32 value) {
+		i64 start = self.extend(3);
+		Bytes.store<u16>(self.storage.start, start, Bits.bswap16(u16((value >> 8) & 0xFFFF)));
+		Memory.initialize(self.storage.start, start + 2, u8(value & 0xFF));
+	}
+
+	/// Writes the low 24 bits of `value`, the lowest byte first.
+	public void writeI24LE(i32 value) {
+		self.writeU24LE(u32(value));
+	}
+
+	/// Writes the low 24 bits of `value`, the highest byte first.
+	public void writeI24BE(i32 value) {
+		self.writeU24BE(u32(value));
+	}
+
+	public void writeU32LE(u32 value) {
+		i64 start = self.extend(4);
+		Bytes.store<u32>(self.storage.start, start, value);
+	}
+
+	public void writeU32BE(u32 value) {
+		self.writeU32LE(Bits.bswap32(value));
+	}
+
+	public void writeI32LE(i32 value) {
+		self.writeU32LE(u32(value));
+	}
+
+	public void writeI32BE(i32 value) {
+		self.writeU32BE(u32(value));
+	}
+
+	public void writeU64LE(u64 value) {
+		i64 start = self.extend(8);
+		Bytes.store<u64>(self.storage.start, start, value);
+	}
+
+	public void writeU64BE(u64 value) {
+		self.writeU64LE(Bits.bswap64(value));
+	}
+
+	public void writeI64LE(i64 value) {
+		self.writeU64LE(u64(value));
+	}
+
+	public void writeI64BE(i64 value) {
+		self.writeU64BE(u64(value));
+	}
+
+	public void writeF32LE(f32 value) {
+		self.writeU32LE(Math.f32ToBits(value));
+	}
+
+	public void writeF32BE(f32 value) {
+		self.writeU32BE(Math.f32ToBits(value));
+	}
+
+	public void writeF64LE(f64 value) {
+		self.writeU64LE(Math.f64ToBits(value));
+	}
+
+	public void writeF64BE(f64 value) {
+		self.writeU64BE(Math.f64ToBits(value));
+	}
+
+	public void writeBytes(MemoryRange<u8> data) {
+		if (data.isEmpty) {
+			return;
+		}
+		i64 start = self.extend(data.length);
+		Memory.move(Memory.offset(self.storage.start, start), data.address, data.length);
+	}
+
+	/// Writes the UTF-8 bytes of `text`.
+	public void writeString(string text) {
+		if (text.isEmpty) {
+			return;
+		}
+		i64 start = self.extend(text.length);
+		text.copyInto(self.storage.start, start);
+	}
+
+	/// Writes `count` bytes again that begin `distance` bytes before the end. If `count` is larger than `distance`, the
+	/// bytes just written are repeated, as the copies of Deflate and Brotli do.
+	public void copyBack(i64 distance, i64 count) {
+		i64 end = self.storage.count;
+		if (distance <= 0 || distance > end) {
+			throw IndexError(end - distance, end);
+		}
+		if (count <= 0) {
+			return;
+		}
+		self.reserve(count);
+		i64 done = 0;
+		while (done < count) {
+			// What is there already repeats every `distance` bytes, so each move can take twice as much.
+			i64 part = Math.min(distance + done, count - done);
+			Memory.move(Memory.offset(self.storage.start, end + done), Memory.offset(self.storage.start, end - distance), part);
+			done += part;
+		}
+		self.storage.count = end + count;
+	}
+
+	/// A copy of what was written.
+	public MemoryRange<u8> toMemoryRange() {
+		i64 length = self.storage.count;
+		Storage<u8> copy = Storage.withRoom<u8>(length);
+		if (length > 0) {
+			Memory.move(copy.start, self.storage.start, length);
+			copy.count = length;
+		}
+		return MemoryRange<u8>(copy, copy.start, length);
+	}
+
+	/// Hands over what was written, without a copy. The writer is empty afterwards.
+	public MemoryRange<u8> take() {
+		Storage<u8> full = self.storage;
+		self.storage = Storage.withRoom<u8>(0);
+		return MemoryRange<u8>(full, full.start, full.count);
+	}
+
+	/// What was written as text. Bytes that are no UTF-8 are an `EncodingError`.
+	public string toString() {
+		return string.fromBytes(self.toMemoryRange());
+	}
+}

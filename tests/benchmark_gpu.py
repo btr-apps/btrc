@@ -28,13 +28,13 @@ LOOPS = ("draw", "offset and draw", "texture and draw", "dispatch")
 PROGRAM = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.System.File;
 
@@ -69,7 +69,7 @@ class Rig {
 	GpuBuffer places;
 	GpuBuffer words;
 	Vector<Picture> pictures;
-	Vector<GpuTextureId> pictureIds;
+	Vector<Handle<GpuTexture>> pictureIds;
 	GpuRenderPipeline pipe;
 	GpuComputePipeline fill;
 	// Every frame uses these again, as an app does.
@@ -85,7 +85,7 @@ class Rig {
 		self.places = dev.createBuffer(step * i64(calls), BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
 		self.words = dev.createBuffer(256, BUFFER_USAGE_STORAGE);
 		Vector<Picture> made = Vector<Picture>(i64(pictures));
-		Vector<GpuTextureId> ids = Vector<GpuTextureId>(i64(pictures));
+		Vector<Handle<GpuTexture>> ids = Vector<Handle<GpuTexture>>(i64(pictures));
 		for (i32 i = 0; i < pictures; i += 1) {
 			Picture picture = Picture(dev);
 			ids.push(picture.texture.id);

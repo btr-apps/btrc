@@ -17,7 +17,7 @@ from pathlib import Path
 from btrc.build import build
 from test_crypto_vectors import ECDH_GR, P384_G, RSA_P, RSA_Q, X25519_NON_CANONICAL
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
-from manifests import manifest
+from manifests import here, manifest
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
@@ -156,7 +156,7 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
         if made.diagnostics:
             raise AssertionError("\n".join(made.diagnostics))
         cls._counted = str(folder / "counted")
-        subprocess.run([clang, "-std=c11", "-O1", "-w", "-fprofile-instr-generate", *map(str, (folder / "build" / "c").rglob("*.c")),
+        subprocess.run([clang, "-std=c11", "-O1", "-w", "-fprofile-instr-generate", *map(str, (folder / "build" / here()).rglob("*.c")),
                         "-o", cls._counted, "-lm"], check=True, capture_output=True)
 
     def counts(self, operation: str, secrets: tuple[str, ...]) -> tuple[str, dict[str, str]]:

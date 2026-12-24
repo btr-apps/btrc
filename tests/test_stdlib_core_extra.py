@@ -2,7 +2,7 @@
 
 Covers: Collections, Pools, Bytes, Math, Text, Data (Python `json.dumps` parity), Time (pre-1970
 Hinnant dates), Compression (Python `zlib`/`gzip`/`zipfile` cross-interop + Brotli), Commands,
-and Reactive (diamond glitch-freedom, cycle detection, `@weak` subscriptions, `@closes`).
+and State, Computed and Bindings (one run for each change, a value that needs itself, `@weak` in a function that shows).
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_stdlib_core_extra.py
@@ -175,7 +175,7 @@ void main() {
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
-import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlabPool, SlotPool};
+import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
@@ -210,15 +210,6 @@ void main() {
 	var b4 = bp.acquire(90);
 	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3 && bp.length == 1}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
 
-	// SlabPool O(1) acquire/release/full
-	SlabPool<i64> slab = SlabPool<i64>(2);
-	i64 s0 = slab.acquire(11);
-	i64 s1 = slab.acquire(22);
-	i64 sFull = slab.acquire(33);
-	i64? rel = slab.release(s0);
-	i64 s2 = slab.acquire(44);
-	Console.print(f"slab:{sFull == -1}:{rel || 0}:{s2 == s0}:{slab.get(s2) || 0}:{slab.length}");
-
 	// SlotPool residency, pinned window, stale generation drop, .length
 	SlotPool<string> sp = SlotPool<string>(2);
 	sp.setVisibleWindow(10, 12);
@@ -243,7 +234,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "arena:true:true:true:0:64", "bp:128:true:1:128:256", "slab:true:11:true:44:2",
+            "arena:true:true:true:0:64", "bp:128:true:1:128:256",
             "sp:true:true:true:true:true:true", "rw:3:30:50:40:5",
         ])
 
@@ -257,20 +248,20 @@ void main() {
         big_b = (1 << 40) + 1234567890123
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Bytes, Bits, BitStream, Base64, Hex, CRC32, Fnv1a64};
+import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Hash, Hex};
 import Library.Core.Math.{Int128, Random};
 
 void main() {
-	// BinaryReader/ByteBuffer LE/BE + float round-trip + negative capacity guard
+	// ByteReader/ByteWriter LE/BE + float round-trip + negative capacity guard
 	bool negCapErr = false;
-	try { ByteBuffer(-1); } catch (InvalidArgumentError e) { negCapErr = true; }
-	ByteBuffer bb = ByteBuffer();
+	try { ByteWriter(-1); } catch (InvalidArgumentError e) { negCapErr = true; }
+	ByteWriter bb = ByteWriter();
 	bb.writeU8(0x42);
 	bb.writeU16LE(0x1234); bb.writeU16BE(0x5678);
 	bb.writeU32LE(0xDEADBEEF); bb.writeU32BE(0xCAFEBABE);
 	bb.writeU64LE(0x0123456789ABCDEF); bb.writeU64BE(0xFEDCBA9876543210);
 	bb.writeF32LE(f32(-12.25)); bb.writeF64LE(3.141592653589793);
-	BinaryReader br = BinaryReader(bb.toMemoryRange());
+	ByteReader br = ByteReader(bb.toMemoryRange());
 	bool binOk = negCapErr && br.readU8() == 0x42 && br.readU16LE() == 0x1234 && br.readU16BE() == 0x5678
 		&& br.readU32LE() == 0xDEADBEEF && br.readU32BE() == 0xCAFEBABE
 		&& br.readU64LE() == 0x0123456789ABCDEF && br.readU64BE() == 0xFEDCBA9876543210
@@ -312,10 +303,10 @@ void main() {
 
 	// CRC32C Castagnoli official test vector ("123456789" -> 0xE3069283 = 3808858755)
 	Console.print(f"crc32c:{CRC32.computeCString(\"123456789\")}");
-	// FNV-1a 64-bit incremental vs one-shot
-	Fnv1a64 fnv = Fnv1a64();
-	fnv.updateString("foo"); fnv.updateString("bar");
-	Console.print(f"fnv:{fnv.finish() == Fnv1a64.hashString(\"foobar\")}:{Fnv1a64.hashString(\"foobar\")}");
+	// A hash of parts and of the whole
+	Hash hash = Hash();
+	hash.addText("foo"); hash.addText("bar");
+	Console.print(f"fnv:{hash.value == Hash.of(\"foobar\")}:{Hash.of(\"foobar\")}");
 
 	// Int128 / UInt128 arithmetic vs Python
 	UInt128 a = UInt128.one().shl(100) + UInt128.fromU64(9876543210123456789);
@@ -368,7 +359,11 @@ void main() {
 
     def test_text_utf8_unicode_plurals_glob_and_regex_redos(self):
         lines, elapsed_ms = _run_prog("""
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Core.Text.Locale;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
@@ -378,17 +373,17 @@ import Library.Core.Text.Regex;
 
 void main() {
 	// UTF8 strict validation + Unicode §3.9 maximal-subpart lossy + UTF-16LE surrogate pairs + Locale
-	MemoryRange<u8> overlong = Bytes.hexDecode("c080");
-	MemoryRange<u8> surr = Bytes.hexDecode("eda080");
-	MemoryRange<u8> oob = Bytes.hexDecode("f4908080");
+	MemoryRange<u8> overlong = Hex.decode("c080");
+	MemoryRange<u8> surr = Hex.decode("eda080");
+	MemoryRange<u8> oob = Hex.decode("f4908080");
 	StringBuilder emSb = StringBuilder();
 	emSb.append("Hi "); emSb.appendChar(0x1F600); emSb.appendChar(0x4E2D);
 	string em = emSb.toString();
 	MemoryRange<u8> u16 = UTF8.encodeUTF16LE(em);
 	MemoryRange<u16> u16z = UTF8.encodeUTF16UnitsNullTerminated(em);
-	bool maxSubpartOk = UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e282"))).length == 1
-		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("f09f98"))).length == 1
-		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e08080"))).length == 3
+	bool maxSubpartOk = UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("e282"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("f09f98"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Hex.decode("e08080"))).length == 3
 		&& UTF8.toCodePoints(UTF8.decodeLossy(surr)).length == 3
 		&& UTF8.decodeUTF16UnitsNullTerminated(u16z) == em
 		&& UTF8.encode(0x41).length == 1 && UTF8.encode(0x00E9).length == 2
@@ -473,7 +468,7 @@ void main() {
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
-import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Time.{DateTime, Duration, Timer};
 
 void main() {
@@ -496,14 +491,8 @@ void main() {
 	i64? missNode = jt.findPath("server.missing");
 	i64? arrNode = jt.findField(0, "arr");
 	i64? arrElem1 = arrNode != null ? jt.elementAt(arrNode, 1) : null;
-	TOMLTape tt = TOMLTape.parse("[srv]\\nport = 8080\\nvals = [3, 4]\\n");
-	i64? tPort = tt.findPath("srv.port");
-	i64? tVals = tt.findPath("srv.vals");
-	i64? tElem0 = tVals != null ? tt.elementAt(tVals, 0) : null;
 	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null
-		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null
-		&& tPort != null && tt.intAt(tPort) == 8080 && tt.findPath("srv.nope") == null
-		&& tVals != null && tElem0 != null && tt.intAt(tElem0) == 3 && tt.elementAt(tVals, 5) == null && tt.findField(0, "none") == null;
+		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null;
 	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3 && jtPathOk}");
 
 	// Strict TOML v1.0 parser + extractors + TOML.stringify round-trip
@@ -534,13 +523,13 @@ void main() {
 
 	// Duration + Timer
 	ManualClock clk = ManualClock(0);
-	Stopwatch sw = Stopwatch.startNew(clk.source());
-	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk.source());
-	Deadline dl = Deadline.after(Duration.fromMillis(10), clk.source());
+	Stopwatch sw = Stopwatch.startNew(clk);
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk);
+	Deadline dl = Deadline.after(Duration.fromMillis(10), clk);
 	clk.advance(Duration.fromMillis(8));
 	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	Deadline dl2 = Deadline(dl.deadlineNanos, ManualClock(999).source());
+	Deadline dl2 = Deadline(dl.nanos, ManualClock(999));
 	Map<Deadline, i64> dlMap = Map<Deadline, i64>();
 	dlMap[dl] = 11;
 	bool dlHit = dlMap[dl2] == 11;
@@ -606,20 +595,24 @@ void main() {
         py_zip = zbuf.getvalue()
 
         lines, _ = _run_prog("""
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.{Adler32, Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 
 @realtime u32 adlerComputeRt(MemoryRange<u8> data) { return Adler32.compute(data); }
 
 void main() {
 	Vector<string> args = Runtime.args();
-	MemoryRange<u8> orig = Bytes.hexDecode(args[1]);
-	MemoryRange<u8> pStored = Bytes.hexDecode(args[2]);
-	MemoryRange<u8> pFixed = Bytes.hexDecode(args[3]);
-	MemoryRange<u8> pDyn = Bytes.hexDecode(args[4]);
-	MemoryRange<u8> pZlib = Bytes.hexDecode(args[5]);
-	MemoryRange<u8> pGzip = Bytes.hexDecode(args[6]);
-	MemoryRange<u8> pZip = Bytes.hexDecode(args[7]);
+	MemoryRange<u8> orig = Hex.decode(args[1]);
+	MemoryRange<u8> pStored = Hex.decode(args[2]);
+	MemoryRange<u8> pFixed = Hex.decode(args[3]);
+	MemoryRange<u8> pDyn = Hex.decode(args[4]);
+	MemoryRange<u8> pZlib = Hex.decode(args[5]);
+	MemoryRange<u8> pGzip = Hex.decode(args[6]);
+	MemoryRange<u8> pZip = Hex.decode(args[7]);
 
 	// Decode all Python-generated streams
 	Console.print(f"adler:{Adler32.compute(orig)}");
@@ -635,13 +628,13 @@ void main() {
 	Console.print(f"py_zip:{pyZipOk}");
 
 	// Emit btrc-compressed streams for Python to verify!
-	Console.print("OUT_DEF:" + Bytes.hexEncode(Deflate.compress(orig)));
-	Console.print("OUT_ZLIB:" + Bytes.hexEncode(Zlib.compress(orig)));
-	Console.print("OUT_GZIP:" + Bytes.hexEncode(Gzip.compress(orig, "payload.bin")));
+	Console.print("OUT_DEF:" + Hex.encode(Deflate.compress(orig)));
+	Console.print("OUT_ZLIB:" + Hex.encode(Zlib.compress(orig)));
+	Console.print("OUT_GZIP:" + Hex.encode(Gzip.compress(orig, "payload.bin")));
 	ZipWriter zw = ZipWriter();
 	zw.addText("hello.txt", "Hello from btrc ZipWriter!", false);
 	zw.addEntry("blob.bin", orig, true);
-	Console.print("OUT_ZIP:" + Bytes.hexEncode(zw.finish()));
+	Console.print("OUT_ZIP:" + Hex.encode(zw.finish()));
 
 	// Brotli round-trip + decompression bomb guards on Gzip, Zlib, Brotli
 	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -690,7 +683,8 @@ void main() {
         lines, _ = _run_prog("""
 import Library.Core.Data.JSON;
 import Library.Core.Commands.Commands;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 
 class DocState { public i64 x = 0; public i64 y = 0; public DocState() {} }
 class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log) { self.log = log; } }
@@ -736,42 +730,41 @@ void main() {
 	string badCmd = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 10, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"does.not.exist\\"}}", 4003);
 	Console.print(f"cmd:{coalOk && txCommitOk && txRollOk && afterUndo1 && afterUndo2 && afterRedo1}:{badCmd.contains("-32601")}:{disp.journal.length > 0}");
 
-	ReactiveGraph g = ReactiveGraph();
-	StateCell<i64> a = StateCell<i64>(g, 2);
-	ComputedCell<i64> b = ComputedCell<i64>(g, () => a.get() * 10);
-	ComputedCell<i64> c = ComputedCell<i64>(g, () => a.get() + 1);
-	ComputedCell<i64> d = ComputedCell<i64>(g, () => b.get() + c.get());
+	State<i64> a = State(2);
+	Computed<i64> b = Computed(() => a.value * 10);
+	Computed<i64> c = Computed(() => a.value + 1);
+	Computed<i64> d = Computed(() => b.value + c.value);
 	bool peekBefore = d.peek() == 23;
+	Bindings bindings = Bindings();
 	Vector<i64> dSeen = Vector<i64>();
-	Subscription subD = d.subscribe((v) => { dSeen.push(v); });
-	try {
-		a.set(5);
-		g.batch(() => { a.set(6); a.set(10); });
-	} finally { subD.close(); }
-	bool diamondOk = peekBefore && dSeen.length == 2 && dSeen[0] == 56 && dSeen[1] == 111 && d.peek() == 111;
+	Binding showsD = bindings.add(() => { dSeen.push(d.value); });
+	a.value = 5;
+	bindings.runChanged();
+	a.value = 6;
+	a.value = 10;
+	bindings.runChanged();
+	showsD.close();
+	bool diamondOk = peekBefore && dSeen.length == 3 && dSeen[0] == 23 && dSeen[1] == 56 && dSeen[2] == 111 && d.peek() == 111;
 
 	Vector<i64> weakLog = Vector<i64>();
-	Subscription? weakSub = null;
-	try {
-		{
-			WeakListener wl = WeakListener(weakLog);
-			weakSub = a.subscribeWeak(wl, (o, v) => { o.log.push(v); });
-			a.set(12);
-		}
-		a.value = 13;
-	} finally { if (weakSub != null) { weakSub.close(); } }
-	bool weakOk = weakLog.length == 1 && weakLog[0] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
-
-	ComputedCell<i64>? cycRef = null;
-	bool cycleCaught = false;
-	try {
-		ComputedCell<i64> cyc = ComputedCell<i64>(g, () => {
-			if (cycRef != null) { return cycRef.get() + 1; }
-			return a.get();
+	{
+		WeakListener listener = WeakListener(weakLog);
+		bindings.add(() => {
+			i64 now = a.value;
+			WeakListener? live = @weak(listener);
+			if (live != null) { live.log.push(now); }
 		});
-		cycRef = cyc;
-		a.set(14);
-	} catch (StateError err) { cycleCaught = true; }
+		a.value = 12;
+		bindings.runChanged();
+	}
+	a.value = 13;
+	bindings.runChanged();
+	bool weakOk = weakLog.length == 2 && weakLog[0] == 10 && weakLog[1] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
+
+	Computed<i64>? cycle = null;
+	bool cycleCaught = false;
+	cycle = Computed(() => cycle != null ? cycle.value + 1 : a.value);
+	try { cycle.value; } catch (StateError err) { cycleCaught = true; }
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
 }
 """)
@@ -842,15 +835,14 @@ void main() {
         )
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Bytes, BitStream, Bits};
+import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Pools.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
-import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
+import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Bindings, Reactive.State};
 import Library.Core.Text.{Glob, Regex, UTF8};
 import Library.Core.Time.{DateTime, Duration};
 
 class Holder { public i64 v = 0; public Holder() {} }
-class SubOwner { Subscription sub; public SubOwner(@closes Subscription s) { self.sub = s; } }
 bool tomlFails(string s) { try { TOML.parse(s); return false; } catch (FormatError e) { return true; } }
 bool regexFails(string p) { try { Regex.compile(p); return false; } catch (FormatError e) { return true; } }
 bool zipFails(MemoryRange<u8> b) { try { ZipReader.open(b); return false; } catch (CompressionError e) { return true; } }
@@ -861,28 +853,27 @@ bool brotliFailsMsg(MemoryRange<u8> b, string want) {
 void main() {
 	Vector<string> args = Runtime.args();
 	{
-		ReactiveGraph g = ReactiveGraph();
-		StateCell<i64> s = StateCell<i64>(g, 1);
-		ComputedCell<i64> c = ComputedCell<i64>(g, () => s.get() * 3);
-		Holder h = Holder();
-		Subscription? s1 = null; Subscription? s2 = null; Subscription? s3 = null; Subscription? s4 = null;
+		// An error in one function doesn't keep the others from the change.
+		State<i64> s = State(1);
+		Computed<i64> c = Computed(() => s.value * 3);
+		Bindings bindings = Bindings();
+		Holder h = Holder(); Holder w = Holder();
+		bindings.add(() => { if (s.value == 7) { throw StateError("boom"); } });
+		bindings.add(() => { h.v = c.value; });
+		bindings.add(() => { i64 now = c.value; Holder? live = @weak(w); if (live != null) { live.v = now; } });
 		bool threw = false;
-		try {
-			s1 = s.subscribe((v) => { h.v = v; });
-			s2 = c.subscribe((v) => { h.v = v; });
-			s3 = s.subscribeWeak(h, (o, v) => { o.v = v; });
-			s4 = c.subscribeWeak(h, (o, v) => { o.v = v; });
-			try { g.batch(() => { s.set(7); throw StateError("boom"); }); } catch (StateError e) { threw = true; }
-		} finally {
-			if (s1 != null) { s1.close(); } if (s2 != null) { s2.close(); }
-			if (s3 != null) { s3.close(); } if (s4 != null) { s4.close(); }
-		}
-		Console.print(f"react_batch:{threw && c.get() == 21 && h.v == 21}");
+		s.value = 7;
+		try { bindings.runChanged(); } catch (StateError e) { threw = e.message().contains("boom"); }
+		Console.print(f"react_batch:{threw && c.value == 21 && h.v == 21 && w.v == 21}");
 	}
 	{
-		ReactiveGraph dg = ReactiveGraph(); StateCell<i64> ds = StateCell<i64>(dg, 0); Holder dh = Holder();
-		{ SubOwner owner = SubOwner(ds.subscribe((v) => { dh.v += v; })); ds.set(5); }
-		i64 beforeSet = dh.v; ds.set(100);
+		State<i64> ds = State(0); Holder dh = Holder();
+		{
+			Bindings owner = Bindings();
+			owner.add(() => { dh.v += ds.value; });
+			ds.value = 5; owner.runChanged();
+		}
+		i64 beforeSet = dh.v; ds.value = 100;
 		Console.print(f"react_drop:{beforeSet == 5 && dh.v == 5}");
 	}
 	Console.print(f"react_cycles:{Runtime.collectCycles()}");
@@ -904,17 +895,17 @@ void main() {
 		&& Glob.matchPath("a/**/b", "a/x/y/b") && Glob.matchPath("**/foo.btrc", "foo.btrc") && Glob.matchPath("**/foo.btrc", "bar/foo.btrc");
 	Console.print(f"glob_strict:{globOk}");
 
-	bool zipBad = zipFails(Bytes.hexDecode(args[1])) && zipFails(Bytes.hexDecode(args[2]))
-		&& zipFails(Bytes.hexDecode(args[3])) && zipFails(Bytes.hexDecode(args[4]));
+	bool zipBad = zipFails(Hex.decode(args[1])) && zipFails(Hex.decode(args[2]))
+		&& zipFails(Hex.decode(args[3])) && zipFails(Hex.decode(args[4]));
 	Console.print(f"zip_strict:{zipBad}");
 
-	bool brBad = brotliFailsMsg(Bytes.hexDecode(args[8]), "duplicate") && brotliFailsMsg(Bytes.hexDecode(args[9]), "code-length");
-	bool brPos = Bytes.toString(Brotli.decompress(Bytes.hexDecode(args[10]))) == "AZ"
-		&& Bytes.toString(Brotli.decompress(Bytes.hexDecode(args[11]))) == "ABCD";
-	bool defBad = false; try { Deflate.decompress(Bytes.hexDecode("0101000000")); } catch (CompressionError e) { defBad = true; }
-	bool zlBad = false; try { Zlib.decompress(Bytes.hexDecode(args[7])); } catch (CompressionError e) { zlBad = true; }
-	bool gzCrc = false; try { Gzip.decompress(Bytes.hexDecode(args[5])); } catch (CompressionError e) { gzCrc = true; }
-	bool gzHcrc = false; try { Gzip.decompress(Bytes.hexDecode(args[6])); } catch (CompressionError e) { gzHcrc = true; }
+	bool brBad = brotliFailsMsg(Hex.decode(args[8]), "duplicate") && brotliFailsMsg(Hex.decode(args[9]), "code-length");
+	bool brPos = string.fromBytes(Brotli.decompress(Hex.decode(args[10]))) == "AZ"
+		&& string.fromBytes(Brotli.decompress(Hex.decode(args[11]))) == "ABCD";
+	bool defBad = false; try { Deflate.decompress(Hex.decode("0101000000")); } catch (CompressionError e) { defBad = true; }
+	bool zlBad = false; try { Zlib.decompress(Hex.decode(args[7])); } catch (CompressionError e) { zlBad = true; }
+	bool gzCrc = false; try { Gzip.decompress(Hex.decode(args[5])); } catch (CompressionError e) { gzCrc = true; }
+	bool gzHcrc = false; try { Gzip.decompress(Hex.decode(args[6])); } catch (CompressionError e) { gzHcrc = true; }
 	Console.print(f"comp_strict:{brBad && brPos && defBad && zlBad && gzCrc && gzHcrc}");
 
 	Holder st = Holder();
@@ -958,9 +949,9 @@ void main() {
 	bool i128Div0 = false; try { Int128.fromI64(1) / Int128.zero(); } catch (ArithmeticError e) { i128Div0 = true; }
 	string i128Min = Int128(0x8000000000000000, 0).toString();
 	bool dtBad = false; try { DateTime(2023, 2, 29); } catch (InvalidArgumentError e) { dtBad = true; }
-	bool u16Bad = false; try { UTF8.decodeUTF16LE(Bytes.hexDecode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
-	string u16Odd = UTF8.decodeUTF16LE(Bytes.hexDecode("4100ff"), true);
-	bool u8Trunc = !UTF8.isValid(Bytes.hexDecode("e282"));
+	bool u16Bad = false; try { UTF8.decodeUTF16LE(Hex.decode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
+	string u16Odd = UTF8.decodeUTF16LE(Hex.decode("4100ff"), true);
+	bool u8Trunc = !UTF8.isValid(Hex.decode("e282"));
 	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-");
 	// Round-1 regression checks: Regex NFA budget, JSON finite/UTF-8, TOML 4-5 quotes/UTF-8, BufferPool double-release.
 	bool reBomb = regexFails("((((a{10}){10}){10}){10})");

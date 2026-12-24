@@ -1,9 +1,9 @@
-"""Edits of an `AudioBusMixer`, an `EffectChain` and a `SignalGraph`, with a destructor that edits the same one in between.
+"""Edits of an `AudioBusMixer`, an `EffectChain` and a `SignalGraph` in which the program's own code edits the same one.
 
-The cycle collector starts where the program makes an object and runs the destructors of what it finds. So an edit that makes
-objects can find its own mixer changed after that. Each test runs an edit again and again, and the collector starts at the
-first object that the edit makes, then at the second, until it makes no more. After each run, everything that is still there is
-heard once, and nothing else is: each part of the sound is another power of two.
+An edit asks processors for a state, and it lets go of processors, states and plans, whose destructors run then. All of that
+can be code of the program, so an edit can find its own mixer changed after it. Each test runs an edit again and again, and the
+change comes in the first call of the program's code that the edit makes, then in the second, until it makes no more. After each
+run, everything that is still there is heard once, and nothing else is: each part of the sound is another power of two.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_audio_destructors
@@ -22,58 +22,48 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 PLACES = """
-/// It could be in a cycle, so the collector looks at it after each release.
-class Old { public Old? other = null; }
-/// What a change does, and at which of the objects that a call makes.
+/// Which change comes, and in which call of the program's code.
 class Places {
 	public static i64 left = 0;
 	public static i64 changed = 0;
 	public static i64 wrong = 0;
-	public i64 heard = 0;
-}
-/// Refers to itself, so that only the collector ends it. Its destructor makes the next change, or leaves another one
-/// that the collector finds where the next object is made.
-class Lost {
-	Lost? me = null;
-	Function<void()> change;
-	Vector<Old> old;
-	public Lost(Function<void()> change, Vector<Old> old) {
-		self.change = change;
-		self.old = old;
-	}
-	public void lose() { self.me = self; }
-	~Lost() {
+	public static Function<void()>? change = null;
+	/// What the program's code does each time that an edit calls it.
+	public static void pass() {
+		if (Places.left == 0) { return; }
+		Places.left -= 1;
+		Function<void()>? change = Places.change;
+		if (Places.left > 0 || change == null) { return; }
+		Places.changed += 1;
 		try {
-			if (Places.left == 0) { return; }
-			Places.left -= 1;
-			if (Places.left == 0) {
-				Places.changed += 1;
-				Function<void()> call = self.change;
-				call();
-			} else {
-				makeDue(self.change, self.old);
-			}
+			change();
 		} catch (IError error) {}
 	}
 }
-/// Loses an object, and lets go of enough others that the next object which is made starts the collector.
-void makeDue(Function<void()> change, Vector<Old> old) {
-	Lost(change, old).lose();
-	for (i64 index = 0; index < old.length; index += 1) { Old one = old[index]; }
+/// A processor that leaves the sound as it is.
+class Hook extends AudioProcessorBase {
+	public Hook() { super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]); }
+	~Hook() { Places.pass(); }
+	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		Places.pass();
+		return HookState();
+	}
+	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+class HookState implements IAudioProcessorState {
+	public HookState() {}
+	~HookState() { Places.pass(); }
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }
 /// Runs `call` with `change` inside it at each place in turn. `make` returns both and a check for one run.
 i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
-	Vector<Old> old = [];
-	for (i64 index = 0; index < 300; index += 1) { old.push(Old()); }
 	i64 places = 0;
 	while (places < 500) {
 		var (call, change, isRight) = make();
-		// A collection that finds something sets the number of candidates that starts the next one back to its smallest.
-		Lost(change, old).lose();
-		Runtime.collectCycles();
 		Places.changed = 0;
+		Places.change = change;
 		Places.left = places + 1;
-		makeDue(change, old);
 		string error = "";
 		try {
 			call();
@@ -81,25 +71,29 @@ i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Funct
 			error = thrown.message();
 		}
 		Places.left = 0;
+		Places.change = null;
 		if (Places.changed == 0) { break; }
 		places += 1;
 		if (!isRight()) {
 			Places.wrong += 1;
-			Console.print(f"{name}, object {places}: wrong {error}");
+			Console.print(f"{name}, call {places} of the program: wrong {error}");
 		}
 	}
-	Runtime.collectCycles();
 	return places;
 }
 void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}"); }
 """
 
 IMPORTS = """import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
 """
 
 SOUND = """
@@ -138,11 +132,18 @@ class DestructorsInside(unittest.TestCase):
         self.none_wrong("""
 class Buses {
 	public AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	public Vector<u64> all = [];
-	public u64 add(string name, u64? parent) {
-		u64 bus = self.mixer.createBus(name, parent);
+	public Vector<Handle<AudioBus>> all = [];
+	/// The buses with a processor, each once for each that it has.
+	public Vector<Handle<AudioBus>> hooked = [];
+	public Handle<AudioBus> add(string name, Handle<AudioBus>? parent) {
+		Handle<AudioBus> bus = self.mixer.createBus(name, parent);
 		self.all.push(bus);
 		return bus;
+	}
+	/// Puts a processor on `bus`.
+	public void hook(Handle<AudioBus> bus) {
+		self.mixer.addBusProcessor(bus, Hook());
+		self.hooked.push(bus);
 	}
 	/// Whether each bus that is there is heard once, and each one that isn't is unknown and silent.
 	public bool isWhole(i64 count) {
@@ -152,13 +153,15 @@ class Buses {
 			if (self.mixer.hasBus(self.all[i])) {
 				live += 1;
 				expected += 1 << i;
-				u64? parent = self.mixer.busParent(self.all[i]);
+				Handle<AudioBus>? parent = self.mixer.busParent(self.all[i]);
 				if (parent != null && !self.mixer.hasBus(parent)) { return false; }
 			}
 		}
 		if (live != count || self.mixer.busCount != count) { return false; }
-		// Four nodes for each bus and the output.
-		if (self.mixer.signalGraph.nodeCount != 1 + 4 * count || self.mixer.signalGraph.edgeCount != 4 * count) { return false; }
+		i64 hooks = 0;
+		for bus in self.hooked { if (self.mixer.hasBus(bus)) { hooks += 1; } }
+		// Four nodes for each bus, one for each processor, and the output.
+		if (self.mixer.signalGraph.nodeCount != 1 + 4 * count + hooks || self.mixer.signalGraph.edgeCount != 4 * count + hooks) { return false; }
 		return heard(self.mixer, () => {
 			self.mixer.clearBusInputs();
 			for (i64 i = 0; i < self.all.length; i += 1) {
@@ -171,15 +174,17 @@ class Buses {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Buses buses = Buses();
 	AudioBusMixer mixer = buses.mixer;
-	u64 master = buses.add("Master", null);
-	u64 music = buses.add("Music", master);
-	u64 drums = buses.add("Drums", music);
-	u64 voice = buses.add("Voice", master);
+	Handle<AudioBus> master = buses.add("Master", null);
+	Handle<AudioBus> music = buses.add("Music", master);
+	Handle<AudioBus> drums = buses.add("Drums", music);
+	Handle<AudioBus> voice = buses.add("Voice", master);
 	mixer.addDuckingRule(voice, drums, -12.0, 1000000.0); // nothing is that loud
-	i64 count = 4;
+	buses.hook(music);
+	buses.hook(drums);
 	Function<void()> call = () => { mixer.removeBus(music); };
 	if (which == 1) { call = () => { buses.add("New", music); }; }
 	if (which == 2) { call = () => { mixer.setBusParent(drums, voice); }; }
+	if (which == 3) { call = () => { buses.hook(drums); }; }
 	Function<void()> change = () => { buses.add("Late", drums); };
 	if (what == 1) { change = () => { buses.add("Late", mixer.hasBus(music) ? music : master); }; }
 	if (what == 2) { change = () => { mixer.removeBus(voice); }; }
@@ -196,7 +201,7 @@ class Buses {
 }
 void main() {
 	i64 places = 0;
-	for (i64 which = 0; which < 3; which += 1) {
+	for (i64 which = 0; which < 4; which += 1) {
 		for (i64 what = 0; what < 6; what += 1) { places += atEachPlace(f"call {which} change {what}", () => run(which, what)); }
 	}
 	tell(places);
@@ -210,11 +215,12 @@ class Adds extends AudioProcessorBase {
 	f32 amount;
 	public f64 lastRate = 0.0;
 	public Adds(f32 amount) {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 		self.amount = amount;
 	}
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		self.lastRate = sampleRate;
+		Places.pass();
 		return super.newState(sampleRate, maxBlockSize);
 	}
 	@dsp public override void reset() {}
@@ -226,12 +232,12 @@ class Adds extends AudioProcessorBase {
 }
 class Stages {
 	public EffectChain chain = EffectChain();
-	public Vector<u64> all = [];
+	public Vector<Handle<IAudioProcessor>> all = [];
 	public Vector<Adds> made = [];
-	public u64 add() {
+	public Handle<IAudioProcessor> add() {
 		Adds adds = Adds(f32(1 << self.made.length));
 		self.made.push(adds);
-		u64 stage = self.chain.add(adds);
+		Handle<IAudioProcessor> stage = self.chain.add(adds);
 		self.all.push(stage);
 		return stage;
 	}
@@ -240,19 +246,21 @@ class Stages {
 	Stages stages = Stages();
 	EffectChain chain = stages.chain;
 	chain.prepare(48000.0, 64);
-	u64 first = stages.add();
-	u64 second = stages.add();
-	u64 third = stages.add();
+	Handle<IAudioProcessor> first = stages.add();
+	Handle<IAudioProcessor> second = stages.add();
+	Handle<IAudioProcessor> third = stages.add();
+	Handle<IAudioProcessor> hook = chain.add(Hook());
 	Function<void()> call = () => { chain.remove(second); };
 	if (which == 1) { call = () => { stages.add(); }; }
 	if (which == 2) { call = () => { chain.prepare(96000.0, 64); }; }
+	if (which == 3) { call = () => { chain.remove(hook); }; }
 	Function<void()> change = () => { stages.add(); };
 	if (what == 1) { change = () => { chain.remove(first); }; }
 	if (what == 2) { change = () => { chain.remove(third); stages.add(); }; }
 	if (what == 3 && which != 2) { change = () => { chain.prepare(96000.0, 64); }; }
 	f64 rate = which == 2 || what == 3 ? 96000.0 : 48000.0;
 	Function<bool()> isRight = () => {
-		i64 live = 0;
+		i64 live = chain.contains(hook) ? 1 : 0;
 		i64 expected = 0;
 		for (i64 i = 0; i < stages.all.length; i += 1) {
 			if (!chain.contains(stages.all[i])) { continue; }
@@ -261,7 +269,7 @@ class Stages {
 			expected += i64(adds.amount);
 			if (adds.lastRate != rate) { return false; }
 		}
-		if (which == 0 && chain.contains(second) || what == 1 && chain.contains(first) || chain.length != live) { return false; }
+		if (which == 0 && chain.contains(second) || which == 3 && chain.contains(hook) || what == 1 && chain.contains(first) || chain.length != live) { return false; }
 		MemoryRange<f32> left = level(0.0);
 		MemoryRange<f32> right = level(0.0);
 		chain.processBlock(left, right, 64);
@@ -271,7 +279,7 @@ class Stages {
 }
 void main() {
 	i64 places = 0;
-	for (i64 which = 0; which < 3; which += 1) {
+	for (i64 which = 0; which < 4; which += 1) {
 		for (i64 what = 0; what < 4; what += 1) { places += atEachPlace(f"call {which} change {what}", () => run(which, what)); }
 	}
 	tell(places);
@@ -282,40 +290,51 @@ void main() {
         self.none_wrong("""
 class Nodes {
 	public SignalGraph graph = SignalGraph(48000.0);
-	public Vector<u64> all = [];
-	public u64 output = 0;
+	public Vector<Handle<SignalNode>> all = [];
+	public Vector<Handle<SignalNode>> hooks = [];
+	public Handle<SignalNode> output = Handle<SignalNode>();
 	public Nodes() {
 		self.graph.prepare(64);
 		self.output = self.graph.addOutput();
 	}
 	/// An input that is as loud as its number, and a mixer after it.
-	public u64 add() {
+	public Handle<SignalNode> add() {
 		// Its number is taken first, because another `add` can run in the middle of this one.
 		i64 number = self.all.length;
-		self.all.push(0);
+		self.all.push(Handle());
 		MemoryRange<f32> value = MemoryRange.allocate<f32>(1 << 16);
 		value.fill(f32(1 << number));
-		u64 input = self.graph.addBufferInput(value, value);
+		Handle<SignalNode> input = self.graph.addBufferInput(value, value);
 		self.all[number] = input;
-		u64 mixer = self.graph.addMixer();
+		Handle<SignalNode> mixer = self.graph.addMixer();
 		self.graph.connect(input, mixer);
 		self.graph.connect(mixer, self.output);
 		return input;
+	}
+	/// A processor that nothing feeds.
+	public void hook() {
+		Handle<SignalNode> node = self.graph.addProcessor(Hook());
+		self.hooks.push(node);
+		self.graph.connect(node, self.output);
 	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	Nodes nodes = Nodes();
 	SignalGraph graph = nodes.graph;
-	u64 first = nodes.add();
-	u64 second = nodes.add();
+	Handle<SignalNode> first = nodes.add();
+	Handle<SignalNode> second = nodes.add();
 	nodes.add();
-	i64 rendered = -1;
+	nodes.hook();
+	nodes.hook();
+	Handle<SignalNode> hook = nodes.hooks[0];
+	graph.publish();
 	Function<void()> call = () => {
 		graph.removeNode(first);
+		graph.removeNode(hook);
 		graph.publish();
 	};
-	if (which == 1) { call = () => { graph.publish(); }; }
-	if (which == 2) { call = () => { nodes.add(); graph.publish(); }; }
+	if (which == 1) { call = () => { graph.prepare(128); }; }
+	if (which == 2) { call = () => { nodes.hook(); nodes.add(); graph.publish(); }; }
 	if (which == 3) { call = () => { graph.renderOffline(64, 64); graph.topologicalOrder(); graph.digest(); }; }
 	Function<void()> change = () => { nodes.add(); graph.publish(); };
 	if (what == 1) { change = () => { graph.removeNode(second); graph.publish(); }; }
@@ -331,7 +350,9 @@ class Nodes {
 			}
 		}
 		if (which == 0 && graph.hasNode(first) || (what == 1 || what == 2) && graph.hasNode(second)) { return false; }
-		if (graph.edgeCount != live + nodes.all.length || graph.nodeCount != 1 + live + nodes.all.length) { return false; }
+		i64 others = nodes.all.length;
+		for node in nodes.hooks { if (graph.hasNode(node)) { others += 1; } }
+		if (graph.edgeCount != live + others || graph.nodeCount != 1 + live + others) { return false; }
 		var (left, _) = graph.renderOffline(64, 64);
 		return i64(left[63]) == expected && heard(graph, () => {}) == expected;
 	};
@@ -348,7 +369,11 @@ void main() {
 
     def test_a_plan_that_is_published_while_another_one_is(self):
         self.none_wrong("""
-class Plan { public i64 number; public Plan(i64 number) { self.number = number; } }
+class Plan {
+	public i64 number;
+	public Plan(i64 number) { self.number = number; }
+	~Plan() { Places.pass(); }
+}
 i64 current(PlanSwitch<Plan> plans) {
 	i64? pin = plans.enter();
 	if (pin == null) { return -1; }

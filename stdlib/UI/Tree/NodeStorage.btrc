@@ -1,11 +1,15 @@
 //! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
 
-import Library.Core.Reactive.Reactive;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Bindings;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 /// Cross-axis alignment inside container layouts.
@@ -27,106 +31,43 @@ const f64 DEFAULT_MAX_EXTENT = 1000000.0;
 const f64 DEFAULT_FONT_SIZE = 13.0;
 const f64 DEFAULT_CORNER_RADIUS = 6.0;
 
-/// Linked-list node storing a node's attached `@closes` reactive `Subscription`s (package-internal).
-class BoundSubNode {
-	Subscription sub;
-	BoundSubNode? next;
+/// A binding that ends with its node, and the next one of the same node.
+class NodeBinding {
+	Binding binding;
+	NodeBinding? next = null;
 
-	BoundSubNode(@closes Subscription sub, BoundSubNode? next) {
-		self.sub = sub;
-		self.next = next;
+	NodeBinding(Binding binding) {
+		self.binding = binding;
 	}
 
-	@noThrow void closeAll() {
-		BoundSubNode? cur = self;
-		while (cur != null) {
-			cur.sub.close();
-			cur = cur.next;
-		}
-	}
-
-	@noThrow i64 countAll() {
-		i64 n = 0;
-		BoundSubNode? cur = self;
-		while (cur != null) {
-			n += 1;
-			cur = cur.next;
-		}
-		return n;
-	}
-}
-
-/// Per-handle reactive subscription table owned by `ViewTree` (package-internal).
-class NodeSubTable {
-	Map<u64, BoundSubNode> byHandle;
-
-	NodeSubTable() {
-		self.byHandle = Map<u64, BoundSubNode>();
-	}
-
-	/// Puts `node`, which has no next one yet, in front of the subscriptions of `handle`.
-	void attach(u64 handle, BoundSubNode node) {
-		try {
-			node.next = self.byHandle[handle];
-			self.byHandle[handle] = node;
-		} catch (IError err) {
-			node.sub.close();
-			throw err;
-		}
-	}
-
-	/// Takes the subscriptions of `handle` out, and returns them with `rest` after them.
-	BoundSubNode? takeBefore(BoundSubNode? rest, u64 handle) {
-		BoundSubNode? head = self.byHandle.remove(handle);
-		if (head == null) {
-			return rest;
-		}
-		BoundSubNode last = head;
-		BoundSubNode? next = last.next;
+	/// The last binding of the list that begins with this one.
+	NodeBinding last() {
+		NodeBinding last = self;
+		NodeBinding? next = last.next;
 		while (next != null) {
 			last = next;
 			next = last.next;
 		}
-		last.next = rest;
-		return head;
+		return last;
 	}
 
-	i64 clearHandle(u64 handle) {
-		BoundSubNode? head = self.byHandle.remove(handle);
-		if (head == null) {
-			return 0;
+	/// Closes the bindings of the list `first`, and takes it apart, so a long one doesn't end in one deep call.
+	static void closeAll(NodeBinding? first) {
+		NodeBinding? entry = first;
+		while (entry != null) {
+			entry.binding.close();
+			NodeBinding? next = entry.next;
+			entry.next = null;
+			entry = next;
 		}
-		i64 closed = head.countAll();
-		head.closeAll();
-		return closed;
-	}
-
-	@noThrow i64 clearAll() {
-		if (self.byHandle.isEmpty) {
-			return 0;
-		}
-		i64 total = 0;
-		try {
-			Vector<BoundSubNode> lists = self.byHandle.values();
-			self.byHandle.clear();
-			for head in lists {
-				total += head.countAll();
-				head.closeAll();
-			}
-		} catch (IError ignored) {}
-		return total;
-	}
-
-	i64 countOf(u64 handle) {
-		BoundSubNode? head = self.byHandle[handle];
-		return head != null ? head.countAll() : 0;
 	}
 }
 
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
 class NodeStorage {
 	i64 cap;
-	MemoryRange<u64> slotHandles;
+	/// The live node in each slot. A node that is being destroyed is none here, while its slot isn't free yet.
+	MemoryRange<Handle<View>> slotHandles;
 	Vector<ControlKind> kinds;
 	MemoryRange<u64> dirtyMasks;
 	MemoryRange<u8> inDirty;
@@ -192,14 +133,20 @@ class NodeStorage {
 	Vector<string> placeholders;
 	Vector<string> ariaLabels;
 	Map<i64, RgbaFrame> images;
+	/// How the picture of an image fills it, where that isn't `Fit`.
+	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
+	/// The shapes of the canvases that an app draws.
+	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
+	/// The bindings of each node, the newest first.
+	Vector<NodeBinding?> bindings;
 
 	NodeStorage(i64 capacity) {
 		if (capacity < 1 || capacity > MAX_NODE_STORAGE_CAP) {
 			throw InvalidArgumentError("NodeStorage capacity out of range");
 		}
 		self.cap = capacity;
-		self.slotHandles = MemoryRange.allocate<u64>(capacity);
+		self.slotHandles = MemoryRange.allocate<Handle<View>>(capacity);
 		self.kinds = Vector<ControlKind>(capacity);
 		self.dirtyMasks = MemoryRange.allocate<u64>(capacity);
 		self.inDirty = MemoryRange.allocate<u8>(capacity);
@@ -262,6 +209,7 @@ class NodeStorage {
 		self.ariaLabels = Vector<string>(capacity);
 		self.images = Map<i64, RgbaFrame>();
 		self.optionLists = Vector<Vector<string>?>(capacity);
+		self.bindings = Vector<NodeBinding?>(capacity);
 		self.parentSlots.fill(-1);
 		self.firstChildren.fill(-1);
 		self.lastChildren.fill(-1);
@@ -287,6 +235,7 @@ class NodeStorage {
 			self.placeholders.push("");
 			self.ariaLabels.push("");
 			self.optionLists.push(null);
+			self.bindings.push(null);
 		}
 	}
 
@@ -377,12 +326,13 @@ class NodeStorage {
 		self.placeholders = NodeStorage.movedList(self.placeholders, larger.placeholders);
 		self.ariaLabels = NodeStorage.movedList(self.ariaLabels, larger.ariaLabels);
 		self.optionLists = NodeStorage.movedList(self.optionLists, larger.optionLists);
+		self.bindings = NodeStorage.movedList(self.bindings, larger.bindings);
 		self.cap = larger.cap;
 		return true;
 	}
 
 	/// Resets a newly allocated or recycled slot `s` to canonical defaults (preserves `inDirty` queue invariant).
-	void resetSlot(i64 s, u64 handle, ControlKind kind, string tag) {
+	void resetSlot(i64 s, Handle<View> handle, ControlKind kind, string tag) {
 		self.slotHandles[s] = handle;
 		self.kinds[s] = kind;
 		self.dirtyMasks[s] = 0;
@@ -442,12 +392,25 @@ class NodeStorage {
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
 		self.images.remove(s);
+		self.imageFits.remove(s);
+		self.drawings.remove(s);
 		self.optionLists[s] = null;
+	}
+
+	/// Takes the bindings of slot `s` out, and returns them with `rest` after them. It needs no memory.
+	NodeBinding? takeBindings(i64 s, NodeBinding? rest) {
+		NodeBinding? first = self.bindings[s];
+		if (first == null) {
+			return rest;
+		}
+		self.bindings[s] = null;
+		first.last().next = rest;
+		return first;
 	}
 
 	/// Clears topology links and string references of destroyed slot `s` (preserves `inDirty` queue invariant).
 	void clearDestroyedSlot(i64 s) {
-		self.slotHandles[s] = 0;
+		self.slotHandles[s] = Handle();
 		self.dirtyMasks[s] = 0;
 		self.parentSlots[s] = -1;
 		self.firstChildren[s] = -1;
@@ -462,6 +425,8 @@ class NodeStorage {
 		self.ariaLabels[s] = "";
 		self.gridConfigs[s] = null;
 		self.images.remove(s);
+		self.imageFits.remove(s);
+		self.drawings.remove(s);
 		self.optionLists[s] = null;
 	}
 }

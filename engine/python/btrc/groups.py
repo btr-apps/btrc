@@ -47,6 +47,11 @@ class Tasks(ClosesFlow):
         self.saw(node, env)
         return state
 
+    def assign_expr(self, node: Core, env: dict[Local, int]) -> int:
+        state = super().assign_expr(node, env)
+        self.saw(node.values[node.feature.assigns[0][0]], env)  # the place is written to after the value is there
+        return state
+
     def stmt(self, node: Core, env: dict[Local, int], owned: list[Local]) -> dict[Local, int] | None:
         after = super().stmt(node, env, owned)
         self.saw(node, after)
@@ -124,7 +129,7 @@ class Groups:
             return set()
         given = [each for _, each in in_order(node)]
         if node.feature.callable == "statements" and node.closure is not None:  # its code is checked by itself
-            values, inner, made = [*node.closure["captures"], *node.closure["param_locals"]], [], set()
+            values, inner, made = [*node.closure["captures"]], [], set()  # its parameters are new in each call
         else:
             pairs = [*zip(node.feature.parameters, node.values)]
             values = [value for parameter, value in pairs if isinstance(value, Local) or parameter.has("binds")]

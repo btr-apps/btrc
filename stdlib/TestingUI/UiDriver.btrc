@@ -1,120 +1,44 @@
-//! UiDriver: `@closes` in-process JSON-RPC 2.0 and MCP server over `Library.Net.UnixSocket` driving any `IUiDriverTarget`.
+//! UiDriver: lets another program look at an app and act on it over a socket, with the tools of `DriverTools` and the app's own
+//! commands.
 
-import Library.Core.Bytes.Ascii;
-import Library.Core.Commands.Commands;
+import Library.Commands.{Commands, MCPServer};
 import Library.Core.Data.JSON;
-import Library.Crypto.SHA256;
 import Library.Net.UnixSocket;
-import Library.System.Path;
-import Library.System.ProcessMetrics;
+import Library.System.Env;
 import Library.Testing.Goals;
-import Library.Testing.Measure;
-import Library.Testing.PlatformBridge;
-import Library.Testing.UI.ImageDiff;
-import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.DriverTools;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
-import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.PixelSurface;
-import Library.UI.ThemeCatalog;
 
 /// Default maximum JSON-RPC line payload accepted by `UiDriver` (`1 MiB`).
 public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
 
-/// Default interpolated step count for `drag` gestures (`8`).
-public const i64 DRIVER_DEFAULT_DRAG_STEPS = 8;
-
-/// Maximum interpolated step count for `drag` gestures (`128`).
-public const i64 DRIVER_MAX_DRAG_STEPS = 128;
-
 const i32 DRIVER_IO_TIMEOUT_MS = 5000;
 const i32 DRIVER_READ_MIN_TIMEOUT_MS = 500;
-const u8 ASCII_CONTROL_LIMIT = 0x20;
-const u8 ASCII_DEL = 0x7F;
 /// Default per-iteration socket poll timeout in milliseconds for `UiDriver.serveLoop`.
 public const i32 DRIVER_DEFAULT_POLL_TIMEOUT_MS = 25;
 const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
-
-/// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
-public void validateDriverOutputPath(string path) {
-	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
-		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
-	}
-	for (i64 i = 0; i < path.length; i += 1) {
-		u8 ch = path.byteAt(i);
-		if (ch < ASCII_CONTROL_LIMIT || ch == ASCII_DEL) {
-			throw InvalidArgumentError("output path contains forbidden control character");
-		}
-	}
-	string checkPath = path;
-	if (path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
-		checkPath = path.slice(2, path.length);
-		if (checkPath.isEmpty) {
-			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
-		}
-	}
-	Vector<string> parts = Path.split(checkPath, PathStyle.Windows);
-	if (parts.isEmpty) {
-		throw InvalidArgumentError("output path must contain a filename component");
-	}
-	string lastPart = parts[parts.length - 1];
-	if (lastPart == ".") {
-		throw InvalidArgumentError("output path must end with a valid filename component");
-	}
-	for seg in parts {
-		if (seg == ".." || seg.contains("..")) {
-			throw InvalidArgumentError("output path must not contain '..' traversal segments");
-		}
-		if (seg.endsWith(":") || (seg.length >= 2 && Ascii.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
-			throw InvalidArgumentError("output path must not contain drive or colon-terminated segments");
-		}
-	}
-	for (i64 i = 1; i < path.length; i += 1) {
-		u8 ch = path.byteAt(i);
-		if (ch != '/' && ch != '\\') {
-			continue;
-		}
-		u8 prev = path.byteAt(i - 1);
-		if (prev == '/' || prev == '\\') {
-			continue;
-		}
-		string prefix = path.slice(0, i);
-		if ((prefix.length == 2 && Ascii.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
-			continue;
-		}
-		if (platformIsSymlink(prefix)) {
-			throw InvalidArgumentError("output path must not traverse a symbolic link");
-		}
-	}
-	if (platformIsSymlink(path)) {
-		throw InvalidArgumentError("output path must not target a symbolic link");
-	}
-}
 
 /// Owned, deterministically closed in-process JSON-RPC 2.0 + MCP UI driver server over `AF_UNIX` (`@closes`).
 public class UiDriver {
 	private UnixListener listener;
 	private UnixStream? activeClient = null;
-	private IUiDriverTarget target;
-	private UiTelemetry? telemetryRef;
-	private IUiWatchdog? watchdogRef;
-	private GoalRegistry? goalsRef;
+	private DriverTools tools;
+	private MCPServer server;
 	private i64 maxLineBytes;
 	private bool backgroundMode;
-	private bool quitFlag = false;
 	private bool closedFlag = false;
 	private i64 requestsHandled = 0;
-	private FrameBuffer captured = FrameBuffer();
 
 	UiDriver(@closes UnixListener listener, IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
 		self.listener = listener;
-		self.target = target;
-		self.telemetryRef = telemetry;
-		self.watchdogRef = watchdog;
-		self.goalsRef = goals;
+		bool background = UiDriver.isBackgroundMode();
+		DriverTools tools = DriverTools(target, telemetry, watchdog, goals, listener.path, background);
+		self.tools = tools;
+		self.server = MCPServer([target.commands, tools.commands()], "btrc-driver");
 		self.maxLineBytes = maxLineBytes;
-		self.backgroundMode = UiDriver.isBackgroundMode();
+		self.backgroundMode = background;
 	}
 
 	~UiDriver() {
@@ -123,17 +47,13 @@ public class UiDriver {
 
 	/// Reads `BTRC_DRIVER_SOCK` from the environment, returning `null` if unset or empty.
 	public static string? envSocketPath() {
-		string? raw = platformGetEnv("BTRC_DRIVER_SOCK");
-		if (raw == null) {
-			return null;
-		}
-		string trimmed = raw.trim();
-		return trimmed.isEmpty ? null : trimmed;
+		string path = Env.getOr("BTRC_DRIVER_SOCK", "").trim();
+		return path.isEmpty ? null : path;
 	}
 
-	/// Returns `true` when `BTRC_GUI_BACKGROUND` is enabled (`Library.System.Env.getBool` on POSIX).
+	/// Whether the environment variable `BTRC_GUI_BACKGROUND` asks the app to stay in the background.
 	public static bool isBackgroundMode() {
-		return platformGetEnvBool("BTRC_GUI_BACKGROUND");
+		return Env.getBool("BTRC_GUI_BACKGROUND");
 	}
 
 	/// Binds a `UiDriver` on `sockPath` driving `target` and optional telemetry/watchdog/goals.
@@ -161,7 +81,7 @@ public class UiDriver {
 	@inline @realtime public bool isBackground { get => self.backgroundMode; }
 
 	/// Whether a `quit` request has been received.
-	@inline @realtime public bool quitRequested { get => self.quitFlag; }
+	@inline @realtime public bool quitRequested { get => self.tools.quitRequested; }
 
 	/// Whether this driver has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
@@ -191,602 +111,19 @@ public class UiDriver {
 		self.closeInternal();
 	}
 
-	private static string okResponse(JSONValue result, JSONValue? reqId) {
-		Map<string, JSONValue> env = Map<string, JSONValue>();
-		env["jsonrpc"] = JSONValue.Text("2.0");
-		env["id"] = reqId || JSONValue.Null;
-		env["result"] = result;
-		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
-	}
-
-	private static string errResponse(i64 code, string message, JSONValue? reqId) {
-		Map<string, JSONValue> errObj = Map<string, JSONValue>();
-		errObj["code"] = JSONValue.Int(code);
-		errObj["message"] = JSONValue.Text(message);
-		Map<string, JSONValue> env = Map<string, JSONValue>();
-		env["jsonrpc"] = JSONValue.Text("2.0");
-		env["id"] = reqId || JSONValue.Null;
-		env["error"] = JSONValue.Object(errObj);
-		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
-	}
-
-	private static f64 requireFiniteParam(Map<string, JSONValue> params, string key) {
-		JSONValue? raw = params[key];
-		if (raw == null) {
-			throw InvalidArgumentError(f"missing numeric parameter '{key}'");
-		}
-		f64? num = JSON.asNumber(raw);
-		if (num == null || !Math.isFinite(num)) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a finite number");
-		}
-		return num;
-	}
-
-	private static f64 optionalFiniteParam(Map<string, JSONValue> params, string key, f64 fallback) {
-		JSONValue? raw = params[key];
-		if (raw == null) {
-			return fallback;
-		}
-		f64? num = JSON.asNumber(raw);
-		if (num == null || !Math.isFinite(num)) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a finite number");
-		}
-		return num;
-	}
-
-	private static string requireStringParam(Map<string, JSONValue> params, string key) {
-		JSONValue? raw = params[key];
-		if (raw == null) {
-			throw InvalidArgumentError(f"missing string parameter '{key}'");
-		}
-		string? txt = JSON.asString(raw);
-		if (txt == null) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a string");
-		}
-		return txt;
-	}
-
-	private static string? optionalStringParam(Map<string, JSONValue> params, string key) {
-		JSONValue? raw = params[key];
-		if (raw == null) {
-			return null;
-		}
-		string? txt = JSON.asString(raw);
-		if (txt == null) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a string");
-		}
-		return txt;
-	}
-
-	private static u64? optionalHandleParam(Map<string, JSONValue> params, string key) {
-		JSONValue? raw = params[key];
-		if (raw == null) {
-			return null;
-		}
-		i64? iv = JSON.asInt(raw);
-		if (iv == null || iv < 0) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a non-negative integer");
-		}
-		return u64(iv);
-	}
-
-	private static bool? optionalBoolParam(Map<string, JSONValue> params, string key) {
-		JSONValue? raw = params[key];
-		if (raw == null || JSON.isNull(raw)) {
-			return null;
-		}
-		bool? bv = JSON.asBool(raw);
-		if (bv == null) {
-			throw InvalidArgumentError(f"parameter '{key}' must be a boolean");
-		}
-		return bv;
-	}
-
-	private static ThemeMode parseThemeModeParam(string raw) {
-		ThemeMode? parsed = parseThemeMode(raw);
-		if (parsed == null) {
-			throw InvalidArgumentError(f"unsupported theme mode '{raw}' (expected 'light', 'dark', or 'high_contrast')");
-		}
-		return parsed;
-	}
-
-	/// The node that a request names by `handle` or `tag`, or `null` when it names none.
-	private u64? namedNode(Map<string, JSONValue> params) {
-		u64? handle = UiDriver.optionalHandleParam(params, "handle");
-		string? tag = handle == null ? UiDriver.optionalStringParam(params, "tag") : null;
-		if (tag == null) {
-			return handle;
-		}
-		for node in self.target.inspectTree() {
-			if (node.tag == tag) {
-				return node.handle;
-			}
-		}
-		throw InvalidArgumentError(f"no node found with tag '{tag}'");
-	}
-
-	/// The node that an input is for: the one the request names, or else the one of `kind` that has the focus, or the only
-	/// one there is. It is an error when that leaves none, or several to guess from.
-	private u64 inputNode(Map<string, JSONValue> params, ControlKind kind, ControlKind? other = null) {
-		u64? named = self.namedNode(params);
-		if (named != null) {
-			return named;
-		}
-		i64 found = 0;
-		u64 only = 0;
-		for node in self.target.inspectTree() {
-			if (node.kind == kind || (other != null && node.kind == other)) {
-				if (node.focused) {
-					return node.handle;
-				}
-				found += 1;
-				only = node.handle;
-			}
-		}
-		if (found == 0) {
-			string kinds = other != null ? f"{controlKindName(kind)} or {controlKindName(other)}" : controlKindName(kind);
-			throw InvalidArgumentError(f"the app shows no {kinds}");
-		}
-		if (found > 1) {
-			throw InvalidArgumentError(f"the app shows {found} nodes that this could be for: name one with 'tag' or 'handle'");
-		}
-		return only;
-	}
-
-	private string unwrapMcpResponse(string rawJson, JSONValue? reqId) {
-		JSONValue parsed = JSON.parse(rawJson);
-		Map<string, JSONValue>? obj = JSON.asObject(parsed);
-		if (obj == null) {
-			return UiDriver.errResponse(MCP_ERR_INTERNAL, "invalid MCP response from target", reqId);
-		}
-		JSONValue? errVal = obj["error"];
-		bool hasError = errVal != null && !JSON.isNull(errVal);
-		JSONValue? okVal = obj["ok"];
-		bool isLegacyOk = okVal != null && JSON.asBool(okVal) == true;
-		bool isRpc2Ok = okVal == null && obj.has("result");
-		if (!hasError && (isRpc2Ok || isLegacyOk)) {
-			JSONValue resVal = obj["result"] || JSONValue.Null;
-			return UiDriver.okResponse(resVal, reqId);
-		}
-		if (!hasError && okVal == null && !obj.has("result")) {
-			return UiDriver.errResponse(MCP_ERR_INTERNAL, "invalid MCP response missing 'result' or 'error'", reqId);
-		}
-		i64 errCode = MCP_ERR_CONFLICT;
-		string errMsg = "command failed";
-		if (errVal != null && !JSON.isNull(errVal)) {
-			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
-			if (errObj != null) {
-				JSONValue? cVal = errObj["code"];
-				if (cVal != null) {
-					errCode = JSON.asInt(cVal) || MCP_ERR_CONFLICT;
-				}
-				JSONValue? mVal = errObj["message"];
-				if (mVal != null) {
-					errMsg = JSON.asString(mVal) || errMsg;
-				}
-			}
-		}
-		return UiDriver.errResponse(errCode, errMsg, reqId);
-	}
-
-	private string handleInspect(Map<string, JSONValue> params, JSONValue? reqId) {
-		u64? handle = UiDriver.optionalHandleParam(params, "handle");
-		if (handle != null) {
-			UiInspectNode? nd = self.target.inspectNode(handle);
-			Map<string, JSONValue> res = Map<string, JSONValue>();
-			res["node"] = nd?.toJSON() || JSONValue.Null;
-			return UiDriver.okResponse(JSONValue.Object(res), reqId);
-		}
-		string? tag = UiDriver.optionalStringParam(params, "tag");
-		Vector<UiInspectNode> nodes = self.target.inspectTree();
-		if (tag != null) {
-			JSONValue matched = JSONValue.Null;
-			for nd in nodes {
-				if (nd.tag == tag) {
-					matched = nd.toJSON();
-					break;
-				}
-			}
-			Map<string, JSONValue> res = Map<string, JSONValue>();
-			res["node"] = matched;
-			return UiDriver.okResponse(JSONValue.Object(res), reqId);
-		}
-		Vector<JSONValue> arr = Vector<JSONValue>(nodes.length);
-		for nd in nodes {
-			arr.push(nd.toJSON());
-		}
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["nodes"] = JSONValue.Array(arr);
-		res["count"] = JSONValue.Int(nodes.length);
-		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
-		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
-		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
-		return UiDriver.okResponse(JSONValue.Object(res), reqId);
-	}
-
-	private string handleScreenshot(Map<string, JSONValue> params, JSONValue? reqId) {
-		string? outPath = UiDriver.optionalStringParam(params, "path");
-		if (outPath != null) {
-			validateDriverOutputPath(outPath);
-		}
-		self.target.captureFrame(self.captured);
-		RgbaFrame frame = self.captured.frame;
-		MemoryRange<u8> pngBytes = ImageDiff.encodeRgbaFramePng(frame);
-		if (outPath != null) {
-			platformWriteBytes(outPath, pngBytes);
-		}
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["width"] = JSONValue.Int(frame.width);
-		res["height"] = JSONValue.Int(frame.height);
-		res["bytes"] = JSONValue.Int(pngBytes.length);
-		res["sha256"] = JSONValue.Text(SHA256.hashHex(frame.bytes));
-		res["png_sha256"] = JSONValue.Text(SHA256.hashHex(pngBytes));
-		if (outPath != null) {
-			res["path"] = JSONValue.Text(outPath);
-		}
-		return UiDriver.okResponse(JSONValue.Object(res), reqId);
-	}
-
-	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
-	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
-		bool held = self.target.pressedNode != null;
-		bool released = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, timestampNanos));
-		answer["dispatched"] = JSONValue.Bool(released);
-		if (pressed && !released) {
-			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
-			answer["reason"] = JSONValue.Text(held ? "the release was over something else than the press" : wentAway);
-		}
-		return JSONValue.Object(answer);
-	}
-
-	private JSONValue dispatchClickParams(Map<string, JSONValue> params) {
-		u64? named = self.namedNode(params);
-		if (named != null) {
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(named));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(named))});
-		}
-		f64 x = UiDriver.requireFiniteParam(params, "x");
-		f64 y = UiDriver.requireFiniteParam(params, "y");
-		i64 ts = platformMonotonicNanos();
-		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, ts));
-		return self.release(pressed, x, y, ts + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
-	}
-
-	private JSONValue dispatchDragParams(Map<string, JSONValue> params) {
-		f64 x0 = UiDriver.requireFiniteParam(params, "x0");
-		f64 y0 = UiDriver.requireFiniteParam(params, "y0");
-		f64 x1 = UiDriver.requireFiniteParam(params, "x1");
-		f64 y1 = UiDriver.requireFiniteParam(params, "y1");
-		i64 steps = DRIVER_DEFAULT_DRAG_STEPS;
-		JSONValue? sVal = params["steps"];
-		if (sVal != null) {
-			i64? parsedSteps = JSON.asInt(sVal);
-			if (parsedSteps == null || parsedSteps < 1 || parsedSteps > DRIVER_MAX_DRAG_STEPS) {
-				throw InvalidArgumentError(f"drag 'steps' must be an integer in 1..{DRIVER_MAX_DRAG_STEPS}");
-			}
-			steps = parsedSteps;
-		}
-		i64 baseTs = platformMonotonicNanos();
-		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, baseTs));
-		for (i64 i = 1; i <= steps; i += 1) {
-			f64 t = f64(i) / f64(steps);
-			f64 inv = 1.0 - t;
-			self.target.dispatchEvent(UiSyntheticEvent.PointerMove(inv * x0 + t * x1, inv * y0 + t * y1, baseTs + i));
-		}
-		return self.release(pressed, x1, y1, baseTs + steps + 1, {"steps": JSONValue.Int(steps)});
-	}
-
-	private JSONValue dispatchSingleEvent(string kind, Map<string, JSONValue> params) {
-		if (kind == "click") {
-			return self.dispatchClickParams(params);
-		} else if (kind == "pointerMove") {
-			f64 x = UiDriver.requireFiniteParam(params, "x");
-			f64 y = UiDriver.requireFiniteParam(params, "y");
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerMove(x, y, platformMonotonicNanos()));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok)});
-		} else if (kind == "pointerDown") {
-			f64 x = UiDriver.requireFiniteParam(params, "x");
-			f64 y = UiDriver.requireFiniteParam(params, "y");
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, platformMonotonicNanos()));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok)});
-		} else if (kind == "pointerUp") {
-			f64 x = UiDriver.requireFiniteParam(params, "x");
-			f64 y = UiDriver.requireFiniteParam(params, "y");
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, platformMonotonicNanos()));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok)});
-		} else if (kind == "drag") {
-			return self.dispatchDragParams(params);
-		} else if (kind == "textInput" || kind == "text") {
-			string txt = UiDriver.requireStringParam(params, "text");
-			u64 h = self.inputNode(params, ControlKind.TextField, ControlKind.SearchField);
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.TextInput(h, txt));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
-		} else if (kind == "keyPress" || kind == "key") {
-			string? chord = UiDriver.optionalStringParam(params, "chord") || UiDriver.optionalStringParam(params, "key");
-			if (chord == null || chord.isEmpty) {
-				throw InvalidArgumentError("keyPress requires non-empty string 'chord'");
-			}
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.KeyPress(chord));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "chord": JSONValue.Text(chord)});
-		} else if (kind == "resize") {
-			f64 w = UiDriver.requireFiniteParam(params, "width");
-			f64 h = UiDriver.requireFiniteParam(params, "height");
-			if (w < 1.0 || h < 1.0 || w > UI_MAX_SURFACE_DIM || h > UI_MAX_SURFACE_DIM) {
-				throw InvalidArgumentError(f"resize dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
-			}
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "width": JSONValue.Number(w), "height": JSONValue.Number(h), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount)});
-		} else if (kind == "scroll") {
-			f64 dx = UiDriver.optionalFiniteParam(params, "deltaX", 0.0);
-			f64 dy = UiDriver.requireFiniteParam(params, "deltaY");
-			u64 h = self.inputNode(params, ControlKind.Viewport);
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dx, dy));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
-		} else if (kind == "setTheme" || kind == "theme") {
-			ThemeMode mode = UiDriver.parseThemeModeParam(UiDriver.requireStringParam(params, "mode"));
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetTheme(mode));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(themeModeWireName(mode))});
-		} else if (kind == "setScale" || kind == "scale") {
-			string key = params.has("backingScale") && !params.has("scale") ? "backingScale" : "scale";
-			f64 sc = UiDriver.requireFiniteParam(params, key);
-			if (sc <= 0.0 || sc > UI_MAX_BACKING_SCALE) {
-				throw InvalidArgumentError(f"setScale 'scale' must be in (0, {UI_MAX_BACKING_SCALE}]");
-			}
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetScale(sc));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "scale": JSONValue.Number(sc), "backing_scale": JSONValue.Number(self.target.backingScale)});
-		} else if (kind == "setSlider" || kind == "slider") {
-			f64 val = UiDriver.requireFiniteParam(params, "value");
-			bool? commitOpt = UiDriver.optionalBoolParam(params, "commit");
-			bool commit = commitOpt != false;
-			u64 h = self.inputNode(params, ControlKind.Slider);
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetSlider(h, val, commit));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "value": JSONValue.Number(val), "commit": JSONValue.Bool(commit)});
-		} else if (kind == "toggleSwitch" || kind == "toggle") {
-			bool? desired = UiDriver.optionalBoolParam(params, "checked");
-			u64 h = self.inputNode(params, ControlKind.Switch);
-			if (desired != null) {
-				UiInspectNode? cur = self.target.inspectNode(h);
-				if (cur != null && cur.kind == ControlKind.Switch && cur.visible && cur.enabled && cur.checked == desired) {
-					return JSONValue.Object({"dispatched": JSONValue.Bool(true), "handle": JSONValue.Int(i64(h)), "checked": JSONValue.Bool(cur.checked), "toggled": JSONValue.Bool(false)});
-				}
-			}
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(h));
-			UiInspectNode? after = self.target.inspectNode(h);
-			Map<string, JSONValue> out = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "toggled": JSONValue.Bool(ok)};
-			if (after != null) {
-				out["checked"] = JSONValue.Bool(after.checked);
-			} else if (ok && desired != null) {
-				out["checked"] = JSONValue.Bool(desired);
-			}
-			return JSONValue.Object(out);
-		}
-		throw InvalidArgumentError(f"unsupported synthetic event kind '{kind}'");
-	}
-
-	private string handleEvents(Map<string, JSONValue> params, JSONValue? reqId) {
-		JSONValue? rawEvents = params["events"];
-		if (rawEvents == null) {
-			throw InvalidArgumentError("events requires an 'events' array");
-		}
-		Vector<JSONValue>? arr = JSON.asArray(rawEvents);
-		if (arr == null) {
-			throw InvalidArgumentError("events 'events' field must be an array");
-		}
-		Vector<JSONValue> results = Vector<JSONValue>(arr.length);
-		i64 dispatched = 0;
-		for (i64 i = 0; i < arr.length; i += 1) {
-			Map<string, JSONValue>? item = JSON.asObject(arr[i]);
-			if (item == null) {
-				throw InvalidArgumentError(f"events[{i}] must be a JSON object");
-			}
-			string? kind = UiDriver.optionalStringParam(item, "type") || UiDriver.optionalStringParam(item, "op") || UiDriver.optionalStringParam(item, "method");
-			if (kind == null || kind.isEmpty) {
-				throw InvalidArgumentError(f"events[{i}] missing string 'type' or 'op'");
-			}
-			JSONValue resVal = self.dispatchSingleEvent(kind, item);
-			Map<string, JSONValue>? resObj = JSON.asObject(resVal);
-			if (resObj != null) {
-				JSONValue? dVal = resObj["dispatched"];
-				if (dVal != null && JSON.asBool(dVal) == true) {
-					dispatched += 1;
-				}
-			}
-			results.push(resVal);
-		}
-		Map<string, JSONValue> out = {"count": JSONValue.Int(results.length), "dispatched": JSONValue.Int(dispatched), "results": JSONValue.Array(results)};
-		return UiDriver.okResponse(JSONValue.Object(out), reqId);
-	}
-
-	private string handleCommand(Map<string, JSONValue> params, JSONValue? reqId) {
-		string? cmdId = UiDriver.optionalStringParam(params, "id") || UiDriver.optionalStringParam(params, "name");
-		if (cmdId == null || cmdId.isEmpty) {
-			throw InvalidArgumentError("command requires non-empty string 'id' or 'name'");
-		}
-		Map<string, JSONValue> callParams = Map<string, JSONValue>();
-		callParams["name"] = JSONValue.Text(cmdId);
-		JSONValue? args = params["arguments"] || params["args"];
-		if (args != null) {
-			if (JSON.isNull(args)) {
-				callParams["arguments"] = JSONValue.Object(Map<string, JSONValue>());
-			} else if (JSON.asObject(args) == null) {
-				throw InvalidArgumentError("command 'arguments' must be a JSON object");
-			} else {
-				callParams["arguments"] = args;
-			}
-		}
-		JSONValue? expRev = params["expectRevision"];
-		if (expRev != null) {
-			callParams["expectRevision"] = expRev;
-		}
-		JSONValue? confirm = params["confirmation"];
-		if (confirm != null) {
-			callParams["confirmation"] = confirm;
-		}
-		Map<string, JSONValue> mcpReq = {"method": JSONValue.Text("tools/call"), "params": JSONValue.Object(callParams)};
-		return self.unwrapMcpResponse(self.target.invokeMcpJson(JSON.stringify(JSONValue.Object(mcpReq), sortKeys = true)), reqId);
-	}
-
-	private string handleTelemetry(JSONValue? reqId) {
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
-		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
-		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
-		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
-		process.remove("heap_allocs"); // nothing counts them for the whole process
-		res["process"] = JSONValue.Object(process);
-		res["thread_allocs"] = Measure.json(Measure.allocations());
-		UiTelemetry? tel = self.telemetryRef;
-		if (tel != null) {
-			res["attached"] = JSONValue.Bool(true);
-			res["summary"] = tel.summarize().toJSONValue();
-		} else {
-			res["attached"] = JSONValue.Bool(false);
-		}
-		IUiWatchdog? wd = self.watchdogRef;
-		if (wd != null) {
-			res["watchdog"] = wd.toJSONValue();
-		}
-		return UiDriver.okResponse(JSONValue.Object(res), reqId);
-	}
-
-	/// What goals can ask about a running app. A metric that nobody measured isn't in the map, so a goal that asks
-	/// for it stays pending.
-	public static Map<string, f64> measurements(IUiDriverTarget target, TelemetryStats? stats, IUiWatchdog? watchdog) {
-		Map<string, f64> found = Map<string, f64>();
-		if (stats != null) {
-			i64? frame = stats.timedP99Ns;
-			if (frame != null) {
-				found["frame_p99_ns"] = f64(frame);
-				found["hitch_count"] = f64(stats.hitchCount);
-			}
-			i64? allocs = stats.maxAllocDelta;
-			if (allocs != null) {
-				found["max_frame_allocs"] = f64(allocs);
-			}
-		}
-		i64? resident = Measure.residentBytes();
-		if (resident != null) {
-			found["peak_rss_bytes"] = f64(resident);
-		}
-		found["view_rebuilds"] = f64(target.viewRebuildCount);
-		if (watchdog != null && watchdog.isMeasuring) {
-			found["watchdog_stalls"] = f64(watchdog.stallCount);
-		}
-		return found;
-	}
-
-	private string handleGoals(Map<string, JSONValue> params, JSONValue? reqId) {
-		GoalRegistry? reg = self.goalsRef;
-		if (reg == null) {
-			Map<string, JSONValue> empty = {"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array(Vector<JSONValue>())};
-			return UiDriver.okResponse(JSONValue.Object(empty), reqId);
-		}
-		TelemetryStats? stats = self.telemetryRef?.summarize();
-		Map<string, f64> meas = UiDriver.measurements(self.target, stats, self.watchdogRef);
-		JSONValue? rawMeas = params["measurements"];
-		if (rawMeas != null) {
-			Map<string, JSONValue>? mObj = JSON.asObject(rawMeas);
-			if (mObj == null) {
-				throw InvalidArgumentError("goals 'measurements' must be a JSON object");
-			}
-			for key in mObj.keys() {
-				JSONValue? mv = mObj[key];
-				if (mv != null) {
-					f64? nv = JSON.asNumber(mv);
-					if (nv != null && Math.isFinite(nv)) {
-						meas[key] = nv;
-					}
-				}
-			}
-		}
-		GoalReport rep = reg.evaluate(meas);
-		Map<string, JSONValue> res = Map<string, JSONValue>();
-		res["attached"] = JSONValue.Bool(true);
-		res["catalog"] = reg.toCatalogJSONValue();
-		res["report"] = rep.toJSONValue();
-		return UiDriver.okResponse(JSONValue.Object(res), reqId);
-	}
-
-	/// Dispatches one JSON-RPC 2.0 request line in-process and returns the compact JSON-RPC 2.0 response string.
-	public string handleJsonRpc(string requestLine) {
-		if (requestLine.length > self.maxLineBytes) {
-			return UiDriver.errResponse(MCP_ERR_INVALID_REQUEST, f"request exceeds maxLineBytes ({self.maxLineBytes})", null);
-		}
-		JSONValue? parsed = null;
-		try {
-			parsed = JSON.parse(requestLine);
-		} catch (IError err) {
-			return UiDriver.errResponse(MCP_ERR_PARSE, err.message(), null);
-		}
-		Map<string, JSONValue>? req = JSON.asObject(parsed);
-		if (req == null) {
-			return UiDriver.errResponse(MCP_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
-		}
-		JSONValue? reqId = req["id"];
-		JSONValue? methodVal = req["method"];
-		if (methodVal == null) {
-			return UiDriver.errResponse(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
-		}
-		string? method = JSON.asString(methodVal);
-		if (method == null) {
-			return UiDriver.errResponse(MCP_ERR_INVALID_REQUEST, "'method' must be a string", reqId);
-		}
-		Map<string, JSONValue> params = Map<string, JSONValue>();
-		JSONValue? paramsVal = req["params"];
-		if (paramsVal != null) {
-			Map<string, JSONValue>? pObj = JSON.asObject(paramsVal);
-			if (pObj == null) {
-				return UiDriver.errResponse(MCP_ERR_INVALID_PARAMS, "'params' must be a JSON object", reqId);
-			}
-			params = pObj;
-		}
+	/// Answers one message of an MCP client, or returns null for one that wants no answer. The tools are the app's commands,
+	/// `undo` and `redo`, and those of the driver.
+	public string? answer(string message) {
 		self.requestsHandled += 1;
-		try {
-			if (method == "ping") {
-				Map<string, JSONValue> res = {"pong": JSONValue.Bool(true), "background": JSONValue.Bool(self.backgroundMode), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "socket": JSONValue.Text(self.listener.path)};
-				return UiDriver.okResponse(JSONValue.Object(res), reqId);
-			} else if (method == "inspect") {
-				return self.handleInspect(params, reqId);
-			} else if (method == "screenshot") {
-				return self.handleScreenshot(params, reqId);
-			} else if (method == "events") {
-				return self.handleEvents(params, reqId);
-			} else if (method == "click" || method == "pointerMove" || method == "pointerDown" || method == "pointerUp" || method == "drag" || method == "textInput" || method == "keyPress" || method == "resize" || method == "scroll" || method == "setTheme" || method == "setScale" || method == "setSlider" || method == "toggleSwitch") {
-				return UiDriver.okResponse(self.dispatchSingleEvent(method, params), reqId);
-			} else if (method == "command" || method == "tools/call") {
-				return self.handleCommand(params, reqId);
-			} else if (method == "undo") {
-				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"history/undo\"}"), reqId);
-			} else if (method == "redo") {
-				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"history/redo\"}"), reqId);
-			} else if (method == "tools/list") {
-				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"tools/list\"}"), reqId);
-			} else if (method == "telemetry") {
-				return self.handleTelemetry(reqId);
-			} else if (method == "layoutAudit") {
-				f64 vw = UiDriver.optionalFiniteParam(params, "viewportWidth", 0.0);
-				f64 vh = UiDriver.optionalFiniteParam(params, "viewportHeight", 0.0);
-				f64 minHit = UiDriver.optionalFiniteParam(params, "minHitTargetPx", LAYOUT_MIN_HIT_TARGET_PX);
-				f64 maxChrome = UiDriver.optionalFiniteParam(params, "maxChromeRatio", LAYOUT_MAX_CHROME_RATIO);
-				LayoutAuditReport rep = LayoutAudit.audit(self.target, vw, vh, minHit, maxChrome);
-				return UiDriver.okResponse(rep.toJSONValue(), reqId);
-			} else if (method == "goals") {
-				return self.handleGoals(params, reqId);
-			} else if (method == "quit") {
-				self.quitFlag = true;
-				return UiDriver.okResponse(JSONValue.Object({"quitting": JSONValue.Bool(true)}), reqId);
-			}
-			return UiDriver.errResponse(MCP_ERR_METHOD_NOT_FOUND, f"unknown method '{method}'", reqId);
-		} catch (InvalidArgumentError err) {
-			return UiDriver.errResponse(MCP_ERR_INVALID_PARAMS, err.message(), reqId);
-		} catch (IError err) {
-			return UiDriver.errResponse(MCP_ERR_INTERNAL, err.message(), reqId);
+		if (message.length > self.maxLineBytes) {
+			return MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
 		}
+		return self.server.answer(message);
 	}
 
 	/// Polls once for up to `timeoutMs` ms, servicing at most one JSON-RPC request; returns `true` if a request was processed.
 	public bool pollOnce(i32 timeoutMs = 0) {
-		if (self.closedFlag || self.quitFlag) {
+		if (self.closedFlag || self.quitRequested) {
 			return false;
 		}
 		for (i64 attempt = 0; attempt < 2; attempt += 1) {
@@ -818,7 +155,7 @@ public class UiDriver {
 				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);
 			} catch (FormatError err) {
 				try {
-					cli.sendLine(UiDriver.errResponse(MCP_ERR_INVALID_REQUEST, err.message(), null));
+					cli.sendLine(MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, err.message()));
 				} catch (IError ignored) {}
 				self.closeClient();
 				return true;
@@ -830,9 +167,11 @@ public class UiDriver {
 				self.closeClient();
 				continue;
 			}
-			string response = self.handleJsonRpc(line);
+			string? response = self.answer(line);
 			try {
-				cli.sendLine(response);
+				if (response != null) {
+					cli.sendLine(response);
+				}
 			} catch (IError ignored) {
 				self.closeClient();
 			}
@@ -845,7 +184,7 @@ public class UiDriver {
 	public i64 serveLoop(i32 pollTimeoutMs = DRIVER_DEFAULT_POLL_TIMEOUT_MS) {
 		i32 waitMs = Math.clamp(pollTimeoutMs, i32(1), DRIVER_MAX_POLL_TIMEOUT_MS);
 		i64 handled = 0;
-		while (!self.closedFlag && !self.quitFlag) {
+		while (!self.closedFlag && !self.quitRequested) {
 			if (self.pollOnce(waitMs)) {
 				handled += 1;
 			}

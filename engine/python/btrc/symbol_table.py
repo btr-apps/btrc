@@ -15,7 +15,7 @@ from collections.abc import Callable
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .meta import resolve_derived
-from .reader import LENGTH, Feature, qualifiers
+from .reader import LENGTH, Feature, covers, qualifiers
 
 
 class Expansion:
@@ -286,7 +286,7 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return other.forbids < one.forbids
+            return one.forbids != other.forbids and covers(one.forbids, other.forbids)
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
@@ -344,6 +344,8 @@ class SymbolTable:
         self.native: bool = job["native"]  # whether its package can declare what the target supplies
         self.generated: bool = bool(job.get("generated"))  # compiler-generated binding module
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
+        # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
+        self.annotations: dict[str, list] = job.get("annotations", {})
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),

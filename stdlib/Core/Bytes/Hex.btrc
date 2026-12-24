@@ -75,7 +75,7 @@ public class Hex {
 			allValid &= okHi & okLo;
 		}
 		if (allValid == 0) {
-			Bytes.wipeBytes(out);
+			Bytes.wipe(out);
 			throw FormatError("invalid hexadecimal character");
 		}
 		return out;

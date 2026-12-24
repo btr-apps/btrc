@@ -1,7 +1,7 @@
 //! IccTable: the lookup tables of an ICC profile, which say what colors the values of a device have.
 
-import Library.Core.Bytes.CodecOps;
-import Library.Image.{ColorProfile, DecodeLimit, IccProfile, ImageHeaders};
+import Library.Core.Bytes.Bytes;
+import Library.Image.{ColorProfile, DecodeLimit, IccProfile, ImageHeaders, TransferFunction};
 
 const u32 ICC_TAG_PERCEPTUAL = 0x41324230;
 const u32 ICC_TAG_COLORIMETRIC = 0x41324231;
@@ -44,7 +44,7 @@ class IccTable {
 		if (tag.length < 32 || i64(tag[8]) != inputs || tag[9] != 3) {
 			throw FormatError(f"its table isn't one from {inputs} to 3 values");
 		}
-		u32 type = CodecOps.readU32BE(tag, 0);
+		u32 type = Bytes.readU32BE(tag, 0);
 		if (type == ICC_TYPE_CURVES_AND_TABLE) {
 			self.readCurvesAndTable(tag, limit);
 		} else if ((type == ICC_TYPE_TABLE8 && tag.length >= 48) || (type == ICC_TYPE_TABLE16 && tag.length >= 52)) {
@@ -56,8 +56,8 @@ class IccTable {
 
 	/// Reads a `mft1` or `mft2` tag, whose curves are tables too. Its matrix is for tables that begin with XYZ.
 	private void readTable(MemoryRange<u8> tag, bool isWide, DecodeLimit? limit) {
-		i64 firstSize = isWide ? i64(CodecOps.readU16BE(tag, 48)) : 256;
-		i64 lastSize = isWide ? i64(CodecOps.readU16BE(tag, 50)) : 256;
+		i64 firstSize = isWide ? i64(Bytes.readU16BE(tag, 48)) : 256;
+		i64 lastSize = isWide ? i64(Bytes.readU16BE(tag, 50)) : 256;
 		i64 size = isWide ? 2 : 1;
 		i64 at = isWide ? 52 : 48;
 		if (firstSize < 2 || lastSize < 2 || at + (firstSize * self.inputs + lastSize * 3) * size > tag.length) {
@@ -85,7 +85,7 @@ class IccTable {
 	private static MemoryRange<u16> curveAt(MemoryRange<u8> tag, i64 at, i64 count, bool isWide) {
 		MemoryRange<u16> table = MemoryRange.allocate<u16>(count);
 		for (i64 i = 0; i < count; i += 1) {
-			table[i] = isWide ? CodecOps.readU16BE(tag, at + i * 2) : (u16(tag[at + i]) * 257);
+			table[i] = isWide ? Bytes.readU16BE(tag, at + i * 2) : (u16(tag[at + i]) * 257);
 		}
 		return table;
 	}
@@ -105,25 +105,25 @@ class IccTable {
 		}
 		self.grid = MemoryRange.allocate<f32>(count);
 		for (i64 i = 0; i < count; i += 1) {
-			self.grid[i] = isWide ? (f32(CodecOps.readU16BE(tag, at + i * 2)) / 65535.0) : (f32(tag[at + i]) / 255.0);
+			self.grid[i] = isWide ? (f32(Bytes.readU16BE(tag, at + i * 2)) / 65535.0) : (f32(tag[at + i]) / 255.0);
 		}
 		return at + count * (isWide ? 2 : 1);
 	}
 
 	/// Reads a `mAB ` tag, whose parts are where it says.
 	private void readCurvesAndTable(MemoryRange<u8> tag, DecodeLimit? limit) {
-		i64 matrixAt = i64(CodecOps.readU32BE(tag, 16));
-		i64 middleAt = i64(CodecOps.readU32BE(tag, 20));
-		i64 gridAt = i64(CodecOps.readU32BE(tag, 24));
-		self.lastCurves = IccTable.curvesAt(tag, i64(CodecOps.readU32BE(tag, 12)), 3);
+		i64 matrixAt = i64(Bytes.readU32BE(tag, 16));
+		i64 middleAt = i64(Bytes.readU32BE(tag, 20));
+		i64 gridAt = i64(Bytes.readU32BE(tag, 24));
+		self.lastCurves = IccTable.curvesAt(tag, i64(Bytes.readU32BE(tag, 12)), 3);
 		self.middleCurves = IccTable.curvesAt(tag, middleAt, 3);
-		self.inputCurves = IccTable.curvesAt(tag, i64(CodecOps.readU32BE(tag, 28)), self.inputs);
+		self.inputCurves = IccTable.curvesAt(tag, i64(Bytes.readU32BE(tag, 28)), self.inputs);
 		bool hasGrid = gridAt != 0 || self.inputs != 3;
 		if ((hasGrid && (gridAt < 32 || gridAt + 20 > tag.length)) || (matrixAt != 0 && matrixAt + 48 > tag.length)) {
 			throw FormatError("a part of its table is missing or cut off");
 		}
 		while (self.inputCurves.length < self.inputs) {
-			self.inputCurves.push(ToneCurve.formula(1.0).asTable());
+			self.inputCurves.push(ToneCurve(TransferFunction.Linear).asTable());
 		}
 		if (matrixAt != 0) {
 			self.hasMatrix = true;
@@ -140,7 +140,7 @@ class IccTable {
 
 	/// Three numbers of the matrix, `step` bytes apart.
 	private static f32x3 column(MemoryRange<u8> tag, i64 at, i64 step) {
-		return f32x3(f32(CodecOps.readI32BE(tag, at)), f32(CodecOps.readI32BE(tag, at + step)), f32(CodecOps.readI32BE(tag, at + step * 2))) / 65536.0;
+		return f32x3(f32(Bytes.readI32BE(tag, at)), f32(Bytes.readI32BE(tag, at + step)), f32(Bytes.readI32BE(tag, at + step * 2))) / 65536.0;
 	}
 
 	/// The `count` curves that follow each other at `at`, or none if that is 0.
@@ -159,7 +159,7 @@ class IccTable {
 	}
 
 	/// The value of a curve for `v`, which counts as one from 0 to 1.
-	@inline private static f32 through(MemoryRange<u16> curve, f32 v) {
+	@inline @send private static f32 through(MemoryRange<u16> curve, f32 v) {
 		i64 last = curve.length - 1;
 		f32 place = Math.clamp(v, f32(0.0), f32(1.0)) * f32(last);
 		i64 low = Math.min(i64(place), last - 1);
@@ -168,7 +168,7 @@ class IccTable {
 	}
 
 	/// Where the value `v` of an input is in the grid: the place below it there, and how far it is from that to the next one.
-	@inline private (i64, f32) placeOf(i64 input, f32 v) {
+	@inline @send private (i64, f32) placeOf(i64 input, f32 v) {
 		i64 last = self.sizes[input] - 1;
 		f32 place = IccTable.through(self.inputCurves[input], v) * f32(last);
 		i64 low = Math.min(i64(place), last - 1);
@@ -221,7 +221,7 @@ class IccTable {
 
 	/// The color of three values of the grid, or between its places: their way through the curves and the matrix after it, as
 	/// XYZ for the white of profiles.
-	f32x3 finish(f32x3 values) {
+	@send f32x3 finish(f32x3 values) {
 		f32x3 v = IccTable.bend(self.middleCurves, values);
 		if (self.hasMatrix) {
 			v = self.matrix * v + self.offset;
@@ -233,7 +233,7 @@ class IccTable {
 	}
 
 	/// Takes each of three values through its curve. No curves change nothing.
-	@inline private static f32x3 bend(Vector<MemoryRange<u16>> curves, f32x3 v) {
+	@inline @send private static f32x3 bend(Vector<MemoryRange<u16>> curves, f32x3 v) {
 		if (curves.length < 3) {
 			return v;
 		}
@@ -241,29 +241,29 @@ class IccTable {
 	}
 
 	/// The XYZ, as parts of white's, of L*, a* and b*, whose ranges are 0 to 1 here.
-	private static f32x3 lightOfLab(f32x3 v) {
+	@send private static f32x3 lightOfLab(f32x3 v) {
 		f32 y = (v.x * 100.0 + 16.0) / 116.0;
 		return f32x3(IccTable.lightOf(y + (v.y * 255.0 - 128.0) / 500.0), IccTable.lightOf(y), IccTable.lightOf(y - (v.z * 255.0 - 128.0) / 200.0));
 	}
 
 	/// The light of a lightness from 0 to 100, as a part of white's.
-	static f64 lightOfLightness(f64 lightness) {
+	@send static f64 lightOfLightness(f64 lightness) {
 		return f64(IccTable.lightOf(f32((lightness + 16.0) / 116.0)));
 	}
 
 	/// The inverse of the cube root in L*a*b*, which is a straight line near black.
-	@inline private static f32 lightOf(f32 v) {
+	@inline @send private static f32 lightOf(f32 v) {
 		return v > 6.0 / 29.0 ? (v * v * v) : ((v - 4.0 / 29.0) * (108.0 / 841.0));
 	}
 
 	/// The three values of the grid at `place`, counted in values.
-	@inline private f32x3 node(i64 place) {
+	@inline @send private f32x3 node(i64 place) {
 		return f32x3(self.grid[place], self.grid[place + 1], self.grid[place + 2]);
 	}
 
 	/// The XYZ, for the white of profiles, of a gray or RGB value, whose parts are 0 to 1. A color between the places of the grid
 	/// is a mix of the four around it, or of two for gray.
-	f32x3 colorOf(f32x3 stored) {
+	@send f32x3 colorOf(f32x3 stored) {
 		if (self.sizes.isEmpty) {
 			return self.finish(f32x3(IccTable.through(self.inputCurves[0], stored.x), IccTable.through(self.inputCurves[1], stored.y), IccTable.through(self.inputCurves[2], stored.z)));
 		}

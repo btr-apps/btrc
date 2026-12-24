@@ -1,17 +1,22 @@
 //! ControlHost: shared backend host coordinating `ViewTree`, `LayoutEngine`, any `IUiBackend`,
-//! mount-once `Reactive` bindings (`StateCell`/`ComputedCell`) under `quietDepth > 0`,
+//! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
-import Library.Core.Bytes.Fnv1a64;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Bytes.Hash;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
-import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeColors;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.SizeHandlers;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 /// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `GpuSdfBackend`.
 public interface IUiBackend {
@@ -19,25 +24,25 @@ public interface IUiBackend {
 	UiBackendKind backendKind { get; }
 
 	/// Allocates the backend peer for retained node `handle`.
-	void createNativeNode(u64 handle, ControlKind kind);
+	void createNativeNode(Handle<View> handle, ControlKind kind);
 
 	/// Releases the backend peer for `handle`.
-	void destroyNativeNode(u64 handle);
+	void destroyNativeNode(Handle<View> handle);
 
 	/// Attaches `child`'s peer beneath `parent`'s peer.
-	void attachChild(u64 parent, u64 child);
+	void attachChild(Handle<View> parent, Handle<View> child);
 
 	/// Detaches `child`'s peer from `parent`'s peer.
-	void detachChild(u64 parent, u64 child);
+	void detachChild(Handle<View> parent, Handle<View> child);
 
 	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
-	void updateProps(ViewTree tree, u64 handle, u64 dirtyMask);
+	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
 
 	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
 	void beginBatchArrange();
 
 	/// Updates one node's solved frame inside an open batch arrange transaction.
-	void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height);
+	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
 
 	/// Commits the open batched geometry transaction.
 	void endBatchArrange();
@@ -59,24 +64,9 @@ class HostReconcileSink implements IUiReconcileSink {
 		self.backend = backend;
 	}
 
-	public void onNodeDirty(ViewTree tree, u64 handle, u64 dirtyMask) {
+	public void onNodeDirty(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.backend.updateProps(tree, handle, dirtyMask);
 	}
-}
-
-/// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
-@realtime public u32 colorOver(u32 top, u32 below) {
-	u32 alpha = top & 0xFF;
-	u32 under = (below & 0xFF) * (255 - alpha) / 255;
-	u32 total = alpha + under;
-	if (total == 0) {
-		return 0;
-	}
-	u32 mixed = 0;
-	for (u32 shift = 24; shift >= 8; shift -= 8) {
-		mixed |= ((((top >> shift) & 0xFF) * alpha + ((below >> shift) & 0xFF) * under + total / 2) / total) << shift;
-	}
-	return mixed | total;
 }
 
 /// How many destroyed views `ControlHost` remembers to notice one being built again.
@@ -88,14 +78,14 @@ public class ControlHost {
 	LayoutEngine layoutEngine;
 	IUiBackend uiBackend;
 	HostReconcileSink sink;
-	u64 rootNode = 0;
+	Handle<View> rootNode = Handle();
 	f64 lastViewportW = 0.0;
 	f64 lastViewportH = 0.0;
 	f64 scaleFactor = 1.0;
-	ThemeMode activeTheme = ThemeMode.Dark;
+	State<ThemeMode> activeTheme;
 	i64 quietLevel = 0;
-	u64? focusedNode = null;
-	u64? capturedNode = null;
+	Handle<View> focusedNode = Handle();
+	Handle<View> capturedNode = Handle();
 	i64 rebuildCount = 0;
 	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
 	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
@@ -107,19 +97,30 @@ public class ControlHost {
 	i64 arranged = 0;
 	i64 toArrange = 0;
 	i64 reconciledPropCount = 0;
+	SizeHandlers sizeHandlers = SizeHandlers();
+	/// The first error of a size handler, or of a binding after one, in the frame that is being made.
+	IError? failedInFrame = null;
+	Bindings shown = Bindings();
+	/// The field whose text was changed, until the change has ended.
+	Handle<View> editedNode = Handle();
+	string textBefore = "";
+	/// Runs the command of a name. The window sets it, so the tree doesn't know the commands.
+	public Function<void(string)>? runCommand = null;
 
 	bool sliderActive = false;
-	u64 sliderNode = 0;
+	Handle<View> sliderNode = Handle();
 	f64 sliderInitialVal = 0.0;
 	f64 sliderCurrentVal = 0.0;
 
-	Map<u64, Function<void(u64)>> clickHandlers;
-	Map<u64, Function<void(u64)>> doubleClickHandlers;
-	Map<u64, Function<void(u64, string)>> textHandlers;
-	Map<u64, Function<void(u64, f64, bool)>> sliderHandlers;
-	Map<u64, Function<void(u64, bool)>> toggleHandlers;
-	Map<u64, Function<void(u64, i64)>> selectHandlers;
-	Map<u64, Function<void(u64, f64, f64)>> scrollHandlers;
+	Map<Handle<View>, Function<void(Handle<View>)>> clickHandlers;
+	Map<Handle<View>, Function<void(Handle<View>)>> doubleClickHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, string)>> textHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, string, bool)>> textEndHandlers = Map<Handle<View>, Function<void(Handle<View>, string, bool)>>();
+	Map<Handle<View>, Function<void(Handle<View>, Drag)>> dragHandlers = Map<Handle<View>, Function<void(Handle<View>, Drag)>>();
+	Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>> sliderHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, bool)>> toggleHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, i64)>> selectHandlers;
+	Map<Handle<View>, Function<void(Handle<View>, f64, f64)>> scrollHandlers;
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUiBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
@@ -131,14 +132,14 @@ public class ControlHost {
 		self.uiBackend = backend;
 		self.sink = HostReconcileSink(backend);
 		self.scaleFactor = backingScale;
-		self.activeTheme = theme;
-		self.clickHandlers = Map<u64, Function<void(u64)>>();
-		self.doubleClickHandlers = Map<u64, Function<void(u64)>>();
-		self.textHandlers = Map<u64, Function<void(u64, string)>>();
-		self.sliderHandlers = Map<u64, Function<void(u64, f64, bool)>>();
-		self.toggleHandlers = Map<u64, Function<void(u64, bool)>>();
-		self.selectHandlers = Map<u64, Function<void(u64, i64)>>();
-		self.scrollHandlers = Map<u64, Function<void(u64, f64, f64)>>();
+		self.activeTheme = State(theme);
+		self.clickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
+		self.doubleClickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
+		self.textHandlers = Map<Handle<View>, Function<void(Handle<View>, string)>>();
+		self.sliderHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>>();
+		self.toggleHandlers = Map<Handle<View>, Function<void(Handle<View>, bool)>>();
+		self.selectHandlers = Map<Handle<View>, Function<void(Handle<View>, i64)>>();
+		self.scrollHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, f64)>>();
 	}
 
 	@inline @realtime @range(min = 0) private static i64 countOf(i64 value) {
@@ -148,10 +149,10 @@ public class ControlHost {
 	@inline @realtime public ViewTree tree { get => self.uiTree; }
 	@inline @realtime public LayoutEngine layout { get => self.layoutEngine; }
 	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
-	@get @inline @realtime public u64 root() {
+	@get @inline @realtime public Handle<View> root() {
 		return self.rootNode;
 	}
-	@set public void root(u64 handle) {
+	@set public void root(Handle<View> handle) {
 		if (!self.uiTree.isValid(handle)) {
 			throw InvalidArgumentError("root handle is not valid");
 		}
@@ -168,19 +169,20 @@ public class ControlHost {
 		self.scaleFactor = value;
 	}
 
-	@inline @realtime public ThemeMode themeMode { get => self.activeTheme; set {
-		self.activeTheme = value;
+	/// The theme. A binding that reads it runs again when it changes.
+	public ThemeMode themeMode { get => self.activeTheme.value; set {
+		self.activeTheme.value = value;
 	} }
 
 	@inline @realtime @range(min = 0) public i64 quietDepth { get => ControlHost.countOf(self.quietLevel); }
 
 	@inline @realtime public bool isQuiet { get => self.quietLevel > 0; }
-	@inline @realtime public u64? focusedHandle { get => self.focusedNode; }
-	@get @inline @realtime public u64? capturedHandle() {
+	@inline @realtime public Handle<View> focusedHandle { get => self.focusedNode; }
+	@get @inline @realtime public Handle<View> capturedHandle() {
 		return self.capturedNode;
 	}
-	@set public void capturedHandle(u64? handle) {
-		if (handle != null && !self.uiTree.isValid(handle)) {
+	@set public void capturedHandle(Handle<View> handle) {
+		if (!handle.isNone && !self.uiTree.isValid(handle)) {
 			throw InvalidArgumentError("cannot capture invalid node handle");
 		}
 		self.capturedNode = handle;
@@ -219,10 +221,10 @@ public class ControlHost {
 	}
 
 	/// Creates a node under `parent`, if there is one, and lets `fill` set it up. After an error there is no new node.
-	public u64 createChild(u64? parent, ControlKind kind, string tag = "", Function<void(u64)>? fill = null) {
-		u64 node = self.createNode(kind, tag);
+	public Handle<View> createChild(Handle<View> parent, ControlKind kind, string tag = "", Function<void(Handle<View>)>? fill = null) {
+		Handle<View> node = self.createNode(kind, tag);
 		try {
-			if (parent != null) {
+			if (!parent.isNone) {
 				self.appendChild(parent, node);
 			}
 			if (fill != null) {
@@ -238,8 +240,8 @@ public class ControlHost {
 	}
 
 	/// Creates a node in both `ViewTree` and the bound backend.
-	public u64 createNode(ControlKind kind, string tag = "") {
-		u64 h = self.uiTree.createNode(kind, tag);
+	public Handle<View> createNode(ControlKind kind, string tag = "") {
+		Handle<View> h = self.uiTree.createNode(kind, tag);
 		try {
 			self.uiBackend.createNativeNode(h, kind);
 		} catch (IError err) {
@@ -248,19 +250,19 @@ public class ControlHost {
 			}
 			throw err;
 		}
-		if (self.rootNode == 0 && kind == ControlKind.Window) {
+		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
-			self.countRebuild(0, h);
+			self.countRebuild(Handle(), h);
 		}
 		return h;
 	}
 
 	/// A number for the parent, kind and tag of a view, which takes no memory to make.
-	private u64 placeOf(u64 parent, u64 handle) {
-		return ((parent * FNV1A64_PRIME) ^ u64(self.uiTree.kindOf(handle))) * FNV1A64_PRIME ^ self.uiTree.tagOf(handle).hashCode();
+	private u64 placeOf(Handle<View> parent, Handle<View> handle) {
+		return Hash.combine(Hash.combine(parent.bits, u64(self.uiTree.kindOf(handle))), Hash.of(self.uiTree.tagOf(handle)));
 	}
 
-	private void countRebuild(u64 parent, u64 built) {
+	private void countRebuild(Handle<View> parent, Handle<View> built) {
 		if (self.destroyedViews.isEmpty) {
 			return;
 		}
@@ -272,7 +274,7 @@ public class ControlHost {
 		}
 	}
 
-	private void rememberDestroyed(u64 parent, u64 handle) {
+	private void rememberDestroyed(Handle<View> parent, Handle<View> handle) {
 		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
 			self.destroyedViews.clear();
 		}
@@ -281,14 +283,14 @@ public class ControlHost {
 	}
 
 	/// Puts `child` at the end of `parent`. When the backend can't, `child` is under no parent.
-	public void appendChild(u64 parent, u64 child) {
-		u64? oldParent = self.uiTree.parentOf(child);
+	public void appendChild(Handle<View> parent, Handle<View> child) {
+		Handle<View> oldParent = self.uiTree.parentOf(child);
 		self.uiTree.appendChild(parent, child);
-		if (oldParent == null) {
+		if (oldParent.isNone) {
 			self.countRebuild(parent, child);
 		}
 		try {
-			if (oldParent != null) {
+			if (!oldParent.isNone) {
 				self.uiBackend.detachChild(oldParent, child);
 			}
 			self.uiBackend.attachChild(parent, child);
@@ -304,7 +306,7 @@ public class ControlHost {
 		}
 	}
 
-	public void removeChild(u64 parent, u64 child) {
+	public void removeChild(Handle<View> parent, Handle<View> child) {
 		self.uiTree.removeChild(parent, child);
 		self.uiBackend.detachChild(parent, child);
 		i64? cSlot = self.uiTree.slotOf(child);
@@ -314,26 +316,30 @@ public class ControlHost {
 	}
 
 	/// Removes all interactive callbacks registered on `handle` (used by `ElementPool` on slot reset).
-	public void clearNodeHandlers(u64 handle) {
+	public void clearNodeHandlers(Handle<View> handle) {
 		self.clickHandlers.remove(handle);
 		self.doubleClickHandlers.remove(handle);
 		self.textHandlers.remove(handle);
+		self.textEndHandlers.remove(handle);
+		self.dragHandlers.remove(handle);
+		self.sizeHandlers.byNode.remove(handle);
+		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 		self.sliderHandlers.remove(handle);
 		self.toggleHandlers.remove(handle);
 		self.selectHandlers.remove(handle);
 		self.scrollHandlers.remove(handle);
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, automatically closing reactive subscriptions and backend peers. When the
+	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
 	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
-	public void destroySubtree(u64 subtreeRoot) {
-		u64? oldParent = self.uiTree.parentOf(subtreeRoot);
-		if (oldParent != null || self.rootNode == subtreeRoot) {
-			self.rememberDestroyed(oldParent || 0, subtreeRoot);
+	public void destroySubtree(Handle<View> subtreeRoot) {
+		Handle<View> oldParent = self.uiTree.parentOf(subtreeRoot);
+		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
+			self.rememberDestroyed(oldParent, subtreeRoot);
 		}
 		i64 slot = self.uiTree.takeSubtree(subtreeRoot);
 		IError? failed = null;
-		if (oldParent != null) {
+		if (!oldParent.isNone) {
 			try {
 				self.uiBackend.detachChild(oldParent, subtreeRoot);
 			} catch (IError error) {
@@ -349,119 +355,50 @@ public class ControlHost {
 				failed = failed || error;
 			}
 			self.clearNodeHandlers(h);
-			self.focusedNode = self.focusedNode == h ? null : self.focusedNode;
-			self.capturedNode = self.capturedNode == h ? null : self.capturedNode;
+			self.focusedNode = self.focusedNode == h ? Handle() : self.focusedNode;
+			self.capturedNode = self.capturedNode == h ? Handle() : self.capturedNode;
 			self.sliderActive = self.sliderActive && self.sliderNode != h;
-			self.rootNode = self.rootNode == h ? 0 : self.rootNode;
+			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
 		if (failed != null) {
 			throw failed;
 		}
 	}
 
-	// --- Mount-once reactive bindings (`StateCell` / `ComputedCell` -> retained node under `quietDepth > 0`) ---
-
-	/// Binds `StateCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindText(u64 handle, StateCell<string> cell) {
-		self.bindState<string>(handle, cell, (ControlHost hst, u64 target, string val) => {
-			hst.uiTree.setText(target, val);
+	/// Shows something in `node`: runs `show` now, and again before the next frame after a state that it read has changed.
+	/// `show` is given this host, so it needn't keep it. Handlers aren't called for what it sets. The binding ends with the
+	/// node, or before that with `close`.
+	public Binding bind(Handle<View> node, Function<void(ControlHost)> show) {
+		self.requireValidHandle(node);
+		Binding binding = self.shown.add(() => {
+			ControlHost? host = @weak(self);
+			if (host != null) {
+				host.showBound(show);
+			}
 		});
+		self.uiTree.attachBinding(node, binding);
+		return binding;
 	}
 
-	/// Binds `ComputedCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindComputedText(u64 handle, ComputedCell<string> cell) {
-		self.bindComputed<string>(handle, cell, (ControlHost hst, u64 target, string val) => {
-			hst.uiTree.setText(target, val);
-		});
-	}
-
-	/// Binds `StateCell<string>` to `handle`'s title property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindTitle(u64 handle, StateCell<string> cell) {
-		self.bindState<string>(handle, cell, (ControlHost hst, u64 target, string val) => {
-			hst.uiTree.setTitle(target, val);
-		});
-	}
-
-	/// Binds `StateCell<f64>` to `handle`'s numeric value property under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindValue(u64 handle, StateCell<f64> cell) {
-		self.bindState<f64>(handle, cell, (ControlHost hst, u64 target, f64 val) => {
-			hst.uiTree.setValue(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s checked state under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindBool(u64 handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
-			hst.uiTree.setChecked(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s visibility flag under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindVisible(u64 handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
-			hst.uiTree.setVisible(target, val);
-		});
-	}
-
-	/// Binds `StateCell<bool>` to `handle`'s enabled flag under `quietDepth > 0`; auto-unsubscribes on destroy.
-	public void bindEnabled(u64 handle, StateCell<bool> cell) {
-		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
-			hst.uiTree.setEnabled(target, val);
-		});
-	}
-
-	private void bindState<T>(u64 handle, StateCell<T> cell, Function<void(ControlHost, u64, T)> apply) {
-		self.requireValidHandle(handle);
-		Function<T()> read = () => cell.peek();
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
-			hst.showBound<T>(handle, val, apply);
-		});
-		self.attachBinding<T>(handle, sub, read, apply);
-	}
-
-	/// Binds any `ComputedCell<T>` to retained node `handle` via `apply(host, handle, val)` under `quietDepth > 0`
-	/// using a weak host reference (zero ARC cycle); auto-unsubscribes on destroy.
-	public void bindComputed<T>(u64 handle, ComputedCell<T> cell, Function<void(ControlHost, u64, T)> apply) {
-		self.requireValidHandle(handle);
-		Function<T()> read = () => cell.peek();
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
-			hst.showBound<T>(handle, val, apply);
-		});
-		self.attachBinding<T>(handle, sub, read, apply);
-	}
-
-	/// Shows the value that a cell has once its listener is there, so no change of the cell is missed, and lets the node
-	/// keep the listener.
-	private void attachBinding<T>(u64 handle, @closes Subscription sub, Function<T()> read, Function<void(ControlHost, u64, T)> apply) {
-		try {
-			// Computing the value can change what it is computed from; reading it again gives the newest one.
-			read();
-			self.showBound<T>(handle, read(), apply);
-		} catch (IError error) {
-			sub.close();
-			throw error;
-		}
-		self.uiTree.attachSubscription(handle, sub);
-	}
-
-	private void showBound<T>(u64 handle, T value, Function<void(ControlHost, u64, T)> apply) {
+	private void showBound(Function<void(ControlHost)> show) {
 		self.beginQuiet();
 		try {
-			if (self.uiTree.isValid(handle)) {
-				apply(self, handle, value);
-			}
+			show(self);
 		} finally {
 			self.endQuiet();
 		}
 	}
 
-	private void requireValidHandle(u64 handle) {
+	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
+	public Bindings bindings { get => self.shown; }
+
+	private void requireValidHandle(Handle<View> handle) {
 		if (!self.uiTree.isValid(handle)) {
 			throw InvalidArgumentError("ControlHost node handle is invalid");
 		}
 	}
 
-	private bool isAttachedAndVisible(u64 handle) {
+	private bool isAttachedAndVisible(Handle<View> handle) {
 		i64? slotOpt = self.uiTree.slotOf(handle);
 		if (slotOpt == null) {
 			return false;
@@ -469,7 +406,7 @@ public class ControlHost {
 		NodeStorage st = self.uiTree.storage;
 		i64 cur = slotOpt;
 		i64? rootSlot = null;
-		if (self.rootNode != 0) {
+		if (!self.rootNode.isNone) {
 			i64? rs = self.uiTree.slotOf(self.rootNode);
 			if (rs == null) {
 				return false;
@@ -488,7 +425,7 @@ public class ControlHost {
 		return rootSlot == null;
 	}
 
-	private bool isEffectivelyEnabled(u64 handle) {
+	private bool isEffectivelyEnabled(Handle<View> handle) {
 		i64? slotOpt = self.uiTree.slotOf(handle);
 		if (slotOpt == null) {
 			return false;
@@ -504,36 +441,54 @@ public class ControlHost {
 		return true;
 	}
 
-	bool isInteractable(u64 handle) {
+	bool isInteractable(Handle<View> handle) {
 		return self.isAttachedAndVisible(handle) && self.isEffectivelyEnabled(handle);
 	}
 
-	public void onClick(u64 handle, Function<void(u64)> handler) {
+	public void onClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
 		self.requireValidHandle(handle);
 		self.clickHandlers[handle] = handler;
 	}
-	public void onDoubleClick(u64 handle, Function<void(u64)> handler) {
+	public void onDoubleClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
 		self.requireValidHandle(handle);
 		self.doubleClickHandlers[handle] = handler;
 	}
-	public void onTextChanged(u64 handle, Function<void(u64, string)> handler) {
+	public void onTextChanged(Handle<View> handle, Function<void(Handle<View>, string)> handler) {
 		self.requireValidHandle(handle);
 		self.textHandlers[handle] = handler;
 	}
-	public void onSliderChanged(u64 handle, Function<void(u64, f64, bool)> handler) {
+	/// Calls `handler` with the text of a field when a change of it has ended. `isKept` is true after Return and when the
+	/// focus leaves, and false after Escape, when the field has its old text again.
+	public void onTextEnded(Handle<View> handle, Function<void(Handle<View>, string, bool)> handler) {
+		self.requireValidHandle(handle);
+		self.textEndHandlers[handle] = handler;
+	}
+	/// Calls `handler` with the value of a slider for each move of a drag, and once more when the drag ends or is cancelled.
+	public void onSliderChanged(Handle<View> handle, Function<void(Handle<View>, f64, DragPhase)> handler) {
 		self.requireValidHandle(handle);
 		self.sliderHandlers[handle] = handler;
 	}
-	public void onToggled(u64 handle, Function<void(u64, bool)> handler) {
+	/// Calls `handler` for each move of a pointer that was pressed on `handle`, and once more when the drag ends.
+	public void onDragged(Handle<View> handle, Function<void(Handle<View>, Drag)> handler) {
+		self.requireValidHandle(handle);
+		self.dragHandlers[handle] = handler;
+	}
+	/// Calls `handler` when the layout has given `handle` another size, and for its first one. What the handler changes is
+	/// in the same frame.
+	public void onResized(Handle<View> handle, Function<void(Handle<View>, Size)> handler) {
+		self.requireValidHandle(handle);
+		self.sizeHandlers.set(handle, handler);
+	}
+	public void onToggled(Handle<View> handle, Function<void(Handle<View>, bool)> handler) {
 		self.requireValidHandle(handle);
 		self.toggleHandlers[handle] = handler;
 	}
-	public void onSelected(u64 handle, Function<void(u64, i64)> handler) {
+	public void onSelected(Handle<View> handle, Function<void(Handle<View>, i64)> handler) {
 		self.requireValidHandle(handle);
 		self.selectHandlers[handle] = handler;
 	}
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
-	public void onScroll(u64 handle, Function<void(u64, f64, f64)> handler) {
+	public void onScroll(Handle<View> handle, Function<void(Handle<View>, f64, f64)> handler) {
 		self.requireValidHandle(handle);
 		self.scrollHandlers[handle] = handler;
 	}
@@ -543,49 +498,96 @@ public class ControlHost {
 		self.clickHandlers.clear();
 		self.doubleClickHandlers.clear();
 		self.textHandlers.clear();
+		self.textEndHandlers.clear();
+		self.dragHandlers.clear();
+		self.sizeHandlers.byNode.clear();
 		self.sliderHandlers.clear();
 		self.toggleHandlers.clear();
 		self.selectHandlers.clear();
 		self.scrollHandlers.clear();
 	}
 
-	/// Reconciles dirty props, runs the 6-pass layout solver at `backingScale`, and emits at most one `batchArrange` transaction.
+	/// Runs the bindings whose states have changed, reconciles dirty props, solves the layout at `backingScale`, and arranges
+	/// what has moved in one batch. Returns how many nodes that were. An error in a binding or a size handler doesn't keep
+	/// the window from its frame: the first one is thrown at the end.
 	public i64 syncFrame(f64 viewportW, f64 viewportH) {
 		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
 			throw InvalidArgumentError("ControlHost viewport dimensions must be finite and non-negative");
 		}
-		if (self.rootNode == 0 || !self.uiTree.isValid(self.rootNode)) {
-			if (self.focusedNode != null) {
-				self.setFocus(null);
+		IError? failed = null;
+		try {
+			self.shown.runChanged();
+		} catch (IError error) {
+			failed = error;
+		}
+		i64 arranged = self.arrangeFrame(viewportW, viewportH);
+		failed = failed || self.failedInFrame;
+		self.failedInFrame = null;
+		if (failed != null) {
+			throw failed;
+		}
+		return arranged;
+	}
+
+	/// Solves the layout, and tells the nodes that have another size now. What they and the bindings change then is solved
+	/// again, so it's in this frame. A handler that never comes to rest goes on in the next one.
+	private i64 solveFrame(f64 viewportW, f64 viewportH) {
+		LayoutFrame fr = self.layoutEngine.frame;
+		i64 changed = 0;
+		for (i64 pass = 0; pass < MOST_LAYOUT_PASSES; pass += 1) {
+			i64 flushed = self.uiTree.reconcile(self.sink);
+			self.reconciledPropCount += flushed;
+			// What an older frame or pass has solved but not arranged, because it failed or is around this one, counts as moved
+			// again.
+			for (i64 i = self.arranged; i < self.toArrange; i += 1) {
+				fr.invalidateSlot(fr.dirtySlotAt(i));
 			}
-			self.capturedNode = null;
+			self.toArrange = 0;
+			changed = self.layoutEngine.solve(self.uiTree, self.rootNode, viewportW, viewportH, self.scaleFactor);
+			self.frames += 1;
+			i64 frame = self.frames;
+			self.arranged = 0;
+			self.toArrange = changed;
+			try {
+				if (!self.sizeHandlers.tell(self.uiTree, fr, changed)) {
+					break;
+				}
+				self.shown.runChanged();
+			} catch (IError error) {
+				self.failedInFrame = self.failedInFrame || error;
+			}
+			// A handler may have synced a newer frame, or removed the window.
+			if (self.frames != frame || !self.uiTree.isValid(self.rootNode)) {
+				changed = 0;
+				break;
+			}
+		}
+		return changed;
+	}
+
+	private i64 arrangeFrame(f64 viewportW, f64 viewportH) {
+		if (!self.uiTree.isValid(self.rootNode)) {
+			if (!self.focusedNode.isNone) {
+				self.setFocus(Handle());
+			}
+			self.capturedNode = Handle();
 			self.sliderActive = false;
 			return 0;
 		}
-		u64? foc = self.focusedNode;
-		if (foc != null && !self.isInteractable(foc)) {
-			self.setFocus(null);
+		Handle<View> foc = self.focusedNode;
+		if (!foc.isNone && !self.isInteractable(foc)) {
+			self.setFocus(Handle());
 		}
-		u64? cap = self.capturedNode;
-		if (cap != null && !self.isInteractable(cap)) {
-			self.capturedNode = null;
+		Handle<View> cap = self.capturedNode;
+		if (!cap.isNone && !self.isInteractable(cap)) {
+			self.capturedNode = Handle();
 		}
 		if (self.sliderActive && !self.isInteractable(self.sliderNode)) {
 			self.sliderActive = false;
 		}
-		i64 flushed = self.uiTree.reconcile(self.sink);
-		self.reconciledPropCount += flushed;
-		// What an older frame has solved but not arranged, because it failed or is around this one, counts as moved again.
+		i64 changed = self.solveFrame(viewportW, viewportH);
 		LayoutFrame fr = self.layoutEngine.frame;
-		for (i64 i = self.arranged; i < self.toArrange; i += 1) {
-			fr.invalidateSlot(fr.dirtySlotAt(i));
-		}
-		self.toArrange = 0;
-		i64 changed = self.layoutEngine.solve(self.uiTree, self.rootNode, viewportW, viewportH, self.scaleFactor);
-		self.frames += 1;
 		i64 frame = self.frames;
-		self.arranged = 0;
-		self.toArrange = changed;
 		self.lastViewportW = viewportW;
 		self.lastViewportH = viewportH;
 		if (changed > 0) {
@@ -611,7 +613,7 @@ public class ControlHost {
 		i64 frame = -1;
 		while (self.frames != frame) {
 			frame = self.frames;
-			u64 h = self.uiTree.handleAtSlot(slot);
+			Handle<View> h = self.uiTree.handleAtSlot(slot);
 			if (self.uiTree.isValid(h)) {
 				var (rx, ry, rw, rh) = fr.rectTupleAtSlot(slot);
 				self.uiBackend.arrangeNode(h, rx, ry, rw, rh);
@@ -619,35 +621,38 @@ public class ControlHost {
 		}
 	}
 
-	public bool setFocus(u64? handle) {
-		if (handle != null && (!self.isInteractable(handle) || !controlIsFocusable(self.uiTree.kindOf(handle)))) {
+	public bool setFocus(Handle<View> handle) {
+		if (!handle.isNone && (!self.isInteractable(handle) || !controlIsFocusable(self.uiTree.kindOf(handle)))) {
 			return false;
 		}
-		u64? prev = self.focusedNode;
-		if (prev != null && self.uiTree.isValid(prev)) {
+		if (self.editedNode != handle && self.endTextEditing() && !handle.isNone && !self.isInteractable(handle)) {
+			return false;
+		}
+		Handle<View> prev = self.focusedNode;
+		if (!prev.isNone && self.uiTree.isValid(prev)) {
 			self.uiTree.setFocused(prev, false);
 		}
 		self.focusedNode = handle;
-		if (handle != null) {
+		if (!handle.isNone) {
 			self.uiTree.setFocused(handle, true);
 		}
 		return true;
 	}
 
-	/// The node painted at place `index` when it can take the focus, or `0`.
-	private u64 focusableAt(LayoutFrame painted, i64 index) {
+	/// The node painted at place `index` when it can take the focus, or none.
+	private Handle<View> focusableAt(LayoutFrame painted, i64 index) {
 		i64 slot = painted.topoSlotAt(index);
-		u64 handle = self.uiTree.handleAtSlot(slot);
-		return handle != 0 && self.isInteractable(handle) && controlIsFocusable(self.uiTree.storage.kinds[slot]) ? handle : 0;
+		Handle<View> handle = self.uiTree.handleAtSlot(slot);
+		return self.isInteractable(handle) && controlIsFocusable(self.uiTree.storage.kinds[slot]) ? handle : Handle();
 	}
 
 	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
-	private u64? moveFocus(i64 step) {
+	private Handle<View> moveFocus(i64 step) {
 		LayoutFrame painted = self.layoutEngine.frame;
 		i64 count = painted.visibleNodeCount;
 		i64 place = step > 0 ? -1 : count;
-		u64? focused = self.focusedNode;
-		for (i64 i = 0; i < count && focused != null; i += 1) {
+		Handle<View> focused = self.focusedNode;
+		for (i64 i = 0; i < count && !focused.isNone; i += 1) {
 			if (self.focusableAt(painted, i) == focused) {
 				place = i;
 				break;
@@ -655,50 +660,50 @@ public class ControlHost {
 		}
 		for (i64 tried = 0; tried < count; tried += 1) {
 			place = (place + step + count) % count;
-			u64 next = self.focusableAt(painted, place);
-			if (next != 0) {
+			Handle<View> next = self.focusableAt(painted, place);
+			if (!next.isNone) {
 				self.setFocus(next);
 				return next;
 			}
 		}
-		self.setFocus(null);
-		return null;
+		self.setFocus(Handle());
+		return Handle();
 	}
 
 	/// Moves the focus to the next node that can take it, or to the first one.
-	public u64? focusNext() {
+	public Handle<View> focusNext() {
 		return self.moveFocus(1);
 	}
 
 	/// Moves the focus to the previous node that can take it, or to the last one.
-	public u64? focusPrev() {
+	public Handle<View> focusPrev() {
 		return self.moveFocus(-1);
 	}
 
-	public u64? hitTest(f64 x, f64 y) {
+	public Handle<View> hitTest(f64 x, f64 y) {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {
-			return null;
+			return Handle();
 		}
 		LayoutFrame fr = self.layoutEngine.frame;
 		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
 			i64 s = fr.topoSlotAt(i);
 			var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
 			if (x >= rx && x < (rx + rw) && y >= ry && y < (ry + rh)) {
-				u64 h = self.uiTree.handleAtSlot(s);
-				if (h != 0 && self.isAttachedAndVisible(h)) {
+				Handle<View> h = self.uiTree.handleAtSlot(s);
+				if (self.isAttachedAndVisible(h)) {
 					return h;
 				}
 			}
 		}
-		return null;
+		return Handle();
 	}
 
 	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A
-	/// button or another control keeps its clicks, and so does a window. `null` when none does.
-	private u64? handledBy(Map<u64, Function<void(u64)>> handlers, u64 target) {
+	/// button or another control keeps its clicks, and so does a window. None when none does.
+	private Handle<View> handledBy(Map<Handle<View>, Function<void(Handle<View>)>> handlers, Handle<View> target) {
 		i64 slot = self.uiTree.slotOf(target) || -1;
 		while (slot >= 0) {
-			u64 node = self.uiTree.handleAtSlot(slot);
+			Handle<View> node = self.uiTree.handleAtSlot(slot);
 			ControlKind kind = self.uiTree.kindOf(node);
 			if (handlers.has(node)) {
 				return node;
@@ -706,7 +711,7 @@ public class ControlHost {
 			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
 			slot = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? -1 : self.uiTree.storage.parentSlots[slot];
 		}
-		return null;
+		return Handle();
 	}
 
 	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
@@ -715,27 +720,28 @@ public class ControlHost {
 		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas;
 	}
 
-	/// The node that a press on `target` is for, or `null` when a click or a double click there does nothing.
-	public u64? pressedBy(u64 target) {
+	/// The node that a press on `target` is for, or none when a click or a double click there does nothing.
+	public Handle<View> pressedBy(Handle<View> target) {
 		if (!self.isInteractable(target)) {
-			return null;
+			return Handle();
 		}
-		return ControlHost.actsAlone(self.uiTree.kindOf(target)) ? target : self.handledBy(self.clickHandlers, target) || self.handledBy(self.doubleClickHandlers, target);
+		Handle<View> taker = ControlHost.actsAlone(self.uiTree.kindOf(target)) ? target : self.handledBy(self.clickHandlers, target);
+		return !taker.isNone ? taker : self.handledBy(self.doubleClickHandlers, target);
 	}
 
 	/// Calls the handler that a click on `target` is for, and returns whether there is one.
-	private bool callClickHandler(Map<u64, Function<void(u64)>> handlers, u64 target) {
-		u64? node = self.handledBy(handlers, target);
-		Function<void(u64)>? handler = node != null ? handlers[node] : null;
-		if (node != null && handler != null && self.quietLevel == 0) {
+	private bool callClickHandler(Map<Handle<View>, Function<void(Handle<View>)>> handlers, Handle<View> target) {
+		Handle<View> node = self.handledBy(handlers, target);
+		Function<void(Handle<View>)>? handler = !node.isNone ? handlers[node] : null;
+		if (!node.isNone && handler != null && self.quietLevel == 0) {
 			handler(node);
 		}
-		return node != null;
+		return !node.isNone;
 	}
 
 	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
 	/// click on a label goes to the card that the label is in. Returns whether something took it.
-	public bool dispatchClick(u64 target) {
+	public bool dispatchClick(Handle<View> target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
@@ -748,7 +754,7 @@ public class ControlHost {
 	}
 
 	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
-	public bool dispatchDoubleClick(u64 target) {
+	public bool dispatchDoubleClick(Handle<View> target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
@@ -757,7 +763,7 @@ public class ControlHost {
 	}
 
 	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
-	public bool dispatchSelect(u64 target, i64 index) {
+	public bool dispatchSelect(Handle<View> target, i64 index) {
 		if (index < 0 || !self.isInteractable(target)) {
 			return false;
 		}
@@ -775,7 +781,7 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64, i64)>? cb = self.selectHandlers[target];
+		Function<void(Handle<View>, i64)>? cb = self.selectHandlers[target];
 		if (cb != null) {
 			cb(target, index);
 		}
@@ -783,14 +789,14 @@ public class ControlHost {
 	}
 
 	/// Dispatches a scroll delta `(deltaX, deltaY)` event to `target`.
-	public bool dispatchScroll(u64 target, f64 deltaX, f64 deltaY) {
+	public bool dispatchScroll(Handle<View> target, f64 deltaX, f64 deltaY) {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64, f64, f64)>? cb = self.scrollHandlers[target];
+		Function<void(Handle<View>, f64, f64)>? cb = self.scrollHandlers[target];
 		if (cb != null) {
 			cb(target, deltaX, deltaY);
 		}
@@ -798,7 +804,7 @@ public class ControlHost {
 	}
 
 	/// Replaces the text of the field `target`, or of any node with a text handler. False when `target` takes no text.
-	public bool dispatchSetText(u64 target, string text) {
+	public bool dispatchSetText(Handle<View> target, string text) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
@@ -806,19 +812,63 @@ public class ControlHost {
 		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && !self.textHandlers.has(target)) {
 			return false;
 		}
-		self.uiTree.setText(target, text);
 		if (self.quietLevel > 0) {
+			self.uiTree.setText(target, text);
 			return true;
 		}
-		Function<void(u64, string)>? cb = self.textHandlers[target];
+		// The change of another field ends first, and its handler can remove this one.
+		if (self.editedNode != target && self.endTextEditing() && !self.isInteractable(target)) {
+			return false;
+		}
+		if (self.editedNode != target) {
+			self.textBefore = self.uiTree.textOf(target);
+		}
+		self.uiTree.setText(target, text);
+		self.editedNode = target;
+		Function<void(Handle<View>, string)>? cb = self.textHandlers[target];
 		if (cb != null) {
 			cb(target, text);
 		}
 		return true;
 	}
 
+	/// Gives the field whose text is being changed its old text again, as Escape does, and returns whether there was one.
+	public bool cancelTextEditing() {
+		return self.endText(false);
+	}
+
+	/// Ends the change of a field's text, if there is one, and returns whether there was.
+	public bool endTextEditing() {
+		return self.endText(true);
+	}
+
+	private bool endText(bool isKept) {
+		Handle<View> field = self.editedNode;
+		self.editedNode = Handle();
+		if (!self.uiTree.isValid(field)) {
+			return false;
+		}
+		if (!isKept) {
+			self.uiTree.setText(field, self.textBefore);
+		}
+		Function<void(Handle<View>, string, bool)>? cb = self.textEndHandlers[field];
+		if (cb != null) {
+			cb(field, self.uiTree.textOf(field), isKept);
+		}
+		return true;
+	}
+
+	/// Sends `target` a drag, and returns whether it takes one.
+	public bool dispatchDrag(Handle<View> target, Drag drag) {
+		Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.dragHandlers[target] : null;
+		if (handler != null && self.quietLevel == 0) {
+			handler(target, drag);
+		}
+		return handler != null;
+	}
+
 	/// Turns the switch `target`, or any node with a toggle handler. False when `target` doesn't turn.
-	public bool dispatchToggle(u64 target) {
+	public bool dispatchToggle(Handle<View> target) {
 		if (!self.isInteractable(target) || self.uiTree.kindOf(target) != ControlKind.Switch && !self.toggleHandlers.has(target)) {
 			return false;
 		}
@@ -827,7 +877,7 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64, bool)>? cb = self.toggleHandlers[target];
+		Function<void(Handle<View>, bool)>? cb = self.toggleHandlers[target];
 		if (cb != null) {
 			cb(target, next);
 		}
@@ -835,11 +885,11 @@ public class ControlHost {
 	}
 
 	/// Whether `target` can be set to a value: a slider, or any node with a slider handler.
-	public bool isSlider(u64 target) {
+	public bool isSlider(Handle<View> target) {
 		return self.isInteractable(target) && (self.uiTree.kindOf(target) == ControlKind.Slider || self.sliderHandlers.has(target));
 	}
 
-	public bool beginSliderGesture(u64 target) {
+	public bool beginSliderGesture(Handle<View> target) {
 		if (!self.isSlider(target)) {
 			return false;
 		}
@@ -851,7 +901,7 @@ public class ControlHost {
 		return true;
 	}
 
-	public bool dispatchSlider(u64 target, f64 value, bool commit) {
+	public bool dispatchSlider(Handle<View> target, f64 value, bool commit) {
 		if (!Math.isFinite(value) || !self.isSlider(target)) {
 			return false;
 		}
@@ -866,9 +916,9 @@ public class ControlHost {
 		if (self.quietLevel > 0) {
 			return true;
 		}
-		Function<void(u64, f64, bool)>? cb = self.sliderHandlers[target];
+		Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
 		if (cb != null) {
-			cb(target, self.sliderCurrentVal, commit);
+			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
 		}
 		return true;
 	}
@@ -878,10 +928,10 @@ public class ControlHost {
 		if (!self.sliderActive) {
 			return;
 		}
-		u64 target = self.sliderNode;
+		Handle<View> target = self.sliderNode;
 		self.sliderActive = false;
 		if (self.capturedNode == target) {
-			self.capturedNode = null;
+			self.capturedNode = Handle();
 		}
 	}
 
@@ -889,7 +939,7 @@ public class ControlHost {
 		if (!self.sliderActive) {
 			return false;
 		}
-		u64 target = self.sliderNode;
+		Handle<View> target = self.sliderNode;
 		f64 initial = self.sliderInitialVal;
 		self.endSliderGesture();
 		if (!self.uiTree.isValid(target)) {
@@ -898,53 +948,15 @@ public class ControlHost {
 		self.uiTree.setValue(target, initial);
 		f64 restored = self.uiTree.valueOf(target);
 		if (self.quietLevel == 0) {
-			Function<void(u64, f64, bool)>? cb = self.sliderHandlers[target];
+			Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
 			if (cb != null) {
-				cb(target, restored, false);
+				cb(target, restored, DragPhase.Cancel);
 			}
 		}
 		return true;
 	}
 
-	/// The colour that `handle` itself paints behind its content, or `null` when what is behind it shows through.
-	private u32? paintedBackground(u64 handle) {
-		u32? own = self.uiTree.backgroundOf(handle);
-		if (own != null) {
-			return own;
-		}
-		ControlKind kind = self.uiTree.kindOf(handle);
-		MaterialKind material = self.uiTree.materialOf(handle);
-		if (kind == ControlKind.Window) {
-			return themeColorRgba(self.activeTheme, Ink.Canvas);
-		} else if (kind == ControlKind.Button) {
-			return themeColorRgba(self.activeTheme, Ink.Accent);
-		} else if (material != MaterialKind.None && controlIsContainer(kind)) {
-			return materialTintRgba(self.activeTheme, material);
-		} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
-			return themeColorRgba(self.activeTheme, Ink.Surface);
-		} else if (kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
-			return themeColorRgba(self.activeTheme, Ink.Elevated);
-		}
-		return null;
-	}
-
-	/// The colour behind the content of `handle`: what it paints itself, over what its ancestors paint.
-	private u32 backgroundBehind(u64 handle) {
-		u32 shown = 0;
-		u64? at = handle;
-		while (at != null && (shown & 0xFF) != 0xFF) {
-			shown = colorOver(shown, self.paintedBackground(at) || 0);
-			at = self.uiTree.parentOf(at);
-		}
-		return colorOver(shown, themeColorRgba(self.activeTheme, Ink.Canvas));
-	}
-
-	private u32 foregroundShown(u64 handle) {
-		bool button = self.uiTree.kindOf(handle) == ControlKind.Button;
-		return self.uiTree.foregroundOf(handle) || themeColorRgba(self.activeTheme, button ? Ink.AccentForeground : Ink.TextPrimary);
-	}
-
-	private i64 visibleChildCountOf(u64 handle) {
+	private i64 visibleChildCountOf(Handle<View> handle) {
 		i64? slotOpt = self.uiTree.slotOf(handle);
 		if (slotOpt == null) {
 			return 0;
@@ -962,13 +974,13 @@ public class ControlHost {
 	}
 
 	/// Projects one node into an immutable `UiInspectNode` snapshot including `parentHandle`, `fontSize`, colors, and `zIndex`.
-	public UiInspectNode? inspectNode(u64 handle) {
+	public UiInspectNode? inspectNode(Handle<View> handle) {
 		if (!self.uiTree.isValid(handle)) {
 			return null;
 		}
 		Rect rect = self.layoutEngine.frame.rectOf(self.uiTree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.uiTree.kindOf(handle);
-		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), self.foregroundShown(handle), self.backgroundBehind(handle), self.uiTree.zIndexOf(handle), self.uiTree.ariaLabelOf(handle), self.uiTree.placeholderOf(handle), self.uiTree.chosenOptionOf(handle));
+		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), foregroundShown(self.uiTree, self.activeTheme.peek(), handle), backgroundBehind(self.uiTree, self.activeTheme.peek(), handle), self.uiTree.zIndexOf(handle), self.uiTree.ariaLabelOf(handle), self.uiTree.placeholderOf(handle), self.uiTree.chosenOptionOf(handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.
@@ -976,7 +988,7 @@ public class ControlHost {
 		LayoutFrame fr = self.layoutEngine.frame;
 		Vector<UiInspectNode> out = Vector<UiInspectNode>(fr.visibleNodeCount);
 		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
-			u64 h = self.uiTree.handleAtSlot(fr.topoSlotAt(i));
+			Handle<View> h = self.uiTree.handleAtSlot(fr.topoSlotAt(i));
 			UiInspectNode? snap = self.inspectNode(h);
 			if (snap != null) {
 				out.push(snap);

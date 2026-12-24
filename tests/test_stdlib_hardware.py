@@ -64,7 +64,8 @@ void main() { Console.print(isPressure(GamepadAxis.LeftX)); }
         self.assertTrue(any("RightTrigger" in d for d in diags), diags)
 
     def test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider(self):
-        lines = _run_prog("""import Library.Hardware.BluetoothTables;
+        lines = _run_prog("""import Library.Core.Collections.Handle;
+import Library.Hardware.BluetoothTables;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 import Library.Hardware.HidTables;
@@ -144,8 +145,8 @@ void main() {
 	// GamepadManager backed by VirtualGamepadProvider with uniform GamepadBackendKey injection
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
 	GamepadManager mgr = GamepadManager(provider);
-	i32 p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
-	i32 p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
+	Handle<GamepadDevice> p1 = provider.connectDevice("DualSense Virtual", 0x054C, 0x0CE6, GamepadBackend.Evdev);
+	Handle<GamepadDevice> p2 = provider.connectDevice("Apple Controller", 0x045E, 0x0B12, GamepadBackend.AppleGC);
 	GamepadDevice? d1 = mgr.device(p1);
 	Console.print(mgr.deviceCount == 2 && d1 != null && d1.isConnected && d1.controllerKind == KnownControllerKind.DualSense);
 	Console.print(provider.injectBackendButton(p1, GamepadBackendKey.Code(0x130), true) && provider.injectBackendAxis(p1, GamepadBackendKey.Code(0x00), f32(0.6)));
@@ -154,21 +155,26 @@ void main() {
 	GamepadState? s2 = mgr.state(p2);
 	bool copyStateOk = false;
 	if (d1 != null) {
-		GamepadState snap = d1.copyState();
+		GamepadState snap = d1.state;
 		bool snapMatches = snap.isPressed(GamepadButton.A) && Math.absFloat(f64(snap.leftX) - 0.6) < 1e-5;
 		snap.setButton(GamepadButton.A, false);
 		snap[GamepadAxis.LeftX] = f32(0.0);
-		GamepadState snap2 = d1.copyState();
+		GamepadState snap2 = d1.state;
 		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.absFloat(f64(snap2.leftX) - 0.6) < 1e-5;
 	}
 	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
 	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && mgr.disconnect(p2) && mgr.deviceCount == 1);
+	// The handle of a disconnected pad finds nothing, also when another pad has its place in the table.
+	Handle<GamepadDevice> p3 = provider.connectDevice("Third");
+	Vector<Handle<GamepadDevice>> ids = mgr.connectedIds();
+	Console.print(mgr.device(p2) == null && mgr.state(p2) == null && !mgr.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
 }
 """)
-        self.assertEqual(lines, ["true"] * 32)
+        self.assertEqual(lines, ["true"] * 33)
 
     def test_hid_report_descriptor_parser_and_transport_device(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Hardware.Hid;
 import Library.Hardware.HidTables;
 import Library.Hardware.PacketHeaders;
@@ -176,31 +182,31 @@ import Library.Hardware.PacketHeaders;
 void main() {
 	// Real USB HID 1.11 mouse report descriptor (50B)
 	string mouseHex = "05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0";
-	MemoryRange<u8> mouseDesc = Bytes.hexDecode(mouseHex);
+	MemoryRange<u8> mouseDesc = Hex.decode(mouseHex);
 	HidParsedDescriptor mp = HidReportDescriptorParser.parse(mouseDesc);
-	Console.print(mp.fieldCount == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
-	Console.print(mp.fieldAt(0).usagePage == 0x09 && mp.fieldAt(0).isVariable && !mp.fieldAt(0).isConstant);
-	Console.print(mp.fieldAt(1).isConstant && mp.fieldAt(1).totalBits == u64(5));
-	Console.print(mp.fieldAt(2).logicalMin == -127 && mp.fieldAt(2).logicalMax == 127 && mp.fieldAt(2).isRelative);
+	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalInputBits == u64(24));
+	Console.print(mp.fields[0].usagePage == 0x09 && mp.fields[0].isVariable && !mp.fields[0].isConstant);
+	Console.print(mp.fields[1].isConstant && mp.fields[1].totalBits == u64(5));
+	Console.print(mp.fields[2].logicalMin == -127 && mp.fields[2].logicalMax == 127 && mp.fields[2].isRelative);
 
 	// Gamepad descriptor with Report ID, Push/Pop, 16 buttons + 2 axes + Output rumble
 	string padHex = "05010905A1018501A405091901291015002501750195108102B409300931150026FF00750895028102750895029102C0";
-	HidParsedDescriptor gp = HidReportDescriptorParser.parse(Bytes.hexDecode(padHex));
-	Console.print(gp.fieldCount == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
+	HidParsedDescriptor gp = HidReportDescriptorParser.parse(Hex.decode(padHex));
+	Console.print(gp.fields.length == 3 && gp.totalInputBits == u64(32) && gp.totalOutputBits == u64(16));
 
 	// Overflow-free u64 totalBits on max u32 field
 	HidReportField huge = HidReportField(HidReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0, 0);
 	Console.print(huge.totalBits == u64(12000000000));
 
 	// Rejections: truncated, unclosed, unmatched, reserved, depth, empty, and unpaired UsageMax/UsageMin
-	bool errTrunc = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("050109")); } catch (FormatError e) { errTrunc = true; }
-	bool errUnclosed = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("05010902A101")); } catch (FormatError e) { errUnclosed = true; }
-	bool errUnmatched = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("C0")); } catch (FormatError e) { errUnmatched = true; }
-	bool errReserved = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("0C")); } catch (FormatError e) { errReserved = true; }
-	bool errDepth = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("A101A100A100C0C0C0"), 2); } catch (FormatError e) { errDepth = true; }
+	bool errTrunc = false; try { HidReportDescriptorParser.parse(Hex.decode("050109")); } catch (FormatError e) { errTrunc = true; }
+	bool errUnclosed = false; try { HidReportDescriptorParser.parse(Hex.decode("05010902A101")); } catch (FormatError e) { errUnclosed = true; }
+	bool errUnmatched = false; try { HidReportDescriptorParser.parse(Hex.decode("C0")); } catch (FormatError e) { errUnmatched = true; }
+	bool errReserved = false; try { HidReportDescriptorParser.parse(Hex.decode("0C")); } catch (FormatError e) { errReserved = true; }
+	bool errDepth = false; try { HidReportDescriptorParser.parse(Hex.decode("A101A100A100C0C0C0"), 2); } catch (FormatError e) { errDepth = true; }
 	bool errEmpty = false; try { HidReportDescriptorParser.parse(MemoryRange.allocate<u8>(0)); } catch (FormatError e) { errEmpty = true; }
-	bool errUnpairedMax = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("05092903750195038102")); } catch (FormatError e) { errUnpairedMax = true; }
-	bool errUnpairedMin = false; try { HidReportDescriptorParser.parse(Bytes.hexDecode("05091901750195038102")); } catch (FormatError e) { errUnpairedMin = true; }
+	bool errUnpairedMax = false; try { HidReportDescriptorParser.parse(Hex.decode("05092903750195038102")); } catch (FormatError e) { errUnpairedMax = true; }
+	bool errUnpairedMin = false; try { HidReportDescriptorParser.parse(Hex.decode("05091901750195038102")); } catch (FormatError e) { errUnpairedMin = true; }
 	Console.print(errTrunc && errUnclosed && errUnmatched && errReserved && errDepth && errEmpty && errUnpairedMax && errUnpairedMin);
 
 	// HidDevice @closes lifecycle over VirtualHidTransport (test injection & capture live on VirtualHidTransport only)
@@ -210,20 +216,20 @@ void main() {
 	HidDevice dev = HidDevice.open(info, tr);
 	try {
 		Console.print(!dev.isClosed);
-		tr.injectInputReport(Bytes.hexDecode("0105FB"));
-		tr.injectInputReport(Bytes.hexDecode("0206FC"));
+		tr.injectInputReport(Hex.decode("0105FB"));
+		tr.injectInputReport(Hex.decode("0206FC"));
 		MemoryRange<u8>? r1 = dev.readReport();
 		MemoryRange<u8>? r2 = dev.readReport();
 		Console.print(r1 != null && r1[0] == 1 && r2 != null && r2[0] == 2 && dev.readReport() == null);
-		Console.print(dev.writeReport(Bytes.hexDecode("02FF")) == 2 && dev.writtenReportCount == 1 && tr.sentReportCount == 1 && Bytes.hexEncode(tr.sentReportAt(0), true) == "02FF");
-		dev.sendFeatureReport(5, Bytes.hexDecode("CAFE"));
+		Console.print(dev.writeReport(Hex.decode("02FF")) == 2 && dev.writtenReportCount == 1 && tr.sentReportCount == 1 && Hex.encode(tr.sentReportAt(0), true) == "02FF");
+		dev.sendFeatureReport(5, Hex.decode("CAFE"));
 		MemoryRange<u8>? feat1 = dev.getFeatureReport(5);
 		if (feat1 != null) {
 			feat1[0] = 0x00;
 		}
 		MemoryRange<u8>? feat2 = dev.getFeatureReport(5);
-		Console.print(feat2 != null && Bytes.hexEncode(feat2, true) == "CAFE");
-		MemoryRange<u8> frame = HidDevice.encodeReportFrame(1, HidReportKind.Input, Bytes.hexDecode("AABBCC"));
+		Console.print(feat2 != null && Hex.encode(feat2, true) == "CAFE");
+		MemoryRange<u8> frame = HidDevice.encodeReportFrame(1, HidReportKind.Input, Hex.decode("AABBCC"));
 		HidReportHeader hdr = HidReportHeader.decode(frame, 0);
 		Console.print(hdr.reportId == 1 && hdr.reportType == 1 && hdr.payloadLength == 3 && frame.length == 7);
 	} finally {
@@ -234,10 +240,10 @@ void main() {
 	bool hidClosedOk = true;
 	try { tr.readDescriptor(); hidClosedOk = false; } catch (StateError e) {}
 	try { tr.readReport(); hidClosedOk = false; } catch (StateError e) {}
-	try { tr.writeReport(Bytes.hexDecode("01")); hidClosedOk = false; } catch (StateError e) {}
-	try { tr.sendFeatureReport(1, Bytes.hexDecode("01")); hidClosedOk = false; } catch (StateError e) {}
+	try { tr.writeReport(Hex.decode("01")); hidClosedOk = false; } catch (StateError e) {}
+	try { tr.sendFeatureReport(1, Hex.decode("01")); hidClosedOk = false; } catch (StateError e) {}
 	try { tr.getFeatureReport(1); hidClosedOk = false; } catch (StateError e) {}
-	try { tr.injectInputReport(Bytes.hexDecode("01")); hidClosedOk = false; } catch (StateError e) {}
+	try { tr.injectInputReport(Hex.decode("01")); hidClosedOk = false; } catch (StateError e) {}
 
 	// Throwing path still closes cleanly via try/finally
 	bool caughtEmptyWrite = false;
@@ -257,7 +263,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 14)
 
     def test_usb_descriptors_and_ble_adv_tlv_over_transports(self):
-        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+        lines = _run_prog("""import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Hardware.Bluetooth;
 import Library.Hardware.BluetoothTables;
 import Library.Hardware.PacketHeaders;
@@ -271,18 +278,18 @@ void main() {
 	UsbDeviceInfo devInfo = UsbDeviceInfo.fromDescriptor(UsbDescriptorParser.parseDeviceDescriptor(devBytes), 1, 4, UsbSpeed.High, "Sony", "DualSense");
 	Console.print(devBytes.length == 18 && devInfo.vendorId == 0x054C && devInfo.speed == UsbSpeed.High);
 
-	ByteBuffer cfgBuf = ByteBuffer(41);
+	ByteWriter cfgBuf = ByteWriter(41);
 	cfgBuf.writeBytes(UsbConfigDescriptor(9, 2, 41, 1, 1, 0, 0xA0, 250).encode());
 	cfgBuf.writeBytes(UsbInterfaceDescriptor(9, 4, 0, 0, 2, 0x03, 0, 0, 0).encode());
-	cfgBuf.writeBytes(Bytes.hexDecode("092111010001223200"));
+	cfgBuf.writeBytes(Hex.decode("092111010001223200"));
 	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x81, 0x03, 64, 4).encode());
 	cfgBuf.writeBytes(UsbEndpointDescriptor(7, 5, 0x02, 0x02, 512, 0).encode());
 	UsbConfigurationInfo tree = UsbDescriptorParser.parseConfigurationTree(cfgBuf.toMemoryRange());
-	Console.print(tree.maxPowerMa == 500 && tree.supportsRemoteWakeup && !tree.isSelfPowered && tree.interfaceCount == 1);
-	UsbInterfaceInfo iface0 = tree.interfaceAt(0);
-	Console.print(iface0.classKind == UsbClassCode.Hid && iface0.endpointCount == 2);
-	Console.print(iface0.endpointAt(0).direction == UsbDirection.In && iface0.endpointAt(0).transferType == UsbTransferType.Interrupt);
-	Console.print(iface0.endpointAt(1).direction == UsbDirection.Out && iface0.endpointAt(1).transferType == UsbTransferType.Bulk && iface0.endpointAt(1).maxPacketSize == 512);
+	Console.print(tree.maxPowerMa == 500 && tree.supportsRemoteWakeup && !tree.isSelfPowered && tree.interfaces.length == 1);
+	UsbInterfaceInfo iface0 = tree.interfaces[0];
+	Console.print(iface0.classKind == UsbClassCode.Hid && iface0.endpoints.length == 2);
+	Console.print(iface0.endpoints[0].direction == UsbDirection.In && iface0.endpoints[0].transferType == UsbTransferType.Interrupt);
+	Console.print(iface0.endpoints[1].direction == UsbDirection.Out && iface0.endpoints[1].transferType == UsbTransferType.Bulk && iface0.endpoints[1].maxPacketSize == 512);
 
 	// UsbDevice over VirtualUsbTransport: configurationCount/copyConfigurations, null on empty IN, babble error
 	Vector<UsbConfigurationInfo> cfgs = [tree];
@@ -298,12 +305,12 @@ void main() {
 
 		udev.claimInterface(0);
 		bool badEnqueueOut = false;
-		try { usbTr.enqueueBulkIn(0x02, Bytes.fromString("BAD")); } catch (InvalidArgumentError e) { badEnqueueOut = true; }
-		usbTr.enqueueBulkIn(0x81, Bytes.fromString("TOOLONG"));
+		try { usbTr.enqueueBulkIn(0x02, "BAD".toBytes()); } catch (InvalidArgumentError e) { badEnqueueOut = true; }
+		usbTr.enqueueBulkIn(0x81, "TOOLONG".toBytes());
 		bool babbleCaught = false;
 		try { udev.bulkTransferIn(0x81, 4); } catch (StateError e) { babbleCaught = true; }
 		MemoryRange<u8>? fullPkt = udev.bulkTransferIn(0x81, 16);
-		Console.print(badEnqueueOut && babbleCaught && fullPkt != null && Bytes.toString(fullPkt) == "TOOLONG" && udev.bulkTransferOut(0x02, Bytes.fromString("OK")) == 2 && udev.writtenTransferCount == 1 && usbTr.sentOutCount == 1);
+		Console.print(badEnqueueOut && babbleCaught && fullPkt != null && string.fromBytes(fullPkt) == "TOOLONG" && udev.bulkTransferOut(0x02, "OK".toBytes()) == 2 && udev.writtenTransferCount == 1 && usbTr.sentOutCount == 1);
 	} finally {
 		udev.close();
 	}
@@ -312,12 +319,12 @@ void main() {
 	try { usbTr.claimInterface(0); usbClosedOk = false; } catch (StateError e) {}
 	try { usbTr.releaseInterface(0); usbClosedOk = false; } catch (StateError e) {}
 	try { usbTr.bulkTransferIn(0x81, 16); usbClosedOk = false; } catch (StateError e) {}
-	try { usbTr.bulkTransferOut(0x02, Bytes.fromString("NO")); usbClosedOk = false; } catch (StateError e) {}
-	try { usbTr.enqueueBulkIn(0x81, Bytes.fromString("NO")); usbClosedOk = false; } catch (StateError e) {}
+	try { usbTr.bulkTransferOut(0x02, "NO".toBytes()); usbClosedOk = false; } catch (StateError e) {}
+	try { usbTr.enqueueBulkIn(0x81, "NO".toBytes()); usbClosedOk = false; } catch (StateError e) {}
 
 	// BLE Address & UUID encapsulation, InvalidArgumentError on wrong byte length, operator== + IHashable
 	bool badAddrLen = false;
-	try { BleAddress.fromBytes(Bytes.hexDecode("AABB")); } catch (InvalidArgumentError e) { badAddrLen = true; }
+	try { BleAddress.fromBytes(Hex.decode("AABB")); } catch (InvalidArgumentError e) { badAddrLen = true; }
 	BleAddress mac1 = BleAddress.parse("aa:bb:cc:dd:ee:ff", BleAddressType.Random);
 	BleAddress mac2 = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Random);
 	BleAddress mac3 = BleAddress.parse("11:22:33:44:55:66", BleAddressType.Random);
@@ -334,26 +341,26 @@ void main() {
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection
 	Vector<BleAdStructure> ads = [
-		BleAdStructure(u8(BleAdType.Flags), Bytes.hexDecode("06")),
-		BleAdStructure(u8(BleAdType.CompleteUuids16), Bytes.hexDecode("12180F18")),
-		BleAdStructure(u8(BleAdType.CompleteLocalName), Bytes.fromString("BtrPad")),
-		BleAdStructure(u8(BleAdType.TxPowerLevel), Bytes.hexDecode("FC")),
-		BleAdStructure(u8(BleAdType.ManufacturerData), Bytes.hexDecode("4C00BEEF"))
+		BleAdStructure(u8(BleAdType.Flags), Hex.decode("06")),
+		BleAdStructure(u8(BleAdType.CompleteUuids16), Hex.decode("12180F18")),
+		BleAdStructure(u8(BleAdType.CompleteLocalName), "BtrPad".toBytes()),
+		BleAdStructure(u8(BleAdType.TxPowerLevel), Hex.decode("FC")),
+		BleAdStructure(u8(BleAdType.ManufacturerData), Hex.decode("4C00BEEF"))
 	];
 	MemoryRange<u8> adBytes = BleAdvPacket.encodeAdStructures(ads);
 	BleAdvPacket adv = BleAdvPacket.parseAdPayload(adBytes);
-	Console.print(adv.flags == 0x06 && adv.localName == "BtrPad" && adv.hasTxPower && adv.txPowerLevel == -4);
-	Console.print(adv.serviceUuidCount == 2 && adv.manufacturerId == 0x004C && Bytes.hexEncode(adv.copyManufacturerData(), true) == "BEEF");
+	Console.print(adv.flags == 0x06 && adv.localName == "BtrPad" && adv.txPowerLevel == i8(-4));
+	Console.print(adv.serviceUuids.length == 2 && adv.manufacturerId == 0x004C && Hex.encode(adv.manufacturerData || MemoryRange.allocate<u8>(0), true) == "BEEF");
 
 	bool bleNegLen = false; try { BleAdvPacket.parseAdPayload(adBytes, 0, -5); } catch (FormatError e) { bleNegLen = true; }
-	bool bleTruncTlv = false; try { BleAdvPacket.parseAdPayload(Bytes.hexDecode("05094142")); } catch (FormatError e) { bleTruncTlv = true; }
-	bool bleOddUuid = false; try { BleAdvPacket.parseAdPayload(Bytes.hexDecode("04031218FF")); } catch (FormatError e) { bleOddUuid = true; }
-	bool bleTruncPdu = false; try { BleAdvPacket.parsePdu(Bytes.hexDecode("0008AABB")); } catch (FormatError e) { bleTruncPdu = true; }
+	bool bleTruncTlv = false; try { BleAdvPacket.parseAdPayload(Hex.decode("05094142")); } catch (FormatError e) { bleTruncTlv = true; }
+	bool bleOddUuid = false; try { BleAdvPacket.parseAdPayload(Hex.decode("04031218FF")); } catch (FormatError e) { bleOddUuid = true; }
+	bool bleTruncPdu = false; try { BleAdvPacket.parsePdu(Hex.decode("0008AABB")); } catch (FormatError e) { bleTruncPdu = true; }
 	Console.print(bleNegLen && bleTruncTlv && bleOddUuid && bleTruncPdu);
 
-	ByteBuffer pduBuf = ByteBuffer(2 + 6 + adBytes.length);
+	ByteWriter pduBuf = ByteWriter(2 + 6 + adBytes.length);
 	pduBuf.writeBytes(BleAdvHeader(0x40, u8(6 + adBytes.length)).encode());
-	pduBuf.writeBytes(Bytes.hexDecode("FFEEDDCCBBAA"));
+	pduBuf.writeBytes(Hex.decode("FFEEDDCCBBAA"));
 	pduBuf.writeBytes(adBytes);
 	BleAdvPacket pduPkt = BleAdvPacket.parsePdu(pduBuf.toMemoryRange());
 	BleAddress? pduAddr = pduPkt.advertiserAddress;
@@ -362,7 +369,7 @@ void main() {
 	// BleDevice @closes over VirtualBleTransport + GATT properties + throwing path cleanup
 	VirtualBleTransport bleTr = VirtualBleTransport();
 	BleUuid battUuid = BleUuid.fromShort16(0x2A19);
-	BleCharacteristic ch = BleCharacteristic(battUuid, u8(BleCharProperty.Read) | u8(BleCharProperty.Write), 12, Bytes.hexDecode("64"));
+	BleCharacteristic ch = BleCharacteristic(battUuid, u8(BleCharProperty.Read) | u8(BleCharProperty.Write), 12, Hex.decode("64"));
 	bool notifyRej = false;
 	try { ch.notifying = true; } catch (StateError e) { notifyRej = true; }
 	BleCharacteristic notifyCh = BleCharacteristic(battUuid, u8(BleCharProperty.Read) | u8(BleCharProperty.Notify), 13);
@@ -372,15 +379,15 @@ void main() {
 	BleDevice bdev = BleDevice.connect(mac1, "BtrPad", bleTr, -48);
 	try {
 		Console.print(notifyPropOk && bdev.isConnected && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
-		bdev.writeCharacteristic(battUuid, Bytes.hexDecode("50"));
-		Console.print(Bytes.hexEncode(bdev.readCharacteristic(battUuid), true) == "50");
+		bdev.writeCharacteristic(battUuid, Hex.decode("50"));
+		Console.print(Hex.encode(bdev.readCharacteristic(battUuid), true) == "50");
 	} finally {
 		bdev.close();
 	}
 	bool bleClosedOk = true;
 	try { bleTr.characteristic(battUuid); bleClosedOk = false; } catch (StateError e) {}
 	try { bleTr.readCharacteristic(battUuid); bleClosedOk = false; } catch (StateError e) {}
-	try { bleTr.writeCharacteristic(battUuid, Bytes.hexDecode("01")); bleClosedOk = false; } catch (StateError e) {}
+	try { bleTr.writeCharacteristic(battUuid, Hex.decode("01")); bleClosedOk = false; } catch (StateError e) {}
 	try { bleTr.registerCharacteristic(ch); bleClosedOk = false; } catch (StateError e) {}
 
 	// Throwing-path cleanup on UsbDevice and BleDevice

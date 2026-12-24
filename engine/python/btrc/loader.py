@@ -106,7 +106,6 @@ class Language(Spelling):
         self.lists: set[str] = set()  # the symbols that start a list of what follows their first part
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = self.target = None  # parser, lowering, and code generator caches
-        self.pruned_targets = False
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
@@ -125,6 +124,7 @@ class Language(Spelling):
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
+        self.produced_kinds: frozenset[str] = frozenset()  # those of them whose features only declare @effect
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
         self.mutating_feat: Feature | None = None  # @mutating member wrapper feature, if any
@@ -135,6 +135,7 @@ class Language(Spelling):
         self.closure_category = ""  # category of the callable type accepting effect qualifiers
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
+        self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
         self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter
@@ -305,8 +306,11 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     symbols |= language.lists
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
+    named = {f.kind for f in language.features  # those that have a feature with an annotation of the program
+             if any(p.takes == "Annotation" and not p.has("declares") for p in f.parameters)}
     language.effect_kinds = frozenset({f.kind for f in language.features} - {VALUE, TYPE, language.top} - {
-        f.kind for f in language.features if not (f.effects or f.forbids)})
+        f.kind for f in language.features if not (f.effects or f.forbids or f.kind in named)})
+    language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:

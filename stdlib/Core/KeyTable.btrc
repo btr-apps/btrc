@@ -1,6 +1,7 @@
 //! KeyTable: what `Map` and `Set` share, keys in insertion order and the hash table that finds them.
 
 import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Math;
@@ -88,7 +89,7 @@ abstract class KeyTable<K : IEquatable> {
 
 	/// Spreads a hash over all bits, of which a slot has the upper half and a tag the upper 7.
 	@noThrow @inline private static u64 mix(u64 hash) {
-		return (hash ^ (hash >> 32)) * 0x9E3779B97F4A7C15;
+		return (hash ^ (hash >> 32)) * HASH_GOLDEN;
 	}
 
 	/// The hash of a key, spread over all bits. It is a method of its own, because an error is looked for after a call.
@@ -194,7 +195,7 @@ abstract class KeyTable<K : IEquatable> {
 	/// Adds a key that `find` didn't find, for which there is room, and returns its index.
 	@noThrow @inline i64 insert(i64 slot, u64 hash, K key) {
 		i64 index = self.keyStorage.count;
-		Memory.initialize(self.keyStorage.start, index, key);
+		Memory.put(self.keyStorage, self.keyStorage.start, index, key);
 		self.keyStorage.count = index + 1;
 		self.changes += 1;
 		if (self.mask == 0) {

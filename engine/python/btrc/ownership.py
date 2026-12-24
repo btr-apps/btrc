@@ -280,6 +280,41 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def place_owner(writer, place) -> str:
+    """The object that a place is in, in the target's code. Whoever can reach it can reach what is stored in the place.
+    Empty for a variable, which only its own thread can reach, and for a static field, which has no references."""
+    while isinstance(place, Core):
+        named = {each.takes: value for each, value in zip(place.feature.parameters, place.values)}
+        inner = named.get("value", next((each for each in place.values if isinstance(each, Local)), None))
+        if inner is None:
+            return ""
+        if "value" in named and writer.types[inner.type].heap:
+            return writer.emit(inner)[0] if isinstance(inner, Core) else writer.local(inner)
+        place = inner
+    return (beside(writer, "inside") if place.by_ref else
+            writer.raw_local(place) if place in writer.boxed_active else "")
+
+
+def beside(writer, name: str) -> str:
+    """One of the names that the target has for the object that a changed struct is in."""
+    emit = writer.target.emits[writer.target.language.mutating_feat.name][-1]
+    return emit.named[name].fill(lambda slot: writer.helper(slot.named))
+
+
+def owner_slot(writer, core: Core, slot: Slot) -> str:
+    """What an assignment, a method that changes a struct in place, or a call of one says of the object that the place
+    is in. Nothing for a struct without references."""
+    if core.feature.assigns:
+        return place_owner(writer, core.values[core.feature.assigns[0][0]])
+    declares = "Function" in core.feature.declares
+    place = next(value for each, value in zip(core.feature.parameters, core.values) if each.has("self")
+                 ) if declares else core.values[layout._mut_recv_idx(core)]
+    if not releases.counted(writer.types, place.type):
+        return ""
+    return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
+                             else place_owner(writer, place) or beside(writer, "nobody"))
+
+
 def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
     """Whether an operand reads something that other code can change, or calls a function."""
     def part(node: Core) -> bool:
@@ -295,30 +330,47 @@ def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
                for node in every(core))
 
 
-def indexes(place: Core) -> list[tuple[Parameter, Core]]:
-    """The operands that a place is found with, after the object or the variable that it is in."""
-    given = operands(place)
-    return indexes(given[0][1]) + given[1:] if given else []
+def named_twice(types: Types, core: Core, owner: Core) -> bool:
+    """Whether a node names the object that it writes to a second time, to share what it stores with whoever can reach
+    that object, and finding the object runs code."""
+    return any(releases.counted(types, core.values[place].type) and owner is not core.values[place]
+               for place in releases.changed(core)) and not releases.simple(types, owner)
+
+
+def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
+    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
+    address or reads a part of it, or the operand is a cell."""
+    return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
+            or value is layout.projected(types, core))
+
+
+def values(types: Types, core: Core) -> list[tuple[Parameter, Core]]:
+    """The operands of a node that can go in a variable before the rest of it, in the order that they run in. Each is a
+    value that nobody writes through its place: a number, a structure or an array that is only read, or a reference,
+    which finds the same object from anywhere. An operand that is used in its place is none, and has instead what that
+    place is found with: the object that it is in, and the indexes."""
+    return [each for parameter, value in in_order(core) for each in (
+        values(types, value) if in_place(types, core, parameter, value) else [(parameter, value)])]
 
 
 def first(writer, core: Core) -> tuple[str, Core] | None:
-    """What a node has to find before the rest of it, with a name for the variable that it goes in: the object that it
-    writes to, and each operand that the code in another one can change. Those run in the order that they are written
-    in, while C chooses an order of its own, and a call that can throw is written before its statement."""
-    feature, changed, itself = core.feature, layout._mut_recv_idx(core), layout.is_mutating(core)
+    """What a node has to find before the rest of it, with a name for the variable that it goes in: each of its values
+    that the code in another one can change, and the object that a method changes a structure in. Those run in the order
+    that they are written in, while C chooses an order of its own, and a call that can throw is written before its
+    statement."""
+    feature, types, itself = core.feature, writer.types, layout.is_mutating(core)
 
-    def runs(code) -> bool:
-        return any(runs_other_code(writer.types, node) for node in every(code))
+    def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
+        return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
-    if changed is not None and (itself or feature.setter_for is not None):
-        places = [releases.owner(writer.types, core, changed)]
-    else:
-        places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
-    kept = next((each for each in places if each and each[1] not in writer.held), None)
-    if kept is not None and (runs(core if itself else core.values[1:]) or sum(  # or two calls would each keep it
-            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1):
+    changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
+    owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
+        releases.owner(types, core, place, False) for place, _ in feature.assigns]
+    kept = next((each for each in owners if each and each[1] not in writer.held), None)
+    if kept is not None and (itself and runs(core) or named_twice(types, core, kept[1]) or sum(
+            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1):  # each would keep it
         return kept
-    written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
+    written = values(types, core)
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
@@ -326,14 +378,14 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(writer.types, [each for _, each in written], every, variable) if any(ran) else ()
-    reads = [any(ran) and changeable(writer.types, each, mutated) for _, each in written]
+    mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
+    reads = [any(ran) and changeable(types, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
         found.pop()  # it goes before the statement by itself
     for parameter, each in written:
-        if each in found and each not in writer.held and not (itself and each is core.values[changed]):
+        if each in found and each not in writer.held:
             if parameter.takes == "Variable":
                 core.values[feature.parameters.index(parameter)] = each
             return parameter.name, each
@@ -421,20 +473,25 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     writer.skip_weak, writer.in_weak = saved_skip, True
     val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
     writer.in_weak = saved_weak
-    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text)
+    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text,
+                     owner=place_owner(writer, left_core) or beside(writer, "nobody"))
 
 
 def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: str, visible: dict,
                 named: bool, own: bool, native: bool, priv_rc: list, full_fn, qual_fn) -> dict:
     """Builds a qualified type shape dictionary for `stages.shape`."""
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
+    consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
+    if not own:  # who can't see a private field
+        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"] if name in consts and access != "private"}
+        fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
             **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
                if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
-            **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),
+            **({"consts": consts} if consts else {}), **({"fixed": fixed} if fixed else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
@@ -454,7 +511,7 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
         **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "constraints",
-                                         "param_ranges", "proven", "effects", "forbids")},
+                                         "param_ranges", "proven", "effects", "forbids", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),

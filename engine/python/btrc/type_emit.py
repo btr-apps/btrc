@@ -88,8 +88,9 @@ class TypeWriter:
             return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
         return {"value": value, "n": number}.get(slot.name, symbol)
 
-    def type_helper(self, name: str | None, type_name: str, number: str = "") -> str:
-        """Fills a helper that is written for a type, or one of the type's own named templates."""
+    def type_helper(self, name: str | None, type_name: str, number: str = "", offset: int = 0) -> str:
+        """Fills a helper that is written for a type, or one of the type's own named templates. `number` is the place of
+        a value in the one that it is in, or its name, and `offset` how many bytes come before it."""
         if name not in self.target.type_helpers:
             return self.type(type_name, name)
         found = self.types[type_name]
@@ -100,8 +101,13 @@ class TypeWriter:
             if slot.name == HELPER:
                 return self.helper(slot.named)
             if slot.name == emit.param:
-                return self.type(type_name, slot.named)
-            return number
+                return self.type_helper(slot.named, type_name)
+            if slot.name == "fields":
+                return slot.separator.join(self.type_helper(slot.named, *each) for each in layout.packed(
+                    self.types, type_name))
+            if slot.name == "count":
+                return str(layout.length(self.types, type_name))
+            return {"size": str(layout.size_of(self.types, type_name)), "offset": str(offset)}.get(slot.name, number)
 
         for section, needed in emit.needs:
             self.needs[section, needed.fill(fill)] = None

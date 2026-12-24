@@ -1,0 +1,194 @@
+//! SmoothParam: a value that moves to its target from sample to sample, so that a turned knob doesn't click.
+//!
+//! A value that follows a drawn line is a `Curve` of `Library.Core.Math`, with sample numbers as x: `fill` writes a block of it.
+//! ```btrc
+//! import Library.Audio.DSP.SmoothParam;
+//!
+//! void main() {
+//! 	SmoothParam gain = SmoothParam(0.0, 5.0, 48000.0, SmoothingMode.Linear);
+//! 	gain.targetValue = 1.0;
+//! 	f32 last = 0.0;
+//! 	for (i64 i = 0; i < 300; i += 1) {
+//! 		last = gain.nextSample();
+//! 	}
+//! 	Console.print(last == 1.0); // => true
+//! }
+//! ```
+
+import Library.Audio.DSP.AudioMath;
+
+/// Interpolation law used by `SmoothParam`.
+public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
+
+/// Sample-accurate `@dsp` parameter smoother (one-pole exponential or exact linear ramp in `f64` internal precision, 64B cache-line aligned).
+@align(64) public struct SmoothParam {
+	f64 current;
+	f64 target;
+	f64 stepDelta;
+	f64 expCoeff;
+	f64 sampleRate;
+	i64 remainingSteps;
+	i64 rampLength;
+	f32 timeMs;
+	SmoothingMode mode;
+
+	/// Creates a smoother initialized at `initialValue` with smoothing time `smoothMs` at dynamic `sampleRate`.
+	public SmoothParam(f32 initialValue, f32 smoothMs, f64 sampleRate, SmoothingMode mode = SmoothingMode.Exponential) {
+		requireValidSampleRate(sampleRate, "SmoothParam");
+		f64 init = Math.isFinite(f64(initialValue)) ? f64(initialValue) : 0.0;
+		self.current = init;
+		self.target = init;
+		self.stepDelta = 0.0;
+		self.expCoeff = 1.0;
+		self.remainingSteps = 0;
+		self.rampLength = 1;
+		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		self.sampleRate = sampleRate;
+		self.mode = mode;
+		self.recomputeCoeff();
+	}
+
+	/// Current smoothed output value.
+	@inline @dsp public f32 currentValue { get => f32(self.current); }
+
+	/// Destination target value (`@inline @dsp` read; assigning starts a ramp from the current value and ignores non-finite inputs, `@dsp`).
+	@get @inline @dsp public f32 targetValue() {
+		return f32(self.target);
+	}
+
+	@set @dsp public void targetValue(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return;
+		}
+		f64 tgt = f64(value);
+		self.target = tgt;
+		if (self.timeMs <= 0.0 || self.current == tgt) {
+			self.current = tgt;
+			self.stepDelta = 0.0;
+			self.remainingSteps = 0;
+			return;
+		}
+		switch (self.mode) {
+			case SmoothingMode.Exponential:
+				self.remainingSteps = 0;
+				self.stepDelta = 0.0;
+			case SmoothingMode.Linear:
+				f64 step = (tgt - self.current) / f64(self.rampLength);
+				if (!Math.isFinite(step)) {
+					self.current = tgt;
+					self.stepDelta = 0.0;
+					self.remainingSteps = 0;
+				} else {
+					self.remainingSteps = self.rampLength;
+					self.stepDelta = step;
+				}
+		}
+	}
+
+	/// Whether the smoother is still moving toward `targetValue`.
+	@inline @dsp public bool isSmoothing { get => self.current != self.target; }
+
+	/// Updates smoothing time and sample rate without allocating (ignores non-finite/non-positive `sampleRate`).
+	/// Snaps immediately when `smoothMs <= 0.0` and recomputes active `Linear` ramp steps cleanly.
+	@mut @dsp public void setTimeMs(f32 smoothMs, f64 sampleRate) {
+		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		if (Math.isFinite(sampleRate) && sampleRate >= AUDIO_MIN_SAMPLE_RATE && sampleRate <= AUDIO_MAX_SAMPLE_RATE) {
+			self.sampleRate = sampleRate;
+		}
+		self.recomputeCoeff();
+		if (self.current == self.target) {
+			self.remainingSteps = 0;
+			self.stepDelta = 0.0;
+			return;
+		}
+		if (self.timeMs <= 0.0) {
+			self.current = self.target;
+			self.remainingSteps = 0;
+			self.stepDelta = 0.0;
+			return;
+		}
+		if (self.mode == SmoothingMode.Linear) {
+			f64 step = (self.target - self.current) / f64(self.rampLength);
+			if (!Math.isFinite(step)) {
+				self.current = self.target;
+				self.remainingSteps = 0;
+				self.stepDelta = 0.0;
+			} else {
+				self.remainingSteps = self.rampLength;
+				self.stepDelta = step;
+			}
+		}
+	}
+
+	/// Immediately snaps both current and target values to `value` (ignores non-finite inputs).
+	@mut @inline @dsp public void reset(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return;
+		}
+		f64 v = f64(value);
+		self.current = v;
+		self.target = v;
+		self.stepDelta = 0.0;
+		self.remainingSteps = 0;
+	}
+
+	/// Advances one sample and returns the smoothed value (`@dsp`, zero allocations).
+	@mut @inline @dsp public f32 nextSample() {
+		if (self.current == self.target) {
+			return f32(self.current);
+		}
+		switch (self.mode) {
+			case SmoothingMode.Exponential:
+				f64 diff = self.target - self.current;
+				f64 snapTol = Math.max(1.0e-7, Math.absFloat(self.target) * 1.0e-8);
+				if (!Math.isFinite(diff) || Math.absFloat(diff) <= snapTol) {
+					self.current = self.target;
+				} else {
+					f64 next = self.current + self.expCoeff * diff;
+					self.current = Math.isFinite(next) ? next : self.target;
+				}
+			case SmoothingMode.Linear:
+				if (self.remainingSteps <= 1) {
+					self.current = self.target;
+					self.remainingSteps = 0;
+					self.stepDelta = 0.0;
+				} else {
+					f64 next = self.current + self.stepDelta;
+					self.current = Math.isFinite(next) ? next : self.target;
+					self.remainingSteps -= 1;
+				}
+		}
+		return f32(self.current);
+	}
+
+	/// Renders `frames` smoothed samples into `out[0..frames-1]` (`@dsp`, zero allocations).
+	@mut @dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
+		i64 n = frames < out.length ? frames : out.length;
+		if (n <= 0) {
+			return;
+		}
+		for (i64 i = 0; i < n; i += 1) {
+			f32 v = self.nextSample();
+			if (i < out.length) {
+				out[i] = v;
+			}
+		}
+	}
+
+	@mut @dsp private void recomputeCoeff() {
+		if (self.timeMs <= 0.0 || !Math.isFinite(f64(self.timeMs)) || !Math.isFinite(self.sampleRate)) {
+			self.expCoeff = 1.0;
+			self.rampLength = 1;
+			return;
+		}
+		f64 tauSamples = Math.clamp((f64(self.timeMs) * 0.001) * self.sampleRate, 0.0, 1.0e9);
+		if (tauSamples < 1.0) {
+			self.expCoeff = 1.0;
+			self.rampLength = 1;
+		} else {
+			self.expCoeff = 1.0 - Math.exp(-1.0 / tauSamples);
+			i64 steps = i64(Math.round(tauSamples));
+			self.rampLength = steps < 1 ? 1 : steps;
+		}
+	}
+}

@@ -1,7 +1,7 @@
 //! PngDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
-import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
-import Library.Image.{ColorProfile, ColorTables, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelTables, PngChunks, PngRows};
+import Library.Core.Bytes.{Bytes, CRC32};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelFormat, PngChunks, PngRows};
 
 /// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
 const i64 DEFLATE_MAX_RATIO = 1032;
@@ -34,6 +34,10 @@ struct PngPass {
 		return size <= start ? 0 : ((size - start + step - 1) / step);
 	}
 }
+
+/// The passes of an interlaced image: Adam7's, from every 64th pixel to every second row.
+const PngPass[7] PNG_PASSES = [PngPass(0, 0, 8, 8), PngPass(4, 0, 8, 8), PngPass(0, 4, 4, 8), PngPass(2, 0, 4, 4), PngPass(0, 2, 2, 4), PngPass(1, 0, 2, 2), PngPass(0, 1, 1, 2)];
+const PngPass PNG_WHOLE = PngPass(0, 0, 1, 1);
 
 /// One PNG being read. `readHeader` reads up to the image data, and `decode` all of the image.
 class PngDecoder {
@@ -89,7 +93,7 @@ class PngDecoder {
 		i64 start = self.pos + 8;
 		CRC32 crc = CRC32(false);
 		crc.update(self.bytes.slice(self.pos + 4, 4 + length));
-		bool isRight = crc.finish() == CodecOps.readU32BE(self.bytes, start + length);
+		bool isRight = crc.finish() == Bytes.readU32BE(self.bytes, start + length);
 		self.pos = start + length + 4;
 		return (self.bytes.slice(start, length), isRight);
 	}
@@ -237,7 +241,7 @@ class PngDecoder {
 	/// Whether there is an end chunk anywhere from the reader's position on.
 	private bool isEndAhead() {
 		for (i64 at = self.pos; at <= self.bytes.length - PNG_CHUNK_BYTES; at += 1) {
-			if (self.bytes[at + 4] == 'I' && CodecOps.readU32BE(self.bytes, at) == 0 && CodecOps.readU32BE(self.bytes, at + 4) == u32(PngChunkType.IEND) && CodecOps.readU32BE(self.bytes, at + 8) == PNG_END_SUM) {
+			if (self.bytes[at + 4] == 'I' && Bytes.readU32BE(self.bytes, at) == 0 && Bytes.readU32BE(self.bytes, at + 4) == u32(PngChunkType.IEND) && Bytes.readU32BE(self.bytes, at + 8) == PNG_END_SUM) {
 				return true;
 			}
 		}
@@ -348,17 +352,14 @@ class PngDecoder {
 			// For a PNG this has always been an error of the file.
 			throw FormatError(error.message());
 		}
-		Vector<PngPass> passes = [PngPass(0, 0, 1, 1)];
-		if (self.isInterlaced) {
-			passes = [PngPass(0, 0, 8, 8), PngPass(4, 0, 8, 8), PngPass(0, 4, 4, 8), PngPass(2, 0, 4, 4), PngPass(0, 2, 2, 4), PngPass(1, 0, 2, 2), PngPass(0, 1, 1, 2)];
-		}
 		i64 total = 0;
-		for pass in passes {
+		for (i64 n = 0; n < self.passCount; n += 1) {
+			PngPass pass = self.passAt(n);
 			total += pass.rowsOf(self.width, self.height) * (self.rowBytes(pass.columnsOf(self.width)) + 1);
 		}
 		PngRows source = self.openRows(total);
 		Image image = Image.allocate(self.width, self.height, self.format, ColorSpace.SRGB, maxBytes);
-		self.readPasses(source, passes, image);
+		self.readPasses(source, image);
 		if (self.isCut) {
 			self.known.noteAround("PNG: the file ends without an end chunk (IEND)");
 		}
@@ -368,16 +369,22 @@ class PngDecoder {
 		return colors == null ? image : image.tagged(colors);
 	}
 
+	private i64 passCount { get => self.isInterlaced ? 7 : 1; }
+
+	private PngPass passAt(i64 n) {
+		return self.isInterlaced ? PNG_PASSES[n] : PNG_WHOLE;
+	}
+
 	/// Reads the pixels of all passes, or those before the place where the data ends or is damaged, and notes what is known about
 	/// the rows of the image.
-	private void readPasses(PngRows source, Vector<PngPass> passes, Image image) {
+	private void readPasses(PngRows source, Image image) {
 		MemoryRange<u8> two = MemoryRange.allocate<u8>(self.isStoredAsShown ? 0 : (self.rowBytes(self.width) * 2));
 		// The first row of the image that needs data without a right checksum, and the first that lacks any.
 		i64 unconfirmed = self.height;
 		i64 missing = self.height;
 		i64 shownEnd = self.height;
-		for (i64 n = 0; n < passes.length && missing == self.height; n += 1) {
-			PngPass pass = passes[n];
+		for (i64 n = 0; n < self.passCount && missing == self.height; n += 1) {
+			PngPass pass = self.passAt(n);
 			i64 rows = pass.rowsOf(self.width, self.height);
 			for (i64 row = 0; row < rows; row += 1) {
 				try {
@@ -385,8 +392,8 @@ class PngDecoder {
 				} catch (FormatError error) {
 					self.known.noteDamage(self.isCut ? "PNG: its data ends before the image does" : error.message());
 					missing = pass.y + row * pass.stepY;
-					for (i64 later = n + 1; later < passes.length; later += 1) {
-						missing = passes[later].rowsOf(self.width, self.height) > 0 ? Math.min(missing, passes[later].y) : missing;
+					for (i64 later = n + 1; later < self.passCount; later += 1) {
+						missing = self.passAt(later).rowsOf(self.width, self.height) > 0 ? Math.min(missing, self.passAt(later).y) : missing;
 					}
 					shownEnd = n > 0 ? self.height : Math.min(row * pass.stepY, self.height);
 					if (self.isInterlaced) {
@@ -419,7 +426,7 @@ class PngDecoder {
 
 	/// Whether a row of the image has the same bytes as in the file.
 	private bool isStoredAsShown { get {
-		return !self.isInterlaced && self.depth == 8 && self.colorType != PngColorType.Indexed && self.channels == pixelFormatBytesPerPixel(self.format);
+		return !self.isInterlaced && self.depth == 8 && self.colorType != PngColorType.Indexed && self.channels == self.format.bytesPerPixel;
 	} }
 
 	/// Reads the row `row` of a pass into the image. `two` has room for it and the one above it, or none if `isStoredAsShown`.
@@ -439,7 +446,7 @@ class PngDecoder {
 	/// `row` rows of that one. Each missing pixel gets the color of the nearest one to the left and above that is there: rows with
 	/// some pixels are widened, and those with none are the same as the one above.
 	private void fillMissing(i64 first, i64 row, i64 end, Image image) {
-		i64 size = pixelFormatBytesPerPixel(image.format);
+		i64 size = image.format.bytesPerPixel;
 		i64 stride = image.strideBytes;
 		MemoryRange<u8> pixels = image.bytes;
 		// The passes before `first` have a pixel in every `acrossStep`th column of every `downStep`th row. The odd ones add the
@@ -473,7 +480,7 @@ class PngDecoder {
 			return i32(row[index]);
 		}
 		if (self.depth == 16) {
-			return i32(CodecOps.readU16BE(row, index * 2));
+			return i32(Bytes.readU16BE(row, index * 2));
 		}
 		i64 bit = index * self.depth;
 		return i32(row[bit / 8] >> u8(8 - self.depth - bit % 8)) & ((1 << i32(self.depth)) - 1);
@@ -482,7 +489,7 @@ class PngDecoder {
 	/// Writes a row of a pass into the image's row `y`.
 	private void putRow(MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
 		MemoryRange<u8> out = image.bytes;
-		i64 bpp = pixelFormatBytesPerPixel(image.format);
+		i64 bpp = image.format.bytesPerPixel;
 		i64 to = (y * self.width + pass.x) * bpp;
 		i64 channels = self.channels;
 		bool isColor = self.colorType == PngColorType.RGB || self.colorType == PngColorType.RGBA;
@@ -493,7 +500,7 @@ class PngDecoder {
 		Vector<i32> clear = [];
 		if (!self.transparency.isEmpty && self.colorType != PngColorType.Indexed) {
 			for (i64 c = 0; c < channels; c += 1) {
-				clear.push(i32(CodecOps.readU16BE(self.transparency, c * 2)) & largest);
+				clear.push(i32(Bytes.readU16BE(self.transparency, c * 2)) & largest);
 			}
 		}
 		for (i64 i = 0; i < columns; i += 1) {
@@ -520,10 +527,10 @@ class PngDecoder {
 				a *= scale;
 			}
 			if (bpp == 8) {
-				CodecOps.writeU16LE(out, to, u16(r));
-				CodecOps.writeU16LE(out, to + 2, u16(g));
-				CodecOps.writeU16LE(out, to + 4, u16(b));
-				CodecOps.writeU16LE(out, to + 6, u16(a));
+				Bytes.writeU16LE(out, to, u16(r));
+				Bytes.writeU16LE(out, to + 2, u16(g));
+				Bytes.writeU16LE(out, to + 4, u16(b));
+				Bytes.writeU16LE(out, to + 6, u16(a));
 			} else {
 				out[to] = u8(r);
 				if (bpp >= 3) {

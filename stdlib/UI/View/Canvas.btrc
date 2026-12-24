@@ -1,0 +1,108 @@
+//! Canvas: what an app draws itself. A canvas keeps a list of shapes, and the backend draws them, on the GPU where it can.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+
+/// What a shape is.
+public enum ShapeKind : u8 { Box = 0, Outline = 1, Line = 2, Text = 3, Picture = 4, Wave = 5 }
+
+/// One shape of a canvas, in points from the view's top left corner.
+public struct Shape {
+	public ShapeKind kind;
+	public Ink ink;
+	public Font font;
+	/// The top left corner, or where a line starts.
+	public Point from;
+	/// The bottom right corner, or where a line ends.
+	public Point to;
+	/// How round the corners are.
+	public f64 radius;
+	/// How wide a line or an outline is.
+	public f64 width;
+	/// The place of its text, picture or wave in the canvas's list of those.
+	public i64 content;
+
+	@realtime Shape(ShapeKind kind, Ink ink, Point from, Point to, f64 radius = 0.0, f64 width = 0.0, Font font = Font.Body, i64 content = -1) {
+		self.kind = kind;
+		self.ink = ink;
+		self.font = font;
+		self.from = from;
+		self.to = to;
+		self.radius = radius;
+		self.width = width;
+		self.content = content;
+	}
+}
+
+/// Draws for a view that `UI.canvas` made. A later shape is over an earlier one.
+///
+/// The lists keep their memory, so painting as many shapes as the last time allocates nothing.
+public class Canvas {
+	/// The shapes in the order in which they are drawn. For a backend.
+	public const Vector<Shape> shapes;
+	/// The texts of the shapes. For a backend.
+	public const Vector<string> texts;
+	/// The pictures of the shapes. For a backend.
+	public const Vector<RgbaFrame> pictures;
+	/// The samples of the shapes. For a backend.
+	public const Vector<MemoryRange<f32>> waves;
+	State<Size> size;
+
+	Canvas() {
+		self.shapes = [];
+		self.texts = [];
+		self.pictures = [];
+		self.waves = [];
+		self.size = State(Size());
+	}
+
+	/// The view's area. A canvas that reads it is painted again when the view gets another size.
+	public Rect bounds { get {
+		Size now = self.size.value;
+		return Rect(0.0, 0.0, now.width, now.height);
+	} }
+
+	/// Takes all shapes away.
+	void clear() {
+		self.shapes.clear();
+		self.texts.clear();
+		self.pictures.clear();
+		self.waves.clear();
+	}
+
+	/// Fills `area`.
+	public void fill(Rect area, Ink ink, f64 radius = 0.0) {
+		self.shapes.push(Shape(ShapeKind.Box, ink, area.origin, Point(area.right, area.bottom), radius));
+	}
+
+	/// Draws the outline of `area`, inside of it.
+	public void outline(Rect area, Ink ink, f64 width = 1.0, f64 radius = 0.0) {
+		self.shapes.push(Shape(ShapeKind.Outline, ink, area.origin, Point(area.right, area.bottom), radius, width));
+	}
+
+	/// Draws a straight line.
+	public void line(Point from, Point to, Ink ink, f64 width = 1.0) {
+		self.shapes.push(Shape(ShapeKind.Line, ink, from, to, 0.0, width));
+	}
+
+	/// Writes `text` on one line in `area`, from its left edge on. What doesn't fit is cut off.
+	public void text(string text, Rect area, Ink ink = Ink.TextPrimary, Font font = Font.Body) {
+		self.texts.push(text);
+		self.shapes.push(Shape(ShapeKind.Text, ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1));
+	}
+
+	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes.
+	public void picture(RgbaFrame picture, Rect area) {
+		self.pictures.push(picture);
+		self.shapes.push(Shape(ShapeKind.Picture, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), content = self.pictures.length - 1));
+	}
+
+	/// Draws `peaks` over the width of `area`: a line up and down from its middle for each, where 1 is as high as `area`.
+	/// The canvas reads them when it is drawn, so they have to stay until the next painting.
+	public void wave(MemoryRange<f32> peaks, Rect area, Ink ink) {
+		self.waves.push(peaks);
+		self.shapes.push(Shape(ShapeKind.Wave, ink, area.origin, Point(area.right, area.bottom), content = self.waves.length - 1));
+	}
+}

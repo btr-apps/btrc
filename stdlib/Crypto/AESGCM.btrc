@@ -3,7 +3,7 @@
 //! AES runs as logic on single bits (`AESBlocks`) and GHASH as integer multiplications (`GHASH`), so neither reads memory at an address
 //! that depends on a key or a text.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.AESBlocks;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -14,9 +14,9 @@ const i64 AESGCM_NONCE_BYTES = 12;
 const i64 AESGCM_MAX_PLAINTEXT_BYTES = 68719476704;
 
 /// Pre-expanded AES-128 or AES-256 key with the powers of the GHASH subkey `H = AES_K(0^128)`.
-public class AESGCMKey {
-	AESRoundKeys round;
-	GHASHKey hash;
+public struct AESGCMKey {
+	const AESRoundKeys round;
+	const GHASHKey hash;
 
 	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key.
 	public AESGCMKey(MemoryRange<u8> key) {
@@ -66,38 +66,49 @@ public class AESGCMScratch {
 			throw InvalidKeyError("AES-GCM nonce must not be empty");
 		}
 		if (nonce.length == AESGCM_NONCE_BYTES) {
-			self.blocks.start(CodecOps.readU64BE(nonce, 0), CodecOps.readU32BE(nonce, 8));
+			self.blocks.start(Bytes.readU64BE(nonce, 0), Bytes.readU32BE(nonce, 8));
 			self.counter = 1;
 			return;
 		}
 		self.hash.reset();
-		self.hash.updateRange(key.hash, nonce, 0, nonce.length);
+		self.hash.update(key.hash, nonce);
 		self.hash.updateBlock(key.hash, 0, u64(nonce.length) << 3);
 		var (high, low) = self.hash.value();
 		self.blocks.start(high, u32(low >> 32));
 		self.counter = u32(low & 0xFFFFFFFF);
 	}
 
-	/// Encrypts or decrypts `length` bytes of `text` from `at` on in place.
-	void xorRange(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length) {
-		self.blocks.xorRange(key.round, text, at, length, self.counter + 1);
+	/// Encrypts or decrypts `text` in place.
+	void xor(AESGCMKey key, MemoryRange<u8> text) {
+		self.blocks.xor(key.round, text, self.counter + 1);
 	}
 
-	/// The tag of `length` encrypted bytes of `text` from `at` on, and of `aad`, as two words with the first byte the highest.
-	(u64, u64) tag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
+	/// The tag of the encrypted `text` and of `aad`, as two words with the first byte the highest.
+	private (u64, u64) tag(AESGCMKey key, MemoryRange<u8> text, MemoryRange<u8> aad) {
 		self.hash.reset();
-		self.hash.updateRange(key.hash, aad, 0, aad.length);
-		self.hash.updateRange(key.hash, text, at, length);
-		self.hash.updateBlock(key.hash, u64(aad.length) << 3, u64(length) << 3);
+		self.hash.update(key.hash, aad);
+		self.hash.update(key.hash, text);
+		self.hash.updateBlock(key.hash, u64(aad.length) << 3, u64(text.length) << 3);
 		var (high, low) = self.hash.value();
 		var (first, second) = self.blocks.block(key.round, self.counter);
 		return (high ^ Bits.bswap64(first), low ^ Bits.bswap64(second));
 	}
 
-	/// Checks the tag that follows `length` encrypted bytes of `text` from `at` on, and wipes this workspace if it is wrong.
-	bool verifyTag(AESGCMKey key, MemoryRange<u8> text, i64 at, i64 length, MemoryRange<u8> aad) {
-		var (high, low) = self.tag(key, text, at, length, aad);
-		u64 difference = (high ^ CodecOps.readU64BE(text, at + length)) | (low ^ CodecOps.readU64BE(text, at + length + 8));
+	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. The cipher has to have started.
+	void seal(AESGCMKey key, MemoryRange<u8> buffer, MemoryRange<u8> aad) {
+		i64 length = buffer.length - AESGCM_TAG_BYTES;
+		MemoryRange<u8> text = buffer.sliceTo(length);
+		self.xor(key, text);
+		var (high, low) = self.tag(key, text, aad);
+		Bytes.writeU64BE(buffer, length, high);
+		Bytes.writeU64BE(buffer, length + 8, low);
+	}
+
+	/// Checks the tag in the last 16 bytes of `sealed`, and wipes this workspace if it is wrong.
+	bool verifyTag(AESGCMKey key, MemoryRange<u8> sealed, MemoryRange<u8> aad) {
+		i64 length = sealed.length - AESGCM_TAG_BYTES;
+		var (high, low) = self.tag(key, sealed.sliceTo(length), aad);
+		u64 difference = (high ^ Bytes.readU64BE(sealed, length)) | (low ^ Bytes.readU64BE(sealed, length + 8));
 		bool ok = ConstantTime.isZeroU64(difference) == 1;
 		if (!ok) {
 			self.wipe();
@@ -108,67 +119,68 @@ public class AESGCMScratch {
 
 /// AES-GCM authenticated encryption (NIST SP 800-38D) with a 16-byte tag.
 public class AESGCM {
-	/// Encrypts `length` bytes of `buffer` from `at` on in place, and writes the 16-byte tag behind them. Allocates nothing.
-	public static void sealInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, i64 at, i64 length, MemoryRange<u8> aad, AESGCMScratch scratch) {
-		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("AES-GCM plaintext exceeds NIST SP 800-38D 32-bit counter limit");
-		}
-		if (at < 0 || length < 0 || buffer.length - AESGCM_TAG_BYTES < length || at > buffer.length - AESGCM_TAG_BYTES - length) {
-			throw InvalidArgumentError("AES-GCM output buffer smaller than plaintext + 16-byte tag");
-		}
-		scratch.start(key, nonce);
-		scratch.xorRange(key, buffer, at, length);
-		var (high, low) = scratch.tag(key, buffer, at, length, aad);
-		CodecOps.writeU64BE(buffer, at + length, high);
-		CodecOps.writeU64BE(buffer, at + length + 8, low);
-	}
-
-	/// Verifies the tag behind `length` encrypted bytes of `buffer` from `at` on, and only then decrypts them in place. Allocates nothing.
-	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
-	public static void openInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, i64 at, i64 length, MemoryRange<u8> aad, AESGCMScratch scratch) {
-		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
-			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
-		}
-		if (at < 0 || length < 0 || buffer.length - AESGCM_TAG_BYTES < length || at > buffer.length - AESGCM_TAG_BYTES - length) {
-			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
-		}
-		scratch.start(key, nonce);
-		if (!scratch.verifyTag(key, buffer, at, length, aad)) {
-			throw AuthenticationError("AES-GCM tag verification failed");
-		}
-		scratch.xorRange(key, buffer, at, length);
-	}
-
-	/// Zero-allocation AES-GCM encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
-	public static void sealIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
-		if (out.length - AESGCM_TAG_BYTES < plaintext.length) {
-			throw InvalidArgumentError("AES-GCM output buffer smaller than plaintext + 16-byte tag");
-		}
-		scratch.start(key, nonce);
-		out.copyRange(0, plaintext, 0, plaintext.length);
-		AESGCM.sealInPlace(key, nonce, out, 0, plaintext.length, aad, scratch);
-	}
-
-	/// Zero-allocation AES-GCM tag verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
-	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
-	public static void openIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
-		i64 length = ciphertextAndTag.length - AESGCM_TAG_BYTES;
+	/// How many bytes of text `sealed` has in front of its tag.
+	private static i64 textLength(MemoryRange<u8> sealed) {
+		i64 length = sealed.length - AESGCM_TAG_BYTES;
 		if (length < 0) {
 			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
 		}
 		if (length > AESGCM_MAX_PLAINTEXT_BYTES) {
 			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
 		}
+		return length;
+	}
+
+	private static void requireRoom(i64 textLength, i64 room) {
+		if (textLength > AESGCM_MAX_PLAINTEXT_BYTES) {
+			throw InvalidArgumentError("AES-GCM plaintext exceeds NIST SP 800-38D 32-bit counter limit");
+		}
+		if (room - AESGCM_TAG_BYTES < textLength) {
+			throw InvalidArgumentError("AES-GCM output buffer smaller than plaintext + 16-byte tag");
+		}
+	}
+
+	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. Allocates nothing.
+	public static void sealInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, MemoryRange<u8> aad, AESGCMScratch scratch) {
+		AESGCM.requireRoom(Math.max(buffer.length - AESGCM_TAG_BYTES, 0), buffer.length);
+		scratch.start(key, nonce);
+		scratch.seal(key, buffer, aad);
+	}
+
+	/// Verifies the tag in the last 16 bytes of `buffer`, and only then decrypts what is before it, in place. Allocates nothing.
+	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
+	public static void openInPlace(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> buffer, MemoryRange<u8> aad, AESGCMScratch scratch) {
+		i64 length = AESGCM.textLength(buffer);
+		scratch.start(key, nonce);
+		if (!scratch.verifyTag(key, buffer, aad)) {
+			throw AuthenticationError("AES-GCM tag verification failed");
+		}
+		scratch.xor(key, buffer.sliceTo(length));
+	}
+
+	/// Zero-allocation AES-GCM encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
+	public static void sealIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+		AESGCM.requireRoom(plaintext.length, out.length);
+		scratch.start(key, nonce);
+		out.copyFrom(plaintext);
+		scratch.seal(key, out.sliceTo(plaintext.length + AESGCM_TAG_BYTES), aad);
+	}
+
+	/// Zero-allocation AES-GCM tag verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
+	/// A wrong tag throws `AuthenticationError` and leaves zeros in `out`.
+	public static void openIntoWithScratch(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out, AESGCMScratch scratch) {
+		i64 length = AESGCM.textLength(ciphertextAndTag);
 		if (out.length < length) {
 			throw InvalidArgumentError("AES-GCM plaintext output buffer too small");
 		}
+		MemoryRange<u8> text = out.sliceTo(length);
 		scratch.start(key, nonce);
-		if (!scratch.verifyTag(key, ciphertextAndTag, 0, length, aad)) {
-			ConstantTime.wipe(out.slice(0, length));
+		if (!scratch.verifyTag(key, ciphertextAndTag, aad)) {
+			ConstantTime.wipe(text);
 			throw AuthenticationError("AES-GCM tag verification failed");
 		}
-		out.copyRange(0, ciphertextAndTag, 0, length);
-		scratch.xorRange(key, out, 0, length);
+		text.copyFrom(ciphertextAndTag);
+		scratch.xor(key, text);
 	}
 
 	/// Encrypts `plaintext` with `aad` using pre-expanded `key`, returning `ciphertext || 16-byte tag`.

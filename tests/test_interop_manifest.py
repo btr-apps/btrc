@@ -33,15 +33,21 @@ class OnSystems(Interop):
 
     def test_what_does_not_fit_together_is_an_error(self):
         for message, manifest in (
-                ("'App.Raw' has 'on.windows', but it isn't bound for that system",
+                ("btrc.toml:8:1: error E0144: 'native.bindings.on.windows' isn't one of its keys, which are " + HOST,
                  f'os = ["{HOST}"]\nsymbols = []\n[native.bindings.on.windows]\nsymbols = ["everywhere"]\n'),
-                ("'App.Raw' has 'on.beos', but it isn't bound for that system",
+                ("btrc.toml:7:1: error E0144: 'native.bindings.on.beos' isn't one of its keys, which are macos, ",
                  'symbols = []\n[native.bindings.on.beos]\nsymbols = ["everywhere"]\n'),
                 (f"'App.Raw' has 'everywhere' in 'symbols' and again in 'on.{OTHER}'",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
-                (f"'App.Raw' has 'module' in 'on.{OTHER}': an entry has one for all its systems",
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
-                ("unknown binding field 'symbol'", f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.conventions' isn't one of its keys, which are ",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nconventions = "posix"\n'),
+                # A text takes the place of the entry's own, so it isn't there twice.
+                ("App.Raw: cannot locate conventions file 'away.btrd'",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.symbol' isn't one of its keys, which are ",
+                 f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
             with self.subTest(message=message):
                 self.refuses(message, manifest, self.HEADER)
 
@@ -209,6 +215,95 @@ class RecordsOfObjectiveC(Interop):
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
 
 
+class Resources(Interop):
+    """`[native.bindings.resources]` says which class holds a library's objects, and which function ends one."""
+
+    HEADER = (
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n"
+        "typedef struct lib_db { int32_t number; int32_t count; } lib_db;\ntypedef struct lib_row lib_row;\n"
+        "typedef struct lib_db lib_file;\ntypedef enum { LIB_OK, LIB_FULL } lib_result;\ntypedef uint32_t lib_port;\n"
+        "static inline lib_db *lib_open(int32_t number) {\n    lib_db *db = number ? malloc(sizeof *db) : NULL;\n"
+        "    if (db) *db = (lib_db){ number, 1 };\n    return db;\n}\n"
+        "static inline lib_file *lib_file_open(int32_t number) { return lib_open(number); }\n"
+        "static inline lib_db *lib_retain(lib_db *db) { db->count++; return db; }\n"
+        "static inline void lib_release(lib_db *db) {\n"
+        '    printf("release %d, %d left\\n", (int)db->number, (int)--db->count);\n    fflush(stdout);\n}\n'
+        'static inline void lib_close(lib_db *db) { printf("close %d\\n", (int)db->number); fflush(stdout); free(db); }\n'
+        "static inline lib_row *lib_first(lib_db *db) { return (lib_row *)db; }\n"
+        "static inline int32_t lib_number(const lib_db *db) { return db->number; }\n"
+        "static inline int32_t lib_row_number(const lib_row *row) { return ((const lib_db *)row)->number; }\n"
+        "static inline lib_result lib_fill(int32_t count) { return count > 2 ? LIB_FULL : LIB_OK; }\n"
+        "static inline lib_result lib_state(void) { return LIB_FULL; }\n"
+        "static inline lib_port lib_connect(void) { return 9; }\n"
+        'static inline void lib_leave(lib_port port) { printf("leave %u\\n", (unsigned)port); fflush(stdout); }\n')
+
+    @staticmethod
+    def entry(symbols: str, tables: str) -> str:
+        listed = ", ".join(f'"{name}"' for name in symbols.split())
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nheader = ["box.h"]\n'
+                f"symbols = [{listed}]\n{tables}")
+
+    def runs(self, lines: list[str], symbols: str, tables: str, program: str) -> None:
+        self.prints(lines, self.entry(symbols, tables), self.HEADER, f"import App.Lib;\n\nvoid main() {{\n{program}}}\n")
+
+    def test_an_object_ends_with_its_owner(self):
+        self.runs(["4", "4", "close 4"], "lib_open lib_number lib_first lib_row_number", (
+            '[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
+            'Row = { types = ["lib_row"], ownership = "borrowed" }\n'), (
+            "\tDatabase database = lib_open(4);\n\tConsole.print(lib_number(database));\n"
+            "\tConsole.print(lib_row_number(lib_first(database)));\n"))
+
+    def test_without_types_a_class_has_the_name_of_its_type(self):
+        self.runs(["true", "close 5"], "lib_open", (
+            '[native.bindings.resources]\nlib_db = { release = "lib_close", nullable = true }\n'),
+            "\tlib_db? none = lib_open(0);\n\tConsole.print(none == null);\n\tlib_db? database = lib_open(5);\n")
+
+    def test_a_counted_object_is_retained_for_each_owner(self):
+        self.runs(["6", "release 6, 1 left", "release 6, 0 left"], "lib_open lib_first", (
+            '[native.bindings.resources]\nDatabase = { types = ["lib_db", "lib_row"], retain = "lib_retain", '
+            'release = "lib_release" }\n[native.bindings.overrides.lib_first]\nresult = "borrowed"\n'), (
+            "\tDatabase database = lib_open(6);\n\tDatabase? again = lib_first(database);\n\tConsole.print(6);\n"))
+
+    def test_an_object_can_be_a_number(self):
+        self.runs(["leave 9"], "lib_connect", (
+            '[native.bindings.resources]\nPort = { types = ["lib_port"], release = "lib_leave" }\n'),
+            "\tPort port = lib_connect();\n")
+
+    def test_a_result_that_is_an_error_throws(self):
+        self.runs(["full", "1"], "lib_fill lib_state", (
+            'errors = { lib_result = "nonZero" }\ninfallible = ["lib_state"]\n'), (
+            "\tlib_fill(1);\n\ttry {\n\t\tlib_fill(3);\n\t} catch (PlatformError error) {\n"
+            '\t\tConsole.print("full");\n\t}\n\tConsole.print(lib_state());\n'))
+
+    def test_what_does_not_fit_together_is_an_error(self):
+        for message, line in (
+                ("resource 'Database' has unknown field 'close'", 'Database = { close = "lib_close" }'),
+                ("resource 'Database' has an invalid 'types'", 'Database = { types = "lib_db" }'),
+                ("resource 'Database' has unknown ownership", 'Database = { types = ["lib_db"], ownership = "shared" }'),
+                ("resource 'Database': 'release' ends the one owner",
+                 'Database = { types = ["lib_db"], retain = "lib_retain" }'),
+                ("resource 'Database' needs 'release'", 'Database = { types = ["lib_db"] }'),
+                ("no header of the binding declares 'lib_database'",
+                 'Database = { types = ["lib_database"], release = "lib_close" }'),
+                ("resource 'Database' has pointers and numbers",
+                 'Database = { types = ["lib_db", "lib_port"], ownership = "borrowed" }')):
+            with self.subTest(message=message):
+                self.refuses(message, self.entry("lib_open", f"[native.bindings.resources]\n{line}\n"), self.HEADER)
+
+    @live_macos
+    def test_a_class_can_hold_objects_of_core_foundation_and_of_objective_c(self):
+        self.prints(["true", "true"], (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Lists"\n'
+            'sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", '
+            '"Foundation/NSString.h", "Foundation/NSError.h"]\n'
+            'symbols = ["NSString.stringWithContentsOfFile:encoding:error:", "CFCopyDescription"]\n'
+            '[native.bindings.resources]\nAny = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }\n'), "", (
+            "import App.Lists;\n\nvoid main() {\n\tfor (i64 i = 0; i < 2; i += 1) {\n"
+            '\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error("/no such file", 4);\n'
+            "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
+            "\t\t\tAny described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+
+
 class Statements(unittest.TestCase):
     """What `btrc-build bind` writes a file of declarations from."""
 
@@ -243,16 +338,40 @@ class Statements(unittest.TestCase):
 
 class Tables(Interop):
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
-        for table, name in (("[[native.pkg-config]]", "native.pkg-config"), ("[needs]", "needs.zlib"),
-                            ("[[native.sources]]", "native.sources"), ("[native.binding]", "native.binding"),
-                            ("[[package]]", "package"), ("[[dependencies]]", "dependencies"),
-                            ("[native.libraries]", "native.libraries")):
+        for table in ("[[native.pkg-config]]", "[needs]", "[[native.sources]]", "[native.binding]", "[native.library]"):
             with self.subTest(table=table):
-                self.refuses(f"'{name}' isn't one of its tables", f'symbols = []\n{table}\nzlib = "1"\n', "")
+                self.refuses(f"btrc.toml:7:1: error E0144: '{table.strip('[]')}' isn't one of its tables, which are ",
+                             f'symbols = []\n{table}\nzlib = "1"\n', "")
+        for name in ("package", "dependencies"):
+            with self.subTest(table=name):
+                self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
+                             f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
 
-    def test_a_package_has_a_name_dependencies_and_libraries(self):
-        self.prints(["1"], 'symbols = ["one"]\n[[native.libraries]]\nname = "m"\n[package]\nname = "App"\n[dependencies]\n',
+    def test_a_package_has_a_name_and_dependencies(self):
+        core = ROOT / "stdlib" / "Core"
+        self.prints(["1"], f'symbols = ["one"]\n[package]\nname = "App"\n[dependencies]\n"Library.Core".path = "{core}"\n',
                     "static inline int one(void) { return 1; }\n", "void main() {\n\tConsole.print(one());\n}\n")
+
+    def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
+        for line, message, manifest in (
+                (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),
+                (8, "'../../Out' in 'platform.modules.module' isn't the name of a module",
+                 'symbols = []\n[[platform.modules]]\nmodule = "../../Out"\nos = ["linux"]\n'),
+                (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
+                (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
+                (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
+                (7, "'native.bindings.records' has no 'c-type'",
+                 'symbols = []\n[[native.bindings.records]]\nname = "Point"\n'),
+                (9, "'a point' in 'native.bindings.records.name' isn't a name",
+                 'symbols = []\n[[native.bindings.records]]\nc-type = "Point"\nname = "a point"\n'),
+                (8, "'native.bindings.records.by-value' has to be true or false",
+                 'symbols = []\n[[native.bindings.records]]\nby-value = 1\nname = "Point"\nc-type = "Point"\n'),
+                (8, "'native.bindings.com-calls.slot' has to be a whole number",
+                 'symbols = []\n[[native.bindings.com-calls]]\nslot = -1\nname = "a"\nhandle = "b"\n'),
+                (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
+                 'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
+            with self.subTest(message=message):
+                self.refuses(f"btrc.toml:{line}:1: error E0144: {message}", manifest, "")
 
 
 if __name__ == "__main__":

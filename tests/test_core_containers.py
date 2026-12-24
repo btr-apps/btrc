@@ -265,24 +265,6 @@ void run() {
 }
 """)
 
-    def test_slab_pool(self):
-        self.prints(["1: 3 true", "set", "4: 2 false", "released", "2: 0 false", "3: 0 false", "cleared 0"],
-                    "Pools.SlabPool", """
-void run() {
-	SlabPool<Item> pool = SlabPool<Item>(4);
-	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.isOccupied(0)}"); };
-	for (i64 id = 1; id <= 3; id += 1) { pool.acquire(Item(id, see)); }
-	Runtime.collectCycles();
-	pool.set(0, Item(4, see));
-	Console.print("set");
-	pool.release(0);
-	Console.print("released");
-	Runtime.collectCycles();
-	pool.clear();
-	Console.print(f"cleared {pool.length}");
-}
-""")
-
     def test_slot_pool(self):
         self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Pools.SlotPool", """
 void run() {
@@ -466,22 +448,6 @@ void run() {
 }
 """)
 
-    def test_adding_to_a_slab_pool_that_is_cleared(self):
-        self.prints(["3 11 12 13 true"], "Pools.SlabPool", """
-void run() {
-	SlabPool<Item> pool = SlabPool<Item>(4);
-	Vector<i64> slots = [];
-	for (i64 id = 1; id <= 3; id += 1) {
-		pool.acquire(Item(id, (id) => { slots.push(pool.acquire(Item(id + 10))); }));
-	}
-	Runtime.collectCycles();
-	pool.clear();
-	StringBuilder found = StringBuilder();
-	for slot in slots { found.append(f" {idOf(pool.get(slot))}"); }
-	Console.print(f"{pool.length}{found.toString()} {slots[0] != slots[1] && slots[1] != slots[2] && slots[0] != slots[2]}");
-}
-""")
-
     def test_using_a_slot_pool_that_evicts_or_releases(self):
         self.prints(["evicted 2: 1 0 -1", "released 0"], "Pools.SlotPool", """
 void run() {
@@ -608,7 +574,7 @@ class WithNothingInIt(Containers):
 
     def test_every_change_of_an_empty_container(self):
         self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleTable Collections.Heap
-                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.Bytes""", """
+                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.ByteWriter""", """
 void check<T>(T value) {
 	HandleTable<T> handles = HandleTable<T>();
 	handles.clear();
@@ -692,7 +658,7 @@ void run() {
 	numbers.remove(1);
 	numbers.put(1, 2);
 
-	ByteBuffer bytes = ByteBuffer();
+	ByteWriter bytes = ByteWriter();
 	bytes.clear();
 	bytes.writeBytes(bytes.toMemoryRange());
 	bytes.writeString("");
@@ -701,8 +667,8 @@ void run() {
 	bytes.writeU8(1);
 
 	StringBuilder text = StringBuilder();
-	text.appendBytes(Bytes.fromString(""));
-	text.append(text.toString() + "" + string.fromBytes(Bytes.fromString("")));
+	text.appendBytes("".toBytes());
+	text.append(text.toString() + "" + string.fromBytes("".toBytes()));
 	text.append("done");
 	Console.print(text.toString());
 }

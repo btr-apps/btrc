@@ -8,15 +8,17 @@ import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 
 // Values from `d3d12.h`, `dxgi1_5.h` and `dxgiformat.h`.
-const u32 D3D_FEATURE_LEVEL_11_0 = 0xB000;
+const i32 D3D_FEATURE_LEVEL_11_0 = 0xB000;
 // As signed numbers: 0x887A0002 and 0x887A0004.
 const i32 DXGI_ERROR_NOT_FOUND = -2005270526;
 const i32 DXGI_ERROR_UNSUPPORTED = -2005270524;
+// 0x8007000E.
+const i32 E_OUTOFMEMORY = -2147024882;
 const u32 DXGI_ADAPTER_FLAG_SOFTWARE = 2;
 // The adapter of WARP. It lacks the flag when it stands in for a missing driver and is the system's default.
 const u32 WARP_VENDOR_ID = 0x1414;
 const u32 WARP_DEVICE_ID = 0x8C;
-const u32 D3D_ROOT_SIGNATURE_VERSION_1 = 1;
+const i32 D3D_ROOT_SIGNATURE_VERSION_1 = 1;
 const u32 D3D12_FEATURE_ARCHITECTURE = 1;
 const u32 D3D12_FEATURE_FORMAT_SUPPORT = 3;
 const u32 D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS = 4;
@@ -37,6 +39,11 @@ const u32 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE = 1;
 const u32 D3D12_HEAP_TYPE_DEFAULT = 1;
 const u32 D3D12_HEAP_TYPE_UPLOAD = 2;
 const u32 D3D12_HEAP_TYPE_READBACK = 3;
+const u32 D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS = 0xC0;
+const u32 D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES = 0x44;
+// Where a resource in a heap can start, and where a small texture can.
+const i64 D3D12_PLACE_BYTES = 65536;
+const i64 D3D12_SMALL_PLACE_BYTES = 4096;
 const u32 D3D12_RESOURCE_DIMENSION_BUFFER = 1;
 const u32 D3D12_RESOURCE_DIMENSION_TEXTURE1D = 2;
 const u32 D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3;
@@ -166,6 +173,10 @@ D3d12Guid iidID3D12RootSignature() {
 
 D3d12Guid iidID3D12PipelineState() {
 	return makeGuid(0x765a30f3, 0xf624, 0x4c6f, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45);
+}
+
+D3d12Guid iidID3D12Heap() {
+	return makeGuid(0x6b3b2502, 0x6e51, 0x45b3, 0x90, 0xee, 0x98, 0x84, 0x26, 0x5e, 0x8d, 0xf3);
 }
 
 D3d12Guid iidID3D12Resource() {

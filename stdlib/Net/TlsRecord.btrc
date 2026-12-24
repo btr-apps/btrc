@@ -1,6 +1,6 @@
 //! TlsRecord: RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
@@ -36,14 +36,9 @@ class TlsRecordEngine {
 	private MemoryRange<u8> rx;
 	private i64 rxStart = 0;
 	private i64 rxEnd = 0;
-	/// Where the rest of a record arrives before it goes behind its beginning in `rx`.
-	private MemoryRange<u8> rxRest;
 	private MemoryRange<u8> txRecordBuf;
-	/// The part of `txRecordBuf` that was sent last. Records of the same length use it again.
-	private MemoryRange<u8> txWire;
-	/// The rest of the last record of application data, decrypted in place in `rx`.
-	private i64 dataStart = 0;
-	private i64 dataEnd = 0;
+	/// What is left of the last record of application data, decrypted in place in `rx`.
+	private MemoryRange<u8> data;
 	private Vector<u8> hsRxBuf;
 	private i64 hsRxPos = 0;
 	private TlsRecordCipher? readCipher = null;
@@ -76,10 +71,9 @@ class TlsRecordEngine {
 	/// What the next read says, because a failed write has already found it.
 	private IError? readFailure = null;
 	private bool established = false;
-	/// Where the part of the record in the send buffer lies that the transport hasn't taken, and whether that has sent all it took. A record has
-	/// to be out before the buffer takes another one.
-	private i64 txStart = 0;
-	private i64 txEnd = 0;
+	/// What the transport hasn't taken yet of the record in the send buffer, and whether that has sent all it took. A record has to be out before
+	/// the buffer takes another one.
+	private MemoryRange<u8> tx;
 	private bool txIsOut = true;
 	private i64? handshakeDeadlineNs = null;
 	private i32 readTimeoutMs = -1;
@@ -94,11 +88,12 @@ class TlsRecordEngine {
 	TlsRecordEngine(@closes ITransport transport, bool isServer = false) {
 		self.transport = transport;
 		self.isServer = isServer;
-		self.rx = MemoryRange.allocate<u8>(2 * TLS_MAX_RECORD_BYTES);
-		self.rxRest = MemoryRange.allocate<u8>(TLS_MAX_RECORD_BYTES);
+		MemoryRange<u8> rx = MemoryRange.allocate<u8>(2 * TLS_MAX_RECORD_BYTES);
 		MemoryRange<u8> txRecordBuf = MemoryRange.allocate<u8>(TLS_MAX_RECORD_BYTES);
+		self.rx = rx;
+		self.data = rx.sliceTo(0);
 		self.txRecordBuf = txRecordBuf;
-		self.txWire = txRecordBuf;
+		self.tx = txRecordBuf.sliceTo(0);
 		self.hsRxBuf = Vector<u8>(4096);
 		self.exporterSecret = MemoryRange.allocate<u8>(0);
 		self.wipeFence = Atomic<u64>(0);
@@ -110,7 +105,7 @@ class TlsRecordEngine {
 
 	private void wipeHsRxBuf() {
 		if (self.hsRxBuf.length > 0) {
-			ConstantTime.wipeRangeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
+			ConstantTime.wipeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
 		}
 	}
 
@@ -153,9 +148,9 @@ class TlsRecordEngine {
 			self.writeCipher?.close();
 			self.readCipher = null;
 			self.writeCipher = null;
-			ConstantTime.wipeRangeWithFence(self.rx, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.txRecordBuf, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.exporterSecret, self.wipeFence);
+			ConstantTime.wipeWithFence(self.rx, self.wipeFence);
+			ConstantTime.wipeWithFence(self.txRecordBuf, self.wipeFence);
+			ConstantTime.wipeWithFence(self.exporterSecret, self.wipeFence);
 			self.clearHsRxBuf();
 			self.transport.close();
 		}
@@ -244,18 +239,14 @@ class TlsRecordEngine {
 			self.rxEnd = 0;
 		}
 		while (self.rxEnd - self.rxStart < count) {
-			if (self.rxEnd > self.rx.length - self.rxRest.length) {
+			if (self.rxEnd > self.rx.length - TLS_MAX_RECORD_BYTES) {
 				self.rx.copyRange(0, self.rx, self.rxStart, self.rxEnd - self.rxStart);
 				self.rxEnd -= self.rxStart;
 				self.rxStart = 0;
 			}
-			MemoryRange<u8> into = self.rxEnd == 0 ? self.rx : self.rxRest;
-			i64 n = self.transport.readBefore(into, deadlineNs);
+			i64 n = self.transport.readBefore(self.rx.sliceFrom(self.rxEnd), deadlineNs);
 			if (n <= 0) {
 				throw TlsError("the connection ended without a close_notify", TlsAlertDescription.UnexpectedMessage);
-			}
-			if (self.rxEnd > 0) {
-				self.rx.copyRange(self.rxEnd, self.rxRest, 0, n);
 			}
 			self.rxEnd += n;
 			if (self.rxEnd - self.rxStart < count) {
@@ -267,16 +258,15 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Sends the first `wireLen` bytes of the record buffer. `continues` says that they are part of a write already under way, which
-	/// ends when its time is up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
-	private void sendWire(i64 wireLen, i64? deadlineNs, bool continues = false) {
-		self.startRecord(wireLen);
+	/// Sends `record`, which lies in the send buffer. `continues` says that it is part of a write already under way, which ends when its time is
+	/// up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
+	private void sendWire(MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
+		self.startRecord(record);
 		self.finishRecord(deadlineNs, continues);
 	}
 
-	private void startRecord(i64 wireLen) {
-		self.txStart = 0;
-		self.txEnd = wireLen;
+	private void startRecord(MemoryRange<u8> record) {
+		self.tx = record;
 		self.txIsOut = false;
 	}
 
@@ -294,15 +284,12 @@ class TlsRecordEngine {
 				throw SocketDeadline.timeOut("TlsStream.write");
 			}
 			while (!self.txIsOut) {
-				if (self.txStart > 0 || self.txWire.length != self.txEnd) {
-					self.txWire = self.txRecordBuf.slice(self.txStart, self.txEnd - self.txStart);
-				}
 				if (!watches) {
-					self.transport.writeAllBefore(self.txWire, deadlineNs);
+					self.transport.writeAllBefore(self.tx, deadlineNs);
 					self.txIsOut = true;
 				} else {
-					var (count, isOut) = self.transport.writeUntilReadable(self.txWire, deadlineNs);
-					self.txStart += count;
+					var (count, isOut) = self.transport.writeUntilReadable(self.tx, deadlineNs);
+					self.tx = self.tx.sliceFrom(count);
 					self.txIsOut = isOut;
 					if (!isOut && self.pollReadable(0)) {
 						return false;
@@ -330,13 +317,13 @@ class TlsRecordEngine {
 	private IError writeError(IError cause) {
 		try {
 			i64? nowNs = SocketDeadline.after(0);
-			for (i64 i = 0; i < TLS_MAX_IDLE_RECORDS && !self.poisoned && !self.peerClosed && self.dataStart == self.dataEnd; i += 1) {
+			for (i64 i = 0; i < TLS_MAX_IDLE_RECORDS && !self.poisoned && !self.peerClosed && self.data.isEmpty; i += 1) {
 				if (self.established) {
 					self.takeRecord(nowNs);
 				} else {
-					var (recType, at, length) = self.nextRecord(nowNs);
+					var (recType, content) = self.nextRecord(nowNs);
 					if (recType == u8(TlsContentType.Alert)) {
-						self.handleAlert(at, length);
+						self.handleAlert(content);
 					}
 				}
 			}
@@ -423,12 +410,12 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// Puts the header before the `length` bytes of content in the send buffer, and returns the length of the record.
-	private i64 plaintextRecord(TlsContentType contentType, i64 length, u16 legacyVersion) {
+	/// Puts the header before the `length` bytes of content in the send buffer, and returns the record.
+	private MemoryRange<u8> plaintextRecord(TlsContentType contentType, i64 length, u16 legacyVersion) {
 		self.txRecordBuf[0] = u8(contentType);
-		CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVersion);
-		CodecOps.writeU16BE(self.txRecordBuf, 3, u16(length));
-		return TLS_RECORD_HEADER_BYTES + length;
+		Bytes.writeU16BE(self.txRecordBuf, 1, legacyVersion);
+		Bytes.writeU16BE(self.txRecordBuf, 3, u16(length));
+		return self.txRecordBuf.sliceTo(TLS_RECORD_HEADER_BYTES + length);
 	}
 
 	void sendPlaintextRecord(TlsContentType contentType, MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
@@ -481,15 +468,14 @@ class TlsRecordEngine {
 		}
 	}
 
-	/// The type of the next record, and where its content starts in the receive buffer and how long it is. It stays there until the
-	/// record after it is read.
+	/// The type of the next record, and its content, which lies in the receive buffer until the record after it is read.
 	///
 	/// The version in a record's header says nothing and isn't looked at (RFC 8446 section 5.1).
-	private (u8, i64, i64) nextRecord(i64? deadlineNs) {
+	private (u8, MemoryRange<u8>) nextRecord(i64? deadlineNs) {
 		while (true) {
 			self.receive(TLS_RECORD_HEADER_BYTES, deadlineNs);
 			u8 outerType = self.rx[self.rxStart];
-			i64 length = i64(CodecOps.readU16BE(self.rx, self.rxStart + 3));
+			i64 length = i64(Bytes.readU16BE(self.rx, self.rxStart + 3));
 			if (outerType < u8(TlsContentType.ChangeCipherSpec) || outerType > u8(TlsContentType.ApplicationData)) {
 				throw TlsError(f"not a TLS record: its first byte is {outerType}", TlsAlertDescription.UnexpectedMessage);
 			}
@@ -497,26 +483,26 @@ class TlsRecordEngine {
 				throw TlsError(f"a TLS record of {length} bytes is over the limit", TlsAlertDescription.RecordOverflow);
 			}
 			self.receive(TLS_RECORD_HEADER_BYTES + length, deadlineNs);
-			i64 start = self.rxStart;
-			i64 at = start + TLS_RECORD_HEADER_BYTES;
-			self.rxStart = at + length;
+			MemoryRange<u8> record = self.rx.slice(self.rxStart, TLS_RECORD_HEADER_BYTES + length);
+			MemoryRange<u8> content = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
+			self.rxStart += record.length;
 			TlsRecordCipher? rc = self.readCipher;
 			if (outerType == u8(TlsContentType.ChangeCipherSpec)) {
-				self.dropChangeCipherSpec(at, length);
+				self.dropChangeCipherSpec(content);
 			} else if (rc == null) {
 				if (outerType != u8(TlsContentType.ApplicationData) || !self.skipsEarlyData(length)) {
-					return (outerType, at, length);
+					return (outerType, content);
 				}
 			} else if (outerType == u8(TlsContentType.Alert)) {
-				self.handleAlert(at, length);
+				self.handleAlert(content);
 				throw TlsError("unexpected plaintext alert after encryption started", TlsAlertDescription.UnexpectedMessage);
 			} else if (outerType != u8(TlsContentType.ApplicationData)) {
 				throw TlsError("plaintext record after encryption started", TlsAlertDescription.UnexpectedMessage);
 			} else {
 				try {
-					var (innerType, innerLength) = rc.openRange(self.rx, start, TLS_RECORD_HEADER_BYTES + length);
+					var (innerType, opened) = rc.open(record);
 					self.earlyDataLeft = 0;
-					return (innerType, at, innerLength);
+					return (innerType, opened);
 				} catch (AuthenticationError e) {
 					if (!self.skipsEarlyData(length)) {
 						throw TlsError("a TLS record was changed on its way", TlsAlertDescription.BadRecordMac, e);
@@ -537,20 +523,20 @@ class TlsRecordEngine {
 	}
 
 	/// Drops a ChangeCipherSpec, which middleboxes want to see, until the peer's Finished has come (RFC 8446 section 5).
-	private void dropChangeCipherSpec(i64 at, i64 length) {
+	private void dropChangeCipherSpec(MemoryRange<u8> content) {
 		self.ccsReceived += 1;
-		if (!self.allowCcs || self.hsRxPos < self.hsRxBuf.length || length != 1 || self.rx[at] != 0x01 || self.ccsReceived > TLS_MAX_IDLE_RECORDS) {
+		if (!self.allowCcs || self.hsRxPos < self.hsRxBuf.length || content.length != 1 || content[0] != 0x01 || self.ccsReceived > TLS_MAX_IDLE_RECORDS) {
 			throw TlsError("unexpected or malformed ChangeCipherSpec record", TlsAlertDescription.UnexpectedMessage);
 		}
 	}
 
-	/// Takes in the alert at `at` in the receive buffer, and returns whether the peer has ended its side of the stream. Throws for an alert that ends the connection.
-	private bool handleAlert(i64 at, i64 length) {
-		if (length != 2) {
+	/// Takes in an alert, and returns whether the peer has ended its side of the stream. Throws for one that ends the connection.
+	private bool handleAlert(MemoryRange<u8> content) {
+		if (content.length != 2) {
 			throw TlsError("malformed TLS alert record length", TlsAlertDescription.DecodeError);
 		}
-		u8 level = self.rx[at];
-		u8 desc = self.rx[at + 1];
+		u8 level = content[0];
+		u8 desc = content[1];
 		if (level != TLS_ALERT_LEVEL_WARNING && level != TLS_ALERT_LEVEL_FATAL) {
 			throw TlsError("invalid TLS alert level", TlsAlertDescription.IllegalParameter);
 		}
@@ -568,11 +554,11 @@ class TlsRecordEngine {
 		throw TlsAlertError(desc);
 	}
 
-	private void keepHandshakeBytes(i64 at, i64 length) {
-		if (self.hsRxBuf.length - self.hsRxPos + length > TLS_MAX_HANDSHAKE_MSG_BYTES + TLS_HANDSHAKE_HDR_LEN) {
+	private void keepHandshakeBytes(MemoryRange<u8> content) {
+		if (self.hsRxBuf.length - self.hsRxPos + content.length > TLS_MAX_HANDSHAKE_MSG_BYTES + TLS_HANDSHAKE_HDR_LEN) {
 			throw TlsError("buffered TLS handshake messages exceed the maximum size", TlsAlertDescription.RecordOverflow);
 		}
-		self.hsRxBuf.extend(self.rx.slice(at, length));
+		self.hsRxBuf.extend(content);
 	}
 
 	void requireHandshakeBoundary() {
@@ -588,7 +574,7 @@ class TlsRecordEngine {
 			return null;
 		}
 		MemoryRange<u8> view = self.hsRxBuf.memoryRange();
-		i64 msgLen = (i64(view[self.hsRxPos + 1]) << 16) | (i64(view[self.hsRxPos + 2]) << 8) | i64(view[self.hsRxPos + 3]);
+		i64 msgLen = i64(Bytes.readU24BE(view, self.hsRxPos + 1));
 		if (msgLen > TLS_MAX_HANDSHAKE_MSG_BYTES) {
 			throw TlsError("TLS handshake message exceeds 256 KiB limit", TlsAlertDescription.RecordOverflow);
 		}
@@ -613,17 +599,17 @@ class TlsRecordEngine {
 				}
 				return (popped[0], popped, popped.slice(TLS_HANDSHAKE_HDR_LEN, popped.length - TLS_HANDSHAKE_HDR_LEN));
 			}
-			var (recType, at, length) = self.nextRecord(deadlineNs);
+			var (recType, content) = self.nextRecord(deadlineNs);
 			if (recType == u8(TlsContentType.Alert)) {
-				if (self.handleAlert(at, length)) {
+				if (self.handleAlert(content)) {
 					throw TlsError("peer sent close_notify before handshake completed", TlsAlertDescription.UnexpectedMessage);
 				}
 				continue;
 			}
-			if (recType != u8(TlsContentType.Handshake) || length == 0) {
+			if (recType != u8(TlsContentType.Handshake) || content.isEmpty) {
 				throw TlsError("unexpected or empty record during TLS handshake", TlsAlertDescription.UnexpectedMessage);
 			}
-			self.keepHandshakeBytes(at, length);
+			self.keepHandshakeBytes(content);
 		}
 		throw TlsError("unreachable handshake reader", TlsAlertDescription.InternalError);
 	}
@@ -683,11 +669,11 @@ class TlsRecordEngine {
 		self.earlyDataLeft = skips ? TLS_MAX_EARLY_DATA_BYTES : 0;
 	}
 
-	private void handlePostHandshakeBytes(i64 at, i64 length) {
-		if (length == 0) {
+	private void handlePostHandshakeBytes(MemoryRange<u8> content) {
+		if (content.isEmpty) {
 			throw TlsError("zero-length post-handshake Handshake record", TlsAlertDescription.DecodeError);
 		}
-		self.keepHandshakeBytes(at, length);
+		self.keepHandshakeBytes(content);
 		while (true) {
 			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
 			if (popped == null) {
@@ -703,7 +689,11 @@ class TlsRecordEngine {
 				if (self.nstCount > TLS_MAX_IDLE_RECORDS) {
 					throw TlsError("too many session tickets with no data between them", TlsAlertDescription.UnexpectedMessage);
 				}
-				TlsWireCodec.parseNewSessionTicket(body);
+				try {
+					TlsWireCodec.checkNewSessionTicket(body);
+				} catch (FormatError e) {
+					throw TlsError("a session ticket is cut off", TlsAlertDescription.DecodeError, e);
+				}
 			} else if (msgType == u8(TlsHandshakeType.KeyUpdate)) {
 				if (body.length != 1) {
 					throw TlsError("KeyUpdate message must be exactly 1 byte", TlsAlertDescription.DecodeError);
@@ -732,20 +722,20 @@ class TlsRecordEngine {
 	}
 
 	/// Puts a message into the send buffer that changes the key for what is sent after it, and with `updateRequested` asks the peer to do the
-	/// same. Returns the length of its record.
-	private i64 sealKeyUpdate(bool updateRequested) {
+	/// same. Returns its record.
+	private MemoryRange<u8> sealKeyUpdate(bool updateRequested) {
 		TlsRecordCipher? wc = self.writeCipher;
 		if (wc == null) {
 			throw StateError("no active TLS write cipher");
 		}
 		// A handshake message of one byte.
-		CodecOps.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
+		Bytes.writeU32BE(self.txRecordBuf, TLS_RECORD_HEADER_BYTES, (u32(TlsHandshakeType.KeyUpdate) << 24) | 1);
 		self.txRecordBuf[TLS_RECORD_HEADER_BYTES + TLS_HANDSHAKE_HDR_LEN] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
-		i64 wireLen = wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES);
+		MemoryRange<u8> record = wc.seal(TlsContentType.Handshake, self.txRecordBuf, TLS_KEY_UPDATE_BYTES);
 		wc.rekey();
 		self.keyUpdateCount += 1;
 		self.owesKeyUpdate = false;
-		return wireLen;
+		return record;
 	}
 
 	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
@@ -775,9 +765,9 @@ class TlsRecordEngine {
 		if (buffer.length == 0 || !self.awaitData(deadlineNs)) {
 			return 0;
 		}
-		i64 take = Math.min(buffer.length, self.dataEnd - self.dataStart);
-		buffer.copyRange(0, self.rx, self.dataStart, take);
-		self.dataStart += take;
+		i64 take = Math.min(buffer.length, self.data.length);
+		buffer.copyFrom(self.data);
+		self.data = self.data.sliceFrom(take);
 		return take;
 	}
 
@@ -803,7 +793,7 @@ class TlsRecordEngine {
 		if (self.closed) {
 			throw StateError("TlsStream is closed");
 		}
-		if (self.dataStart < self.dataEnd) {
+		if (!self.data.isEmpty) {
 			return true;
 		}
 		try {
@@ -835,7 +825,7 @@ class TlsRecordEngine {
 		i64 emptyRecords = 0;
 		while (true) {
 			u8 recType = self.takeRecord(deadlineNs);
-			if (self.dataStart < self.dataEnd) {
+			if (!self.data.isEmpty) {
 				return true;
 			}
 			if (self.peerClosed) {
@@ -851,55 +841,23 @@ class TlsRecordEngine {
 		return false;
 	}
 
-	/// Reads one record after the handshake, and returns its type. Its data, if it has any, lies at `dataStart..dataEnd` then.
+	/// Reads one record after the handshake, and returns its type. Its data, if it has any, is in `data` then.
 	private u8 takeRecord(i64? deadlineNs) {
-		var (recType, at, length) = self.nextRecord(deadlineNs);
+		var (recType, content) = self.nextRecord(deadlineNs);
 		if (recType == u8(TlsContentType.Handshake)) {
-			self.handlePostHandshakeBytes(at, length);
+			self.handlePostHandshakeBytes(content);
 		} else if (self.hsRxPos < self.hsRxBuf.length) {
 			throw TlsError("non-handshake record interleaved during fragmented post-handshake message", TlsAlertDescription.UnexpectedMessage);
 		} else if (recType == u8(TlsContentType.Alert)) {
-			self.handleAlert(at, length);
+			self.handleAlert(content);
 		} else if (recType != u8(TlsContentType.ApplicationData)) {
 			throw TlsError(f"unexpected TLS record content type {recType}", TlsAlertDescription.UnexpectedMessage);
-		} else if (length > 0) {
+		} else if (!content.isEmpty) {
 			self.consecKeyUpdateCount = 0;
 			self.nstCount = 0;
-			self.dataStart = at;
-			self.dataEnd = at + length;
+			self.data = content;
 		}
 		return recType;
-	}
-
-	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF. A time-out drops the bytes that had come.
-	public MemoryRange<u8> readExact(i64 count) {
-		if (count < 0) {
-			throw InvalidArgumentError("readExact count must be non-negative");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		i64 off = 0;
-		while (off < count) {
-			i64 n = self.read(off == 0 ? out : out.sliceFrom(off));
-			if (n == 0) {
-				throw TlsError("unexpected EOF reading TLS stream", TlsAlertDescription.UnexpectedMessage);
-			}
-			off += n;
-		}
-		return out;
-	}
-
-	/// Reads decrypted bytes until clean `close_notify` EOF.
-	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer(4096);
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-		while (true) {
-			i64 n = self.read(chunk);
-			if (n <= 0) {
-				break;
-			}
-			acc.writeBytes(chunk.slice(0, n));
-		}
-		return acc.toMemoryRange();
 	}
 
 	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
@@ -958,11 +916,6 @@ class TlsRecordEngine {
 			self.endWriting(e);
 			throw e;
 		}
-	}
-
-	/// Encrypts and writes UTF-8 `text`.
-	public void writeText(string text) {
-		self.writeAll(text.toBytes());
 	}
 
 	private void requireWritable() {

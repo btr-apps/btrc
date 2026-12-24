@@ -1,0 +1,77 @@
+//! Clock: the time, and letting some of it pass.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Thread;
+import Library.Core.Time.Duration;
+
+/// The system's two clocks. One counts and nobody can set it: measure with that one, or better with a `Stopwatch`. The other
+/// has the time of day, which jumps when somebody sets it.
+public class Clock {
+	/// Nanoseconds since 1970, or on the clock that nobody can set.
+	@noThrow @realtime @native static i64 read(bool since1970);
+
+	/// Sleeps for about `nanos`, which is more than 0. It can end early.
+	@noThrow @blocking(threadWait) @native static void pause(i64 nanos);
+
+	/// Nanoseconds on a clock that nobody can set. It stands still while the machine sleeps, as the times of sound and display do, but
+	/// goes on during that on Windows and in a browser.
+	@inline @noThrow @realtime @send public static i64 monotonicNanos() {
+		return Clock.read(false);
+	}
+
+	/// The same clock in whole milliseconds.
+	@realtime @send public static i64 monotonicMillis() {
+		return Duration(Clock.read(false)).inMillis();
+	}
+
+	/// Nanoseconds since the start of 1970 in UTC.
+	@inline @noThrow @realtime @send public static i64 realtimeNanos() {
+		return Clock.read(true);
+	}
+
+	/// Whole seconds since the start of 1970 in UTC.
+	@realtime @send public static i64 unixSeconds() {
+		return Duration(Clock.read(true)).inSeconds();
+	}
+
+	/// Whole milliseconds since the start of 1970 in UTC.
+	@realtime @send public static i64 unixMillis() {
+		return Duration(Clock.read(true)).inMillis();
+	}
+
+	/// Lets the calling thread sleep for at least `nanos` nanoseconds. A page in a browser can't sleep: there it throws
+	/// `ErrorKind.Unsupported`.
+	public static void sleepNanos(i64 nanos) {
+		if (nanos <= 0) {
+			return;
+		}
+		if (!Thread.runBeside()) {
+			throw PlatformError("Clock.sleep", kind = ErrorKind.Unsupported, detail = "a page in a browser can't sleep");
+		}
+		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos);
+		i64 left = nanos;
+		while (left > 0) {
+			Clock.pause(left);
+			left = end - Clock.monotonicNanos();
+		}
+	}
+
+	/// Lets the calling thread sleep for at least `millis` milliseconds, as `sleepNanos` does.
+	public static void sleepMillis(i64 millis) {
+		Clock.sleepNanos(Math.satMul(millis, NANOS_PER_MILLI));
+	}
+
+	/// Lets the calling thread sleep for at least `duration`, as `sleepNanos` does.
+	public static void sleep(Duration duration) {
+		Clock.sleepNanos(duration.totalNanos);
+	}
+
+	/// Lets the calling thread sleep for up to `millis` milliseconds, for a loop that looks again anyway. In a browser it
+	/// returns at once.
+	@noThrow @send public static void waitMillis(i64 millis) {
+		if (millis > 0) {
+			Clock.pause(Math.satMul(millis, NANOS_PER_MILLI));
+		}
+	}
+}

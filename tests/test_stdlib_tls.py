@@ -216,17 +216,17 @@ class TestStdlibTls13(unittest.TestCase):
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
-import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
 import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport, TrustStore};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(5 + body.length);
 	out[0] = rtype;
-	CodecOps.writeU16BE(out, 1, ver);
-	CodecOps.writeU16BE(out, 3, u16(body.length));
+	Bytes.writeU16BE(out, 1, ver);
+	Bytes.writeU16BE(out, 3, u16(body.length));
 	if (body.length > 0) {
 		out.copyRange(5, body, 0, body.length);
 	}
@@ -246,7 +246,7 @@ MemoryRange<u8> frameHs(u8 mtype, MemoryRange<u8> body) {
 }
 
 MemoryRange<u8> makeShRecord(MemoryRange<u8> rand32, MemoryRange<u8> sid, MemoryRange<u8> exts) {
-	ByteBuffer b = ByteBuffer(128);
+	ByteWriter b = ByteWriter(128);
 	b.writeU16BE(0x0303);
 	b.writeBytes(rand32);
 	b.writeU8(u8(sid.length));
@@ -266,7 +266,7 @@ void main() {
 	try {
 		MemoryRange<u8> dgRand = MemoryRange.allocate<u8>(32);
 		dgRand.copyRange(24, Hex.decode("444F574E47524401"), 0, 8);
-		ByteBuffer shExts = ByteBuffer(16);
+		ByteWriter shExts = ByteWriter(16);
 		shExts.writeU16BE(43);
 		shExts.writeU16BE(2);
 		shExts.writeU16BE(0x0304);
@@ -324,7 +324,7 @@ void main() {
 	try {
 		MemoryRange<u8> okRand = MemoryRange.allocate<u8>(32);
 		okRand[0] = 7;
-		ByteBuffer badExts = ByteBuffer(32);
+		ByteWriter badExts = ByteWriter(32);
 		badExts.writeU16BE(43);
 		badExts.writeU16BE(2);
 		badExts.writeU16BE(0x0304);
@@ -346,7 +346,7 @@ void main() {
 	MemoryTransport peer5 = MemoryTransport.create();
 	try {
 		MemoryRange<u8> hrrRand = Hex.decode("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C");
-		ByteBuffer hrrExts = ByteBuffer(24);
+		ByteWriter hrrExts = ByteWriter(24);
 		hrrExts.writeU16BE(43);
 		hrrExts.writeU16BE(2);
 		hrrExts.writeU16BE(0x0304);
@@ -394,9 +394,9 @@ void main() {
 			}
 			MemoryRange<u8> wire = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
 			wire.copyRange(TLS_RECORD_HEADER_BYTES, pt16k, 0, pt16k.length);
-			i64 wLen = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
-			var (inType, decOut) = rxC.open(wire.slice(0, wLen));
-			paddedRecOk = wLen == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
+			MemoryRange<u8> padded = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
+			var (inType, decOut) = rxC.open(padded);
+			paddedRecOk = padded.length == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
 		} finally {
 			rxC.close();
 		}
@@ -453,7 +453,7 @@ void main() {
 		}
 		// Gzip + Zlib(deflate) + Brotli transparent decompression & zip-bomb cap!
 		MemoryRange<u8> gz = Gzip.compress("compressed-gzip-ok".toBytes());
-		ByteBuffer rGz = ByteBuffer(128);
+		ByteWriter rGz = ByteWriter(128);
 		rGz.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gz.length}\r\n\r\n");
 		rGz.writeBytes(gz);
 		MemoryTransport ht4 = MemoryTransport.create();
@@ -461,13 +461,13 @@ void main() {
 			ht4.injectIncoming(rGz.toMemoryRange());
 			HttpResponse respGz = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/gz");
 			MemoryRange<u8> zl = Zlib.compress("compressed-deflate-ok".toBytes());
-			ByteBuffer rZl = ByteBuffer(128);
+			ByteWriter rZl = ByteWriter(128);
 			rZl.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {zl.length}\r\n\r\n");
 			rZl.writeBytes(zl);
 			ht4.injectIncoming(rZl.toMemoryRange());
 			HttpResponse respZl = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/zl");
 			MemoryRange<u8> br = Brotli.compress("compressed-br-ok".toBytes());
-			ByteBuffer rBr = ByteBuffer(128);
+			ByteWriter rBr = ByteWriter(128);
 			rBr.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {br.length}\r\n\r\n");
 			rBr.writeBytes(br);
 			ht4.injectIncoming(rBr.toMemoryRange());
@@ -477,7 +477,7 @@ void main() {
 			tinyCfg.maxBodyBytes = 10;
 			HttpClient tinyHc = HttpClient(tinyCfg);
 			MemoryRange<u8> bomb = Gzip.compress("0123456789012345678901234567890123456789".toBytes());
-			ByteBuffer rBomb = ByteBuffer(128);
+			ByteWriter rBomb = ByteWriter(128);
 			rBomb.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {bomb.length}\r\n\r\n");
 			rBomb.writeBytes(bomb);
 			bool bombCaught = false;
@@ -494,7 +494,7 @@ void main() {
 			HttpResponse rawGzResp = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
 			bool noAutoDecompOk = rawGzResp.headers.has("Content-Encoding") && ConstantTime.equals(rawGzResp.body, gz);
 			// Stacked Content-Encoding > 4 layers rejected!
-			ByteBuffer rStack = ByteBuffer(160);
+			ByteWriter rStack = ByteWriter(160);
 			rStack.writeString("HTTP/1.1 200 OK\r\nContent-Encoding: gzip, gzip\r\nContent-Encoding: gzip, gzip, gzip\r\nContent-Length: 2\r\n\r\nhi");
 			ht4.injectIncoming(rStack.toMemoryRange());
 			bool stackCapCaught = false;
@@ -540,7 +540,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
-import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Net.{Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport};
 import Library.System.File;
 
@@ -562,13 +562,13 @@ class RetryingServer implements ITransport {
 		if (self.reply == null) {
 			// Record header 5, handshake header 4, version 2, random 32, then the session id the server must echo.
 			MemoryRange<u8> sid = self.received.memoryRange().slice(43, 33);
-			ByteBuffer body = ByteBuffer(128);
+			ByteWriter body = ByteWriter(128);
 			body.writeBytes(Hex.decode("0303CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C"));
 			body.writeBytes(sid);
 			body.writeBytes(Hex.decode("130100"));
 			body.writeU16BE(u16(self.extensions.length));
 			body.writeBytes(self.extensions);
-			ByteBuffer record = ByteBuffer(160);
+			ByteWriter record = ByteWriter(160);
 			record.writeBytes(Hex.decode("160303"));
 			record.writeU16BE(u16(body.length + 4));
 			record.writeBytes(Hex.decode("0200"));
@@ -628,7 +628,7 @@ Vector<MemoryRange<u8>> hellos(MemoryRange<u8> wire) {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	i64 pos = 0;
 	while (pos + 5 <= wire.length) {
-		i64 len = i64(CodecOps.readU16BE(wire, pos + 3));
+		i64 len = i64(Bytes.readU16BE(wire, pos + 3));
 		if (wire[pos] == 22) {
 			out.push(wire.slice(pos + 5, len));
 		}
@@ -642,15 +642,15 @@ string extension(MemoryRange<u8> hello, u16 id) {
 	i64 pos = 38;
 	pos += 1 + i64(hello[pos]);
 	if (hello[0] == 1) {
-		pos += 2 + i64(CodecOps.readU16BE(hello, pos));
+		pos += 2 + i64(Bytes.readU16BE(hello, pos));
 		pos += 1 + i64(hello[pos]);
 	} else {
 		pos += 3;
 	}
 	pos += 2;
 	while (pos + 4 <= hello.length) {
-		i64 len = i64(CodecOps.readU16BE(hello, pos + 2));
-		if (CodecOps.readU16BE(hello, pos) == id) {
+		i64 len = i64(Bytes.readU16BE(hello, pos + 2));
+		if (Bytes.readU16BE(hello, pos) == id) {
 			return Hex.encode(hello.slice(pos + 4, len));
 		}
 		pos += 4 + len;
@@ -682,7 +682,7 @@ void serve(string name, TlsServerConfig cfg) {
 		TlsStream s = TlsStream.clientOverTransport(RetryingServer(received, "002b00020304"), TlsConfig("localhost"));
 		s.close();
 	} catch (TlsError ignored) {}
-	MemoryRange<u8> firstHello = received.memoryRange().slice(0, 5 + i64(CodecOps.readU16BE(received.memoryRange(), 3)));
+	MemoryRange<u8> firstHello = received.memoryRange().slice(0, 5 + i64(Bytes.readU16BE(received.memoryRange(), 3)));
 	MemoryTransport peer = MemoryTransport.create();
 	try {
 		peer.writeAll(firstHello);

@@ -15,27 +15,18 @@ from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
 from gpu_rule_scenes import RULES_SRC
+from manifests import here
 from test_stdlib_gpu_faults import library_with_headless_surfaces
 
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
 
 import Library.GPU.Device;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.Resources;
 
 public i64 openResources(GpuDevice dev) {
 \tGpuResourceTable table = dev.gpuImpl.resources;
-\treturn openIds(table.bufferIds) + openIds(table.textureIds) + openIds(table.samplerIds) + openIds(table.renderIds) + openIds(table.computeIds);
-}
-
-i64 openIds(IdSlots ids) {
-\ti64 count = 0;
-\tfor id in ids.open {
-\t\tif (id != 0) {
-\t\t\tcount += 1;
-\t\t}
-\t}
-\treturn count;
+\treturn table.bufferIds.length + table.textureIds.length + table.samplerIds.length + table.renderIds.length + table.computeIds.length;
 }
 """
 
@@ -554,8 +545,8 @@ def changed_files(app: Path, generated: Path, extra_c: str, changes: list[Change
 def rebuild(app: Path, extra_c: str, changes: list[Changed], cc: list[str], link: list[str]) -> Path:
     """Links the built program `app` again, with `extra_c` and with the changed files compiled anew."""
     objects = {str(path.relative_to(app / "build" / "objects")): path for path in (app / "build" / "objects").rglob("*.o")}
-    for name, source in changed_files(app, app / "build" / "c", extra_c, changes).items():
-        objects[f"c/{name}.o"] = source.with_suffix(".o")
+    for name, source in changed_files(app, app / "build" / here(), extra_c, changes).items():
+        objects[f"{here()}/{name}.o"] = source.with_suffix(".o")
         run_tool(cc + ["-std=c11", "-pedantic-errors", "-c", str(source), "-o", str(source.with_suffix(".o"))])
     program = app / "changed" / "program"
     run_tool(cc + [*map(str, objects.values()), *link, "-o", str(program)])
@@ -606,7 +597,7 @@ def kernels_source(rules_main: str) -> str:
 def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "") -> str:
     """The program that gets its shaders like `rules_main`, and its devices from the expression `stage`, whose class can
     be in `stage_src`."""
-    imports = "import Library.System.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
+    imports = "import Library.Core.Time.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
     main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 

@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
-from manifests import manifest  # noqa: E402
+from manifests import here, manifest  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -122,7 +122,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             units = [Path(p) for p in res.outputs if p.endswith(".c")
                      and any(part in p for part in ("Library.Audio.Devices.", "Library.Hardware.Backends."))]
             self.assertTrue(units, "no C for the audio and hardware backends")
-            self.assertEqual("\n".join(native_sdks.refused(sdk, units, pkg / "build" / "c", folder)), "")
+            self.assertEqual("\n".join(native_sdks.refused(sdk, units, pkg / "build" / here(), folder)), "")
 
     def test_windows_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td:

@@ -7,6 +7,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+from manifests import here
 from test_build import Workspace
 from test_language import Case
 
@@ -324,7 +325,6 @@ class Containers(Case):
 
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
         for container, put, take in (
-                ("Pools.SlabPool", "ME.peers.acquire(OTHER);", "Node? taken = self.peers.release(0);"),
                 ("Pools.SlotPool", "{ var (slot, turn) = ME.peers.acquireSlot(7); ME.peers.commit(slot, turn, OTHER); }",
                  "Node? taken = self.peers.payloadOf(0); self.peers.releaseSlot(0);"),
                 ("Pools.RingWindow", "ME.peers.push(OTHER);", "Node? taken = self.peers.newest(); self.peers.clear();"),
@@ -385,7 +385,7 @@ class Containers(Case):
         workspace = self.workspace("Gallery")
         workspace.main("Vector<u8> bytes = [1, 2, 3];", "bytes.clear();", "Console.print(bytes.length);")
         self.assertEqual(["0"], workspace.output(workspace.build(jobs=4)))
-        code = "\n".join(each.read_text() for each in (workspace.package / "build" / "c").rglob("*.c"))
+        code = "\n".join(each.read_text() for each in (workspace.package / "build" / here()).rglob("*.c"))
         self.assertIn("uint8_t *", code)
         self.assertNotRegex(code, r"destroy\w*\(uint8_t \*")
 

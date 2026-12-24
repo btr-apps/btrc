@@ -2,11 +2,11 @@
 //!
 //! Supports high-polling input devices (1kHz..8kHz mice, trackpads, styluses, VR controllers),
 //! click & double-click reset, drag threshold, Option/Alt fine scaling (`0.1x`), pan/pinch-zoom,
-//! split-divider drags, continuous live preview -> single coalesced `CommandDispatcher` commit on
+//! split-divider drags, continuous live preview -> one commit on
 //! release, and `Escape` cancel rollback.
 
-import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
+import Library.Core.Collections.Handle;
+import Library.UI.View.View;
 
 const f64 DEFAULT_DRAG_THRESHOLD_PX = 4.0;
 const i64 DEFAULT_DOUBLE_CLICK_NANOS = 350000000;
@@ -24,7 +24,7 @@ public class GestureRecognizer {
 	private i64 dblClickNs;
 	private f64 fineScale;
 	private GesturePhase curPhase = GesturePhase.Idle;
-	private u64 targetNode = 0;
+	private Handle<View> targetNode = Handle();
 	private f64 downX = 0.0;
 	private f64 downY = 0.0;
 	private f64 prevX = 0.0;
@@ -43,7 +43,7 @@ public class GestureRecognizer {
 	private bool dividerMode = false;
 	private i64 lastEventNs = 0;
 	private i64 lastIntervalNs = 0;
-	private u64 lastClickTarget = 0;
+	private Handle<View> lastClickTarget = Handle();
 	private i64 lastClickNs = -1;
 	private f64 lastClickX = 0.0;
 	private f64 lastClickY = 0.0;
@@ -67,7 +67,7 @@ public class GestureRecognizer {
 	}
 
 	@inline @realtime public GesturePhase phase { get => self.curPhase; }
-	@inline @realtime public u64 activeTarget { get => self.targetNode; }
+	@inline @realtime public Handle<View> activeTarget { get => self.targetNode; }
 	@inline @realtime public f64 lastDeltaX { get => self.curDeltaX; }
 	@inline @realtime public f64 lastDeltaY { get => self.curDeltaY; }
 	@inline @realtime public f64 totalDeltaX { get => self.accumDeltaX; }
@@ -98,7 +98,7 @@ public class GestureRecognizer {
 	}
 
 	/// Begins a pointer press on `target` at `(x, y)` stamped with raw `timestampNanos` (`@realtime`, zero alloc).
-	@realtime public void pointerDown(u64 target, f64 x, f64 y, i64 timestampNanos, f64 initialValue = 0.0, f64 minValue = 0.0, f64 maxValue = 1.0, f64 valuePerPixel = 0.005, bool isDivider = false) {
+	@realtime public void pointerDown(Handle<View> target, f64 x, f64 y, i64 timestampNanos, f64 initialValue = 0.0, f64 minValue = 0.0, f64 maxValue = 1.0, f64 valuePerPixel = 0.005, bool isDivider = false) {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {
 			return;
 		}
@@ -212,7 +212,7 @@ public class GestureRecognizer {
 	}
 
 	/// Records a nanosecond-stamped pan/pinch-zoom camera gesture step (`@realtime`, zero alloc).
-	@realtime public GestureActionKind pinchZoom(u64 target, f64 panDx, f64 panDy, f64 zoomFactor, i64 timestampNanos) {
+	@realtime public GestureActionKind pinchZoom(Handle<View> target, f64 panDx, f64 panDy, f64 zoomFactor, i64 timestampNanos) {
 		if (!Math.isFinite(panDx) || !Math.isFinite(panDy) || !Math.isFinite(zoomFactor) || zoomFactor <= 0.0) {
 			return GestureActionKind.None;
 		}
@@ -222,19 +222,5 @@ public class GestureRecognizer {
 		self.curDeltaY = panDy;
 		self.zoomFac = zoomFactor;
 		return GestureActionKind.PanZoom;
-	}
-
-	/// Commits a finished continuous drag as one coalesced command on `dispatcher` with live preview isolation.
-	public bool commitToDispatcher(CommandDispatcher dispatcher, string commandName, string coalesceKey, JSONValue finalParams, i64 timestampNanos) {
-		if (!dispatcher.has(commandName)) {
-			return false;
-		}
-		dispatcher.history.beginGesture(coalesceKey);
-		try {
-			dispatcher.execute(commandName, finalParams, null, null, timestampNanos);
-		} finally {
-			dispatcher.history.endGesture();
-		}
-		return true;
 	}
 }

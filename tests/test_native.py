@@ -11,16 +11,17 @@ From the repository root:
 
 import unittest
 
+from manifests import here, manifest
 from test_build import Workspace
 from test_language import Case
 
-CORE = "@prelude @native\npackage Library.Core;\n"
+CORE = manifest("Library.Core", prelude=True, native=True)
 CLOCK = ("public @native i64 ticks();\n\npublic @native i64 sum(i64 a, i64 b);\n\n"
          "public class Clock {\n\tpublic @native static i64 now();\n}\n")
 SUM = '\n@emit("{a} + {b}")\nnative Library.Core.Clock.sum;\n'
 NOTE = ("class Note {\n\tpublic i64 pitch;\n\n\tpublic Note(i64 pitch) {\n\t\tself.pitch = pitch;\n\t}\n\n"
         "\t~Note() {\n\t\tConsole.print(0 - self.pitch);\n\t}\n}\n\n")
-NO_CODE = "error E0124: c has no code for '{}', which only the target can supply"
+NO_CODE = f"error E0124: {here()} has no code for '{{}}', which only the target can supply"
 
 
 class Native(Case):
@@ -122,6 +123,45 @@ class Native(Case):
         self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(true);",
                      before="@natives i64 ticks();\n\n", corpus="Gallery")
         self.prints(["3"], "i64 native = 3;", "Console.print(native);", before="", corpus="Gallery")
+
+    def test_a_cell_is_used_where_it_is(self):
+        gate = """import Library.Core.Atomic;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+public class Gate {
+	private AtomicCell<i32> state = @cell(i32(0));
+	private Storage<AtomicCell<i32>> many = Storage.zeroed<AtomicCell<i32>>(4);
+	private i64 asked = 0;
+
+	private i64 next() {
+		self.asked += 1;
+		return self.asked - 1;
+	}
+
+	public i32 sum() {
+		AtomicCell<i32> own = @cell(i32(100));
+		self.state = @cell(i32(10));
+		Memory.atomicStore(Memory.read(self.many.start, self.next()), i32(1), i32(MemoryOrder.Release));
+		Memory.atomicStore(Memory.read(self.many.start, self.next()), i32(self.next()), i32(MemoryOrder.Release));
+		i32 first = Memory.atomicLoad(Memory.read(self.many.start, 0), i32(MemoryOrder.Acquire));
+		i32 second = Memory.atomicLoad(Memory.read(self.many.start, 1), i32(MemoryOrder.Acquire));
+		return first + second + Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) + Memory.atomicLoad(own, 0);
+	}
+"""
+        workspace = self.gallery("Console.print(Gate().sum());", before="import Library.Core.Gate;\n\n", Gate=gate + "}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["113"])
+        line, copied = gate.count("\n") + 1, "'AtomicCell<i32>' can't be copied, because the copy would be another cell"
+        for method in ("AtomicCell<i32> given() { return self.state; }",
+                       "AtomicCell<i32> given() { return Memory.read(self.many.start, 0); }",
+                       "void given() { AtomicCell<i32> other = self.state; }",
+                       "void given(Gate other) { self.state = other.state; }",
+                       "static void take(AtomicCell<i32> cell) { }\n\tvoid given() { Gate.take(self.state); }"):
+            result = self.gallery("Console.print(true);", Gate=f"{gate}\t{method}\n}}\n").build()
+            self.assertEqual(len(result.diagnostics), 1, (method, result.diagnostics))
+            self.assertRegex(result.diagnostics[0], rf"Gate.btrc:({line}|{line + 1}):\d+: error E0108: {copied}")
 
     def test_a_function_that_the_target_supplies_has_no_body(self):
         workspace = self.gallery("Console.print(1 < 2);", Clock="public @native i64 ticks() {\n\treturn 1;\n}\n")

@@ -267,6 +267,20 @@ class Effects(Case):
                      "Console.print(i64(1));",
                      before="abstract class AB { @requires(true) public abstract void f(); }\n\n", corpus="Gallery")
 
+    # Containers whose size the program itself chooses: a size, what makes one, and the condition that it breaks.
+    WRONG_SIZES = (("Collections.RangeMaximum", "RangeMaximum(size)", "length >= 0"),
+                   ("Collections.Deque", "Deque<i64>(size)", "capacity >= 0"),
+                   ("Pools.RingWindow", "RingWindow<i64>(size)", "capacity > 0"))
+
+    def test_a_wrong_size_from_the_caller_ends_the_program(self):
+        for module, made, condition in self.WRONG_SIZES:
+            with self.subTest(module):
+                name = module.rpartition(".")[2]
+                _, proc = self.run_program("i64 size = i64(3) - 4;", f"var made = {made};", "Console.print(made.length);",
+                                           before=f"import Library.Core.{module};\n\n")
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+                self.assertIn(f"precondition failed in {name}.{name}: {condition} (", proc.stderr)
+
     def test_incremental_invalidation_and_parallel_determinism(self):
         helper = "public i64 calc(i64 x) {\n\treturn x + 1;\n}\n"
         main_before = (
@@ -394,6 +408,32 @@ class Effects(Case):
             "Console.print(badUi());",
             before='i64 doIo() { Console.print("hi"); return 1; }\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
             corpus="Gallery")
+
+    def test_an_object_read_from_a_structure_keeps_its_type(self):
+        """What a structure has beside it doesn't end where the object does: here a closure with a `Loud`."""
+        for get in ("return self.last.named;", 'return self.all["a"].named;', "return self.list[0].named;",
+                    "var (item, n) = self.pair; return item.named;",
+                    "switch (self.kind) { case Kind.One(item): return item.named; default: return null; }",
+                    "Registered? last = self.last; return last == null ? null : last.named;"):
+            with self.subTest(get=get):
+                _, ran = self.run_program(
+                    "Loud loud = Loud();", "Function<void()> keep = () => { Loud kept = loud; };", "draw(Registry());",
+                    'Console.print("drawn");', before="""class Loud { ~Loud() { Console.print("end"); } }
+class Named { public string name = "n"; }
+struct Registered { public Named named = Named(); public Function<void()>? handler = null; }
+enum Kind { None, One(Registered item) }
+class Registry {
+	public Registered? last = Registered();
+	public Map<string, Registered> all = Map<string, Registered>();
+	public Vector<Registered> list = [Registered()];
+	public (Registered, i64) pair = (Registered(), 1);
+	public Kind kind = Kind.One(Registered());
+	public Named? get() { GET }
+}
+@ui void draw(Registry all) { Named other = Named(); Named? mine = all.get(); }
+
+""".replace("GET", get))
+                self.assertEqual(["drawn", "end"], ran.stdout.splitlines())
 
 
 if __name__ == "__main__":

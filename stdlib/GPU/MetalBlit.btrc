@@ -1,6 +1,6 @@
 //! MetalBlit: calls of Objective-C that no header tells the binder, and the settings of a `CAMetalLayer`.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 import Library.GPU.Formats;
 import Library.GPU.MetalQueue;
@@ -12,7 +12,6 @@ const i64 MTL_U64_BYTES = 8;
 const u32 CF_STRING_ENCODING_UTF8 = 0x08000100;
 const u64 MTL_PIXEL_FORMAT_RGBA16_FLOAT = 115;
 const i64 OBJC_ARG_SELF = 0;
-const i64 OBJC_ARG_0 = 2;
 
 /// Calls methods by their names, for those that not every GPU or system has.
 class MetalInvocationBridge {
@@ -99,18 +98,15 @@ class MetalInvocationBridge {
 
 	/// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method. A smaller result fills
 	/// the first bytes.
-	private MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes, u64? argument = null) {
+	private MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes) {
 		MtlObject? cls = NSObject_valueForKey(obj, MetalInvocationBridge.makeNSString("class"));
 		if (cls == null) {
-			throw StateError(f"Metal gave no class to ask for {name}");
+			throw StateError(f"the display gave no class to ask for {name}");
 		}
 		if (!class_respondsToSelector(cls, sel_registerName(name))) {
 			return null;
 		}
 		NSInvocation inv = MetalInvocationBridge.makeInvocation(objcTypes, name);
-		if (argument != null) {
-			self.setU64Arg(inv, OBJC_ARG_0, argument);
-		}
 		NSInvocation_setTarget(inv, obj);
 		try {
 			NSInvocation_invoke(inv);
@@ -123,18 +119,6 @@ class MetalInvocationBridge {
 		}
 	}
 
-	/// Whether `obj` answers yes to the question `name`. One that's older than the question answers no.
-	bool says(MtlObject obj, string name, u64? argument = null) {
-		MemoryRange<u8>? answer = self.numberProperty(obj, name, argument == null ? "B@:" : "B@:Q", argument);
-		return answer != null && answer[0] != 0;
-	}
-
-	/// The whole number that `obj` returns from the method `name`, or null if it has no such method.
-	u64? numberOf(MtlObject obj, string name) {
-		MemoryRange<u8>? answer = self.numberProperty(obj, name, "Q@:");
-		return answer == null ? null : CodecOps.readU64LE(answer, 0);
-	}
-
 	/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer
 	/// isn't the layer of a view in a window. Call it on the main thread.
 	f64? displayRateHz(MtlObject caMetalLayer) {
@@ -145,22 +129,16 @@ class MetalInvocationBridge {
 		}
 		// An NSScreen tells the exact period in seconds, and a UIScreen a whole number of frames.
 		MemoryRange<u8>? period = self.numberProperty(screen, "minimumRefreshInterval", "d@:");
-		if (period != null && CodecOps.readF64LE(period, 0) > 0.0) {
-			return 1.0 / CodecOps.readF64LE(period, 0);
+		if (period != null && Bytes.readF64LE(period, 0) > 0.0) {
+			return 1.0 / Bytes.readF64LE(period, 0);
 		}
 		MemoryRange<u8>? frames = self.numberProperty(screen, "maximumFramesPerSecond", "q@:");
-		return frames != null && CodecOps.readI64LE(frames, 0) > 0 ? f64(CodecOps.readI64LE(frames, 0)) : null;
+		return frames != null && Bytes.readI64LE(frames, 0) > 0 ? f64(Bytes.readI64LE(frames, 0)) : null;
 	}
 
 	/// Extracts the raw pointer address of an `MtlObject` (e.g. `CAMetalLayer *`) as `u64`.
 	@realtime @noThrow u64 objectRawHandle(MtlObject obj) {
 		return obj.rawAddress();
-	}
-
-	private void setU64Arg(NSInvocation inv, i64 idx, u64 v) {
-		RawVoidPtr dst = self.u64Memory;
-		dst.writeU64At(0, v);
-		NSInvocation_setArgument_atIndex(inv, dst, idx);
 	}
 
 	/// Gives the layer's next drawables another size, without an animation.

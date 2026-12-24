@@ -3,7 +3,7 @@
 //! `FlacCodec.decode` reads a file with it.
 
 import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -12,9 +12,9 @@ const u64 FLAC_SYNC = 0x3FFE;
 const i64 FLAC_MAX_PREDICTOR_ORDER = 32;
 
 /// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
-class FlacChecksums {
-	private MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
-	private MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
+struct FlacChecksums {
+	private const MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
+	private const MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
 
 	public FlacChecksums() {
 		for (i64 value = 0; value < 256; value += 1) {
@@ -69,7 +69,7 @@ class FlacBits {
 		i64 at = self.position >> 3;
 		u64 word = 0;
 		if (self.data.length - at >= 8) {
-			word = CodecOps.readU64BE(self.data, at);
+			word = Bytes.readU64BE(self.data, at);
 		} else {
 			for (i64 i = at; i < self.data.length; i += 1) {
 				word |= u64(self.data[i]) << u64(56 - (i - at) * 8);

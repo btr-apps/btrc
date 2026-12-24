@@ -1,11 +1,19 @@
 //! macOS target overlay extending `c`: Darwin POSIX extensions, pthread link flag, and live patch flags.
 
 @extends(c)
+@default(system = "Darwin")
 @flags("-D_DARWIN_C_SOURCE")
 @flags("-lpthread", stage = link)
 @flags("-Wl,-dead_strip", stage = link, profile = release)
 @flags("-O0", "-g", "-fPIC", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup", profile = patch,
 	lines, replace)
+@flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
+@flags("lib{name}.dylib", stage = name, profile = shared, replace)
+@flags("-framework", "{name}", stage = framework)
+@flags("-Wl,-rpath,@executable_path", stage = beside)
+// What clang's questions about the target get from another compiler.
+@predefined("__is_target_os(os)=__is_target_os_##os", "__is_target_os_macos", "__is_target_vendor(name)=__is_target_vendor_##name",
+	"__is_target_vendor_apple", "__is_target_environment(name)=0")
 @predefined("TARGET_IPHONE_SIMULATOR=0", "TARGET_OS_DRIVERKIT=0", "TARGET_OS_EMBEDDED=0", "TARGET_OS_IOS=0",
 	"TARGET_OS_IPHONE=0", "TARGET_OS_LINUX=0", "TARGET_OS_MAC", "TARGET_OS_MACCATALYST=0", "TARGET_OS_NANO=0",
 	"TARGET_OS_OSX", "TARGET_OS_SIMULATOR=0", "TARGET_OS_TV=0", "TARGET_OS_UIKITFORMAC=0", "TARGET_OS_UNIX=0",

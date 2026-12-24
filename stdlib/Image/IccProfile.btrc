@@ -1,8 +1,8 @@
 //! IccProfile: reads the header and the tags of an ICC profile. `ColorProfile` applies them.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
-import Library.Image.{ColorProfile, ColorTables, ImageHeaders};
+import Library.Image.{ColorProfile, ColorSpace, ImageHeaders};
 
 /// ICC.1 fixed header size (`128` bytes), tag-count offset (`132`), and safety bounds.
 const i64 ICC_HEADER_SIZE = 128;
@@ -13,48 +13,44 @@ const u32 ICC_SPACE_LAB = 0x4C616220;
 
 /// Parsed ICC.1 profile header and validated tag table.
 public class IccProfile {
-	IccProfileHeader headerVal;
-	Vector<IccTagRecord> tagList;
-	string descText;
-	MemoryRange<u8> fileBytes;
+	/// The first 40 bytes of the profile, up to its signature.
+	public const IccProfileHeader header;
+	private const Vector<IccTagRecord> tags;
+	const MemoryRange<u8> fileBytes;
+	/// What the profile calls itself, or an empty text.
+	public const string description;
 
 	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, MemoryRange<u8> bytes) {
-		self.headerVal = header;
-		self.tagList = tags;
+		self.header = header;
+		self.tags = tags;
 		self.fileBytes = bytes;
-		self.descText = "";
+		self.description = "";
 		MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
 		if (text != null && text.length >= 12) {
-			self.descText = IccProfile.descriptionOf(text);
+			self.description = IccProfile.descriptionOf(text);
 		}
 	}
 
 	private static string fourCC(u32 v) {
-		ByteBuffer buf = ByteBuffer(4);
+		ByteWriter buf = ByteWriter(4);
 		buf.writeU32BE(v);
 		return buf.toString();
 	}
 
-	/// The first 40 bytes of the ICC profile header, up to its signature.
-	@inline @realtime public IccProfileHeader header { get => self.headerVal; }
-
-	/// Profile description string extracted from the `'desc'` tag, if present.
-	@inline @realtime public string description { get => self.descText; }
-
 	/// Number of parsed tag records in this ICC profile.
-	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tagList.length; }
+	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tags.length; }
 
 	/// Returns tag record at `index`.
 	public IccTagRecord tagAt(i64 index) {
-		return self.tagList[index];
+		return self.tags[index];
 	}
 
 	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
-	public string colorSpaceTag { get => IccProfile.fourCC(self.headerVal.colorSpace); }
+	public string colorSpaceTag { get => IccProfile.fourCC(self.header.colorSpace); }
 
 	/// Whether the profile's colors are L*a*b*, or XYZ. Throws `FormatError` if they are neither.
 	bool connectsThroughLab { get {
-		u32 space = self.headerVal.pcs;
+		u32 space = self.header.pcs;
 		if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
 			throw FormatError(f"it connects through {IccProfile.fourCC(space).trim()}, not XYZ or Lab");
 		}
@@ -71,7 +67,7 @@ public class IccProfile {
 		if (profSize < ICC_TAG_TABLE_OFFSET || profSize > bytes.length) {
 			throw FormatError("ICC profile size mismatch or truncated");
 		}
-		u32 tagCountU = CodecOps.readU32BE(bytes, ICC_HEADER_SIZE);
+		u32 tagCountU = Bytes.readU32BE(bytes, ICC_HEADER_SIZE);
 		if (tagCountU > u32(ICC_MAX_TAGS)) {
 			throw FormatError("ICC profile tag count exceeds safe limit");
 		}
@@ -96,8 +92,8 @@ public class IccProfile {
 
 	/// The text of a version 2 description, or the English or else the first text of a version 4 one.
 	private static string descriptionOf(MemoryRange<u8> tag) {
-		u32 type = CodecOps.readU32BE(tag, 0);
-		i64 count = i64(CodecOps.readU32BE(tag, 8));
+		u32 type = Bytes.readU32BE(tag, 0);
+		i64 count = i64(Bytes.readU32BE(tag, 8));
 		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {
 			i64 trimmed = tag[12 + count - 1] == 0 ? (count - 1) : count;
 			return UTF8.decodeLossy(tag.slice(12, trimmed));
@@ -105,7 +101,7 @@ public class IccProfile {
 		if (type != ICC_TYPE_TEXTS || tag.length < 16) {
 			return "";
 		}
-		i64 recordSize = i64(CodecOps.readU32BE(tag, 12));
+		i64 recordSize = i64(Bytes.readU32BE(tag, 12));
 		if (recordSize < 12 || count > (tag.length - 16) / recordSize) {
 			return "";
 		}
@@ -113,8 +109,8 @@ public class IccProfile {
 		for (i64 i = 0; i < count; i += 1) {
 			i64 record = 16 + i * recordSize;
 			bool english = tag[record] == 'e' && tag[record + 1] == 'n';
-			i64 length = i64(CodecOps.readU32BE(tag, record + 4));
-			i64 offset = i64(CodecOps.readU32BE(tag, record + 8));
+			i64 length = i64(Bytes.readU32BE(tag, record + 4));
+			i64 offset = i64(Bytes.readU32BE(tag, record + 8));
 			if ((i == 0 || english) && offset <= tag.length && length <= tag.length - offset) {
 				MemoryRange<u8> units = MemoryRange.allocate<u8>(length / 2 * 2);
 				for (i64 k = 0; k + 1 < length; k += 2) {
@@ -138,7 +134,7 @@ public class IccProfile {
 
 	/// Looks up a tag record by 32-bit big-endian FourCC signature.
 	@noThrow public IccTagRecord? findTag(u32 signature) {
-		for e in self.tagList {
+		for e in self.tags {
 			if (e.signature == signature) {
 				return e;
 			}
@@ -153,7 +149,7 @@ public class IccProfile {
 		if (measured.problem == null) {
 			return measured.colorSpace;
 		}
-		string low = self.descText.toLowerAscii();
+		string low = self.description.toLowerAscii();
 		if (low.contains("display p3")) {
 			return ColorSpace.DisplayP3;
 		}

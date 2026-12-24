@@ -1,0 +1,340 @@
+//! Bounds: the shapes of collision and culling in `f32`: boxes, circles, spheres and rays.
+//! ```btrc
+//! import Library.Geometry.Bounds;
+//!
+//! void main() {
+//! 	Bounds3D box = Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
+//! 	Ray3D ray = Ray3D(f32x3(0.0, 0.0, 5.0), f32x3(0.0, 0.0, -1.0));
+//! 	Console.print(ray.intersectBounds(box)); // => 4
+//! }
+//! ```
+
+import Library.Geometry.Vectors;
+
+/// A vector shorter than the root of this has no direction.
+const f64 BOUNDS_EPSILON = 1.0e-12;
+
+/// A ray whose direction along an axis is less than this is parallel to the planes across it.
+const f64 RAY_EPSILON = 1.0e-7;
+
+/// A box in two dimensions with sides along the axes. Its corners are finite, and `min` isn't above `max`.
+public struct Bounds2D implements IFormattable {
+	public f32x2 min;
+	public f32x2 max;
+
+	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
+	public Bounds2D(f32x2 minPoint, f32x2 maxPoint) {
+		if (!isFiniteVec2(minPoint) || !isFiniteVec2(maxPoint)) {
+			throw InvalidArgumentError("Bounds2D bounds must be finite");
+		}
+		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y) {
+			throw InvalidArgumentError("Bounds2D min must be <= max on every axis");
+		}
+		self.min = minPoint;
+		self.max = maxPoint;
+	}
+
+	/// The box around `center` that goes `halfExtents` to each side.
+	public static Bounds2D fromCenterExtents(f32x2 center, f32x2 halfExtents) {
+		if (!isFiniteVec2(center) || !isFiniteVec2(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0) {
+			throw InvalidArgumentError("Bounds2D center and non-negative halfExtents must be finite");
+		}
+		return Bounds2D(center - halfExtents, center + halfExtents);
+	}
+
+	@inline @realtime public f32x2 center { get => (self.min + self.max) * f32(0.5); }
+	@inline @realtime public f32x2 extents { get => (self.max - self.min) * f32(0.5); }
+	@inline @realtime public f32x2 size { get => self.max - self.min; }
+	@inline @realtime public f32 width { get => self.max.x - self.min.x; }
+	@inline @realtime public f32 height { get => self.max.y - self.min.y; }
+	@inline @realtime public f32 area { get => (self.max.x - self.min.x) * (self.max.y - self.min.y); }
+
+	/// Whether `point` is in the box or on its edge.
+	@inline @realtime public bool contains(f32x2 point) {
+		if (!isFiniteVec2(point)) {
+			return false;
+		}
+		return point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y;
+	}
+
+	/// Whether the two share a point. Edges that touch count.
+	@inline @realtime public bool intersects(Bounds2D other) {
+		return self.min.x <= other.max.x && self.max.x >= other.min.x && self.min.y <= other.max.y && self.max.y >= other.min.y;
+	}
+
+	/// Whether the box and `circle` share a point.
+	@inline @realtime public bool intersectsCircle(Circle circle) {
+		f32x2 c = f32x2(Math.clamp(circle.center.x, self.min.x, self.max.x), Math.clamp(circle.center.y, self.min.y, self.max.y));
+		f32x2 d = circle.center - c;
+		return dot(d, d) <= circle.radius * circle.radius;
+	}
+
+	/// The box as `Bounds2D((minX, minY)..(maxX, maxY))`.
+	public string toString() {
+		return f"Bounds2D(({self.min.x}, {self.min.y})..({self.max.x}, {self.max.y}))";
+	}
+}
+
+/// A circle. Its center and radius are finite, and the radius isn't below 0.
+public struct Circle implements IFormattable {
+	public f32x2 center;
+	public f32 radius;
+
+	/// A circle, or `InvalidArgumentError` for a center or radius that none has.
+	public Circle(f32x2 center, f32 radius) {
+		if (!isFiniteVec2(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+			throw InvalidArgumentError("Circle requires finite center and non-negative finite radius");
+		}
+		self.center = center;
+		self.radius = radius;
+	}
+
+	/// Whether `point` is in the circle or on its edge.
+	@inline @realtime public bool contains(f32x2 point) {
+		if (!isFiniteVec2(point)) {
+			return false;
+		}
+		f32x2 d = point - self.center;
+		return dot(d, d) <= self.radius * self.radius;
+	}
+
+	@inline @realtime public bool intersects(Circle other) {
+		f32x2 d = self.center - other.center;
+		f32 rSum = self.radius + other.radius;
+		return dot(d, d) <= rSum * rSum;
+	}
+
+	@inline @realtime public bool intersectsBounds(Bounds2D box) {
+		return box.intersectsCircle(self);
+	}
+
+	/// The circle as `Circle((x, y), radius)`.
+	public string toString() {
+		return f"Circle(({self.center.x}, {self.center.y}), {self.radius})";
+	}
+}
+
+/// A box in three dimensions with sides along the axes. Its corners are finite, and `min` isn't above `max`.
+public struct Bounds3D implements IFormattable {
+	public f32x3 min;
+	public f32x3 max;
+
+	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
+	public Bounds3D(f32x3 minPoint, f32x3 maxPoint) {
+		if (!isFiniteVec3(minPoint) || !isFiniteVec3(maxPoint)) {
+			throw InvalidArgumentError("Bounds3D bounds must be finite");
+		}
+		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y || minPoint.z > maxPoint.z) {
+			throw InvalidArgumentError("Bounds3D min must be <= max on every axis");
+		}
+		self.min = minPoint;
+		self.max = maxPoint;
+	}
+
+	/// The box around `center` that goes `halfExtents` to each side.
+	public static Bounds3D fromCenterExtents(f32x3 center, f32x3 halfExtents) {
+		if (!isFiniteVec3(center) || !isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
+			throw InvalidArgumentError("Bounds3D center and non-negative halfExtents must be finite");
+		}
+		return Bounds3D(center - halfExtents, center + halfExtents);
+	}
+
+	@inline @realtime public f32x3 center { get => (self.min + self.max) * f32(0.5); }
+	@inline @realtime public f32x3 extents { get => (self.max - self.min) * f32(0.5); }
+	@inline @realtime public f32x3 size { get => self.max - self.min; }
+	@inline @realtime public f32 volume { get => (self.max.x - self.min.x) * (self.max.y - self.min.y) * (self.max.z - self.min.z); }
+
+	@inline @realtime public bool contains(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return false;
+		}
+		return point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y && point.z >= self.min.z && point.z <= self.max.z;
+	}
+
+	@inline @realtime public bool intersects(Bounds3D other) {
+		return self.min.x <= other.max.x && self.max.x >= other.min.x && self.min.y <= other.max.y && self.max.y >= other.min.y && self.min.z <= other.max.z && self.max.z >= other.min.z;
+	}
+
+	/// The box around this one after `matrix` has moved, turned and scaled it. A matrix that isn't finite gives a box that isn't.
+	@inline @realtime public Bounds3D transformed(f32x4x4 matrix) {
+		f32x3 middle = self.center;
+		f32x3 half = self.extents;
+		f32x3 center = (matrix * f32x4(middle.x, middle.y, middle.z, 1.0)).xyz;
+		f32x3 x = matrix[0].xyz;
+		f32x3 y = matrix[1].xyz;
+		f32x3 z = matrix[2].xyz;
+		f32x3 reach = f32x3(Math.abs(x.x) * half.x + Math.abs(y.x) * half.y + Math.abs(z.x) * half.z, Math.abs(x.y) * half.x + Math.abs(y.y) * half.y + Math.abs(z.y) * half.z, Math.abs(x.z) * half.x + Math.abs(y.z) * half.y + Math.abs(z.z) * half.z);
+		Bounds3D moved = self;
+		moved.min = center - reach;
+		moved.max = center + reach;
+		return moved;
+	}
+
+	/// The point of the box that is next to `point`.
+	@inline @realtime public f32x3 closestPoint(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return self.center;
+		}
+		return f32x3(Math.clamp(point.x, self.min.x, self.max.x), Math.clamp(point.y, self.min.y, self.max.y), Math.clamp(point.z, self.min.z, self.max.z));
+	}
+
+	@inline @realtime public bool intersectsSphere(Sphere sphere) {
+		f32x3 c = self.closestPoint(sphere.center);
+		f32x3 d = sphere.center - c;
+		return dot(d, d) <= sphere.radius * sphere.radius;
+	}
+
+	/// The box as `Bounds3D((minX, minY, minZ)..(maxX, maxY, maxZ))`.
+	public string toString() {
+		return f"Bounds3D(({self.min.x}, {self.min.y}, {self.min.z})..({self.max.x}, {self.max.y}, {self.max.z}))";
+	}
+}
+
+/// A sphere, in the 16 bytes of one `f32x4`. Its center and radius are finite, and the radius isn't below 0.
+public struct Sphere implements IFormattable {
+	/// The center in `xyz` and the radius in `w`.
+	public f32x4 packed;
+
+	/// A sphere, or `InvalidArgumentError` for a center or radius that none has.
+	public Sphere(f32x3 center, f32 radius) {
+		if (!isFiniteVec3(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+			throw InvalidArgumentError("Sphere requires finite center and non-negative finite radius");
+		}
+		self.packed = f32x4(center.x, center.y, center.z, radius);
+	}
+
+	@inline @realtime public f32x3 center { get => self.packed.xyz; }
+	@inline @realtime public f32 radius { get => self.packed.w; }
+
+	@inline @realtime public bool contains(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return false;
+		}
+		f32x3 d = point - self.packed.xyz;
+		f32 r = self.packed.w;
+		return dot(d, d) <= r * r;
+	}
+
+	@inline @realtime public bool intersects(Sphere other) {
+		f32x3 d = self.packed.xyz - other.packed.xyz;
+		f32 rSum = self.packed.w + other.packed.w;
+		return dot(d, d) <= rSum * rSum;
+	}
+
+	@inline @realtime public bool intersectsBounds(Bounds3D box) {
+		return box.intersectsSphere(self);
+	}
+
+	/// The sphere as `Sphere((x, y, z), radius)`.
+	public string toString() {
+		return f"Sphere(({self.packed.x}, {self.packed.y}, {self.packed.z}), {self.packed.w})";
+	}
+}
+
+/// A ray: where it starts, and its direction, which has the length 1.
+public struct Ray3D implements IFormattable {
+	public f32x3 origin;
+	public f32x3 direction;
+
+	/// A ray from `origin` along `direction` of any length, or `InvalidArgumentError` if that isn't finite or has no length.
+	public Ray3D(f32x3 origin, f32x3 direction) {
+		if (!isFiniteVec3(origin) || !isFiniteVec3(direction)) {
+			throw InvalidArgumentError("Ray3D origin and direction must be finite");
+		}
+		f64 len2 = f64(direction.x) * f64(direction.x) + f64(direction.y) * f64(direction.y) + f64(direction.z) * f64(direction.z);
+		if (!Math.isFinite(len2) || len2 <= BOUNDS_EPSILON) {
+			throw InvalidArgumentError("Ray3D direction must be non-zero");
+		}
+		self.origin = origin;
+		self.direction = direction * f32(1.0 / Math.sqrt(len2));
+	}
+
+	/// The place that is `t` away from the origin.
+	@inline @realtime public f32x3 pointAt(f32 t) {
+		if (!Math.isFinite(f64(t))) {
+			return self.origin;
+		}
+		return self.origin + self.direction * t;
+	}
+
+	@inline @realtime private static (bool, f64, f64) slabAxis(f64 o, f64 d, f64 lo, f64 hi, f64 tMin, f64 tMax) {
+		if (Math.absFloat(d) < RAY_EPSILON) {
+			return (o >= lo && o <= hi, tMin, tMax);
+		}
+		f64 invD = 1.0 / d;
+		f64 t0 = (lo - o) * invD;
+		f64 t1 = (hi - o) * invD;
+		if (!Math.isFinite(t0) || !Math.isFinite(t1)) {
+			return (false, tMin, tMax);
+		}
+		f64 nextMin = Math.max(Math.min(t0, t1), tMin);
+		f64 nextMax = Math.min(Math.max(t0, t1), tMax);
+		return (nextMax >= nextMin, nextMin, nextMax);
+	}
+
+	/// How far it is to `box`, which is 0 from inside of it, or null if the ray misses it. Calculated in `f64`.
+	@inline @realtime public f32? intersectBounds(Bounds3D box) {
+		var (okX, minX, maxX) = Ray3D.slabAxis(f64(self.origin.x), f64(self.direction.x), f64(box.min.x), f64(box.max.x), 0.0, Math.inf());
+		if (!okX) {
+			return null;
+		}
+		var (okY, minY, maxY) = Ray3D.slabAxis(f64(self.origin.y), f64(self.direction.y), f64(box.min.y), f64(box.max.y), minX, maxX);
+		if (!okY) {
+			return null;
+		}
+		var (okZ, minZ, maxZ) = Ray3D.slabAxis(f64(self.origin.z), f64(self.direction.z), f64(box.min.z), f64(box.max.z), minY, maxY);
+		if (!okZ || !Math.isFinite(minZ) || maxZ < 0.0) {
+			return null;
+		}
+		f32 hit = f32(Math.max(minZ, 0.0));
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// How far it is to `sphere`, which is 0 from inside of it, or null if the ray misses it. Calculated in `f64`.
+	@inline @realtime public f32? intersectSphere(Sphere sphere) {
+		f64 ocX = f64(self.origin.x) - f64(sphere.center.x);
+		f64 ocY = f64(self.origin.y) - f64(sphere.center.y);
+		f64 ocZ = f64(self.origin.z) - f64(sphere.center.z);
+		f64 b = ocX * f64(self.direction.x) + ocY * f64(self.direction.y) + ocZ * f64(self.direction.z);
+		f64 rad = f64(sphere.radius);
+		f64 c = (ocX * ocX + ocY * ocY + ocZ * ocZ) - rad * rad;
+		f64 disc = b * b - c;
+		if (!Math.isFinite(disc) || disc < 0.0) {
+			return null;
+		}
+		f64 root = Math.sqrt(disc);
+		f64 t0 = -b - root;
+		f64 t1 = -b + root;
+		if (!Math.isFinite(t1) || t1 < 0.0) {
+			return null;
+		}
+		f32 hit = f32(Math.max(t0, 0.0));
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// How far it is to the plane of all points `p` with `dot(planeNormal, p) + planeD == 0`, or null if the ray misses it.
+	@inline @realtime public f32? intersectPlane(f32x3 planeNormal, f32 planeD) {
+		if (!isFiniteVec3(planeNormal) || !Math.isFinite(f64(planeD))) {
+			return null;
+		}
+		f64 nx = f64(planeNormal.x);
+		f64 ny = f64(planeNormal.y);
+		f64 nz = f64(planeNormal.z);
+		f64 denom = nx * f64(self.direction.x) + ny * f64(self.direction.y) + nz * f64(self.direction.z);
+		if (!Math.isFinite(denom) || Math.absFloat(denom) <= BOUNDS_EPSILON) {
+			return null;
+		}
+		f64 numer = nx * f64(self.origin.x) + ny * f64(self.origin.y) + nz * f64(self.origin.z) + f64(planeD);
+		f64 t = -numer / denom;
+		if (!Math.isFinite(t) || t < 0.0) {
+			return null;
+		}
+		f32 hit = f32(t);
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// The ray as `Ray3D((x, y, z) -> (dx, dy, dz))`.
+	public string toString() {
+		return f"Ray3D(({self.origin.x}, {self.origin.y}, {self.origin.z}) -> ({self.direction.x}, {self.direction.y}, {self.direction.z}))";
+	}
+}

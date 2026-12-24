@@ -1,0 +1,421 @@
+//! Camera3D: a camera in three dimensions, with its matrices, what it sees, and the way from a place to a pixel and back.
+//! ```btrc
+//! import Library.Geometry.Camera3D;
+//!
+//! void main() {
+//! 	Camera3D camera = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 16.0 / 9.0);
+//! 	camera.lookAt(f32x3(0.0, 0.0, 5.0), f32x3(0.0, 0.0, 0.0));
+//! 	f32x3? pixel = camera.project(f32x3(0.0, 0.0, 0.0), 1280.0, 720.0);
+//! 	Console.print(pixel != null && pixel.x == 640.0 && pixel.y == 360.0); // => true
+//! }
+//! ```
+
+import Library.Geometry.{Frustum, Vectors};
+
+const f64 CAM_EPSILON = 1.0e-7;
+
+/// How far past the near or far plane, as a part of its distance, a point on that plane can land by rounding.
+const f32 PLANE_ROUNDING = 1.0e-5;
+
+/// Below this an `f32` is subnormal: it has fewer bits, and a CPU that flushes subnormals reads it as 0.
+const f64 F32_SMALLEST_NORMAL = 1.1754943508222875e-38;
+const f32 MIN_FOV_DEG = 0.01;
+const f32 MAX_FOV_DEG = 179.99;
+
+/// A lens that `Camera3D.fromPreset` has.
+public enum CameraPreset : u8 { PerspectiveStandard = 0, PerspectiveWide = 1, PerspectiveTelephoto = 2, Orthographic2D = 3, OrthographicIsometric = 4 }
+
+/// How many presets there are.
+@inline @realtime @range(min = 0) public i64 cameraPresetCount() {
+	return 5;
+}
+
+/// What an editor calls `preset`.
+@noThrow public string cameraPresetName(CameraPreset preset) {
+	switch (preset) {
+		case CameraPreset.PerspectiveStandard:
+			return "Perspective Standard";
+		case CameraPreset.PerspectiveWide:
+			return "Perspective Wide";
+		case CameraPreset.PerspectiveTelephoto:
+			return "Perspective Telephoto";
+		case CameraPreset.Orthographic2D:
+			return "Orthographic 2D";
+		case CameraPreset.OrthographicIsometric:
+			return "Orthographic Isometric";
+	}
+}
+
+/// What a camera preset sets. One without perspective has no field of view, and one with it doesn't use `orthoSize`.
+public struct CameraLens {
+	public bool isOrthographic;
+
+	/// The angle from the bottom to the top of the view, in degrees.
+	public f32 fovDegrees;
+	public f32 nearPlane;
+	public f32 farPlane;
+
+	/// Half the height of the view in the world.
+	public f32 orthoSize;
+
+	/// What `preset` stands for.
+	@inline @realtime public static CameraLens of(CameraPreset preset) {
+		switch (preset) {
+			case CameraPreset.PerspectiveStandard:
+				return CameraLens(false, 60.0, 0.1, 1000.0, 10.0);
+			case CameraPreset.PerspectiveWide:
+				return CameraLens(false, 90.0, 0.05, 2000.0, 10.0);
+			case CameraPreset.PerspectiveTelephoto:
+				return CameraLens(false, 35.0, 0.5, 5000.0, 10.0);
+			case CameraPreset.Orthographic2D:
+				return CameraLens(true, 0.0, -100.0, 100.0, 10.0);
+			case CameraPreset.OrthographicIsometric:
+				return CameraLens(true, 0.0, 0.1, 500.0, 12.0);
+		}
+	}
+}
+
+/// A camera with or without perspective, whose x points right, y up, and which looks along -z. Depth goes from 0 at the near
+/// plane to `w` at the far one, as Metal, Vulkan, Direct3D and WebGPU have it.
+///
+/// Whatever has no matrix in `f32`, like a field of view of 0 or a near plane behind the far one, is an
+/// `InvalidArgumentError`, and the camera stays as it was.
+public class Camera3D {
+	private f32x3 eyePos = f32x3(0.0, 0.0, 5.0);
+	private f32x3 targetPos = f32x3(0.0, 0.0, 0.0);
+	private f32x3 upVec = f32x3(0.0, 1.0, 0.0);
+	private bool orthoFlag = false;
+	private f32 fovYRad;
+	private f32 aspectVal;
+	private f32 nearVal;
+	private f32 farVal;
+	private f32 orthoSizeVal = 10.0;
+	private f32x4x4 cachedView = f32x4x4(1.0);
+	private f32x4x4 cachedProj = f32x4x4(1.0);
+	private f32x4x4 cachedViewProj = f32x4x4(1.0);
+	private f32x4x4 cachedInvViewProj = f32x4x4(1.0);
+	private Frustum cachedFrustum = Frustum(f32x4(1.0, 0.0, 0.0, 0.0), f32x4(-1.0, 0.0, 0.0, 0.0), f32x4(0.0, 1.0, 0.0, 0.0), f32x4(0.0, -1.0, 0.0, 0.0), f32x4(0.0, 0.0, -1.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0));
+	private u64 rev = 1;
+
+	/// A camera with perspective: `fovDegrees` from 0.01 to 179.99 between the bottom and the top of the view, and `aspect` as
+	/// its width divided by its height.
+	public Camera3D(f32 fovDegrees = 60.0, f32 aspect = 16.0 / 9.0, f32 nearPlane = 0.1, f32 farPlane = 1000.0) {
+		if (!Math.isFinite(f64(fovDegrees)) || fovDegrees < MIN_FOV_DEG || fovDegrees > MAX_FOV_DEG) {
+			throw InvalidArgumentError("Camera3D fovDegrees must be finite and in [0.01, 179.99]");
+		}
+		if (!Math.isFinite(f64(aspect)) || aspect <= 0.0) {
+			throw InvalidArgumentError("Camera3D aspect must be finite and positive");
+		}
+		if (!Math.isFinite(f64(nearPlane)) || !Math.isFinite(f64(farPlane)) || nearPlane <= 0.0 || f64(farPlane) - f64(nearPlane) <= CAM_EPSILON) {
+			throw InvalidArgumentError("Camera3D perspective planes require 0 < nearPlane < farPlane");
+		}
+		f32 fovRad = f32(f64(fovDegrees) * Math.pi() / 180.0);
+		if (!Camera3D.isValidPerspectiveRad(f64(fovRad), aspect, nearPlane, farPlane)) {
+			throw InvalidArgumentError("Camera3D perspective parameters overflow finite f32 projection bounds");
+		}
+		self.fovYRad = fovRad;
+		self.aspectVal = aspect;
+		self.nearVal = nearPlane;
+		self.farVal = farPlane;
+		self.rebuild();
+	}
+
+	@inline @realtime private static bool isValidPerspectiveRad(f64 fovRad, f32 aspect, f32 nearPlane, f32 farPlane) {
+		if (!Math.isFinite(fovRad) || !Math.isFinite(f64(aspect)) || aspect <= 0.0) {
+			return false;
+		}
+		if (!Math.isFinite(f64(nearPlane)) || !Math.isFinite(f64(farPlane)) || nearPlane <= 0.0) {
+			return false;
+		}
+		f64 span = f64(farPlane) - f64(nearPlane);
+		f64 tanHalf = Math.tan(fovRad * 0.5);
+		if (!Math.isFinite(span) || span <= CAM_EPSILON || !Math.isFinite(tanHalf) || tanHalf <= CAM_EPSILON) {
+			return false;
+		}
+		f64 py64 = 1.0 / tanHalf;
+		f32 py = f32(py64);
+		f32 px = f32(py64 / f64(aspect));
+		f32 a = f32(-f64(farPlane) / span);
+		f32 b = f32(-(f64(farPlane) * f64(nearPlane)) / span);
+		if (!isFiniteVec4(f32x4(px, py, a, b)) || Math.absFloat(f64(px)) <= CAM_EPSILON || Math.absFloat(f64(py)) <= CAM_EPSILON || Math.absFloat(f64(b)) <= CAM_EPSILON) {
+			return false;
+		}
+		f32 invPx = f32(1.0 / f64(px));
+		f32 invPy = f32(1.0 / f64(py));
+		f32 invB = f32(1.0 / f64(b));
+		f32 aOverB = f32(f64(a) / f64(b));
+		return isFiniteVec4(f32x4(invPx, invPy, invB, aOverB)) && Math.absFloat(f64(invB)) >= F32_SMALLEST_NORMAL;
+	}
+
+	@inline @realtime private static bool isValidOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
+		if (!Math.isFinite(f64(orthoHalfHeight)) || orthoHalfHeight <= 0.0 || !Math.isFinite(f64(aspect)) || aspect <= 0.0) {
+			return false;
+		}
+		if (!Math.isFinite(f64(nearPlane)) || !Math.isFinite(f64(farPlane))) {
+			return false;
+		}
+		f64 span = f64(farPlane) - f64(nearPlane);
+		if (!Math.isFinite(span) || span <= CAM_EPSILON) {
+			return false;
+		}
+		f32 w = f32(f64(orthoHalfHeight) * f64(aspect));
+		if (!Math.isFinite(f64(w)) || w <= 0.0) {
+			return false;
+		}
+		f32 invW = f32(1.0 / f64(w));
+		f32 invH = f32(1.0 / f64(orthoHalfHeight));
+		f32 c = f32(-1.0 / span);
+		f32 d = f32(-f64(nearPlane) / span);
+		if (!isFiniteVec4(f32x4(invW, invH, c, d)) || Math.absFloat(f64(c)) <= 0.0) {
+			return false;
+		}
+		f32 invC = f32(1.0 / f64(c));
+		f32 negDOverC = f32(-f64(d) / f64(c));
+		return Math.isFinite(f64(invC)) && Math.isFinite(f64(negDOverC));
+	}
+
+	/// A camera with the lens of `preset`.
+	public static Camera3D fromPreset(CameraPreset preset, f32 aspect = 16.0 / 9.0) {
+		CameraLens lens = CameraLens.of(preset);
+		return lens.isOrthographic ? Camera3D.orthographic(lens.orthoSize, aspect, lens.nearPlane, lens.farPlane) : Camera3D(lens.fovDegrees, aspect, lens.nearPlane, lens.farPlane);
+	}
+
+	/// A camera without perspective that sees `orthoHalfHeight` of the world up and down from its center.
+	public static Camera3D orthographic(f32 orthoHalfHeight, f32 aspect = 16.0 / 9.0, f32 nearPlane = -100.0, f32 farPlane = 100.0) {
+		if (!Camera3D.isValidOrthographic(orthoHalfHeight, aspect, nearPlane, farPlane)) {
+			throw InvalidArgumentError("Camera3D orthographic parameters must produce finite f32 projection bounds");
+		}
+		Camera3D cam = Camera3D(60.0, 1.0, 0.1, 1000.0);
+		cam.orthoFlag = true;
+		cam.orthoSizeVal = orthoHalfHeight;
+		cam.aspectVal = aspect;
+		cam.nearVal = nearPlane;
+		cam.farVal = farPlane;
+		cam.rebuild();
+		return cam;
+	}
+
+	/// Where the camera is, and a place that it looks at.
+	@inline @realtime public f32x3 position { get => self.eyePos; }
+	@inline @realtime public f32x3 target { get => self.targetPos; }
+	@inline @realtime public f32x3 up { get => self.upVec; }
+	@inline @realtime public bool isOrthographic { get => self.orthoFlag; }
+	@inline @realtime public f32 fovYRadians { get => self.fovYRad; }
+
+	/// The width of the view divided by its height.
+	@get @inline @realtime public f32 aspect() {
+		return self.aspectVal;
+	}
+
+	@set public void aspect(f32 value) {
+		if (self.orthoFlag) {
+			if (!Camera3D.isValidOrthographic(self.orthoSizeVal, value, self.nearVal, self.farVal)) {
+				throw InvalidArgumentError("Camera3D.aspect produces invalid orthographic projection bounds");
+			}
+		} else if (!Camera3D.isValidPerspectiveRad(f64(self.fovYRad), value, self.nearVal, self.farVal)) {
+			throw InvalidArgumentError("Camera3D.aspect produces invalid perspective projection bounds");
+		}
+		self.aspectVal = value;
+		self.rebuild();
+	}
+	@inline @realtime public f32 nearPlane { get => self.nearVal; }
+	@inline @realtime public f32 farPlane { get => self.farVal; }
+	@inline @realtime public f32 orthoSize { get => self.orthoSizeVal; }
+
+	/// Goes up with every change.
+	@inline @realtime public u64 revision { get => self.rev; }
+
+	/// What the camera can see.
+	@inline @realtime public Frustum frustum { get => self.cachedFrustum; }
+
+	/// Whether two cameras show the same. A camera without perspective has no field of view to compare.
+	@inline @realtime public bool operator ==(Camera3D other) {
+		bool sameProj = self.orthoFlag ? (self.orthoSizeVal == other.orthoSizeVal) : (self.fovYRad == other.fovYRad);
+		return self.eyePos == other.eyePos && self.targetPos == other.targetPos && self.upVec == other.upVec && self.orthoFlag == other.orthoFlag && sameProj && self.aspectVal == other.aspectVal && self.nearVal == other.nearVal && self.farVal == other.farVal;
+	}
+
+	@inline @realtime private static (f64, f64, f64) safeNormalize3F64(f64 x, f64 y, f64 z, f64 fbX, f64 fbY, f64 fbZ) {
+		f64 len = Math.hypot(Math.hypot(x, y), z);
+		if (!Math.isFinite(len) || len <= CAM_EPSILON) {
+			return (fbX, fbY, fbZ);
+		}
+		return (x / len, y / len, z / len);
+	}
+
+	@realtime private void rebuild() {
+		f64 dx = f64(self.targetPos.x) - f64(self.eyePos.x);
+		f64 dy = f64(self.targetPos.y) - f64(self.eyePos.y);
+		f64 dz = f64(self.targetPos.z) - f64(self.eyePos.z);
+		var (fx, fy, fz) = Camera3D.safeNormalize3F64(dx, dy, dz, 0.0, 0.0, -1.0);
+		var (ux0, uy0, uz0) = Camera3D.safeNormalize3F64(f64(self.upVec.x), f64(self.upVec.y), f64(self.upVec.z), 0.0, 1.0, 0.0);
+		f64 rx = fy * uz0 - fz * uy0;
+		f64 ry = fz * ux0 - fx * uz0;
+		f64 rz = fx * uy0 - fy * ux0;
+		f64 rLen = Math.hypot(Math.hypot(rx, ry), rz);
+		if (!Math.isFinite(rLen) || rLen <= CAM_EPSILON) {
+			f64 fbX = Math.absFloat(fy) < 0.9 ? 0.0 : 1.0;
+			f64 fbY = Math.absFloat(fy) < 0.9 ? 1.0 : 0.0;
+			rx = fy * 0.0 - fz * fbY;
+			ry = fz * fbX - fx * 0.0;
+			rz = fx * fbY - fy * fbX;
+		}
+		var (sx, sy, sz) = Camera3D.safeNormalize3F64(rx, ry, rz, 1.0, 0.0, 0.0);
+		f64 tux = sy * fz - sz * fy;
+		f64 tuy = sz * fx - sx * fz;
+		f64 tuz = sx * fy - sy * fx;
+		f32x3 fwd = f32x3(f32(fx), f32(fy), f32(fz));
+		f32x3 right = f32x3(f32(sx), f32(sy), f32(sz));
+		f32x3 trueUp = f32x3(f32(tux), f32(tuy), f32(tuz));
+		f32 tx = f32(-(sx * f64(self.eyePos.x) + sy * f64(self.eyePos.y) + sz * f64(self.eyePos.z)));
+		f32 ty = f32(-(tux * f64(self.eyePos.x) + tuy * f64(self.eyePos.y) + tuz * f64(self.eyePos.z)));
+		f32 tz = f32(fx * f64(self.eyePos.x) + fy * f64(self.eyePos.y) + fz * f64(self.eyePos.z));
+		self.cachedView = f32x4x4(f32x4(right.x, trueUp.x, -fwd.x, 0.0), f32x4(right.y, trueUp.y, -fwd.y, 0.0), f32x4(right.z, trueUp.z, -fwd.z, 0.0), f32x4(tx, ty, tz, 1.0));
+		f32x4x4 invView = f32x4x4(f32x4(right.x, right.y, right.z, 0.0), f32x4(trueUp.x, trueUp.y, trueUp.z, 0.0), f32x4(-fwd.x, -fwd.y, -fwd.z, 0.0), f32x4(self.eyePos.x, self.eyePos.y, self.eyePos.z, 1.0));
+		f32x4x4 invProj = f32x4x4(1.0);
+		f64 span = f64(self.farVal) - f64(self.nearVal);
+		if (self.orthoFlag) {
+			f32 h = self.orthoSizeVal;
+			f32 w = f32(f64(h) * f64(self.aspectVal));
+			f32 invW = f32(1.0 / f64(w));
+			f32 invH = f32(1.0 / f64(h));
+			f32 c = f32(-1.0 / span);
+			f32 d = f32(-f64(self.nearVal) / span);
+			self.cachedProj = f32x4x4(f32x4(invW, 0.0, 0.0, 0.0), f32x4(0.0, invH, 0.0, 0.0), f32x4(0.0, 0.0, c, 0.0), f32x4(0.0, 0.0, d, 1.0));
+			invProj = f32x4x4(f32x4(w, 0.0, 0.0, 0.0), f32x4(0.0, h, 0.0, 0.0), f32x4(0.0, 0.0, f32(1.0 / f64(c)), 0.0), f32x4(0.0, 0.0, f32(-f64(d) / f64(c)), 1.0));
+		} else {
+			f64 py64 = 1.0 / Math.tan(f64(self.fovYRad) * 0.5);
+			f32 py = f32(py64);
+			f32 px = f32(py64 / f64(self.aspectVal));
+			f32 a = f32(-f64(self.farVal) / span);
+			f32 b = f32(-(f64(self.farVal) * f64(self.nearVal)) / span);
+			self.cachedProj = f32x4x4(f32x4(px, 0.0, 0.0, 0.0), f32x4(0.0, py, 0.0, 0.0), f32x4(0.0, 0.0, a, -1.0), f32x4(0.0, 0.0, b, 0.0));
+			invProj = f32x4x4(f32x4(f32(1.0 / f64(px)), 0.0, 0.0, 0.0), f32x4(0.0, f32(1.0 / f64(py)), 0.0, 0.0), f32x4(0.0, 0.0, 0.0, f32(1.0 / f64(b))), f32x4(0.0, 0.0, -1.0, f32(f64(a) / f64(b))));
+		}
+		self.cachedViewProj = self.cachedProj * self.cachedView;
+		self.cachedInvViewProj = invView * invProj;
+		self.cachedFrustum = Frustum.fromViewProjection(self.cachedViewProj);
+		self.rev += 1;
+	}
+
+	/// Puts the camera at `eye` and turns it to `target`, with `up` as near to the top of the view as that allows.
+	public void lookAt(f32x3 eye, f32x3 target, f32x3 up = f32x3(0.0, 1.0, 0.0)) {
+		if (!isFiniteVec3(eye) || !isFiniteVec3(target) || !isFiniteVec3(up)) {
+			throw InvalidArgumentError("Camera3D.lookAt requires finite eye, target, and up vectors");
+		}
+		f64 len = Math.hypot(Math.hypot(f64(target.x) - f64(eye.x), f64(target.y) - f64(eye.y)), f64(target.z) - f64(eye.z));
+		if (!Math.isFinite(len) || len <= CAM_EPSILON) {
+			throw InvalidArgumentError("Camera3D.lookAt requires distinct eye and target positions");
+		}
+		f64 upLen = Math.hypot(Math.hypot(f64(up.x), f64(up.y)), f64(up.z));
+		if (!Math.isFinite(upLen) || upLen <= CAM_EPSILON) {
+			throw InvalidArgumentError("Camera3D.lookAt requires a non-zero up vector");
+		}
+		self.eyePos = eye;
+		self.targetPos = target;
+		self.upVec = up;
+		self.rebuild();
+	}
+
+	/// Gives the camera perspective. The parameters are those of the constructor.
+	public void setPerspective(f32 fovDegrees, f32 aspect, f32 nearPlane, f32 farPlane) {
+		if (!Math.isFinite(f64(fovDegrees)) || fovDegrees < MIN_FOV_DEG || fovDegrees > MAX_FOV_DEG) {
+			throw InvalidArgumentError("Camera3D.setPerspective fovDegrees must be finite and in [0.01, 179.99]");
+		}
+		f32 fovRad = f32(f64(fovDegrees) * Math.pi() / 180.0);
+		if (!Camera3D.isValidPerspectiveRad(f64(fovRad), aspect, nearPlane, farPlane)) {
+			throw InvalidArgumentError("Camera3D.setPerspective parameters produce invalid or overflowing projection bounds");
+		}
+		self.orthoFlag = false;
+		self.fovYRad = fovRad;
+		self.aspectVal = aspect;
+		self.nearVal = nearPlane;
+		self.farVal = farPlane;
+		self.rebuild();
+	}
+
+	/// Takes the camera's perspective away. The parameters are those of `orthographic`.
+	public void setOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
+		if (!Camera3D.isValidOrthographic(orthoHalfHeight, aspect, nearPlane, farPlane)) {
+			throw InvalidArgumentError("Camera3D.setOrthographic parameters produce invalid or overflowing projection bounds");
+		}
+		self.orthoFlag = true;
+		self.orthoSizeVal = orthoHalfHeight;
+		self.aspectVal = aspect;
+		self.nearVal = nearPlane;
+		self.farVal = farPlane;
+		self.rebuild();
+	}
+
+	/// Gives the camera the lens of `preset`, and keeps its aspect.
+	public void applyPreset(CameraPreset preset) {
+		CameraLens lens = CameraLens.of(preset);
+		if (lens.isOrthographic) {
+			self.setOrthographic(lens.orthoSize, self.aspectVal, lens.nearPlane, lens.farPlane);
+		} else {
+			self.setPerspective(lens.fovDegrees, self.aspectVal, lens.nearPlane, lens.farPlane);
+		}
+	}
+
+	/// From the world to the camera.
+	@inline @realtime public f32x4x4 viewMatrix { get => self.cachedView; }
+
+	/// From the camera to the view.
+	@inline @realtime public f32x4x4 projectionMatrix { get => self.cachedProj; }
+
+	/// From the world to the view.
+	@inline @realtime public f32x4x4 viewProjectionMatrix { get => self.cachedViewProj; }
+
+	/// From the view to the world.
+	@inline @realtime public f32x4x4 inverseViewProjectionMatrix { get => self.cachedInvViewProj; }
+
+	/// The pixel that shows `worldPos` in a view of this size, with the depth from 0 to 1 as `z`. It is null for a place that
+	/// isn't finite, or isn't between the near and the far plane.
+	@realtime public f32x3? project(f32x3 worldPos, f32 viewportWidth, f32 viewportHeight) {
+		if (!isFiniteVec3(worldPos) || !Math.isFinite(f64(viewportWidth)) || !Math.isFinite(f64(viewportHeight)) || viewportWidth <= 0.0 || viewportHeight <= 0.0) {
+			return null;
+		}
+		// Measured along the view, because perspective squeezes everything far away into depths next to 1.
+		f32 distance = -(self.cachedView * f32x4(worldPos.x, worldPos.y, worldPos.z, 1.0)).z;
+		if (distance < self.nearVal - Math.abs(self.nearVal) * PLANE_ROUNDING || distance > self.farVal + Math.abs(self.farVal) * PLANE_ROUNDING) {
+			return null;
+		}
+		f32x4 clip = self.cachedViewProj * f32x4(worldPos.x, worldPos.y, worldPos.z, 1.0);
+		if (!isFiniteVec4(clip)) {
+			return null;
+		}
+		if (!self.orthoFlag && f64(clip.w) <= CAM_EPSILON) {
+			return null;
+		}
+		if (Math.absFloat(f64(clip.w)) <= CAM_EPSILON) {
+			return null;
+		}
+		f32 invW = f32(1.0) / clip.w;
+		f32 ndcX = clip.x * invW;
+		f32 ndcY = clip.y * invW;
+		f32 ndcZ = clip.z * invW;
+		if (!Math.isFinite(f64(ndcX)) || !Math.isFinite(f64(ndcY)) || !Math.isFinite(f64(ndcZ))) {
+			return null;
+		}
+		f32 sx = (ndcX * f32(0.5) + f32(0.5)) * viewportWidth;
+		f32 sy = (f32(1.0) - (ndcY * f32(0.5) + f32(0.5))) * viewportHeight;
+		return f32x3(sx, sy, Math.clamp01(ndcZ));
+	}
+
+	/// The place that a pixel shows at a depth from 0 to 1, or null if that has none.
+	@realtime public f32x3? unproject(f32x3 screenPosDepth, f32 viewportWidth, f32 viewportHeight) {
+		if (!isFiniteVec3(screenPosDepth) || !Math.isFinite(f64(viewportWidth)) || !Math.isFinite(f64(viewportHeight)) || viewportWidth <= 0.0 || viewportHeight <= 0.0) {
+			return null;
+		}
+		f32 ndcX = (screenPosDepth.x / viewportWidth) * f32(2.0) - f32(1.0);
+		f32 ndcY = (f32(1.0) - (screenPosDepth.y / viewportHeight)) * f32(2.0) - f32(1.0);
+		f32x4 world = self.cachedInvViewProj * f32x4(ndcX, ndcY, screenPosDepth.z, 1.0);
+		if (!isFiniteVec4(world) || Math.absFloat(f64(world.w)) <= CAM_EPSILON) {
+			return null;
+		}
+		f32x3 out = world.xyz * (f32(1.0) / world.w);
+		if (!isFiniteVec3(out)) {
+			return null;
+		}
+		return out;
+	}
+}

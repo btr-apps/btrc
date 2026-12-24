@@ -10,7 +10,7 @@ import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Sync;
 
 /// How often a thread that waits for the daemon looks, and how long it waits. A sound card that sleeps needs a while.
@@ -48,13 +48,26 @@ Vector<i64> numbersIn(string text) {
 	return found;
 }
 
-/// What PipeWire's thread notes about the connection.
+/// What PipeWire's thread notes about the connection, for the control thread to read.
 class PipeWireAnswers {
-	Atomic<bool> isBroken = Atomic<bool>(false);
-	/// Number of the latest question that the daemon answered.
-	Atomic<i32> answered = Atomic<i32>(-1);
+	private Atomic<bool> broken = Atomic<bool>(false);
+	private Atomic<i32> answered = Atomic<i32>(-1);
 
 	PipeWireAnswers() {}
+
+	/// Whether the daemon ended the connection.
+	@send bool isBroken { get => self.broken.get(MemoryOrder.Acquire); }
+
+	/// Number of the latest question that the daemon answered.
+	@send i32 latest { get => self.answered.get(MemoryOrder.Acquire); }
+
+	@send void noteError() {
+		self.broken.set(true, MemoryOrder.Release);
+	}
+
+	@send void noteAnswer(i32 number) {
+		self.answered.set(number, MemoryOrder.Release);
+	}
 }
 
 /// One client of the daemon. Its streams and its picture of the graph live on it.
@@ -72,7 +85,7 @@ class PipeWireConnection {
 		self.errors = PwCoreError((u32 id, i32 seq, i32 result, ForeignReadView message) => {
 			// Number 0 is the connection itself. Errors of other objects reach the one that made them.
 			if (id == 0) {
-				noted.isBroken.set(true, MemoryOrder.Release);
+				noted.noteError();
 			}
 		});
 	}
@@ -81,7 +94,7 @@ class PipeWireConnection {
 		self.dispose();
 	}
 
-	bool isBroken { get => self.answers.isBroken.get(MemoryOrder.Acquire); }
+	bool isBroken { get => self.answers.isBroken; }
 
 	/// Connects to the daemon. The caller disposes of the connection when this throws.
 	void open() {
@@ -163,7 +176,7 @@ class PipeWireConnection {
 }
 
 /// A place where a node takes or gives the sound of one channel.
-class PipeWirePort {
+struct PipeWirePort {
 	u32 number;
 	u32 node;
 	i64 index;
@@ -181,7 +194,7 @@ class PipeWirePort {
 }
 
 /// A sound card's output or input, or a program that acts like one.
-class PipeWireNode {
+struct PipeWireNode {
 	u32 number;
 	string id;
 	string name;
@@ -208,8 +221,12 @@ interface IPipeWireNews {
 
 /// What the daemon told and the control thread hasn't entered yet.
 class PipeWireInbox {
-	BlockingQueue<IPipeWireNews> waiting;
-	Atomic<bool> isOverfull = Atomic<bool>(false);
+	private BlockingQueue<IPipeWireNews> waiting;
+	private Atomic<bool> isOverfull = Atomic<bool>(false);
+	// The daemon's types of the objects that the picture has.
+	private MemoryRange<u8> nodeType = "PipeWire:Interface:Node".toBytes();
+	private MemoryRange<u8> portType = "PipeWire:Interface:Port".toBytes();
+	private MemoryRange<u8> listType = pipeWireListType().toBytes();
 
 	PipeWireInbox(i64 capacity) {
 		self.waiting = BlockingQueue<IPipeWireNews>(capacity);
@@ -220,6 +237,22 @@ class PipeWireInbox {
 		if (!self.waiting.tryPush(news)) {
 			self.isOverfull.set(true, MemoryOrder.Release);
 		}
+	}
+
+	/// Passes on a new object of the daemon if the picture has such objects.
+	@send void tellAdded(u32 number, ForeignReadView type, SpaDictRecView properties) {
+		if (isText(type, self.nodeType)) {
+			self.tell(PipeWireNodeAdded(number, properties));
+		} else if (isText(type, self.portType)) {
+			self.tell(PipeWirePortAdded(number, properties));
+		} else if (isText(type, self.listType)) {
+			self.tell(PipeWireListAdded(number, properties));
+		}
+	}
+
+	/// The next news that wait, or `null`.
+	IPipeWireNews? next() {
+		return self.waiting.tryPop();
 	}
 
 	/// Whether some news got lost, so that the picture has to be made anew.
@@ -477,20 +510,11 @@ class PipeWireGraph {
 		PipeWireConnection connection = PipeWireConnection();
 		PipeWireAnswers answers = connection.answers;
 		PipeWireInbox inbox = PipeWireInbox(mostNews);
-		MemoryRange<u8> node = "PipeWire:Interface:Node".toBytes();
-		MemoryRange<u8> port = "PipeWire:Interface:Port".toBytes();
-		MemoryRange<u8> list = pipeWireListType().toBytes();
 		self.connection = connection;
 		self.inbox = inbox;
 		self.added = PwGlobalAdded((u32 id, u32 permissions, ForeignReadView type, u32 version, SpaDictRecView properties) => {
 			try {
-				if (isText(type, node)) {
-					inbox.tell(PipeWireNodeAdded(id, properties));
-				} else if (isText(type, port)) {
-					inbox.tell(PipeWirePortAdded(id, properties));
-				} else if (isText(type, list)) {
-					inbox.tell(PipeWireListAdded(id, properties));
-				}
+				inbox.tellAdded(id, type, properties);
 			} catch (IError outOfMemory) {}
 		});
 		self.removed = PwGlobalRemoved((u32 id) => {
@@ -508,7 +532,7 @@ class PipeWireGraph {
 			return i32(0);
 		});
 		self.done = PwDone((i32 number) => {
-			answers.answered.set(number, MemoryOrder.Release);
+			answers.noteAnswer(number);
 		});
 	}
 
@@ -584,10 +608,10 @@ class PipeWireGraph {
 
 	/// Enters what the daemon told since the last call.
 	void catchUp() {
-		IPipeWireNews? news = self.inbox.waiting.tryPop();
+		IPipeWireNews? news = self.inbox.next();
 		while (news != null) {
 			news.enter(self);
-			news = self.inbox.waiting.tryPop();
+			news = self.inbox.next();
 		}
 	}
 
@@ -604,7 +628,7 @@ class PipeWireGraph {
 		i32 number = pw_proxy_sync(registry, 0);
 		self.connection.unlock();
 		PipeWireAnswers answers = self.connection.answers;
-		for (i64 waited = 0; answers.answered.get(MemoryOrder.Acquire) != number; waited += PIPEWIRE_STEP_MS) {
+		for (i64 waited = 0; answers.latest != number; waited += PIPEWIRE_STEP_MS) {
 			if (self.connection.isBroken || waited > PIPEWIRE_LONGEST_WAIT_MS) {
 				throw PipeWireUnavailableError("the PipeWire daemon doesn't answer");
 			}

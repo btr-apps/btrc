@@ -228,9 +228,10 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
+    rel_geometry = os.path.relpath((ROOT / "stdlib" / "Geometry").resolve(), pkg)
     rel_sys = os.path.relpath((ROOT / "stdlib" / "System").resolve(), pkg)
     rel_gpu = os.path.relpath(STDLIB_GPU.resolve(), pkg)
-    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.Geometry": rel_geometry, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 
@@ -487,7 +488,7 @@ void main() {
 
 # What 20 frames allocate once every ring has been filled. `readings` counts how often a frame reads the clock.
 FRAME_COUNT_SRC = """
-void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, GpuTextureId target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, Handle<GpuTexture> target, MemoryRange<u8> word, MemoryRange<u8> tint) {
 \tenc.reset();
 \tenc.beginComputePass();
 \tenc.setComputePipeline(mix.id);
@@ -501,8 +502,8 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 \tif (draw != null && depth != null) {
 \t\tenc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, depth.id);
 \t\tenc.setRenderPipeline(draw.id);
-\t\tenc.setViewport(0.0, 0.0, 64.0, 48.0);
-\t\tenc.setScissor(0, 0, 64, 48);
+\t\tenc.setViewport(Rect(0.0, 0.0, 64.0, 48.0));
+\t\tenc.setScissor(Rect(0.0, 0.0, 64.0, 48.0));
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, a.id, i64(t) * 48);
 \t\t\tenc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
@@ -535,7 +536,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\t}
 \t\t\tSwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
 \t\t\ta.writeBytes(0, bytes);
-\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? GpuTextureId() : frame.textureId, word, tint);
+\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? Handle<GpuTexture>() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
 \t\t\tdev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
@@ -556,7 +557,7 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -565,7 +566,8 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
-import Library.System.Clock;
+import Library.Geometry.Rect;
+import Library.Core.Time.Clock;
 """ + FRAME_COUNT_SRC + """
 i64 onSoftware() {
 \tSoftwareGpuBackend sw = SoftwareGpuBackend();
@@ -683,13 +685,13 @@ class GpuXplatTests(unittest.TestCase):
         src = (
             "import Library.GPU.Device;\n"
             "import Library.GPU.Formats;\n"
-            "import Library.GPU.Handles;\n"
+            "import Library.Core.Collections.Handle;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
-            "GpuTextureId closedTexture() {\n"
+            "Handle<GpuTexture> closedTexture() {\n"
             "\tGpuDevice dev = createForBackend(GpuBackendKind.Software); try {\n"
             "\tGpuTexture drawn = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
             "\t\treturn drawn.id;\n"

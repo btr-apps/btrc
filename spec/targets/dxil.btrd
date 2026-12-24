@@ -20,7 +20,7 @@ target dxil;
 // The macros that the templates below use, by what they are for.
 
 /// Types, constants and variables. An 8-bit integer is computed in 32 bits, since DXIL has no arithmetic in 8.
-@emit("", helpers = "(macro property ($flag) (flags flags $flag) (flags props 1))\n(type %t_void)\n(def %void ty types (rec 2))\n(def %t_i1 ty types (rec 7 1))\n(size %t_i1 1 4)\n(def %t_i8 ty types (rec 7 8))\n(def %t_s8 ty types (rec 7 32))\n(size %t_s8 1 4)\n(def %t_u8 ty types (rec 7 32))\n(size %t_u8 1 4)\n(def %t_i16 ty types (rec 7 16) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_i16 2 2)\n(def %t_i32 ty types (rec 7 32))\n(size %t_i32 4 4)\n(def %t_i64 ty types (rec 7 64) (property 0x100000) (flags features 0x8000) (flags minor 3))\n(size %t_i64 8 8)\n(def %t_f16 ty types (rec 10) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_f16 2 2)\n(def %t_f32 ty types (rec 3))\n(size %t_f32 4 4)\n(macro int ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 4 svbr:$n)))\n(macro flt ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 6 $n)))\n(macro nil ($t) (def %null:$t val constants (rec 1 $t) (rec 2)))\n(macro undef ($t) (def %undef:$t val constants (rec 1 $t) (rec 3)))\n(macro i ($n) (int %t_i32 $n))\n(macro b ($n) (int %t_i8 $n))\n(macro number ($n) (i $n))\n(macro slot ($t ($one (i 1))) (op 19 $t %t_i32 val:$one 64))\n(macro several ($t $n) (def %several:$n:$t ty types (rec 11 $n $t)))\n(macro slots ($t $n) (slot (several $t $n)))\n(macro cell ($p $t $n $i) (op 43 1 (several $t $n) $p (i 0) $i))\n(macro data ($name $t $n *v) (def $name.all val constants (rec 1 (several $t $n)) (rec 7 *v)) (def $name val globals (rec 7 (several $t $n) 3 after:$name.all 3 0 0 0 0 1)))\n(macro load ($p $t) (op 20 $p $t 0 0))\n(macro store ($p $v) (eff 44 $p $v 0 0))")
+@emit("", helpers = "(macro property ($flag) (flags flags $flag) (flags props 1))\n(type %t_void)\n(def %void ty types (rec 2))\n(def %t_i1 ty types (rec 7 1))\n(size %t_i1 1 4)\n(def %t_i8 ty types (rec 7 8))\n(def %t_s8 ty types (rec 7 32))\n(size %t_s8 1 4)\n(def %t_u8 ty types (rec 7 32))\n(size %t_u8 1 4)\n(def %t_i16 ty types (rec 7 16) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_i16 2 2)\n(def %t_i32 ty types (rec 7 32))\n(size %t_i32 4 4)\n(def %t_i64 ty types (rec 7 64) (property 0x100000) (flags features 0x8000) (flags minor 3))\n(size %t_i64 8 8)\n(def %t_f16 ty types (rec 10) (property 0x800020) (flags features 0x40000) (flags minor 2))\n(size %t_f16 2 2)\n(def %t_f32 ty types (rec 3))\n(size %t_f32 4 4)\n(macro int ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 4 svbr:$n)))\n(macro flt ($t $n) (def %k:$t:$n val constants (rec 1 $t) (rec 6 $n)))\n(macro nil ($t) (def %null:$t val constants (rec 1 $t) (rec 2)))\n(macro undef ($t) (def %undef:$t val constants (rec 1 $t) (rec 3)))\n(macro i ($n) (int %t_i32 $n))\n(macro b ($n) (int %t_i8 $n))\n(macro number ($n) (i $n))\n(macro slot ($t ($one (i 1))) (op 19 $t %t_i32 val:$one 64))\n(macro several ($t $n) (def %several:$n:$t ty types (rec 11 $n $t)))\n(macro slots ($t $n) (slot (several $t $n)))\n(macro cell ($p $t $n $i) (op 43 1 (several $t $n) $p (i 0) $i))\n(macro data ($name $t $n *v) (def $name.all val constants (rec 1 (several $t $n)) (rec 7 *v)) (def $name val globals (rec 7 (several $t $n) 3 after:$name.all 3 0 0 0 0 1)))\n(macro load ($p $t) (op 20 $p $t 0 0))\n(macro store ($p $v) (eff 44 $p $v 0 0))\n(macro load.cell ($p $t) (load $p $t))\n(macro store.cell ($p $v) (store $p $v))")
 helper dxilValues;
 
 /// Operators on values, whose parts are done one by one. Direct3D rounds an f32 toward zero when it makes an f16 of it,
@@ -169,6 +169,7 @@ type FixedArray;
 @emit("") irreducible typeParameter;
 @emit("") irreducible dspEffect;
 @emit("") irreducible noThrowEffect;
+@emit("") irreducible namedEffect;
 @emit("") irreducible realtimeEffect;
 @emit("") irreducible allocNoneEffect;
 @emit("") irreducible sendEffect;
@@ -182,6 +183,7 @@ type FixedArray;
 @emit("{declaration}") irreducible alignDeclaration;
 @emit("{member}") irreducible publicMember;
 @emit("{member}") irreducible privateMember;
+@emit("{member}") irreducible constMember;
 @emit("{member}") irreducible getterMember;
 @emit("{member}") irreducible setterMember;
 @emit("{member}") irreducible mutatingMember;

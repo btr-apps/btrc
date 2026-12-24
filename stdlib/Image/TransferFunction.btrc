@@ -1,0 +1,168 @@
+//! TransferFunction: the curve between the values that an image stores and linear light.
+
+/// How a curve is worked out: from its numbers, or as the standard of PQ (SMPTE ST 2084) or HLG (ARIB STD-B67) says.
+enum TransferKind : u8 { Power = 0, PQ = 1, HLG = 2 }
+
+const f64 PQ_M1 = 0.1593017578125;
+const f64 PQ_M2 = 78.84375;
+const f64 PQ_C1 = 0.8359375;
+const f64 PQ_C2 = 18.8515625;
+const f64 PQ_C3 = 18.6875;
+const f64 HLG_A = 0.17883277;
+const f64 HLG_B = 0.28466892;
+const f64 HLG_C = 0.55991073;
+
+/// The way from stored values to linear light and back, for one channel.
+///
+/// Most are a power with a straight start: `(a x + b)^gamma + e` for a stored value `x` from `d` on, and `c x + f` below it. A
+/// value below 0 gives the mirror image, so colors outside a color space survive. PQ and HLG have formulas of their own, and
+/// values from 0 to 1 only. For PQ the light 1 stands for 10000 nits.
+///
+/// ```btrc
+/// import Library.Image.TransferFunction;
+///
+/// void main() {
+/// 	f64 light = TransferFunction.SRGB.toLinear(0.5);
+/// 	Console.print(Math.round(light * 1000.0)); // => 214
+/// 	Console.print(TransferFunction.SRGB.fromLinear(light)); // => 0.5
+/// }
+/// ```
+public struct TransferFunction {
+	TransferKind kind;
+	public f64 gamma;
+	public f64 a;
+	public f64 b;
+	public f64 c;
+	public f64 d;
+	public f64 e;
+	public f64 f;
+
+	/// The values are light.
+	public static const TransferFunction Linear = TransferFunction(TransferKind.Power, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	/// IEC 61966-2-1. Display P3 has the same curve.
+	public static const TransferFunction SRGB = TransferFunction(TransferKind.Power, 2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045, 0.0, 0.0);
+	/// ITU-R BT.2020, and with the same shape BT.709.
+	public static const TransferFunction Rec2020 = TransferFunction(TransferKind.Power, 1.0 / 0.45, 1.0 / 1.09929682680944, 0.09929682680944 / 1.09929682680944, 1.0 / 4.5, 4.5 * 0.018053968510807, 0.0, 0.0);
+	/// Adobe RGB (1998).
+	public static const TransferFunction AdobeRGB = TransferFunction(TransferKind.Power, 563.0 / 256.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	/// ROMM RGB (ISO 22028-2).
+	public static const TransferFunction ProPhoto = TransferFunction(TransferKind.Power, 1.8, 1.0, 0.0, 1.0 / 16.0, 16.0 / 512.0, 0.0, 0.0);
+	/// The perceptual quantizer of HDR10 and Dolby Vision (SMPTE ST 2084).
+	public static const TransferFunction PQ = TransferFunction(TransferKind.PQ, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	/// Hybrid log-gamma (ARIB STD-B67, ITU-R BT.2100).
+	public static const TransferFunction HLG = TransferFunction(TransferKind.HLG, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+	/// A power with a straight start, as ICC writes it.
+	@inline @noThrow @realtime public static TransferFunction power(f64 gamma, f64 a = 1.0, f64 b = 0.0, f64 c = 0.0, f64 d = 0.0, f64 e = 0.0, f64 f = 0.0) {
+		return TransferFunction(TransferKind.Power, gamma, a, b, c, d, e, f);
+	}
+
+	/// Whether stored values are light already.
+	@inline @noThrow @realtime public bool isLinear { get => self == TransferFunction.Linear; }
+
+	/// Whether the numbers say all of the curve, as they do for every one but PQ and HLG.
+	@inline @noThrow @realtime public bool isPower { get => self.kind == TransferKind.Power; }
+
+	/// The linear light of a stored value.
+	@noThrow @realtime public f64 toLinear(f64 stored) {
+		switch (self.kind) {
+			case TransferKind.Power:
+				f64 x = Math.absFloat(stored);
+				f64 light = x >= self.d ? (Math.pow(Math.max(self.a * x + self.b, 0.0), self.gamma) + self.e) : (self.c * x + self.f);
+				return stored < 0.0 ? -light : light;
+			case TransferKind.PQ:
+				return pqToLinear(stored);
+			case TransferKind.HLG:
+				return hlgToLinear(stored);
+		}
+	}
+
+	/// The stored value of linear light.
+	@noThrow @realtime public f64 fromLinear(f64 light) {
+		switch (self.kind) {
+			case TransferKind.Power:
+				f64 y = Math.absFloat(light);
+				f64 stored = self.d;
+				if (y >= self.c * self.d + self.f) {
+					stored = (Math.pow(Math.max(y - self.e, 0.0), 1.0 / self.gamma) - self.b) / self.a;
+				} else if (self.c != 0.0) {
+					stored = (y - self.f) / self.c;
+				}
+				return light < 0.0 ? -stored : stored;
+			case TransferKind.PQ:
+				return linearToPq(light);
+			case TransferKind.HLG:
+				return linearToHlg(light);
+		}
+	}
+}
+
+@noThrow @realtime f64 pqToLinear(f64 stored) {
+	if (Math.isNaN(stored)) {
+		return stored;
+	}
+	f64 p = Math.pow(Math.clamp(stored, 0.0, 1.0), 1.0 / PQ_M2);
+	f64 rest = PQ_C2 - PQ_C3 * p;
+	return rest <= 1e-12 ? 1.0 : Math.pow(Math.max(0.0, p - PQ_C1) / rest, 1.0 / PQ_M1);
+}
+
+@noThrow @realtime f64 linearToPq(f64 light) {
+	f64 y = Math.isNaN(light) ? light : Math.clamp(light, 0.0, 1.0);
+	if (y == 0.0) {
+		return 0.0;
+	}
+	f64 p = Math.pow(y, PQ_M1);
+	return Math.pow((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p), PQ_M2);
+}
+
+@noThrow @realtime f64 hlgToLinear(f64 stored) {
+	if (Math.isNaN(stored)) {
+		return stored;
+	}
+	f64 x = Math.clamp(stored, 0.0, 1.0);
+	return x <= 0.5 ? (x * x / 3.0) : ((Math.exp((x - HLG_C) / HLG_A) + HLG_B) / 12.0);
+}
+
+@noThrow @realtime f64 linearToHlg(f64 light) {
+	if (Math.isNaN(light)) {
+		return light;
+	}
+	f64 y = Math.clamp(light, 0.0, 1.0);
+	return y <= 1.0 / 12.0 ? Math.sqrt(3.0 * y) : (HLG_A * Math.log(12.0 * y - HLG_B) + HLG_C);
+}
+
+const i64 TRANSFER_STEPS = 4096;
+
+/// The way from light to stored values of a power curve, for many pixels: a table by the square root of the light, which makes
+/// such a curve almost straight. Its values are less than 0.00002 off, a 200th of a step of 8 bits.
+struct TransferTable {
+	private const MemoryRange<f32> values = MemoryRange.allocate<f32>(TRANSFER_STEPS + 1);
+
+	TransferTable(TransferFunction curve) {
+		for (i64 i = 0; i < self.values.length; i += 1) {
+			f64 root = f64(i) / f64(TRANSFER_STEPS);
+			self.values[i] = f32(curve.fromLinear(root * root));
+		}
+	}
+
+	/// The stored value of light. Below 0 it is that of 0, and above 1 that of 1.
+	f32 fromLinear(f32 light) {
+		return TransferTable.lookUp(self.values, light);
+	}
+
+	/// Replaces the light in the red, green and blue of pixels with its stored values.
+	@send void apply(MemoryRange<f32x4> pixels) {
+		MemoryRange<f32> values = self.values;
+		for (i64 i = 0; i < pixels.length; i += 1) {
+			f32x4 light = pixels[i];
+			pixels[i] = f32x4(TransferTable.lookUp(values, light.r), TransferTable.lookUp(values, light.g), TransferTable.lookUp(values, light.b), light.a);
+		}
+	}
+
+	@inline @send private static f32 lookUp(MemoryRange<f32> values, f32 light) {
+		f32 place = f32(Math.sqrt(f64(Math.clamp(light, f32(0.0), f32(1.0))))) * f32(TRANSFER_STEPS);
+		i64 low = Math.min(i64(place), TRANSFER_STEPS - 1);
+		f32 share = place - f32(low);
+		return values[low] * (1.0 - share) + values[low + 1] * share;
+	}
+}

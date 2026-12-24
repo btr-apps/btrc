@@ -1,0 +1,83 @@
+//! Hash: 64-bit hashes of numbers, bytes and text.
+
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+/// What a hash over bytes starts with and multiplies by. They are those of FNV-1a.
+const u64 HASH_BASIS = 14695981039346656037;
+const u64 HASH_PRIME = 1099511628211;
+
+/// 2 to the 64th over the golden ratio, made odd. Multiples of it lie far apart.
+const u64 HASH_GOLDEN = 0x9E3779B97F4A7C15;
+
+/// A hash of what is added to it, in this order. The same content has the same hash in every run and on every machine, so
+/// it can name a file in a cache. It doesn't protect from anyone who looks for two contents with one hash: `SHA256` does.
+///
+///     Hash hash = Hash();
+///     hash.addText(name);
+///     hash.add(u64(width));
+///     u64 key = hash.value;
+public struct Hash {
+	private u64 state;
+
+	public Hash() {
+		self.state = HASH_BASIS;
+	}
+
+	/// The hash of what was added so far.
+	@inline @realtime public u64 value { get => self.state; }
+
+	@mut @inline @realtime public void addByte(u8 byte) {
+		self.state = (self.state ^ u64(byte)) * HASH_PRIME;
+	}
+
+	/// Adds the eight bytes of `number`, the lowest first.
+	@mut @inline @realtime public void add(u64 number) {
+		u64 state = self.state;
+		for (u64 shift = 0; shift < 64; shift += 8) {
+			state = (state ^ (number >> shift & 0xFF)) * HASH_PRIME;
+		}
+		self.state = state;
+	}
+
+	@mut @realtime public void addBytes(MemoryRange<u8> bytes) {
+		u64 state = self.state;
+		for byte in bytes {
+			state = (state ^ u64(byte)) * HASH_PRIME;
+		}
+		self.state = state;
+	}
+
+	/// Adds the UTF-8 bytes of `text`. Its length isn't part of them: "ab" and "c" add the same as "a" and "bc".
+	@mut public void addText(string text) {
+		u64 state = self.state;
+		for (i64 at = 0; at < text.length; at += 1) {
+			state = (state ^ u64(text.byteAt(at))) * HASH_PRIME;
+		}
+		self.state = state;
+	}
+
+	/// The hash of a text, which is its `hashCode`.
+	@inline @noThrow public static u64 of(string text) {
+		return text.hashCode();
+	}
+
+	@realtime public static u64 ofBytes(MemoryRange<u8> bytes) {
+		Hash hash = Hash();
+		hash.addBytes(bytes);
+		return hash.value;
+	}
+
+	/// Spreads a number over all 64 bits: each bit of it changes about half of them. No two numbers give the same.
+	@inline @realtime public static u64 mix(u64 number) {
+		u64 x = number;
+		x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9;
+		x = (x ^ (x >> 27)) * 0x94D049BB133111EB;
+		return x ^ (x >> 31);
+	}
+
+	/// The hash of two values in this order, from the hash of each. For more, combine the result with the next.
+	@inline @realtime public static u64 combine(u64 first, u64 second) {
+		return Hash.mix(first * HASH_GOLDEN + second);
+	}
+}

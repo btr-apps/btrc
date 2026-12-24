@@ -2,10 +2,9 @@
 
 import Library.Scripting.Error;
 import Library.Scripting.Lexer;
-import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
-import Library.Scripting.VM;
+import Library.Scripting.Usage;
 import Library.Scripting.Value;
 
 const i64 MAX_FUNCTION_LOCALS = 1024;
@@ -134,12 +133,6 @@ public class CompiledFunction {
 	public Vector<(i64, bool)> captures;
 	public i64 localCount = 0;
 
-	/// The VM that made this copy of the function. The function's globals are those of that VM, whichever one calls it.
-	@weak ScriptVM? owner = null;
-
-	/// The global variable of `owner` that each constant names, once an instruction of this function has looked it up.
-	Vector<ScriptGlobal?> globals = Vector<ScriptGlobal?>();
-
 	public CompiledFunction(string name) {
 		self.name = name;
 		self.params = Vector<string>();
@@ -155,27 +148,6 @@ public class CompiledFunction {
 		ScriptInstruction? first = self.chunk.code.first();
 		return first == null ? 0 : first.line;
 	} }
-
-	/// Deep-clones this compiled function (parameters, captures, instructions, and constants) for isolated execution by `owner`.
-	CompiledFunction cloneFor(ScriptVM owner) {
-		CompiledFunction copy = CompiledFunction(self.name);
-		copy.owner = owner;
-		copy.localCount = self.localCount;
-		for p in self.params {
-			copy.params.push(p);
-		}
-		for cap in self.captures {
-			copy.captures.push(cap);
-		}
-		for inst in self.chunk.code {
-			copy.chunk.code.push(ScriptInstruction(inst.op, inst.a, inst.b, inst.line));
-		}
-		for c in self.chunk.constants {
-			copy.chunk.constants.push(ScriptValue(c.data));
-		}
-		copy.globals.resize(copy.chunk.constants.length, null);
-		return copy;
-	}
 }
 
 /// Complete compiled bytecode artifact (`functions[0]` is the top-level entry body).
@@ -442,17 +414,17 @@ class ScriptCompileState {
 	Function<void(ScriptCompileState)>? compileBlockFn = null;
 	i64 nestingDepth = 0;
 	/// What counts the work, if anything does.
-	ScriptUsage? usage;
+	WorkCounts? usage;
 
 	private void work(i64 count) {
-		ScriptUsage? usage = self.usage;
+		WorkCounts? usage = self.usage;
 		if (usage != null) {
 			usage.work(count);
 		}
 	}
 
 	private void workOnValues(i64 count) {
-		ScriptUsage? usage = self.usage;
+		WorkCounts? usage = self.usage;
 		if (usage != null) {
 			usage.workOnValues(count);
 		}
@@ -463,7 +435,7 @@ class ScriptCompileState {
 		if (a.length != b.length) {
 			return false;
 		}
-		ScriptUsage? usage = self.usage;
+		WorkCounts? usage = self.usage;
 		if (usage != null) {
 			usage.workOnText(a.length);
 		}
@@ -485,7 +457,7 @@ class ScriptCompileState {
 		}
 	}
 
-	ScriptCompileState(Vector<ScriptToken> tokens, ScriptUsage? usage) {
+	ScriptCompileState(Vector<ScriptToken> tokens, WorkCounts? usage) {
 		Vector<CompiledFunction> fns = Vector<CompiledFunction>();
 		CompiledFunction top = CompiledFunction("<script>");
 		fns.push(top);
@@ -513,7 +485,7 @@ class ScriptCompileState {
 		if (self.pos < self.tokens.length - 1) {
 			self.pos += 1;
 		}
-		ScriptUsage? usage = self.usage;
+		WorkCounts? usage = self.usage;
 		if (usage != null) {
 			usage.line = tok.line;
 		}
@@ -696,82 +668,5 @@ class ScriptCompileState {
 		if (enc != null) {
 			self.current = enc;
 		}
-	}
-}
-
-/// Shared mutable storage slot enabling first-class lexical closures.
-class ScriptCell {
-	ScriptValue value;
-
-	/// The last search for cycles that found something besides its candidates using the variable.
-	i64 shared = 0;
-
-	ScriptCell(ScriptValue value) {
-		self.value = value;
-	}
-}
-
-/// One global name: the value of the variable, and the function of the host or the engine that has the name. A script finds
-/// the variable first. A variable stays for as long as its VM.
-class ScriptGlobal {
-	ScriptValue? value;
-	ScriptValue? native;
-
-	ScriptGlobal(ScriptValue? value, ScriptValue? native = null) {
-		self.value = value;
-		self.native = native;
-	}
-}
-
-/// A function value of a running script: the code it runs, and the variables that it captured.
-class ScriptClosure {
-	i64 id;
-	Vector<CompiledFunction> functions;
-	i64 funcIndex;
-	Vector<ScriptCell> upvalues;
-
-	ScriptClosure(i64 id, Vector<CompiledFunction> functions, i64 funcIndex, Vector<ScriptCell> upvalues) {
-		self.id = id;
-		self.functions = functions;
-		self.funcIndex = funcIndex;
-		self.upvalues = upvalues;
-	}
-}
-
-/// Active call frame on the VM call stack.
-class CallFrame {
-	ScriptClosure closure;
-	CompiledFunction fn;
-	Vector<ScriptCell> locals;
-	ScriptAllocation memory;
-	i64 ip = 0;
-	i64 stackBase;
-
-	/// `memory` holds what the frame's variables take, until the frame ends.
-	CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase, ScriptAllocation memory) {
-		self.closure = closure;
-		self.fn = fn;
-		self.memory = memory;
-		self.stackBase = stackBase;
-		Vector<ScriptCell> cells = Vector<ScriptCell>(fn.localCount);
-		for (i64 i = 0; i < fn.localCount; i += 1) {
-			cells.push(ScriptCell(ScriptValue.ofNull()));
-		}
-		self.locals = cells;
-	}
-}
-
-/// Active script `try/catch` handler (catches ONLY `ScriptRuntimeError`, NEVER sandbox/budget errors).
-struct TryHandler {
-	i64 frameDepth;
-	i64 stackDepth;
-	i64 catchIp;
-	i64 catchSlot;
-
-	@inline @noThrow TryHandler(i64 frameDepth, i64 stackDepth, i64 catchIp, i64 catchSlot) {
-		self.frameDepth = frameDepth;
-		self.stackDepth = stackDepth;
-		self.catchIp = catchIp;
-		self.catchSlot = catchSlot;
 	}
 }

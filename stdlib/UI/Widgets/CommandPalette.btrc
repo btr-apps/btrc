@@ -1,7 +1,8 @@
 //! CommandPalette: searchable action launcher built from `Popover` + `Surface(Popover)`
-//! + `SearchField` + filtered `ListView` wired directly to `Library.Core.Commands.CommandDispatcher`.
+//! + `SearchField` + filtered `ListView` over the app's `Commands`.
 
-import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
@@ -9,50 +10,35 @@ import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 import Library.UI.Widgets.ListView;
 
-/// Command entry displayed in `CommandPalette`'s filtered virtual `ListView`.
-public struct PaletteCommandItem {
-	public string name;
-	public string description;
-
-	public PaletteCommandItem(string name, string description) {
-		self.name = name;
-		self.description = description;
-	}
-
-	/// Exact command-item equality.
-	@inline @noThrow public bool operator ==(PaletteCommandItem other) {
-		return self.name == other.name && self.description == other.description;
-	}
-}
-
-/// Keyboard-first command palette querying `CommandDispatcher.toolsListValue()` directly.
+/// Keyboard-first command palette that lists the app's commands.
 public class CommandPalette implements IUiWidget {
-	u64 rootH;
-	u64 searchH;
+	Handle<View> rootH;
+	Handle<View> searchH;
 	f64 palW;
 	f64 palH;
-	ListView<PaletteCommandItem> listView;
-	CommandDispatcher dispatcher;
-	Vector<PaletteCommandItem> allCommands;
-	Vector<PaletteCommandItem> matches;
+	ListView<Command> listView;
+	Commands commands;
+	Vector<Command> allCommands;
+	Vector<Command> matches;
 	string prefix;
 	string query = "";
 	bool openFlag = false;
 	bool unmounted = false;
 
 	/// Mounts a `CommandPalette` under `parentHandle` backed by `commands`.
-	public CommandPalette(ControlHost host, u64? parentHandle, string tagPrefix, CommandDispatcher commands, f64 widthPx = 460.0, f64 heightPx = 320.0) {
+	public CommandPalette(ControlHost host, Handle<View> parentHandle, string tagPrefix, Commands commands, f64 widthPx = 460.0, f64 heightPx = 320.0) {
 		self.prefix = tagPrefix;
-		self.dispatcher = commands;
-		self.allCommands = Vector<PaletteCommandItem>();
-		self.matches = Vector<PaletteCommandItem>();
+		self.commands = commands;
+		self.allCommands = Vector<Command>();
+		self.matches = Vector<Command>();
 
-		u64 pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
-		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
-		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		u64 search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "search"));
+		Handle<View> pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
+		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
+		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		Handle<View> search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "search"));
 
 		f64 w = Math.max(240.0, widthPx);
 		f64 h = Math.max(160.0, heightPx);
@@ -85,11 +71,11 @@ public class CommandPalette implements IUiWidget {
 		host.appendChild(surf, grid);
 		host.appendChild(grid, search);
 
-		ListView<PaletteCommandItem> lv = ListView<PaletteCommandItem>(host, grid, scopedTag(tagPrefix, "list"), 30.0, 2, (i64 _i, PaletteCommandItem it) => it.name, (i64 _i, PaletteCommandItem it) => it.description);
+		ListView<Command> lv = ListView<Command>(host, grid, scopedTag(tagPrefix, "list"), 30.0, 2, (i64 _i, Command it) => it.label, (i64 _i, Command it) => it.description);
 		self.listView = lv;
 		host.tree.setGridPlacement(lv.rootHandle, 0, 1, 1, 1);
 
-		host.onTextChanged(search, (u64 _h, string txt) => {
+		host.onTextChanged(search, (Handle<View> _h, string txt) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setQuery(liveHost, txt);
@@ -97,36 +83,21 @@ public class CommandPalette implements IUiWidget {
 		});
 
 		self.refreshCommands(host);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, pop);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 searchFieldHandle { get => self.searchH; }
-	@inline @realtime public ListView<PaletteCommandItem> resultsList { get => self.listView; }
+	@inline @realtime public Handle<View> searchFieldHandle { get => self.searchH; }
+	@inline @realtime public ListView<Command> resultsList { get => self.listView; }
 	@inline @realtime public bool isOpen { get => self.openFlag; }
 	@inline @realtime @range(min = 0) public i64 matchCount { get => self.matches.length; }
 
-	/// Reloads registered commands from `CommandDispatcher.toolsListValue()`.
+	/// Reads the commands that there are now, and returns how many.
 	public i64 refreshCommands(ControlHost host) {
-		self.allCommands.clear();
-		Vector<JSONValue>? arr = JSON.asArray(self.dispatcher.toolsListValue());
-		if (arr != null) {
-			for item in arr {
-				Map<string, JSONValue>? obj = JSON.asObject(item);
-				if (obj != null) {
-					JSONValue? nameV = obj["name"];
-					JSONValue? descV = obj["description"];
-					string nm = nameV != null ? (JSON.asString(nameV) || "") : "";
-					string ds = descV != null ? (JSON.asString(descV) || "") : "";
-					if (!nm.isEmpty) {
-						self.allCommands.push(PaletteCommandItem(nm, ds));
-					}
-				}
-			}
-		}
+		self.allCommands = self.commands.all();
 		self.applyFilter(host);
 		return self.allCommands.length;
 	}
@@ -134,7 +105,7 @@ public class CommandPalette implements IUiWidget {
 	private void applyFilter(ControlHost host) {
 		self.matches.clear();
 		for cmd in self.allCommands {
-			if (self.query.isEmpty || cmd.name.contains(self.query) || cmd.description.contains(self.query)) {
+			if (self.query.isEmpty || cmd.name.contains(self.query) || cmd.label.contains(self.query) || cmd.description.contains(self.query)) {
 				self.matches.push(cmd);
 			}
 		}
@@ -167,14 +138,13 @@ public class CommandPalette implements IUiWidget {
 		return self.matches[index].name;
 	}
 
-	/// Invokes the matched command at `index` through `CommandDispatcher` and closes the palette.
-	public JSONValue? executeMatch(ControlHost host, i64 index, JSONValue? args = null) {
+	/// Invokes the matched command at `index` and closes the palette.
+	public JSONValue? executeMatch(ControlHost host, i64 index, Map<string, JSONValue>? args = null) {
 		if (index < 0 || index >= self.matches.length) {
 			return null;
 		}
 		string cmdName = self.matches[index].name;
-		JSONValue payload = args || JSONValue.Object(Map<string, JSONValue>());
-		JSONValue res = self.dispatcher.execute(cmdName, payload);
+		JSONValue res = self.commands.execute(cmdName, args);
 		self.setOpen(host, false);
 		return res;
 	}

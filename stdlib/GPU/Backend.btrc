@@ -1,11 +1,11 @@
 //! Backend: polymorphic `IGpuBackend` contract separating logical `GpuDevice` handles
 //! from concrete execution backends (software reference, Metal, Vulkan, Direct3D 12, CUDA).
 
+import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -62,53 +62,53 @@ public interface IGpuBackend {
 	GpuResourceTable resources { get; }
 
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.
-	GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
+	Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
 
 	/// Copies `src[srcOffset .. srcOffset + byteCount)` into the buffer at `dstOffset` without waiting: the
 	/// caller makes sure that the GPU isn't using those bytes.
-	void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
+	void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
 
 	/// Copies `byteCount` bytes from the buffer at `srcOffset` into `dst` at `dstOffset`.
-	void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
+	void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
 
 	/// Releases a buffer.
-	@noThrow void destroyBuffer(GpuBufferId bufferId);
+	@noThrow void destroyBuffer(Handle<GpuBuffer> bufferId);
 
 	/// Makes a texture and returns its ID and its size in bytes.
-	(GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes);
+	(Handle<GpuTexture>, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes);
 
 	/// Aligned row pitch in bytes for `mipLevel` of a texture.
-	i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel);
+	i64 textureMipRowPitch(Handle<GpuTexture> textureId, i32 mipLevel);
 
 	/// Byte size of one layer's `mipLevel` surface of a texture.
-	i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel);
+	i64 textureMipByteSize(Handle<GpuTexture> textureId, i32 mipLevel);
 
 	/// Returns a fresh byte copy of one mip level and layer of a texture, which `requireReadable` has let through.
-	MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer);
+	MemoryRange<u8> readTextureMipBytes(Handle<GpuTexture> textureId, i32 mipLevel, i32 layer);
 
 	/// Releases a texture.
-	@noThrow void destroyTexture(GpuTextureId textureId);
+	@noThrow void destroyTexture(Handle<GpuTexture> textureId);
 
 	/// Makes a sampler.
-	GpuSamplerId createSampler(SamplerDesc desc);
+	Handle<GpuSampler> createSampler(SamplerDesc desc);
 
 	/// Releases a sampler.
-	@noThrow void destroySampler(GpuSamplerId samplerId);
+	@noThrow void destroySampler(Handle<GpuSampler> samplerId);
 
 	/// Compiles a render pipeline, and adds to the facts of `desc` what the compiled shaders tell of their bindings.
-	GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc);
+	Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc);
 
 	/// Releases a render pipeline.
-	@noThrow void destroyRenderPipeline(GpuRenderPipelineId pipelineId);
+	@noThrow void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId);
 
 	/// Makes a compute pipeline of a shader that the device already has, by its entry name.
-	GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label);
+	Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label);
 
 	/// Compiles a compute pipeline from a `ShaderModule` with optional specialization overrides.
-	GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
+	Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
 
 	/// Releases a compute pipeline.
-	@noThrow void destroyComputePipeline(GpuComputePipelineId pipelineId);
+	@noThrow void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId);
 
 	/// Creates a display-paced `IGpuSwapchain` bound to optional `nativeSurfaceHandle` (`0` for offscreen/self-managed).
 	IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle);

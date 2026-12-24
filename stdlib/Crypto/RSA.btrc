@@ -1,6 +1,6 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / SHA-384 / SHA-512) over `BigInt`.
 
-import Library.Core.Bytes.{CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
@@ -15,7 +15,8 @@ const i64 RSA_PSS_MPRIME_PREFIX_BYTES = 8;
 const i64 RSA_MGF1_COUNTER_BYTES = 4;
 const i64 RSA_DEFAULT_PSS_SALT_BYTES = 32;
 
-i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
+/// Refuses what can't be a public key, and returns how many bytes the modulus has.
+@range(min = 1) i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 	i64 bits = n.bitLength;
 	if (bits < RSA_MIN_MODULUS_BITS || !n.isOdd) {
 		throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
@@ -23,33 +24,24 @@ i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 	if (e < BigInt.fromU64(3) || !e.isOdd) {
 		throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
 	}
-	return (bits + 7) >> 3;
+	return ((bits - 1) >> 3) + 1;
 }
 
 /// RSA public key `(n, e)`.
-public class RSAPublicKey {
-	private BigInt modulus;
-	private BigInt exponent;
-	private i64 modBytes;
+public struct RSAPublicKey {
+	/// RSA modulus `n`.
+	public const BigInt n;
+	/// RSA public exponent `e`.
+	public const BigInt e;
+	/// Modulus size in bytes.
+	@range(min = 1) public const i64 modulusBytes;
 
 	/// Creates a validated RSA public key from modulus `n` and public exponent `e`.
 	public RSAPublicKey(BigInt n, BigInt e) {
-		self.modBytes = validateRsaModulusAndExponent(n, e);
-		self.modulus = n;
-		self.exponent = e;
+		self.modulusBytes = validateRsaModulusAndExponent(n, e);
+		self.n = n;
+		self.e = e;
 	}
-
-	/// RSA modulus `n`.
-	@inline @realtime public BigInt n { get => self.modulus; }
-
-	/// RSA public exponent `e`.
-	@inline @realtime public BigInt e { get => self.exponent; }
-
-	/// Modulus size in bytes.
-	@inline @realtime @range(min = 1) public i64 modulusBytes { get {
-		i64 len = self.modBytes;
-		return len >= 1 ? len : 1;
-	} }
 
 	/// Constructs an `RSAPublicKey` from hexadecimal modulus and exponent strings.
 	public static RSAPublicKey fromHex(string nHex, string eHex) {
@@ -58,7 +50,7 @@ public class RSAPublicKey {
 
 	/// Computes `x^e mod n` (internal padded-scheme primitive).
 	BigInt rawVerify(BigInt sigInt) {
-		return sigInt.modPow(self.exponent, self.modulus);
+		return sigInt.modPow(self.e, self.n);
 	}
 }
 
@@ -83,9 +75,9 @@ class RSAPrimes {
 	~RSAPrimes() {
 		self.p.wipeWithFence(self.wipeFence);
 		self.q.wipeWithFence(self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.dP, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.dQ, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.qInverse, self.wipeFence);
+		ConstantTime.wipeWithFence(self.dP, self.wipeFence);
+		ConstantTime.wipeWithFence(self.dQ, self.wipeFence);
+		ConstantTime.wipeWithFence(self.qInverse, self.wipeFence);
 	}
 
 	/// The parameters if they fit `n`, else null: both primes need the same number of limbs, `p q = n` and `q qInv = 1 mod p`.
@@ -109,10 +101,10 @@ class RSAPrimes {
 			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
 			return fits == 1 ? made : null;
 		} finally {
-			ConstantTime.wipeU64WithFence(plainP, made.wipeFence);
-			ConstantTime.wipeU64WithFence(plainQ, made.wipeFence);
-			ConstantTime.wipeU64WithFence(check, made.wipeFence);
-			ConstantTime.wipeU64WithFence(product, made.wipeFence);
+			ConstantTime.wipeWithFence(plainP, made.wipeFence);
+			ConstantTime.wipeWithFence(plainQ, made.wipeFence);
+			ConstantTime.wipeWithFence(check, made.wipeFence);
+			ConstantTime.wipeWithFence(product, made.wipeFence);
 		}
 	}
 
@@ -146,7 +138,7 @@ class RSAPrimes {
 			made.wipeWithFence(self.wipeFence);
 			return null;
 		} finally {
-			ConstantTime.wipeU64WithFence(work, self.wipeFence);
+			ConstantTime.wipeWithFence(work, self.wipeFence);
 		}
 	}
 }
@@ -155,23 +147,25 @@ class RSAPrimes {
 ///
 /// Signing runs in time that only the sizes of `n`, `p` and `q` decide, and changes nothing in the key, which wipes itself.
 public class RSAPrivateKey {
-	private BigInt modulus;
-	private BigInt exponent;
+	/// RSA modulus `n`.
+	public const BigInt n;
+	/// RSA public exponent `e`.
+	public const BigInt e;
+	/// Modulus size in bytes.
+	@range(min = 1) public const i64 modulusBytes;
 	private MemoryRange<u64> d;
 	private RSAPrimes? primes = null;
-	private i64 modBytes;
 	private Atomic<u64> wipeFence;
 
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
 	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
-		i64 modBytes = validateRsaModulusAndExponent(n, e);
+		self.modulusBytes = validateRsaModulusAndExponent(n, e);
 		if (d.isZero || d >= n) {
 			throw InvalidKeyError("RSA private exponent must satisfy 1 <= d < n");
 		}
-		self.modulus = n;
-		self.exponent = e;
+		self.n = n;
+		self.e = e;
 		self.d = d.toLimbs(n.wideCount);
-		self.modBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
@@ -183,20 +177,8 @@ public class RSAPrivateKey {
 	}
 
 	~RSAPrivateKey() {
-		ConstantTime.wipeU64WithFence(self.d, self.wipeFence);
+		ConstantTime.wipeWithFence(self.d, self.wipeFence);
 	}
-
-	/// RSA modulus `n`.
-	@inline @realtime public BigInt n { get => self.modulus; }
-
-	/// RSA public exponent `e`.
-	@inline @realtime public BigInt e { get => self.exponent; }
-
-	/// Modulus size in bytes.
-	@inline @realtime @range(min = 1) public i64 modulusBytes { get {
-		i64 len = self.modBytes;
-		return len >= 1 ? len : 1;
-	} }
 
 	/// Constructs an `RSAPrivateKey` from hexadecimal `(n, e, d)` strings.
 	public static RSAPrivateKey fromHex(string nHex, string eHex, string dHex) {
@@ -205,18 +187,18 @@ public class RSAPrivateKey {
 
 	/// Extracts the corresponding `RSAPublicKey`.
 	public RSAPublicKey publicKey() {
-		return RSAPublicKey(self.modulus, self.exponent);
+		return RSAPublicKey(self.n, self.e);
 	}
 
 	/// `message^d mod n` for a padded message, which its signature gives to anyone.
 	BigInt rawSign(BigInt message) {
-		BigInt? quick = self.primes?.sign(message, self.modulus, self.exponent);
+		BigInt? quick = self.primes?.sign(message, self.n, self.e);
 		if (quick != null) {
 			return quick;
 		}
-		MontgomeryContext modulo = MontgomeryContext(self.modulus);
+		MontgomeryContext modulo = MontgomeryContext(self.n);
 		MemoryRange<u64> value = modulo.toMont(message);
-		modulo.powInto(value, self.d, self.modulus.bitLength, value);
+		modulo.powInto(value, self.d, self.n.bitLength, value);
 		return modulo.fromMont(value);
 	}
 }
@@ -269,7 +251,7 @@ public class RSA {
 		i64 written = 0;
 		u32 counter = 0;
 		while (written < maskLen) {
-			CodecOps.writeU32BE(ctrBuf, 0, counter);
+			Bytes.writeU32BE(ctrBuf, 0, counter);
 			hasher.reset();
 			hasher.update(seed);
 			hasher.update(ctrBuf);

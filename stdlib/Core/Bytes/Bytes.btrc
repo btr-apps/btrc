@@ -1,493 +1,507 @@
-//! Bytes: `ByteBuffer` builder, bounds-checked `BinaryReader`, and hex/string conversion helpers.
+//! Bytes: numbers of 1, 2, 3, 4 and 8 bytes at a fixed offset. `ByteReader` and `ByteWriter` go from one to the next.
 
-import Library.Core.Bytes.CodecOps;
-import Library.Core.Bytes.Hex;
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.MemoryRange;
-import Library.Core.Storage;
-import Library.Core.String;
 
-/// Growable byte builder supporting little-endian and big-endian binary serialization.
-public class ByteBuffer {
-	Storage<u8> storage;
-
-	/// Creates an empty byte buffer with optional initial `capacity`.
-	public ByteBuffer(i64 capacity = 0) {
-		if (capacity < 0) {
-			throw InvalidArgumentError("ByteBuffer capacity must be non-negative");
-		}
-		self.storage = Storage.withRoom<u8>(capacity);
-	}
-
-	/// Current byte length.
-	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
-
-	/// Whether zero bytes have been written.
-	@inline @realtime public bool isEmpty { get => self.storage.count == 0; }
-
-	/// Allocated byte capacity.
-	@inline @realtime @range(min = 0) public i64 capacity { get => self.storage.capacity; }
-
-	/// Reads the byte at `index`.
-	@inline public u8 operator [](i64 index) {
-		if (index < 0 || index >= self.storage.count) {
-			return throwOutside<u8>(index, self.storage.count);
-		}
-		return Memory.read(self.storage.start, index);
-	}
-
-	/// Overwrites the byte at `index`.
-	@inline public void operator []=(i64 index, u8 value) {
-		if (index < 0 || index >= self.storage.count) {
-			throwOutside<u8>(index, self.storage.count);
-			return;
-		}
-		Memory.write(self.storage.start, index, value);
-	}
-
-	/// Ensures space for at least `additional` more bytes without reallocating.
-	public void reserve(i64 additional) {
-		if (additional <= 0) {
-			return;
-		}
-		if (additional > I64_MAX - self.storage.count) {
-			throw OutOfMemory(additional);
-		}
-		i64 needed = self.storage.count + additional;
-		if (needed <= self.storage.capacity) {
-			return;
-		}
-		i64 halfMax = I64_MAX / 2;
-		i64 nextCap = self.storage.capacity > halfMax ? needed : Math.max(32, self.storage.capacity * 2);
-		while (nextCap < needed) {
-			if (nextCap > halfMax) {
-				nextCap = needed;
-				break;
-			}
-			nextCap *= 2;
-		}
-		self.storage = self.storage.moved(nextCap);
-	}
-
-	/// Resets byte length to zero while keeping allocated capacity.
-	public void clear() {
-		self.storage.shorten(0);
-	}
-
-	/// Appends one unsigned byte.
-	public void writeU8(u8 value) {
-		self.reserve(1);
-		Memory.initialize(self.storage.start, self.storage.count, value);
-		self.storage.count += 1;
-	}
-
-	/// Appends a signed 8-bit integer.
-	public void writeI8(i8 value) {
-		self.writeU8(u8(value));
-	}
-
-	/// Appends a little-endian `u16`.
-	public void writeU16LE(u16 value) {
-		self.reserve(2);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8(value & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
-		self.storage.count = n + 2;
-	}
-
-	/// Appends a big-endian `u16`.
-	public void writeU16BE(u16 value) {
-		self.reserve(2);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8((value >> 8) & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8(value & 0xFF));
-		self.storage.count = n + 2;
-	}
-
-	/// Appends the low 24 bits of `value` in little-endian byte order.
-	public void writeU24LE(u32 value) {
-		self.reserve(3);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8(value & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
-		Memory.initialize(self.storage.start, n + 2, u8((value >> 16) & 0xFF));
-		self.storage.count = n + 3;
-	}
-
-	/// Appends the low 24 bits of `value` in big-endian byte order.
-	public void writeU24BE(u32 value) {
-		self.reserve(3);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8((value >> 16) & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
-		Memory.initialize(self.storage.start, n + 2, u8(value & 0xFF));
-		self.storage.count = n + 3;
-	}
-
-	/// Appends the low 24 bits of signed `value` in little-endian byte order.
-	public void writeI24LE(i32 value) {
-		self.writeU24LE(u32(value));
-	}
-
-	/// Appends the low 24 bits of signed `value` in big-endian byte order.
-	public void writeI24BE(i32 value) {
-		self.writeU24BE(u32(value));
-	}
-
-	/// Appends a little-endian `u32`.
-	public void writeU32LE(u32 value) {
-		self.reserve(4);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8(value & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
-		Memory.initialize(self.storage.start, n + 2, u8((value >> 16) & 0xFF));
-		Memory.initialize(self.storage.start, n + 3, u8((value >> 24) & 0xFF));
-		self.storage.count = n + 4;
-	}
-
-	/// Appends a big-endian `u32`.
-	public void writeU32BE(u32 value) {
-		self.reserve(4);
-		i64 n = self.storage.count;
-		Memory.initialize(self.storage.start, n, u8((value >> 24) & 0xFF));
-		Memory.initialize(self.storage.start, n + 1, u8((value >> 16) & 0xFF));
-		Memory.initialize(self.storage.start, n + 2, u8((value >> 8) & 0xFF));
-		Memory.initialize(self.storage.start, n + 3, u8(value & 0xFF));
-		self.storage.count = n + 4;
-	}
-
-	/// Appends a little-endian `u64`.
-	public void writeU64LE(u64 value) {
-		self.writeU32LE(u32(value & 0xFFFFFFFF));
-		self.writeU32LE(u32(value >> 32));
-	}
-
-	/// Appends a big-endian `u64`.
-	public void writeU64BE(u64 value) {
-		self.writeU32BE(u32(value >> 32));
-		self.writeU32BE(u32(value & 0xFFFFFFFF));
-	}
-
-	/// Appends a little-endian `i16`.
-	public void writeI16LE(i16 value) {
-		self.writeU16LE(u16(value));
-	}
-
-	/// Appends a big-endian `i16`.
-	public void writeI16BE(i16 value) {
-		self.writeU16BE(u16(value));
-	}
-
-	/// Appends a little-endian `i32`.
-	public void writeI32LE(i32 value) {
-		self.writeU32LE(u32(value));
-	}
-
-	/// Appends a big-endian `i32`.
-	public void writeI32BE(i32 value) {
-		self.writeU32BE(u32(value));
-	}
-
-	/// Appends a little-endian `i64`.
-	public void writeI64LE(i64 value) {
-		self.writeU64LE(u64(value));
-	}
-
-	/// Appends a big-endian `i64`.
-	public void writeI64BE(i64 value) {
-		self.writeU64BE(u64(value));
-	}
-
-	/// Appends a little-endian IEEE-754 `f32`.
-	public void writeF32LE(f32 value) {
-		self.writeU32LE(Math.f32ToBits(value));
-	}
-
-	/// Appends a big-endian IEEE-754 `f32`.
-	public void writeF32BE(f32 value) {
-		self.writeU32BE(Math.f32ToBits(value));
-	}
-
-	/// Appends a little-endian IEEE-754 `f64`.
-	public void writeF64LE(f64 value) {
-		self.writeU64LE(Math.f64ToBits(value));
-	}
-
-	/// Appends a big-endian IEEE-754 `f64`.
-	public void writeF64BE(f64 value) {
-		self.writeU64BE(Math.f64ToBits(value));
-	}
-
-	/// Appends all bytes from `data`.
-	public void writeBytes(MemoryRange<u8> data) {
-		i64 len = data.length;
-		if (len == 0) {
-			return;
-		}
-		self.reserve(len);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), data.address, len);
-		self.storage.count += len;
-	}
-
-	/// Appends `count` bytes that start `distance` bytes before the end. If `count` is larger than `distance`, the bytes
-	/// just appended are repeated, as the copies of Deflate and Brotli do.
-	public void copyBack(i64 distance, i64 count) {
-		i64 end = self.storage.count;
-		if (distance <= 0 || distance > end) {
-			throw IndexError(end - distance, end);
-		}
-		if (count <= 0) {
-			return;
-		}
-		self.reserve(count);
-		i64 done = 0;
-		while (done < count) {
-			// What is there already repeats every `distance` bytes, so each move can take twice as much.
-			i64 part = Math.min(distance + done, count - done);
-			Memory.move(Memory.offset(self.storage.start, end + done), Memory.offset(self.storage.start, end - distance), part);
-			done += part;
-		}
-		self.storage.count = end + count;
-	}
-
-	/// Appends the UTF-8 bytes of `text`.
-	public void writeString(string text) {
-		i64 len = text.length;
-		if (len == 0) {
-			return;
-		}
-		self.reserve(len);
-		text.copyInto(self.storage.start, self.storage.count);
-		self.storage.count += len;
-	}
-
-	/// Copies the accumulated bytes into a fresh owned `MemoryRange<u8>`.
-	public MemoryRange<u8> toMemoryRange() {
-		i64 len = self.storage.count;
-		Storage<u8> copy = Storage.withRoom<u8>(len);
-		if (len > 0) {
-			Memory.move(copy.start, self.storage.start, len);
-			copy.count = len;
-		}
-		return MemoryRange<u8>(copy, copy.start, len);
-	}
-
-	/// Gives the accumulated bytes away without a copy. The buffer is empty afterwards.
-	public MemoryRange<u8> take() {
-		Storage<u8> full = self.storage;
-		self.storage = Storage.withRoom<u8>(0);
-		return MemoryRange<u8>(full, full.start, full.count);
-	}
-
-	/// Copies the accumulated bytes into a `string`. Throws `EncodingError` if they are no UTF-8.
-	public string toString() {
-		return string.fromBytes(self.toMemoryRange());
-	}
-}
-
-/// Bounds-checked sequential binary reader over a `MemoryRange<u8>`.
-public class BinaryReader {
-	private MemoryRange<u8> data;
-	private string tooShort;
-	i64 pos = 0;
-
-	/// Creates a reader positioned at byte offset `0` of `data`. A read past the end throws `FormatError(tooShort)`.
-	public BinaryReader(MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
-		self.data = data;
-		self.tooShort = tooShort;
-	}
-
-	/// Current byte offset.
-	@inline @realtime @range(min = 0) public i64 position { get => self.pos; }
-
-	/// Total byte length of the underlying range.
-	@inline @realtime @range(min = 0) public i64 length { get => self.data.length; }
-
-	/// Remaining unread bytes.
-	@inline @realtime @range(min = 0) public i64 remaining { get => self.data.length - self.pos; }
-
-	/// Whether all bytes have been read.
-	@inline @realtime public bool isEOF { get => self.pos >= self.data.length; }
-
-	/// Moves the read cursor to `offset`.
-	public void seek(i64 offset) {
-		if (offset < 0 || offset > self.data.length) {
-			throw IndexError(offset, self.data.length);
-		}
-		self.pos = offset;
-	}
-
-	/// Advances the read cursor by `count` bytes.
-	public void skip(i64 count) {
-		self.require(count);
-		self.pos += count;
-	}
-
-	private void require(i64 n) {
-		if (n < 0 || n > self.data.length - self.pos) {
-			throw FormatError(self.tooShort);
-		}
-	}
-
-	/// Reads one unsigned byte.
-	public u8 readU8() {
-		self.require(1);
-		u8 b = self.data[self.pos];
-		self.pos += 1;
-		return b;
-	}
-
-	/// Reads one signed byte.
-	public i8 readI8() {
-		return i8(self.readU8());
-	}
-
-	/// Reads a little-endian `u16`.
-	public u16 readU16LE() {
-		self.require(2);
-		u16 v = CodecOps.readU16LE(self.data, self.pos);
-		self.pos += 2;
-		return v;
-	}
-
-	/// Reads a big-endian `u16`.
-	public u16 readU16BE() {
-		self.require(2);
-		u16 v = CodecOps.readU16BE(self.data, self.pos);
-		self.pos += 2;
-		return v;
-	}
-
-	/// Reads a little-endian `i16`.
-	public i16 readI16LE() {
-		return i16(self.readU16LE());
-	}
-
-	/// Reads a big-endian `i16`.
-	public i16 readI16BE() {
-		return i16(self.readU16BE());
-	}
-
-	/// Reads a little-endian `u32`.
-	public u32 readU32LE() {
-		self.require(4);
-		u32 v = CodecOps.readU32LE(self.data, self.pos);
-		self.pos += 4;
-		return v;
-	}
-
-	/// Reads a little-endian `u32` that must be `value`, and throws `FormatError(otherwise)` if it isn't.
-	public void expectU32LE(u32 value, string otherwise) {
-		if (self.readU32LE() != value) {
-			throw FormatError(otherwise);
-		}
-	}
-
-	/// Reads a big-endian `u32`.
-	public u32 readU32BE() {
-		self.require(4);
-		u32 v = CodecOps.readU32BE(self.data, self.pos);
-		self.pos += 4;
-		return v;
-	}
-
-	/// Reads a little-endian `i32`.
-	public i32 readI32LE() {
-		return i32(self.readU32LE());
-	}
-
-	/// Reads a big-endian `i32`.
-	public i32 readI32BE() {
-		return i32(self.readU32BE());
-	}
-
-	/// Reads a little-endian `u64`.
-	public u64 readU64LE() {
-		self.require(8);
-		u64 v = CodecOps.readU64LE(self.data, self.pos);
-		self.pos += 8;
-		return v;
-	}
-
-	/// Reads a big-endian `u64`.
-	public u64 readU64BE() {
-		self.require(8);
-		u64 v = CodecOps.readU64BE(self.data, self.pos);
-		self.pos += 8;
-		return v;
-	}
-
-	/// Reads a little-endian `i64`.
-	public i64 readI64LE() {
-		return i64(self.readU64LE());
-	}
-
-	/// Reads a big-endian `i64`.
-	public i64 readI64BE() {
-		return i64(self.readU64BE());
-	}
-
-	/// Reads a little-endian IEEE-754 `f32`.
-	public f32 readF32LE() {
-		return Math.f32FromBits(self.readU32LE());
-	}
-
-	/// Reads a big-endian IEEE-754 `f32`.
-	public f32 readF32BE() {
-		return Math.f32FromBits(self.readU32BE());
-	}
-
-	/// Reads a little-endian IEEE-754 `f64`.
-	public f64 readF64LE() {
-		return Math.f64FromBits(self.readU64LE());
-	}
-
-	/// Reads a big-endian IEEE-754 `f64`.
-	public f64 readF64BE() {
-		return Math.f64FromBits(self.readU64BE());
-	}
-
-	/// Returns a zero-copy `MemoryRange<u8>` slice of the next `count` bytes.
-	public MemoryRange<u8> readBytes(i64 count) {
-		self.require(count);
-		MemoryRange<u8> view = self.data.slice(self.pos, count);
-		self.pos += count;
-		return view;
-	}
-
-	/// Reads the next `count` bytes as a `string`. Throws `EncodingError` if they are no UTF-8.
-	public string readString(i64 count) {
-		MemoryRange<u8> slice = self.readBytes(count);
-		return string.fromBytes(slice, count);
-	}
-}
-
-/// Static byte conversion and hexadecimal codec utilities.
+/// Reads and writes numbers at an offset in bytes: `Bytes.readU32BE(file, 0)`. `LE` has the lowest byte first, `BE` the
+/// highest. An offset outside the range is a `FormatError`; the functions that begin with `try` return null or false.
 public class Bytes {
-	/// Encodes `data` into lowercase (or uppercase when `upper == true`) hexadecimal text.
-	public static string hexEncode(MemoryRange<u8> data, bool upper = false) {
-		return Hex.encode(data, upper);
+	// These take numbers and addresses, not the range: a realtime function that calls another one, such as the range's
+	// `length`, says so to the runtime at its start and at its end, and that would cost more than the word.
+
+	/// Whether `need` bytes from `off` on are in a range of `length` bytes. The subtraction can't overflow, as an addition
+	/// could.
+	@inline @realtime private static bool isInside(i64 length, i64 off, i64 need) {
+		return off >= 0 && off <= length && length - off >= need;
 	}
 
-	/// Decodes a hexadecimal string into raw bytes, throwing `FormatError` on odd length or invalid digits.
-	public static MemoryRange<u8> hexDecode(string hex) {
-		return Hex.decode(hex);
+	/// The word at a byte offset that the caller has checked. The address needn't be aligned: an element is loaded byte
+	/// by byte as far as C knows, which is one instruction where the processor allows it. Every target is little-endian.
+	@inline @realtime static T load<T : bitwise>(Address<u8> start, i64 off) {
+		return @loadElement(@reinterpretAddress<T>(Memory.offset(start, off)), 0);
 	}
 
-	/// Copies the UTF-8 bytes of `text` into a fresh `MemoryRange<u8>`.
-	public static MemoryRange<u8> fromString(string text) {
-		return text.toBytes();
+	@inline @realtime static void store<T : bitwise>(Address<u8> start, i64 off, T v) {
+		@storeElement(@reinterpretAddress<T>(Memory.offset(start, off)), 0, v);
 	}
 
-	/// Copies `data` into a `string`. Throws `EncodingError` if it is no UTF-8.
-	public static string toString(MemoryRange<u8> data) {
-		return string.fromBytes(data);
+	/// Throws. A word inside the range costs nothing for this, since the check for an error follows only this call.
+	private static void outside() {
+		throw FormatError("a number reaches past the end of the bytes");
 	}
 
-	/// Zeroes `buf` in place and executes a sequentially consistent memory barrier with zero heap allocations.
-	@realtime static void wipeBytes(MemoryRange<u8> buf) {
+	/// How many bytes a struct with a `@layout` has in a file, which can be fewer than in memory.
+	@inline @realtime public static i64 sizeOf<S : record>() {
+		return @layoutSize<S>();
+	}
+
+	@inline public static u8 readU8(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 1)) {
+			Bytes.outside();
+		}
+		return buf.getUnchecked(off);
+	}
+
+	@inline public static i8 readI8(MemoryRange<u8> buf, i64 off) {
+		return i8(Bytes.readU8(buf, off));
+	}
+
+	@inline public static u16 readU16LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 2)) {
+			Bytes.outside();
+		}
+		return Bytes.load<u16>(buf.address, off);
+	}
+
+	@inline public static u16 readU16BE(MemoryRange<u8> buf, i64 off) {
+		return Bits.bswap16(Bytes.readU16LE(buf, off));
+	}
+
+	@inline public static i16 readI16LE(MemoryRange<u8> buf, i64 off) {
+		return i16(Bytes.readU16LE(buf, off));
+	}
+
+	@inline public static i16 readI16BE(MemoryRange<u8> buf, i64 off) {
+		return i16(Bytes.readU16BE(buf, off));
+	}
+
+	/// Reads an unsigned 24-bit little-endian integer into the low 24 bits of a `u32`.
+	@inline public static u32 readU24LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 3)) {
+			Bytes.outside();
+		}
+		return u32(Bytes.load<u16>(buf.address, off)) | (u32(buf.getUnchecked(off + 2)) << 16);
+	}
+
+	/// Reads an unsigned 24-bit big-endian integer into the low 24 bits of a `u32`.
+	@inline public static u32 readU24BE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 3)) {
+			Bytes.outside();
+		}
+		return (u32(Bits.bswap16(Bytes.load<u16>(buf.address, off))) << 8) | u32(buf.getUnchecked(off + 2));
+	}
+
+	/// Reads a signed two's-complement 24-bit little-endian integer sign-extended to `i32`.
+	@inline public static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
+		u32 raw = Bytes.readU24LE(buf, off);
+		return i32(raw ^ 0x800000) - 0x800000;
+	}
+
+	/// Reads a signed two's-complement 24-bit big-endian integer sign-extended to `i32`.
+	@inline public static i32 readI24BE(MemoryRange<u8> buf, i64 off) {
+		u32 raw = Bytes.readU24BE(buf, off);
+		return i32(raw ^ 0x800000) - 0x800000;
+	}
+
+	/// Reads an unsigned 24-bit big-endian integer without throwing, returning `null` if out of bounds.
+	@inline @dsp public static u32? tryReadU24BE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 3)) {
+			return null;
+		}
+		return (u32(Bits.bswap16(Bytes.load<u16>(buf.address, off))) << 8) | u32(buf.getUnchecked(off + 2));
+	}
+
+	@inline public static u32 readU32LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 4)) {
+			Bytes.outside();
+		}
+		return Bytes.load<u32>(buf.address, off);
+	}
+
+	@inline public static u32 readU32BE(MemoryRange<u8> buf, i64 off) {
+		return Bits.bswap32(Bytes.readU32LE(buf, off));
+	}
+
+	@inline public static i32 readI32LE(MemoryRange<u8> buf, i64 off) {
+		return i32(Bytes.readU32LE(buf, off));
+	}
+
+	@inline public static i32 readI32BE(MemoryRange<u8> buf, i64 off) {
+		return i32(Bytes.readU32BE(buf, off));
+	}
+
+	@inline public static u64 readU64LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 8)) {
+			Bytes.outside();
+		}
+		return Bytes.load<u64>(buf.address, off);
+	}
+
+	@inline public static u64 readU64BE(MemoryRange<u8> buf, i64 off) {
+		return Bits.bswap64(Bytes.readU64LE(buf, off));
+	}
+
+	@inline public static i64 readI64LE(MemoryRange<u8> buf, i64 off) {
+		return i64(Bytes.readU64LE(buf, off));
+	}
+
+	@inline public static i64 readI64BE(MemoryRange<u8> buf, i64 off) {
+		return i64(Bytes.readU64BE(buf, off));
+	}
+
+	@inline public static f32 readF32LE(MemoryRange<u8> buf, i64 off) {
+		return Math.f32FromBits(Bytes.readU32LE(buf, off));
+	}
+
+	@inline public static f32 readF32BE(MemoryRange<u8> buf, i64 off) {
+		return Math.f32FromBits(Bytes.readU32BE(buf, off));
+	}
+
+	@inline public static f64 readF64LE(MemoryRange<u8> buf, i64 off) {
+		return Math.f64FromBits(Bytes.readU64LE(buf, off));
+	}
+
+	@inline public static f64 readF64BE(MemoryRange<u8> buf, i64 off) {
+		return Math.f64FromBits(Bytes.readU64BE(buf, off));
+	}
+
+	@inline public static void writeU8(MemoryRange<u8> buf, i64 off, u8 v) {
+		if (!Bytes.isInside(buf.length, off, 1)) {
+			Bytes.outside();
+		}
+		buf.setUnchecked(off, v);
+	}
+
+	@inline public static void writeI8(MemoryRange<u8> buf, i64 off, i8 v) {
+		Bytes.writeU8(buf, off, u8(v));
+	}
+
+	@inline public static void writeU16LE(MemoryRange<u8> buf, i64 off, u16 v) {
+		if (!Bytes.isInside(buf.length, off, 2)) {
+			Bytes.outside();
+		}
+		Bytes.store<u16>(buf.address, off, v);
+	}
+
+	@inline public static void writeU16BE(MemoryRange<u8> buf, i64 off, u16 v) {
+		Bytes.writeU16LE(buf, off, Bits.bswap16(v));
+	}
+
+	@inline public static void writeI16LE(MemoryRange<u8> buf, i64 off, i16 v) {
+		Bytes.writeU16LE(buf, off, u16(v));
+	}
+
+	@inline public static void writeI16BE(MemoryRange<u8> buf, i64 off, i16 v) {
+		Bytes.writeU16BE(buf, off, u16(v));
+	}
+
+	/// Writes the low 24 bits of `v` in little-endian byte order.
+	@inline public static void writeU24LE(MemoryRange<u8> buf, i64 off, u32 v) {
+		if (!Bytes.isInside(buf.length, off, 3)) {
+			Bytes.outside();
+		}
+		Bytes.store<u16>(buf.address, off, u16(v & 0xFFFF));
+		buf.setUnchecked(off + 2, u8((v >> 16) & 0xFF));
+	}
+
+	/// Writes the low 24 bits of `v` in big-endian byte order.
+	@inline public static void writeU24BE(MemoryRange<u8> buf, i64 off, u32 v) {
+		if (!Bytes.isInside(buf.length, off, 3)) {
+			Bytes.outside();
+		}
+		Bytes.store<u16>(buf.address, off, Bits.bswap16(u16((v >> 8) & 0xFFFF)));
+		buf.setUnchecked(off + 2, u8(v & 0xFF));
+	}
+
+	/// Writes the low 24 bits of signed `v` in little-endian byte order.
+	@inline public static void writeI24LE(MemoryRange<u8> buf, i64 off, i32 v) {
+		Bytes.writeU24LE(buf, off, u32(v));
+	}
+
+	/// Writes the low 24 bits of signed `v` in big-endian byte order.
+	@inline public static void writeI24BE(MemoryRange<u8> buf, i64 off, i32 v) {
+		Bytes.writeU24BE(buf, off, u32(v));
+	}
+
+	@inline public static void writeU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
+		if (!Bytes.isInside(buf.length, off, 4)) {
+			Bytes.outside();
+		}
+		Bytes.store<u32>(buf.address, off, v);
+	}
+
+	@inline public static void writeU32BE(MemoryRange<u8> buf, i64 off, u32 v) {
+		Bytes.writeU32LE(buf, off, Bits.bswap32(v));
+	}
+
+	@inline public static void writeI32LE(MemoryRange<u8> buf, i64 off, i32 v) {
+		Bytes.writeU32LE(buf, off, u32(v));
+	}
+
+	@inline public static void writeI32BE(MemoryRange<u8> buf, i64 off, i32 v) {
+		Bytes.writeU32BE(buf, off, u32(v));
+	}
+
+	@inline public static void writeU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
+		if (!Bytes.isInside(buf.length, off, 8)) {
+			Bytes.outside();
+		}
+		Bytes.store<u64>(buf.address, off, v);
+	}
+
+	@inline public static void writeU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
+		Bytes.writeU64LE(buf, off, Bits.bswap64(v));
+	}
+
+	@inline public static void writeI64LE(MemoryRange<u8> buf, i64 off, i64 v) {
+		Bytes.writeU64LE(buf, off, u64(v));
+	}
+
+	@inline public static void writeI64BE(MemoryRange<u8> buf, i64 off, i64 v) {
+		Bytes.writeU64BE(buf, off, u64(v));
+	}
+
+	@inline public static void writeF32LE(MemoryRange<u8> buf, i64 off, f32 v) {
+		Bytes.writeU32LE(buf, off, Math.f32ToBits(v));
+	}
+
+	@inline public static void writeF32BE(MemoryRange<u8> buf, i64 off, f32 v) {
+		Bytes.writeU32BE(buf, off, Math.f32ToBits(v));
+	}
+
+	@inline public static void writeF64LE(MemoryRange<u8> buf, i64 off, f64 v) {
+		Bytes.writeU64LE(buf, off, Math.f64ToBits(v));
+	}
+
+	@inline public static void writeF64BE(MemoryRange<u8> buf, i64 off, f64 v) {
+		Bytes.writeU64BE(buf, off, Math.f64ToBits(v));
+	}
+
+	/// Non-throwing `@realtime` readers returning `null` when `off` or width is out of bounds.
+	@inline @realtime public static u8? tryReadU8(MemoryRange<u8> buf, i64 off) {
+		if (off < 0 || off >= buf.length) {
+			return null;
+		}
+		return buf[off];
+	}
+
+	@inline @realtime public static i8? tryReadI8(MemoryRange<u8> buf, i64 off) {
+		u8? v = Bytes.tryReadU8(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i8(v);
+	}
+
+	@inline @realtime public static u16? tryReadU16LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 2)) {
+			return null;
+		}
+		return Bytes.load<u16>(buf.address, off);
+	}
+
+	@inline @realtime public static u16? tryReadU16BE(MemoryRange<u8> buf, i64 off) {
+		u16? v = Bytes.tryReadU16LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Bits.bswap16(v);
+	}
+
+	@inline @realtime public static i16? tryReadI16LE(MemoryRange<u8> buf, i64 off) {
+		u16? v = Bytes.tryReadU16LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i16(v);
+	}
+
+	@inline @realtime public static i16? tryReadI16BE(MemoryRange<u8> buf, i64 off) {
+		u16? v = Bytes.tryReadU16BE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i16(v);
+	}
+
+	@inline @realtime public static u32? tryReadU32LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 4)) {
+			return null;
+		}
+		return Bytes.load<u32>(buf.address, off);
+	}
+
+	@inline @realtime public static u32? tryReadU32BE(MemoryRange<u8> buf, i64 off) {
+		u32? v = Bytes.tryReadU32LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Bits.bswap32(v);
+	}
+
+	@inline @realtime public static i32? tryReadI32LE(MemoryRange<u8> buf, i64 off) {
+		u32? v = Bytes.tryReadU32LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i32(v);
+	}
+
+	@inline @realtime public static i32? tryReadI32BE(MemoryRange<u8> buf, i64 off) {
+		u32? v = Bytes.tryReadU32BE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i32(v);
+	}
+
+	@inline @realtime public static u64? tryReadU64LE(MemoryRange<u8> buf, i64 off) {
+		if (!Bytes.isInside(buf.length, off, 8)) {
+			return null;
+		}
+		return Bytes.load<u64>(buf.address, off);
+	}
+
+	@inline @realtime public static u64? tryReadU64BE(MemoryRange<u8> buf, i64 off) {
+		u64? v = Bytes.tryReadU64LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Bits.bswap64(v);
+	}
+
+	@inline @realtime public static i64? tryReadI64LE(MemoryRange<u8> buf, i64 off) {
+		u64? v = Bytes.tryReadU64LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i64(v);
+	}
+
+	@inline @realtime public static i64? tryReadI64BE(MemoryRange<u8> buf, i64 off) {
+		u64? v = Bytes.tryReadU64BE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return i64(v);
+	}
+
+	@inline @realtime public static f32? tryReadF32LE(MemoryRange<u8> buf, i64 off) {
+		u32? v = Bytes.tryReadU32LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Math.f32FromBits(v);
+	}
+
+	@inline @realtime public static f32? tryReadF32BE(MemoryRange<u8> buf, i64 off) {
+		u32? v = Bytes.tryReadU32BE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Math.f32FromBits(v);
+	}
+
+	@inline @realtime public static f64? tryReadF64LE(MemoryRange<u8> buf, i64 off) {
+		u64? v = Bytes.tryReadU64LE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Math.f64FromBits(v);
+	}
+
+	@inline @realtime public static f64? tryReadF64BE(MemoryRange<u8> buf, i64 off) {
+		u64? v = Bytes.tryReadU64BE(buf, off);
+		if (v == null) {
+			return null;
+		}
+		return Math.f64FromBits(v);
+	}
+
+	/// Non-throwing `@realtime` writers returning `false` when `off` or width is out of bounds.
+	@inline @realtime public static bool tryWriteU8(MemoryRange<u8> buf, i64 off, u8 v) {
+		if (off < 0 || off >= buf.length) {
+			return false;
+		}
+		buf[off] = v;
+		return true;
+	}
+
+	@inline @realtime public static bool tryWriteI8(MemoryRange<u8> buf, i64 off, i8 v) {
+		return Bytes.tryWriteU8(buf, off, u8(v));
+	}
+
+	@inline @realtime public static bool tryWriteU16LE(MemoryRange<u8> buf, i64 off, u16 v) {
+		if (!Bytes.isInside(buf.length, off, 2)) {
+			return false;
+		}
+		Bytes.store<u16>(buf.address, off, v);
+		return true;
+	}
+
+	@inline @realtime public static bool tryWriteU16BE(MemoryRange<u8> buf, i64 off, u16 v) {
+		return Bytes.tryWriteU16LE(buf, off, Bits.bswap16(v));
+	}
+
+	@inline @realtime public static bool tryWriteI16LE(MemoryRange<u8> buf, i64 off, i16 v) {
+		return Bytes.tryWriteU16LE(buf, off, u16(v));
+	}
+
+	@inline @realtime public static bool tryWriteI16BE(MemoryRange<u8> buf, i64 off, i16 v) {
+		return Bytes.tryWriteU16BE(buf, off, u16(v));
+	}
+
+	@inline @realtime public static bool tryWriteU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
+		if (!Bytes.isInside(buf.length, off, 4)) {
+			return false;
+		}
+		Bytes.store<u32>(buf.address, off, v);
+		return true;
+	}
+
+	@inline @realtime public static bool tryWriteU32BE(MemoryRange<u8> buf, i64 off, u32 v) {
+		return Bytes.tryWriteU32LE(buf, off, Bits.bswap32(v));
+	}
+
+	@inline @realtime public static bool tryWriteI32LE(MemoryRange<u8> buf, i64 off, i32 v) {
+		return Bytes.tryWriteU32LE(buf, off, u32(v));
+	}
+
+	@inline @realtime public static bool tryWriteI32BE(MemoryRange<u8> buf, i64 off, i32 v) {
+		return Bytes.tryWriteU32BE(buf, off, u32(v));
+	}
+
+	@inline @realtime public static bool tryWriteU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
+		if (!Bytes.isInside(buf.length, off, 8)) {
+			return false;
+		}
+		Bytes.store<u64>(buf.address, off, v);
+		return true;
+	}
+
+	@inline @realtime public static bool tryWriteU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
+		return Bytes.tryWriteU64LE(buf, off, Bits.bswap64(v));
+	}
+
+	@inline @realtime public static bool tryWriteI64LE(MemoryRange<u8> buf, i64 off, i64 v) {
+		return Bytes.tryWriteU64LE(buf, off, u64(v));
+	}
+
+	@inline @realtime public static bool tryWriteI64BE(MemoryRange<u8> buf, i64 off, i64 v) {
+		return Bytes.tryWriteU64BE(buf, off, u64(v));
+	}
+
+	@inline @realtime public static bool tryWriteF32LE(MemoryRange<u8> buf, i64 off, f32 v) {
+		return Bytes.tryWriteU32LE(buf, off, Math.f32ToBits(v));
+	}
+
+	@inline @realtime public static bool tryWriteF32BE(MemoryRange<u8> buf, i64 off, f32 v) {
+		return Bytes.tryWriteU32BE(buf, off, Math.f32ToBits(v));
+	}
+
+	@inline @realtime public static bool tryWriteF64LE(MemoryRange<u8> buf, i64 off, f64 v) {
+		return Bytes.tryWriteU64LE(buf, off, Math.f64ToBits(v));
+	}
+
+	@inline @realtime public static bool tryWriteF64BE(MemoryRange<u8> buf, i64 off, f64 v) {
+		return Bytes.tryWriteU64BE(buf, off, Math.f64ToBits(v));
+	}
+
+	/// Fills `buf` with zeros, in a way that the C compiler doesn't leave out.
+	@realtime static void wipe(MemoryRange<u8> buf) {
 		buf.fill(0);
 		buf.fence();
 	}

@@ -551,19 +551,20 @@ void main() {
 """)
         self.assertEqual(lines, ["pools:true", "mcp:true"])
 
-        # Verify @closes linear enforcement catches leaked Subscription at compile time (E0141).
+        # What a class marks with @closes has to be closed, or the program doesn't compile (E0141).
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
-            pkg = td / "LeakSub"
+            pkg = td / "NeverClosed"
             pkg.mkdir()
-            (pkg / "btrc.toml").write_text(manifest("LeakSub", "Library.Core"))
+            (pkg / "btrc.toml").write_text(manifest("NeverClosed", "Library.Core"))
             (pkg / "Main.btrc").write_text(
-                "import Library.Core.Reactive.Reactive;\n"
+                "class Door {\n"
+                "\tpublic bool isOpen = true;\n"
+                "\t@closes public void close() { self.isOpen = false; }\n"
+                "}\n"
                 "void main() {\n"
-                "\tReactiveGraph g = ReactiveGraph();\n"
-                "\tStateCell<i64> a = StateCell<i64>(g, 1);\n"
-                "\tSubscription s = a.subscribe((v) => {});\n"
-                "\tConsole.print(s.isActive);\n"
+                "\tDoor door = Door();\n"
+                "\tConsole.print(door.isOpen);\n"
                 "}\n"
             )
             res = build(pkg, td / "store", jobs=2)
@@ -571,7 +572,7 @@ void main() {
             self.assertTrue(any("E0141" in d for d in res.diagnostics), res.diagnostics)
 
     def test_audit1_command_dispatcher_transaction_history_and_compression_polish(self):
-        lines = _run_prog("""import Library.Core.Bytes.{BitStream, Bytes};
+        lines = _run_prog("""import Library.Core.Bytes.{BitStream, Bytes, ByteWriter, Hex};
 import Library.Core.Commands.Commands;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip};
 import Library.Core.Data.JSON;
@@ -697,7 +698,7 @@ void main() {
 	}
 	bool brCompErr = false;
 	try {
-		Brotli.decompress(Bytes.hexDecode("00"));
+		Brotli.decompress(Hex.decode("00"));
 	} catch (CompressionError e) {
 		brCompErr = true;
 	}
@@ -721,98 +722,84 @@ void main() {
         lines = _run_prog("""import Library.Core.Collections.WeightedCache;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 
 class OptNode {
 	public i64 tag;
 	public OptNode(i64 tag) { self.tag = tag; }
 }
 
+/// Follows `state` with a function that keeps an object, closes that, and tells where the object was.
+WeakRef<OptNode> followAndClose(Bindings bindings, State<i64> state) {
+	OptNode node = OptNode(3);
+	WeakRef<OptNode> kept = WeakRef<OptNode>(node);
+	Binding following = bindings.add(() => { node.tag += state.value; });
+	following.close();
+	return kept;
+}
+
 void main() {
-	// P0 #2: ComputedCell<i64?> and ComputedCell<OptNode?> cleanly hold & return null (non-flattening CellBox)
-	ReactiveGraph g = ReactiveGraph();
-	StateCell<bool> hasOpt = StateCell<bool>(g, false);
-	ComputedCell<i64?> optInt = ComputedCell<i64?>(g, () => hasOpt.get() ? i64(42) : null);
-	ComputedCell<OptNode?> optObj = ComputedCell<OptNode?>(g, () => hasOpt.get() ? OptNode(7) : null);
-	bool optNullInit = optInt.get() == null && optInt.peek() == null && optObj.get() == null && optObj.peek() == null;
-	hasOpt.set(true);
-	OptNode? liveNode = optObj.get();
-	bool optPresent = optInt.get() == 42 && liveNode != null && liveNode.tag == 7;
-	hasOpt.set(false);
-	bool optBackNull = optInt.get() == null && optObj.get() == null;
+	// A Computed whose value can be null keeps null as a value.
+	State<bool> hasOpt = State(false);
+	Computed<i64?> optInt = Computed<i64?>(() => hasOpt.value ? i64(42) : null);
+	Computed<OptNode?> optObj = Computed<OptNode?>(() => hasOpt.value ? OptNode(7) : null);
+	bool optNullInit = optInt.value == null && optInt.peek() == null && optObj.value == null && optObj.peek() == null;
+	hasOpt.value = true;
+	OptNode? liveNode = optObj.value;
+	bool optPresent = optInt.value == 42 && liveNode != null && liveNode.tag == 7;
+	hasOpt.value = false;
+	bool optBackNull = optInt.value == null && optObj.value == null;
 	Console.print(f"cellbox:{optNullInit && optPresent && optBackNull}");
 
-	// P0 #3 & P1 #4: Kahn's epoch-stamped topological sort (dynamic diamond glitch-free) + destructor unregistration
-	ReactiveGraph dg = ReactiveGraph();
-	StateCell<bool> dFlag = StateCell<bool>(dg, false);
-	StateCell<i64> dx = StateCell<i64>(dg, 1);
-	ComputedCell<i64> dMid1 = ComputedCell<i64>(dg, () => dx.get() * 2);
-	ComputedCell<i64> dMid2 = ComputedCell<i64>(dg, () => dMid1.get() + 1);
-	ComputedCell<i64> dJoin = ComputedCell<i64>(dg, () => dFlag.get() ? (dx.get() + dMid2.get()) : dx.get());
+	// A value that is worked out from others over two ways, one of them only at times, is worked out once for each change
+	// and never from old and new values together. A function that is closed keeps nothing.
+	Bindings bindings = Bindings();
+	State<bool> dFlag = State(false);
+	State<i64> dx = State(1);
+	Computed<i64> dMid1 = Computed(() => dx.value * 2);
+	Computed<i64> dMid2 = Computed(() => dMid1.value + 1);
+	Computed<i64> dJoin = Computed(() => dFlag.value ? (dx.value + dMid2.value) : dx.value);
 	bool glitchFree = true;
 	i64 leafRuns = 0;
-	ComputedCell<i64> dLeaf = ComputedCell<i64>(dg, () => {
+	Computed<i64> dLeaf = Computed(() => {
 		leafRuns += 1;
-		i64 xv = dx.get();
-		i64 jv = dJoin.get();
+		i64 xv = dx.value;
+		i64 jv = dJoin.value;
 		if (dFlag.peek() && jv != xv + (xv * 2 + 1)) {
 			glitchFree = false;
 		}
 		return jv * 10 + xv;
 	});
 	Vector<i64> leafSeen = Vector<i64>();
-	Subscription subLeaf = dLeaf.subscribe((v) => { leafSeen.push(v); });
-	try {
-		dFlag.set(true);
-		leafRuns = 0;
-		dx.set(5);
-		dx.set(9);
-	} finally {
-		subLeaf.close();
-	}
-	bool dynDiamondOk = glitchFree && leafRuns == 2 && leafSeen.length == 3 && leafSeen[1] == 165 && leafSeen[2] == 289;
-	i64 baseNodes = dg.nodeCount;
-	{
-		StateCell<i64> tmpS = StateCell<i64>(dg, 10);
-		ComputedCell<i64> tmpC = ComputedCell<i64>(dg, () => dx.get() + tmpS.get());
-		if (tmpC.get() != 19 || dg.nodeCount != baseNodes + 2) {
-			dynDiamondOk = false;
-		}
-	}
-	bool unregOk = dg.nodeCount == baseNodes;
-	dx.set(10);
+	Binding showsLeaf = bindings.add(() => { leafSeen.push(dLeaf.value); });
+	dFlag.value = true;
+	bindings.runChanged();
+	leafRuns = 0;
+	dx.value = 5;
+	bindings.runChanged();
+	dx.value = 9;
+	bindings.runChanged();
+	showsLeaf.close();
+	bool dynDiamondOk = glitchFree && leafRuns == 2 && leafSeen.length == 4 && leafSeen[0] == 11 && leafSeen[2] == 165 && leafSeen[3] == 289;
+	WeakRef<OptNode> closedNode = followAndClose(bindings, dx);
+	dx.value = 10;
+	bool unregOk = closedNode.value == null && bindings.runChanged() == 0;
 
-	// Audit #4 P2 #10: ComputedCell.subscribe & subscribeWeak must use peek() so notifications during
-	// another ComputedCell's evaluation never record a spurious dependency on the notified cell.
-	ReactiveGraph pg = ReactiveGraph();
-	StateCell<i64> pSrc = StateCell<i64>(pg, 10);
-	ComputedCell<i64> pComp = ComputedCell<i64>(pg, () => pSrc.get() * 2);
-	Vector<i64> pSeenStrong = Vector<i64>();
-	Vector<i64> pSeenWeak = Vector<i64>();
-	OptNode weakOwner = OptNode(1);
-	Subscription pSub1 = pComp.subscribe((v) => { pSeenStrong.push(v); });
+	// A value that is only looked at with `peek` isn't followed, by a Computed or by the function that shows that.
+	State<i64> pSrc = State(10);
+	Computed<i64> pTwice = Computed(() => pSrc.value * 2);
 	i64 evalRuns = 0;
-	bool peekSubOk = false;
-	try {
-		Subscription pSub2 = pComp.subscribeWeak(weakOwner, (o, v) => { pSeenWeak.push(v + o.tag); });
-		try {
-			ComputedCell<i64> evaluator = ComputedCell<i64>(pg, () => {
-				evalRuns += 1;
-				if (evalRuns == 1) {
-					pSrc.set(20);
-				}
-				return evalRuns;
-			});
-			pSrc.set(30);
-			peekSubOk = evalRuns == 1 && evaluator.peek() == 1
-				&& pSeenStrong.length == 2 && pSeenStrong[0] == 40 && pSeenStrong[1] == 60
-				&& pSeenWeak.length == 2 && pSeenWeak[0] == 41 && pSeenWeak[1] == 61;
-		} finally {
-			pSub2.close();
-		}
-	} finally {
-		pSub1.close();
-	}
+	Computed<i64> evaluator = Computed(() => {
+		evalRuns += 1;
+		return pTwice.peek() + pSrc.peek();
+	});
+	Vector<i64> pSeen = Vector<i64>();
+	Binding showsEvaluator = bindings.add(() => { pSeen.push(evaluator.value); });
+	pSrc.value = 20;
+	bool peekOk = bindings.runChanged() == 0 && evalRuns == 1 && evaluator.value == 30 && pTwice.value == 40
+		&& pSeen.length == 1 && pSeen[0] == 30;
+	showsEvaluator.close();
 
 	// Audit #4 P1 #4: @send bulk MemoryRange operations (fill, tryFillRange, fillRange, tryCopyRange, copyRange, copyFrom).
 	Task<bool> mrTask = spawn(() => {
@@ -828,7 +815,7 @@ void main() {
 		return tfOk && tcOk && c[0] == 7 && c[3] == 7 && c[4] == 9 && c[6] == 3 && c[7] == 3;
 	});
 	bool mrSendOk = mrTask.join();
-	Console.print(f"reactive:{dynDiamondOk && unregOk && peekSubOk && mrSendOk}");
+	Console.print(f"reactive:{dynDiamondOk && unregOk && peekOk && mrSendOk}");
 
 	// P1 #1: Typed CommandSchema builder + full type validation (string/integer/number/boolean/object/array)
 	CommandDispatcher d = CommandDispatcher();
@@ -952,13 +939,13 @@ void main() {
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true", "wc_sound:true"])
 
     def test_step19_weakref_specs_json_opt_and_24bit_codecs(self):
-        lines = _run_prog("""import Library.Core.Bytes.{Bytes, CodecOps};
+        lines = _run_prog("""import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 
 class BoxedItem { public string label; public BoxedItem(string label) { self.label = label; } }
 
-@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return CodecOps.tryReadU24BE(buf, off); }
+@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return Bytes.tryReadU24BE(buf, off); }
 
 void main() {
 	WeakRef<BoxedItem> wr = WeakRef<BoxedItem>();
@@ -981,14 +968,14 @@ void main() {
 		&& JSON.isNull(fs["n"]) && JSON.asString(fs["s"]) == "hi" && JSON.asInt(fs["i"]) == -7 && JSON.asNumber(fs["f"]) == 2.5
 		&& JSON.asBool(fs["b"]) == true && JSON.asArray(fs["a"]) != null && JSON.asObject(fs["o"]) != null && JSON.asString(fs["x"]) == null;
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(12);
-	CodecOps.writeU24LE(buf, 0, u32(0x123456)); CodecOps.writeU24BE(buf, 3, u32(0xABCDEF));
-	CodecOps.writeI24LE(buf, 6, -8388608); CodecOps.writeI24BE(buf, 9, -1);
-	ByteBuffer bb = ByteBuffer(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
-	bool c24Ok = CodecOps.readU24LE(buf, 0) == u32(0x123456) && CodecOps.readU24BE(buf, 3) == u32(0xABCDEF)
-		&& CodecOps.readI24LE(buf, 6) == -8388608 && CodecOps.readI24BE(buf, 9) == -1
+	Bytes.writeU24LE(buf, 0, u32(0x123456)); Bytes.writeU24BE(buf, 3, u32(0xABCDEF));
+	Bytes.writeI24LE(buf, 6, -8388608); Bytes.writeI24BE(buf, 9, -1);
+	ByteWriter bb = ByteWriter(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
+	bool c24Ok = Bytes.readU24LE(buf, 0) == u32(0x123456) && Bytes.readU24BE(buf, 3) == u32(0xABCDEF)
+		&& Bytes.readI24LE(buf, 6) == -8388608 && Bytes.readI24BE(buf, 9) == -1
 		&& readDspU24(buf.slice(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.slice(0, 2), 0) == null
 		&& readDspU24(buf, I64_MAX) == null && readDspU24(buf, I64_MAX - 1) == null && readDspU24(buf, -1) == null
-		&& CodecOps.readI24LE(bbOut, 0) == -12345 && CodecOps.readI24BE(bbOut, 3) == 8388607;
+		&& Bytes.readI24LE(bbOut, 0) == -12345 && Bytes.readI24BE(bbOut, 3) == 8388607;
 	Console.print(f"step19:{wrOk && specsOk && jsonOk && c24Ok}");
 }
 """)

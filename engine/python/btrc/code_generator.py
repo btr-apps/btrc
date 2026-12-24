@@ -218,6 +218,8 @@ class Writer(Control):
             return boxed
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
+        if "shared" in emit.named and ownership.place_owner(self, core.values[core.feature.assigns[0][0]]):
+            template = emit.named["shared"]
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
         if "hoisted" in emit.named and (core.feature.kind == VALUE or core.feature.loops):
@@ -271,11 +273,13 @@ class Writer(Control):
             joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
             return joined or slot.empty, 0, ""
         if slot.name in feature.generics or "<" in slot.name:
-            return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
+            return self.type_helper(slot.named, core.resolve(slot.name)[1]), 0, ""
         index = feature.by_name.get(slot.name)
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:
                 return lv, 0, ""
+            if slot.name in ("owner", "inside"):
+                return ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.places[id(core)] if slot.name == "place"

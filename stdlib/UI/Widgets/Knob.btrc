@@ -1,11 +1,14 @@
 //! Knob & LabeledSlider: precision parameter controls with linear/logarithmic/skew tapers,
 //! Option/Alt fine scaling, double-click default reset, and real multi-node primitive mounts.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
+import Library.UI.Input.Drag;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 const f64 KNOB_FINE_DRAG_SCALE = 0.1;
 
@@ -46,9 +49,9 @@ public enum ValueTaper : u8 { Linear = 0, Logarithmic = 1, Skew = 2 }
 
 /// Precision continuous rotary dial mounted on real primitives (`Grid` + title `Label` + `Slider` dial + value `Label`).
 public class Knob implements IUiWidget {
-	u64 rootH;
-	u64 dialH;
-	u64 readoutH;
+	Handle<View> rootH;
+	Handle<View> dialH;
+	Handle<View> readoutH;
 	string prefix;
 	f64 minV;
 	f64 maxV;
@@ -61,7 +64,7 @@ public class Knob implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `Knob` with linear/logarithmic/skew taper, Option/Alt fine drag, and double-click reset.
-	public Knob(ControlHost host, u64? parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 1.0, f64 defaultValue = 0.5, ValueTaper taper = ValueTaper.Linear, f64 skewFactor = 1.0, string unit = "") {
+	public Knob(ControlHost host, Handle<View> parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 1.0, f64 defaultValue = 0.5, ValueTaper taper = ValueTaper.Linear, f64 skewFactor = 1.0, string unit = "") {
 		if (!Math.isFinite(minValue) || !Math.isFinite(maxValue) || maxValue <= minValue) {
 			throw InvalidArgumentError("Knob minValue < maxValue must be finite");
 		}
@@ -76,10 +79,10 @@ public class Knob implements IUiWidget {
 		self.skew = sk;
 		self.unitSuffix = unit;
 
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 title = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
-		u64 dial = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "dial"));
-		u64 valLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
+		Handle<View> root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> title = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		Handle<View> dial = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "dial"));
+		Handle<View> valLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
 		self.rootH = root;
 		self.dialH = dial;
 		self.readoutH = valLbl;
@@ -111,7 +114,7 @@ public class Knob implements IUiWidget {
 		host.appendChild(root, dial);
 		host.appendChild(root, valLbl);
 
-		host.onSliderChanged(dial, (u64 _h, f64 norm, bool commit) => {
+		host.onSliderChanged(dial, (_dial, norm, phase) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost == null) {
 				return;
@@ -121,19 +124,19 @@ public class Knob implements IUiWidget {
 			self.updateReadout(liveHost);
 			Function<void(f64, bool)>? cb = self.changeHandler;
 			if (cb != null) {
-				cb(mapped, commit);
+				cb(mapped, phase == DragPhase.End);
 			}
 		});
 
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, root);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 dialHandle { get => self.dialH; }
-	@inline @realtime public u64 readoutHandle { get => self.readoutH; }
+	@inline @realtime public Handle<View> dialHandle { get => self.dialH; }
+	@inline @realtime public Handle<View> readoutHandle { get => self.readoutH; }
 	@inline @realtime public f64 value { get => self.currentV; }
 	@inline @realtime public f64 defaultValue { get => self.defaultV; }
 	@inline @realtime public f64 normalizedValue { get => valueToTaper(self.currentV, self.minV, self.maxV, self.taperKind, self.skew); }
@@ -193,9 +196,9 @@ public class Knob implements IUiWidget {
 
 /// Composed horizontal parameter slider: `Grid` + title `Label` + `Slider` + formatted value `Label`.
 public class LabeledSlider implements IUiWidget {
-	u64 rootH;
-	u64 sliderH;
-	u64 valueH;
+	Handle<View> rootH;
+	Handle<View> sliderH;
+	Handle<View> valueH;
 	string prefix;
 	string unitSuffix;
 	f64 defaultV;
@@ -203,7 +206,7 @@ public class LabeledSlider implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `LabeledSlider` (`Grid` + `Label` + `Slider` + value `Label`) under `parentHandle`.
-	public LabeledSlider(ControlHost host, u64? parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 100.0, f64 initialValue = 50.0, string unit = "") {
+	public LabeledSlider(ControlHost host, Handle<View> parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 100.0, f64 initialValue = 50.0, string unit = "") {
 		if (!Math.isFinite(minValue) || !Math.isFinite(maxValue) || maxValue <= minValue) {
 			throw InvalidArgumentError("LabeledSlider minValue < maxValue must be finite");
 		}
@@ -211,10 +214,10 @@ public class LabeledSlider implements IUiWidget {
 		self.unitSuffix = unit;
 		self.defaultV = Math.clamp(initialValue, minValue, maxValue);
 
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 lbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "label"));
-		u64 sld = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "slider"));
-		u64 val = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
+		Handle<View> root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> lbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "label"));
+		Handle<View> sld = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "slider"));
+		Handle<View> val = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
 		self.rootH = root;
 		self.sliderH = sld;
 		self.valueH = val;
@@ -245,7 +248,7 @@ public class LabeledSlider implements IUiWidget {
 		host.appendChild(root, sld);
 		host.appendChild(root, val);
 
-		host.onSliderChanged(sld, (u64 _h, f64 nextV, bool commit) => {
+		host.onSliderChanged(sld, (_slider, nextV, phase) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost == null) {
 				return;
@@ -253,19 +256,19 @@ public class LabeledSlider implements IUiWidget {
 			self.refreshValueText(liveHost, nextV);
 			Function<void(f64, bool)>? cb = self.changeHandler;
 			if (cb != null) {
-				cb(nextV, commit);
+				cb(nextV, phase == DragPhase.End);
 			}
 		});
 
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, root);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 sliderHandle { get => self.sliderH; }
-	@inline @realtime public u64 valueLabelHandle { get => self.valueH; }
+	@inline @realtime public Handle<View> sliderHandle { get => self.sliderH; }
+	@inline @realtime public Handle<View> valueLabelHandle { get => self.valueH; }
 
 	private void refreshValueText(ControlHost host, f64 v) {
 		f64 rounded = Math.round(v * 100.0) / 100.0;

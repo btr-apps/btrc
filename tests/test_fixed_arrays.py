@@ -13,7 +13,8 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
-from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live
+from ptx_text import verify_ptx_files
+from test_gpu import find_oracle, in_sandbox, verify_dxil_files, verify_metal_live, verify_spirv
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -317,6 +318,12 @@ const string[1] NAMES = ["a"];
       "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
       "Main.btrc:26:25: E0118: this value is stored in the program, and 'string[1]' can't be"])
 
+    def test_two_elements_in_one_expression_are_each_checked(self):
+        """The first one is found in a statement of its own, since the check of the second can throw."""
+        self.prints("""class Rows { u64[8] stream = [3; 8]; u64 pair(i64 at) { return self.stream[at] ^ self.stream[at + 1]; } }
+void main() { Console.print(Rows().pair(2)); try { Rows().pair(7); } catch (IndexError e) { Console.print(e.index); } }
+""", ["0", "8"])
+
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """
 void main() {
@@ -337,7 +344,7 @@ void main() {
         self.assertEqual(done.returncode, 0, done.stderr)
         kernels = make_package(self.folder, "Kernels", {"Main.btrc": KERNEL}, use_core=False)
         made = {}
-        for target in ("metal", "wgsl", "cuda"):
+        for target in ("metal", "wgsl"):
             result = build(kernels, self.folder / "store", target=target)
             self.assertEqual(result.diagnostics, [], target)
             made[target] = result.outputs[0]
@@ -348,15 +355,20 @@ void main() {
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qZIGZAG = \w+\{ \{ 0, 1, 8, 16, 9, 2 \} \};\n")
         self.assertRegex(metal, r"\nconstant \w+ Kernels_qMain_qTables_qTURN = ")
         verify_metal_live(made["metal"])
-        verify_cuda_syntax(made["cuda"])
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
             done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
+        [made] = verify_ptx_files(build(kernels, self.folder / "store", target="ptx").outputs).values()
+        self.assertRegex(made["text"], r"\n\.global \.align 4 \.b32 %\w+\[6\] = \{0, 1, 8, 16, 9, 2\};\n")  # and here
         [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
         if made["ir"]:  # a constant is stored once here too
             self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])
-        told = build(kernels, self.folder / "store", target="spirv").diagnostics
-        self.assertIn("Main.btrc:2:15: error E0143: target 'spirv' doesn't support type 'f32[4]'", told)
+        made = build(kernels, self.folder / "store", target="spirv")
+        self.assertEqual(made.diagnostics, [])
+        verify_spirv(Path(made.outputs[0]).read_bytes())
+        if (tool := find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")) and not in_sandbox():
+            done = subprocess.run([tool, "--target-env", "vulkan1.2", made.outputs[0]], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_package_with_no_prelude_has_arrays_where_one_is_expected(self):
         package = make_package(self.folder, "Bare", {"Main.btrc": """void main() {
@@ -798,68 +810,6 @@ void main() {
 """, ["4 3 7 false 3", "index 2 out of range for length 2"])
 
 
-class Sizes(Programs):
-    """A large array is part of an object or a constant, never on a thread's stack."""
-
-    def test_an_array_too_large_for_the_stack_or_for_any_place(self):
-        advice = "16384 is the most on the stack: put it in an object's field, or use a MemoryRange"
-        self.reports("""struct Page { public string[1000] names = [""; 1000]; public f32[60][40] rows = [[0.0; 40]; 60]; }
-Page make() { return Page(); }
-void show(Page page) {}
-void main() {
-	f32[4096] fine = [0.0; 4096];
-	f32[4097] taps = [fine[0]; 4097];
-	show(make());
-}
-""", [f"Main.btrc:2:6: E0103: 'make' takes 17600 bytes, and {advice}",
-      f"Main.btrc:3:16: E0103: 'page' takes 17600 bytes, and {advice}",
-      f"Main.btrc:6:12: E0103: 'taps' takes 16388 bytes, and {advice}"])
-        self.reports("""class Big { public f32[536870912] taps = [0.0; 536870912]; public f64[268435455] fine = [0.0; 268435455]; }
-class Rows { public u8[4294967296][4294967296] all = [[0; 4294967296]; 4294967296]; }
-void main() {}
-""", ["Main.btrc:1:35: E0103: 'taps' takes 2147483648 bytes, and 2147483647 is the most a type can have",
-      "Main.btrc:2:48: E0103: 'all' takes 18446744073709551616 bytes, and 2147483647 is the most a type can have"])
-
-    def test_how_much_an_enum_and_an_empty_struct_take(self):
-        self.prints("""enum Color { red, green }
-enum Tag : u8 { a, b }
-enum Shape { one(i32[3000] points), other(i32[3000] points), none }
-void main() {
-	Color[4096] colors = [Color.green; 4096];
-	Tag[16384] tags = [Tag.b; 16384];
-	Shape shape = Shape.one([7; 3000]);
-	Console.print(f"{i32(colors[4095])} {i32(tags[16383])}");
-}
-""", ["1 1"])
-        advice = "16384 is the most on the stack: put it in an object's field, or use a MemoryRange"
-        self.reports("""enum Color { red, green }
-enum Shape { one(i32 point), other(i32[5000] points) }
-struct Nothing { }
-void enums() { Color[4097] colors = [Color.green; 4097]; }
-void cases() { Shape shape = Shape.one(7); }
-void main() { Nothing[16385] all = [Nothing(); 16385]; }
-""", [f"Main.btrc:2:14: E0103: 'one' takes 20000 bytes, and {advice}",
-      f"Main.btrc:4:28: E0103: 'colors' takes 16388 bytes, and {advice}",
-      f"Main.btrc:5:22: E0103: 'shape' takes 20000 bytes, and {advice}",
-      f"Main.btrc:6:30: E0103: 'all' takes 16385 bytes, and {advice}"])
-
-    def test_a_large_array_in_an_object_a_constant_and_a_type(self):
-        self.prints("""const u8[20000] TABLE = [7; 20000];
-class Page { public static u8[40000] marks = [1; 40000]; public u8[40000] own = [2; 40000]; }
-void main() {
-	var page = Page();
-	Page.marks[3] = 9;
-	page.own[39999] += 1;
-	Console.print(f"{TABLE[19999]} {Page.marks[3]} {page.own[39999]}");
-}
-""", ["7 9 3"])
-
-    def test_a_thread_that_runs_out_of_stack_stops_there(self):
-        language = load(ROOT / "spec")
-        for system in ("c", "linux", "android", "macos", "ios"):
-            self.assertIn("-fstack-clash-protection", templates.load(language, system).flags_for(""))
-
-
 class Ranges(Programs):
     def test_a_range_over_an_array_copies_nothing(self):
         self.prints("""import Library.Core.MemoryRange;
@@ -958,31 +908,6 @@ void main() {}
       f"Main.btrc:8:64: E0121: {other}",
       "Main.btrc:9:44: E0103: expected MemoryRange<u8>, found u8[4]",
       "Main.btrc:10:26: E0136: '=' has effect 'allocates', forbidden here (allocates)"])
-
-
-class Offsets(Programs):
-    def test_offset_of_a_field(self):
-        self.prints("""struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }
-struct Pair<A, B> { public A left; public B right; }
-
-i64 right<A, B>(A a, B b) { return @offsetOf<Pair<A, B>>(right); }
-
-void main() {
-	Console.print(f"{@offsetOf<Cell>(kind)} {@offsetOf<Cell>(w)} {@offsetOf<Cell>(tag)} {@offsetOf<Cell>(pair)}");
-	Console.print(f"{@offsetOf<Pair<u8, i32>>(right)} {right(u8(1), i64(2))}");
-}
-""", ["0 4 16 24", "4 8"])
-        self.reports("""struct Cell { public u8 kind; }
-class Track { public i32 plays = 0; }
-void name() { i64 made = @offsetOf<Cell>(tag); }
-void object() { i64 made = @offsetOf<Track>(plays); }
-void number() { i64 made = @offsetOf<i32>(plays); }
-void any<T>(T value) { i64 made = @offsetOf<T>(plays); }
-void main() {}
-""", ["Main.btrc:3:42: E0101: 'Cell' has no member 'tag'",
-      "Main.btrc:4:38: E0103: expected a struct, found Track",
-      "Main.btrc:5:38: E0103: expected a struct, found i32",
-      "Main.btrc:6:45: E0103: expected a struct, found T"])
 
 
 if __name__ == "__main__":

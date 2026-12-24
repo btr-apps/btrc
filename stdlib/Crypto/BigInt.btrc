@@ -2,23 +2,20 @@
 //!
 //! A `BigInt` drops leading zero limbs and `%` branches on every bit, so secrets stay in fixed-width limbs (`Limbs`) and `MontgomeryContext`.
 
-import Library.Core.Bytes.{Bits, Hex};
+import Library.Core.Bytes.{Bits, Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Limbs;
 
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
-public class BigInt {
-	private Vector<u32> limbs;
+public struct BigInt implements IHashable {
+	/// Without zeros above the highest limb in use.
+	private const Vector<u32> limbs;
 
 	BigInt(Vector<u32> limbs) {
-		self.limbs = limbs;
-		self.trim();
-	}
-
-	private void trim() {
-		while (self.limbs.length > 0 && self.limbs[self.limbs.length - 1] == 0) {
-			self.limbs.pop();
+		while (limbs.length > 0 && limbs[limbs.length - 1] == 0) {
+			limbs.pop();
 		}
+		self.limbs = limbs;
 	}
 
 	/// The integer `0`.
@@ -157,7 +154,7 @@ public class BigInt {
 	/// Zeroes all limbs of this `BigInt` with a sequentially consistent `Atomic<u64>` fence.
 	@noThrow public void wipe() {
 		try {
-			ConstantTime.wipeU32(self.limbs.memoryRange());
+			ConstantTime.wipe(self.limbs.memoryRange());
 		} catch (IError e) {
 			// Zero-allocation OOM fallback: if creating the `MemoryRange` view or atomic fence
 			// throws under memory exhaustion, still zero every limb directly in place.
@@ -246,6 +243,15 @@ public class BigInt {
 	/// Value equality.
 	public bool operator ==(BigInt other) {
 		return self.compare(other) == 0;
+	}
+
+	/// Equal integers have equal hashes. The time depends on the length, so this is for public numbers.
+	public u64 hashCode() {
+		Hash hash = Hash();
+		for limb in self.limbs {
+			hash.add(u64(limb));
+		}
+		return hash.value;
 	}
 
 	/// Ordering comparison `self < other`.
@@ -456,8 +462,8 @@ public class BigInt {
 			ctx.powInto(value, power, width, value);
 			return ctx.fromMont(value);
 		} finally {
-			ConstantTime.wipeU64(power);
-			ConstantTime.wipeU64(value);
+			ConstantTime.wipe(power);
+			ConstantTime.wipe(value);
 		}
 	}
 
@@ -525,7 +531,8 @@ public class MontgomeryContext {
 	private i64 limbCount;
 	/// `-m^(-1) mod 2^64`.
 	private u64 inverse;
-	private MemoryRange<u64> mArr;
+	/// The modulus in `n` limbs.
+	const MemoryRange<u64> modulus;
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
 	private MemoryRange<u64> r1Arr;
@@ -550,7 +557,7 @@ public class MontgomeryContext {
 			inverse *= 2 - m[0] * inverse;
 		}
 		self.limbCount = n;
-		self.mArr = m;
+		self.modulus = m;
 		self.inverse = 0 - inverse;
 		self.plainOne = MemoryRange.allocate<u64>(n);
 		self.r1Arr = MemoryRange.allocate<u64>(n);
@@ -593,26 +600,23 @@ public class MontgomeryContext {
 		return count >= 1 ? count : 1;
 	} }
 
-	/// The modulus in `n` limbs.
-	@inline @realtime MemoryRange<u64> modulus { get => self.mArr; }
-
 	/// 1 in Montgomery form.
 	@inline @realtime MemoryRange<u64> one { get => self.r1Arr; }
 
 	~MontgomeryContext() {
-		ConstantTime.wipeU64WithFence(self.mArr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r1Arr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r2Arr, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.r3Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.modulus, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r1Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r2Arr, self.wipeFence);
+		ConstantTime.wipeWithFence(self.r3Arr, self.wipeFence);
 		self.wipeScratch();
 	}
 
 	/// Wipes the working memory.
 	@noThrow public void wipeScratch() {
-		ConstantTime.wipeU64WithFence(self.scratch, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.part, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.sumA, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.sumB, self.wipeFence);
+		ConstantTime.wipeWithFence(self.scratch, self.wipeFence);
+		ConstantTime.wipeWithFence(self.part, self.wipeFence);
+		ConstantTime.wipeWithFence(self.sumA, self.wipeFence);
+		ConstantTime.wipeWithFence(self.sumB, self.wipeFence);
 	}
 
 	/// `out = x mod m` in Montgomery form, for any `x` of at most `2 n` limbs.
@@ -658,7 +662,7 @@ public class MontgomeryContext {
 			}
 			out.copyFrom(acc);
 		} finally {
-			ConstantTime.wipeU64WithFence(work, self.wipeFence);
+			ConstantTime.wipeWithFence(work, self.wipeFence);
 		}
 	}
 
@@ -673,12 +677,12 @@ public class MontgomeryContext {
 			}
 		}
 		out.copyFrom(acc);
-		ConstantTime.wipeU64WithFence(acc, self.wipeFence);
+		ConstantTime.wipeWithFence(acc, self.wipeFence);
 	}
 
 	/// `out = a^(-1)` in Montgomery form for a prime modulus that is public, as `a^(m - 2)`; zero gives zero.
 	void invertInto(MemoryRange<u64> a, MemoryRange<u64> out) {
-		self.powPublicInto(a, BigInt.fromLimbs(self.mArr) - BigInt.fromU64(2), out);
+		self.powPublicInto(a, BigInt.fromLimbs(self.modulus) - BigInt.fromU64(2), out);
 	}
 
 	/// Converts `x`, of at most `2 n` limbs, into Montgomery form.
@@ -689,7 +693,7 @@ public class MontgomeryContext {
 			self.reduceInto(wide, out);
 			return out;
 		} finally {
-			ConstantTime.wipeU64WithFence(wide, self.wipeFence);
+			ConstantTime.wipeWithFence(wide, self.wipeFence);
 		}
 	}
 
@@ -698,7 +702,7 @@ public class MontgomeryContext {
 		MemoryRange<u64> out = MemoryRange.allocate<u64>(self.n);
 		self.leaveInto(mx, out);
 		BigInt made = BigInt.fromLimbs(out);
-		ConstantTime.wipeU64WithFence(out, self.wipeFence);
+		ConstantTime.wipeWithFence(out, self.wipeFence);
 		return made;
 	}
 
@@ -714,7 +718,7 @@ public class MontgomeryContext {
 	public void mulInto(MemoryRange<u64> a, MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		t.fill(0);
 		for (i64 i = 0; i < n; i += 1) {
@@ -742,7 +746,7 @@ public class MontgomeryContext {
 	/// `out` = the number in `scratch` with `top`, 0 or 1, above it, less the modulus unless it is below that. It is below twice the modulus.
 	private void settle(u64 top, MemoryRange<u64> out) {
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		MemoryRange<u64> t = self.scratch;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
@@ -773,7 +777,7 @@ public class MontgomeryContext {
 	public void subInto(MemoryRange<u64> a, MemoryRange<u64> b, MemoryRange<u64> out) {
 		self.requireWidth(a.length, b.length, out.length);
 		i64 n = self.n;
-		MemoryRange<u64> m = self.mArr;
+		MemoryRange<u64> m = self.modulus;
 		u64 borrow = 0;
 		for (i64 i = 0; i < n; i += 1) {
 			var (limb, next) = Limbs.subtract(a[i], b[i], borrow);

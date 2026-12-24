@@ -155,7 +155,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	try {
-		Console.print(PngCodec.decode(File.readBytes("PATH")).byteLength);
+		Console.print(PngCodec.decode(File.readBytes("PATH")).bytes.length);
 	} catch (OutOfMemory error) {
 		Console.print("too large");
 	}
@@ -172,7 +172,7 @@ void main() {
                   + chunk(b"IEND", b""))
         self.path("cut.png", head + chunk(b"IDAT", zlib.compress(bytes(first))))
         lines = self.run_media("""
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 i64 fastest(string name) {
 	MemoryRange<u8> file = File.readBytes(f"DIR/{name}.png");
@@ -218,8 +218,8 @@ void main() {
 	for (i64 count = 1; count < COUNT; count += 1) {
 		Image image = PngCodec.decode(File.readBytes(f"DIR/{count}.png"));
 		StringBuilder line = StringBuilder();
-		for (i64 at = 0; at < image.pixelCount; at += 1) {
-			var (v, _, _, _) = image.getPixelRGBA8(at % image.width, at / image.width);
+		for (i64 at = 0; at < image.width * image.height; at += 1) {
+			Color atV = image.colorAt(at % image.width, at / image.width); u8 v = atV.r;
 			line.append(at == 0 ? f"{v}" : f" {v}");
 		}
 		Console.print(line.toString());
@@ -530,14 +530,14 @@ void main() {
         gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
         self.path("cut.jpg", gray[:gray.index(b"\xff\xd3")])
         lines = self.run_media("""
-import Library.Image.{ColorProfile, TiffCodec};
+import Library.Image.{ColorProfile, ColorSpace, Resize, TiffCodec};
 
 void main() {
 	Image image = JpegCodec.decode(File.readBytes("DIR/cut.jpg"));
 	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
-	Vector<Image> all = [image, Color.convertColorSpace(image, ColorSpace.DisplayP3), Color.convertColorSpace(image, ColorSpace.SRGB), image.toRGBA16(),
+	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toRGBA16(),
 		image.toRGBA8(), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
-		image.rotate180(), image.rotate90CW(), image.resizeBilinear(20, 24), image.resizeLanczos3(20, 24), image.generateMipmaps()[1]];
+		image.rotate180(), image.rotate90CW(), image.resized(20, 24, ResizeFilter.Bilinear), image.resized(20, 24), image.generateMipmaps()[1]];
 	if (profile != null) { all.push(image.tagged(profile)); }
 	string problem = image.problem || "whole";
 	for one in all { Console.print(f"{one.completeRows} of {one.height}, {one.orientation}, {(one.problem || "whole") == problem}"); }
@@ -642,7 +642,7 @@ string pixels(Image image) {
 	StringBuilder out = StringBuilder();
 	for (i64 y = 0; y < image.height; y += 1) {
 		for (i64 x = 0; x < image.width; x += 1) {
-			var (r, g, b, _) = image.getPixelRGBA8(x, y);
+			Color atR = image.colorAt(x, y); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b;
 			out.append(f"{r},{g},{b} ");
 		}
 	}
@@ -670,7 +670,7 @@ void main() {
 	Console.print(JpegCodec.decode(JpegCodec.encode(image.upright(), 90, false, meta.exifPayload)).orientation);
 	Console.print(JpegCodec.decode(JpegCodec.encode(image)).orientation);
 	// Nobody said how an image made here is stored, so its EXIF is taken as it is.
-	Console.print(JpegCodec.decode(JpegCodec.encode(Image.allocateRGBA8(2, 2), 90, false, meta.exifPayload)).orientation);
+	Console.print(JpegCodec.decode(JpegCodec.encode(Image.allocate(2, 2), 90, false, meta.exifPayload)).orientation);
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines[:8], [f"{turn} {turn} {turn} 1 3 x 2 true true true true true" for turn in range(1, 9)])

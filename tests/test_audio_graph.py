@@ -26,10 +26,14 @@ from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Atomic;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
 """
 
 # Counts the states it makes and notes the rate of the last one, and passes its input on.
@@ -39,7 +43,7 @@ class PrepareProbe extends AudioProcessorBase {
 	public f64 lastRate = 0.0;
 
 	public PrepareProbe() {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 	}
 
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
@@ -200,8 +204,8 @@ bool same(MemoryRange<f32> a, MemoryRange<f32> b) {
 
 void main() {
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, out);
 	graph.prepare(64);
 	var (wantLeft, _) = graph.renderOffline(256, 64);
@@ -211,7 +215,7 @@ void main() {
 	Console.print(same(left, wantLeft.slice(0, 64)));
 
 	// An unconnected node changes nothing, before or after the edit is prepared.
-	u64 mixer = graph.addMixer(0.5);
+	Handle<SignalNode> mixer = graph.addMixer(0.5);
 	graph.processBlock(left, right, 64);
 	Console.print(same(left, wantLeft.slice(64, 64)));
 	graph.prepare(64);
@@ -237,11 +241,11 @@ void main() {
         lines = _run(PROBE + """
 AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 wet = mixer.createBus("Wet", master);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 3.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.7;
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> wet = mixer.createBus("Wet", master);
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.7;
 	ReverbProcessor reverb = ReverbProcessor();
 	mixer.addBusProcessor(wet, delay);
 	mixer.addBusProcessor(wet, reverb);
@@ -262,7 +266,7 @@ void main() {
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	bool exact = true;
 	bool audible = false;
-	u64 last = u64(0);
+	Handle<AudioBus> last = Handle<AudioBus>();
 	for (i64 block = 0; block < 100; block += 1) {
 		still.processBlock(wantLeft, wantRight, 64);
 		edited.processBlock(left, right, 64);
@@ -286,8 +290,8 @@ void main() {
         lines = _run("""
 void main() {
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, out);
 	graph.prepare(64);
 	var (want, _) = graph.renderOffline(200, 64);
@@ -323,6 +327,16 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
+    def test_a_block_size_of_the_caller_that_is_wrong_ends_the_program(self):
+        body = "void main() {\n\tSignalGraph graph = SignalGraph(48000.0);\n\tgraph.renderOffline(8, i64(3) - 3);\n}\n"
+        with self.assertRaisesRegex(AssertionError, r"^exit 1\n(.|\n)*precondition failed in SignalGraph.renderOffline: "
+                                                    r"blockSize > 0 \("):
+            _run(body)
+        # How long the render is can come from a user, so that stays an error to catch.
+        self.assertEqual(_run("void main() {\n\ttry {\n\t\tSignalGraph(48000.0).renderOffline(i64(3) - 4);\n"
+                              "\t} catch (InvalidArgumentError e) {\n\t\tConsole.print(e.message());\n\t}\n}\n"),
+                         ["SignalGraph.renderOffline: totalFrames can't be negative"])
+
     def test_a_chain_keeps_state_until_the_rate_changes(self):
         lines = _run(PROBE + """
 f32 peakAfter(EffectChain chain, i64 blocks) {
@@ -342,12 +356,12 @@ f32 peakAfter(EffectChain chain, i64 blocks) {
 
 void main() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.9;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.9;
 	PrepareProbe probe = PrepareProbe();
 	EffectChain chain = EffectChain();
-	u64 delayStage = chain.add(delay);
+	Handle<IAudioProcessor> delayStage = chain.add(delay);
 	chain.add(probe);
 	chain.prepare(48000.0, 64);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -379,12 +393,12 @@ void main() {
 void main() {
 	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
 	filter.prepare(48000.0, 64);
-	filter[BIQUAD_PARAM_FREQ_HZ] = 200.0;
+	filter.parameters[BIQUAD_PARAM_FREQ_HZ] = 200.0;
 	filter.kind = BiquadType.HighPass;
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	BiquadFilter want = BiquadFilter();
-	want.configure(BiquadType.HighPass, 200.0, f64(filter[BIQUAD_PARAM_Q]), 0.0, 48000.0);
+	want.configure(BiquadType.HighPass, 200.0, f64(filter.parameters[BIQUAD_PARAM_Q]), 0.0, 48000.0);
 	bool same = true;
 	for (i64 block = 0; block < 4; block += 1) {
 		left.fill(0.5);
@@ -394,7 +408,7 @@ void main() {
 			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
 		}
 	}
-	Console.print(same && filter[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
+	Console.print(same && filter.parameters[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
 }
 """)
         self.assertEqual(lines, ["true"])
@@ -403,16 +417,16 @@ void main() {
         lines = _run("""
 DelayProcessor echo() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.5;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5;
 	return delay;
 }
 
 /// The sample at which each echo of an impulse on the first of two buses comes, for the first six blocks.
 string echoes(IAudioProcessor first, IAudioProcessor second) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 one = mixer.createBus("One");
+	Handle<AudioBus> one = mixer.createBus("One");
 	mixer.addBusProcessor(one, first);
 	mixer.addBusProcessor(mixer.createBus("Two"), second);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -448,23 +462,23 @@ void main() {
                 lines = _run("""
 void main() {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 voice = mixer.createBus("Voice", master);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> voice = mixer.createBus("Voice", master);
 	BiquadProcessor filter = BiquadProcessor();
 	LevelMeterProcessor meter = LevelMeterProcessor();
 	DynamicsProcessor limiter = DynamicsProcessor();
 	mixer.addBusProcessor(voice, filter);
 	mixer.addBusProcessor(voice, limiter);
 	mixer.addBusProcessor(voice, meter);
-	u64 moved = mixer.createBus("Moved", master);
+	Handle<AudioBus> moved = mixer.createBus("Moved", master);
 	EffectChain chain = EffectChain();
 	chain.add(GainProcessor(-6.0));
 	chain.prepare(48000.0, 64);
 	ReverbProcessor reverb = ReverbProcessor();
 	SignalGraph graph = SignalGraph(48000.0);
-	u64 sine = graph.addSineOsc(440.0, 0.5);
-	u64 wet = graph.addProcessor(reverb);
-	u64 out = graph.addOutput();
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> wet = graph.addProcessor(reverb);
+	Handle<SignalNode> out = graph.addOutput();
 	graph.connect(sine, wet);
 	graph.connect(sine, out, 0.5);
 	graph.connect(wet, out, 0.5);
@@ -473,10 +487,10 @@ void main() {
 	Atomic<i64> blocks = Atomic<i64>(0);
 	Atomic<bool> finite = Atomic<bool>(true);
 	Atomic<i64> silentBlocks = Atomic<i64>(0);
-	MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
-	tone.fill(0.25);
 
 	VoidTask audio = spawn(() => {
+		MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
+		tone.fill(0.25);
 		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 		while (!stop.get()) {
@@ -503,12 +517,12 @@ void main() {
 	i64 edits = 0;
 	f64 seen = 0.0;
 	while (edits < 60 || blocks.get() < 200) {
-		u64 bus = mixer.createBus("Extra", master);
-		u64 stage = chain.add(DelayProcessor(5.0));
+		Handle<AudioBus> bus = mixer.createBus("Extra", master);
+		Handle<IAudioProcessor> stage = chain.add(DelayProcessor(5.0));
 		mixer.addBusProcessor(bus, reverb);
 		mixer.addBusProcessor(moved, reverb);
 		graph.prepare(8 + edits % 60);
-		filter[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
+		filter.parameters[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
 		filter.kind = edits % 2 == 0 ? BiquadType.HighPass : BiquadType.LowPass;
 		mixer.setBusGainDb(voice, f32(-(edits % 12)));
 		mixer.setBusSolo(voice, edits % 3 == 0);
@@ -657,7 +671,7 @@ import Library.Audio.Devices.AudioHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudio;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Leaves every block silent. Some blocks take `rounds` of work.
 class Silence implements IAudioCallback {

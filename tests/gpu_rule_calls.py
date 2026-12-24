@@ -98,7 +98,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
 		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
 		for (i64 i = 0; i < 6; i += 1) {
-			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+			Bytes.writeU32LE(list, i * 4, u32(i + 6));
 		}
 		indexes.writeBytes(0, list);
 		drawStarts(c, pipe, indexes);
@@ -143,11 +143,11 @@ void changedLists(GpuDevice dev) {
 const i32 LARGEST = 2147483647;
 
 void wrongRasterState(Canvas c, GpuRenderPipeline pipe) {
-	wrong("viewport far to the left", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-1.0e30, 0.0, 8.0, 8.0)));
-	wrong("viewport wider than a texture", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(0.0, 0.0, 1.0e9, 8.0)));
-	wrong("viewport around the pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-8.0, -8.0, 24.0, 24.0)));
-	wrong("scissor past the edge", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(1, 0, LARGEST, LARGEST)));
-	wrong("scissor of the whole pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(0, 0, N, N)));
+	wrong("viewport far to the left", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(-1.0e30, 0.0, 8.0, 8.0))));
+	wrong("viewport wider than a texture", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 1.0e9, 8.0))));
+	wrong("viewport around the pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(-8.0, -8.0, 24.0, 24.0))));
+	wrong("scissor past the edge", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(Rect(1.0, 0.0, f64(LARGEST), f64(LARGEST)))));
+	wrong("scissor of the whole pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(Rect(0.0, 0.0, f64(N), f64(N)))));
 	wrong("draw after the last vertex", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		c.bind(enc);
 		enc.draw(LARGEST, 1, LARGEST);
@@ -180,6 +180,51 @@ void shortConstants(Canvas c, Kernels k) {
 		drawMixed(c, pipe, [0.4, 0.0, 0.0, 0.5, 0.4, 0.0, 0.0, 0.5]);
 		drawTooFew(c, pipe);
 	} finally { pipe.close(); }
+}
+
+/// Draws column 3 and column 5. Both stages have a uniform buffer in slot 0, each its own, and only the vertex shader gets
+/// another one for the second draw.
+void drawColumns(GpuCommandEncoder enc, GpuBuffer left, GpuBuffer right, GpuBuffer shade) {
+	enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
+	enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
+	enc.draw(6);
+	enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
+	enc.draw(6);
+}
+
+void columns(Canvas c, GpuRenderPipeline pipe, GpuBuffer left, GpuBuffer right, GpuBuffer shade) {
+	left.writeBytes(0, floats([3.0]));
+	right.writeBytes(0, floats([5.0]));
+	shade.writeBytes(0, floats([0.6]));
+	drawWith(c, pipe, (GpuCommandEncoder enc) => drawColumns(enc, left, right, shade));
+	Console.print(f"buffers of each stage: {picture(c.color)}");
+	// From 4 pixels left of the texture to the edge between its columns 3 and 4, and from its third row on.
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.setScissor(Rect(-4.0, 1.6, 8.4, 1000.0));
+		drawColumns(enc, left, right, shade);
+	});
+	Console.print(f"scissor over three edges: {picture(c.color)}");
+}
+
+void ownBuffers(Canvas c, Kernels k) {
+	GpuRenderPipeline own = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("own", k.placed, k.tinted, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+	GpuRenderPipeline mixed = mixedPipeline(c.dev, k.placed, k.mixed); try {
+	GpuBuffer left = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+	GpuBuffer right = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+	GpuBuffer shade = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
+		columns(c, own, left, right, shade);
+		wrongStages(c, mixed, shade);
+	} finally { shade.close(); } } finally { right.close(); } } finally { left.close(); } } finally { mixed.close(); } } finally { own.close(); }
+}
+
+void wrongStages(Canvas c, GpuRenderPipeline pipe, GpuBuffer buffer) {
+	wrong("buffer for the other stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_VERTEX);
+		enc.draw(6);
+	}));
+	wrong("compute stage in a render pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_COMPUTE)));
+	wrong("buffer for no stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 0)));
+	wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 9)));
 }
 
 void wrongCopySizes(GpuDevice dev, GpuBuffer a, GpuBuffer b, GpuTexture tex) {
@@ -362,6 +407,7 @@ void runCalls(GpuDevice dev, GpuDevice other, Kernels k) {
 		wrongPipelines(dev, k);
 		changedLists(dev);
 		shortConstants(c, k);
+		ownBuffers(c, k);
 		GpuRenderPipeline pipe = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
 			wrongRasterState(c, pipe);
 			promisedCommands(c, pipe, dev.features);
@@ -405,10 +451,16 @@ CALLS_EXPECTED = [
     f"after its encoder went on: {'/'.join(['33333333'] * 8)} and {'/'.join(['cccccccc'] * 8)}",
     f"push constants of 32 bytes: {'/'.join(['00900c00'] * 8)}",
     "push constants of 16 bytes: InvalidArgumentError",
+    f"buffers of each stage: {'/'.join(['00090900'] * 8)}",
+    f"scissor over three edges: {'/'.join(['00000000'] * 2 + ['00090000'] * 6)}",
+    "buffer for the other stage: StateError",
+    "compute stage in a render pass: InvalidArgumentError",
+    "buffer for no stage: InvalidArgumentError",
+    "buffer for an unknown stage: InvalidArgumentError",
     "viewport far to the left: InvalidArgumentError",
     "viewport wider than a texture: InvalidArgumentError",
     "viewport around the pass: no error",
-    "scissor past the edge: InvalidArgumentError",
+    "scissor past the edge: no error",
     "scissor of the whole pass: no error",
     "draw after the last vertex: IndexError",
     "copy of 3 bytes: InvalidArgumentError",

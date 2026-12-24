@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import jobs, loader, reader
 from .build import LANGUAGE, build
-from .manifest import MANIFEST
+from .manifest import LOCK, MANIFEST
 from .lexer import LexError, lex, location
 from .parser import MANY, NODE, ParseError, Parser
 from .recovery import extract_doc, fmt_sig
@@ -168,7 +168,8 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
         if iface.get("access") == "public" or doc:
             sig = (fmt_sig(loaded, decl["label"], iface["parameters"], iface.get("result"))
                    if iface.get("kind") == "Function" else iface.get("kind", "")
-                   if iface.get("kind") == "TypeName" else iface.get("result") or iface.get("kind", ""))
+                   if iface.get("kind") == "TypeName" else source[tokens.starts[decl["first"]]:tokens.ends[tok]]
+                   if iface.get("kind") == "Annotation" else iface.get("result") or iface.get("kind", ""))
             items.append({"name": decl["label"], "kind": iface.get("kind", "declaration"),
                           "header": sig, "line": ln, "doc": doc})
     return {"title": path.stem, "path": str(path), "overview": overview, "items": items, "samples": samples}
@@ -250,6 +251,8 @@ def run_samples(paths: list[str | Path], store: str | Path, language: str | Path
         pkg = Path(tmp) / "DocSample"
         pkg.mkdir()
         (pkg / MANIFEST).write_text(f'[package]\nname = "DocSample"\n\n[dependencies]\n{uses}')
+        if (lock := Path(paths[0], LOCK)).is_file():  # the versions of the package that the samples are in
+            (pkg / LOCK).write_bytes(lock.read_bytes())
         src_file = pkg / f"Sample{suffix}"
         for sample in samples:
             if sample["mode"] == "ignore":
