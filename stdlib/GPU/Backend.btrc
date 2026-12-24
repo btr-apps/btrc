@@ -10,16 +10,16 @@ import Library.GPU.ShaderModule;
 
 /// Device limits as a backend reads them. The defaults suit a backend that can't ask its device.
 public struct BackendLimits {
-	i64 maxBufferBytes;
-	i64 uniformAlignment;
-	i64 storageAlignment;
-	i64 rowPitchAlignment;
-	i32 maxTexture2D;
-	i32 maxArrayLayers;
-	i32 maxVertexBuffers;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
+	public i64 maxBufferBytes;
+	public i64 uniformAlignment;
+	public i64 storageAlignment;
+	public i64 rowPitchAlignment;
+	public i32 maxTexture2D;
+	public i32 maxArrayLayers;
+	public i32 maxVertexBuffers;
+	public i32 workgroupX;
+	public i32 workgroupY;
+	public i32 workgroupZ;
 
 	@inline @noThrow BackendLimits(i64 maxBufferBytes = 268435456, i32 maxTexture2D = 16384, i32 maxArrayLayers = 2048, i64 uniformAlignment = 256, i64 storageAlignment = 256, i64 rowPitchAlignment = 256, i32 maxVertexBuffers = 8, i32 workgroupX = 256, i32 workgroupY = 256, i32 workgroupZ = 64) {
 		self.maxBufferBytes = maxBufferBytes;

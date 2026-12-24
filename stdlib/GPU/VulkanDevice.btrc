@@ -80,16 +80,16 @@ class VkOpenDevice {
 	}
 }
 
-/// The name of a PCI vendor that makes GPUs, or its number.
+/// The name of a vendor by its PCI number, or by the number that Khronos gave a driver without one.
 string vkVendorName(u32 vendorId) {
-	Vector<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B];
-	Vector<string> names = ["NVIDIA", "AMD", "Intel", "Qualcomm", "ARM", "Imagination", "Samsung", "Apple"];
+	Vector<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B, 0x10005];
+	Vector<string> names = ["NVIDIA", "AMD", "Intel", "Qualcomm", "ARM", "Imagination", "Samsung", "Apple", "Mesa"];
 	for (i64 i = 0; i < names.length; i += 1) {
 		if (ids[i] == vendorId) {
 			return names[i];
 		}
 	}
-	return f"PCI vendor {vendorId}";
+	return f"vendor {vendorId}";
 }
 
 /// The surface extensions among `wanted` that this Vulkan loader has.
@@ -226,7 +226,7 @@ VkInstance createVkInstance(Vector<string> extensions) {
 /// The instance enables every window-system surface extension the loader has, so a window toolkit can
 /// create a `VkSurfaceKHR` from it. Without one, the device still renders offscreen.
 VkOpenDevice openVkDevice() {
-	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface", "VK_EXT_swapchain_colorspace"]);
+	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface", "VK_EXT_headless_surface", "VK_EXT_swapchain_colorspace"]);
 	VkInstance inst = createVkInstance(surfaces);
 	VkDevice? dev = null;
 	try {

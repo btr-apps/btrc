@@ -307,8 +307,9 @@ class VkEncoder {
 					self.copy.generateMipmaps(cb, textureId);
 					self.counts.copies += 1;
 				case GpuCommand.BufferBarrier(bufferId, _, toState):
-					// The tracked accesses decide what to wait for, whatever state the caller names.
-					self.sync.useBuffer(self.table.buffer(bufferId, "bufferBarrier").sync, VkUse.forState(toState, GpuFormat.RGBA8Unorm), toState);
+					VkSyncTrack track = self.table.buffer(bufferId, "bufferBarrier").sync;
+					self.sync.useBuffer(track, VkUse.forState(toState, GpuFormat.RGBA8Unorm));
+					self.sync.setState(track, toState);
 					self.counts.barriers += 1;
 				case GpuCommand.TextureBarrier(textureId, _, toState):
 					self.textureBarrier(cb, textureId, toState);
@@ -319,12 +320,11 @@ class VkEncoder {
 
 	private void textureBarrier(VkCommandBuffer cb, i64 textureId, GpuResourceState toState) {
 		VkTextureEntry tex = self.table.texture(textureId, "textureBarrier");
-		if (toState == GpuResourceState.Present && !tex.presentable) {
-			// Only a swapchain image has a present layout.
-			tex.sync.state = toState;
-			return;
+		// Only a swapchain image has a present layout.
+		if (toState != GpuResourceState.Present || tex.presentable) {
+			tex.useWhole(self.sync, cb, VkUse.forState(toState, tex.format));
 		}
-		tex.useWhole(self.sync, cb, VkUse.forState(toState, tex.format), toState);
+		self.sync.setState(tex.sync, toState);
 	}
 
 	private void resetBindings() {
@@ -415,7 +415,7 @@ class VkEncoder {
 			throw InvalidArgumentError("Vulkan color attachment has a depth format");
 		}
 		self.fitPass(tex, c.mipLevel);
-		tex.useSlice(self.sync, cb, c.mipLevel, c.arrayLayer, VkUse.attachment(tex.format), GpuResourceState.RenderTarget);
+		tex.useSlice(self.sync, cb, c.mipLevel, c.arrayLayer, VkUse.attachment(tex.format));
 		VkRenderingAttachmentInfo att = self.colors.at(self.colorCount);
 		att.setImageView(tex.attachmentView(self.gpu.device, c.mipLevel, c.arrayLayer));
 		att.setImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -431,7 +431,7 @@ class VkEncoder {
 			if (target.format != tex.format || target.sampleCount != 1 || tex.sampleCount == 1) {
 				throw InvalidArgumentError("Vulkan resolve needs a multisampled attachment and a single-sampled target of the same format");
 			}
-			target.useSlice(self.sync, cb, c.resolveMipLevel, c.resolveArrayLayer, VkUse.attachment(target.format), GpuResourceState.RenderTarget);
+			target.useSlice(self.sync, cb, c.resolveMipLevel, c.resolveArrayLayer, VkUse.attachment(target.format));
 			att.setResolveMode(whole ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT);
 			att.setResolveImageView(target.attachmentView(self.gpu.device, c.resolveMipLevel, c.resolveArrayLayer));
 			att.setResolveImageLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -449,7 +449,7 @@ class VkEncoder {
 			throw InvalidArgumentError("Vulkan depth attachment has a color format");
 		}
 		self.fitPass(tex, d.mipLevel);
-		tex.useSlice(self.sync, cb, d.mipLevel, d.arrayLayer, VkUse.attachment(tex.format), GpuResourceState.RenderTarget);
+		tex.useSlice(self.sync, cb, d.mipLevel, d.arrayLayer, VkUse.attachment(tex.format));
 		VkImageView view = tex.attachmentView(self.gpu.device, d.mipLevel, d.arrayLayer);
 		self.depthFormat = tex.format;
 		self.depth.setImageView(view);
@@ -593,7 +593,7 @@ class VkEncoder {
 		self.vertexBound |= u32(1) << u32(slot);
 		if (self.scanning) {
 			requireUsage(buf, GPU_BUFFER_USAGE_VERTEX, "VERTEX");
-			self.sync.useBuffer(buf.sync, VkUse.vertexRead(), GpuResourceState.ShaderRead);
+			self.sync.useBuffer(buf.sync, VkUse.vertexRead());
 			return;
 		}
 		self.vertexBuffer.set(0, buf.buffer);
@@ -609,7 +609,7 @@ class VkEncoder {
 		self.indexBound = true;
 		if (self.scanning) {
 			requireUsage(buf, GPU_BUFFER_USAGE_INDEX, "INDEX");
-			self.sync.useBuffer(buf.sync, VkUse.indexRead(), GpuResourceState.ShaderRead);
+			self.sync.useBuffer(buf.sync, VkUse.indexRead());
 			return;
 		}
 		vkCmdBindIndexBuffer(cb, buf.buffer, u64(offset), index32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
@@ -657,11 +657,11 @@ class VkEncoder {
 				VkBufferEntry buf = self.boundBuffer(binds, b);
 				bool uniform = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 				VkUse use = uniform ? VkUse.uniformRead(stages) : (readOnly ? VkUse.shaderRead(stages) : VkUse.shaderReadWrite(stages));
-				self.sync.useBuffer(buf.sync, use, uniform || readOnly ? GpuResourceState.ShaderRead : GpuResourceState.ShaderWrite);
+				self.sync.useBuffer(buf.sync, use);
 			} else if (b < VK_BIND_SAMPLERS) {
 				VkTextureEntry tex = self.boundTexture(binds, b - VK_BIND_TEXTURES);
 				bool storage = u32(layout.types[b]) == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-				tex.useWhole(self.sync, cb, storage ? VkUse.shaderReadWrite(stages) : VkUse.shaderRead(stages), storage ? GpuResourceState.ShaderWrite : GpuResourceState.ShaderRead);
+				tex.useWhole(self.sync, cb, storage ? VkUse.shaderReadWrite(stages) : VkUse.shaderRead(stages));
 			}
 		}
 	}

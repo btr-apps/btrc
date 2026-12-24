@@ -38,6 +38,7 @@ struct VkWait {
 class VkSyncTrack {
 	MemoryRange<u32> words;
 	MemoryRange<u32> saved;
+	// The state named by the caller's last explicit barrier.
 	GpuResourceState state = GpuResourceState.Undefined;
 	GpuResourceState savedState = GpuResourceState.Undefined;
 	bool recording = false;
@@ -192,10 +193,16 @@ class VkSyncRecorder {
 		}
 	}
 
-	/// Records `use` of a whole buffer.
-	void useBuffer(VkSyncTrack t, VkUse use, GpuResourceState state) {
+	/// Notes the state that the caller's explicit barrier names. The tracked accesses, not this state,
+	/// decide what to wait for.
+	void setState(VkSyncTrack t, GpuResourceState state) {
 		self.track(t);
 		t.state = state;
+	}
+
+	/// Records `use` of a whole buffer.
+	void useBuffer(VkSyncTrack t, VkUse use) {
+		self.track(t);
 		if (use.writes) {
 			self.bufferWritten = true;
 		}

@@ -420,10 +420,9 @@ class VulkanSwapchainState {
 		VkTextureEntry entry = self.table.texture(slot.textureId, "present");
 		VkSwapchainImages? images = self.chain;
 		if (images == null) {
-			entry.sync.state = GpuResourceState.Present;
 			return null;
 		}
-		entry.useWhole(self.submits.sync, cb, VkUse.present(), GpuResourceState.Present);
+		entry.useWhole(self.submits.sync, cb, VkUse.present());
 		return images.rendered[slot.image];
 	}
 

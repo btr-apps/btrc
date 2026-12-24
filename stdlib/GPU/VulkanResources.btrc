@@ -219,28 +219,26 @@ class VkTextureEntry {
 	}
 
 	/// Records `use` of one mip level and slice.
-	void useSlice(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, i32 slice, VkUse use, GpuResourceState state) {
+	void useSlice(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, i32 slice, VkUse use) {
 		self.requireSubresource(mipLevel, slice);
 		i32 layer = self.layerOf(slice);
 		rec.useImage(cb, self.sync, self.requireImage("barrier"), toVkAspectMask(self.format), i64(layer) * i64(self.mipLevels) + i64(mipLevel), i64(self.mipLevels), u32(mipLevel), u32(layer), 1, use);
-		self.sync.state = state;
 	}
 
 	/// Records `use` of every layer of one mip level.
-	void useMip(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, VkUse use, GpuResourceState state) {
+	void useMip(VkSyncRecorder rec, VkCommandBuffer cb, i32 mipLevel, VkUse use) {
 		rec.useImage(cb, self.sync, self.requireImage("barrier"), toVkAspectMask(self.format), i64(mipLevel), i64(self.mipLevels), u32(mipLevel), 0, u32(self.barrierLayers()), use);
-		self.sync.state = state;
 	}
 
 	/// Records `use` of every subresource. A repeated read costs one compare.
-	void useWhole(VkSyncRecorder rec, VkCommandBuffer cb, VkUse use, GpuResourceState state) {
+	void useWhole(VkSyncRecorder rec, VkCommandBuffer cb, VkUse use) {
 		VkSyncTrack t = self.sync;
 		bool samePass = rec.passId == 0 || t.passId == rec.passId;
 		if (!use.writes && t.recording && samePass && t.wholeLayout == use.layout && (t.wholeStages & use.stages) == use.stages) {
 			return;
 		}
 		for (i32 m = 0; m < self.mipLevels; m += 1) {
-			self.useMip(rec, cb, m, use, state);
+			self.useMip(rec, cb, m, use);
 		}
 		if (!use.writes) {
 			t.wholeStages = (t.wholeLayout == use.layout ? t.wholeStages : 0) | use.stages;

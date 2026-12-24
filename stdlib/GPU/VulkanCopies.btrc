@@ -57,8 +57,8 @@ class VkCopyEncoder {
 		if (src === dst && srcOffset < dstOffset + count && dstOffset < srcOffset + count) {
 			throw InvalidArgumentError("Vulkan copyBufferToBuffer source and destination overlap");
 		}
-		self.sync.useBuffer(src.sync, VkUse.copySource(), GpuResourceState.CopySrc);
-		self.sync.useBuffer(dst.sync, VkUse.copyTarget(), GpuResourceState.CopyDst);
+		self.sync.useBuffer(src.sync, VkUse.copySource());
+		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
 		self.bufferCopy.setSrcOffset(u64(srcOffset));
 		self.bufferCopy.setDstOffset(u64(dstOffset));
@@ -96,8 +96,8 @@ class VkCopyEncoder {
 		VkBufferEntry src = self.table.buffer(bufId, "copyBufferToTexture");
 		VkTextureEntry dst = self.table.texture(texId, "copyBufferToTexture");
 		self.placeBufferImage(src, offset, rowPitch, dst, at, width, height);
-		self.sync.useBuffer(src.sync, VkUse.copySource(), GpuResourceState.CopySrc);
-		dst.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copyTarget(), GpuResourceState.CopyDst);
+		self.sync.useBuffer(src.sync, VkUse.copySource());
+		dst.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copyTarget());
 		self.sync.flush(cb);
 		vkCmdCopyBufferToImage(cb, src.buffer, dst.requireImage("copyBufferToTexture"), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, self.bufferImage);
 	}
@@ -106,8 +106,8 @@ class VkCopyEncoder {
 		VkTextureEntry src = self.table.texture(texId, "copyTextureToBuffer");
 		VkBufferEntry dst = self.table.buffer(bufId, "copyTextureToBuffer");
 		self.placeBufferImage(dst, offset, rowPitch, src, at, width, height);
-		src.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copySource(), GpuResourceState.CopySrc);
-		self.sync.useBuffer(dst.sync, VkUse.copyTarget(), GpuResourceState.CopyDst);
+		src.useSlice(self.sync, cb, at.mipLevel, at.slice, VkUse.copySource());
+		self.sync.useBuffer(dst.sync, VkUse.copyTarget());
 		self.sync.flush(cb);
 		vkCmdCopyImageToBuffer(cb, src.requireImage("copyTextureToBuffer"), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, self.bufferImage);
 	}
@@ -126,10 +126,10 @@ class VkCopyEncoder {
 			// One subresource has one layout, so it has to suit both sides of the copy.
 			srcLayout = VK_IMAGE_LAYOUT_GENERAL;
 			dstLayout = VK_IMAGE_LAYOUT_GENERAL;
-			src.useSlice(self.sync, cb, from.mipLevel, from.slice, VkUse(VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_STAGE_TRANSFER_BIT, true), GpuResourceState.CopyDst);
+			src.useSlice(self.sync, cb, from.mipLevel, from.slice, VkUse(VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_STAGE_TRANSFER_BIT, true));
 		} else {
-			src.useSlice(self.sync, cb, from.mipLevel, from.slice, VkUse.copySource(), GpuResourceState.CopySrc);
-			dst.useSlice(self.sync, cb, to.mipLevel, to.slice, VkUse.copyTarget(), GpuResourceState.CopyDst);
+			src.useSlice(self.sync, cb, from.mipLevel, from.slice, VkUse.copySource());
+			dst.useSlice(self.sync, cb, to.mipLevel, to.slice, VkUse.copyTarget());
 		}
 		self.sync.flush(cb);
 		VkImageCopy r = self.imageCopy;
@@ -171,8 +171,8 @@ class VkCopyEncoder {
 		b.setDstLayerCount(u32(tex.barrierLayers()));
 		bool is3d = tex.dimension == GpuTextureDimension.D3;
 		for (i32 m = 1; m < tex.mipLevels; m += 1) {
-			tex.useMip(self.sync, cb, m - 1, VkUse.copySource(), GpuResourceState.CopySrc);
-			tex.useMip(self.sync, cb, m, VkUse.copyTarget(), GpuResourceState.CopyDst);
+			tex.useMip(self.sync, cb, m - 1, VkUse.copySource());
+			tex.useMip(self.sync, cb, m, VkUse.copyTarget());
 			self.sync.flush(cb);
 			b.setSrcMip(u32(m - 1));
 			b.setSrcMaxX(textureMipExtent(tex.width, m - 1));
