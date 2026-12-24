@@ -20,7 +20,7 @@ public class ImageInfo {
 	/// The format of the image that decoding the file gives.
 	public PixelFormat format;
 
-	/// What the image's values mean as color, or `null` if only the `profile` says.
+	/// What the image's values mean as color, or `null` if only the `profile` says, or nothing does.
 	public ColorSpace? colorSpace;
 
 	/// The file's color profile, or `null` if it has none.
@@ -29,12 +29,12 @@ public class ImageInfo {
 	/// The file's EXIF data, for `ExifReader.parse`, or `null` if it has none.
 	public MemoryRange<u8>? exifPayload;
 
-	/// An image without a `profile` is sRGB, as files without one are.
-	ImageInfo(i64 width, i64 height, PixelFormat format, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
+	/// `colorSpace` is that of an image without a `profile`.
+	ImageInfo(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
 		self.width = width;
 		self.height = height;
 		self.format = format;
-		self.colorSpace = profile == null ? ColorSpace.SRGB : profile.colorSpace;
+		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
 		self.profile = profile;
 		self.exifPayload = exifPayload;
 	}

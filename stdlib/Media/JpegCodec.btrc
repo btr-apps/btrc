@@ -1,9 +1,6 @@
 //! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough.
 
-import Library.Core.Bytes.Bytes;
-import Library.Media.{Image, JpegDecoder, JpegWriter, PixelTables};
-
-const i64 JPEG_MAX_INITIAL_OUT_BYTES = 4194304;
+import Library.Media.{ColorTables, Image, JpegDecoder, JpegWriter, PixelTables};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -48,13 +45,9 @@ public class JpegCodec {
 	/// Oklab are converted first, to sRGB or Display P3. An `iccProfile` says itself what the image's values mean, and they
 	/// are written as they are.
 	public static MemoryRange<u8> encode(ImageBuffer image, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
-		ByteBuffer file = ByteBuffer(Math.min(image.pixelCount / 2, JPEG_MAX_INITIAL_OUT_BYTES));
-		JpegWriter writer = JpegWriter(image.width, image.height, (part) => {
-			file.writeBytes(part);
-		}, quality, subsample420, exifPayload, iccProfile);
-		writer.write(image);
-		writer.finish();
-		return file.toMemoryRange();
+		JpegWriter writer = JpegWriter(image.width, image.height, quality, subsample420, exifPayload, iccProfile);
+		writer.append(image);
+		return writer.finish();
 	}
 
 	/// Reads the size, colors and EXIF of a JPEG. The start of the file is enough, up to its first scan.
@@ -63,7 +56,7 @@ public class JpegCodec {
 		if (!decoder.nextScan()) {
 			throw FormatError("JPEG: reached EOI before SOS image scan");
 		}
-		return ImageInfo(decoder.width, decoder.height, PixelFormat.RGBA8, decoder.colors(), decoder.exifPayload);
+		return ImageInfo(decoder.width, decoder.height, PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
 	}
 
 	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into an `RGBA8` `ImageBuffer` with the file's colors.

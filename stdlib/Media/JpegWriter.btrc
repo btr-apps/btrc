@@ -25,12 +25,12 @@ const i64 JPEG_ICC_MAX_CHUNKS = 255;
 
 /// Writes a JPEG from rows that arrive a few at a time, so that neither the image nor the file has to be in memory as a whole.
 ///
-/// The parts of the file go to `sink` in order. The first rows decide whether the file is gray and what its colors are, and
-/// the others must be alike. `JpegCodec.encode` says what each setting does.
+/// `write` and `finish` return the next part of the file each, which can be empty: `file.writeAll(writer.write(rows))`. The
+/// first rows decide whether the file is gray and what its colors are, and the others must be alike. `JpegCodec.encode` says
+/// what each setting does.
 public class JpegWriter {
 	i64 width;
 	i64 height;
-	Function<void(MemoryRange<u8>)> sink;
 	bool isSubsampled;
 	MemoryRange<u8>? exifPayload;
 	MemoryRange<u8>? givenProfile;
@@ -59,7 +59,7 @@ public class JpegWriter {
 	MemoryRange<i32> quantized = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 
 	/// Starts an image of `width` x `height` pixels.
-	public JpegWriter(i64 width, i64 height, Function<void(MemoryRange<u8>)> sink, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JPEG: quality must be between 1 and 100");
 		}
@@ -73,7 +73,6 @@ public class JpegWriter {
 		var (acCBits, acCVals) = jpegStdAcChromaHuffSpec();
 		self.width = width;
 		self.height = height;
-		self.sink = sink;
 		self.isSubsampled = subsample420;
 		self.exifPayload = exifPayload;
 		self.givenProfile = iccProfile == null || iccProfile.isEmpty ? null : iccProfile;
@@ -275,11 +274,10 @@ public class JpegWriter {
 		out.writeU8(0); // Ah/Al
 	}
 
-	private void send() {
-		if (self.out.length > 0) {
-			self.sink(self.out.toMemoryRange());
-			self.out.clear();
-		}
+	private MemoryRange<u8> takeWritten() {
+		MemoryRange<u8> part = self.out.toMemoryRange();
+		self.out.clear();
+		return part;
 	}
 
 	private void encodeComponent(i64 index, MemoryRange<f64> block) {
@@ -321,7 +319,6 @@ public class JpegWriter {
 			}
 		}
 		self.bandRows = 0;
-		self.send();
 	}
 
 	/// Four luminance blocks in row-major 2x2 order, then the 2x2 box averages of Cb and Cr.
@@ -363,8 +360,14 @@ public class JpegWriter {
 		self.encodeComponent(2, self.blockCr);
 	}
 
-	/// Writes the next rows of the image: any number of them, as wide as the image.
-	public void write(ImageBuffer rows) {
+	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
+	public MemoryRange<u8> write(ImageBuffer rows) {
+		self.append(rows);
+		return self.takeWritten();
+	}
+
+	/// Takes the next rows and keeps what they add to the file.
+	void append(ImageBuffer rows) {
 		if (rows.width != self.width || rows.height > self.height - self.rowsTaken) {
 			throw InvalidArgumentError(f"JPEG: {rows.width} x {rows.height} pixels don't fit into the {self.width} x {self.height - self.rowsTaken} that are left of the image");
 		}
@@ -406,17 +409,16 @@ public class JpegWriter {
 		}
 	}
 
-	/// Ends the file. Throws if rows are missing.
-	public void finish() {
+	/// Returns the last part of the file. Throws if rows are missing.
+	public MemoryRange<u8> finish() {
 		if (self.rowsTaken != self.height) {
 			throw InvalidArgumentError(f"JPEG: only {self.rowsTaken} of the image's {self.height} rows were written");
 		}
-		if (self.isFinished) {
-			return;
+		if (!self.isFinished) {
+			self.isFinished = true;
+			self.bits.flush();
+			JpegWriter.writeMarker(self.out, JPEG_EOI);
 		}
-		self.isFinished = true;
-		self.bits.flush();
-		JpegWriter.writeMarker(self.out, JPEG_EOI);
-		self.send();
+		return self.takeWritten();
 	}
 }

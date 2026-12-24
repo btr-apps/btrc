@@ -153,25 +153,6 @@ def segment(marker: int, content: bytes) -> bytes:
     return struct.pack(">BBH", 0xFF, marker, len(content) + 2) + content
 
 
-def solid_jpeg(components, *segments: bytes, ids=(1, 2, 3)) -> bytes:
-    """An 8 x 8 baseline JPEG whose components are each one value: a DC coefficient in steps of 1 and no others."""
-    dc = segment(0xC4, b"\x00" + bytes([0, 1, 5, 1, 1, 1, 1, 1] + [0] * 8) + bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))
-    ac = segment(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\x00")
-    codes = {0: "00", 1: "010", 2: "011", 3: "100", 4: "101", 5: "110", 6: "1110", 7: "11110", 8: "111110"}
-    bits = ""
-    for value in components:
-        step = value - 128
-        size = abs(step).bit_length()
-        bits += codes[size] + (format(step if step > 0 else step + (1 << size) - 1, f"0{size}b") if size else "") + "0"
-    bits += "1" * (-len(bits) % 8)
-    scan = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)).replace(b"\xff", b"\xff\0")
-    ids = ids[:len(components)]
-    frame = struct.pack(">BHHB", 8, 8, 8, len(ids)) + b"".join(bytes([i, 0x11, 0]) for i in ids)
-    start = bytes([len(ids)]) + b"".join(bytes([i, 0]) for i in ids) + b"\0\x3f\0"
-    return (b"\xff\xd8" + b"".join(segments) + segment(0xDB, b"\0" + bytes([8] * 64)) + segment(0xC0, frame) + dc + ac
-            + segment(0xDA, start) + scan + b"\xff\xd9")
-
-
 JFIF = segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
 
 
@@ -181,6 +162,11 @@ def adobe(transform: int) -> bytes:
 
 def jpeg_profile(profile: bytes) -> bytes:
     return segment(0xE2, b"ICC_PROFILE\0\1\1" + profile)
+
+
+def solid_jpeg(components, *segments: bytes, ids=(1, 2, 3)) -> bytes:
+    """An 8 x 8 baseline JPEG whose components are each one value."""
+    return dct_jpeg([[[v] * 8] * 8 for v in components], [(1, 1)] * len(components), *segments, ids=ids)
 
 
 ZIGZAG = sorted(range(64), key=lambda i: (i // 8 + i % 8, i // 8 if (i // 8 + i % 8) % 2 else i % 8))
@@ -214,12 +200,12 @@ def ac_bits(block):
     return bits + (format(0, "08b") if run else "")
 
 
-def dct_jpeg(planes, sampling, *segments: bytes, progressive=False, restart=0) -> bytes:
+def dct_jpeg(planes, sampling, *segments: bytes, progressive=False, restart=0, ids=(1, 2, 3)) -> bytes:
     """A JPEG of whole component values: baseline, or progressive with one scan of first coefficients and one of the others
     for each component. The first component has the image's size."""
     max_h, max_v = max(h for h, _ in sampling), max(v for _, v in sampling)
     height, width = len(planes[0]), len(planes[0][0])
-    ids = range(1, len(planes) + 1)
+    ids = ids[:len(planes)]
 
     def scan(units, header):
         out = b""
@@ -249,7 +235,7 @@ def dct_jpeg(planes, sampling, *segments: bytes, progressive=False, restart=0) -
         scans = scan(interleaved(["dc"]), every + b"\0\0\0")
         for c, plane in enumerate(planes):
             units = [[(c, bx, by, ["ac"])] for by in range(-(-len(plane) // 8)) for bx in range(-(-len(plane[0]) // 8))]
-            scans += scan(units, bytes([1, c + 1, 0, 1, 63, 0]))
+            scans += scan(units, bytes([1, ids[c], 0, 1, 63, 0]))
     else:
         scans = scan(interleaved(["dc", "ac"]), every + b"\0\x3f\0")
     frame = struct.pack(">BHHB", 8, height, width, len(planes)) + b"".join(
@@ -742,35 +728,272 @@ void main() {
 		} }
 		for half in [false, true] {
 			ByteBuffer file = ByteBuffer();
-			Vector<i64> largest = [0];
-			JpegWriter writer = JpegWriter(300, 211, (part) => {
-				file.writeBytes(part);
-				largest[0] = Math.max(largest[0], part.length);
-			}, 90, half);
+			i64 largest = 0;
+			JpegWriter writer = JpegWriter(300, 211, 90, half);
 			i64 y = 0;
 			i64 count = 1;
 			while (y < 211) {
 				i64 rows = Math.min(count, 211 - y);
-				writer.write(image.crop(0, y, 300, rows));
+				MemoryRange<u8> part = writer.write(image.crop(0, y, 300, rows));
+				largest = Math.max(largest, part.length);
+				file.writeBytes(part);
 				y += rows;
 				count += 13;
 			}
-			writer.finish();
+			file.writeBytes(writer.finish());
 			MemoryRange<u8> whole = JpegCodec.encode(image, 90, half);
-			Console.print(f"{pixelFormatName(format)} {file.toMemoryRange() == whole}, parts under a quarter: {largest[0] < whole.length / 4}");
+			Console.print(f"{pixelFormatName(format)} {file.toMemoryRange() == whole}, parts under half: {largest < whole.length / 2}");
 		}
 	}
-	JpegWriter writer = JpegWriter(4, 4, (part) => {});
+	JpegWriter writer = JpegWriter(4, 4);
 	writer.write(ImageBuffer.allocateRGBA8(4, 1));
 	Console.print(attempt(() => { writer.write(ImageBuffer.allocateRGBA8(4, 4)); }));
 	Console.print(attempt(() => { writer.write(ImageBuffer.allocateRGBA8(4, 1, ColorSpace.DisplayP3)); }));
 	Console.print(attempt(() => { writer.finish(); }));
 }
 """)
-        self.assertEqual(lines, [f"{name} true, parts under a quarter: true" for name in ("RGBA8", "Gray8", "RGBA32F") for _ in range(2)] + [
+        self.assertEqual(lines, [f"{name} true, parts under half: true" for name in ("RGBA8", "Gray8", "RGBA32F") for _ in range(2)] + [
             "JPEG: 4 x 4 pixels don't fit into the 4 x 3 that are left of the image",
             "JPEG: these rows aren't gray or colored in the same way as the first ones",
             "JPEG: only 1 of the image's 4 rows were written"])
+
+
+def lzw(data: bytes) -> bytes:
+    table, bits, width, word = {bytes([i]): i for i in range(256)}, format(256, "09b"), 9, b""
+    count = 258
+    for v in data:
+        if word + bytes([v]) in table:
+            word += bytes([v])
+            continue
+        bits += format(table[word], f"0{width}b")
+        table[word + bytes([v])] = count
+        count, word = count + 1, bytes([v])
+        if count == 4094:
+            bits += format(256, f"0{width}b")
+            table, width, count = {bytes([i]): i for i in range(256)}, 9, 258
+        elif count == 1 << width:
+            width += 1
+    bits += (format(table[word], f"0{width}b") if word else "")
+    count += 1
+    bits += format(257, f"0{width + (count == 1 << width)}b")
+    bits += "0" * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def pack_bits(data: bytes) -> bytes:
+    out, i = b"\x80", 0
+    while i < len(data):
+        run = 1
+        while run < 128 and data[i + run:i + run + 1] == data[i:i + 1]:
+            run += 1
+        out += struct.pack("bB", 1 - run, data[i]) if run > 1 else bytes([0, data[i]])
+        i += run
+    return out
+
+
+def tiff(width, height, pixels, bits, photometric, *, real=False, order="<", compression=1, predictor=1, tile=None,
+         rows=None, planar=False, extra=None, color_map=None, icc_profile=None) -> bytes:
+    """A TIFF of the samples of each pixel, in reading order. `real` samples are floats."""
+    samples = len(pixels[0])
+    code = {8: "B", 16: "e" if real else "H", 32: "f"}.get(bits)
+    block_w, block_h = tile or (width, rows or height)
+    out, offsets, sizes = b"II*\0" if order == "<" else b"MM\0*", [], []
+    out += bytes(4)
+    for group in [[c] for c in range(samples)] if planar else [list(range(samples))]:
+        for y0 in range(0, height, block_h):
+            for x0 in range(0, width, block_w):
+                data = b""
+                for y in range(y0, y0 + block_h if tile else min(y0 + block_h, height)):
+                    row = [pixels[y * width + x][c] if x < width and y < height else 0 for x in range(x0, x0 + block_w) for c in group]
+                    if code is None:
+                        text = "".join(format(v, f"0{bits}b") for v in row)
+                        data += int(text.ljust(-(-len(text) // 8) * 8, "0"), 2).to_bytes(-(-len(text) // 8), "big")
+                    elif predictor == 3:
+                        whole = struct.pack(f">{len(row)}{code}", *row)
+                        line = b"".join(whole[k::bits // 8] for k in range(bits // 8))
+                        data += bytes((v - (line[i - len(group)] if i >= len(group) else 0)) & 255 for i, v in enumerate(line))
+                    else:
+                        if predictor == 2:
+                            row = [(v - (row[i - len(group)] if i >= len(group) else 0)) % (1 << bits) for i, v in enumerate(row)]
+                        data += struct.pack(f"{order}{len(row)}{code}", *row)
+                data = {1: bytes, 5: lzw, 8: zlib.compress, 32773: pack_bits}[compression](data)
+                offsets.append(len(out))
+                sizes.append(len(data))
+                out += data + bytes(len(data) % 2)
+    tags = [(256, 3, [width]), (257, 3, [height]), (258, 3, [bits] * samples), (259, 3, [compression]), (262, 3, [photometric]),
+            (277, 3, [samples]), (284, 3, [2 if planar else 1]), (317, 3, [predictor]), (339, 3, [3 if real else 1] * samples)]
+    tags += [(322, 3, [block_w]), (323, 3, [block_h]), (324, 4, offsets), (325, 4, sizes)] if tile else [
+        (273, 4, offsets), (278, 4, [block_h]), (279, 4, sizes)]
+    tags += [(320, 3, color_map)] if color_map else []
+    tags += [(338, 3, [extra])] if extra is not None else []
+    tags += [(34675, 7, list(icc_profile))] if icc_profile else []
+    table, values, start = b"", b"", len(out) + 2 + 12 * len(tags) + 4
+    for tag, kind, numbers in sorted(tags):
+        content = struct.pack(f"{order}{len(numbers)}{ {3: 'H', 4: 'I', 7: 'B'}[kind]}", *numbers)
+        table += struct.pack(f"{order}HHI", tag, kind, len(numbers))
+        if len(content) > 4:
+            table += struct.pack(f"{order}I", start + len(values))
+            values += content + bytes(len(content) % 2)
+        else:
+            table += content.ljust(4, b"\0")
+    return out[:4] + struct.pack(f"{order}I", len(out)) + out[8:] + struct.pack(f"{order}H", len(tags)) + table + bytes(4) + values
+
+
+class TiffFiles(_MediaTestCase):
+    def test_every_kind_of_tiff_is_read(self):
+        random = Random(11)
+        width, height = 21, 13
+
+        def noise(samples, top):
+            return [tuple(random.randint(0, top) for _ in range(samples)) for _ in range(width * height)]
+
+        def floats(samples):
+            return [tuple(random.randint(-4096, 8192) / 1024 for _ in range(samples)) for _ in range(width * height)]
+
+        smooth = [tuple((x * k + y * 3) % 251 for k in (1, 2, 5)) for y in range(90) for x in range(200)]
+        shades = [random.randint(0, 65535) for _ in range(48)]
+        full = 65535
+        four, bit, rgb, deep, light, one = noise(1, 15), noise(1, 1), noise(3, 255), noise(3, full), floats(3), floats(1)
+        clear, thick = noise(4, full), [(*(min(v, q[3]) for v in q[:3]), q[3]) for q in noise(4, 255)]
+        rgb8 = "RGB8", b"".join(bytes(q) for q in rgb)
+        rgba16 = "RGBA16", struct.pack(f"<{len(deep) * 4}H", *(v for q in deep for v in (*q, full)))
+        rgba32 = "RGBA32F", struct.pack(f"<{len(light) * 4}f", *(v for q in light for v in (*q, 1.0)))
+        cases = {
+            "gray-1-white": (tiff(width, height, bit, 1, 0, rows=4), "Gray8", bytes(255 - 255 * q[0] for q in bit)),
+            "gray-4": (tiff(width, height, four, 4, 1, compression=32773), "Gray8", bytes(17 * q[0] for q in four)),
+            "palette": (tiff(width, height, four, 4, 3, color_map=shades), "RGB8",
+                        bytes(round(shades[c * 16 + q[0]] / 257) for q in four for c in range(3))),
+            "rgb-8": (tiff(width, height, rgb, 8, 2), *rgb8),
+            "rgb-8-lzw": (tiff(width, height, rgb, 8, 2, compression=5, predictor=2, rows=5), *rgb8),
+            "rgb-8-planes": (tiff(width, height, rgb, 8, 2, compression=32773, planar=True, rows=3), *rgb8),
+            "rgb-8-tiles": (tiff(width, height, rgb, 8, 2, compression=8, predictor=2, tile=(16, 16)), *rgb8),
+            "rgb-8-large": (tiff(200, 90, smooth, 8, 2, compression=5), "RGB8", b"".join(bytes(q) for q in smooth)),
+            "rgb-16-big": (tiff(width, height, deep, 16, 2, order=">", compression=5, predictor=2), *rgba16),
+            "rgb-16-little": (tiff(width, height, deep, 16, 2, compression=8, predictor=2, planar=True), *rgba16),
+            "alpha-16": (tiff(width, height, clear, 16, 2, order=">", extra=2), "RGBA16",
+                         struct.pack(f"<{len(clear) * 4}H", *(v for q in clear for v in q))),
+            "premultiplied": (tiff(width, height, thick, 8, 2, extra=1), "RGBA8", bytes(
+                v for q in thick for v in (*((round(255 * c / q[3]) if q[3] else c) for c in q[:3]), q[3]))),
+            "float-32": (tiff(width, height, light, 32, 2, real=True, order=">", rows=2), *rgba32),
+            "float-32-tiles": (tiff(width, height, light, 32, 2, real=True, compression=8, predictor=3, tile=(16, 16)), *rgba32),
+            "float-16": (tiff(width, height, light, 16, 2, real=True, compression=5, predictor=3), "RGBA16F",
+                         struct.pack(f"<{len(light) * 4}e", *(v for q in light for v in (*q, 1.0)))),
+            "float-gray": (tiff(width, height, one, 32, 1, real=True), "R32F", struct.pack(f"<{len(one)}f", *(q[0] for q in one))),
+        }
+        for name, (file, _, _) in cases.items():
+            self.path(f"{name}.tif", file)
+        lines = self.run_media("""
+import Library.Media.TiffCodec;
+
+void main() {
+	for name in "NAMES".split(" ") {
+		ImageBuffer image = TiffCodec.decode(File.readBytes(f"DIR/{name}.tif"));
+		File.writeBytes(f"DIR/{name}.raw", image.bytes);
+		Console.print(pixelFormatName(image.format));
+	}
+}
+""".replace("DIR", self._tmp.name).replace("NAMES", " ".join(cases)))
+        for (name, (_, kind, want)), line in zip(cases.items(), lines, strict=True):
+            self.assertEqual((name, line), (name, kind))
+            got = Path(self.path(f"{name}.raw")).read_bytes()
+            self.assertEqual(len(got), len(want), name)
+            worst = max(abs(a - b) for a, b in zip(got, want))
+            self.assertLessEqual(worst, 1 if name in ("palette", "premultiplied") else 0, name)
+
+    def test_what_a_tiff_does_not_say_or_btrc_does_not_read(self):
+        whole = tiff(2, 2, [(1, 2, 3)] * 4, 8, 2)
+        self.path("p3.tif", tiff(2, 2, [(1, 2, 3)] * 4, 8, 2, icc_profile=ProfilesRead.FILES["p3-v4"]))
+        self.path("plain.tif", whole)
+        self.path("cmyk.tif", tiff(2, 2, [(1, 2, 3, 4)] * 4, 8, 5))
+        self.path("short.tif", whole[:4] + struct.pack("<I", len(whole) + 9) + whole[8:])
+        lines = self.run_media("""
+import Library.Media.TiffCodec;
+
+void main() {
+	for name in ["p3", "plain", "cmyk", "short"] {
+		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.tif");
+		try {
+			ImageBuffer image = TiffCodec.decode(file);
+			ColorSpace? told = TiffCodec.readInfo(file).colorSpace;
+			Console.print(f"{name}: {space(image)}, {(told == null ? "none" : colorSpaceName(told)) == space(image)}, {pixel(image)}");
+			Color.convertColorSpace(image, ColorSpace.SRGB);
+		} catch (FormatError e) { Console.print(e.message()); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+	}
+}
+""".replace("DIR", self._tmp.name))
+        self.assertEqual(lines, [
+            "p3: Display P3, true, 1 2 3 255", "plain: none, true, 1 2 3 255",
+            "the image's colors aren't known, so they can't be converted",
+            "TIFF: only gray, RGB and palette images are supported, not color type 5",
+            "TIFF: directory offset out of bounds"])
+
+    def test_tiffs_are_written_whole_from_rows(self):
+        formats = ("RGBA8", "RGB8", "Gray8", "RGBA16", "RGBA16F", "RGBA32F", "R32F")
+        lines = self.run_media("""
+import Library.Media.{TiffCodec, TiffTables, TiffWriter};
+
+void main() {
+	for format in [FORMATS] {
+		ImageBuffer image = ImageBuffer.allocate(300, 211, format, ColorSpace.DisplayP3);
+		for (i64 y = 0; y < 211; y += 1) { for (i64 x = 0; x < 300; x += 1) {
+			image.setPixelF32(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, f32(x) / 299.0));
+		} }
+		string line = pixelFormatName(format);
+		for compression in [TiffCompression.None, TiffCompression.Deflate] {
+			MemoryRange<u8> whole = TiffCodec.encode(image, compression);
+			ImageBuffer again = TiffCodec.decode(whole);
+			string name = compression == TiffCompression.None ? "plain" : "deflate";
+			File.writeBytes(f"DIR/{pixelFormatName(format)}-{name}.tif", whole);
+			TiffWriter writer = TiffWriter(300, 211, compression);
+			File file = File.create("DIR/rows.tif");
+			try {
+				for (i64 y = 0; y < 211; y += 50) { file.writeAll(writer.write(image.crop(0, y, 300, Math.min(50, 211 - y)))); }
+				file.writeAll(writer.finish());
+				file.seek(0);
+				file.writeAll(writer.header);
+			} finally { file.close(); }
+			line += f" {again.bytes == image.bytes && again.format == format && again.colorSpace == (pixelFormatChannels(format) == 1 ? ColorSpace.SRGB : ColorSpace.DisplayP3)} {File.readBytes("DIR/rows.tif") == whole}";
+		}
+		File.writeBytes(f"DIR/{pixelFormatName(format)}.png", PngCodec.encode(format == PixelFormat.RGBA8 || format == PixelFormat.RGB8 || format == PixelFormat.Gray8 ? image : image.toRGBA16()));
+		Console.print(line);
+	}
+}
+""".replace("DIR", self._tmp.name).replace("FORMATS", ", ".join(f"PixelFormat.{f}" for f in formats)))
+        # Gray has no primaries, and Display P3 has sRGB's curve: as gray, they are the same.
+        self.assertEqual(lines, [f"{f} true true true true" for f in formats])
+        if not shutil.which("sips"):  # macOS reads what btrc writes, and btrc what macOS writes.
+            return
+        jobs = [(f"{f}-{c}.tif", f"{f}-{c}.png", f, ["png"]) for f in formats[:4] for c in ("plain", "deflate")]
+        jobs += [(f"{f}.png", f"{f}-{c}.tiff", f, ["tiff", "-s", "formatOptions", c])
+                 for f in ("RGB8", "RGBA16") for c in ("lzw", "packbits", "default")]
+        for source, target, _, options in jobs:
+            subprocess.run(["sips", "-s", "format", *options, self.path(source), "--out", self.path(target)], capture_output=True, check=True)
+        pairs = [(target, f"{f}.png") for _, target, f, _ in jobs]
+        lines = self.run_media("""
+import Library.Media.TiffCodec;
+
+ImageBuffer read(string name) {
+	MemoryRange<u8> file = File.readBytes(f"DIR/{name}");
+	return name.endsWith(".png") ? PngCodec.decode(file) : TiffCodec.decode(file);
+}
+
+void main() {
+	for pair in "PAIRS".split(" ") {
+		Vector<string> names = pair.split(":");
+		ImageBuffer a = read(names[0]).toRGBA16();
+		ImageBuffer b = read(names[1]).toRGBA16();
+		i64 worst = 0;
+		// Where alpha is low, a premultiplied file has few colors left, so those pixels say nothing about the format.
+		for (i64 y = 0; y < b.height; y += 1) { for (i64 x = 200; x < b.width; x += 1) {
+			f32x4 p = a.getPixelF32(x, y);
+			f32x4 q = b.getPixelF32(x, y);
+			for v in [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a] { worst = Math.max(worst, i64(Math.round(Math.absFloat(f64(v)) * 255.0))); }
+		} }
+		Console.print(f"{pair} {space(a)} {worst}");
+	}
+}
+""".replace("DIR", self._tmp.name).replace("PAIRS", " ".join(f"{a}:{b}" for a, b in pairs)))
+        self.assertEqual(lines, [f"{a}:{b} {'sRGB' if 'Gray' in a else 'Display P3'} 0" for a, b in pairs])
 
 
 if __name__ == "__main__":
