@@ -8,9 +8,8 @@
 //! pins the plan with `enterAlone`, and a second thread gets none until the first one has left. Threads that only read a plan, or
 //! set an `Atomic` in it, use `enter`.
 //!
-//! Making objects can start the cycle collector, and a destructor that it runs can edit the very thing that a plan is being
-//! made from. So whoever makes plans from something that has edits calls `noteEdit` at each of them and publishes with
-//! `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
+//! What a plan is made from can change while that runs: a destructor or a callback can edit it. So whoever makes plans from
+//! something that has edits calls `noteEdit` at each of them and publishes with `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
 //! ```btrc
 //! import Library.Audio.Realtime.PlanSwitch;
 //!

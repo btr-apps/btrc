@@ -28,9 +28,11 @@ import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
-import Library.Game.Camera;
-import Library.Game.GameTables;
-import Library.Game.Math3D;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Game.Collider;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;
 
@@ -117,7 +119,7 @@ void check(string name, Camera3D cam, f32 near, f32 far) {
 		f32x3 at = f32x3(0.0, 0.0, -d);
 		bool drawn = drawSquare(cam.viewProjectionMatrix, at, cam.isOrthographic ? f32(2.0) : d * f32(0.2)).count > 0;
 		f32x3? seen = cam.project(at, 64.0, 64.0);
-		bool contained = cam.frustum.containsPoint(at);
+		bool contained = cam.frustum.contains(at);
 		if (drawn != expected[i] || (seen != null) != expected[i] || contained != expected[i]) {
 			ok = false;
 			Console.print(f"{name} depth {d}: drawn={drawn} project={seen != null} frustum={contained}");
@@ -171,11 +173,11 @@ void main() {
 
     def test_a_turned_camera2d_stays_inside_its_world_bounds(self):
         lines = _run_game_prog("""import Library.Core.Math;
-import Library.Game.Camera;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
 
 void main() {
 	Camera2D cam = Camera2D(800.0, 600.0, 1.0);
-	cam.setWorldBounds(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
+	cam.worldBounds = Bounds2D(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
 	cam.position = f32x2(0.0, 0.0);
 	Vector<f32> turns = [0.0, 0.785398, 1.5707964, 2.5];
 	for turn in turns {
@@ -247,11 +249,11 @@ void onDevice(IGpuBackend backend, SoftwareGpuBackend sw, Function<void(Stage)> 
 	} finally { dev.close(); }
 }
 
-EntityId place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
-	EntityId e = scene.spawn("square");
+Handle<Entity> place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
+	Handle<Entity> e = scene.spawn("square");
 	scene.setPosition(e, at);
-	scene.setBounds(e, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, 0, 0, 0, 0, sortKey));
+	scene.setBounds(e, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, sortKey = sortKey));
 	return e;
 }
 
@@ -330,9 +332,9 @@ class ScenePixels(unittest.TestCase):
 void check(Stage stage) {
 	Scene scene = Scene();
 	Camera3D cam = front();
-	EntityId left = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
-	EntityId middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
-	EntityId right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
+	Handle<Entity> left = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	Handle<Entity> middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
 
 	GpuCommandBuffer cmd = stage.draw(scene, cam);
 	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.drawCount}");
@@ -364,12 +366,12 @@ void main() { onStage(check); }
 void check(Stage stage) {
 	Scene scene = Scene();
 	Camera3D cam = front();
-	EntityId bar = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	Handle<Entity> bar = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
 	scene.setScale(bar, f32x3(3.0, 0.4, 1.0));
 	scene.setRotation(bar, Quaternion.fromAxisAngle(f32x3(0.0, 0.0, 1.0), 1.5707964));
-	EntityId parent = scene.spawn("parent");
+	Handle<Entity> parent = scene.spawn("parent");
 	scene.setPosition(parent, f32x3(2.0, 1.0, 0.0));
-	EntityId child = place(scene, stage, f32x3(0.0, 1.0, 0.0));
+	Handle<Entity> child = place(scene, stage, f32x3(0.0, 1.0, 0.0));
 	scene.setParent(child, parent);
 	place(scene, stage, f32x3(2.0, -2.0, 0.0), 3, 5);
 
@@ -429,7 +431,7 @@ void check(Stage stage) {
 	}
 	Console.print(f"camera moved 10 times: uploads {stage.renderer.instanceUploadCount}, commands {stage.renderer.commandRebuildCount}, draws {stage.renderer.batchedDrawCount}, visible {stage.renderer.visibleSlotCount}");
 
-	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
 	for (i64 i = 0; i < 10; i += 1) {
 		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
 		stage.draw(scene, cam);
@@ -605,7 +607,7 @@ void main() { onStage(check); }
         lines = _run_game_prog(SCENE + """
 import Library.Core.Runtime;
 
-i64 allocations(Stage stage, Scene scene, Camera3D cam, EntityId moving, i64 frames, bool submits) {
+i64 allocations(Stage stage, Scene scene, Camera3D cam, Handle<Entity> moving, i64 frames, bool submits) {
 	i64 most = 0;
 	for (i64 i = 0; i < frames; i += 1) {
 		// The camera turns, so that entities come and go, and one entity moves.
@@ -628,7 +630,7 @@ void check(Stage stage) {
 	for (i64 i = 0; i < 400; i += 1) {
 		place(scene, stage, f32x3(f32(i % 40) - f32(20.0), f32(i / 40) - f32(5.0), 0.0));
 	}
-	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
 	Camera3D cam = front();
 	allocations(stage, scene, cam, moving, 24, true);
 	i64 uploads = stage.renderer.instanceUploadCount;
@@ -644,7 +646,7 @@ void main() { onStage(check); }
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
 	Scene scene = Scene();
-	EntityId moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
 	FrameStream stream = FrameStream(60, 3);
 	while (stream.acquireNextFrame(0, 1000000) != null) {

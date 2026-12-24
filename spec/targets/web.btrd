@@ -69,9 +69,6 @@ helper wake;
 @emit("")
 helper sharedWaits;
 
-@emit("0")
-helper countedThreads;
-
 // A task runs where it is started.
 @emit("btrc__thread_run__",
 	helpers = "static inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\t{helper.threadWork}(made__);\n\treturn true;\n}}")
