@@ -46,6 +46,7 @@ class Classifier:
                              bool(h.get("abiType") or h.get("_synthetic")), h.get("noTag", "").startswith("t"),
                              h.get("recTag", "")) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
+        self._waits = br.waiting(conv, surface.part("host", "blockingKinds"))
         self._out_names = self._rule_words("out_name", "names", True)
         self._len_names = self._rule_words("buffer_pair", "lenNames", True)
         self._used_ov, self.used_fns = set(), set()
@@ -363,7 +364,8 @@ class Classifier:
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
         c_res = ((self.handles[ret_h].abi_type if ret_role == "handle" else "")
                  or (rtm["foreign"] if (rtm and rtm.get("valueRecord")) else self._c_abi(rref)))
-        blocking = ov.get("blocking", self.surf.part("host", "defaultBlocking") if rref.is_promise else "")
+        blocking = br.blocking_kind(fn, ov, self.unit, self._waits,
+                                    self.surf.part("host", "defaultBlocking") if rref.is_promise else "")
         is_rt = bool(ov.get("realtime", False))
         if is_rt:
             bv.validate_realtime_func(self, fn, sym_key, ret_role, status, blocking, params)
