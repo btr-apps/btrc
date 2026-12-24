@@ -20,7 +20,7 @@ struct VkWait {
 	u32 dstStages;
 	u32 dstAccess;
 
-	@inline @realtime @noThrow VkWait(bool needed, u32 oldLayout, u32 srcStages, u32 srcAccess, u32 dstStages, u32 dstAccess) {
+	@inline @noThrow VkWait(bool needed, u32 oldLayout, u32 srcStages, u32 srcAccess, u32 dstStages, u32 dstAccess) {
 		self.needed = needed;
 		self.oldLayout = oldLayout;
 		self.srcStages = srcStages;

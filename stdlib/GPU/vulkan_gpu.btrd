@@ -82,10 +82,12 @@ rule vk_enum_format;
 rule vk_enum_image_type;
 @map(kind = "enum_scalar", foreign = "VkImageTiling", to = "u32")
 rule vk_enum_image_tiling;
+@map(kind = "enum_scalar", foreign = "VkPresentModeKHR", to = "u32")
+rule vk_enum_present_mode;
 
 // The window toolkit creates the surface and passes its value in as the `u64` native surface handle.
-@map(kind = "enum_scalar", foreign = "VkSurfaceKHR", to = "u64")
-rule vk_surface_value;
+@map(foreign = "VkSurfaceKHR", to = "u64")
+typeMap vk_surface_value;
 
 // Negative VkResult values are Vulkan errors; non-negative values indicate success/timeout/suboptimal.
 @map(kind = "status", types = "VkResult", check = "negative", consumes = "true")

@@ -10,6 +10,10 @@ convention cuda_gpu;
 @syntax("CUDAAPI", "CU_API", "__CUDA_DEPRECATED", "NVRTC_API")
 syntax bare_ignored;
 
+// CUDA is 64-bit only. MinGW and `cuda.h` choose `size_t` and `CUdeviceptr` by this macro.
+@syntax("_WIN64")
+syntax pp_true;
+
 @map(foreign = "CUdevice", to = "i32")
 typeMap cuda_device;
 @map(foreign = "CUdeviceptr", to = "u64")

@@ -304,9 +304,19 @@ public class VulkanGpuBackend implements IGpuBackend {
 	}
 
 	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) {
+		// Checked before the submission, which can't be taken back.
+		if (swapchain.isClosed) {
+			throw StateError("cannot submitAndPresent on closed swapchain");
+		}
+		if (fenceTicket <= 0) {
+			throw InvalidArgumentError("submittedFence must be positive");
+		}
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("present timestamp must be non-negative");
+		}
 		VulkanSwapchainState? target = self.swapchains[frame.textureId];
-		if (target != null && target.stream !== swapchain.frameStream) {
-			target = null;
+		if (target == null || target.stream !== swapchain.frameStream) {
+			throw StateError("SwapchainFrame does not belong to this swapchain");
 		}
 		self.record(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket, target, frame);
 		swapchain.present(frame, fenceTicket, nowNs);
@@ -334,14 +344,16 @@ public class VulkanGpuBackend implements IGpuBackend {
 		if (self.closedFlag) {
 			return;
 		}
-		// Swapchains first: they submit through the queue, and their surface outlives the device.
-		Vector<VulkanSwapchainState> open = Vector<VulkanSwapchainState>();
-		for id, state in self.swapchains {
-			open.push(state);
-		}
-		for state in open {
-			state.closeInternal();
-		}
+		// Swapchains first: they still need the queue and the device.
+		try {
+			Vector<VulkanSwapchainState> open = Vector<VulkanSwapchainState>();
+			for id, state in self.swapchains {
+				open.push(state);
+			}
+			for state in open {
+				state.closeInternal();
+			}
+		} catch (IError ignored) {}
 		self.closedFlag = true;
 		try {
 			vkDeviceWaitIdle(self.gpu.device);

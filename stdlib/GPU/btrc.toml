@@ -176,7 +176,7 @@ handle-arrays = [
 ]
 
 [native.bindings.overrides]
-vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable", pPropertyCount = "inout", pProperties = "nullable" } }
+vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
 vkCreateInstance = { parameters = { pInstance = "out" } }
 vkGetPhysicalDeviceImageFormatProperties = { status = "none" }
 vkGetPhysicalDeviceSurfaceSupportKHR = { parameters = { pSupported = "out" } }
@@ -184,7 +184,7 @@ vkGetPhysicalDeviceSurfaceFormatsKHR = { parameters = { pSurfaceFormatCount = "i
 vkGetPhysicalDeviceSurfacePresentModesKHR = { parameters = { pPresentModeCount = "inout", pPresentModes = "nullable_raw_buffer" } }
 vkEnumeratePhysicalDevices = { parameters = { pPhysicalDeviceCount = "inout", pPhysicalDevices = "nullable" } }
 vkGetPhysicalDeviceQueueFamilyProperties = { parameters = { pQueueFamilyPropertyCount = "inout", pQueueFamilyProperties = "nullable" } }
-vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable", pPropertyCount = "inout", pProperties = "nullable" } }
+vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
 vkCreateDevice = { parameters = { pDevice = "out" } }
 vkGetDeviceQueue = { parameters = { pQueue = "out" } }
 vkQueueSubmit = { parameters = { fence = "nullable" } }

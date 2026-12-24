@@ -82,7 +82,7 @@ class VkOpenDevice {
 
 /// The name of a PCI vendor that makes GPUs, or its number.
 string vkVendorName(u32 vendorId) {
-	MemoryRange<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B];
+	Vector<u32> ids = [0x10DE, 0x1002, 0x8086, 0x5143, 0x13B5, 0x1010, 0x144D, 0x106B];
 	Vector<string> names = ["NVIDIA", "AMD", "Intel", "Qualcomm", "ARM", "Imagination", "Samsung", "Apple"];
 	for (i64 i = 0; i < names.length; i += 1) {
 		if (ids[i] == vendorId) {

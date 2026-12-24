@@ -6,7 +6,7 @@
 @extends(windows) @reader(c)
 convention d3d12_gpu;
 
-@syntax("VOID", "__WIDL__")
+@syntax("__WIDL__")
 syntax pp_false;
 
 @syntax("__C89_NAMELESS", "__C89_NAMELESSUNIONNAME", "EXTERN_C", "WINUSERAPI")

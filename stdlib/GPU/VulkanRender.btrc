@@ -570,7 +570,10 @@ class VkEncoder {
 
 	/// Checks that the pipeline was built for the attachments of the current pass.
 	private void requireMatchingPass(VkRenderPipelineEntry entry) {
-		bool same = entry.desc.colorTargets.length == self.colorCount && entry.desc.depthFormat == self.depthFormat && entry.desc.sampleCount == self.passSamples;
+		GpuFormat? built = entry.desc.depthFormat;
+		GpuFormat? used = self.depthFormat;
+		bool sameDepth = built != null && used != null ? built == used : built == null && used == null;
+		bool same = sameDepth && entry.desc.colorTargets.length == self.colorCount && entry.desc.sampleCount == self.passSamples;
 		for (i64 i = 0; same && i < self.colorCount; i += 1) {
 			same = vulkanFormat(entry.desc.colorTargets[i].format) == self.colorFormats[i];
 		}

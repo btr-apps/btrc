@@ -212,10 +212,10 @@ class VulkanSwapchainState {
 	/// surface has. `presentMode` reports the result.
 	private void chooseMode() {
 		u32 total = vkGetPhysicalDeviceSurfacePresentModesKHR(self.gpu.physical, self.surface, 0, null);
-		MemoryRange<u8> modes = MemoryRange.allocate<u8>(Math.max(i64(total), 1) * 4);
+		MemoryRange<u32> modes = MemoryRange.allocate<u32>(Math.max(i64(total), 1));
 		u32 got = vkGetPhysicalDeviceSurfacePresentModesKHR(self.gpu.physical, self.surface, total, modes);
 		for (i64 i = 0; i < i64(got); i += 1) {
-			if (CodecOps.readU32LE(modes, i * 4) == vulkanPresentMode(self.mode)) {
+			if (modes[i] == vulkanPresentMode(self.mode)) {
 				return;
 			}
 		}

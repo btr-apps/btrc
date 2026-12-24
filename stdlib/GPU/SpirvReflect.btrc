@@ -93,7 +93,7 @@ class SpirvIds {
 	}
 }
 
-MemoryRange<T> zeroedRange<T : plain>(i64 count) {
+MemoryRange<T> zeroedRange<T : bitwise>(i64 count) {
 	MemoryRange<T> r = MemoryRange.allocate<T>(count);
 	r.asBytes().fill(0);
 	return r;
