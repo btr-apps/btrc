@@ -1,0 +1,19 @@
+//! NativeBackend on macOS, iOS and iPadOS: Metal.
+
+import Library.GPU.Backend;
+import Library.GPU.MetalDriver;
+import Library.GPU.PipelineState;
+
+/// The kind of GPU backend that belongs to this system.
+@inline @realtime GpuBackendKind nativeKind() {
+	return GpuBackendKind.Metal;
+}
+
+/// Whether btrc can open it.
+@inline @realtime bool hasNativeBackend() {
+	return true;
+}
+
+OpenedBackend openNativeBackend() {
+	return MetalDriver.open();
+}

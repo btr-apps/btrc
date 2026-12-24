@@ -685,19 +685,32 @@ public class GpuDevice {
 		return GpuDevice.create(SoftwareGpuBackend(), info);
 	}
 
-	/// Default hardware `GpuBackendKind` selected on this target OS (`Metal`, `Vulkan`, `D3D12`, or `WebGPU`).
+	/// The kind of GPU backend that belongs to this system: Metal, Vulkan, Direct3D 12 or WebGPU.
 	@inline @realtime public static GpuBackendKind nativeBackendKind() {
-		return defaultNativeBackendKind();
+		return nativeKind();
 	}
 
-	/// Returns `true` when `kind` is compiled and supported on the active target OS.
+	/// Whether `createForBackend` can open `kind`: the software device, and this system's own backend.
 	@inline @realtime public static bool isBackendAvailable(GpuBackendKind kind) {
-		return isBackendSupportedOnHost(kind);
+		return kind == GpuBackendKind.Software || (hasNativeBackend() && kind == nativeKind());
 	}
 
-	/// Creates a `GpuDevice` backed by the requested `GpuBackendKind` on the active target OS.
+	/// Creates the software device or a device of this system's own backend.
+	///
+	/// Every other backend links a library that a program may not want, so a program that does want it
+	/// imports it: `GpuDevice.fromBackend(CudaGpuBackend.open())`.
 	public static GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
-		OpenedBackend opened = openNativeBackend(kind);
+		if (kind == GpuBackendKind.Software) {
+			return GpuDevice.createSoftware("btrc Software Reference GPU", customLimits);
+		}
+		if (kind != nativeKind()) {
+			throw StateError("GpuDevice opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.fromBackend");
+		}
+		return GpuDevice.fromBackend(openNativeBackend(), customLimits);
+	}
+
+	/// Creates a device from a backend that the program opened itself.
+	public static GpuDevice fromBackend(OpenedBackend opened, GpuLimits? customLimits = null) {
 		BackendLimits has = opened.limits;
 		GpuLimits lim = customLimits || GpuLimits(has.maxBufferBytes, has.maxTexture2D, has.maxArrayLayers, has.uniformAlignment, has.storageAlignment, has.rowPitchAlignment, 16, has.maxVertexBuffers, has.workgroupX, has.workgroupY, has.workgroupZ);
 		IGpuBackend impl = opened.backend;
@@ -707,7 +720,7 @@ public class GpuDevice {
 
 	/// Creates a `GpuDevice` backed by this OS target's primary hardware GPU backend.
 	public static GpuDevice createNative(GpuLimits? customLimits = null) {
-		return GpuDevice.createForBackend(defaultNativeBackendKind(), customLimits);
+		return GpuDevice.fromBackend(openNativeBackend(), customLimits);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }

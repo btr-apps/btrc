@@ -121,9 +121,9 @@ import Library.GPU.VulkanBackend;
 
 void main() {
 \tGpuBackendKind nat = GpuDevice.nativeBackendKind();
-\tbool hasAll = GpuDevice.isBackendAvailable(GpuBackendKind.D3D12)
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
+\tbool ownBackend = GpuDevice.isBackendAvailable(GpuBackendKind.D3D12)
+\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan)
+\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
 \t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Software);
 \tGpuDevice d3d = GpuDevice.createNative();
 \tGpuBuffer? storageBuf = null;
@@ -195,9 +195,9 @@ void main() {
 \t\tif (storageBuf != null) { storageBuf.close(); }
 \t\td3d.close();
 \t}
-\tGpuDevice vk = GpuDevice.createForBackend(GpuBackendKind.Vulkan);
+\tGpuDevice vk = GpuDevice.fromBackend(VulkanGpuBackend.open());
 \ttry {
-\t\tGpuDevice cu = GpuDevice.createForBackend(GpuBackendKind.Cuda);
+\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
 \t\tGpuBuffer? cBuf = null;
 \t\tGpuComputePipeline? cPipe = null;
 \t\ttry {
@@ -218,7 +218,7 @@ void main() {
 \t\t\tcu.close();
 \t\t}
 \t} finally { vk.close(); }
-\tif (nat == GpuBackendKind.D3D12 && hasAll) {
+\tif (nat == GpuBackendKind.D3D12 && ownBackend) {
 \t\tConsole.print("win-all-ok");
 \t}
 }
@@ -236,12 +236,12 @@ void main() {
 \tGpuBackendKind nat = GpuDevice.nativeBackendKind();
 \tbool ok = nat == GpuBackendKind.Vulkan
 \t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
+\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
 \t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Software)
 \t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.D3D12);
 \tGpuDevice vk = GpuDevice.createNative();
 \ttry {
-\t\tGpuDevice cu = GpuDevice.createForBackend(GpuBackendKind.Cuda);
+\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
 \t\tcu.close();
 \t} finally { vk.close(); }
 \tif (ok) { Console.print("linux-vk-cuda-ok"); }
@@ -523,8 +523,6 @@ def find_vulkan_loader() -> Path | None:
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan GPU")
 class GpuVulkanLiveTests(unittest.TestCase):
-    # Today every Linux program that opens a GPU also links CUDA, which this computer may not have.
-    @unittest.expectedFailure
     def test_vulkan_gpu_agrees_with_the_software_device(self):
         """A compute kernel, a render pass, readbacks and frame timing on this computer's GPU, without a window."""
         loader = find_vulkan_loader()

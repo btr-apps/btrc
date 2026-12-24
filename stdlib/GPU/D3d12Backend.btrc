@@ -99,6 +99,13 @@ public class D3d12GpuBackend implements IGpuBackend {
 		self.swapchainBySlotTex = Map<i64, D3d12SwapchainState>();
 	}
 
+	/// Opens the first Direct3D 12 GPU of this machine for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		D3d12GpuBackend gpu = D3d12GpuBackend.create();
+		BackendLimits limits = gpu.maxBufferLength > 0 ? BackendLimits(gpu.maxBufferLength) : BackendLimits();
+		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, limits);
+	}
+
 	/// Creates a live Direct3D 12 feature-level 12.0 device, direct queue, root signature, descriptor pools/rings, and fence.
 	public static D3d12GpuBackend create() {
 		ID3D12Device dev = D3D12CreateDevice(null, D3D_FEATURE_LEVEL_12_0, iidID3D12Device());

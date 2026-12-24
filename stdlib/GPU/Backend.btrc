@@ -35,13 +35,13 @@ public struct BackendLimits {
 	}
 }
 
-/// An opened backend with the name and the limits of its device.
-struct OpenedBackend {
-	IGpuBackend backend;
-	string name;
-	string vendor;
-	BackendLimits limits;
-	bool unifiedMemory;
+/// An opened backend with the name and the limits of its device, for `GpuDevice.fromBackend`.
+public struct OpenedBackend {
+	public IGpuBackend backend;
+	public string name;
+	public string vendor;
+	public BackendLimits limits;
+	public bool unifiedMemory;
 
 	@inline @noThrow OpenedBackend(IGpuBackend backend, string name, string vendor, bool unifiedMemory, BackendLimits limits) {
 		self.backend = backend;

@@ -127,6 +127,13 @@ public class MetalDriver implements IGpuBackend {
 		return MetalDriver(poolHelper, dev, queue, bridge, name, unified, maxLen);
 	}
 
+	/// Opens the system default GPU for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		MetalDriver driver = MetalDriver.createDriver();
+		BackendLimits limits = driver.maxBufferLength > 0 ? BackendLimits(driver.maxBufferLength) : BackendLimits();
+		return OpenedBackend(driver, driver.deviceName, "Apple", driver.hasUnifiedMemory, limits);
+	}
+
 	@inline @realtime public string deviceName { get => self.devName; }
 	@inline @realtime public bool hasUnifiedMemory { get => self.unifiedFlag; }
 	@inline @realtime @range(min = 0) public i64 maxBufferLength { get => clampMin0I64(self.maxBufLen); }

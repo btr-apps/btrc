@@ -19,35 +19,25 @@ module = "Library.GPU.ContainerHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.GPU.NativeBackend"
 os = ["macos", "ios", "ipados"]
-schema = ["tables/gpu_backend.btrd"]
-template = "tables/gpu_backend_apple.btrd"
+file = "NativeBackendApple.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.GPU.NativeBackend"
-os = ["web"]
-schema = ["tables/gpu_backend.btrd"]
-template = "tables/gpu_backend_web.btrd"
+os = ["linux", "android"]
+file = "NativeBackendVulkan.btrc"
 
-[[generate]]
-module = "Library.GPU.NativeBackend"
-os = ["linux"]
-schema = ["tables/gpu_backend.btrd"]
-template = "tables/gpu_backend_linux.btrd"
-
-[[generate]]
-module = "Library.GPU.NativeBackend"
-os = ["android"]
-schema = ["tables/gpu_backend.btrd"]
-template = "tables/gpu_backend_android.btrd"
-
-[[generate]]
+[[platform.modules]]
 module = "Library.GPU.NativeBackend"
 os = ["windows"]
-schema = ["tables/gpu_backend.btrd"]
-template = "tables/gpu_backend_windows.btrd"
+file = "NativeBackendWindows.btrc"
+
+[[platform.modules]]
+module = "Library.GPU.NativeBackend"
+os = ["web"]
+file = "NativeBackendWeb.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]

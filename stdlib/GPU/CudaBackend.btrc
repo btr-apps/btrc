@@ -131,6 +131,13 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.retireScratch = Vector<i64>();
 	}
 
+	/// Opens the first CUDA GPU of this machine for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		CudaGpuBackend gpu = CudaGpuBackend.create();
+		BackendLimits limits = gpu.maxBufferLength > 0 ? BackendLimits(gpu.maxBufferLength) : BackendLimits();
+		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, limits);
+	}
+
 	/// Initializes CUDA driver device 0, creates a primary compute context, stream, and pinned argument slots.
 	public static CudaGpuBackend create() {
 		cuInit(0);

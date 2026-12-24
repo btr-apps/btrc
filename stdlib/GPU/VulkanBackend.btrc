@@ -50,6 +50,12 @@ public class VulkanGpuBackend implements IGpuBackend {
 		return VulkanGpuBackend(openVkDevice());
 	}
 
+	/// Opens the best Vulkan 1.3 GPU of this machine for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		VulkanGpuBackend gpu = VulkanGpuBackend.create();
+		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, gpu.limits);
+	}
+
 	@inline @realtime public string deviceName { get => self.gpu.name; }
 	@inline @realtime public string vendorName { get => self.gpu.vendor; }
 	@inline @realtime public bool hasUnifiedMemory { get => self.gpu.unified; }
