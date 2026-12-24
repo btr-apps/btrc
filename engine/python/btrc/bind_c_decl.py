@@ -277,7 +277,7 @@ class Grammar:
             names = self.names(base, said)
             self.take(";")
             if base.made is not None and base.made.kind != "choice_set" and not names:
-                fields += base.made.fields  # `union { int a; };` has no name, and its fields are the outer record's
+                names = [Named("", [], said, (0, 0))]  # `union { int a; };`, whose fields bind_rules.fields_of has
             fields += [RawParam(each.name, self.type_of(base, each), bits=each.bits) for each in names]
         self.pos += 1
         return fields

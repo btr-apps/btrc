@@ -177,10 +177,15 @@ def _c_name(cls, ref: RawTypeRef) -> str:
 
 
 def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
-    """The C type of each field of a record that the headers show."""
-    record = _in_c(cls, record)
-    known = (cls.unit.tags if record.c_tag else cls.unit.types).get(record.base)
-    return {p.name: cls._resolve_alias(p.type) for p in (known.fields if known else ()) if p.bits is None}
+    """The C type of each field of a record that the headers show, and as `in.x` those of a record inside it."""
+    found = {}
+    for each in br.fields_of(_in_c(cls, record), cls.unit):
+        if each.bits is not None:
+            continue
+        ref = found[each.name] = cls._resolve_alias(each.type)
+        if not ref.pointers and ref.array_len is None:
+            found |= {f"{each.name}.{name}": inner for name, inner in _fields_of(cls, ref).items()}
+    return found
 
 
 def type_fields(cls, records: list[dict]) -> None:
@@ -221,7 +226,8 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef) -> tuple[str, st
     (gives, *takes), (result, *params) = names
     check_bind(gives != result, f"'{field}' of '{record}' gives {gives}, not {result}")
     check_bind(takes != params, f"'{field}' of '{record}' takes ({', '.join(takes)}), not ({', '.join(params)})")
-    silent = [name for name, each in fields.items() if name != field and br.function_of(each, unit)]
+    silent = [name for name, each in fields.items()  # what no rule can read has a "(", and may be a function
+              if name != field and (br.function_of(each, unit) or "(" in each.base)]
     unnamed = ", ".join(f'{name} = "{empty}"' for name in silent if values.get(name) != empty)
     check_bind(bool(unnamed), f"nothing sets the other functions of '{record}', which C may call: 'values' has to say "
                               f"{unnamed}")

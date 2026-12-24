@@ -14,7 +14,7 @@ from .bind_report import (  # noqa: F401
     consumes_result,
     has_multi_closes,
 )
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
 
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
 SYNTH_SUFFIXES = ("raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h")
@@ -415,6 +415,13 @@ def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
             return False
         cur, in_tag = td.target.base, bool(td.target.c_tag)
     return False
+
+
+def fields_of(ref: RawTypeRef, unit: RawUnit) -> list[RawParam]:
+    """The fields of a record that a program can name: those of a member without a name are the record's own."""
+    known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
+    return [field for each in (known.fields if known else ())
+            for field in ([each] if each.name or each.bits is not None else fields_of(each.type, unit))]
 
 
 def argument_type(ref: RawTypeRef, unit: RawUnit, has_handle) -> RawTypeRef:

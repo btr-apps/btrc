@@ -447,6 +447,24 @@ class CallbacksInRecords(Interop):
             with self.subTest(new=new):
                 self.refuses(message, manifest.replace(old, new), LISTENED)
 
+    def test_a_function_deeper_in_the_record_is_named_too(self):
+        """C may call each function that it finds in the record, so the manifest says of every one that it's null."""
+        for field, named in (("struct inner inside", "inside.moved"), ("union { int n; void (*moved)(int); }", "moved"),
+                             ("union { void (*a)(int); void (*b)(void); } one", "one.a = \"null\", one.b"),
+                             ("void (*(*moved)(void))(int)", "moved"), ("_Atomic(void (*)(int)) moved", "moved")):
+            header = ("struct inner { void (*moved)(int); int n; };\n"
+                      f"struct deep {{ {field}; void (*ready)(void *data); }};\n"
+                      "static inline void deep_watch(const struct deep *events, void *data) { events->ready(data); }\n")
+            manifest = (
+                '[[native.bindings.callbacks]]\nname = "Ready"\nthread = "caller"\nc-result = "void"\n'
+                'params = [{ name = "data", c-type = "void *", role = "context" }]\n'
+                '[[native.bindings.callbacks.calls]]\nsymbol = "deep_watch"\nctx = "data"\nfn = "events.ready"\n')
+            with self.subTest(field=field):
+                self.refuses(f"'values' has to say {named} = \"null\"", manifest, header)
+        program = "void main() {\n\tReady ready = Ready(() => Console.print(\"ready\"));\n\tdeep_watch(ready);\n}\n"
+        self.prints(["ready"], manifest + 'values = { "inside.moved" = "null", "inside.n" = 3 }\n',
+                    header.replace("_Atomic(void (*)(int)) moved", "struct inner inside"), program)
+
     def test_a_listener_of_pipewire(self):
         if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
             self.skipTest("no PipeWire headers in the Nix store")
