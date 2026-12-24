@@ -20,7 +20,7 @@ import Library.Core.Vector;
 ///
 /// A key whose `hashCode` or `==` changes while it is in the map can get lost: it may not be found any more. It does
 /// nothing else, so every search ends, and none finds another key's value.
-public class Map<K : IEquatable, V> extends KeyTable<K> {
+public class Map<K : IKey, V> extends KeyTable<K> {
 	Storage<V> valueStorage;
 
 	/// An empty map with room for `capacity` entries.

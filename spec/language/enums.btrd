@@ -25,7 +25,7 @@ Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variant
 
 /// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
 @irreducible("enum name : underlying { variants, ... }")
-@is(value, staticInit, structuralEq, IEquatable, discrete)
+@is(value, staticInit, structuralEq, IEquatable, IKey, discrete)
 Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
 	EnumVariant variants, @variant(category = spare, zeroCategory = plain) Number spare);
 

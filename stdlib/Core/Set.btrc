@@ -10,7 +10,7 @@ import Library.Core.Vector;
 ///
 /// A value whose `hashCode` or `==` changes while it is in the set can get lost: it may not be found any more. It does
 /// nothing else, so every search ends.
-public class Set<T : IEquatable> extends KeyTable<T> implements IIterable<T> {
+public class Set<T : IKey> extends KeyTable<T> implements IIterable<T> {
 	/// An empty set with room for `capacity` values.
 	public Set(i64 capacity = 0) {
 		super(capacity);

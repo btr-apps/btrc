@@ -302,13 +302,15 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
-		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
-		@send Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
+		ShaderModule? vertex = desc.vertexShader;
+		ShaderModule? pixel = desc.pixelShader;
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = vertex != null ? self.vertexShaders[vertex.entryPoint] : null;
+		@send Function<void(SoftwareFragmentInput)>? pfn = pixel != null ? self.pixelShaders[pixel.entryPoint] : null;
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-		if (vfn == null && !desc.vertexEntry.isEmpty) {
-			facts.missingShader = desc.vertexEntry;
-		} else if (pfn == null && !desc.pixelEntry.isEmpty) {
-			facts.missingShader = desc.pixelEntry;
+		if (vfn == null) {
+			facts.missingShader = vertex.entryPoint;
+		} else if (pfn == null) {
+			facts.missingShader = pixel.entryPoint;
 		}
 		Handle<GpuRenderPipeline> id = self.table.addRenderPipeline(facts);
 		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn);
@@ -401,7 +403,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		}
 		DepthStencilAttachmentDesc? d = pass.depthStencilAttachment;
 		if (d != null) {
-			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, u8(d.clearStencil));
+			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, d.clearStencil);
 		}
 	}
 
@@ -449,7 +451,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.EndComputePass:
 						self.beginPass();
 					case GpuCommand.SetRenderPipeline(id):
-						self.rasterizer.resetPipelineDynamicState();
+						self.rasterizer.depthBias = null;
 						renderPipe = self.renderPipelines[id];
 					case GpuCommand.SetComputePipeline(id):
 						computePipe = self.computePipelines[id];
@@ -476,7 +478,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.SetStencilReference(front, back):
 						self.rasterizer.setStencilReference(front, back);
 					case GpuCommand.SetDepthBias(bias, slope, clamp):
-						self.rasterizer.setDepthBias(bias, slope, clamp);
+						self.rasterizer.depthBias = DepthBias(bias, slope, clamp);
 					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);

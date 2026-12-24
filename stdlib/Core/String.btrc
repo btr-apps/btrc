@@ -201,7 +201,7 @@ public class string implements IFormattable, IHashable {
 	/// Zero-copy slice covering byte range `[start, end)`.
 	public string slice(i64 start, i64 end) {
 		if (start < 0 || end < start || end > self.bytes) {
-			throw IndexError(start < 0 ? start : end, self.bytes);
+			return throwOutsideRange<string>(start, end - start, self.bytes);
 		}
 		if (start == 0 && end == self.bytes) {
 			return self;

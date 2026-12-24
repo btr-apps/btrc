@@ -1009,7 +1009,7 @@ class Soundness(Programs):
                     ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),
                     ("E0103", "'contains' requires an IEquatable, not Sample",
                      ["Vector<Sample> list = [one];", "Console.print(list.contains(one));"]),
-                    ("E0102", "'Map<Sample, i64>' is no type: it takes an IEquatable, not Sample",
+                    ("E0102", "'Map<Sample, i64>' is no type: it takes an IKey, not Sample",
                      ["Map<Sample, i64> map = {};"])):
                 with self.subTest(field, message=message):
                     self.assertIn(message + why, self.reports_code(code, f"Sample one = Sample({value});", *lines,

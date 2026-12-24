@@ -4,7 +4,7 @@ import Library.Core.Bytes.Bits;
 import Library.Core.IHashable;
 import Library.Core.Vector;
 
-class PLeaf<K : IEquatable, V> {
+class PLeaf<K : IKey, V> {
 	public u64 hash;
 	public Vector<K> keys;
 	public Vector<V> vals;
@@ -16,7 +16,7 @@ class PLeaf<K : IEquatable, V> {
 	}
 }
 
-class PBranch<K : IEquatable, V> {
+class PBranch<K : IKey, V> {
 	public u16 bitmap;
 	public Vector<PNode<K, V>> children;
 
@@ -26,7 +26,7 @@ class PBranch<K : IEquatable, V> {
 	}
 }
 
-struct PNode<K : IEquatable, V> {
+struct PNode<K : IKey, V> {
 	public PLeaf<K, V>? leaf;
 	public PBranch<K, V>? branch;
 
@@ -48,7 +48,7 @@ struct PNode<K : IEquatable, V> {
 ///
 /// Every `set` or `remove` returns a new `PersistentMap` sharing untouched subtrees with
 /// previous versions, without mutating any existing instance.
-public struct PersistentMap<K : IEquatable, V> {
+public struct PersistentMap<K : IKey, V> {
 	PNode<K, V>? root;
 	i64 count;
 
