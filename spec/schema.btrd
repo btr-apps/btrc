@@ -238,8 +238,9 @@ annotation compileError;
 /// body is one statement, block or expression: the node that is the feature's result. A
 /// reducible feature of a declaration or member node may have one or more declarations or members
 /// in its body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
-/// emitted member sets its own access, and literal fields declared in the body scoped to the
-/// enclosing type). A reducible feature that is an expression may also have a body of statements ending
+/// emitted member sets its own access, literal fields declared in the body scoped to the
+/// enclosing type, and an item of a list, such as a statement, repeated once per item where it uses a repeating
+/// parameter). A reducible feature that is an expression may also have a body of statements ending
 /// in a return statement: variable declarations (lowered to `@synthesized(temporary)`), expression
 /// statements (lowered to `@synthesized(sequence)`, and repeated once per item where they use
 /// repeating parameters), and a final return. A body assigns only to an @lvalue parameter. It
@@ -711,8 +712,10 @@ annotation immutable;
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed
 /// category (or the `grant` category when specified) iff all of its instance fields (including
 /// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
-/// the type must also declare at least N instance fields.
-@on(feature, type) @takes(1, any) @named(minFields, grant)
+/// the type must also declare at least N instance fields. With `member = name`, the type gets the member that this
+/// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
+/// the operator of that category nor has the category for another reason.
+@on(feature, type) @takes(1, any) @named(minFields, grant, member)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)

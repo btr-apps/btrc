@@ -1,8 +1,8 @@
 //! LineCells: numbers that several threads write, each alone in its cache line.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// Cells that different threads write are this many words of 8 bytes apart, so that a write to one never takes another one
 /// out of a processor's cache. That is 128 bytes: the line of Apple's processors, and the pair of lines that Intel's load.

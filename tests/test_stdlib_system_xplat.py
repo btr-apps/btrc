@@ -45,7 +45,8 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             app = td / "WinSysApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
-            (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
+            (app / "Main.btrc").write_text("""import Library.Core.Concurrency.{JobQueue, Mutex};
+import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.AppDirs;
 import Library.Core.Time.Clock;
@@ -234,7 +235,9 @@ void main() {
             app = td / "WebSysApp"
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WebSysApp", "Library.Core", "Library.System", "Library.Interop.Web"))
-            (app / "Main.btrc").write_text("""import Library.Interop.Web.WebPlatform;
+            (app / "Main.btrc").write_text("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
+import Library.Core.Memory.Runtime;
+import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
 import Library.System.AppDirs;
 import Library.Core.Time.Clock;

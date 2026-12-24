@@ -10,13 +10,13 @@ from manifests import manifest
 
 # A module that a test puts into its own copy of Core, because the deque and the seats aren't public.
 PROBE = """
-import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Pools.LineCells;
-import Library.Core.Pools.WorkDeque;
-import Library.Core.Storage;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Concurrency.WorkDeque;
+import Library.Core.Memory.Storage;
 import Library.Core.String;
-import Library.Core.Task;
+import Library.Core.Concurrency.Task;
 import Library.Core.Vector;
 
 public class Probe {
@@ -118,12 +118,12 @@ class Meeting {
 
 # Loops one after the other, inside each other, and from more tasks than there are seats, with objects in every item.
 LOOPS = """
-class Link { public Link? next = null; public i64 at; public Link(i64 at) { self.at = at; } }
-@send i64 ring(i64 at) {
+class Link { public Link? next = null; @weak public Link? back = null; public i64 at; public Link(i64 at) { self.at = at; } }
+@send i64 pair(i64 at) {
     Link one = Link(at);
     Link two = Link(at);
     one.next = two;
-    two.next = one;
+    two.back = one;
     return two.at;
 }
 class Leaf { public i64 at; public Leaf(i64 at) { self.at = at; } }
@@ -135,17 +135,16 @@ class Leaf { public i64 at; public Leaf(i64 at) { self.at = at; } }
 i64 loops(i64 rounds) {
     Atomic<i64> sum = Atomic<i64>(0);
     for (i64 round = 0; round < rounds; round += 1) {
-        parallel for x in numbers(round * 7) { sum.add(ring(1)); }
-        // The pool's threads are on their way to sleep while this thread makes cycles and collects them.
-        for (i64 i = 0; i < 50; i += 1) { ring(i); }
-        Runtime.collectCycles();
+        parallel for x in numbers(round * 7) { sum.add(pair(1)); }
+        // The pool's threads are on their way to sleep while this thread makes objects and ends them.
+        for (i64 i = 0; i < 50; i += 1) { pair(i); }
     }
     parallel for x in numbers(40) {
-        parallel for y in numbers(30) { parallel for z in numbers(5) { sum.add(ring(1)); } }
+        parallel for y in numbers(30) { parallel for z in numbers(5) { sum.add(pair(1)); } }
     }
     Vector<VoidTask> all = [];
     for (i64 t = 0; t < Runtime.cpuCount() * 2 + 3; t += 1) {
-        all.push(spawn(() => { for (i64 i = 0; i < 5; i += 1) { parallel for x in numbers(100) { sum.add(ring(1)); } } }));
+        all.push(spawn(() => { for (i64 i = 0; i < 5; i += 1) { parallel for x in numbers(100) { sum.add(pair(1)); } } }));
     }
     for one in all { one.join(); }
     return sum.get() - all.length * 500 - 6000 - 7 * rounds * (rounds - 1) / 2;
@@ -292,7 +291,7 @@ class Pools(Programs):
         workspace = self.program(("""
             var (wrong, stolen) = Probe.race(30000, 7);
             Console.print(wrong);
-            Console.print(loops(20));""",), LOOPS.replace("sum.add(ring(1))", "sum.add(leaf(1))"), "Gallery", {})
+            Console.print(loops(20));""",), LOOPS.replace("sum.add(pair(1))", "sum.add(leaf(1))"), "Gallery", {})
         checked, trial = workspace.root / "checked-cc", workspace.root / "trial"
         checked.write_text('#!/bin/sh\nexec "${CC_BELOW:-cc}" -fsanitize=thread "$@"\n')
         checked.chmod(0o755)

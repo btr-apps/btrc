@@ -1,8 +1,9 @@
 //! UiTelemetry: the times and heap allocations of the last 2,048 frames, their percentiles and hitches at the display's own
 //! refresh rate, and a report as JSON.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 import Library.System.Env;
 import Library.System.File;
 import Library.Testing.FrameBudget;

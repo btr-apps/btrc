@@ -199,7 +199,7 @@ class Stages(Annotations, Constants, Run):
                                                       "accessor", "effects", "forbids", "promises", "constructor",
                                                       "closes", "closes_params", "exclusive", "exclusive_params", "lazy",
                                                       "placed", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise")
+                                                      "result_range", "proven", "mutating", "memberwise", "derived")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -362,10 +362,9 @@ class Stages(Annotations, Constants, Run):
                                  for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
             owner_index = table["owner"][path]
-            allowed, own_prelude = set(table["implicit"][owner_index]), table["prelude"][owner_index]
+            preludes = {other for other in (owner_index, *table["uses"][owner_index]) if table["prelude"][other]}
             prelude_asked = [each for each in mentions["Prelude"] if (other := table["names"].get(
-                each.rpartition(".")[0])) is not None and (other in allowed or (
-                    own_prelude and table["owner"][other] == owner_index))]
+                each.rpartition(".")[0])) is not None and table["owner"][other] in preludes]
             found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
                             bool(named_arg), each == own_type) for each in prelude_asked]
             for each, shape in zip(prelude_asked, found):

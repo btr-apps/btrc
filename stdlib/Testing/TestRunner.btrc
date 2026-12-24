@@ -1,5 +1,6 @@
 //! TestRunner: test suites, what came of a run of them, and a temporary directory for a test's files.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Directory;

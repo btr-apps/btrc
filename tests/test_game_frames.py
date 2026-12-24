@@ -152,7 +152,7 @@ void main() { onStage(check); }
 
 
 CHANGES = SCENE + """
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 
 const i64 SQUARES = 300;
 

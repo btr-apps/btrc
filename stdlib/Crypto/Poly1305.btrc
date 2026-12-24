@@ -1,5 +1,6 @@
 //! Poly1305: RFC 8439 constant-time one-time authenticator using overflow-free 26-bit limbs.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
