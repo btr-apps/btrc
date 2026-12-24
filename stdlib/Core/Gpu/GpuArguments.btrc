@@ -1,12 +1,13 @@
 //! GpuArguments: what a call of a `@gpu` function in host code says, for the package that runs it.
 
+import Library.Core.Collections.Handle;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
-/// What a parameter of a `@gpu` function gets.
+/// What a parameter of a `@gpu` function gets. `handle` has the bits of the `Handle` that the app passed.
 public enum GpuArgument {
-/// A buffer by the device's number for it, from an offset in bytes on, and what the function does with it.
-Buffer(u64 id, u64 offset, bool read, bool written), Texture(u64 id), Sampler(u64 id),
+/// A buffer, from an offset in bytes on, and what the function does with it.
+Buffer(u64 handle, u64 offset, bool read, bool written), Texture(u64 handle), Sampler(u64 handle),
 /// A value of so many bytes, which `GpuArguments.copyValue` copies.
 Value(u32 size),
 /// The function has no such parameter.
@@ -16,15 +17,20 @@ None }
 /// it names and what its parameters get, and makes the typed buffers and textures that an app passes. Parameters count
 /// from 0, and a buffer, texture or sampler goes to the slot with its parameter's number.
 public class GpuArguments {
-	/// A buffer by the device's number for it, from an offset in bytes on. It is also a `ReadBuffer<T>` or a
-	/// `WriteBuffer<T>` where a function asks for one.
-	@inline @noThrow public static ReadWriteBuffer<T> buffer<T : gpuElement>(u64 id, u64 offset = 0) {
-		return @gpuBuffer<T>(id, offset);
+	/// A buffer, from an offset in bytes on, for the parameter that it is passed to, which says what its elements are:
+	/// `Gpu.call(clear, GpuArguments.buffer(output.id))`. It is also a `ReadBuffer<T>` or a `WriteBuffer<T>` where a
+	/// function asks for one.
+	@inline @noThrow public static ReadWriteBuffer<T> buffer<T : gpuElement, B>(Handle<B> buffer, u64 offset = 0) {
+		return @gpuBuffer<T>(buffer.bits, offset);
 	}
 
-	/// A texture or a sampler by the device's number for it: `GpuArguments.texture<Texture2D<f32>>(id)`.
-	@inline @noThrow public static T texture<T : gpuTexture>(u64 id) {
-		return @gpuTexture<T>(id);
+	/// A texture for the parameter that it is passed to, which says what kind it is.
+	@inline @noThrow public static T texture<T : gpuTexture, B>(Handle<B> texture) {
+		return @gpuTexture<T>(texture.bits);
+	}
+
+	@inline @noThrow public static Sampler sampler<B>(Handle<B> sampler) {
+		return @gpuTexture<Sampler>(sampler.bits);
 	}
 
 	/// The function's name in the compiled shader, where `_q` separates its modules, because Metal and WGSL refuse the
@@ -60,14 +66,14 @@ public class GpuArguments {
 			return GpuArgument.None;
 		}
 		u32 kind = @gpuKind(call, parameter);
-		u64 id = @gpuId(call, parameter);
+		u64 handle = @gpuId(call, parameter);
 		if (kind < 4) {
-			return GpuArgument.Buffer(id, @gpuOffset(call, parameter), kind != 2, kind != 1);
+			return GpuArgument.Buffer(handle, @gpuOffset(call, parameter), kind != 2, kind != 1);
 		}
 		if (kind < 7) {
-			return GpuArgument.Texture(id);
+			return GpuArgument.Texture(handle);
 		}
-		return kind == 7 ? GpuArgument.Sampler(id) : GpuArgument.Value(@gpuSize(call, parameter));
+		return kind == 7 ? GpuArgument.Sampler(handle) : GpuArgument.Value(@gpuSize(call, parameter));
 	}
 
 	/// Copies a parameter's value to `target` from `start` on, as it is in memory. Copies nothing and says false where the
@@ -85,6 +91,7 @@ public class GpuArguments {
 		}
 		return true;
 	}
+
 	/// The function compiled for a GPU target, such as "metal", "spirv", "dxil" or "wgsl", with what it uses and nothing
 	/// else. It is empty if the program has none for that target. These bytes are a constant of the program: only read them.
 	public static MemoryRange<u8> shader(GpuCall call, string target) {
