@@ -8,8 +8,13 @@ import Library.Scripting.Value;
 
 /// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
 ///
-/// Functions of a script share the variables around them. Each turn of a loop has variables of its own, also the one that a
-/// `for` declares, so a function that is made in a loop keeps those of its turn.
+/// Functions of a script share the variables around them. Each iteration of a loop has variables of its own, also the one
+/// that a `for` declares, so a function that is made in a loop keeps those of its iteration.
+///
+/// The host may give values of one engine to another one. A function keeps to the global variables of the engine that made it,
+/// whichever one calls it. All else is that of the engine that runs it: the host functions, the permissions and the limits.
+/// Lists, maps and functions of two engines that refer to each other are not freed, not even by `close`, while the program has
+/// another thread.
 public class ScriptEngine {
 	private ScriptVM vm;
 
@@ -62,8 +67,10 @@ public class ScriptEngine {
 	}
 
 	/// Ends the use of this engine and frees all values of its scripts but those that the host still has, which stay as they
-	/// are. Every later call but `close` is a `StateError`, and so is closing an engine whose script is running. When the
-	/// host has let go of its values, another `close` frees those that refer to each other.
+	/// are. After that there are no globals and no output: `getGlobal` returns `null`, and `output` an empty list. Running,
+	/// calling or compiling a script, setting a global and registering a function are a `StateError`, and so is closing an
+	/// engine whose script is running. When the host has let go of its values, another `close` frees those that refer to each
+	/// other.
 	///
 	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
 	/// ends that.

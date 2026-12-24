@@ -248,9 +248,9 @@ public class ScriptCompiler {
 		st.current.loops.push(loop);
 		ScriptCompiler.compileBlock(st);
 		st.current.loops.pop();
-		i64 turnEnd = st.current.fn.chunk.length;
+		i64 iterationEnd = st.current.fn.chunk.length;
 		if (loopSlot >= 0 && st.isCaptured(loopSlot)) {
-			// The next turn has a variable of its own, which starts with the value of this one.
+			// The next iteration has a variable of its own, which starts with the value of this one.
 			st.emit(ScriptOpcode.GetLocal, loopSlot, 0, kw.line);
 			st.emit(ScriptOpcode.NewLocal, loopSlot, 0, kw.line);
 			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
@@ -264,7 +264,7 @@ public class ScriptCompiler {
 			st.current.fn.chunk.patchA(jmp, afterLoop);
 		}
 		for jmp in loop.continueJumps {
-			st.current.fn.chunk.patchA(jmp, turnEnd);
+			st.current.fn.chunk.patchA(jmp, iterationEnd);
 		}
 		st.endScope();
 	}

@@ -590,7 +590,7 @@ class ScriptCompileState {
 	}
 
 	/// Emits what gives the variable `slot` its first value, which is on the stack. Every time this runs it makes a new variable
-	/// if a function inside this one uses it, so functions that are made in a loop have the variables of their turn.
+	/// if a function inside this one uses it, so functions that are made in a loop have the variables of their iteration.
 	void emitFirstValue(i64 slot, i64 line) {
 		FuncCompileState current = self.current;
 		current.firstValues[slot] = self.emit(self.isCaptured(slot) ? ScriptOpcode.NewLocal : ScriptOpcode.SetLocal, slot, 0, line);
