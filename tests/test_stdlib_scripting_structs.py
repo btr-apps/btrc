@@ -416,16 +416,18 @@ void main() {
     def test_hardware_media_system_packed_layouts_and_realtime_codecs(self):
         lines = self._run([
             "Library.Core",
+            "Library.Commands",
             "Library.Image",
             "Library.Hardware",
             "Library.System",
             "Library.Scripting",
         ], r"""
+import Library.Commands.Command;
 import Library.Core.Bytes.Bytes;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
 import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
-import Library.System.{CLI, Env, File, Power, PowerTypes, ProcessMetrics};
+import Library.System.{Env, File, Power, PowerTypes, ProcessMetrics};
 
 u64 hashViaInterface(IHashable h) {
 	return h.hashCode();
@@ -482,7 +484,7 @@ void main() {
 		&& @sizeOf<ScriptInstruction>() == 32;
 	Console.print(sizesOk);
 
-	// 2. 8B BleAddress, zero-alloc parsePdu, IHashable BleUuid in Map, auto structural ==, 24B ExifEntry, ArgSpec ==.
+	// 2. 8B BleAddress, zero-alloc parsePdu, IHashable BleUuid in Map, auto structural ==, 24B ExifEntry, CommandParameter ==.
 	BleAddress pubAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Public);
 	BleAddress rndAddr = BleAddress.parse("AA:BB:CC:DD:EE:FF", BleAddressType.Random);
 	MemoryRange<u8> pdu = MemoryRange.allocate<u8>(8);
@@ -508,7 +510,8 @@ void main() {
 		&& ad1 == ad2 && ex1 == ex2 && ex1.tag == ExifTag.Orientation && ex1.tagName == "Orientation"
 		&& cp1 == cp2 && PlatformInfo.current() == PlatformInfo.current()
 		&& PowerState(BatteryStatus.Full, u8(100), true, false, true) == PowerState(BatteryStatus.Full, u8(100), true, false, true)
-		&& ArgSpec("src", "input", true, false) == ArgSpec("src", "input", true, false);
+		&& CommandParameter("src", description = "input", positional = true) == CommandParameter("src", description = "input", positional = true)
+		&& CommandParameter("src", description = "input", positional = true) != CommandParameter("src", required = false, description = "input", positional = true);
 	Console.print(hwExifOk);
 
 	// 3. @realtime Bytes.tryRead/tryWrite + tryEncodeInto/tryDecode round-trip + @realtime POD constructors.
