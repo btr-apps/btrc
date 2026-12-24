@@ -198,6 +198,12 @@ class TiffDecoder {
 		return self.photometric == TIFF_RGB || self.photometric == TIFF_PALETTE ? PixelFormat.RGB8 : PixelFormat.Gray8;
 	} }
 
+	/// Whether a row of the image has the same bytes as an unpacked one.
+	private bool isStoredAsShown { get {
+		bool isPlain = self.photometric == TIFF_RGB || self.photometric == TIFF_BLACK_IS_ZERO;
+		return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == pixelFormatChannels(self.format);
+	} }
+
 	private ColorProfile? profile() {
 		TiffField? field = self.fields[u16(TiffTag.IccProfile)];
 		return field == null ? null : ColorProfile.fromIcc(self.bytes.slice(field.offset, field.count));
@@ -263,6 +269,7 @@ class TiffDecoder {
 			TiffDecoder.fillOpaque(image);
 		}
 		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * mostRows);
+		bool isCopied = self.isStoredAsShown;
 		i64 whole = 0;
 		for (i64 by = 0; by < down && whole == by * blockH; by += 1) {
 			i64 rows = Math.min(blockH, self.height - by * blockH);
@@ -279,6 +286,10 @@ class TiffDecoder {
 				i64 columns = Math.min(blockW, self.width - bx * blockW);
 				for (i64 row = 0; row < least; row += 1) {
 					i64 to = (by * blockH + row) * self.width + bx * blockW;
+					if (isCopied) {
+						image.bytes.copyRange(to * self.samples, block, row * rowBytes, columns * self.samples);
+						continue;
+					}
 					MemoryRange<u8> line = block.slice(row * rowBytes, rowBytes);
 					if (self.isPlanar) {
 						self.putSamples(line, 0, 1, plane, columns, unpacker.isHighFirst, image, to);
