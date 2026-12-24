@@ -598,33 +598,6 @@ public struct ScriptValue implements IFormattable, IHashable {
 		}
 	}
 
-	/// Variant-exact constant identity for constant-pool interning (`Int(1) != Float(1.0)`, `-0.0 != 0.0`).
-	@noThrow bool sameConstant(ScriptValue other) {
-		switch (self.payload) {
-			case ScriptData.Null:
-				return other.isNull;
-			case ScriptData.Bool(b):
-				bool? b2 = other.tryBool();
-				return b2 != null && b == b2;
-			case ScriptData.Int(i):
-				i64? i2 = other.tryInt();
-				return i2 != null && i == i2;
-			case ScriptData.Float(f):
-				f64? f2 = other.tryFloat();
-				return f2 != null && Math.f64ToBits(f) == Math.f64ToBits(f2);
-			case ScriptData.Text(s):
-				return other.textEquals(s);
-			case ScriptData.List(_):
-				return false;
-			case ScriptData.Map(_):
-				return false;
-			case ScriptData.Func(_):
-				return false;
-			case ScriptData.Native(_):
-				return false;
-		}
-	}
-
 	@inline @noThrow private static u64 splitMix64(u64 x) {
 		u64 z = x + HASH_GOLDEN_GAMMA;
 		z = (z ^ (z >> 30)) * SPLITMIX64_MUL1;

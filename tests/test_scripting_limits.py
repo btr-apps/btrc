@@ -225,7 +225,6 @@ void main() {
             "cancelled: the script was cancelled", "cancelled: the script was cancelled", "2",
             "cancelled: the script was cancelled"])
 
-    @unittest.expectedFailure  # Compiling has no limit: each script compiles to its end, and the engine then runs it.
     def test_compiling_counts_like_running(self):
         lines = self.program("""
 /// Stops with the 50th look at the clock, which takes a millisecond, or is cancelled with the 20th.
@@ -283,7 +282,6 @@ void main() {
             *["limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled"] * 4,
             "limit: instruction budget exceeded (100000)", "2", "limit: instruction budget exceeded (100000)"])
 
-    @unittest.expectedFailure  # The compiler takes any number of them, and the VM then says "invalid bytecode".
     def test_too_many_variables_in_a_function_are_an_error_of_the_compiler(self):
         lines = self.program("""
 string compiled(i64 variables, i64 captured) {

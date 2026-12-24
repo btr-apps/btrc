@@ -2,6 +2,7 @@
 
 import Library.Scripting.Builtins;
 import Library.Scripting.Bytecode;
+import Library.Scripting.Compiler;
 import Library.Scripting.Error;
 import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
@@ -787,7 +788,7 @@ public class ScriptVM {
 	/// its frames, stack and handlers stay as they are, also when an error ends the call.
 	private ScriptValue execute(ScriptClosure closure, Vector<ScriptValue> args) {
 		if (self.runs == 0) {
-			self.usage.begin();
+			self.usage.restartWork();
 		} else if (self.runs >= VM_MAX_NESTED_RUNS) {
 			throw ScriptBudgetError(f"too many calls from host functions inside each other ({VM_MAX_NESTED_RUNS})");
 		}
@@ -816,8 +817,31 @@ public class ScriptVM {
 		}
 	}
 
+	/// Starts the counts, unless a script is running whose limits hold for this call too.
+	private void begin() {
+		if (self.runs == 0) {
+			self.usage.begin();
+		}
+	}
+
+	/// Compiles `source`. That counts as work of the running script, or has the limits of a call of its own.
+	public CompiledScript compile(string source) {
+		self.begin();
+		return ScriptCompiler.compileWithin(source, self.usage);
+	}
+
+	/// Compiles and runs `source`. The time limit is for both together, and each may do the work of `maxInstructions`.
+	public ScriptValue eval(string source) {
+		return self.runCompiled(self.compile(source));
+	}
+
 	/// Deep-clones, verifies, and executes a `CompiledScript` from its top-level entry point.
 	public ScriptValue run(CompiledScript script) {
+		self.begin();
+		return self.runCompiled(script);
+	}
+
+	private ScriptValue runCompiled(CompiledScript script) {
 		Vector<CompiledFunction> cloned = Vector<CompiledFunction>(script.functions.length);
 		for fn in script.functions {
 			cloned.push(fn.clone());
@@ -829,6 +853,7 @@ public class ScriptVM {
 
 	/// Invokes a named script function stored in VM globals with `args`. A host function may do this while a script runs.
 	public ScriptValue callFunction(string fnName, Vector<ScriptValue> args) {
+		self.begin();
 		ScriptValue? found = self.globalVars[fnName];
 		if (found == null) {
 			throw ScriptRuntimeError(f"undefined script function '{fnName}'");

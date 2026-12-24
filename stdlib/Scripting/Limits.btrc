@@ -9,6 +9,9 @@ const i64 LIMITS_BYTES_PER_ITEM = 64;
 /// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
 const i64 LIMITS_CHECK_INTERVAL = 256;
 
+/// How many variables the compiler compares with a name for the work of one instruction.
+const i64 LIMITS_NAMES_PER_ITEM = 16;
+
 /// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
 public class ScriptCanceller {
 	Atomic<bool> flag = Atomic<bool>(false);
@@ -50,15 +53,20 @@ class ScriptUsage {
 
 	/// Starts the counts of a call that the host makes while no script runs.
 	void begin() {
-		self.instructions = 0;
-		self.untilCheck = 0;
+		self.restartWork();
 		Function<i64()>? clock = self.clock;
 		if (clock != null) {
 			self.startedNanos = clock();
 		}
 	}
 
-	/// Counts instructions, or a builtin's work as if it were instructions.
+	/// Starts the count of instructions again, and goes on with the time.
+	void restartWork() {
+		self.instructions = 0;
+		self.untilCheck = 0;
+	}
+
+	/// Counts instructions, or the work of a builtin or the compiler as if it were instructions.
 	void work(i64 count) {
 		self.instructions = Math.satAdd(self.instructions, count);
 		if (self.instructions > self.maxInstructions) {

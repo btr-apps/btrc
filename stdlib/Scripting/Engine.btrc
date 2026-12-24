@@ -1,7 +1,6 @@
 //! Engine: high-level sandboxed scripting facade with host callbacks and output capture.
 
 import Library.Scripting.Bytecode;
-import Library.Scripting.Compiler;
 import Library.Scripting.Limits;
 import Library.Scripting.Permissions;
 import Library.Scripting.VM;
@@ -38,9 +37,10 @@ public class ScriptEngine {
 		return self.vm.getGlobal(name);
 	}
 
-	/// Compiles `source` into reusable bytecode without executing it.
+	/// Compiles `source` into reusable bytecode without executing it. The limits and the canceller of the engine hold for
+	/// that as they do for a script that runs.
 	public CompiledScript compile(string source) {
-		return ScriptCompiler.compile(source);
+		return self.vm.compile(source);
 	}
 
 	/// Executes a precompiled `CompiledScript` and returns its result value.
@@ -48,10 +48,9 @@ public class ScriptEngine {
 		return self.vm.run(script);
 	}
 
-	/// Compiles and executes `source` in one call, returning its result value.
+	/// Compiles and executes `source` in one call, returning its result value. The time limit is for both together.
 	public ScriptValue eval(string source) {
-		CompiledScript compiled = self.compile(source);
-		return self.vm.run(compiled);
+		return self.vm.eval(source);
 	}
 
 	/// Calls a script function previously defined in globals with `args`.
