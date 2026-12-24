@@ -205,7 +205,7 @@ void main() {
 	copyRes.clear();
 	Expect.equal(full.results.length, 3);
 	TestSummary satSum = TestSummary([TestResult("S", "a", TestStatus.Passed, I64_MAX - 5), TestResult("S", "b", TestStatus.Passed, 100)]);
-	Expect.equal(satSum.totalDurationNanos, I64_MAX);
+	Expect.equal(Expect.notNull(satSum.totalDurationNanos), I64_MAX);
 	Console.print(JSON.asObject(parsed) != null && human.contains("[PASS] MathSuite.adds") && human.contains("[FAIL] MathSuite.fails"));
 
 	// 4. TestDir isolation, Path.parent, File.linkInfo symlink validation, and recursive cleanup
@@ -266,7 +266,7 @@ void main() {
 	Expect.near(budget144.displayRefreshHz, 144.0, 1e-6);
 	Expect.equal(budget144.frameBudgetNanos, 6944444);
 
-	QaSuite suite = QaSuite("TransportFSM", "idle", () => { m.state = "idle"; m.valid = true; }, budget144)
+	QaSuite suite = QaSuite("TransportFSM", "idle", () => { m.state = "idle"; m.valid = true; }, () => m.state, budget144)
 		.addEdge("idle", "play", "playing", () => { m.state = "playing"; m.plays += 1; })
 		.addEdge("playing", "pause", "paused", () => { m.state = "paused"; })
 		.addEdge("paused", "resume", "playing", () => { m.state = "playing"; })
@@ -323,21 +323,21 @@ void main() {
 	Console.print(sawBudget && sawAlloc && sawHitch);
 
 	// 4. Unreachable state/edge detection, tricky '->' names, defensive copies, and Hz validation
-	QaSuite broken = QaSuite("BrokenFSM", "start", () => {})
-		.addEdge("start", "go", "mid", () => {})
+	QaSuite broken = QaSuite("BrokenFSM", "start", () => { m.state = "start"; }, () => m.state)
+		.addEdge("start", "go", "mid", () => { m.state = "mid"; })
 		.addState("island")
-		.addEdge("island", "orphan", "mid", () => {});
+		.addEdge("island", "orphan", "mid", () => { m.state = "mid"; });
 	QaCoverageReport badRep = broken.verifyFullCoverage();
 	Expect.isFalse(badRep.passed);
 	Expect.equal(badRep.unreachableStates.length, 1);
 	Expect.equal(badRep.unreachableEdges.length, 1);
 	Expect.isNull(broken.shortestPath("start", "island"));
-	QaSuite tricky = QaSuite("TrickyFSM", "a->b", () => {})
+	QaSuite tricky = QaSuite("TrickyFSM", "a->b", () => { m.state = "a->b"; }, () => m.state)
 		.addEdge("a->b", "tick", "a->b", () => {})
-		.addEdge("a->b", "c", "end", () => {})
-		.addEdge("a->b", "c", "end", () => {})
-		.addEdge("a->b", "to_a", "a", () => {})
-		.addEdge("a", "b->c", "end", () => {});
+		.addEdge("a->b", "c", "end", () => { m.state = "end"; })
+		.addEdge("a->b", "c", "end", () => { m.state = "end"; })
+		.addEdge("a->b", "to_a", "a", () => { m.state = "a"; })
+		.addEdge("a", "b->c", "end", () => { m.state = "end"; });
 	QaCoverageReport trickyRep = tricky.verifyFullCoverage();
 	Expect.isTrue(trickyRep.passed && trickyRep.totalEdges == 5 && trickyRep.visitedEdges == 5);
 	Vector<string> traceCopy = trickyRep.trace;
@@ -408,13 +408,13 @@ void main() {
 
 	// Push one hitch frame with allocDelta > 0 -> withinBudget flips false
 	tel.recordFrame(1000000, 1000000, 1000000, 20000000, 1000000, 1000000, 3);
-	Expect.equal(Expect.notNull(tel.latest).allocDelta, 3);
+	Expect.equal(Expect.notNull(Expect.notNull(tel.latest).allocDelta), 3);
 	Expect.equal(tel[0].frameIndex, 53);
-	Expect.equal(tel[tel.length - 1].allocDelta, 3);
+	Expect.equal(Expect.notNull(tel[tel.length - 1].allocDelta), 3);
 	Expect.throws(() => { tel.recordFrame(1, 1, 1, 1, 1, 1, 0, -5); });
 	TelemetryStats st2 = tel.summarize();
 	Expect.equal(st2.hitchCount, 1);
-	Expect.equal(st2.maxAllocDelta, 3);
+	Expect.equal(Expect.notNull(st2.maxAllocDelta), 3);
 	Expect.isFalse(st2.withinBudget);
 	Expect.isTrue(JSON.asObject(tel.toJSONValue(false)) != null);
 
@@ -426,7 +426,7 @@ void main() {
 	bigTel.recordFrame(0, 0, 0, 0, 0, 0, 10, hugeNs);
 	TelemetryStats bigSt = bigTel.summarize();
 	Expect.equal(bigSt.meanNs, hugeNs);
-	Expect.equal(bigSt.totalAllocDelta, I64_MAX);
+	Expect.equal(Expect.notNull(bigSt.totalAllocDelta), I64_MAX);
 
 	TestDir td = TestDir.create("tel_");
 	try {
@@ -705,7 +705,9 @@ void main() {
 		}
 		Expect.isTrue(threw);
 	}
-	QaSuite qa = QaSuite("Mini", "a", () => {}, QaBudget.forRefreshHz(144.0)).addEdge("a", "go", "b", () => {});
+	Vector<string> at = ["a"];
+	QaSuite qa = QaSuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QaBudget.forRefreshHz(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
+	qa.recordFrameSample(4000000, 0, 16000000);
 	Expect.isTrue(qa.verifyFullCoverage().passed);
 	GoalRegistry reg = GoalRegistry().addGoal(GoalSpec("g", "Canvas", "design", "ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "test"));
 	Map<string, f64> m = {"ratio": 0.75};

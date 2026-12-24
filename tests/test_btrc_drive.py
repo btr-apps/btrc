@@ -316,13 +316,13 @@ import Library.System.File;
 import Library.System.Path;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
+import Library.Testing.Measure;
 import Library.Testing.QaSuite;
 import Library.Testing.TestRunner;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 import Library.Testing.UI.AutoQaHarness;
 import Library.Testing.UI.DevOverlays;
-import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;
@@ -371,7 +371,7 @@ void main() {
 	try {
 		UiTelemetry tb = UiTelemetry(144.0);
 		ResizeSweepReport sw = UiMonkey.benchmarkResizeSweep(bench, 320.0, 240.0, 800.0, 600.0, 7, tb);
-		Expect.isTrue(sw.passed && sw.viewRebuildDelta == 0 && sw.stats.maxAllocDelta == 0);
+		Expect.isTrue(sw.passed && sw.viewRebuildDelta == 0 && Measure.text(sw.stats.maxAllocDelta) == Measure.text(Measure.between(Measure.allocations(), Measure.allocations())));
 		PlaybackReport pb = UiMonkey.benchmarkPlayback(bench, 4, tb);
 		Expect.isTrue(pb.passed && pb.frames == 4);
 	} finally {
@@ -417,7 +417,7 @@ void main() {
 				u64 btn = Expect.notNull(tree.findByTag("go"));
 				u64 stage = Expect.notNull(tree.findByTag("stage"));
 
-				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); })
+				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
 					.addEdge("running", "stop", "idle", () => { tree.setTitle(btn, "Start"); });
 				GoalRegistry goals = GoalRegistry()

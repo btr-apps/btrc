@@ -72,6 +72,9 @@ public class WeakControlHostRef {
 	}
 }
 
+/// How many destroyed views `ControlHost` remembers to notice one being built again.
+const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
+
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUiBackend` without view rebuilds.
 public class ControlHost {
 	ViewTree uiTree;
@@ -87,6 +90,7 @@ public class ControlHost {
 	u64? focusedNode = null;
 	u64? capturedNode = null;
 	i64 rebuildCount = 0;
+	Map<string, i64> destroyedViews = Map<string, i64>();
 	i64 arrangeTxCount = 0;
 	i64 arrangedNodeCount = 0;
 	i64 reconciledPropCount = 0;
@@ -168,6 +172,8 @@ public class ControlHost {
 		self.capturedNode = handle;
 	}
 
+	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
+	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
 	@inline @realtime @range(min = 0) public i64 viewRebuilds { get {
 		i64 v = self.rebuildCount;
 		return v >= 0 ? v : 0;
@@ -214,8 +220,33 @@ public class ControlHost {
 		}
 		if (self.rootNode == 0 && kind == ControlKind.Window) {
 			self.rootNode = h;
+			self.countRebuild(0, h);
 		}
 		return h;
+	}
+
+	private string placeOf(u64 parent, u64 handle) {
+		return f"{parent}/{controlKindName(self.uiTree.kindOf(handle))}/{self.uiTree.tagOf(handle)}";
+	}
+
+	private void countRebuild(u64 parent, u64 built) {
+		if (self.destroyedViews.isEmpty) {
+			return;
+		}
+		string place = self.placeOf(parent, built);
+		i64 gone = self.destroyedViews[place] || 0;
+		if (gone > 0) {
+			self.rebuildCount += 1;
+			self.destroyedViews[place] = gone - 1;
+		}
+	}
+
+	private void rememberDestroyed(u64 parent, u64 handle) {
+		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
+			self.destroyedViews.clear();
+		}
+		string place = self.placeOf(parent, handle);
+		self.destroyedViews[place] = (self.destroyedViews[place] || 0) + 1;
 	}
 
 	public void appendChild(u64 parent, u64 child) {
@@ -223,6 +254,8 @@ public class ControlHost {
 		self.uiTree.appendChild(parent, child);
 		if (oldParent != null) {
 			self.uiBackend.detachChild(oldParent, child);
+		} else {
+			self.countRebuild(parent, child);
 		}
 		self.uiBackend.attachChild(parent, child);
 		i64? cSlot = self.uiTree.slotOf(child);
@@ -256,6 +289,9 @@ public class ControlHost {
 		u64? oldParent = self.uiTree.parentOf(subtreeRoot);
 		if (oldParent != null) {
 			self.uiBackend.detachChild(oldParent, subtreeRoot);
+		}
+		if (oldParent != null || self.rootNode == subtreeRoot) {
+			self.rememberDestroyed(oldParent || 0, subtreeRoot);
 		}
 		Vector<u64> destroyed = self.uiTree.destroySubtree(subtreeRoot);
 		for h in destroyed {

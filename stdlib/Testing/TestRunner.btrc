@@ -3,6 +3,7 @@
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Path;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 
 /// Execution outcome of a single test case.
@@ -41,15 +42,15 @@ public class TestResult {
 	private string suiteNameVal;
 	private string caseNameVal;
 	private TestStatus statusVal;
-	private i64 durationNsVal;
+	private i64? durationNsVal;
 	private string errorMsgVal;
 
 	/// Creates an immutable `TestResult`.
-	public TestResult(string suiteName, string caseName, TestStatus status, i64 durationNanos, string errorMessage = "") {
+	public TestResult(string suiteName, string caseName, TestStatus status, i64? durationNanos, string errorMessage = "") {
 		self.suiteNameVal = suiteName;
 		self.caseNameVal = caseName;
 		self.statusVal = status;
-		self.durationNsVal = Math.max(0, durationNanos);
+		self.durationNsVal = durationNanos;
 		self.errorMsgVal = errorMessage;
 	}
 
@@ -71,11 +72,8 @@ public class TestResult {
 	/// Whether this test was skipped by filter.
 	@inline @realtime public bool skipped { get => self.statusVal == TestStatus.Skipped; }
 
-	/// Measured execution duration in nanoseconds.
-	@inline @realtime @range(min = 0) public i64 durationNanos { get {
-		i64 v = self.durationNsVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// How long the test ran in nanoseconds, or `null` when the target has no clock to measure it.
+	@inline @realtime public i64? durationNanos { get => self.durationNsVal; }
 
 	/// Failure message if `failed`, otherwise `""`.
 	@inline @realtime public string errorMessage { get => self.errorMsgVal; }
@@ -98,7 +96,7 @@ public class TestResult {
 		obj["suite"] = JSONValue.Text(self.suiteNameVal);
 		obj["name"] = JSONValue.Text(self.caseNameVal);
 		obj["status"] = JSONValue.Text(self.statusName);
-		obj["duration_ns"] = JSONValue.Int(self.durationNsVal);
+		obj["duration_ns"] = Measure.json(self.durationNsVal);
 		if (!self.errorMsgVal.isEmpty) {
 			obj["error"] = JSONValue.Text(self.errorMsgVal);
 		}
@@ -117,7 +115,7 @@ public class TestSummary {
 	private i64 passedCountVal;
 	private i64 failedCountVal;
 	private i64 skippedCountVal;
-	private i64 totalDurationNsVal;
+	private i64? totalDurationNsVal;
 
 	/// Builds a summary from executed `results`.
 	public TestSummary(Vector<TestResult> results) {
@@ -135,7 +133,9 @@ public class TestSummary {
 				case TestStatus.Skipped:
 					self.skippedCountVal += 1;
 			}
-			self.totalDurationNsVal = Math.satAdd(self.totalDurationNsVal, r.durationNanos);
+			i64? before = self.totalDurationNsVal;
+			i64? added = r.durationNanos;
+			self.totalDurationNsVal = before != null && added != null ? Math.satAdd(before, added) : null;
 		}
 	}
 
@@ -163,11 +163,8 @@ public class TestSummary {
 	/// Whether at least one test case ran and none failed. A filter that matches nothing hasn't passed.
 	@inline @realtime public bool allPassed { get => self.failedCountVal == 0 && self.passedCountVal > 0; }
 
-	/// Cumulative execution time in nanoseconds across all test cases.
-	@inline @realtime @range(min = 0) public i64 totalDurationNanos { get {
-		i64 v = self.totalDurationNsVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// How long all test cases ran together in nanoseconds, or `null` when one of them has no duration.
+	@inline @realtime public i64? totalDurationNanos { get => self.totalDurationNsVal; }
 
 	/// Individual test case results in execution order (defensive copy).
 	public Vector<TestResult> results { get => self.items.clone(); }
@@ -184,7 +181,7 @@ public class TestSummary {
 		obj["failed"] = JSONValue.Int(self.failedCountVal);
 		obj["skipped"] = JSONValue.Int(self.skippedCountVal);
 		obj["all_passed"] = JSONValue.Bool(self.allPassed);
-		obj["total_duration_ns"] = JSONValue.Int(self.totalDurationNsVal);
+		obj["total_duration_ns"] = Measure.json(self.totalDurationNsVal);
 		obj["results"] = JSONValue.Array(arr);
 		return JSONValue.Object(obj);
 	}
@@ -192,6 +189,10 @@ public class TestSummary {
 	/// Serializes this summary to structured JSON.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	private static string durationText(i64? nanos) {
+		return nanos != null ? Duration.fromNanos(nanos).toString() : Measure.text(null);
 	}
 
 	/// Formats a concise human-readable report suitable for CI logs and terminal output.
@@ -204,13 +205,13 @@ public class TestSummary {
 			} else if (r.skipped) {
 				badge = "SKIP";
 			}
-			string durStr = Duration.fromNanos(r.durationNanos).toString();
+			string durStr = TestSummary.durationText(r.durationNanos);
 			sb.append(f"[{badge}] {r.suiteName}.{r.caseName} ({durStr})\n");
 			if (r.failed && !r.errorMessage.isEmpty) {
 				sb.append(f"  -> {r.errorMessage}\n");
 			}
 		}
-		string totalDur = Duration.fromNanos(self.totalDurationNsVal).toString();
+		string totalDur = TestSummary.durationText(self.totalDurationNsVal);
 		sb.append(f"Summary: {self.passedCountVal} passed, {self.failedCountVal} failed, {self.skippedCountVal} skipped ({self.items.length} total in {totalDur})");
 		if (self.passedCountVal + self.failedCountVal == 0) {
 			sb.append(": no test ran");
@@ -267,14 +268,12 @@ public class TestSuite {
 				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Skipped, 0));
 				continue;
 			}
-			i64 startNs = platformMonotonicNanos();
+			i64? start = Measure.nanos();
 			try {
 				tc.invoke();
-				i64 elapsed = platformMonotonicNanos() - startNs;
-				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Passed, elapsed));
+				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Passed, Measure.between(start, Measure.nanos())));
 			} catch (IError err) {
-				i64 elapsed = platformMonotonicNanos() - startNs;
-				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Failed, elapsed, err.message()));
+				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Failed, Measure.between(start, Measure.nanos()), err.message()));
 			}
 		}
 		return TestSummary(results);

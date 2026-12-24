@@ -1,6 +1,7 @@
 //! UiTelemetry: zero-alloc 2,048-frame SoA history ring, percentile stats, live VRR/high-Hz hitch budgets, and JSON export.
 
 import Library.Core.Data.JSON;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaTables;
 
@@ -28,7 +29,7 @@ public struct FrameMetrics {
 	private u8 hitchFlag;
 
 	/// Creates a validated `FrameMetrics` sample, clamping negative phase timings to zero.
-	public FrameMetrics(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64 allocDelta, bool hitch) {
+	public FrameMetrics(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64? allocDelta, bool hitch) {
 		i64 fi = Math.max(0, frameIndex);
 		i64 inp = Math.max(0, inputNs);
 		i64 rec = Math.max(0, reconcileNs);
@@ -45,7 +46,7 @@ public struct FrameMetrics {
 		self.uploadNsVal = upl;
 		self.presentNsVal = prs;
 		self.totalNsVal = totalNs >= 0 ? totalNs : summed;
-		self.allocDeltaVal = Math.max(0, allocDelta);
+		self.allocDeltaVal = Measure.store(allocDelta);
 		self.hitchFlag = hitch ? u8(1) : u8(0);
 	}
 
@@ -97,11 +98,8 @@ public struct FrameMetrics {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Heap allocation delta incurred on this frame.
-	@inline @realtime @range(min = 0) public i64 allocDelta { get {
-		i64 v = self.allocDeltaVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// Heap allocations made during this frame, or `null` when nobody counted them.
+	@inline @realtime public i64? allocDelta { get => Measure.stored(self.allocDeltaVal); }
 
 	/// Whether this frame exceeded the active refresh-rate hitch threshold.
 	@inline @realtime public bool hitch { get => self.hitchFlag != u8(0); }
@@ -117,7 +115,7 @@ public struct FrameMetrics {
 		obj["upload_ns"] = JSONValue.Int(self.uploadNsVal);
 		obj["present_ns"] = JSONValue.Int(self.presentNsVal);
 		obj["total_ns"] = JSONValue.Int(self.totalNsVal);
-		obj["alloc_delta"] = JSONValue.Int(self.allocDeltaVal);
+		obj["alloc_delta"] = Measure.json(self.allocDelta);
 		obj["hitch"] = JSONValue.Bool(self.hitchFlag != u8(0));
 		return JSONValue.Object(obj);
 	}
@@ -144,7 +142,7 @@ public struct TelemetryStats {
 	private i64 totalAllocVal;
 
 	/// Creates an immutable `TelemetryStats` snapshot keyed to live `displayRefreshHz` (no hardcoded refresh fallback).
-	public TelemetryStats(i64 sampleCount, i64 totalFrames, f64 displayRefreshHz, i64 frameBudgetNs, i64 hitchCount, i64 p50Ns, i64 p95Ns, i64 p99Ns, i64 maxNs, i64 meanNs, i64 maxAllocDelta, i64 totalAllocDelta) {
+	public TelemetryStats(i64 sampleCount, i64 totalFrames, f64 displayRefreshHz, i64 frameBudgetNs, i64 hitchCount, i64 p50Ns, i64 p95Ns, i64 p99Ns, i64 maxNs, i64 meanNs, i64? maxAllocDelta, i64? totalAllocDelta) {
 		i64 computedBudget = frameBudgetNanosForHz(displayRefreshHz);
 		self.sampleCountVal = Math.max(0, sampleCount);
 		self.totalFramesVal = Math.max(0, totalFrames);
@@ -156,8 +154,8 @@ public struct TelemetryStats {
 		self.p99NsVal = Math.max(0, p99Ns);
 		self.maxNsVal = Math.max(0, maxNs);
 		self.meanNsVal = Math.max(0, meanNs);
-		self.maxAllocVal = Math.max(0, maxAllocDelta);
-		self.totalAllocVal = Math.max(0, totalAllocDelta);
+		self.maxAllocVal = Measure.store(maxAllocDelta);
+		self.totalAllocVal = Measure.store(totalAllocDelta);
 	}
 
 	/// Number of frames retained in the sliding window (`<= 2048`).
@@ -217,36 +215,35 @@ public struct TelemetryStats {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Peak per-frame heap allocation delta observed in the window.
-	@inline @realtime @range(min = 0) public i64 maxAllocDelta { get {
-		i64 v = self.maxAllocVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// The most heap allocations made during one frame of the window, or `null` when a frame has no count.
+	@inline @realtime public i64? maxAllocDelta { get => Measure.stored(self.maxAllocVal); }
 
-	/// Sum of heap allocation deltas across the retained window.
-	@inline @realtime @range(min = 0) public i64 totalAllocDelta { get {
-		i64 v = self.totalAllocVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// Heap allocations made during the whole window, or `null` when a frame has no count.
+	@inline @realtime public i64? totalAllocDelta { get => Measure.stored(self.totalAllocVal); }
 
-	/// Whether the window meets zero-hitch, p99-within-refresh-period, and zero-alloc-per-frame targets.
-	@inline @realtime public bool withinBudget { get => self.hitchCountVal == 0 && self.p99NsVal <= self.frameBudgetNsVal && self.maxAllocVal == 0; }
+	/// The 99th percentile frame time, or `null` when no frame was timed: a window whose every frame took 0 ns
+	/// was read from a clock that doesn't run.
+	@inline @realtime public i64? timedP99Ns { get => self.maxNsVal > 0 ? self.p99NsVal : null; }
+
+	/// Whether the window was measured and meets zero-hitch, p99-within-refresh-period, and zero-alloc-per-frame targets.
+	@inline @realtime public bool withinBudget { get => self.maxNsVal > 0 && self.hitchCountVal == 0 && self.p99NsVal <= self.frameBudgetNsVal && self.maxAllocVal == 0; }
 
 	/// Serializes this summary into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		bool timed = self.timedP99Ns != null;
 		obj["sample_count"] = JSONValue.Int(self.sampleCountVal);
 		obj["total_frames"] = JSONValue.Int(self.totalFramesVal);
 		obj["display_refresh_hz"] = JSONValue.Number(self.refreshHzVal);
 		obj["frame_budget_ns"] = JSONValue.Int(self.frameBudgetNsVal);
 		obj["hitch_count"] = JSONValue.Int(self.hitchCountVal);
-		obj["p50_ns"] = JSONValue.Int(self.p50NsVal);
-		obj["p95_ns"] = JSONValue.Int(self.p95NsVal);
-		obj["p99_ns"] = JSONValue.Int(self.p99NsVal);
-		obj["max_ns"] = JSONValue.Int(self.maxNsVal);
-		obj["mean_ns"] = JSONValue.Int(self.meanNsVal);
-		obj["max_alloc_delta"] = JSONValue.Int(self.maxAllocVal);
-		obj["total_alloc_delta"] = JSONValue.Int(self.totalAllocVal);
+		obj["p50_ns"] = Measure.json(timed ? self.p50NsVal : null);
+		obj["p95_ns"] = Measure.json(timed ? self.p95NsVal : null);
+		obj["p99_ns"] = Measure.json(timed ? self.p99NsVal : null);
+		obj["max_ns"] = Measure.json(timed ? self.maxNsVal : null);
+		obj["mean_ns"] = Measure.json(timed ? self.meanNsVal : null);
+		obj["max_alloc_delta"] = Measure.json(self.maxAllocDelta);
+		obj["total_alloc_delta"] = Measure.json(self.totalAllocDelta);
 		obj["within_budget"] = JSONValue.Bool(self.withinBudget);
 		return JSONValue.Object(obj);
 	}
@@ -348,7 +345,7 @@ public class UiTelemetry {
 		return pos;
 	}
 
-	@realtime private void writeSoaSlot(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64 allocDelta, bool isHitch, i64 heartbeatTimestampNs) {
+	@realtime private void writeSoaSlot(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64? allocDelta, bool isHitch, i64 heartbeatTimestampNs) {
 		i64 pos = self.writePos;
 		if (pos < 0 || pos >= TELEMETRY_RING_CAPACITY) {
 			pos = 0;
@@ -372,7 +369,7 @@ public class UiTelemetry {
 			fUpl[pos] = Math.max(0, uploadNs);
 			fPrs[pos] = Math.max(0, presentNs);
 			fTot[pos] = Math.max(0, totalNs);
-			fAlc[pos] = Math.max(0, allocDelta);
+			fAlc[pos] = Measure.store(allocDelta);
 			fHit[pos] = isHitch ? 1 : 0;
 		}
 		pos += 1;
@@ -391,7 +388,8 @@ public class UiTelemetry {
 	}
 
 	private FrameMetrics materializeSlot(i64 pos) {
-		return FrameMetrics(self.slotFrameIdx[pos], self.slotInputNs[pos], self.slotReconcileNs[pos], self.slotLayoutNs[pos], self.slotPaintNs[pos], self.slotUploadNs[pos], self.slotPresentNs[pos], self.slotTotalNs[pos], self.slotAllocDelta[pos], self.slotHitch[pos] != 0);
+		i64 alloc = self.slotAllocDelta[pos];
+		return FrameMetrics(self.slotFrameIdx[pos], self.slotInputNs[pos], self.slotReconcileNs[pos], self.slotLayoutNs[pos], self.slotPaintNs[pos], self.slotUploadNs[pos], self.slotPresentNs[pos], self.slotTotalNs[pos], Measure.stored(alloc), self.slotHitch[pos] != 0);
 	}
 
 	/// Pushes a pre-built `FrameMetrics` into the 2,048-frame SoA ring without allocating (`@realtime`).
@@ -399,8 +397,8 @@ public class UiTelemetry {
 		self.writeSoaSlot(frame.frameIndex, frame.inputNs, frame.reconcileNs, frame.layoutNs, frame.paintNs, frame.uploadNs, frame.presentNs, frame.totalNs, frame.allocDelta, frame.hitch, heartbeatTimestampNs);
 	}
 
-	/// Records per-phase frame durations and allocation delta directly into the SoA ring with ZERO heap allocations (`maxAllocDelta == 0`).
-	public void recordFrame(i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 allocDelta = 0, i64? totalOverrideNs = null) {
+	/// Records per-phase frame durations and, when the caller counted them, the frame's heap allocations into the SoA ring without allocating.
+	public void recordFrame(i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64? allocDelta = null, i64? totalOverrideNs = null) {
 		if (totalOverrideNs != null && totalOverrideNs < 0) {
 			throw InvalidArgumentError("totalOverrideNs must be non-negative");
 		}
@@ -450,14 +448,14 @@ public class UiTelemetry {
 	public TelemetryStats summarize() {
 		i64 n = self.storedCount;
 		if (n == 0) {
-			return TelemetryStats(0, self.pushedTotal, self.refreshHzVal, self.frameBudgetNsVal, 0, 0, 0, 0, 0, 0, 0, 0);
+			return TelemetryStats(0, self.pushedTotal, self.refreshHzVal, self.frameBudgetNsVal, 0, 0, 0, 0, 0, 0, null, null);
 		}
 		Vector<i64> totals = Vector<i64>(n);
 		i64 hitches = 0;
 		i64 meanQ = 0;
 		i64 meanR = 0;
-		i64 maxAlloc = 0;
-		i64 sumAlloc = 0;
+		i64? maxAlloc = 0;
+		i64? sumAlloc = 0;
 		for (i64 i = 0; i < n; i += 1) {
 			i64 pos = self.physicalSlot(i);
 			i64 dur = self.slotTotalNs[pos];
@@ -472,10 +470,14 @@ public class UiTelemetry {
 				hitches += 1;
 			}
 			i64 alloc = self.slotAllocDelta[pos];
-			if (alloc > maxAlloc) {
-				maxAlloc = alloc;
+			if (alloc < 0) {
+				maxAlloc = null;
+				sumAlloc = null;
 			}
-			sumAlloc = Math.satAdd(sumAlloc, Math.max(0, alloc));
+			if (maxAlloc != null && sumAlloc != null) {
+				maxAlloc = Math.max(maxAlloc, alloc);
+				sumAlloc = Math.satAdd(sumAlloc, alloc);
+			}
 		}
 		totals.sort();
 		i64 p50 = UiTelemetry.percentileSorted(totals, 50);

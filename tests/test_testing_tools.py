@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import cli  # noqa: E402
-from btrc.build import build  # noqa: E402
+from btrc.build import build, executable_on_path  # noqa: E402
 
 CORE = ("Library.Core", "Library.System", "Library.Testing")
 
@@ -120,6 +120,240 @@ public string politely(string name) {
         code, output = self.command(self.package("Silent", {"Silent.btrc": "public i32 one() {\n\treturn 1;\n}\n"}, ()))
         self.assertEqual(code, 1)
         self.assertIn("nothing to test", output)
+
+
+class Measurements(Programs):
+    """What nobody measured is never 0, and a check that asks for it fails."""
+
+    def test_a_budget_fails_when_what_it_asks_for_was_not_measured(self):
+        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+
+void show(Vector<QaViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	Console.print(codes.isEmpty ? "passes" : string.join(codes, " "));
+}
+
+void main() {
+	QaBudget budget = QaBudget.forRefreshHz(120.0);
+	show(budget.evaluate(null, null, null, 0));
+	show(budget.withMaxFrameAllocs(null).withMaxRssBytes(0).evaluate(1000000, null, null, 0));
+	show(budget.evaluate(1000000, 3, 1000, 0));
+	show(budget.evaluate(1000000, 0, 1000, 0));
+}
+"""), ["frame_time_not_measured frame_allocs_not_measured rss_not_measured", "passes", "frame_allocs", "passes"])
+
+    def test_telemetry_without_measurements_is_not_within_budget(self):
+        self.assertEqual(self.lines("""import Library.Core.Data.JSON;
+import Library.Testing.UiTelemetry;
+
+void show(UiTelemetry telemetry) {
+	TelemetryStats stats = telemetry.summarize();
+	Map<string, JSONValue> shown = JSON.asObject(stats.toJSONValue()) || {};
+	bool says = JSON.asString(shown["max_alloc_delta"]) == "not measured";
+	Console.print(f"{stats.withinBudget} {stats.maxAllocDelta == null} {says} {JSON.asString(shown["p99_ns"]) || "timed"}");
+}
+
+void main() {
+	UiTelemetry telemetry = UiTelemetry(120.0);
+	show(telemetry);
+	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000, 0);
+	show(telemetry);
+	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000);
+	show(telemetry);
+	UiTelemetry stopped = UiTelemetry(120.0);
+	stopped.recordFrame(0, 0, 0, 0, 0, 0, 0);
+	show(stopped);
+}
+"""), ["false true true not measured", "true false false timed", "false true true timed", "false false false not measured"])
+
+    SUITE = """import Library.System.Clock;
+import Library.Testing.QaSuite;
+
+class App {
+	public string state = "closed";
+	public bool stuck = false;
+	public App() {}
+
+	public void open(i64 millis) {
+		Clock.sleepMillis(millis);
+		self.state = self.stuck ? "closed" : "open";
+	}
+}
+
+void show(QaCoverageReport report) {
+	Console.print(f"{report.passed} {report.visitedStates}/{report.totalStates} {report.visitedEdges}/{report.totalEdges}");
+	for v in report.violations {
+		Console.print(f"{v.code}: {v.message}");
+	}
+}
+
+QaSuite suite(App app, i64 millis, QaBudget? budget) {
+	return QaSuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
+		.addEdge("closed", "open", "open", () => { app.open(millis); });
+}
+"""
+
+    def test_a_suite_fails_when_the_app_is_not_where_the_suite_says(self):
+        self.assertEqual(self.lines(self.SUITE + """
+void main() {
+	App app = App();
+	show(suite(app, 0, null).verifyFullCoverage());
+	app.stuck = true;
+	show(suite(app, 0, null).verifyFullCoverage());
+	show(suite(app, 0, null).runMonkey(7, 3));
+}
+"""), ["true 2/2 1/1", "false 1/2 0/1",
+       'state_not_reached: edge "closed->open->open" should end in state "open", and the app is in "closed"',
+       "false 1/2 0/1",
+       'state_not_reached: edge "closed->open->open" should end in state "open", and the app is in "closed"'])
+
+    def test_a_suite_holds_its_own_steps_to_its_budget(self):
+        self.assertEqual([line.split(":")[0] for line in self.lines(self.SUITE + """
+void main() {
+	QaBudget timed = QaBudget.forRefreshHz(120.0).withMaxFrameAllocs(null);
+	show(suite(App(), 30, timed).verifyFullCoverage());
+	show(suite(App(), 30, timed.withMaxFrameAllocs(0).withMaxHitches(9)).verifyFullCoverage());
+	QaSuite recorded = suite(App(), 30, timed.withMaxFrameAllocs(0));
+	recorded.recordFrameSample(1000000, 0);
+	show(recorded.verifyFullCoverage());
+}
+""")], ["false 2/2 1/1", "frame_budget", "hitch_count", "false 2/2 1/1", "frame_budget", "frame_allocs_not_measured",
+        "true 2/2 1/1"])
+
+    def test_a_stall_is_as_long_as_the_app_was_stuck(self):
+        self.assertEqual(self.lines("""import Library.System.Clock;
+import Library.Testing.UiWatchdog;
+
+void main() {
+	UiWatchdog given = UiWatchdog(25, 1000);
+	try {
+		given.beatAt(1000000000, 1);
+		given.beatAt(1010000000, 2);
+		Console.print(given.stallCount);
+		given.beatAt(1310000000, 3);
+		given.beatAt(1320000000, 4);
+		StallEvent only = given.stallEvents()[0];
+		Console.print(f"{given.stallCount} {only.frameIndex} {only.stallDurationNanos} {given.maxStallNanos}");
+		given.pause();
+		given.beatAt(9000000000, 5);
+		Console.print(given.stallCount);
+	} finally {
+		given.close();
+	}
+	UiWatchdog live = UiWatchdog(25, 5);
+	try {
+		live.beat(7);
+		Clock.sleepMillis(150);
+		live.beat(8);
+		StallEvent stuck = live.stallEvents()[0];
+		Console.print(f"{live.stallCount} {stuck.frameIndex} {stuck.stallDurationNanos >= 150000000} {live.isMeasuring}");
+	} finally {
+		live.close();
+	}
+}
+"""), ["0", "1 2 300000000 300000000", "1", "1 7 true true"])
+
+    def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
+        package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QaSuite;", """import Library.Testing.QaSuite;
+import Library.Testing.TestRunner;
+import Library.Testing.UiWatchdog;""") + """
+void main() {
+	show(suite(App(), 0, QaBudget.forRefreshHz(120.0)).verifyFullCoverage());
+	Console.print(TestSuite("Sums").add("adds", () => {}).run().toHumanSummary());
+	UiWatchdog dog = UiWatchdog(25, 5);
+	try {
+		dog.beat(0);
+		dog.beat(1);
+		Console.print(f"{dog.isMeasuring} {dog.toJSON().contains("not measured")}");
+	} finally {
+		dog.close();
+	}
+}
+"""})
+        made = build(package, self.store, target="web", jobs=2)
+        self.assertEqual(made.diagnostics, [])
+        program = package / "web"
+        subprocess.run([executable_on_path("cc"), "-std=c11", "-w", *made.outputs, "-o", str(program)], check=True, timeout=120)
+        ran = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60)
+        self.assertEqual([line.split(": ")[0] for line in ran.stdout.splitlines()], [
+            "false 2/2 1/1", "frame_time_not_measured", "frame_allocs_not_measured", "rss_not_measured",
+            "[PASS] Sums.adds (not measured)", "Summary", "false true"])
+
+
+UI = (*CORE, "Library.UI", "Library.Testing.UI")
+
+WINDOW = """import Library.Testing.UI.AutoQaHarness;
+import Library.Testing.UI.UiMonkey;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
+import Library.Testing.QaSuite;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+
+u64 window(UiSession session, f64 width, f64 height) {
+	u64 made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+u64 button(UiSession session, u64 parent, string tag) {
+	u64 made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QaViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+"""
+
+
+class Windows(Programs):
+    def test_a_view_that_is_built_again_is_counted(self):
+        self.assertEqual(self.lines(WINDOW + """
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		u64 root = window(session, 640.0, 400.0);
+		u64 last = button(session, root, "play");
+		session.sync();
+		Console.print(session.viewRebuildCount);
+		for (i64 i = 0; i < 200; i += 1) {
+			session.host.destroySubtree(last);
+			last = button(session, root, "play");
+			session.sync();
+		}
+		Console.print(session.viewRebuildCount);
+		button(session, root, "stop");
+		Console.print(session.viewRebuildCount);
+		UiTelemetry telemetry = UiTelemetry(120.0);
+		ResizeSweepReport kept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 4, telemetry);
+		Console.print(f"{kept.passed} {codes(kept.violations)}");
+		u64 badge = button(session, root, "badge");
+		ControlHost host = session.host;
+		host.onClick(last, (u64 clicked) => {
+			host.destroySubtree(badge);
+			badge = host.createNode(ControlKind.Button, "badge");
+			host.appendChild(root, badge);
+		});
+		MonkeyRunReport clicked = UiMonkey.runSeededMonkey(session, 7, 40, UiTelemetry(120.0));
+		Console.print(f"{clicked.passed} {clicked.viewRebuildDelta > 0} {codes(clicked.violations)}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["0", "200", "200", "true passes", "false true view_rebuild_during_monkey"])
 
 
 if __name__ == "__main__":

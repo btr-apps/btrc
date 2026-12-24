@@ -3,6 +3,7 @@
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Symbols;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaTables;
 
@@ -100,7 +101,7 @@ public struct StallEvent {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Observed elapsed time since the last heartbeat in nanoseconds.
+	/// How long the stall lasted in nanoseconds: to the heartbeat that ended it, or so far when none has.
 	@inline @realtime @range(min = 0) public i64 stallDurationNanos { get {
 		i64 v = self.durationNsVal;
 		return v >= 0 ? v : 0;
@@ -158,6 +159,7 @@ class WatchdogShared {
 	public Atomic<i32> currentPhase;
 	public Atomic<u64> currentIp;
 	public Atomic<i32> armed;
+	public Atomic<i32> clockRuns;
 	public Atomic<i32> stopping;
 	public Atomic<i64> stallCount;
 	public Atomic<i64> maxStallNs;
@@ -188,6 +190,7 @@ class WatchdogShared {
 		self.currentPhase = Atomic<i32>(i32(QaPhase.Present));
 		self.currentIp = Atomic<u64>(0);
 		self.armed = Atomic<i32>(0);
+		self.clockRuns = Atomic<i32>(initialNowNs > 0 ? 1 : 0);
 		self.stopping = Atomic<i32>(0);
 		self.stallCount = Atomic<i64>(0);
 		self.maxStallNs = Atomic<i64>(0);
@@ -218,43 +221,50 @@ class WatchdogShared {
 		self.ringGuard.set(0, MemoryOrder.Release);
 	}
 
-	@send private bool recordStallForSeq(i64 seq, i64 detectedAtNs, i64 elapsedNs, i64 frame, i32 phaseId, u64 ip) {
-		i64 prevReported = self.lastReportedSeq.get(MemoryOrder.Acquire);
-		if (prevReported >= seq) {
-			return false;
-		}
-		if (!self.lastReportedSeq.trySet(prevReported, seq, MemoryOrder.AcquireRelease)) {
-			return false;
-		}
-		i64 idx = self.stallCount.add(1, MemoryOrder.AcquireRelease);
-		i64 prevMax = self.maxStallNs.get(MemoryOrder.Acquire);
-		while (elapsedNs > prevMax) {
-			if (self.maxStallNs.trySet(prevMax, elapsedNs, MemoryOrder.AcquireRelease)) {
-				break;
-			}
-			prevMax = self.maxStallNs.get(MemoryOrder.Acquire);
-		}
+	/// Records that the app has stalled for `elapsedNs` after heartbeat `seq`, and returns whether that is a new
+	/// stall. One stall is one event, whose length grows until the next heartbeat ends it.
+	@realtime @send public bool recordStall(i64 seq, i64 detectedAtNs, i64 elapsedNs, i64 frame, i32 phaseId, u64 ip) {
 		self.acquireRing();
-		try {
-			i64 pos = self.ringWritePos.get(MemoryOrder.Relaxed);
-			self.slotIndex[pos] = idx;
-			self.slotDetectedNs[pos] = detectedAtNs;
-			self.slotDurationNs[pos] = elapsedNs;
-			self.slotFrame[pos] = frame;
-			self.slotPhase[pos] = phaseId;
-			self.slotIp[pos] = ip;
-			i64 nextPos = pos + 1;
-			if (nextPos >= WATCHDOG_EVENT_RING_CAPACITY) {
-				nextPos = 0;
-			}
-			self.ringWritePos.set(nextPos, MemoryOrder.Release);
-			i64 curCount = self.ringStored.get(MemoryOrder.Relaxed);
-			if (curCount < WATCHDOG_EVENT_RING_CAPACITY) {
-				self.ringStored.set(curCount + 1, MemoryOrder.Release);
-			}
-		} finally {
-			self.releaseRing();
+		bool added = self.writeStall(seq, detectedAtNs, elapsedNs, frame, phaseId, ip);
+		self.releaseRing();
+		return added;
+	}
+
+	@realtime @send private bool writeStall(i64 seq, i64 detectedAtNs, i64 elapsedNs, i64 frame, i32 phaseId, u64 ip) {
+		i64 reported = self.lastReportedSeq.get(MemoryOrder.Acquire);
+		if (seq < reported) {
+			return false;
 		}
+		bool added = seq > reported;
+		i64 next = self.ringWritePos.get(MemoryOrder.Relaxed);
+		i64 pos = added ? next : (next > 0 ? next : WATCHDOG_EVENT_RING_CAPACITY) - 1;
+		MemoryRange<i64> indexes = self.slotIndex;
+		MemoryRange<i64> detected = self.slotDetectedNs;
+		MemoryRange<i64> durations = self.slotDurationNs;
+		MemoryRange<i64> frames = self.slotFrame;
+		MemoryRange<i32> phases = self.slotPhase;
+		MemoryRange<u64> addresses = self.slotIp;
+		if (elapsedNs > self.maxStallNs.get(MemoryOrder.Acquire)) {
+			self.maxStallNs.set(elapsedNs, MemoryOrder.Release);
+		}
+		if (!added) {
+			if (pos >= 0 && pos < durations.length) {
+				durations[pos] = Math.max(durations[pos], elapsedNs);
+			}
+			return false;
+		}
+		i64 index = self.stallCount.add(1, MemoryOrder.AcquireRelease);
+		if (pos >= 0 && pos < indexes.length && pos < detected.length && pos < durations.length && pos < frames.length && pos < phases.length && pos < addresses.length) {
+			indexes[pos] = index;
+			detected[pos] = detectedAtNs;
+			durations[pos] = elapsedNs;
+			frames[pos] = frame;
+			phases[pos] = phaseId;
+			addresses[pos] = ip;
+		}
+		self.ringWritePos.set(next + 1 < WATCHDOG_EVENT_RING_CAPACITY ? next + 1 : 0, MemoryOrder.Release);
+		self.ringStored.set(Math.min(self.ringStored.get(MemoryOrder.Relaxed) + 1, WATCHDOG_EVENT_RING_CAPACITY), MemoryOrder.Release);
+		self.lastReportedSeq.set(seq, MemoryOrder.Release);
 		return true;
 	}
 
@@ -281,7 +291,7 @@ class WatchdogShared {
 		if (elapsed < self.thresholdNs) {
 			return false;
 		}
-		return self.recordStallForSeq(seq1, nowNs, elapsed, frame, phaseId, ip);
+		return self.recordStall(seq1, nowNs, elapsed, frame, phaseId, ip);
 	}
 
 	@send public void watchLoop() {
@@ -324,11 +334,11 @@ class WatchdogShared {
 			i64 frame = self.currentFrame.get(MemoryOrder.Acquire);
 			i32 phaseId = self.currentPhase.get(MemoryOrder.Acquire);
 			u64 ip = self.currentIp.get(MemoryOrder.Acquire);
+			u64? directTicks = platformWatchReadTicksSend();
 			i64 seq2 = self.heartbeatSeq.get(MemoryOrder.Acquire);
 			if (seq2 != seq1) {
 				continue;
 			}
-			u64? directTicks = platformWatchReadTicksSend();
 			u64 nowTicks = directTicks || accumTimerTicks;
 			u64 baseTicks = 0;
 			if (directTicks != null && hasBeatWatch != 0) {
@@ -350,7 +360,7 @@ class WatchdogShared {
 			i64 elapsedNs = scaleTicksToNanos(nowTicks - baseTicks, self.clockNumer, self.clockDenom);
 			if (elapsedNs >= self.thresholdNs) {
 				i64 detectedAt = Math.satAdd(Math.max(0, lastBeat), Math.max(0, elapsedNs));
-				self.recordStallForSeq(seq1, detectedAt, elapsedNs, frame, phaseId, ip);
+				self.recordStall(seq1, detectedAt, elapsedNs, frame, phaseId, ip);
 			}
 		}
 	}
@@ -358,6 +368,9 @@ class WatchdogShared {
 
 /// Non-owning monitoring interface implemented by `UiWatchdog` for drivers and QA harnesses.
 public interface IUiWatchdog {
+	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
+	@realtime bool isMeasuring { get; }
+
 	/// Total number of distinct stall events detected so far.
 	@realtime @range(min = 0) i64 stallCount { get; }
 
@@ -457,6 +470,9 @@ public class UiWatchdog implements IUiWatchdog {
 		return v >= 1 ? v : 1;
 	} }
 
+	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
+	@inline @realtime public bool isMeasuring { get => self.shared.clockRuns.get(MemoryOrder.Acquire) != 0; }
+
 	/// Total number of distinct stall events detected so far.
 	@inline @realtime @range(min = 0) public i64 stallCount { get {
 		i64 v = self.shared.stallCount.get(MemoryOrder.Acquire);
@@ -478,6 +494,15 @@ public class UiWatchdog implements IUiWatchdog {
 				break;
 			}
 		}
+		// The heartbeat that ends a stall knows its whole length, which the background thread can only sample.
+		i64 last = self.shared.heartbeatNs.get(MemoryOrder.Acquire);
+		i64 gap = last >= 0 && monotonicNowNs > last ? monotonicNowNs - last : 0;
+		if (baseSeq > 0 && gap >= self.shared.thresholdNs && self.shared.armed.get(MemoryOrder.Acquire) != 0) {
+			self.shared.recordStall(baseSeq, monotonicNowNs, gap, self.shared.currentFrame.get(MemoryOrder.Acquire), self.shared.currentPhase.get(MemoryOrder.Acquire), self.shared.currentIp.get(MemoryOrder.Acquire));
+		}
+		if (monotonicNowNs > 0) {
+			self.shared.clockRuns.set(1, MemoryOrder.Release);
+		}
 		self.shared.currentFrame.set(frameIndex, MemoryOrder.Release);
 		self.shared.currentPhase.set(i32(phase), MemoryOrder.Release);
 		self.shared.currentIp.set(instructionAddress, MemoryOrder.Release);
@@ -488,7 +513,8 @@ public class UiWatchdog implements IUiWatchdog {
 		self.shared.armed.set(1, MemoryOrder.Release);
 	}
 
-	/// Records an atomic UI frame heartbeat with zero locks and zero allocations (`@realtime @send`, multi-writer safe).
+	/// Records a UI frame heartbeat at `monotonicNowNs` without allocating (`@realtime @send`, multi-writer safe).
+	/// It takes the stall ring's spin lock only when it ends a stall.
 	@realtime @send public void beatAt(i64 monotonicNowNs, i64 frameIndex = 0, QaPhase phase = QaPhase.Present, u64 instructionAddress = 0) {
 		self.writeHeartbeat(monotonicNowNs, false, 0, frameIndex, phase, instructionAddress);
 	}
@@ -567,8 +593,8 @@ public class UiWatchdog implements IUiWatchdog {
 			arr.push(ev.toJSONValue());
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["stall_count"] = JSONValue.Int(self.stallCount);
-		obj["max_stall_ns"] = JSONValue.Int(self.maxStallNanos);
+		obj["stall_count"] = Measure.json(self.isMeasuring ? self.stallCount : null);
+		obj["max_stall_ns"] = Measure.json(self.isMeasuring ? self.maxStallNanos : null);
 		obj["threshold_ns"] = JSONValue.Int(self.shared.thresholdNs);
 		obj["events"] = JSONValue.Array(arr);
 		return JSONValue.Object(obj);
