@@ -17,7 +17,7 @@ struct ListenerEntry {
 	}
 }
 
-class CellBox<T> {
+struct CellBox<T> {
 	public T value;
 
 	public CellBox(T value) {
@@ -568,13 +568,7 @@ public class ComputedCell<T> {
 		self.graph.beginEvaluate(self.nodeId);
 		bool ok = false;
 		try {
-			T next = self.compute();
-			CellBox<T>? box = self.cached;
-			if (box != null) {
-				box.value = next;
-			} else {
-				self.cached = CellBox<T>(next);
-			}
+			self.cached = CellBox<T>(self.compute());
 			ok = true;
 		} finally {
 			self.graph.endEvaluate(self.nodeId, ok);
