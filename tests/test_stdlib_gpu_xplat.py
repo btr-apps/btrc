@@ -413,6 +413,117 @@ void main() {
 """
 
 
+# What 20 frames allocate once every ring has been filled. `readings` counts how often a frame reads the clock.
+FRAME_COUNT_SRC = """
+void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, i64 target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+\tenc.reset();
+\tenc.beginComputePass();
+\tenc.setComputePipeline(mix.id);
+\tenc.setPushConstants(2, SHADER_STAGE_COMPUTE, word);
+\tfor (i32 round = 0; round < 3; round += 1) {
+\t\tenc.bindBuffer(0, round == 1 ? b.id : a.id);
+\t\tenc.bindBuffer(1, round == 1 ? a.id : b.id);
+\t\tenc.dispatch(2);
+\t}
+\tenc.endComputePass();
+\tif (draw != null && depth != null) {
+\t\tenc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, depth.id);
+\t\tenc.setRenderPipeline(draw.id);
+\t\tenc.setViewport(0.0, 0.0, 64.0, 48.0);
+\t\tenc.setScissor(0, 0, 64, 48);
+\t\tfor (i32 t = 0; t < 2; t += 1) {
+\t\t\tenc.bindBuffer(0, a.id, i64(t) * 48);
+\t\t\tenc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
+\t\t\tenc.draw(3);
+\t\t}
+\t\tenc.endRenderPass();
+\t}
+\tenc.copyBufferToBuffer(b.id, 0, a.id, 2048, 64);
+\tenc.finishInto(cmd);
+}
+
+/// Uploads, computes, draws if there are shaders for it, copies, and presents if there is a `chain`.
+i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, GpuTexture? depth, IGpuSwapchain? chain, i64 readings) {
+\tGpuComputePipeline mix = dev.createComputePipelineFromShader(compute, "count"); try {
+\tGpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
+\tGpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+\t\tMemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
+\t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
+\t\tMemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
+\t\tGpuCommandEncoder enc = dev.createCommandEncoder("frame");
+\t\tGpuCommandBuffer cmd = GpuCommandBuffer.empty("frame");
+\t\tClock.monotonicNanos();
+\t\ti64 before = Runtime.allocationCount();
+\t\tClock.monotonicNanos();
+\t\ti64 clock = Runtime.allocationCount() - before;
+\t\tfor (i32 f = 0; f < 40; f += 1) {
+\t\t\tif (f == 20) {
+\t\t\t\tbefore = Runtime.allocationCount();
+\t\t\t}
+\t\t\tSwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
+\t\t\ta.writeBytes(0, bytes);
+\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? 0 : frame.textureId, word, tint);
+\t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
+\t\t\t// The first frames overlap on the GPU and fill the rings. The others end within their frame.
+\t\t\tdev.queue.waitFor(f < 20 ? ticket - 2 : ticket);
+\t\t}
+\t\treturn Runtime.allocationCount() - before - 20 * readings * clock;
+\t} finally { b.close(); } } finally { a.close(); } } finally { mix.close(); }
+}
+
+i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
+\tGpuRenderPipeline draw = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("count", vert, frag, [], [], [ColorTargetState(GpuFormat.BGRA8Unorm)], DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true))); try {
+\tGpuTexture depth = dev.createTexture(64, 48, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
+\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48, 60.0)); try {
+\t\treturn countFrames(dev, compute, draw, depth, chain, readings);
+\t} finally { chain.close(); } } finally { depth.close(); } } finally { draw.close(); }
+}
+"""
+
+ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.System.Clock;
+""" + FRAME_COUNT_SRC + """
+i64 onSoftware() {
+\tSoftwareGpuBackend sw = SoftwareGpuBackend();
+\tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16); });
+\tsw.registerPixelShader("frag", (SoftwareFragmentInput inp) => { inp.emit(inp.readBufferF32x4(0, 0)); });
+\tsw.registerComputeShader("mix", (SoftwareComputeContext c) => { c.writeBufferU32(1, i64(c.globalIdX) * 4, c.readBufferU32(0, i64(c.globalIdX) * 4) * 3 + c.readBufferU32(2, 0)); });
+\tGpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits())); try {
+\t\treturn countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel), 3);
+\t} finally { dev.close(); }
+}
+
+i64 onMetal() {
+\tstring msl = "#include <metal_stdlib>\\nusing namespace metal;\\nvertex float4 vert(uint id [[vertex_id]], device const float4 *v [[buffer(0)]]) { return v[id]; }\\nfragment float4 frag(constant float4 &t [[buffer(0)]]) { return t; }\\nkernel void mix_(device const uint *a [[buffer(0)]], device uint *b [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) { b[i] = a[i] * 3 + n; }\\n";
+\tGpuDevice dev = GpuDevice.createNative(); try {
+\t\treturn countDrawnFrames(dev, ShaderModule.fromMsl("mix_", GpuShaderStage.Compute, msl, 64), ShaderModule.fromMsl("vert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("frag", GpuShaderStage.Pixel, msl), 3);
+\t} finally { dev.close(); }
+}
+
+void main() {
+\tConsole.print(f"software {onSoftware()}");
+\tif (GpuDevice.isBackendAvailable(GpuDevice.nativeBackendKind())) {
+\t\tConsole.print(f"metal {onMetal()}");
+\t}
+}
+"""
+
+# What Metal returns new to a frame, each in an object of its own.
+METAL_FRAME_OBJECTS = (
+    "autorelease pool of the acquire", "autorelease pool of the submission", "drawable", "texture of the drawable",
+    "command buffer", "compute encoder", "render encoder", "blit encoder",
+)
+
+
 class GpuXplatTests(unittest.TestCase):
     def test_frames_are_timed_by_the_exact_rate_of_the_display(self):
         self.assertEqual(run_gpu_app("FrameTimingApp", FRAME_TIMING_SRC), [
@@ -543,6 +654,28 @@ class GpuXplatTests(unittest.TestCase):
                 self.assertNotIn("snprintf", text, f"{path.name} must not use snprintf")
                 self.assertNotIn("sscanf", text, f"{path.name} must not use sscanf")
                 self.assertIsNone(re.search(r"^\s*default\s*:", text, re.MULTILINE), f"{path.name} has closed-enum default:")
+
+
+class GpuFrameAllocationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
+        lines = run_gpu_app("AllocationsApp", ALLOCATIONS_SRC, None if native else "web")
+        cls.counts = {name: int(count) for name, count in map(str.split, lines)}
+
+    @unittest.expectedFailure  # each push constant is an object
+    def test_a_software_frame_allocates_nothing(self):
+        self.assertEqual(self.counts["software"], 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs a Metal device")
+    @unittest.expectedFailure  # each push constant and each repeated question to Metal is an object
+    def test_a_metal_frame_allocates_only_what_metal_returns(self):
+        self.assertEqual(self.counts["metal"], 20 * len(METAL_FRAME_OBJECTS))
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs a Metal device")
+    @unittest.expectedFailure  # A handle that C returns is an object, not a value: METAL_FRAME_OBJECTS names all 8.
+    def test_a_metal_frame_allocates_nothing(self):
+        self.assertEqual(self.counts["metal"], 0)
 
 
 if __name__ == "__main__":
