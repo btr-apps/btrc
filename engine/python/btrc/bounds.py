@@ -164,6 +164,7 @@ def check(checker, declaration: Core) -> None:
     res_rng = checker.table.own.get("result_range")
     break_envs: list[list[Env] | None] = []
     walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
+    ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
     def walk_operands(values: list, cur: Env) -> None:
@@ -240,7 +241,7 @@ def check(checker, declaration: Core) -> None:
         if isinstance(code, list):
             for item in code:
                 cur = walk_code(item, cur, ret_min)
-                if ends_objects(checker.types, item):  # what the statement ends goes now
+                if ends_objects(checker.types, item, ended):  # what the statement ends goes now
                     forget(cur, None)
             code[:] = [each for item in code for each in instead.get(id(item), [item])]
             return cur
