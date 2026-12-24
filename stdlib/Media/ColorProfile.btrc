@@ -41,9 +41,14 @@ f32x3 iccWhite() {
 	return f32x3(0.9642, 1.0, 0.8249);
 }
 
+/// Daylight (D65), the white that the color spaces convert through.
+f32x3 daylight() {
+	return xyzOfChromaticity(0.3127, 0.3290);
+}
+
 /// The way from XYZ for the white of profiles to XYZ for daylight, as the color spaces have it.
 f32x3x3 iccToDaylight() {
-	return Color.bradfordAdapt(iccWhite(), xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7)));
+	return Color.bradfordAdapt(iccWhite(), daylight());
 }
 
 /// The XYZ of a chromaticity `(x, y)` at luminance 1.
@@ -322,8 +327,7 @@ public class ColorProfile {
 			return ColorProfile.unusable("the file's chromaticities aren't three different colors", name, MemoryRange.allocate<u8>(0));
 		}
 		f32x3x3 toWhite = f32x3x3(r * (dot(white, cross(g, b)) / det), g * (dot(white, cross(b, r)) / det), b * (dot(white, cross(r, g)) / det));
-		f32x3 daylight = xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7));
-		return ColorProfile.matched(name, curve, curve, curve, Color.bradfordAdapt(white, daylight) * toWhite, MemoryRange.allocate<u8>(0), false);
+		return ColorProfile.matched(name, curve, curve, curve, Color.bradfordAdapt(white, daylight()) * toWhite, MemoryRange.allocate<u8>(0), false);
 	}
 
 	/// The profile of a pair of code points for primaries and transfer (ITU-T H.273), as PNG and ICC carry them, or `null` for others.
@@ -487,8 +491,7 @@ public class ColorProfile {
 		out.add(ICC_TAG_DESC, IccWriter.text(self.nameText));
 		out.add(ICC_TAG_COPYRIGHT, IccWriter.text("CC0"));
 		out.add(ICC_TAG_WHITE, IccWriter.xyz(iccWhite()));
-		f32x3 daylight = xyzOfChromaticity(colorSpaceChromaticity(ColorSpace.SRGB, 6), colorSpaceChromaticity(ColorSpace.SRGB, 7));
-		f32x3x3 toIcc = Color.bradfordAdapt(daylight, iccWhite());
+		f32x3x3 toIcc = Color.bradfordAdapt(daylight(), iccWhite());
 		out.add(ICC_TAG_ADAPTATION, IccWriter.numbers(toIcc));
 		if (gray) {
 			out.add(ICC_TAG_GRAY_CURVE, self.green.encode());

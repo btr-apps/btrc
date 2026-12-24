@@ -1,11 +1,6 @@
 # Library.Media declarative tables and subtraction-safe binary image header codecs.
 
 [[generate]]
-module = "Library.Media.ColorTables"
-schema = ["tables/color_spaces.btrd"]
-template = "tables/color_spaces_emit.btrd"
-
-[[generate]]
 module = "Library.Media.ExifTables"
 schema = ["tables/exif_tags.btrd"]
 template = "tables/exif_tags_emit.btrd"

@@ -16,12 +16,12 @@ public class Color {
 
 	/// Linear `cs` -> `XYZ_D65` `f32x3x3` matrix from `ColorTables`.
 	@realtime public static f32x3x3 matrixToXyzD65(ColorSpace cs) {
-		return Color.matrixFromRows(f32x3(f32(colorSpaceToXyzD65(cs, 0)), f32(colorSpaceToXyzD65(cs, 1)), f32(colorSpaceToXyzD65(cs, 2))), f32x3(f32(colorSpaceToXyzD65(cs, 3)), f32(colorSpaceToXyzD65(cs, 4)), f32(colorSpaceToXyzD65(cs, 5))), f32x3(f32(colorSpaceToXyzD65(cs, 6)), f32(colorSpaceToXyzD65(cs, 7)), f32(colorSpaceToXyzD65(cs, 8))));
+		return gamutToXyz(colorSpaceGamut(cs));
 	}
 
 	/// `XYZ_D65` -> linear `cs` `f32x3x3` matrix from `ColorTables`.
 	@realtime public static f32x3x3 matrixFromXyzD65(ColorSpace cs) {
-		return Color.matrixFromRows(f32x3(f32(colorSpaceFromXyzD65(cs, 0)), f32(colorSpaceFromXyzD65(cs, 1)), f32(colorSpaceFromXyzD65(cs, 2))), f32x3(f32(colorSpaceFromXyzD65(cs, 3)), f32(colorSpaceFromXyzD65(cs, 4)), f32(colorSpaceFromXyzD65(cs, 5))), f32x3(f32(colorSpaceFromXyzD65(cs, 6)), f32(colorSpaceFromXyzD65(cs, 7)), f32(colorSpaceFromXyzD65(cs, 8))));
+		return gamutFromXyz(colorSpaceGamut(cs));
 	}
 
 	/// Direct linear gamut conversion `f32x3x3` matrix from `src` to `dst` via `XYZ_D65`.
@@ -41,8 +41,8 @@ public class Color {
 		if (!Color.isFiniteVec3(srcWhiteXyz) || !Color.isFiniteVec3(dstWhiteXyz)) {
 			throw InvalidArgumentError("bradfordAdapt requires finite white-point XYZ coordinates");
 		}
-		f32x3x3 fwd = Color.matrixFromRows(f32x3(f32(bradfordForward(0)), f32(bradfordForward(1)), f32(bradfordForward(2))), f32x3(f32(bradfordForward(3)), f32(bradfordForward(4)), f32(bradfordForward(5))), f32x3(f32(bradfordForward(6)), f32(bradfordForward(7)), f32(bradfordForward(8))));
-		f32x3x3 inv = Color.matrixFromRows(f32x3(f32(bradfordInverse(0)), f32(bradfordInverse(1)), f32(bradfordInverse(2))), f32x3(f32(bradfordInverse(3)), f32(bradfordInverse(4)), f32(bradfordInverse(5))), f32x3(f32(bradfordInverse(6)), f32(bradfordInverse(7)), f32(bradfordInverse(8))));
+		f32x3x3 fwd = Color.matrixFromRows(f32x3(0.8951, 0.2664, -0.1614), f32x3(-0.7502, 1.7135, 0.0367), f32x3(0.0389, -0.0685, 1.0296));
+		f32x3x3 inv = Color.matrixFromRows(f32x3(0.9869929055, -0.1470542564, 0.1599626517), f32x3(0.4323052697, 0.5183602715, 0.0492912282), f32x3(-0.0085286646, 0.0400428217, 0.9684866958));
 		f32x3 cs = fwd * srcWhiteXyz;
 		f32x3 cd = fwd * dstWhiteXyz;
 		if (Math.absFloat(f64(cs.x)) < 1e-12 || Math.absFloat(f64(cs.y)) < 1e-12 || Math.absFloat(f64(cs.z)) < 1e-12) {

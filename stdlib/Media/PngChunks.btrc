@@ -127,9 +127,7 @@ class PngColor {
 		ToneCurve curve = self.gamma > 0.0 || srgb == null ? ToneCurve.formula(1.0 / self.gamma) : srgb;
 		Vector<f64> points = self.chromaticities;
 		if (points.isEmpty) {
-			for (i64 i = 0; i < 8; i += 1) {
-				points.push(colorSpaceChromaticity(ColorSpace.SRGB, i));
-			}
+			points = srgbChromaticities();
 		}
 		return ColorProfile.fromChromaticities("PNG gamma and chromaticities", points, curve);
 	}
