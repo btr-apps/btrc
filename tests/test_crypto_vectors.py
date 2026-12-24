@@ -1,4 +1,4 @@
-"""Published vectors for `Library.Crypto`, the rule that secrets decide no branch, and SecureChannel's replay rule.
+"""Published vectors for `Library.Crypto`, the rule that secrets decide no branch, and SecureChannel's handshake.
 
 Every vector is written out here with its source. From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_vectors
@@ -427,42 +427,247 @@ void main() {{
                          + [f"true {tag} {msg}" for msg, _, tag, _ in SECRETSTREAM_LIBSODIUM])
 
 
-class TestSecureChannel(_SharedStoreTestCase):
-    # Today: the keys come from the shared secret alone, so what one responder read, a second one reads again.
-    @unittest.expectedFailure
-    def test_recorded_session_does_not_open_again(self):
-        lines = self._run(CRYPTO, """import Library.Crypto.{Channel, Errors};
+# What the SecureChannel tests share: two sides, the messages between them, and what one side says about a frame.
+CHANNEL_HELPERS = """import Library.Core.Bytes.Hex;
+import Library.Crypto.{Channel, Ed25519, Errors, Keys};
 
-string read(MemoryRange<u8> secret, MemoryRange<u8> header, MemoryRange<u8> frame) {
-	SecureChannel responder = SecureChannel.createResponder(secret);
-	try {
-		responder.acceptPeerHeader(header);
-		switch (responder.receive(frame)) {
-			case ChannelReceive.Message(p): return string.fromBytes(p, p.length);
-			default: return "not a message";
+/// Both sides of one handshake and every message they sent, the first of them the initiator's.
+class Session {
+	Ed25519SigningKey alice = Ed25519SigningKey.generate();
+	Ed25519SigningKey bob = Ed25519SigningKey.generate();
+	Vector<MemoryRange<u8>> wire = Vector<MemoryRange<u8>>();
+
+	/// Runs the handshake. Message `changed` arrives with the top bit of byte `at` flipped.
+	void run(ChannelHandshake a, ChannelHandshake b, i64 changed = -1, i64 at = 0) {
+		MemoryRange<u8> message = a.start();
+		for (i64 i = 0; i < 4; i += 1) {
+			if (i == changed) {
+				message[at] = message[at] ^ 0x80;
+			}
+			self.wire.push(message);
+			message = i % 2 == 0 ? b.receive(message) : a.receive(message);
 		}
-	} catch (CryptoError e) {
-		return "refused";
-	} finally {
-		responder.close();
 	}
 }
 
-void main() {
-	MemoryRange<u8> secret = MemoryRange.allocate<u8>(32);
-	secret[0] = 7;
-	SecureChannel initiator = SecureChannel.createInitiator(secret);
-	try {
-		MemoryRange<u8> header = initiator.outboundHeader();
-		MemoryRange<u8> frame = initiator.send("pay 10".toBytes());
-		Console.print(read(secret, header, frame));
-		Console.print(read(secret, header, frame));
-	} finally {
-		initiator.close();
+/// One side after its handshake. It closes the channel when it goes.
+class End {
+	SecureChannel channel;
+
+	End(ChannelHandshake done) {
+		self.channel = done.finish();
+	}
+
+	~End() {
+		self.channel.close();
 	}
 }
+
+string say(SecureChannel channel, MemoryRange<u8> frame) {
+	try {
+		switch (channel.receive(frame)) {
+			case ChannelReceive.Message(p): return string.fromBytes(p, p.length);
+			case ChannelReceive.Rekeyed: return "rekeyed";
+			case ChannelReceive.Closed: return "closed";
+		}
+	} catch (AuthenticationError e) {
+		return "refused";
+	} catch (StateError e) {
+		return "over";
+	}
+}
+"""
+
+
+class TestSecureChannel(_SharedStoreTestCase):
+    def channel(self, main: str) -> list[str]:
+        return self._run(CRYPTO, CHANNEL_HELPERS + "\nvoid main() {\n" + main + "}\n")
+
+    def test_recorded_session_does_not_open_again(self) -> None:
+        self.assertEqual(self.channel("""	Session s = Session();
+	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	s.run(a, b);
+	End from = End(a);
+	MemoryRange<u8> frame = from.channel.send("pay 10".toBytes());
+	End to = End(b);
+	Console.print(say(to.channel, frame));
+	Console.print(say(to.channel, frame));
+	ChannelHandshake again = ChannelHandshake.responder(s.bob);
+	again.receive(s.wire[0]);
+	try {
+		again.receive(s.wire[2]);
+		Console.print("opened again");
+	} catch (AuthenticationError e) {
+		Console.print("responder refused");
+	}
+	ChannelHandshake caller = ChannelHandshake.initiator(s.alice);
+	caller.start();
+	caller.receive(s.wire[1]);
+	try {
+		caller.receive(s.wire[3]);
+		Console.print("opened again");
+	} catch (AuthenticationError e) {
+		Console.print("initiator refused");
+	}
+"""), ["pay 10", "refused", "responder refused", "initiator refused"])
+
+    def test_both_sides_know_each_other_and_share_a_pairing_code(self) -> None:
+        lines = self.channel("""	Session s = Session();
+	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	s.run(a, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	Console.print(atAlice.channel.peer == s.bob.publicKey() && atBob.channel.peer == s.alice.publicKey());
+	Console.print(atAlice.channel.pairingCode);
+	Console.print(atBob.channel.pairingCode);
+	for message in s.wire {
+		Console.print(Hex.encode(message));
+	}
+	Console.print(s.alice.publicKey().toHex());
+	Console.print(s.bob.publicKey().toHex());
 """)
-        self.assertEqual(lines, ["pay 10", "refused"])
+        self.assertEqual(lines[0], "true")
+        first, second, third, fourth, alice, bob = (bytes.fromhex(line) for line in lines[3:])
+        # The parts of the protocol that a reader of the wire can compute, as the module's comment states them.
+        self.assertEqual([len(first), len(second), len(third), len(fourth)], [40, 32, 145, 113])
+        self.assertEqual(first, b"BTRCSC02" + hashlib.sha256(b"BTRCSC02 commitment" + third[:32]).digest())
+        digest = hashlib.sha256(b"BTRCSC02 pairing" + third[:32] + second).digest()
+        code = f"{int.from_bytes(digest[:8], 'big') % 1000000:06d}"
+        self.assertEqual(lines[1:3], [code, code])
+        for identity in (alice, bob):
+            self.assertNotIn(identity, first + second + third + fourth)
+
+    def test_someone_in_the_middle_shows_other_names_and_codes(self) -> None:
+        self.assertEqual(self.channel("""	Session left = Session();
+	Session right = Session();
+	Ed25519SigningKey mallory = Ed25519SigningKey.generate();
+	ChannelHandshake a = ChannelHandshake.initiator(left.alice);
+	ChannelHandshake toAlice = ChannelHandshake.responder(mallory);
+	ChannelHandshake toBob = ChannelHandshake.initiator(mallory);
+	ChannelHandshake b = ChannelHandshake.responder(right.bob);
+	left.run(a, toAlice);
+	right.run(toBob, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	Console.print(atAlice.channel.peer == right.bob.publicKey() || atBob.channel.peer == left.alice.publicKey());
+	Console.print(atAlice.channel.peer == mallory.publicKey() && atBob.channel.peer == mallory.publicKey());
+	Console.print(atAlice.channel.pairingCode != atBob.channel.pairingCode);
+"""), ["false", "true", "true"])
+
+    def test_every_changed_byte_of_the_handshake_is_refused(self) -> None:
+        # The top bit of the last byte of an X25519 key doesn't change the shared secret, so only the transcript catches it.
+        self.assertEqual(self.channel("""	Vector<i64> lengths = [40, 32, 145, 113];
+	i64 refused = 0;
+	for (i64 m = 0; m < 4; m += 1) {
+		for (i64 at = 0; at < lengths[m]; at += 1) {
+			Session s = Session();
+			try {
+				s.run(ChannelHandshake.initiator(s.alice), ChannelHandshake.responder(s.bob), m, at);
+				Console.print(f"message {m} opens with byte {at} changed");
+			} catch (AuthenticationError e) {
+				refused += 1;
+			}
+		}
+	}
+	Console.print(refused);
+"""), ["330"])
+
+    def test_unusable_messages_end_the_handshake(self) -> None:
+        self.assertEqual(self.channel("""	Session s = Session();
+	Vector<MemoryRange<u8>> bad = [MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(31), MemoryRange.allocate<u8>(33), MemoryRange.allocate<u8>(0)];
+	for message in bad {
+		ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+		a.start();
+		try {
+			a.receive(message);
+			Console.print("took a bad message");
+		} catch (AuthenticationError e) {
+			Console.print(f"refused {a.nextLength} {a.isDone}");
+		}
+		try {
+			a.receive(ChannelHandshake.responder(s.bob).receive(ChannelHandshake.initiator(s.alice).start()));
+			Console.print("went on after a failure");
+		} catch (StateError e) {}
+		try {
+			a.finish().close();
+			Console.print("made a channel after a failure");
+		} catch (StateError e) {}
+	}
+	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	try {
+		b.start();
+		Console.print("the responder started");
+	} catch (StateError e) {}
+	ChannelHandshake twice = ChannelHandshake.initiator(s.alice);
+	s.run(twice, b);
+	try {
+		twice.start();
+		Console.print("started twice");
+	} catch (StateError e) {}
+	twice.finish().close();
+	try {
+		twice.finish().close();
+		Console.print("made two channels");
+	} catch (StateError e) {
+		Console.print("once");
+	}
+"""), ["refused 0 false"] * 4 + ["once"])
+
+    def test_a_peer_outside_the_trusted_keys_is_refused(self) -> None:
+        self.assertEqual(self.channel("""	Session s = Session();
+	TrustedKeys alice = TrustedKeys();
+	alice.add("alice", s.alice.publicKey());
+	TrustedKeys bob = TrustedKeys();
+	bob.add("bob", s.bob.publicKey());
+	s.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(s.bob, alice));
+	Console.print(s.wire.length);
+	Session wrongCaller = Session();
+	try {
+		wrongCaller.run(ChannelHandshake.initiator(wrongCaller.alice), ChannelHandshake.responder(s.bob, alice));
+		Console.print("took a stranger");
+	} catch (AuthenticationError e) {
+		Console.print(wrongCaller.wire.length);
+	}
+	Session wrongAnswer = Session();
+	try {
+		wrongAnswer.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(wrongAnswer.bob));
+		Console.print("took a stranger");
+	} catch (AuthenticationError e) {
+		Console.print(wrongAnswer.wire.length);
+	}
+"""), ["4", "3", "4"])
+
+    def test_frames_open_once_in_order_until_the_last(self) -> None:
+        self.assertEqual(self.channel("""	for (i64 fault = 0; fault < 4; fault += 1) {
+		Session s = Session();
+		ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+		ChannelHandshake b = ChannelHandshake.responder(s.bob);
+		s.run(a, b);
+		End from = End(a);
+		End to = End(b);
+		Vector<MemoryRange<u8>> frames = [from.channel.send("one".toBytes()), from.channel.sendRekey(), from.channel.send("two".toBytes()), from.channel.sendClose()];
+		if (fault == 1) {
+			frames = [frames[0], frames[0], frames[1]];
+		} else if (fault == 2) {
+			frames = [frames[1], frames[0]];
+		} else if (fault == 3) {
+			frames = [to.channel.send("mine".toBytes()), frames[0]];
+		} else {
+			frames.push(frames[3]);
+		}
+		Vector<string> said = Vector<string>();
+		for frame in frames {
+			said.push(say(to.channel, frame));
+		}
+		try {
+			from.channel.send("more".toBytes());
+			said.push("sent after the last frame");
+		} catch (StateError e) {}
+		Console.print(f"{string.join(said, " ")} {to.channel.isClosed}");
+	}
+"""), ["one rekeyed two closed over false", "one refused over true", "refused over true", "refused over true"])
 
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.

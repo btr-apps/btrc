@@ -427,7 +427,10 @@ void main() {{
 	MemoryRange<u8> dhdr = MemoryRange.allocate<u8>(24);
 	box.p = SecretStreamPush.initWithHeader(sharedAB, dhdr);
 	box.q = SecretStreamPull.init(sharedAB, dhdr);
-	box.c = SecureChannel.createInitiator(sharedAB);
+	ChannelHandshake boxA = ChannelHandshake.initiator(Ed25519SigningKey.generate());
+	ChannelHandshake boxB = ChannelHandshake.responder(Ed25519SigningKey.generate());
+	boxA.receive(boxB.receive(boxA.receive(boxB.receive(boxA.start()))));
+	box.c = boxA.finish();
 	box.closeAll();
 	box.closeAll();
 	SecretStreamPush? bp = box.p;
@@ -522,12 +525,13 @@ void main() {{
 	MemoryRange<u8> ks = sk.sign("artifact".toBytes());
 	Console.print(biOpsOk && ringOk ? (ring.verifyAny("artifact".toBytes(), ks) || "none") : "fail");
 
-	SecureChannel chA = SecureChannel.createInitiator(sharedAB);
+	ChannelHandshake hsA = ChannelHandshake.initiator(sk);
+	ChannelHandshake hsB = ChannelHandshake.responder(Ed25519SigningKey.generate());
+	hsA.receive(hsB.receive(hsA.receive(hsB.receive(hsA.start()))));
+	SecureChannel chA = hsA.finish();
 	try {{
-		SecureChannel chB = SecureChannel.createResponder(sharedAB);
+		SecureChannel chB = hsB.finish();
 		try {{
-			chA.acceptPeerHeader(chB.outboundHeader());
-			chB.acceptPeerHeader(chA.outboundHeader());
 			Vector<MemoryRange<u8>> frames = [chA.send("hello".toBytes()), chA.sendRekey(), chA.send("after-rekey".toBytes()), chA.sendClose()];
 			Vector<string> parts = Vector<string>();
 			for fr in frames {{
@@ -559,7 +563,7 @@ void main() {{
 
     def test_closes_and_encapsulation_enforcement(self):
         for deps, code, err in [
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.Channel;\nvoid main() { SecureChannel c = SecureChannel.createInitiator(MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n", "E0141"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Channel, Keys};\nvoid main() { SecureChannel c = ChannelHandshake.initiator(Ed25519SigningKey.generate()).finish(); Console.print(c.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPush s = SecretStreamPush.init(MemoryRange.allocate<u8>(32)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPull s = SecretStreamPull.init(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(24)); Console.print(s.isClosed); }\n", "E0141"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),

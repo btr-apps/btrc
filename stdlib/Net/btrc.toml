@@ -95,6 +95,7 @@ template = "tables/net_os_windows.btrd"
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
+	"ChannelStream.btrc",
 	"SocketDeadline.btrc",
 	"Tcp.btrc",
 	"Udp.btrc",

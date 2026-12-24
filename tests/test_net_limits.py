@@ -1,4 +1,4 @@
-"""The limits that `Library.Net` promises: one deadline for a whole write, over TCP and over TLS.
+"""The limits that `Library.Net` promises: one deadline for a whole write, over TCP and over TLS, and for a channel's handshake.
 
 The peers are plain Python sockets on the loopback interface. From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_net_limits
@@ -145,6 +145,157 @@ class TestWriteDeadline(unittest.TestCase):
     def test_tls_write_to_a_slow_peer_has_one_deadline(self) -> None:
         with peer(self.tls(reads_slowly)) as port:
             self.assertEqual(self.client("TlsSlowPeer", TLS, port), ["timed out in time", "refused"])
+
+
+CHANNEL = """import Library.Crypto.{Errors, Keys};
+import Library.Net.{ChannelStream, IpAddr, Socket, Tcp};
+import Library.System.{Clock, Error};
+
+Ed25519SigningKey identity(u8 number) {
+	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
+	seed.fill(number);
+	return Ed25519SigningKey.fromSeed(seed);
+}
+
+/// Says every message that arrives, a long one by its length, and how the channel ended.
+void listen(ChannelStream channel) {
+	try {
+		while (true) {
+			MemoryRange<u8>? message = channel.receive();
+			if (message == null) {
+				Console.print("end");
+				return;
+			}
+			Console.print(message.length > 100 ? f"{message.length} bytes" : string.fromBytes(message, message.length));
+		}
+	} catch (AuthenticationError e) {
+		Console.print(f"refused {channel.isClosed}");
+	} catch (SystemError e) {
+		Console.print(f"{e.kind == SystemErrorKind.BrokenPipe ? "cut off" : e.message()} {channel.isClosed}");
+	}
+}
+
+void main() {
+	bool calls = Runtime.arg(1) == "client";
+	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
+	Ed25519SigningKey own = identity(calls ? 1 : 2);
+	i64 start = Clock.monotonicNanos();
+	try {
+		TcpStream tcp = TcpStream.connect(peer, 5000);
+		tcp.setReadTimeout(10000);
+		ChannelStream channel = calls ? ChannelStream.client(tcp, own, null, 500) : ChannelStream.server(tcp, own, null, 5000);
+		try {
+			Console.print(channel.pairingCode);
+			Console.print(channel.peer == identity(calls ? 2 : 1).publicKey());
+			if (calls) {
+				channel.send("hello".toBytes());
+				channel.rekey();
+				channel.send(MemoryRange.allocate<u8>(1048576));
+				channel.send(MemoryRange.allocate<u8>(0));
+			} else {
+				listen(channel);
+			}
+		} finally {
+			channel.close();
+		}
+	} catch (SystemError e) {
+		i64 tookMs = (Clock.monotonicNanos() - start) / 1000000;
+		Console.print(f"{e.kind == SystemErrorKind.TimedOut ? "timed out" : e.message()} {tookMs >= 450 && tookMs < 3000 ? "in time" : f"after {tookMs} ms"}");
+	}
+}
+"""
+# What the client has sent when its handshake is done: the commitment, then its key and its proof.
+CLIENT_HANDSHAKE_BYTES = 40 + 145
+
+
+def drips(conn: socket.socket, done: threading.Event) -> None:
+    """Sends a byte every tenth of a second, so that every single read makes progress and the answer would take three seconds."""
+    while not done.wait(0.1):
+        conn.sendall(b"\0")
+
+
+class TestChannelStream(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        package = Path(cls._tmp.name) / "Talk"
+        package.mkdir()
+        (package / "package.btrd").write_text(
+            "package Talk;\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\ndependency Library.Net;\n")
+        (package / "Main.btrc").write_text(CHANNEL)
+        result = build(package, Path(cls._tmp.name) / "store", jobs=4)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        cls.executable = result.executable
+
+    def talk(self, change: Callable[[bytes], bytes | None] = lambda sent: sent) -> tuple[list[str], list[str], bytes]:
+        """Runs a client and a server with this test as the wire between them, returning what each said and what the client sent.
+
+        `change` gets everything the client has sent so far and returns what the server should have by now, or None to cut the wire.
+        """
+        sent = bytearray()
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            def start(role: str) -> tuple[subprocess.Popen[str], socket.socket]:
+                process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                return process, listener.accept()[0]
+            server, to_server = start("server")
+            client, to_client = start("client")
+
+            def answers() -> None:
+                with contextlib.suppress(OSError):
+                    while data := to_server.recv(65536):
+                        to_client.sendall(data)
+            thread = threading.Thread(target=answers, daemon=True)
+            thread.start()
+            passed = 0
+            with contextlib.suppress(OSError):
+                while data := to_client.recv(65536):
+                    sent += data
+                    wanted = change(bytes(sent))
+                    if wanted is None:
+                        break
+                    to_server.sendall(wanted[passed:])
+                    passed = len(wanted)
+            with contextlib.suppress(OSError):
+                to_server.shutdown(socket.SHUT_WR)
+            said = []
+            for process in (client, server):
+                out, err = process.communicate(timeout=KILL_AFTER)
+                self.assertEqual(process.returncode, 0, err)
+                said.append(out.splitlines())
+            to_client.close()
+            to_server.close()
+            thread.join(1)
+        return said[0], said[1], bytes(sent)
+
+    def test_two_processes_talk_and_know_each_other(self) -> None:
+        client, server, sent = self.talk()
+        self.assertRegex(client[0], r"^[0-9]{6}$")
+        self.assertEqual(client, [server[0], "true"])
+        self.assertEqual(server[1:], ["true", "hello", "1048576 bytes", "", "end"])
+        self.assertNotIn(b"hello", sent)
+
+    def test_a_cut_connection_is_not_a_clean_end(self) -> None:
+        # Four bytes of length and 22 of the frame that says hello get through, then nothing.
+        whole = CLIENT_HANDSHAKE_BYTES + 26
+        _, server, _ = self.talk(lambda sent: None if len(sent) > whole + 100 else sent[:whole])
+        self.assertEqual(server[1:], ["true", "hello", "cut off true"])
+
+    def test_a_changed_frame_or_length_ends_the_channel(self) -> None:
+        for at, value in ((CLIENT_HANDSHAKE_BYTES, 0xFF), (CLIENT_HANDSHAKE_BYTES + 3, 0x10), (CLIENT_HANDSHAKE_BYTES + 10, None)):
+            def change(sent: bytes, at: int = at, value: int | None = value) -> bytes:
+                if len(sent) <= at:
+                    return sent
+                return sent[:at] + bytes([sent[at] ^ 1 if value is None else value]) + sent[at + 1:]
+            with self.subTest(at=at):
+                self.assertEqual(self.talk(change)[1][1:], ["true", "refused true"])
+
+    def test_the_handshake_has_one_deadline(self) -> None:
+        for serve in (never_reads, drips):
+            with self.subTest(serve.__name__), peer(serve) as port:
+                done = subprocess.run([self.executable, "client", str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+                self.assertEqual((done.returncode, done.stdout.splitlines()), (0, ["timed out in time"]), done.stderr)
 
 
 if __name__ == "__main__":

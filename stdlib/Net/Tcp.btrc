@@ -57,12 +57,12 @@ public class TcpStream implements ITransport {
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.
-	public void setReadTimeout(i32 timeoutMs) {
+	@noThrow public void setReadTimeout(i32 timeoutMs) {
 		self.readTimeoutMs = timeoutMs;
 	}
 
 	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (`< 0` for no limit), however slowly the peer reads.
-	public void setWriteTimeout(i32 timeoutMs) {
+	@noThrow public void setWriteTimeout(i32 timeoutMs) {
 		self.writeTimeoutMs = timeoutMs;
 	}
 
@@ -94,6 +94,23 @@ public class TcpStream implements ITransport {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
 			}
 			offset += n;
+		}
+		return out;
+	}
+
+	/// Reads exactly `count` bytes before `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within a time-out for each read.
+	MemoryRange<u8> readExactBefore(i64 count, i64? deadlineNs) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		i64 offset = 0;
+		while (offset < count) {
+			i64 n = self.sock.read(out.slice(offset, count - offset), deadlineNs);
+			if (n == 0) {
+				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
+			}
+			offset += n;
+			if (offset < count) {
+				SocketDeadline.check(deadlineNs, "TcpStream.read");
+			}
 		}
 		return out;
 	}

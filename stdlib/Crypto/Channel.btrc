@@ -1,184 +1,383 @@
-//! Channel: `@closes` authenticated, rekeying bidirectional `SecureChannel` over `SecretStream`.
+//! Channel: an encrypted connection between two Ed25519 identities, each of which has proven to the other who it is.
+//!
+//! `ChannelHandshake` exchanges four messages and gives a `SecureChannel`. `Library.Net.ChannelStream` does both over TCP.
+//!
+//! 1. The initiator sends the protocol's name and a commitment: the SHA-256 of the name and its fresh X25519 key.
+//! 2. The responder sends its fresh X25519 key.
+//! 3. The initiator sends its X25519 key, which must match the commitment, and its proof.
+//! 4. The responder sends its proof.
+//!
+//! The two directions get their keys from HKDF-SHA256 over the X25519 secret, salted with the transcript: the SHA-256 of the name and
+//! both X25519 keys. A proof is the first frame of its direction: an Ed25519 key and its signature of the role, the transcript and that
+//! key, and for the responder also of the initiator's proof. Every session has fresh keys, so a recorded one opens nowhere else.
+//!
+//! The commitment is what makes a pairing code of six digits enough. Someone in the middle has to choose the X25519 keys for both sides
+//! before seeing the ones to match, so one attempt succeeds once in a million times, and trying many in advance doesn't help.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
+import Library.Crypto.KeyPair;
+import Library.Crypto.Keys;
+import Library.Crypto.SHA256;
 import Library.Crypto.SecretStream;
-import Library.Crypto.SystemRandom;
+import Library.Crypto.X25519;
 
-/// Result of receiving and authenticating a frame from a `SecureChannel`.
+const i64 CHANNEL_KEY_BYTES = 32;
+const i64 CHANNEL_SIGNATURE_BYTES = 64;
+const i64 CHANNEL_PROOF_BYTES = CHANNEL_KEY_BYTES + CHANNEL_SIGNATURE_BYTES;
+const i64 CHANNEL_SEALED_PROOF_BYTES = CHANNEL_PROOF_BYTES + SECRETSTREAM_ABYTES;
+const i64 CHANNEL_NAME_BYTES = 8;
+const u64 CHANNEL_PAIRING_CODES = 1000000;
+
+/// What a frame of a `SecureChannel` said: a message, that the peer changed its key, or that nothing follows.
 public enum ChannelReceive { Message(MemoryRange<u8> payload), Rekeyed, Closed }
 
-/// Linear `@closes` authenticated encrypted channel built over directional `SecretStream` instances.
-public class SecureChannel {
-	private MemoryRange<u8> recvKey;
-	private MemoryRange<u8> localHeader;
-	private Atomic<u64> wipeFence;
+/// The messages that make a `SecureChannel`, for any way of carrying bytes. It serves one connection.
+///
+/// The initiator names itself first, to whoever answers; the responder only to a peer that has proven who it is.
+///
+/// The initiator sends what `start` returns. Each side then passes on what it gets, `nextLength` bytes at a time, and sends what
+/// `receive` returns, until `isDone`. Any failure ends the handshake for good.
+public class ChannelHandshake {
+	private bool isInitiator;
+	private Ed25519SigningKey identity;
+	private TrustedKeys? trusted;
+	private KeyPair exchange;
+	private i64 step = 0;
+	private bool failed = false;
+	private MemoryRange<u8> commitment;
+	private MemoryRange<u8> transcript;
+	private MemoryRange<u8> ownProof;
 	private SecretStreamPush? sender = null;
 	private SecretStreamPull? receiver = null;
+	private Ed25519PublicKey? remote = null;
+	private string code = "";
+
+	private ChannelHandshake(bool isInitiator, Ed25519SigningKey identity, TrustedKeys? trusted) {
+		self.isInitiator = isInitiator;
+		self.identity = identity;
+		self.trusted = trusted;
+		self.exchange = X25519.generateKeyPair();
+		self.commitment = MemoryRange.allocate<u8>(0);
+		self.transcript = MemoryRange.allocate<u8>(0);
+		self.ownProof = MemoryRange.allocate<u8>(0);
+	}
+
+	~ChannelHandshake() {
+		self.wipe();
+	}
+
+	/// The side that speaks first, as `identity`. With `trusted`, a peer that isn't in it is refused.
+	public static ChannelHandshake initiator(Ed25519SigningKey identity, TrustedKeys? trusted = null) {
+		return ChannelHandshake(true, identity, trusted);
+	}
+
+	/// The side that answers, as `identity`. With `trusted`, a peer that isn't in it is refused and doesn't learn who `identity` is.
+	public static ChannelHandshake responder(Ed25519SigningKey identity, TrustedKeys? trusted = null) {
+		return ChannelHandshake(false, identity, trusted);
+	}
+
+	@noThrow private void wipe() {
+		self.exchange.wipe();
+		self.sender?.close();
+		self.receiver?.close();
+		self.sender = null;
+		self.receiver = null;
+	}
+
+	/// The protocol's name and version, which every hash and signature starts with.
+	private static MemoryRange<u8> name() {
+		return "BTRCSC02".toBytes();
+	}
+
+	private static MemoryRange<u8> join(Vector<MemoryRange<u8>> parts) {
+		i64 length = 0;
+		for part in parts {
+			length += part.length;
+		}
+		MemoryRange<u8> all = MemoryRange.allocate<u8>(length);
+		i64 at = 0;
+		for part in parts {
+			all.copyRange(at, part, 0, part.length);
+			at += part.length;
+		}
+		return all;
+	}
+
+	/// The initiator's first message.
+	public MemoryRange<u8> start() {
+		if (!self.isInitiator || self.failed || self.step != 0) {
+			throw StateError("only the initiator starts a handshake, and only once");
+		}
+		self.step = 1;
+		return ChannelHandshake.join([ChannelHandshake.name(), ChannelHandshake.commit(self.exchange.publicKey)]);
+	}
+
+	/// The length of the peer's next message, or 0 if none is due.
+	public i64 nextLength { get {
+		if (self.failed) {
+			return 0;
+		}
+		switch (self.step) {
+			case 0:
+				return self.isInitiator ? 0 : CHANNEL_NAME_BYTES + CHANNEL_KEY_BYTES;
+			case 1:
+				return self.isInitiator ? CHANNEL_KEY_BYTES : CHANNEL_KEY_BYTES + CHANNEL_SEALED_PROOF_BYTES;
+			case 2:
+				return self.isInitiator ? CHANNEL_SEALED_PROOF_BYTES : 0;
+			default:
+				return 0;
+		}
+	} }
+
+	/// Whether both sides have proven who they are, after which `finish` gives the channel.
+	public bool isDone { get => !self.failed && self.remote != null; }
+
+	/// Takes the peer's next message and returns the answer to send, which is empty when there is none.
+	///
+	/// Throws `AuthenticationError` for a message that isn't what an honest peer sends, and for a peer that isn't trusted.
+	public MemoryRange<u8> receive(MemoryRange<u8> message) {
+		if (self.nextLength == 0) {
+			throw StateError("the handshake expects no message");
+		}
+		try {
+			if (message.length != self.nextLength) {
+				throw AuthenticationError("a handshake message has the wrong length");
+			}
+			MemoryRange<u8> answer = self.isInitiator ? self.receiveAsInitiator(message) : self.receiveAsResponder(message);
+			self.step += 1;
+			return answer;
+		} catch (InvalidKeyError e) {
+			self.fail();
+			throw AuthenticationError(f"the peer sent an unusable key: {e.message()}");
+		} catch (IError e) {
+			self.fail();
+			throw e;
+		}
+	}
+
+	private void fail() {
+		self.failed = true;
+		self.wipe();
+	}
+
+	private MemoryRange<u8> receiveAsInitiator(MemoryRange<u8> message) {
+		if (self.step == 1) {
+			MemoryRange<u8> own = self.exchange.publicKey;
+			self.agree(own, message, message);
+			self.ownProof = self.prove(MemoryRange.allocate<u8>(0));
+			return ChannelHandshake.join([own, self.seal(self.ownProof)]);
+		}
+		self.check(message, self.ownProof);
+		return MemoryRange.allocate<u8>(0);
+	}
+
+	private MemoryRange<u8> receiveAsResponder(MemoryRange<u8> message) {
+		if (self.step == 0) {
+			if (!ConstantTime.equals(message.slice(0, CHANNEL_NAME_BYTES), ChannelHandshake.name())) {
+				throw AuthenticationError("the peer speaks another protocol");
+			}
+			self.commitment = ChannelHandshake.join([message.slice(CHANNEL_NAME_BYTES, CHANNEL_KEY_BYTES)]);
+			return self.exchange.publicKey;
+		}
+		MemoryRange<u8> remoteKey = message.slice(0, CHANNEL_KEY_BYTES);
+		if (!ConstantTime.equals(ChannelHandshake.commit(remoteKey), self.commitment)) {
+			throw AuthenticationError("the peer sent another key than the one it committed to");
+		}
+		self.agree(remoteKey, self.exchange.publicKey, remoteKey);
+		MemoryRange<u8> proof = self.check(message.slice(CHANNEL_KEY_BYTES, CHANNEL_SEALED_PROOF_BYTES), MemoryRange.allocate<u8>(0));
+		return self.seal(self.prove(proof));
+	}
+
+	private static MemoryRange<u8> commit(MemoryRange<u8> key) {
+		return SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " commitment".toBytes(), key]));
+	}
+
+	/// Derives the transcript, the pairing code and both directions' keys, and forgets the X25519 key.
+	private void agree(MemoryRange<u8> initiatorKey, MemoryRange<u8> responderKey, MemoryRange<u8> remoteKey) {
+		self.transcript = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " transcript".toBytes(), initiatorKey, responderKey]));
+		MemoryRange<u8> digest = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " pairing".toBytes(), initiatorKey, responderKey]));
+		string digits = f"{CodecOps.readU64BE(digest, 0) % CHANNEL_PAIRING_CODES + CHANNEL_PAIRING_CODES}";
+		self.code = digits.slice(1, digits.length);
+		MemoryRange<u8> secret = self.exchange.secretKey;
+		MemoryRange<u8> shared = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> own = shared;
+		MemoryRange<u8> theirs = shared;
+		try {
+			shared = X25519.scalarMult(secret, remoteKey);
+			own = self.directionKey(shared, self.isInitiator);
+			theirs = self.directionKey(shared, !self.isInitiator);
+			self.sender = SecretStreamPush.initWithHeader(own.slice(0, SECRETSTREAM_KEY_BYTES), own.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
+			self.receiver = SecretStreamPull.init(theirs.slice(0, SECRETSTREAM_KEY_BYTES), theirs.slice(SECRETSTREAM_KEY_BYTES, SECRETSTREAM_HEADER_BYTES));
+		} finally {
+			ConstantTime.wipe(secret);
+			ConstantTime.wipe(shared);
+			ConstantTime.wipe(own);
+			ConstantTime.wipe(theirs);
+			self.exchange.wipe();
+		}
+	}
+
+	/// The key and the header of the stream one side sends.
+	private MemoryRange<u8> directionKey(MemoryRange<u8> shared, bool fromInitiator) {
+		MemoryRange<u8> info = ChannelHandshake.join([ChannelHandshake.name(), ChannelHandshake.role(fromInitiator), " sends".toBytes()]);
+		return HKDF.deriveKey(HashAlgorithm.SHA256, shared, self.transcript, info, SECRETSTREAM_KEY_BYTES + SECRETSTREAM_HEADER_BYTES);
+	}
+
+	private static MemoryRange<u8> role(bool isInitiator) {
+		return (isInitiator ? " initiator" : " responder").toBytes();
+	}
+
+	/// What a side signs to prove who it is. Every part has a fixed length, so no two statements read the same.
+	private MemoryRange<u8> statement(bool byInitiator, MemoryRange<u8> key, MemoryRange<u8> earlierProof) {
+		return ChannelHandshake.join([ChannelHandshake.name(), ChannelHandshake.role(byInitiator), " proves".toBytes(), self.transcript, key, earlierProof]);
+	}
+
+	private MemoryRange<u8> prove(MemoryRange<u8> earlierProof) {
+		MemoryRange<u8> key = self.identity.publicKey().bytes();
+		return ChannelHandshake.join([key, self.identity.sign(self.statement(self.isInitiator, key, earlierProof))]);
+	}
+
+	private MemoryRange<u8> seal(MemoryRange<u8> proof) {
+		SecretStreamPush? push = self.sender;
+		if (push == null) {
+			throw StateError("the handshake has no keys yet");
+		}
+		return push.push(proof, MemoryRange.allocate<u8>(0));
+	}
+
+	/// Opens the peer's proof and checks it, returning it for the side that signs it too.
+	private MemoryRange<u8> check(MemoryRange<u8> sealed, MemoryRange<u8> earlierProof) {
+		SecretStreamPull? pull = self.receiver;
+		if (pull == null) {
+			throw StateError("the handshake has no keys yet");
+		}
+		var (proof, tag) = pull.pull(sealed, MemoryRange.allocate<u8>(0));
+		if (tag != SecretStreamTag.Message || proof.length != CHANNEL_PROOF_BYTES) {
+			throw AuthenticationError("the peer's proof is malformed");
+		}
+		Ed25519PublicKey key = Ed25519PublicKey(proof.slice(0, CHANNEL_KEY_BYTES));
+		if (!key.verify(self.statement(!self.isInitiator, key.bytes(), earlierProof), proof.slice(CHANNEL_KEY_BYTES, CHANNEL_SIGNATURE_BYTES))) {
+			throw AuthenticationError("the peer didn't prove its identity");
+		}
+		TrustedKeys? allowed = self.trusted;
+		if (allowed != null && !allowed.has(key)) {
+			throw AuthenticationError("the peer isn't trusted");
+		}
+		self.remote = key;
+		return proof;
+	}
+
+	/// The channel, once `isDone`. It can be taken once.
+	public SecureChannel finish() {
+		SecretStreamPush? push = self.sender;
+		SecretStreamPull? pull = self.receiver;
+		Ed25519PublicKey? key = self.remote;
+		if (!self.isDone || push == null || pull == null || key == null) {
+			throw StateError("the handshake isn't done, or its channel was taken");
+		}
+		self.sender = null;
+		self.receiver = null;
+		return SecureChannel(push, pull, key, self.code);
+	}
+}
+
+/// An encrypted channel to one peer whose identity is proven (`@closes`). `ChannelHandshake` makes it.
+///
+/// Frames open in the order they were sent, each once. One that was changed, repeated, dropped or reordered closes the channel.
+public class SecureChannel {
+	private SecretStreamPush sender;
+	private SecretStreamPull receiver;
+	private Ed25519PublicKey remote;
+	private string code;
+	private bool ended = false;
+	private bool peerEnded = false;
 	private bool closed = false;
 
-	SecureChannel(MemoryRange<u8> recvKey, @closes SecretStreamPush sender, MemoryRange<u8> header) {
-		self.recvKey = recvKey;
+	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey remote, string code) {
 		self.sender = sender;
-		self.localHeader = header;
-		self.wipeFence = Atomic<u64>(0);
+		self.receiver = receiver;
+		self.remote = remote;
+		self.code = code;
 	}
 
 	~SecureChannel() {
-		self.wipeInternal();
+		self.wipe();
 	}
 
-	@noThrow private void wipeInternal() {
-		SecretStreamPush? s = self.sender;
-		if (s != null) {
-			s.close();
-		}
-		SecretStreamPull? r = self.receiver;
-		if (r != null) {
-			r.close();
-		}
-		ConstantTime.wipeWithFence(self.recvKey, self.wipeFence);
-		ConstantTime.wipeWithFence(self.localHeader, self.wipeFence);
-		self.sender = null;
-		self.receiver = null;
+	@noThrow private void wipe() {
 		self.closed = true;
+		self.sender.close();
+		self.receiver.close();
 	}
 
-	private static (MemoryRange<u8>, MemoryRange<u8>) deriveDirectionalKeys(MemoryRange<u8> sharedSecret, bool isInitiator) {
-		if (sharedSecret.length != SECRETSTREAM_KEY_BYTES) {
-			throw InvalidKeyError("SecureChannel shared secret must be 32 bytes");
-		}
-		MemoryRange<u8> salt = "btrc-secure-channel-v1".toBytes();
-		MemoryRange<u8> c2s = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "c2s".toBytes(), SECRETSTREAM_KEY_BYTES);
-		try {
-			MemoryRange<u8> s2c = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "s2c".toBytes(), SECRETSTREAM_KEY_BYTES);
-			if (isInitiator) {
-				return (c2s, s2c);
-			}
-			return (s2c, c2s);
-		} catch (IError err) {
-			ConstantTime.wipe(c2s);
-			throw err;
-		}
-	}
+	/// Who the other side has proven to be. Whether to trust that key is for the caller to decide, unless the handshake had a list.
+	@inline public Ed25519PublicKey peer { get => self.remote; }
 
-	private static SecureChannel createSide(MemoryRange<u8> sharedSecret, bool isInitiator) {
-		var (sKey, rKey) = SecureChannel.deriveDirectionalKeys(sharedSecret, isInitiator);
-		try {
-			MemoryRange<u8> header = SystemRandom.bytes(SECRETSTREAM_HEADER_BYTES);
-			SecretStreamPush pushStream = SecretStreamPush.initWithHeader(sKey, header);
-			return SecureChannel(rKey, pushStream, header);
-		} catch (IError err) {
-			ConstantTime.wipe(rKey);
-			throw err;
-		} finally {
-			ConstantTime.wipe(sKey);
-		}
-	}
+	/// Six digits that are the same on both sides unless someone is in the middle, for two people to compare before trusting a new key.
+	@inline public string pairingCode { get => self.code; }
 
-	/// Creates the initiator side of a `SecureChannel` from a 32-byte `sharedSecret`.
-	public static SecureChannel createInitiator(MemoryRange<u8> sharedSecret) {
-		return SecureChannel.createSide(sharedSecret, true);
-	}
+	/// Whether this channel has been closed, by `close` or by a frame that wasn't authentic.
+	@inline @realtime public bool isClosed { get => self.closed; }
 
-	/// Creates the responder side of a `SecureChannel` from a 32-byte `sharedSecret`.
-	public static SecureChannel createResponder(MemoryRange<u8> sharedSecret) {
-		return SecureChannel.createSide(sharedSecret, false);
-	}
-
-	/// Returns the 24-byte outbound stream header to send to the peer during handshake.
-	public MemoryRange<u8> outboundHeader() {
+	private MemoryRange<u8> seal(MemoryRange<u8> payload, SecretStreamTag tag) {
 		if (self.closed) {
 			throw StateError("SecureChannel is closed");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.localHeader.length);
-		copy.copyFrom(self.localHeader);
-		return copy;
+		if (self.ended) {
+			throw StateError("SecureChannel has sent its last frame");
+		}
+		return self.sender.push(payload, MemoryRange.allocate<u8>(0), tag);
 	}
 
-	/// Accepts the peer's 24-byte handshake header once to activate inbound decryption, then wipes `recvKey`.
-	public void acceptPeerHeader(MemoryRange<u8> peerHeader) {
-		if (self.closed) {
-			throw StateError("SecureChannel is closed");
-		}
-		if (self.receiver != null) {
-			throw StateError("SecureChannel peer header already accepted");
-		}
-		SecretStreamPull pull = SecretStreamPull.init(self.recvKey, peerHeader);
-		self.receiver = pull;
-		ConstantTime.wipeWithFence(self.recvKey, self.wipeFence);
-	}
-
-	/// Encrypts `payload` into an authenticated channel frame.
+	/// Encrypts `payload` into the next frame.
 	public MemoryRange<u8> send(MemoryRange<u8> payload) {
-		if (self.closed) {
-			throw StateError("SecureChannel is closed");
-		}
-		SecretStreamPush? s = self.sender;
-		if (s == null) {
-			throw StateError("SecureChannel sender not initialized");
-		}
-		MemoryRange<u8> emptyAad = MemoryRange.allocate<u8>(0);
-		return s.push(payload, emptyAad, SecretStreamTag.Message);
+		return self.seal(payload, SecretStreamTag.Message);
 	}
 
-	/// Emits an authenticated rekey frame and ratchets the outbound stream key forward.
+	/// Makes a frame that changes this side's key, after which earlier frames can't be read even with the new one.
 	public MemoryRange<u8> sendRekey() {
-		if (self.closed) {
-			throw StateError("SecureChannel is closed");
-		}
-		SecretStreamPush? s = self.sender;
-		if (s == null) {
-			throw StateError("SecureChannel sender not initialized");
-		}
-		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-		return s.push(empty, empty, SecretStreamTag.Rekey);
+		return self.seal(MemoryRange.allocate<u8>(0), SecretStreamTag.Rekey);
 	}
 
-	/// Emits an authenticated final close frame over the channel.
+	/// Makes the last frame of this side. Without it the peer can't tell an end from a cut connection.
 	public MemoryRange<u8> sendClose() {
-		if (self.closed) {
-			throw StateError("SecureChannel is closed");
-		}
-		SecretStreamPush? s = self.sender;
-		if (s == null) {
-			throw StateError("SecureChannel sender not initialized");
-		}
-		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-		return s.push(empty, empty, SecretStreamTag.Final);
+		MemoryRange<u8> frame = self.seal(MemoryRange.allocate<u8>(0), SecretStreamTag.Final);
+		self.ended = true;
+		return frame;
 	}
 
-	/// Authenticates and decrypts an inbound channel frame, returning `ChannelReceive`.
+	/// Opens the peer's next frame. One that isn't throws `AuthenticationError` and closes the channel.
 	public ChannelReceive receive(MemoryRange<u8> frame) {
 		if (self.closed) {
 			throw StateError("SecureChannel is closed");
 		}
-		SecretStreamPull? r = self.receiver;
-		if (r == null) {
-			throw StateError("SecureChannel peer header has not been accepted");
+		if (self.peerEnded) {
+			throw StateError("the peer of this SecureChannel has sent its last frame");
 		}
-		MemoryRange<u8> emptyAad = MemoryRange.allocate<u8>(0);
-		var (pt, tag) = r.pull(frame, emptyAad);
-		switch (tag) {
-			case SecretStreamTag.Message:
-				return ChannelReceive.Message(pt);
-			case SecretStreamTag.Push:
-				return ChannelReceive.Message(pt);
-			case SecretStreamTag.Rekey:
-				return ChannelReceive.Rekeyed;
-			case SecretStreamTag.Final:
-				return ChannelReceive.Closed;
+		try {
+			var (payload, tag) = self.receiver.pull(frame, MemoryRange.allocate<u8>(0));
+			switch (tag) {
+				case SecretStreamTag.Message:
+					return ChannelReceive.Message(payload);
+				case SecretStreamTag.Push:
+					return ChannelReceive.Message(payload);
+				case SecretStreamTag.Rekey:
+					return ChannelReceive.Rekeyed;
+				case SecretStreamTag.Final:
+					self.peerEnded = true;
+					return ChannelReceive.Closed;
+			}
+		} catch (AuthenticationError e) {
+			self.wipe();
+			throw e;
 		}
 	}
 
-	/// Whether this channel has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	/// Closes the channel and wipes all directional key material.
+	/// Closes the channel and wipes its keys. Safe to call more than once.
 	@closes @noThrow public void close() {
-		if (!self.closed) {
-			self.wipeInternal();
-		}
+		self.wipe();
 	}
 }
