@@ -9,12 +9,9 @@ From the repository root:
 
 from __future__ import annotations
 
-import json
-import struct
 import unittest
-from pathlib import Path
 
-from test_ml_formats import ARRAY, GGML_F32, STRING, _FormatTestCase, gguf, header, info, pad, safetensors, text
+from test_ml_formats import GGML_F32, _FormatTestCase, gguf, header, info, pad, safetensors
 
 # How many bits a value of each Safetensors type takes.
 SAFETENSORS_BITS = {
@@ -64,7 +61,6 @@ void main() {
 
 class SafetensorsRules(_ModelFileTestCase):
 
-    @unittest.expectedFailure  # A type without a DType is read whatever its size is.
     def test_the_size_of_every_type_is_checked_against_the_shape(self):
         files, expected = {}, {}
         for name, bits in SAFETENSORS_BITS.items():
@@ -74,12 +70,15 @@ class SafetensorsRules(_ModelFileTestCase):
                 files[f"{name}-{label}.safetensors"] = safetensors({"t": entry}, bytes(length))
                 expected[f"{name}-{label}.safetensors"] = f"read t {size}" if label == "right" else (
                     f"Safetensors: tensor 't' has {length} bytes, and its shape and type {name} take {size}")
+        files["odd.safetensors"] = safetensors({"t": {"dtype": "F4", "shape": [3], "data_offsets": [0, 2]}}, bytes(2))
+        expected["odd.safetensors"] = "Safetensors: tensor 't' has 3 values, which F4 can't store in whole bytes"
+        files["other.safetensors"] = safetensors({"t": {"dtype": "F8", "shape": [3], "data_offsets": [0, 3]}}, bytes(3))
+        expected["other.safetensors"] = "Safetensors: tensor 't' has type F8, which the format doesn't have"
         self.assertEqual(self.read(files), expected)
 
 
 class GgufRules(_ModelFileTestCase):
 
-    @unittest.expectedFailure  # Only the types with a DType have a size of their own.
     def test_the_size_of_every_type_is_checked_against_the_shape(self):
         files, expected = {}, {}
         for kind, (values, size) in GGML_BLOCKS.items():
@@ -90,6 +89,9 @@ class GgufRules(_ModelFileTestCase):
             infos = info("t", [values, 3], kind, 0) + info("next", [1], GGML_F32, end)
             files[f"{kind}-short.gguf"] = header([], 2, infos) + bytes(end + 32)
             expected[f"{kind}-short.gguf"] = "GGUF: overlapping tensor data offsets"
+        for kind in (4, 31, 44):
+            files[f"{kind}.gguf"] = gguf([], [("t", [256], kind, bytes(1024))])
+            expected[f"{kind}.gguf"] = f"GGUF: tensor 't' has type {kind}, which the format doesn't have"
         self.assertEqual(self.read(files), expected)
 
 

@@ -235,9 +235,16 @@ public class SafetensorsCodec {
 				if (elemCount == null) {
 					throw FormatError("Safetensors: tensor element count overflow");
 				}
-				DType? dt = dtypeFromSafetensorsName(typeName);
-				if (dt != null && end - start != dtypeStorageBytes(dt, elemCount)) {
-					throw FormatError("Safetensors: data_offsets byte span disagrees with shape * dtype");
+				StoredType? stored = safetensorsStoredType(typeName);
+				if (stored == null) {
+					throw FormatError(f"Safetensors: tensor '{key}' has type {typeName}, which the format doesn't have");
+				}
+				i64? size = stored.size(elemCount);
+				if (size == null) {
+					throw FormatError(f"Safetensors: tensor '{key}' has {elemCount} values, which {typeName} can't store in whole bytes");
+				}
+				if (end - start != size) {
+					throw FormatError(f"Safetensors: tensor '{key}' has {end - start} bytes, and its shape and type {typeName} take {size}");
 				}
 				entries.push(SafetensorsEntry(key, typeName, shape, start, end));
 			}

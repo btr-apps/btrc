@@ -154,7 +154,7 @@ public class GgufTensorInfo {
 	/// Relative byte offset inside the GGUF tensor data section.
 	@inline @realtime public u64 offset { get => self.relOffset; }
 
-	/// Tensor payload byte length. Of a type without a `DType`, all bytes up to the next tensor, padding included.
+	/// How many bytes the tensor has, without the padding after it.
 	@inline @realtime @range(min = 0) public i64 byteSize { get {
 		i64 v = self.byteLen;
 		return v >= 0 ? v : 0;
@@ -477,20 +477,22 @@ public class GgufCodec {
 		}
 		u32 type = header.next(4).readU32LE();
 		u64 offset = header.next(8).readU64LE();
-		DType? dtype = dtypeFromGgufType(type);
-		i64 byteSize = 0;
-		if (dtype != null) {
-			i64 rowLength = shape.length == 0 ? 1 : shape[shape.length - 1];
-			if (rowLength % dtypeBlockElements(dtype) != 0) {
-				throw FormatError(f"GGUF: tensor '{name}' has rows of {rowLength} values, which {dtypeName(dtype)} can't store");
-			}
-			byteSize = dtypeStorageBytes(dtype, elements);
+		StoredType? stored = ggufStoredType(type);
+		if (stored == null) {
+			throw FormatError(f"GGUF: tensor '{name}' has type {type}, which the format doesn't have");
+		}
+		i64 rowLength = shape.length == 0 ? 1 : shape[shape.length - 1];
+		if (rowLength % stored.elements != 0) {
+			throw FormatError(f"GGUF: tensor '{name}' has rows of {rowLength} values, which {stored.name} can't store");
+		}
+		i64? byteSize = stored.size(elements);
+		if (byteSize == null) {
+			throw FormatError(f"GGUF: tensor '{name}' has more bytes than an i64 can count");
 		}
 		return GgufTensorInfo(name, shape, type, offset, byteSize);
 	}
 
-	/// Checks that no two tensors share a byte and that each ends inside the data, its padding included. Gives the tensors
-	/// of unknown types their sizes.
+	/// Checks that no two tensors share a byte and that each ends inside the data, its padding included.
 	private static void checkSpans(Vector<GgufTensorInfo> tensors, i64 dataLength, i64 alignment) {
 		Vector<GgufTensorInfo> ordered = tensors.clone();
 		ordered.sortBy((a, b) => a.relOffset != b.relOffset ? (a.relOffset < b.relOffset ? -1 : 1) : (a.byteLen < b.byteLen ? -1 : (a.byteLen > b.byteLen ? 1 : 0)));
@@ -502,9 +504,7 @@ public class GgufCodec {
 			bool last = i + 1 == ordered.length;
 			u64 end = last ? u64(dataLength) : Math.min(ordered[i + 1].relOffset, u64(dataLength));
 			i64 room = i64(end - info.relOffset);
-			if (info.entryDtype == null) {
-				info.byteLen = room;
-			} else if (info.byteLen > room) {
+			if (info.byteLen > room) {
 				throw FormatError(last ? "GGUF: tensor byte range exceeds file length" : "GGUF: overlapping tensor data offsets");
 			} else if (last && (room - info.byteLen) < (alignment - info.byteLen % alignment) % alignment) {
 				throw FormatError(f"GGUF: the file ends inside the padding of tensor '{info.entryName}'");

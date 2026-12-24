@@ -202,7 +202,7 @@ void main() {
             "twice": gguf([key, key], []),
             "count": header([huge], 0, b""),
             "row": gguf([], [("w", [16, 2], GGML_Q4_0, bytes(18))]),
-            "past": header([], 1, info("w", [8], GGML_Q4_K, 1 << 40)),
+            "past": header([], 1, info("w", [256], GGML_Q4_K, 1 << 40)),
             "ends": gguf([key], [])[:30],
             "cut": gguf([], [("w", [1], GGML_F32, bytes(4))])[:-1],
         }

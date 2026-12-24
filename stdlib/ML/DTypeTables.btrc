@@ -134,6 +134,120 @@ struct DTypeStorage {
 	}
 }
 
+/// How GGUF or Safetensors stores the values of one of its types: in blocks of `elements` values that take `bytes` bytes.
+struct StoredType {
+	string name;
+	i64 elements;
+	i64 bytes;
+
+	/// How many bytes `count` values take, or `null` if they aren't whole blocks or the bytes don't fit an `i64`.
+	i64? size(i64 count) {
+		i64 blocks = count / self.elements;
+		return count % self.elements != 0 || blocks > I64_MAX / self.bytes ? null : blocks * self.bytes;
+	}
+}
+
+StoredType storedType(DType dt) {
+	return StoredType(dtypeName(dt), dtypeBlockElements(dt), dtypeBlockBytes(dt));
+}
+
+/// Any type of a Safetensors file, or `null` if the format has none of this name. Four values of 6 bits take 3 bytes.
+StoredType? safetensorsStoredType(string name) {
+	DType? dtype = dtypeFromSafetensorsName(name);
+	if (dtype != null) {
+		return storedType(dtype);
+	}
+	if (name == "F4") {
+		return StoredType(name, 2, 1);
+	}
+	if (name == "F6_E2M3" || name == "F6_E3M2") {
+		return StoredType(name, 4, 3);
+	}
+	if (name == "BOOL" || name == "U8" || name == "F8_E5M2" || name == "F8_E4M3" || name == "F8_E8M0" || name == "F8_E4M3FNUZ" || name == "F8_E5M2FNUZ") {
+		return StoredType(name, 1, 1);
+	}
+	if (name == "I16" || name == "U16") {
+		return StoredType(name, 1, 2);
+	}
+	if (name == "U32") {
+		return StoredType(name, 1, 4);
+	}
+	if (name == "F64" || name == "U64" || name == "C64") {
+		return StoredType(name, 1, 8);
+	}
+	return null;
+}
+
+/// Any `ggml_type`, or `null` for a number that ggml has no type for or no longer reads.
+StoredType? ggufStoredType(u32 code) {
+	DType? dtype = dtypeFromGgufType(code);
+	if (dtype != null) {
+		return storedType(dtype);
+	}
+	switch (code) {
+		case 3:
+			return StoredType("Q4_1", 32, 20);
+		case 6:
+			return StoredType("Q5_0", 32, 22);
+		case 7:
+			return StoredType("Q5_1", 32, 24);
+		case 9:
+			return StoredType("Q8_1", 32, 36);
+		case 10:
+			return StoredType("Q2_K", 256, 84);
+		case 11:
+			return StoredType("Q3_K", 256, 110);
+		case 12:
+			return StoredType("Q4_K", 256, 144);
+		case 13:
+			return StoredType("Q5_K", 256, 176);
+		case 14:
+			return StoredType("Q6_K", 256, 210);
+		case 15:
+			return StoredType("Q8_K", 256, 292);
+		case 16:
+			return StoredType("IQ2_XXS", 256, 66);
+		case 17:
+			return StoredType("IQ2_XS", 256, 74);
+		case 18:
+			return StoredType("IQ3_XXS", 256, 98);
+		case 19:
+			return StoredType("IQ1_S", 256, 50);
+		case 20:
+			return StoredType("IQ4_NL", 32, 18);
+		case 21:
+			return StoredType("IQ3_S", 256, 110);
+		case 22:
+			return StoredType("IQ2_S", 256, 82);
+		case 23:
+			return StoredType("IQ4_XS", 256, 136);
+		case 25:
+			return StoredType("I16", 1, 2);
+		case 28:
+			return StoredType("F64", 1, 8);
+		case 29:
+			return StoredType("IQ1_M", 256, 56);
+		case 34:
+			return StoredType("TQ1_0", 256, 54);
+		case 35:
+			return StoredType("TQ2_0", 256, 66);
+		case 39:
+			return StoredType("MXFP4", 32, 17);
+		case 40:
+			return StoredType("NVFP4", 64, 36);
+		case 41:
+			return StoredType("Q1_0", 128, 18);
+		case 42:
+			return StoredType("Q2_0", 64, 18);
+		case 43:
+			return StoredType("F8_E4M3", 1, 1);
+		case 143:
+			return StoredType("PTQ1_0", 128, 28);
+		default:
+			return null;
+	}
+}
+
 /// Maps a wire GGUF metadata type code to `GgufValueType`, or `null` if unknown.
 @inline @realtime public GgufValueType? ggufValueTypeFromCode(u32 code) {
 	switch (code) {
