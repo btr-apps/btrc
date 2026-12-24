@@ -192,6 +192,7 @@ void main() {
     def test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
+import Library.Image.Color;
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
@@ -315,7 +316,7 @@ void main() {
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
-import Library.Image.Image;
+import Library.Image.{Color, Image};
 import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
@@ -746,6 +747,7 @@ void main() {
         app_pkg = self._pkg("""import Library.Commands.{Command, CommandParameter, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;

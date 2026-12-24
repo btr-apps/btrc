@@ -208,7 +208,8 @@ void main() {
 
     def test_rect_helpers_sparse_images_and_ui_value_equality(self):
         """Verifies Rect helpers, sparse NodeStorage.images lifecycle, and UI value-struct equality."""
-        lines = self._run_prog("""import Library.UI.ControlCatalog;
+        lines = self._run_prog("""import Library.Image.Image;
+import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;

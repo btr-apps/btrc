@@ -11,6 +11,7 @@ import unittest
 import test_stdlib_ui
 
 HEAD = """import Library.Core.Reactive.State;
+import Library.Image.Image;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
@@ -316,6 +317,7 @@ ITEMS = HEAD + """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
+import Library.Image.Color;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.ViewTree;
 

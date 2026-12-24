@@ -503,7 +503,8 @@ void main() {
 """, UI), ["0", "200", "200", "true passes", "false true view_rebuild_during_monkey"])
 
     def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Color;
+import Library.Testing.UI.LayoutAudit;
 
 void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	UiSession session = UiSession.headless(640, 400, 120.0);
@@ -547,6 +548,7 @@ void main() {
 
     def test_only_the_allocations_of_the_app_are_counted(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.QaSuite;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
@@ -600,7 +602,8 @@ void main() {
 """, UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
 
     def test_a_resize_and_a_captured_frame_allocate_nothing(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Testing.Measure;
+        self.assertEqual(self.lines(WINDOW + """import Library.Image.Image;
+import Library.Testing.Measure;
 import Library.UI.PixelSurface;
 
 void main() {
@@ -703,6 +706,7 @@ void main() {
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Widgets.ListView;
@@ -876,7 +880,7 @@ void main() {
 class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
-PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
+    PLAYER = WINDOW + """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;

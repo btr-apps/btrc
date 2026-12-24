@@ -343,7 +343,8 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.Image.Color;
+import Library.UI.Backends.GpuSdfBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Point, Rect};
@@ -530,6 +531,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
@@ -615,6 +617,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.Color;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;

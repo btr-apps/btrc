@@ -66,6 +66,7 @@ class TestStdlibUiNative(unittest.TestCase):
     def test_gpu_sdf_image_blitting_and_premultiplied_bilinear(self):
         """GpuSdfBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe."""
         lines = self._run_prog("""
+import Library.Image.{Color, Image};
 import Library.UI.BitmapFont;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
@@ -230,6 +231,7 @@ void main() {
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Image.{Color, Image};
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
@@ -429,6 +431,7 @@ void main() {
     def test_live_macos_appkit_controls_actions_events_and_capture(self):
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
+import Library.Image.{Color, Image};
 import Library.UI.Backends.AppKitBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
@@ -888,6 +891,7 @@ void main() { AppKitBackend b = AppKitBackend(); }
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Image.Image;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;

@@ -339,6 +339,7 @@ void main() {
 
     def test_a_run_that_did_nothing_fails(self):
         self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
@@ -518,7 +519,8 @@ void main() {
             for how in ("none", "value", "title", "placeholder", "label")])
 
     def test_what_is_in_a_popover_does_not_overlap(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
 	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
 }
@@ -567,7 +569,8 @@ void main() {
            for width in ("40: text_overflow", "4: text_overflow", "60: passes")])
 
     def test_unknown_colors_are_not_measured(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 void main() {
 	audit("clear text", (UiSession session, Handle<View> root) => {
 		Handle<View> label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
@@ -686,7 +689,8 @@ void main() {
 
 class Overlay(Programs):
     def test_the_overlay_shows_what_was_measured(self):
-        self.assertEqual(self.lines(NODES + """import Library.Testing.UI.DevOverlays;
+        self.assertEqual(self.lines(NODES + """import Library.Image.Color;
+import Library.Testing.UI.DevOverlays;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
