@@ -72,7 +72,7 @@ public class UiInspectNode {
 		self.visible = visible;
 		self.focused = focused;
 		self.frame = frame;
-		self.childCount = Math.max(0, childCount);
+		self.childCount = childCount >= 0 ? childCount : 0;
 		self.fontSize = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
 		self.fgRgba = fgRgba;
 		self.bgRgba = bgRgba;

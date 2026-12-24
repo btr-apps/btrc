@@ -5,14 +5,14 @@ import Library.Commands.Commands;
 import Library.UI.Services.PlatformServices;
 
 /// Declarative menu item specification supporting commands, shortcuts, checkmarks, separators, and submenus.
-public class MenuItemSpec {
-	public string id;
-	public string label;
-	public string shortcut;
-	public bool isSeparator;
-	public bool enabled;
-	public bool checked;
-	public Vector<MenuItemSpec> submenu;
+public struct MenuItemSpec {
+	public const string id;
+	public const string label;
+	public const string shortcut;
+	public const bool isSeparator;
+	public const bool enabled;
+	public const bool checked;
+	public const Vector<MenuItemSpec> submenu;
 
 	public MenuItemSpec(string id, string label, string shortcut = "", bool isSeparator = false, bool enabled = true, bool checked = false, Vector<MenuItemSpec>? submenu = null) {
 		self.id = id;
@@ -40,21 +40,12 @@ public class MenuItemSpec {
 	}
 }
 
-class MenuChildNode {
-	Menu child;
-	MenuChildNode? next;
+/// A submenu that a menu closes when it no longer shows it.
+struct Submenu {
+	const Menu menu;
 
-	MenuChildNode(@closes Menu child, MenuChildNode? next) {
-		self.child = child;
-		self.next = next;
-	}
-
-	@noThrow void closeAll() {
-		MenuChildNode? cur = self;
-		while (cur != null) {
-			cur.child.close();
-			cur = cur.next;
-		}
+	@noThrow Submenu(@closes Menu menu) {
+		self.menu = menu;
 	}
 }
 
@@ -63,7 +54,7 @@ public class Menu {
 	private PlatformMenuPeer peer;
 	private Commands? dispatcher;
 	private Function<void(string)>? customHandler;
-	private MenuChildNode? submenus = null;
+	private Vector<Submenu> submenus = [];
 	/// How many times the items were set.
 	private i64 changes = 0;
 	public bool isClosed { get; private set; } = false;
@@ -111,14 +102,14 @@ public class Menu {
 		self.changes += 1;
 		i64 change = self.changes;
 		var made = self.peer.newItems();
-		MenuChildNode? subs = null;
+		Vector<Submenu> subs = [];
 		for spec in items {
 			if (spec.isSeparator) {
 				made.addSeparator();
 			} else if (!spec.submenu.isEmpty) {
 				Menu sub = Menu(spec.label, spec.submenu, self.dispatcher, self.customHandler);
 				PlatformMenuPeer subPeer = sub.platformPeer;
-				subs = MenuChildNode(sub, subs);
+				subs.push(Submenu(sub));
 				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
 			} else {
 				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, null);
@@ -128,11 +119,11 @@ public class Menu {
 		if (self.isClosed || self.changes != change) {
 			return;
 		}
-		MenuChildNode? oldSubs = self.submenus;
+		Vector<Submenu> oldSubs = self.submenus;
 		self.submenus = subs;
 		self.peer.show(made);
-		if (oldSubs != null) {
-			oldSubs.closeAll();
+		for old in oldSubs {
+			old.menu.close();
 		}
 	}
 
@@ -142,12 +133,10 @@ public class Menu {
 		if (self.peer.triggerNativeItem(itemId)) {
 			return true;
 		}
-		MenuChildNode? cur = self.submenus;
-		while (cur != null) {
-			if (cur.child.triggerItem(itemId)) {
+		for submenu in self.submenus {
+			if (submenu.menu.triggerItem(itemId)) {
 				return true;
 			}
-			cur = cur.next;
 		}
 		return false;
 	}
@@ -157,10 +146,8 @@ public class Menu {
 			return;
 		}
 		self.isClosed = true;
-		MenuChildNode? subs = self.submenus;
-		self.submenus = null;
-		if (subs != null) {
-			subs.closeAll();
+		for submenu in self.submenus {
+			submenu.menu.close();
 		}
 		self.peer.close();
 		self.dispatcher = null;
