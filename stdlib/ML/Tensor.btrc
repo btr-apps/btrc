@@ -57,16 +57,6 @@ public class Tensor implements IFormattable {
 		self.data = data;
 	}
 
-	/// Convenience helper building a 1D shape `[n]`.
-	@inline public static Vector<i64> shape1D(i64 n) {
-		return [n];
-	}
-
-	/// Convenience helper building a 2D shape `[rows, cols]`.
-	@inline public static Vector<i64> shape2D(i64 rows, i64 cols) {
-		return [rows, cols];
-	}
-
 	/// Computes overflow-checked element count and row-major strides for `shape`.
 	public static (i64, Vector<i64>) checkedLayout(Vector<i64> shape) {
 		i64 r = shape.length;

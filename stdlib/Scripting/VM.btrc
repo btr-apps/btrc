@@ -44,13 +44,6 @@ public class ScriptVM {
 		self.machine.globals.addNative(name, number);
 	}
 
-	/// Whether a host callback is registered under `name`.
-	public bool hasHostFunction(string name) {
-		ScriptNatives natives = self.machine.heap.natives;
-		i64 number = natives.knownNumber(name);
-		return number >= 0 && natives.get(number).callback != null;
-	}
-
 	/// Defines or updates a global variable visible to scripts.
 	public void setGlobal(string name, ScriptValue value) {
 		self.requireOpen();
@@ -65,12 +58,6 @@ public class ScriptVM {
 		ScriptGlobals globals = self.machine.globals;
 		i64 number = globals.knownNumber(name);
 		return number < 0 || !globals.isDefined(number) ? null : self.machine.heap.valueOf(globals.values[number]);
-	}
-
-	/// Whether a global variable named `name` is currently defined.
-	public bool hasGlobal(string name) {
-		i64 number = self.machine.globals.knownNumber(name);
-		return number >= 0 && self.machine.globals.isDefined(number);
 	}
 
 	/// Returns a defensive copy of all lines captured from script `print(...)` calls.

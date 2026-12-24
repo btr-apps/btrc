@@ -158,9 +158,6 @@ public class JSONTape {
 	/// Total number of nodes in the tape.
 	@inline @realtime @range(min = 0) public i64 nodeCount { get => self.kinds.length; }
 
-	/// Total UTF-8 string bytes stored in the arena buffer.
-	@inline @realtime @range(min = 0) public i64 textByteCount { get => self.bytes.length; }
-
 	private void checkIndex(i64 idx) {
 		if (idx < 0 || idx >= self.kinds.length) {
 			throw IndexError(idx, self.kinds.length);
