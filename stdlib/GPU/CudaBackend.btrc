@@ -99,6 +99,12 @@ StateError computeOnly(string what) {
 	return StateError(f"CUDA only computes: it has no {what}");
 }
 
+/// The buffer in an argument's slot, or none where a value was written to the argument.
+struct CudaArgument {
+	CudaBuffer? buffer = null;
+	i64 offset = 0;
+}
+
 /// Runs compute work on an NVIDIA GPU.
 public class CudaGpuBackend implements IGpuBackend {
 	CUcontext ctx;
@@ -114,9 +120,7 @@ public class CudaGpuBackend implements IGpuBackend {
 	// The memory of each argument, and the pointers to it that a launch takes.
 	Vector<CudaHostSlot> argumentMemory;
 	CudaParamArray arguments;
-	// The buffer in each slot, or null where a value was written to the argument.
-	Vector<CudaBuffer?> slots;
-	MemoryRange<i64> slotOffsets;
+	CudaArgument[CUDA_MAX_ARGUMENTS] slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 	bool closedFlag = false;
 	i64 dispatchesCount = 0;
 	i64 copiesCount = 0;
@@ -130,12 +134,10 @@ public class CudaGpuBackend implements IGpuBackend {
 		CudaTimeline timeline = CudaTimeline(stream);
 		Vector<CudaHostSlot> memory = Vector<CudaHostSlot>(i64(CUDA_MAX_ARGUMENTS));
 		CudaParamArray arguments = CudaParamArray(i64(CUDA_MAX_ARGUMENTS));
-		Vector<CudaBuffer?> slots = Vector<CudaBuffer?>(i64(CUDA_MAX_ARGUMENTS));
 		for (i64 i = 0; i < i64(CUDA_MAX_ARGUMENTS); i += 1) {
 			CudaHostSlot one = cuMemAllocHost(CUDA_VALUE_BYTES);
 			memory.push(one);
 			arguments.set(i, one);
-			slots.push(null);
 		}
 		self.ctx = ctx;
 		self.stream = stream;
@@ -151,8 +153,6 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.table = table;
 		self.argumentMemory = memory;
 		self.arguments = arguments;
-		self.slots = slots;
-		self.slotOffsets = MemoryRange.allocate<i64>(i64(CUDA_MAX_ARGUMENTS));
 		self.buffers = SlotList<GpuBuffer, CudaBuffer>();
 		self.kernels = SlotList<GpuComputePipeline, CudaKernel>();
 		self.retired = Vector<CudaRetired>();
@@ -273,6 +273,11 @@ public class CudaGpuBackend implements IGpuBackend {
 		chunk.used += byteCount;
 	}
 
+	/// The CPU can't reach the memory of a CUDA device.
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return null;
+	}
+
 	/// Waits for the work that writes the buffer, not for the rest.
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.ensureOpen();
@@ -385,26 +390,20 @@ public class CudaGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
 		throw computeOnly("swapchains");
 	}
 
 	private void bindBuffer(i64 slot, CudaBuffer? buffer, i64 offset) {
-		self.slots[slot] = buffer;
-		self.slotOffsets[slot] = offset;
-	}
-
-	private void clearSlots() {
-		for (i64 i = 0; i < self.slots.length; i += 1) {
-			self.slots[i] = null;
-		}
+		self.slots[slot].buffer = buffer;
+		self.slots[slot].offset = offset;
 	}
 
 	private void dispatch(CudaKernel kernel, i32 x, i32 y, i32 z) {
 		for (i64 i = 0; i < kernel.parameters; i += 1) {
-			CudaBuffer? buffer = self.slots[i];
+			CudaBuffer? buffer = self.slots[i].buffer;
 			if (buffer != null) {
-				self.argumentMemory[i].writeU64At(0, buffer.address + u64(self.slotOffsets[i]));
+				self.argumentMemory[i].writeU64At(0, buffer.address + u64(self.slots[i].offset));
 				// CUDA doesn't say which arguments a kernel writes.
 				self.use(buffer, true);
 			}
@@ -433,7 +432,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			switch (cmdBuf[i]) {
 				case GpuCommand.BeginComputePass:
-					self.clearSlots();
+					self.slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 				case GpuCommand.SetComputePipeline(pipelineId):
 					kernel = self.kernels.at(pipelineId);
 				case GpuCommand.BindBuffer(slot, bufferId, offset, _):
@@ -539,6 +538,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
 			try {
+				self.slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
 				self.buffers.clear();
 				self.kernels.clear();
 				self.retired.clear();

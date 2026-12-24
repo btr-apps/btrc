@@ -129,7 +129,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @native feature declares a function, and has no @body, or wraps a declaration")
     takes = [each.takes for each in feature.parameters]
     access = [name for name in ACCESS if ann(name) is not None]
-    if len(access) > 1 or (access and not declares and "code" not in takes):
+    if len(access) > 1 or (access and takes and not declares and "code" not in takes):
         raise LanguageError(f"{where}: a feature has one of @{ACCESS[0]} and @{ACCESS[1]}, for what its code declares")
     if ann("inline") is not None and "code" not in takes:
         raise LanguageError(f"{where}: @inline goes on a feature that wraps a declaration")
@@ -172,6 +172,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if any(p.has("defaultValue") for p in feature.parameters) and not feature.default_value:
         raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
     feature.loops = any(p.has("loop") for p in feature.parameters)
+    feature.endless = next((str(each) for p in feature.parameters if p.has("loop")
+                            for each in p.annotation("loop").values), "")
     if setter:
         feature.setter_for = str(setter.values[0])
         feature.part, feature.part_call = setter.named.get("part"), setter.named.get("around")
@@ -179,7 +181,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "context", "overload", "defaultValue",
-                                                   "components"))
+                                                   "components", "place"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
@@ -364,7 +366,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             if feature.otherwise is None or takes.count(LENGTH) != 1 or takes.count("value") != 2:
                 raise LanguageError(f"{where}: @proven({feature.proven}) goes on an expression with a value, its index "
                                     f"and its length, and names the feature for any `otherwise`")
-        elif "code" not in takes or takes.count("Name") != need_n:
+        elif "code" not in takes or takes.count("Name") != need_n * (feature.proven != "loop"):
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values

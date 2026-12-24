@@ -14,6 +14,8 @@ class Widgets(Programs):
         """Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on."""
         self.assertEqual(self.lines("""import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
+import Library.Testing.Goals;
+import Library.Testing.UI.DevOverlays;
 import Library.UI.ControlCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -117,10 +119,254 @@ void main() {
 		TrayPopover tray = TrayPopover(host, root, "a", "title");
 		return () => { tray.addAction(host, "label", (_node) => {}); };
 	});
+	tryAll("TelemetryOverlay", (host, root) => () => { TelemetryOverlay(host, root, "a"); });
+	tryAll("GoalsDrawer", (host, root) => () => { GoalsDrawer(host, root, "a"); });
+	GoalRegistry goals = GoalRegistry()
+		.addMilestone(MilestoneSpec("m1", "Core", 1))
+		.addGoal(GoalSpec("one", "One", "perf", "metric", GoalComparator.Equal, 0.0, "count", "test", "m1"))
+		.addGoal(GoalSpec("two", "Two", "perf", "other", GoalComparator.Equal, 0.0, "count", "test", ""));
+	tryAll("goals", (host, root) => {
+		GoalsDrawer drawer = GoalsDrawer(host, root, "a");
+		return () => { drawer.applyReport(host, goals.evaluate({"metric": 0.0}), goals.milestones); };
+	});
 }
-""", (*UI, "Library.Commands")), [
+""", UI), [
             f"{name}: true 0" for name in ("StatusBar", "segment", "StatusCard", "metric", "CommandPalette", "CurveEditor", "Inspector", "header",
-                                           "switch", "picker", "text", "Knob", "LabeledSlider", "AlertDialog", "ColumnGrid", "TrayPopover", "action")])
+                                           "switch", "picker", "text", "Knob", "LabeledSlider", "AlertDialog", "ColumnGrid", "TrayPopover", "action",
+                                           "TelemetryOverlay", "GoalsDrawer", "goals")])
+
+    def test_nothing_is_left_of_a_window_that_has_ended(self):
+        """Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left."""
+        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Layouts.AlertDialog;
+import Library.UI.Layouts.ColumnGrid;
+import Library.UI.Layouts.TrayPopover;
+import Library.UI.Motion.Animator;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ElementPool;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
+import Library.UI.Virtual.VirtualIndex;
+import Library.UI.Widgets.Chrome;
+import Library.UI.Widgets.CommandPalette;
+import Library.UI.Widgets.CurveEditor;
+import Library.UI.Widgets.GridView;
+import Library.UI.Widgets.Inspector;
+import Library.UI.Widgets.Knob;
+import Library.UI.Widgets.ListView;
+import Library.UI.Widgets.LogView;
+import Library.UI.Widgets.StripView;
+import Library.UI.Widgets.TreeView;
+
+interface IWatched {
+	string left { get; }
+}
+/// Says whether an object is still there after everything that led to it from outside has ended.
+class Watched<T : object> implements IWatched {
+	string name;
+	@weak T? it;
+	public Watched(string name, T it) {
+		self.name = name;
+		self.it = it;
+	}
+	public string left { get => self.it == null ? "" : f" {self.name}"; }
+}
+
+void tell(string what, Vector<IWatched> all) {
+	string left = "";
+	for each in all { left += each.left; }
+	if (!left.isEmpty) { Console.print(f"{what}:{left}"); }
+}
+
+/// Makes something in a window, shows it, and ends the window, with `close` or without.
+void ends(string what, Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make) {
+	Vector<IWatched> all = Vector<IWatched>();
+	inSession(make, all);
+	tell(f"{what} closed", all);
+	all = Vector<IWatched>();
+	inHost(make, all);
+	tell(f"{what} dropped", all);
+}
+
+void inSession(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Vector<IWatched> all) {
+	UiSession session = UiSession.headless(320, 240, 120.0);
+	try {
+		ControlHost host = session.host;
+		Handle<View> root = host.createNode(ControlKind.Window, "root");
+		host.tree.setPreferredSize(root, 320.0, 240.0);
+		host.root = root;
+		make(host, root, all);
+		session.sync();
+		all.push(Watched<ControlHost>("host", host));
+		all.push(Watched<ViewTree>("tree", host.tree));
+		all.push(Watched<Commands>("commands", session.commands));
+		all.push(Watched<Animator>("animator", session.animator));
+		all.push(Watched<IUiBackend>("backend", session.backend));
+	} finally {
+		session.close();
+	}
+}
+
+void inHost(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Vector<IWatched> all) {
+	ControlHost host = ControlHost(Quiet(), 16);
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
+	host.root = root;
+	make(host, root, all);
+	host.syncFrame(320.0, 240.0);
+	all.push(Watched<ControlHost>("host", host));
+	all.push(Watched<ViewTree>("tree", host.tree));
+	all.push(Watched<IUiBackend>("backend", host.backend));
+}
+
+class Quiet implements IUiBackend {
+	public Quiet() {}
+	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// Leads back to itself, so it's always left. That shows that this program would notice.
+class Loop {
+	public Loop? me = null;
+	public Loop() {}
+}
+
+void useSession(Vector<IWatched> all) {
+	UiSession session = UiSession.headless(320, 240, 120.0);
+	try {
+		ControlHost host = session.host;
+		Animator animator = session.animator;
+		Commands commands = session.commands;
+		Handle<View> root = host.createNode(ControlKind.Window, "root");
+		host.root = root;
+		commands.action("window.size", "Size", () => { host.tree.setPreferredSize(root, 100.0, 100.0); }, shortcut = "Mod+S");
+		session.keymap.bindShortcuts(commands);
+		State<f64> width = State<f64>(100.0);
+		host.bind(root, (shown) => shown.tree.setPreferredSize(root, width.value, 100.0));
+		animator.animateSpring(root, 0, 0.0, 1.0, Spring());
+		host.onClick(root, (_node) => { commands.execute("window.size"); });
+		for (i64 i = 0; i < 5; i += 1) { session.frame(0.008, () => {}); }
+		all.push(Watched<ControlHost>("host", host));
+		all.push(Watched<ViewTree>("tree", host.tree));
+		all.push(Watched<Commands>("commands", commands));
+		all.push(Watched<Animator>("animator", animator));
+		all.push(Watched<IUiBackend>("backend", session.backend));
+		all.push(Watched<State<f64>>("state", width));
+	} finally {
+		session.close();
+	}
+}
+
+void main() {
+	Vector<IWatched> used = Vector<IWatched>();
+	useSession(used);
+	tell("session", used);
+	ends("loop", (_host, _root, all) => {
+		Loop loop = Loop();
+		loop.me = loop;
+		all.push(Watched<Loop>("loop", loop));
+	});
+	ends("nothing", (_host, _root, _all) => {});
+	ends("list", (host, root, all) => {
+		ListView<string> list = ListView<string>(host, root, "list", 20.0, 1, (_at, string item) => item);
+		list.setItems(host, ["a", "b"], 300.0, 100.0);
+		all.push(Watched<ListView<string>>("list", list));
+	});
+	ends("strip", (host, root, all) => {
+		StripView<string> strip = StripView<string>(host, root, "strip", 40.0, 80.0, 1, (_at, string item) => item);
+		strip.setItems(host, ["a", "b"], 300.0);
+		all.push(Watched<StripView<string>>("strip", strip));
+	});
+	ends("grid", (host, root, all) => {
+		GridView<string> grid = GridView<string>(host, root, "grid", 2, 40.0, 40.0);
+		all.push(Watched<GridView<string>>("grid", grid));
+	});
+	ends("rows", (host, root, all) => {
+		TreeView<i64> rows = TreeView<i64>(host, root, "tree");
+		rows.setNodes(host, [TreeNodeItem<i64>(1, -1, "a", 0), TreeNodeItem<i64>(2, 1, "b", 0)], 300.0, 100.0);
+		all.push(Watched<TreeView<i64>>("rows", rows));
+	});
+	ends("log", (host, root, all) => {
+		LogView log = LogView(host, root, "log");
+		all.push(Watched<LogView>("log", log));
+	});
+	ends("binding", (host, root, all) => {
+		State<string> name = State<string>("a");
+		Computed<string> twice = Computed<string>(() => name.value + name.value);
+		Handle<View> label = host.createChild(root, ControlKind.Label, "l");
+		host.bind(label, (shown) => shown.tree.setText(label, twice.value));
+		name.value = "b";
+		all.push(Watched<State<string>>("state", name));
+		all.push(Watched<Computed<string>>("computed", twice));
+	});
+	ends("viewport", (host, root, all) => {
+		ElementPool pool = ElementPool();
+		pool.registerTemplate(1, ControlKind.Grid, "row", (h, slot) => { slot.addPart(h, ControlKind.Label, "a"); }, (_h, _slot) => {});
+		Viewport port = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(50, 30.0), pool, 1, 200.0, 100.0);
+		port.syncVisible(host, root, 50, (_h, _slot, _item, _at) => {});
+		all.push(Watched<Viewport>("port", port));
+		all.push(Watched<ElementPool>("pool", pool));
+		PoolSlot? slot = pool.slotForItem(0);
+		if (slot != null) { all.push(Watched<PoolSlot>("slot", slot)); }
+	});
+	ends("bar", (host, root, all) => {
+		StatusBar bar = StatusBar(host, root, "bar");
+		bar.addSegment(host, "k", "text");
+		all.push(Watched<StatusBar>("bar", bar));
+	});
+	ends("card", (host, root, all) => {
+		StatusCard card = StatusCard(host, root, "card", "title", "state");
+		card.addMetric(host, "k", "label", "1");
+		all.push(Watched<StatusCard>("card", card));
+	});
+	ends("palette", (host, root, all) => {
+		Commands commands = Commands();
+		commands.action("a.b", "Text", () => {});
+		CommandPalette palette = CommandPalette(host, root, "pal", commands);
+		palette.setOpen(host, true);
+		all.push(Watched<CommandPalette>("palette", palette));
+		all.push(Watched<Commands>("listed", commands));
+	});
+	ends("curve", (host, root, all) => all.push(Watched<CurveEditor>("curve", CurveEditor(host, root, "curve"))));
+	ends("inspector", (host, root, all) => {
+		Inspector inspector = Inspector(host, root, "ins", Commands());
+		inspector.addSwitch(host, "label", true);
+		inspector.addPicker(host, "label", "one");
+		inspector.addTextField(host, "label", "text");
+		all.push(Watched<Inspector>("inspector", inspector));
+	});
+	ends("knob", (host, root, all) => all.push(Watched<Knob>("knob", Knob(host, root, "knob", "label"))));
+	ends("slider", (host, root, all) => all.push(Watched<LabeledSlider>("slider", LabeledSlider(host, root, "slider", "label"))));
+	ends("alert", (host, root, all) => {
+		AlertDialog alert = AlertDialog(host, root, "alert", "title", "message");
+		alert.bindActions(host, (_node) => {}, (_node) => {});
+		all.push(Watched<AlertDialog>("alert", alert));
+	});
+	ends("columns", (host, root, all) => all.push(Watched<ColumnGrid>("columns", ColumnGrid(host, root, "columns"))));
+	ends("tray", (host, root, all) => {
+		TrayPopover tray = TrayPopover(host, root, "tray", "title");
+		tray.addAction(host, "label", (_node) => {});
+		all.push(Watched<TrayPopover>("tray", tray));
+	});
+}
+""", (*UI, "Library.Commands")), ["loop closed: loop", "loop dropped: loop"])
 
 
 if __name__ == "__main__":
