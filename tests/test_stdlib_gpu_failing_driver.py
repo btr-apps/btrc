@@ -534,7 +534,7 @@ class MetalDescriptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             app = self.program(Path(td), "Bindings", BINDINGS_SRC)
             output, _ = run_tool([str(rebuild(app, NO_BYTES_C, [], METAL_CC, METAL_LINK))], timeout=120, env={**os.environ, "MTL_DEBUG_LAYER": "1"})
-        self.assertEqual(output.splitlines(), ["36f35346", "5.0 6.0"])
+        self.assertEqual(output.splitlines(), ["36f35346", "5 6"])
 
 
 # A frame of draws that differ only in where their part of a buffer starts, written the plain way: each draw sets all
