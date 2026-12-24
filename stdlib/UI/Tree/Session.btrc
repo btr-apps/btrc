@@ -3,7 +3,9 @@
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
+import Library.Core.JobQueue;
 import Library.Geometry.Rect;
+import Library.System.Clock;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.GestureRecognizer;
@@ -19,6 +21,9 @@ import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
+const f64 NANOS_PER_SECOND = 1.0e9;
+/// Each frame takes one part in so many off the length that a job is expected to have.
+const i64 JOB_LENGTH_FADE = 8;
 
 /// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap`, `GestureRecognizer` and `Animator`.
@@ -37,6 +42,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	ThemeMode mode;
 	bool appleShortcuts;
 	bool closedFlag = false;
+	bool hasThreads = Runtime.hasThreads();
+	/// How long a job is expected to run on this thread.
+	i64 jobNanos = 0;
 
 	private UiSession(IUiBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
@@ -96,11 +104,36 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Advances active `Animator` curves by live measured `dtSeconds` and reconciles + solves the current frame.
-	public i64 tickAndSync(f64 dtSeconds) {
+	/// Does one frame, and returns how many nodes were arranged: moves the animations by `dtSeconds`, shows what has changed,
+	/// and calls `draw`, which draws the window and gives it to the display. Call it when the display begins a new refresh.
+	///
+	/// On a system without threads, such as the web, the time that is left until the next refresh goes to the jobs that wait
+	/// in the program's queues. Elsewhere its threads do them.
+	public i64 frame(f64 dtSeconds, Function<void()> draw) {
 		self.ensureOpen();
+		i64 begin = Clock.monotonicNanos();
 		self.motionPool.tick(dtSeconds);
-		return self.sync();
+		i64 arranged = self.sync();
+		draw();
+		if (!self.hasThreads) {
+			// A frame that took too long has missed its refresh, and the time until the one after that is free.
+			i64 period = i64(NANOS_PER_SECOND / self.refreshHz);
+			i64 missed = period > 0 ? (Clock.monotonicNanos() - begin) / period : 0;
+			self.runJobs(begin + (missed + 1) * period);
+		}
+		return arranged;
+	}
+
+	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
+	/// known about their length fades with each frame, so a long job gets its turn after some frames.
+	private void runJobs(i64 deadline) {
+		self.jobNanos -= self.jobNanos / JOB_LENGTH_FADE;
+		i64 now = Clock.monotonicNanos();
+		while (now + self.jobNanos < deadline && runNextJob()) {
+			i64 end = Clock.monotonicNanos();
+			self.jobNanos = Math.max(self.jobNanos, end - now);
+			now = end;
+		}
 	}
 
 	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions.

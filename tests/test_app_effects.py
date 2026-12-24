@@ -92,8 +92,8 @@ class AppEffects(Case):
         self.refused(RUN + "void closures() {\n\trun(() => report());\n}\n\n",
                      "12:12: error E0136: closure in 'closures' forbids 'network', "
                      "reached 'network' via closures > report")
-        [error] = self.rules(before=RUN + "void pass(Function<void()> any) {\n\trun(any);\n}\n\n").build().diagnostics
-        self.assertIn("Program.btrc:12:6: error E0103: expected ", error)
+        self.refused(RUN + "void pass(Function<void()> any) {\n\trun(any);\n}\n\n",
+                     "12:6: error E0103: expected @audioSafe Function<void()>, found Function<void()>")
         self.refused(IMPORT + "void wrong(@network Function<void()> callback) {}\n\n",
                      "3:12: error E0139: effect qualifier on 'Function<void()>' must restrict an effect")
 
@@ -110,6 +110,29 @@ class AppEffects(Case):
     def test_a_rule_lists_effects_and_not_rules(self):
         self.refused(IMPORT + "@effect(forbids = [@audioSafe]) annotation @nested;\n\n",
                      "3:21: error E0139: '@audioSafe' is a rule, and a rule forbids effects")
+
+    def test_an_error_names_a_rule_that_its_module_doesnt_import(self):
+        workspace = self.rules(before="import Gallery.Runner;\n\n"
+                               "void pass(@ui Function<void()> any) {\n\trun(any);\n}\n\n")
+        workspace.write("Runner.btrc", IMPORT + "public void run(@(audioSafe, noThrow) Function<void()> callback) {}\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:4:6: error E0103: expected @audioSafe @noThrow Function<void()>, found @ui Function<void()>"])
+
+    def test_a_rule_forbids_one_kind_of_blocking(self):
+        before = ("@effect(forbids = [@blocking(io)]) annotation @noFiles;\n\n@blocking(io) void read() {}\n\n"
+                  "@blocking(threadWait) void rest() {}\n\n"
+                  "void run(@noFiles Function<void()> callback) {\n\tcallback();\n}\n\n"
+                  "void runUi(@ui Function<void()> callback) {\n\tcallback();\n}\n\n"
+                  "interface IVoice {\n\t@noFiles void render();\n}\n\n")
+        fine = ("@noFiles void waits() {\n\trest();\n}\n\nvoid given(@ui Function<void()> any) {\n\trun(any);\n}\n\n"
+                "class Quiet implements IVoice {\n\tpublic Quiet() {}\n\n\t@ui public void render() {}\n}\n\n")
+        self.assertEqual(self.rules("run(() => waits());", before=before + fine).build().diagnostics, [])
+        self.refused(before + "@noFiles void reads() {\n\tread();\n}\n\n",
+                     "20:2: error E0136: 'read' has effect 'blocks:io', forbidden here (blocks:io)")
+        self.refused(before + "void given(@noFiles Function<void()> any) {\n\trunUi(any);\n}\n\n",
+                     "20:8: error E0103: expected @ui Function<void()>, found @noFiles Function<void()>")
+        self.refused(before + "class Loud implements IVoice {\n\tpublic Loud() {}\n\n\tpublic void render() {}\n}\n\n",
+                     "19:7: error E0137: 'render' must keep effect restriction 'blocks:io' from 'IVoice'")
 
     def test_an_annotation_is_declared_once(self):
         self.refused("annotation @calm;\n\nannotation @calm;\n\n",

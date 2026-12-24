@@ -1,4 +1,4 @@
-"""What `Library.Core.Text.Unicode` says of code points, from the tables in UnicodeTables.btrc.
+"""What `Library.Core.Text.Unicode` says of code points, from the tables that tools/unicode-tables writes.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_unicode
@@ -18,16 +18,17 @@ EDGES = """
     0 1, C0 Lu 32 0 0 1, D6 Lu 32 0 0 1, D7 Sm 0 0 0 1, D8 Lu 32 0 0 1, DE Lu 32 0 0 1, DF Ll 0 0 0 1, E0 Ll 0 -32 0
     1, F7 Sm 0 0 0 1, FF Ll 0 121 0 1, 100 Lu 1 0 0 1, 101 Ll 0 -1 0 1, 12F Ll 0 -1 0 1, 130 Lu -199 0 0 1, 131 Ll 0
     -232 0 1, 138 Ll 0 0 0 1, 139 Lu 1 0 0 1, 148 Ll 0 -1 0 1, 149 Ll 0 0 0 1, 178 Lu -121 0 0 1, 17E Ll 0 -1 0 1,
-    17F Ll 0 0 0 1, 2FF Cn 0 0 0 1, 300 Mn 0 0 230 0, 314 Mn 0 0 230 0, 315 Mn 0 0 232 0, 31A Mn 0 0 232 0, 31B Mn 0
-    0 216 0, 345 Mn 0 0 240 0, 34F Mn 0 0 0 0, 36F Mn 0 0 230 0, 370 Cn 0 0 0 1, 390 Cn 0 0 0 1, 391 Lu 32 0 0 1,
-    3A1 Lu 32 0 0 1, 3A2 Cn 0 0 0 1, 3C2 Ll 0 -31 0 1, 3CB Cn 0 -32 0 1, 3CC Cn 0 0 0 1, 40F Lu 80 0 0 1, 410 Lu 32
-    0 0 1, 42F Lu 32 0 0 1, 430 Ll 0 -32 0 1, 450 Ll 0 -80 0 1, 45F Ll 0 -80 0 1, 460 Cn 0 0 0 1, 10FF Cn 0 0 0 1,
-    1100 Lo 0 0 0 2, 115F Lo 0 0 0 2, 1160 Lo 0 0 0 0, 200B Cf 0 0 0 0, 200F Cf 0 0 0 0, 2010 Pd 0 0 0 1, 2E7F Cn 0
-    0 0 1, 2E80 Cn 0 0 0 2, 303F Cn 0 0 0 1, 3040 Cn 0 0 0 1, A4CF Cn 0 0 0 2, A4D0 Cn 0 0 0 1, ABFF Cn 0 0 0 1,
-    AC00 Lo 0 0 0 2, D7A3 Lo 0 0 0 2, D7A4 Cn 0 0 0 1, FEFF Cf 0 0 0 0, FF00 Cn 0 0 0 2, FF21 Lu 32 0 0 2, FF3A Lu
-    32 0 0 2, FF5A Ll 0 -32 0 2, FF60 Cn 0 0 0 2, FF61 Cn 0 0 0 1, 1F2FF Cn 0 0 0 1, 1F300 So 0 0 0 2, 1FAFF So 0 0
-    0 2, 1FB00 Cn 0 0 0 1, 1FFFF Cn 0 0 0 1, 20000 Lo 0 0 0 2, 2A6DF Lo 0 0 0 2, 2A6E0 Cn 0 0 0 2, 2FFFD Cn 0 0 0 2,
-    2FFFE Cn 0 0 0 1, 3FFFD Cn 0 0 0 2, 3FFFE Cn 0 0 0 1, 3FFFF Cn 0 0 0 1, 40000 Cn 0 0 0 1, 10FFFF Cn 0 0 0 1
+    17F Ll 0 -300 0 1, 2FF Sk 0 0 0 1, 300 Mn 0 0 230 0, 314 Mn 0 0 230 0, 315 Mn 0 0 232 0, 31A Mn 0 0 232 0, 31B
+    Mn 0 0 216 0, 345 Mn 0 84 240 0, 34F Mn 0 0 0 0, 36F Mn 0 0 230 0, 370 Lu 1 0 0 1, 390 Ll 0 0 0 1, 391 Lu 32 0 0
+    1, 3A1 Lu 32 0 0 1, 3A2 Cn 0 0 0 1, 3C2 Ll 0 -31 0 1, 3CB Ll 0 -32 0 1, 3CC Ll 0 -64 0 1, 40F Lu 80 0 0 1, 410
+    Lu 32 0 0 1, 42F Lu 32 0 0 1, 430 Ll 0 -32 0 1, 450 Ll 0 -80 0 1, 45F Ll 0 -80 0 1, 460 Lu 1 0 0 1, 10FF Ll 0
+    3008 0 1, 1100 Lo 0 0 0 2, 115F Lo 0 0 0 2, 1160 Lo 0 0 0 0, 200B Cf 0 0 0 0, 200F Cf 0 0 0 0, 2010 Pd 0 0 0 1,
+    2E7F Cn 0 0 0 1, 2E80 So 0 0 0 2, 303F So 0 0 0 1, 3040 Cn 0 0 0 1, A4CF Cn 0 0 0 1, A4D0 Lo 0 0 0 1, ABFF Cn 0
+    0 0 1, AC00 Lo 0 0 0 2, D7A3 Lo 0 0 0 2, D7A4 Cn 0 0 0 1, FEFF Cf 0 0 0 0, FF00 Cn 0 0 0 1, FF21 Lu 32 0 0 2,
+    FF3A Lu 32 0 0 2, FF5A Ll 0 -32 0 2, FF60 Pe 0 0 0 2, FF61 Po 0 0 0 1, 1F2FF Cn 0 0 0 1, 1F300 So 0 0 0 2, 1FAFF
+    Cn 0 0 0 1, 1FB00 So 0 0 0 1, 1FFFF Cn 0 0 0 1, 20000 Lo 0 0 0 2, 2A6DF Lo 0 0 0 2, 2A6E0 Cn 0 0 0 2, 2FFFD Cn 0
+    0 0 2, 2FFFE Cn 0 0 0 1, 3FFFD Cn 0 0 0 2, 3FFFE Cn 0 0 0 1, 3FFFF Cn 0 0 0 1, 40000 Cn 0 0 0 1, 10FFFF Cn 0 0 0
+    1
 """
 
 
@@ -68,9 +69,10 @@ void main() {
 	}
 	Console.print(digest);
 }
-"""), ["3326538332340933531"])
+"""), ["11421164071472018937"])
 
     def test_every_composed_character_is_put_together_again(self):
+        """Except for the ones that Unicode excludes, so that old text stays as it is."""
         self.assertEqual(self.run_program("Composed", """
 import Library.Core.Text.{Unicode, UTF8};
 
@@ -87,35 +89,77 @@ void main() {
 			if (Unicode.normalizeNFC(parts) == text) { same += 1; }
 		}
 	}
-	Vector<i32> none = [0x41, 0x327, 0x7A, 0x302, 0x17E, 0x30B];
+	Vector<i32> none = [0x41, 0x327, 0x7A, 0x303, 0x17E, 0x30B];
 	string text = UTF8.fromCodePoints(none);
 	Console.print(f"{composed} {same} {Unicode.normalizeNFC(text) == text}");
 }
-"""), ["11333 11333 true"])
+"""), ["12711 12133 true"])
 
-    def test_which_code_points_stay_with_the_one_before(self):
-        """How many characters there are where a code point follows a letter, itself, an emoji with a joiner, and the parts
-        L, V and T of a Hangul syllable."""
-        wanted = {
-            "222222": [0x0, 0x9, 0xB, 0x1F, 0x7F, 0x9F, 0x200B, 0x2028, 0x2029],
-            "111111": [0x300, 0x36F, 0x483, 0x489, 0x591, 0x5C7, 0x64B, 0x65F, 0x200C, 0x200D, 0xFE00, 0xFE0F, 0xFE20, 0xFE2F, 0x1F3FB, 0x1F3FF],
-            "212222": [0x1F1E6, 0x1F1FF], "221222": [0x231A, 0x231B, 0x2600, 0x27BF, 0x1F300, 0x1F3FA, 0x1F400, 0x1FAFF],
-            "212122": [0x1100, 0x115F, 0xA960, 0xA97C], "212112": [0x1160, 0x11A7, 0xD7B0, 0xD7C6],
-            "212211": [0x11A8, 0x11FF, 0xD7CB, 0xD7FB], "222122": [0xAC00, 0xAC01, 0xD7A3],
-            "222222 ": [0x20, 0x7E, 0xA0, 0x2FF, 0x370, 0x10FF, 0x2027, 0x202A, 0x2319, 0x231C, 0x25FF, 0x27C0, 0xD7A4, 0x1F2FF, 0x1FB00]}
-        points = [cp for each in wanted.values() for cp in each]
-        self.assertEqual(self.run_program("Breaks", """
-import Library.Core.Text.{Unicode, UTF8};
+    def says(self, name: str, wanted: list[tuple[str, str]]) -> None:
+        """Runs one print for each expression, and compares."""
+        lines = "\n".join(f"\tConsole.print({code});" for code, _ in wanted)
+        self.assertEqual(self.run_program(name, f"""
+import Library.Core.Text.{{Unicode, UTF8}};
 
-i64 count(Vector<i32> points) { return Unicode.graphemeCount(UTF8.fromCodePoints(points)); }
+string points(string text) {{
+	Vector<string> found = [];
+	for each in UTF8.toCodePoints(text) {{ found.push(f"{{each}}"); }}
+	return string.join(found, " ");
+}}
 
-void main() {
-	Vector<i32> points = [""" + ", ".join(map(hex, points)) + """];
-	for cp in points {
-		Console.print(f"{count([97, cp])}{count([cp, cp])}{count([0x1F600, 0x200D, cp])}{count([0x1100, cp])}{count([0x1161, cp])}{count([0x11A8, cp])}");
-	}
-}
-"""), [each.strip() for each, some in wanted.items() for _ in some])
+string of(Vector<i32> codePoints) {{ return UTF8.fromCodePoints(codePoints); }}
+
+string split(Vector<i32> codePoints) {{
+	Vector<string> found = [];
+	string text = of(codePoints);
+	for each in Unicode.graphemes(text) {{ found.push(f"{{UTF8.codePointCount(each)}}"); }}
+	return found.length == Unicode.graphemeCount(text) ? string.join(found, " ") : "graphemes and graphemeCount differ";
+}}
+
+void main() {{
+{lines}
+}}
+"""), [each for _, each in wanted])
+
+    def test_a_case_can_have_another_length(self):
+        self.says("Cases", [
+            ('Unicode.toUpper("straße, ﬃ, ŉ, ΐ")', "STRASSE, FFI, \u02bcN, Ι\u0308\u0301"),
+            ('Unicode.toUpperChar(0xDF)', "223"),
+            ('Unicode.toLower("İ")', "i\u0307"), ('Unicode.toLowerChar(0x130)', "105"),
+            ('Unicode.toLower("STRASSE I")', "strasse i"), ('Unicode.toUpper("ı i")', "I I"),
+            ('Unicode.toUpper("ǆ ა")', "Ǆ Ა"), ('Unicode.toLower("ǅ Ა 𐐀")', "ǆ ა 𐐨")])
+
+    def test_a_sigma_at_the_end_of_a_word(self):
+        """The end of the text is the end of a word, so a slice can have another sigma than the text it's from."""
+        self.says("Sigma", [
+            ('Unicode.toLower("ΟΔΥΣΣΕΥΣ ΟΣ")', "οδυσσευς ος"), ('Unicode.toLower("Σ ΑΣΑ")', "σ ασα"),
+            ('Unicode.toLower("ΑΣ\'Α ΑΣ\'. ΑΣ1Α")', "ασ'α ας'. ας1α"),
+            ('Unicode.toLower("ΑΣΑ".slice(0, 4))', "ας"), ('Unicode.toLower("ΑΣΑ".slice(2, 6))', "σα"),
+            ('Unicode.toLower("ΑΣΑ".slice(0, 4)) + Unicode.toLower("ΑΣΑ".slice(4, 6))', "αςα"),
+            ('points(Unicode.toLower("Α\u0301Σ\u0301"))', "945 769 962 769"), ('Unicode.toLower("ʰΣ")', "ʰς")])
+
+    def test_characters_that_are_the_same_as_others(self):
+        self.says("Same", [
+            ('points(Unicode.normalizeNFD("ế Å 각 豈"))', "101 770 769 32 65 778 32 4352 4449 4520 32 35912"),
+            ('points(Unicode.normalizeNFC("e\u0302\u0301 \u212B \u1100\u1161\u11A8 \uF900"))', "7871 32 197 32 44033 32 35912"),
+            ('points(Unicode.normalizeNFC("\u0915\u093C \u0344"))', "2325 2364 32 776 769"),
+            ('points(Unicode.normalizeNFC("a\u0327\u0301 a\u0301\u0327"))', "225 807 32 225 807"),
+            ('points(Unicode.normalizeNFD(of([0x1D160])))', "119128 119141 119150"),
+            ('points(Unicode.normalizeNFC(of([0x11099, 0x110BA])))', "69786")])
+
+    def test_which_code_points_stay_together(self):
+        """The number of code points in each grapheme cluster, one row for each rule of UAX #29."""
+        self.says("Clusters", [(f"split([{', '.join(map(hex, points))}])", wanted) for points, wanted in (
+            ([0xD, 0xA, 0xD, 0xD, 0x301, 0xA], "2 1 1 1 1"),  # GB3 to GB5
+            ([0x1100, 0x1161, 0x11A8, 0x11A8, 0x1161, 0xAC00, 0x11A8, 0xAC01, 0x1161], "4 1 2 1 1"),  # GB6 to GB8
+            ([0x61, 0x301, 0x200D, 0x200C, 0x1F3FB, 0x62], "5 1"),  # GB9
+            ([0x915, 0x93E, 0x915, 0x903, 0x61], "2 2 1"),  # GB9a
+            ([0x600, 0x61, 0x600, 0xA, 0x600], "2 1 1 1"),  # GB9b
+            ([0x915, 0x94D, 0x937, 0x94D, 0x93C, 0x200D, 0x924, 0x924], "7 1"),  # GB9c
+            ([0x915, 0x94D, 0x200C, 0x937, 0x61, 0x94D, 0x937], "3 1 2 1"),
+            ([0x1F469, 0x1F3FB, 0x200D, 0x1F680, 0x200D, 0x200D, 0x1F680, 0x61, 0x200D, 0x1F680], "6 1 2 1"),  # GB11
+            ([0x1F1FA, 0x1F1F8, 0x1F1FA, 0x1F1F8, 0x1F1FA, 0x61, 0x1F1FA, 0x1F1F8], "2 2 1 1 2"),  # GB12, GB13
+        )])
 
 
 if __name__ == "__main__":

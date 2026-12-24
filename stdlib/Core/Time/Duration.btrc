@@ -1,12 +1,11 @@
 //! Duration: signed nanosecond time span with arithmetic, comparisons, and human-readable formatting.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
 import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
-
-const u64 DURATION_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
 
 /// Nanoseconds in one microsecond (`1,000`).
 public const i64 NANOS_PER_MICRO = 1000;
@@ -141,7 +140,7 @@ public struct Duration implements IFormattable, IHashable {
 
 	/// 64-bit hash code.
 	@inline @realtime public u64 hashCode() {
-		return u64(self.totalNanos) * DURATION_HASH_GOLDEN_RATIO;
+		return Hash.mix(u64(self.totalNanos));
 	}
 
 	/// Formats this duration with adaptive units (`ns`, `us`, `ms`, `s`).
