@@ -170,15 +170,14 @@ class CReader:
 
     def _parse_cf_enum(self, toks: list[str], header: str, real: Path | None) -> None:
         if len(toks) > 4 and toks[1] == "(" and (rp := bind_scan.matched_close(toks, 1, "(", ")")) > 0:
-            inner = toks[2:rp - 1]
-            if "," in inner and (ci := inner.index(",")) + 1 < len(inner):
-                utr = self._parse_type_ref(inner[:ci], {}, False)
-                under, name = (f"{utr.c_tag} {utr.raw}" if utr.c_tag else utr.raw), inner[ci + 1]
-                vs, fail = (self._parse_enum_body(toks[rp:], header, real, under)
-                            if rp < len(toks) and toks[rp] == "{" else ([], False))
-                self.unit.types[name] = RawType(name, "choice_set", variants=vs, underlying=under,
-                                                eval_failed=fail, header=header)
-                self._sync_cast(name)
+            under, name = [*bind_scan.split_delim(toks[2:rp - 1], ","), [""]][:2]
+            utr = self._parse_type_ref(under, {}, False)
+            under = f"{utr.c_tag} {utr.raw}" if utr.c_tag else utr.raw
+            vs, fail = self._parse_enum_body(toks[rp:], header, real, under)
+            if name[0]:
+                self.unit.types[name[0]] = RawType(name[0], "choice_set", variants=vs, underlying=under,
+                                                   eval_failed=fail, header=header)
+                self._sync_cast(name[0])
 
     def _parse_stmt(self, stmt: list[str], header: str, assume_nonnull: bool, real: Path | None,
                     lead: list[str]) -> None:

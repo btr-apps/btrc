@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
+from btrc import bind_c, bind_pp, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -753,6 +753,15 @@ class WhatTheCompilerSees(Interop):
             "#include <stdint.h>\nstatic inline int64_t (next)(int64_t from) { return from + 1; }\n"
             "#define next(from) (next)((from) + 0)\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
+    def test_an_enum_that_has_a_type_and_no_name(self):
+        """Apple declares the error codes of its Security library this way."""
+        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
+        reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
+                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n")
+        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5"},
+                         {name: each.value for name, each in reader.unit.consts.items()})
+        self.assertEqual("choice_set", reader.unit.types["Named"].kind)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
     def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
