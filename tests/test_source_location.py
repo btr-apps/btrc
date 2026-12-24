@@ -10,12 +10,14 @@ CHECKS = """
 i64 line(SourceLocation at = @sourceLocation()) { return at.line; }
 i64 named(i64 first = 1, SourceLocation at = @sourceLocation()) { return at.line * 10 + first; }
 i64 shared<T>(T value, SourceLocation at = @sourceLocation()) { return at.line; }
+string function(SourceLocation at = @sourceLocation()) { return at.function; }
 @inline i64 quick(SourceLocation at = @sourceLocation()) { return at.line; }
 @inline i64 inside() { return @sourceLocation().line; }
 class Place {
     public SourceLocation made = @sourceLocation();
     public Place() {}
     public i64 method(SourceLocation at = @sourceLocation()) { return at.line; }
+    public string where() { return function(); }
     public static i64 own(SourceLocation at = @sourceLocation()) { return at.line; }
 }
 """
@@ -56,6 +58,19 @@ class SourceLocations(Case):
             'Console.print(f"{line(here) - here.line}");',
             'Console.print(f"{here}" == f"{here.module}:{here.line}");',
             before=CHECKS, corpus="Gallery",
+        )
+
+    def test_the_function_is_the_one_that_has_the_call(self):
+        self.prints(
+            ["main", "main", "Place.where", "outer"],
+            "Console.print(function());",
+            "Function<string()> later = () => function();",
+            "Console.print(later());",
+            "Console.print(Place().where());",
+            "Console.print(outer(line()));",
+            before=CHECKS + """
+string outer<T : number>(T value) { return function(); }
+""", corpus="Gallery",
         )
 
     def test_a_field_and_an_inline_function_have_their_own_line(self):

@@ -21,7 +21,7 @@ const u16 EXIF_INTEROP_POINTER = 0xA005;
 const u16 EXIF_INTEROP_INDEX = 0x0001;
 
 /// Parsed value carried by a TIFF/EXIF IFD entry. An entry with several numbers is a `List`; several bytes are `Bytes`.
-public enum ExifValue { Ascii(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw), List(Vector<ExifValue> items) }
+public enum ExifValue { ASCII(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw), List(Vector<ExifValue> items) }
 
 /// One entry of a TIFF or EXIF directory.
 public struct ExifEntry {
@@ -50,9 +50,9 @@ public struct ExifEntry {
 
 	@noThrow private static bool valuesEqual(ExifValue a, ExifValue b) {
 		switch (a) {
-			case ExifValue.Ascii(x):
+			case ExifValue.ASCII(x):
 				switch (b) {
-					case ExifValue.Ascii(y):
+					case ExifValue.ASCII(y):
 						return x == y;
 					default:
 						return false;
@@ -205,7 +205,7 @@ public struct ExifDocument {
 			return null;
 		}
 		switch (e.value) {
-			case ExifValue.Ascii(text):
+			case ExifValue.ASCII(text):
 				return text;
 			default:
 				return null;
@@ -304,7 +304,7 @@ public struct ExifDocument {
 			return null;
 		}
 		switch (e.value) {
-			case ExifValue.Ascii(text):
+			case ExifValue.ASCII(text):
 				return text;
 			default:
 				return null;
@@ -488,13 +488,13 @@ public class ExifReader {
 	}
 
 	static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
-		if (ft == ExifFieldType.Ascii) {
+		if (ft == ExifFieldType.ASCII) {
 			i64 end = byteLen;
 			while (end > 0 && tiff[dataOff + end - 1] == 0) {
 				end -= 1;
 			}
 			string s = end == 0 ? "" : UTF8.decodeLossy(tiff.slice(dataOff, end));
-			return ExifValue.Ascii(s);
+			return ExifValue.ASCII(s);
 		}
 		i64 n = i64(count);
 		bool isBytes = ft == ExifFieldType.Undefined || (ft == ExifFieldType.Byte && n > 1);

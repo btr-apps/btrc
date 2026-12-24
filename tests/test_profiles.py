@@ -98,6 +98,41 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertIn('#line 2 "Box.btrc"', inst_c)
         self.assertIn('#line 3 "Box.btrc"', inst_c)
 
+    def test_every_line_of_code_has_the_line_of_its_statement(self):
+        ws = Workspace(self, "Gallery")
+        ws.write("Track.btrc", """public class Track {
+	private string name;
+	public Track(string name) {
+		self.name = name;
+	}
+	public string title(i64 count) {
+		string whole = f"{self.name} {count}";
+		Function<string(i64)> twice = (i64 more) => {
+			string longer = whole + whole;
+			return f"{longer} {more}";
+		};
+		return twice(count);
+	}
+}
+""")
+        ws.main('Console.print(Track("a").title(3));', before="import Gallery.Track;\n\n")
+        result = build(ws.package, ws.store, language=ws.language, profile="debug")
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(ws.output(result), ["a 3a 3 3"])
+        code = (ws.package / "build" / f"{here()}-debug" / "Gallery.Track.c").read_text().splitlines()
+        first = next(at for at, text in enumerate(code) if text.startswith("#line "))
+        places, line = {}, None  # which lines of the program each piece of its code is on
+        for text in code[first:]:
+            if found := re.fullmatch(r'#line (\d+) "Track.btrc"', text):
+                line = int(found[1])
+            elif text.strip():
+                self.assertIsNotNone(line, f"no line for {text!r}")
+                places.setdefault(line, []).append(text)
+                line = None
+        self.assertLessEqual(max(places), 14)
+        self.assertTrue({4, 7, 8, 9, 10, 12} <= places.keys(), sorted(places))
+        self.assertGreater(len(places[7]), 5)  # one statement of the program is many of the target's
+
     def test_unknown_profile_reports_e0004(self):
         ws = Workspace(self)
         r = build(ws.package, ws.store, language=ws.language, profile="bogus")

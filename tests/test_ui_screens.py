@@ -11,6 +11,7 @@ import unittest
 import test_stdlib_ui
 
 HEAD = """import Library.Core.Reactive.State;
+import Library.Image.Image;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Input.Drag;
 import Library.UI.Inspection;
@@ -179,7 +180,7 @@ void shapes(string name, Canvas? canvas) {
 }
 
 void showPicture(UiSession session, View view) {
-	RgbaFrame? picture = session.tree.imageOf(view.handle);
+	Image? picture = session.tree.imageOf(view.handle);
 	Console.print(picture != null ? f"picture {picture.width}" : "no picture");
 }
 
@@ -200,8 +201,8 @@ void main() {
 	UiSession session = UiSession.headless(400, 200, 120.0);
 	try {
 		State<bool> second = State(false);
-		RgbaFrame one = RgbaFrame.allocate(16, 12);
-		RgbaFrame two = RgbaFrame.allocate(8, 8);
+		Image one = Image.allocate(16, 12);
+		Image two = Image.allocate(8, 8);
 		State<f64> line = State(0.5);
 		View photo = UI.image(second.value ? two : one);
 		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
@@ -316,6 +317,7 @@ ITEMS = HEAD + """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
+import Library.Image.Color;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.ViewTree;
 
@@ -356,7 +358,7 @@ void main() {
 			Handle<View> cell = tree.parentOf(hit);
 			Rect? place = host.layout.frame.rectOf(tree, cell);
 			if (place != null) {
-				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || 0) != 0}";
+				first = f"{tree.textOf(hit)} at {place.x} {place.y} {place.width} {place.height}, selected {(tree.backgroundOf(cell) || Color.transparent) != Color.transparent}";
 			}
 			Console.print(f"{what}: {first}, {cells} cells, {tree.nodeCount} nodes");
 		};

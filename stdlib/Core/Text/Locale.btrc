@@ -1,6 +1,6 @@
 //! Locale: portable BCP-47 locale tag normalization.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
@@ -36,7 +36,7 @@ public class Locale {
 			i64 segLen = pos - start;
 			bool allAlpha = segLen > 0;
 			for (i64 k = start; k < pos; k += 1) {
-				if (!Ascii.isAlpha(tag.byteAt(k))) {
+				if (!ASCII.isAlpha(tag.byteAt(k))) {
 					allAlpha = false;
 				}
 			}
@@ -49,11 +49,11 @@ public class Locale {
 			for (i64 k = start; k < pos; k += 1) {
 				u8 ch = tag.byteAt(k);
 				if (isRegion) {
-					buf[outPos] = Ascii.toUpperByte(ch);
+					buf[outPos] = ASCII.toUpperByte(ch);
 				} else if (isScript && k == start) {
-					buf[outPos] = Ascii.toUpperByte(ch);
+					buf[outPos] = ASCII.toUpperByte(ch);
 				} else {
-					buf[outPos] = Ascii.toLowerByte(ch);
+					buf[outPos] = ASCII.toLowerByte(ch);
 				}
 				outPos += 1;
 			}
