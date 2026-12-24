@@ -120,6 +120,23 @@ string inherited(Function<Clearer(Counter)> make) {
 	return f"{of.gone}{other.gone}";
 }
 """
+OPERATORS = """
+interface Voices {
+	i64 length { get; }
+	@realtime i64 operator [](i64 index);
+	@realtime void operator []=(i64 index, i64 value);
+	@realtime void put(i64 index, i64 value);
+}
+class Pool implements Voices {
+	public Made? held = null;
+	public Pool(Counter of) { Made made = Made(of); self.held = made; }
+	@inline public i64 length { get => 4; }
+	@inline @realtime public i64 operator [](i64 index) { self.held = null; return index; }
+	@inline @realtime public void operator []=(i64 index, i64 value) { self.held = null; }
+	@proven(index < length => putFast) @inline @realtime public void put(i64 index, i64 value) {}
+	@inline @realtime public void putFast(i64 index, i64 value) { self.held = null; }
+}
+"""
 BESIDE = ("Atomic<bool> stop = Atomic<bool>(false);", "Atomic<bool> began = Atomic<bool>(false);",
           "var other = spawn(() => { began.set(true); while (!stop.get()) { i64 count = Thread.cpuCount(); } });",
           "while (!began.get()) { i64 count = Thread.cpuCount(); }")
@@ -158,6 +175,21 @@ class RealtimeRelease(CycleCase):
                     "Counter g = Counter();", "More alike = More(g);", "Function<void()> clear = alike.alike;",
                     "clear();",
                     'Console.print(f"direct {d.gone}{e.gone}{g.gone}");', before=BEFORE + WAYS)
+
+    def test_an_operator_or_a_proven_call_of_a_known_object_ends_nothing(self):
+        self.prints(["known 0000", "direct 1111"],
+                    "Counter a = Counter();", "Voices read = Pool(a);", "i64 one = read[1];",
+                    "Counter b = Counter();", "Voices written = Pool(b);", "written[1] = 2;",
+                    "Counter c = Counter();", "Voices both = Pool(c);", "both[1] += 2;",
+                    "Counter d = Counter();", "Voices proven = Pool(d);",
+                    "for (i64 n = 0; n < proven.length; n += 1) { proven.put(n, 1); }",
+                    'Console.print(f"known {a.gone}{b.gone}{c.gone}{d.gone}");',
+                    "Counter e = Counter();", "Pool pool = Pool(e);", "i64 two = pool[1];",
+                    "Counter f = Counter();", "Pool next = Pool(f);", "next[1] = 2;",
+                    "Counter g = Counter();", "Pool other = Pool(g);", "other[1] += 2;",
+                    "Counter h = Counter();", "Pool last = Pool(h);",
+                    "for (i64 n = 0; n < last.length; n += 1) { last.put(n, 1); }",
+                    'Console.print(f"direct {e.gone}{f.gone}{g.gone}{h.gone}");', before=BEFORE + OPERATORS)
 
 
 if __name__ == "__main__":

@@ -787,9 +787,9 @@ irreducible callInherited;
 irreducible callOn;
 @emit("{function}({arguments:, })")
 irreducible callStatic;
-@emit("{op}({object}, {index})")
+@emit("{op}({object}, {index})", entry = "{op}__direct__({object}, {index})")
 irreducible indexGet;
-@emit("{op}({object}, {index}, {value})")
+@emit("{op}({object}, {index}, {value})", entry = "{op}__direct__({object}, {index}, {value})")
 irreducible indexSet;
 @emit("{member}")
 irreducible getterMember;

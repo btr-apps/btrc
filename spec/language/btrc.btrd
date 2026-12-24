@@ -246,7 +246,8 @@ Member privateMember(Member member);
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
 /// An `@inline` function is code of its caller. If it's `@realtime` too, an object that it lets go of ends at once when
-/// ordinary code calls it directly; through a function value or an interface it's left, as by any realtime code.
+/// ordinary code calls it directly; through a function value, an interface or an override it's left, as by any realtime
+/// code.
 @irreducible("@inline member") @inline
 Member inlineMember(Member member);
 
