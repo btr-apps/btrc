@@ -447,7 +447,6 @@ import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 
 Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }

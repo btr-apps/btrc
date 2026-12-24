@@ -237,7 +237,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 
 	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
 	/// a node that takes a click.
-	private bool press(f64 x, f64 y, i64 timestampNanos) {
+	private bool press(f64 x, f64 y) {
 		ControlHost host = self.host;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
@@ -256,10 +256,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
 			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
 			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
-			self.gestures.pointerDown(hit, x, y, timestampNanos, host.tree.valueOf(hit), low, high, perPixel);
+			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
 			return host.beginSliderGesture(hit);
 		}
-		self.gestures.pointerDown(hit, x, y, timestampNanos);
+		self.gestures.pointerDown(hit, x, y);
 		return true;
 	}
 
@@ -390,21 +390,21 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				f64 cur = self.host.tree.valueOf(target);
 				f64 span = hi - lo;
 				f64 vpp = span > 0.0 ? (span / DEFAULT_DRAG_SWEEP_PX) : DEFAULT_VALUE_PER_PIXEL;
-				self.gestures.pointerDown(target, startX, startY, 1, cur, lo, hi, vpp);
-				self.gestures.pointerMove(endX, endY, 2, optionFine);
+				self.gestures.pointerDown(target, startX, startY, cur, lo, hi, vpp);
+				self.gestures.pointerMove(endX, endY, optionFine);
 				if (commit) {
 					self.gestures.pointerUp(endX, endY, 3);
 					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
-			case UiSyntheticEvent.PointerDown(x, y, ts):
-				return self.press(x, y, ts);
-			case UiSyntheticEvent.PointerMove(x, y, ts):
+			case UiSyntheticEvent.PointerDown(x, y, _ts):
+				return self.press(x, y);
+			case UiSyntheticEvent.PointerMove(x, y, _ts):
 				Handle<View> active = self.pressedNode;
 				if (active.isNone) {
 					return false;
 				}
-				GestureActionKind moveAct = self.gestures.pointerMove(x, y, ts, false);
+				GestureActionKind moveAct = self.gestures.pointerMove(x, y);
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 				}

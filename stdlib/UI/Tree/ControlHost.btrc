@@ -288,8 +288,8 @@ public class ControlHost {
 		}
 	}
 
-	/// Removes all interactive callbacks registered on `handle` (used by `ElementPool` on slot reset).
-	public void clearNodeHandlers(Handle<View> handle) {
+	/// Forgets the functions that a node which ends has been given.
+	private void clearNodeHandlers(Handle<View> handle) {
 		self.handlers.remove(handle);
 		self.sizeHandlers.byNode.remove(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;

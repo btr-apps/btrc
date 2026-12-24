@@ -123,15 +123,12 @@ import Library.UI.Layout.GridTrack;
 import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Pane, UI};
 import Library.UI.View.View;
 import Library.UI.View.Window;
-import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.ViewportMode;
-import Library.UI.Virtual.VirtualIndex;
 
 interface IWatched {
 	string left { get; }
@@ -324,16 +321,6 @@ void main() {
 		name.value = "b";
 		all.push(Watched<State<string>>("state", name));
 		all.push(Watched<Computed<string>>("computed", twice));
-	});
-	ends("viewport", (host, root, all) => {
-		ElementPool pool = ElementPool();
-		pool.registerTemplate(1, ControlKind.Grid, "row", (h, slot) => { slot.addPart(h, ControlKind.Label, "a"); }, (_h, _slot) => {});
-		Viewport port = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(50, 30.0), pool, 1, 200.0, 100.0);
-		port.syncVisible(host, root, 50, (_h, _slot, _item, _at) => {});
-		all.push(Watched<Viewport>("port", port));
-		all.push(Watched<ElementPool>("pool", pool));
-		PoolSlot? slot = pool.slotForItem(0);
-		if (slot != null) { all.push(Watched<PoolSlot>("slot", slot)); }
 	});
 	ends("palette", (host, root, all) => {
 		Commands commands = Commands();
