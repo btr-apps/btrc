@@ -5,9 +5,10 @@ named templates on the language's `@handles`, `@contract`, and hoisted expressio
 """
 
 from . import closure_emit, effects, flow_analysis, layout, ownership, releases
+from .features import TYPE
 from .inference import Core
 from .loader import HELPER, TYPE_NAME, VALUE, Type
-from .symbol_table import Local, value_parts
+from .symbol_table import Local, UserType, value_parts
 from .templates import Emit, Slot, Template
 
 
@@ -129,8 +130,14 @@ class Control:
         return self.type(type_name, "storeTemporary", self.type(type_name, "retain", text) if retain else text, number)
 
     def throws(self, core: Core) -> bool:
-        """Whether `core` calls a function or closure that may produce the language's error effect."""
-        return self.handler_emit() is not None and effects.throws(self.types, core)
+        """Whether `core` runs code that may have the language's error effect: a function or a closure, or
+        the methods of a type, where it is given one with a value and its result isn't made of it."""
+        given = zip(core.feature.parameters, core.values)
+        methods = core.feature.kind == VALUE and any(
+            each.takes == TYPE and each.of not in core.feature.result for each in core.feature.parameters) and any(
+            each.takes == "value" and (isinstance(type := self.types[value.type], UserType) or type.arguments)
+            for each, value in given)
+        return self.handler_emit() is not None and (methods or effects.throws(self.types, core))
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""
