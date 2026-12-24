@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Net.HostResolver;
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 import Library.Net.Socket;
 import Library.Core.Time.Clock;
 
@@ -11,9 +11,9 @@ const i64 HOST_IPV6_OFFSET = 8;
 const i64 HOST_SCOPE_OFFSET = 24;
 
 /// Adds the address in `raw`, a whole `struct sockaddr_in` or `struct sockaddr_in6`, to `all` unless it is there already.
-void addHostAddress(Vector<SocketAddr> all, MemoryRange<u8> raw, bool isIpv6) {
+void addHostAddress(Vector<SocketAddr> all, MemoryRange<u8> raw, bool isIPv6) {
 	// The scope is a number of the processor's own byte order, which is little-endian on every target.
-	SocketAddr address = isIpv6 ? SocketAddr.v6(IPv6Addr.fromBytes(raw, HOST_IPV6_OFFSET), 0, Bytes.readU32LE(raw, HOST_SCOPE_OFFSET)) : SocketAddr.v4(IPv4Addr.fromBytes(raw, HOST_IPV4_OFFSET), 0);
+	SocketAddr address = isIPv6 ? SocketAddr.v6(IPv6Addr.fromBytes(raw, HOST_IPV6_OFFSET), 0, Bytes.readU32LE(raw, HOST_SCOPE_OFFSET)) : SocketAddr.v4(IPv4Addr.fromBytes(raw, HOST_IPV4_OFFSET), 0);
 	if (!all.contains(address)) {
 		all.push(address);
 	}

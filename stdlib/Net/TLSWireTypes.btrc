@@ -1,14 +1,14 @@
-//! TlsWireTypes: what the handshake messages of RFC 8446 say once they are read.
+//! TLSWireTypes: what the handshake messages of RFC 8446 say once they are read.
 
-import Library.Net.TlsWireTable;
+import Library.Net.TLSWireTable;
 
 /// A `ServerHello`, or a `HelloRetryRequest`, which has the same form.
 struct ParsedServerHello {
 	MemoryRange<u8> random;
 	MemoryRange<u8> legacySessionIdEcho;
-	TlsCipherSuite cipherSuite;
+	TLSCipherSuite cipherSuite;
 	bool isHelloRetryRequest;
-	TlsNamedGroup? selectedGroup = null;
+	TLSNamedGroup? selectedGroup = null;
 	MemoryRange<u8>? peerKeyShare = null;
 	MemoryRange<u8>? cookie = null;
 }
@@ -17,14 +17,14 @@ struct ParsedServerHello {
 struct ParsedClientHello {
 	MemoryRange<u8> legacySessionId;
 	Vector<u16> cipherSuites;
-	bool supportsTls13 = false;
+	bool supportsTLS13 = false;
 	bool offeredEarlyData = false;
 	string serverName = "";
-	Vector<TlsNamedGroup> supportedGroups = Vector<TlsNamedGroup>();
-	Vector<TlsSignatureScheme> sigSchemes = Vector<TlsSignatureScheme>();
-	Vector<TlsSignatureScheme> certSigSchemes = Vector<TlsSignatureScheme>();
+	Vector<TLSNamedGroup> supportedGroups = Vector<TLSNamedGroup>();
+	Vector<TLSSignatureScheme> sigSchemes = Vector<TLSSignatureScheme>();
+	Vector<TLSSignatureScheme> certSigSchemes = Vector<TLSSignatureScheme>();
 	Vector<MemoryRange<u8>> alpnProtocols = Vector<MemoryRange<u8>>();
-	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares = Vector<(TlsNamedGroup, MemoryRange<u8>)>();
+	Vector<(TLSNamedGroup, MemoryRange<u8>)> keyShares = Vector<(TLSNamedGroup, MemoryRange<u8>)>();
 	/// How many key shares there were, with those of unknown groups.
 	i64 keyShareCount = 0;
 	MemoryRange<u8>? cookie = null;
@@ -39,11 +39,11 @@ struct ParsedEncryptedExtensions {
 /// A `Certificate` message, with the OCSP response for the peer's own certificate if there was one.
 struct ParsedCertificateMsg {
 	MemoryRange<u8> requestContext;
-	Vector<MemoryRange<u8>> certsDer = Vector<MemoryRange<u8>>();
-	MemoryRange<u8>? leafOcspResponse = null;
+	Vector<MemoryRange<u8>> certsDER = Vector<MemoryRange<u8>>();
+	MemoryRange<u8>? leafOCSPResponse = null;
 }
 
 struct ParsedCertificateRequest {
 	MemoryRange<u8> requestContext;
-	Vector<TlsSignatureScheme> sigSchemes = Vector<TlsSignatureScheme>();
+	Vector<TLSSignatureScheme> sigSchemes = Vector<TLSSignatureScheme>();
 }

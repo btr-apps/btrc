@@ -517,80 +517,80 @@ void main() {
 
 class TestLibraryNet(unittest.TestCase):
     def test_url_mime_http_status_and_codec(self):
-        lines = _run_prog("""import Library.Net.Http;
-import Library.Net.HttpStatus;
-import Library.Net.MimeType;
-import Library.Net.Url;
+        lines = _run_prog("""import Library.Net.HTTP;
+import Library.Net.HTTPStatus;
+import Library.Net.MIMEType;
+import Library.Net.URL;
 
 void main() {
 	// URL RFC 3986 parsing, tryParse, IPv6, percent-encoding, query, relative resolution
-	Url u = Url.parse("HTTPS://alice:pw@Example.COM:8443/v1/items?a=1&msg=hello%20world#top");
+	URL u = URL.parse("HTTPS://alice:pw@Example.COM:8443/v1/items?a=1&msg=hello%20world#top");
 	Console.print(u.scheme == "https" && u.userInfo == "alice:pw" && u.host == "example.com" && u.port == u16(8443) && u.effectivePort == u16(8443));
 	Console.print(u.path == "/v1/items" && u.query == "a=1&msg=hello%20world" && u.fragment == "top");
 	Console.print(f"{u}" == "https://alice:pw@example.com:8443/v1/items?a=1&msg=hello%20world#top");
-	Url? okTry = Url.tryParse("https://btrc.dev/ok");
-	Console.print(okTry != null && okTry.host == "btrc.dev" && Url.tryParse("not a url") == null && Url.tryParse("") == null);
+	URL? okTry = URL.tryParse("https://btrc.dev/ok");
+	Console.print(okTry != null && okTry.host == "btrc.dev" && URL.tryParse("not a url") == null && URL.tryParse("") == null);
 
-	Url v6 = Url.parse("http://[2001:db8::1]:8080/status");
+	URL v6 = URL.parse("http://[2001:db8::1]:8080/status");
 	Console.print(v6.host == "2001:db8::1" && v6.port == u16(8080) && v6.toString() == "http://[2001:db8::1]:8080/status");
-	Url defPort = Url.parse("https://btrc.dev/docs");
-	Url unkPort = Url.parse("custom://btrc.dev/docs");
+	URL defPort = URL.parse("https://btrc.dev/docs");
+	URL unkPort = URL.parse("custom://btrc.dev/docs");
 	Console.print(defPort.port == null && defPort.query == null && defPort.fragment == null && defPort.effectivePort == u16(443) && unkPort.effectivePort == null);
 
-	Url base = Url.parse("https://example.com/a/b/c/page.html?x=1");
+	URL base = URL.parse("https://example.com/a/b/c/page.html?x=1");
 	Console.print(base.resolve("../d/./e?y=2#f").toString() == "https://example.com/a/b/d/e?y=2#f");
 	Console.print(base.resolve("/root/path").toString() == "https://example.com/root/path");
 	Console.print(base.resolve("//cdn.example.com/app.js").toString() == "https://cdn.example.com/app.js");
 
-	string enc = Url.percentEncode("hello world/a+b", true);
-	Console.print(enc == "hello%20world%2Fa%2Bb" && Url.percentDecode(enc) == "hello world/a+b");
-	Vector<(string, string)> qp = Url.parseQuery("k1=v+1&k2=a%26b");
+	string enc = URL.percentEncode("hello world/a+b", true);
+	Console.print(enc == "hello%20world%2Fa%2Bb" && URL.percentDecode(enc) == "hello world/a+b");
+	Vector<(string, string)> qp = URL.parseQuery("k1=v+1&k2=a%26b");
 	var (qk0, qv0) = qp[0];
 	var (qk1, qv1) = qp[1];
 	Console.print(qp.length == 2 && qk0 == "k1" && qv0 == "v 1" && qk1 == "k2" && qv1 == "a&b");
-	Console.print(Url.encodeQuery(qp) == "k1=v%201&k2=a%26b");
+	Console.print(URL.encodeQuery(qp) == "k1=v%201&k2=a%26b");
 	bool badPct = false;
 	try {
-		Url.percentDecode("bad%2G");
+		URL.percentDecode("bad%2G");
 	} catch (FormatError e) {
 		badPct = true;
 	}
 	Console.print(badPct);
 
-	// MimeType (no Library.System.Path dependency) & typed HttpStatusCategory
-	Console.print(MimeType.fromExtension(".PNG") == "image/png" && !MimeType.isText("image/png") && !MimeType.isCompressible("image/png"));
-	Console.print(MimeType.fromPath("/srv/index.html") == "text/html; charset=utf-8" && MimeType.isText("text/html; charset=utf-8") && MimeType.isCompressible("text/html; charset=utf-8"));
-	Console.print(MimeType.fromPath("data.json") == "application/json" && MimeType.fromPath("C:\\\\dir\\\\pic.PNG") == "image/png" && MimeType.fromPath("/a.b/noext") == "application/octet-stream" && MimeType.fromPath("/home/.bashrc") == "application/octet-stream");
-	Console.print(HttpStatus.reasonPhrase(200) == "OK" && HttpStatus.reasonPhrase(404) == "Not Found" && HttpStatus.reasonPhrase(418) == "I'm a Teapot" && HttpStatus.reasonPhrase(503) == "Service Unavailable");
-	Console.print(HttpStatus.category(101) == HttpStatusCategory.Informational && HttpStatus.category(200) == HttpStatusCategory.Success && HttpStatus.category(308) == HttpStatusCategory.Redirect && HttpStatus.category(404) == HttpStatusCategory.ClientError && HttpStatus.category(502) == HttpStatusCategory.ServerError && HttpStatus.category(999) == HttpStatusCategory.Unknown);
-	Console.print(HttpStatus.isInformational(101) && HttpStatus.isSuccess(204) && HttpStatus.isRedirect(308) && HttpStatus.isClientError(429) && HttpStatus.isServerError(502));
+	// MIMEType (no Library.System.Path dependency) & typed HTTPStatusCategory
+	Console.print(MIMEType.fromExtension(".PNG") == "image/png" && !MIMEType.isText("image/png") && !MIMEType.isCompressible("image/png"));
+	Console.print(MIMEType.fromPath("/srv/index.html") == "text/html; charset=utf-8" && MIMEType.isText("text/html; charset=utf-8") && MIMEType.isCompressible("text/html; charset=utf-8"));
+	Console.print(MIMEType.fromPath("data.json") == "application/json" && MIMEType.fromPath("C:\\\\dir\\\\pic.PNG") == "image/png" && MIMEType.fromPath("/a.b/noext") == "application/octet-stream" && MIMEType.fromPath("/home/.bashrc") == "application/octet-stream");
+	Console.print(HTTPStatus.reasonPhrase(200) == "OK" && HTTPStatus.reasonPhrase(404) == "Not Found" && HTTPStatus.reasonPhrase(418) == "I'm a Teapot" && HTTPStatus.reasonPhrase(503) == "Service Unavailable");
+	Console.print(HTTPStatus.category(101) == HTTPStatusCategory.Informational && HTTPStatus.category(200) == HTTPStatusCategory.Success && HTTPStatus.category(308) == HTTPStatusCategory.Redirect && HTTPStatus.category(404) == HTTPStatusCategory.ClientError && HTTPStatus.category(502) == HTTPStatusCategory.ServerError && HTTPStatus.category(999) == HTTPStatusCategory.Unknown);
+	Console.print(HTTPStatus.isInformational(101) && HTTPStatus.isSuccess(204) && HTTPStatus.isRedirect(308) && HTTPStatus.isClientError(429) && HTTPStatus.isServerError(502));
 
-	// HTTP/1.1 request/response Content-Length + chunked round-trips + HttpHeaders.isEmpty
-	HttpHeaders reqH = HttpHeaders();
+	// HTTP/1.1 request/response Content-Length + chunked round-trips + HTTPHeaders.isEmpty
+	HTTPHeaders reqH = HTTPHeaders();
 	bool emptyInit = reqH.isEmpty;
 	reqH["Host"] = "example.com";
 	reqH.set("Content-Type", "application/json");
 	reqH.add("X-Tag", "one");
 	reqH.add("x-tag", "two");
 	bool nonEmptyAfter = !reqH.isEmpty;
-	HttpRequest req = HttpRequest.withText(HttpMethod.Post, "/api/v1/echo", "{\\"ok\\":true}", reqH);
-	MemoryRange<u8> rawReq = HttpCodec.encodeRequest(req, false);
-	HttpRequest decReq = HttpCodec.decodeRequest(rawReq);
-	Console.print(emptyInit && nonEmptyAfter && decReq.method == HttpMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\\"ok\\":true}");
+	HTTPRequest req = HTTPRequest.withText(HTTPMethod.Post, "/api/v1/echo", "{\\"ok\\":true}", reqH);
+	MemoryRange<u8> rawReq = HTTPCodec.encodeRequest(req, false);
+	HTTPRequest decReq = HTTPCodec.decodeRequest(rawReq);
+	Console.print(emptyInit && nonEmptyAfter && decReq.method == HTTPMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\\"ok\\":true}");
 	Console.print(decReq.headers["host"] == "example.com" && decReq.headers.getAll("X-Tag").length == 2);
 
 	// Chunked response encode/decode + small chunk size + chunk extension/trailer decode
-	HttpHeaders respH = HttpHeaders();
+	HTTPHeaders respH = HTTPHeaders();
 	respH.set("Content-Type", "text/plain");
-	HttpResponse resp = HttpResponse.withText(201, "chunked-payload-body-1234567890", respH);
-	MemoryRange<u8> rawChunked = HttpCodec.encodeResponse(resp, true);
-	HttpResponse decResp = HttpCodec.decodeResponse(rawChunked);
+	HTTPResponse resp = HTTPResponse.withText(201, "chunked-payload-body-1234567890", respH);
+	MemoryRange<u8> rawChunked = HTTPCodec.encodeResponse(resp, true);
+	HTTPResponse decResp = HTTPCodec.decodeResponse(rawChunked);
 	Console.print(decResp.statusCode == 201 && decResp.reasonPhrase == "Created" && decResp.bodyText() == "chunked-payload-body-1234567890");
-	MemoryRange<u8> smallChunks = HttpCodec.encodeChunked("abcdefghijklm".toBytes(), 4);
-	MemoryRange<u8> smallDec = HttpCodec.decodeChunked(smallChunks);
+	MemoryRange<u8> smallChunks = HTTPCodec.encodeChunked("abcdefghijklm".toBytes(), 4);
+	MemoryRange<u8> smallDec = HTTPCodec.decodeChunked(smallChunks);
 	Console.print(string.fromBytes(smallDec) == "abcdefghijklm");
 	MemoryRange<u8> extChunked = "5;ext=1\\r\\nHello\\r\\n6\\r\\n World\\r\\n0\\r\\nX-Trailer: yes\\r\\n\\r\\n".toBytes();
-	MemoryRange<u8> extDec = HttpCodec.decodeChunked(extChunked);
+	MemoryRange<u8> extDec = HTTPCodec.decodeChunked(extChunked);
 	Console.print(string.fromBytes(extDec) == "Hello World");
 
 	// Security & negative tests: URL, IPv6, HTTP CRLF injection, chunked hex overflow, request smuggling
@@ -599,7 +599,7 @@ void main() {
 	for (i64 i = 0; i < badUrls.length; i += 1) {
 		bool threw = false;
 		try {
-			Url.parse(badUrls[i]);
+			URL.parse(badUrls[i]);
 		} catch (FormatError e) {
 			threw = true;
 		}
@@ -617,15 +617,15 @@ void main() {
 
 	// HTTP CRLF injection rejections
 	bool crlfBlocked = true;
-	HttpHeaders testH = HttpHeaders();
+	HTTPHeaders testH = HTTPHeaders();
 	bool t1 = false;
 	try { testH.set("X-Test", "ok\\r\\nEvil: 1"); } catch (FormatError e) { t1 = true; }
 	bool t2 = false;
 	try { testH.add("Bad Name", "val"); } catch (FormatError e) { t2 = true; }
 	bool t3 = false;
-	try { HttpCodec.encodeRequest(HttpRequest.withText(HttpMethod.Get, "/ok\\r\\nEvil: 1", "")); } catch (FormatError e) { t3 = true; }
+	try { HTTPCodec.encodeRequest(HTTPRequest.withText(HTTPMethod.Get, "/ok\\r\\nEvil: 1", "")); } catch (FormatError e) { t3 = true; }
 	bool t4 = false;
-	try { HttpCodec.encodeResponse(HttpResponse(200, "OK\\r\\nInject: 1")); } catch (FormatError e) { t4 = true; }
+	try { HTTPCodec.encodeResponse(HTTPResponse(200, "OK\\r\\nInject: 1")); } catch (FormatError e) { t4 = true; }
 	crlfBlocked = t1 && t2 && t3 && t4;
 	Console.print(crlfBlocked);
 
@@ -643,7 +643,7 @@ void main() {
 	for (i64 i = 0; i < badChunks.length; i += 1) {
 		bool threw = false;
 		try {
-			HttpCodec.decodeChunked(badChunks[i].toBytes());
+			HTTPCodec.decodeChunked(badChunks[i].toBytes());
 		} catch (FormatError e) {
 			threw = true;
 		}
@@ -671,7 +671,7 @@ void main() {
 	for (i64 i = 0; i < badReqs.length; i += 1) {
 		bool threw = false;
 		try {
-			HttpCodec.decodeRequest(badReqs[i].toBytes());
+			HTTPCodec.decodeRequest(badReqs[i].toBytes());
 		} catch (FormatError e) {
 			threw = true;
 		}
@@ -685,12 +685,12 @@ void main() {
         self.assertEqual(lines, ["true"] * 28)
 
     def test_live_tcp_udp_unix_loopback_and_dns(self):
-        lines = _run_prog("""import Library.Net.Dns;
-import Library.Net.Http;
-import Library.Net.IpAddr;
+        lines = _run_prog("""import Library.Net.DNS;
+import Library.Net.HTTP;
+import Library.Net.IPAddr;
 import Library.Net.Socket;
-import Library.Net.Tcp;
-import Library.Net.Udp;
+import Library.Net.TCP;
+import Library.Net.UDP;
 import Library.Net.UnixSocket;
 import Library.System.Directory;
 import Library.Core.Errors.ErrorCodes;
@@ -738,13 +738,13 @@ void main() {
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
 	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000" && SocketAddr.tryParse("bad") == null);
-	Vector<string> locIps = Dns.resolve("localhost");
+	Vector<string> locIps = DNS.resolve("localhost");
 	Console.print(locIps.contains("127.0.0.1"));
-	Vector<string> hostHits = Dns.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
+	Vector<string> hostHits = DNS.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
 	Console.print(hostHits.length == 1 && hostHits[0] == "10.0.0.5");
 
 	// RFC 1035 DNS encodeQuery + decodeARecords
-	MemoryRange<u8> q = Dns.encodeQuery("example.com", 0x1234, 1);
+	MemoryRange<u8> q = DNS.encodeQuery("example.com", 0x1234, 1);
 	MemoryRange<u8> ans = MemoryRange.allocate<u8>(q.length + 16);
 	for (i64 i = 0; i < q.length; i += 1) { ans[i] = q[i]; }
 	ans[2] = 0x81; ans[3] = 0x80; ans[7] = 1;
@@ -752,38 +752,38 @@ void main() {
 	ans[o] = 0xC0; ans[o + 1] = 12; ans[o + 2] = 0; ans[o + 3] = 1;
 	ans[o + 4] = 0; ans[o + 5] = 1; ans[o + 10] = 0; ans[o + 11] = 4;
 	ans[o + 12] = 93; ans[o + 13] = 184; ans[o + 14] = 216; ans[o + 15] = 34;
-	Vector<IPv4Addr> aRecs = Dns.decodeARecords(ans, u16(0x1234));
-	bool wrongTxid = Dns.decodeARecords(ans, u16(0x9999)).length == 0;
-	ans[3] = 0x83; bool nxReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
-	ans[3] = 0x80; ans[o] = 0x40; bool badTagReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
+	Vector<IPv4Addr> aRecs = DNS.decodeARecords(ans, u16(0x1234));
+	bool wrongTxid = DNS.decodeARecords(ans, u16(0x9999)).length == 0;
+	ans[3] = 0x83; bool nxReject = DNS.decodeARecords(ans, u16(0x1234)).length == 0;
+	ans[3] = 0x80; ans[o] = 0x40; bool badTagReject = DNS.decodeARecords(ans, u16(0x1234)).length == 0;
 	bool tooLongDns = false;
-	try { string seg = "a".repeat(60); Dns.encodeQuery(f"{seg}.{seg}.{seg}.{seg}.{seg}", 1, 1); } catch (FormatError e) { tooLongDns = true; }
+	try { string seg = "a".repeat(60); DNS.encodeQuery(f"{seg}.{seg}.{seg}.{seg}.{seg}", 1, 1); } catch (FormatError e) { tooLongDns = true; }
 	Console.print(aRecs.length == 1 && aRecs[0].toString() == "93.184.216.34" && wrongTxid && nxReject && badTagReject && tooLongDns);
 
-	// 2. Real localhost loopback TcpListener (port 0) <-> TcpStream HTTP/1.1 exchange + isClosed
-	TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	// 2. Real localhost loopback TCPListener (port 0) <-> TCPStream HTTP/1.1 exchange + isClosed
+	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		SocketAddr bound = listener.localAddr();
 		Console.print(!listener.isClosed && bound.port > 0 && bound.ipv4 != null && bound.ipv4 == IPv4Addr.localhost() && listener.localAddr() == bound);
-		TcpStream client = TcpStream.connect(bound);
+		TCPStream client = TCPStream.connect(bound);
 		try {
 			Console.print(!client.isClosed && listener.pollAcceptable(2000));
-			TcpStream server = listener.accept();
+			TCPStream server = listener.accept();
 			try {
 				Console.print(!server.isClosed && client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
-				HttpHeaders h = HttpHeaders();
+				HTTPHeaders h = HTTPHeaders();
 				h.set("Host", "localhost");
-				HttpRequest req = HttpRequest.withText(HttpMethod.Post, "/ping", "hello-tcp", h);
-				client.writeAll(HttpCodec.encodeRequest(req, false));
+				HTTPRequest req = HTTPRequest.withText(HTTPMethod.Post, "/ping", "hello-tcp", h);
+				client.writeAll(HTTPCodec.encodeRequest(req, false));
 				client.shutdown(ShutdownMode.Write);
-				HttpRequest gotReq = HttpCodec.decodeRequest(server.readAll());
-				Console.print(gotReq.method == HttpMethod.Post && gotReq.target == "/ping" && gotReq.bodyText() == "hello-tcp");
-				HttpHeaders rh = HttpHeaders();
+				HTTPRequest gotReq = HTTPCodec.decodeRequest(server.readAll());
+				Console.print(gotReq.method == HTTPMethod.Post && gotReq.target == "/ping" && gotReq.bodyText() == "hello-tcp");
+				HTTPHeaders rh = HTTPHeaders();
 				rh.set("X-Server", "btrc-net");
-				HttpResponse resp = HttpResponse.withText(200, "pong:" + gotReq.bodyText(), rh);
-				server.writeAll(HttpCodec.encodeResponse(resp, true));
+				HTTPResponse resp = HTTPResponse.withText(200, "pong:" + gotReq.bodyText(), rh);
+				server.writeAll(HTTPCodec.encodeResponse(resp, true));
 				server.shutdown(ShutdownMode.Write);
-				HttpResponse gotResp = HttpCodec.decodeResponse(client.readAll());
+				HTTPResponse gotResp = HTTPCodec.decodeResponse(client.readAll());
 				Console.print(gotResp.statusCode == 200 && gotResp.headers.get("x-server") == "btrc-net" && gotResp.bodyText() == "pong:hello-tcp");
 			} finally { server.close(); }
 		} finally { client.close(); }
@@ -792,9 +792,9 @@ void main() {
 		bool srvPipeOk = false;
 		MemoryRange<u8> probe = MemoryRange.allocate<u8>(256);
 		MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
-		TcpStream c2 = TcpStream.connect(bound);
+		TCPStream c2 = TCPStream.connect(bound);
 		try {
-			TcpStream s2 = listener.accept();
+			TCPStream s2 = listener.accept();
 			s2.close();
 			c2.pollReadable(2000);
 			c2.read(drain);
@@ -802,9 +802,9 @@ void main() {
 				try { c2.write(probe); c2.pollReadable(20); } catch (PlatformError e) { if (e.kind == ErrorKind.BrokenPipe) { cliPipeOk = true; } }
 			}
 		} finally { c2.close(); }
-		TcpStream? s3 = null;
+		TCPStream? s3 = null;
 		try {
-			TcpStream c3 = TcpStream.connect(bound);
+			TCPStream c3 = TCPStream.connect(bound);
 			try { s3 = listener.accept(); } finally { c3.close(); }
 			if (s3 != null) {
 				s3.pollReadable(2000);
@@ -817,21 +817,21 @@ void main() {
 		Console.print(cliPipeOk && srvPipeOk);
 	} finally { listener.close(); }
 
-	// 3. Real localhost loopback UdpSocket datagram exchange + bodyText() + isClosed
-	UdpSocket uSrv = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	// 3. Real localhost loopback UDPSocket datagram exchange + bodyText() + isClosed
+	UDPSocket uSrv = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
-		UdpSocket uCli = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		UDPSocket uCli = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 		try {
 			SocketAddr srvAddr = uSrv.localAddr();
 			SocketAddr cliAddr = uCli.localAddr();
 			Console.print(!uSrv.isClosed && !uCli.isClosed && srvAddr.port > 0 && cliAddr.port > 0 && srvAddr.port != cliAddr.port);
 			i64 sent = uCli.sendTextTo("hello-udp-123", srvAddr);
 			Console.print(sent == 13 && uSrv.pollReadable(2000));
-			UdpDatagram d1 = uSrv.recvFrom(1024);
+			UDPDatagram d1 = uSrv.recvFrom(1024);
 			Console.print(d1.bodyText() == "hello-udp-123" && d1.sender == cliAddr);
 			uSrv.sendTextTo("reply:" + d1.bodyText(), d1.sender);
 			Console.print(uCli.pollReadable(2000));
-			UdpDatagram d2 = uCli.recvFrom(1024);
+			UDPDatagram d2 = uCli.recvFrom(1024);
 			Console.print(d2.bodyText() == "reply:hello-udp-123" && d2.sender == srvAddr);
 		} finally { uCli.close(); }
 	} finally { uSrv.close(); }
@@ -879,15 +879,15 @@ void main() {
             pkg.mkdir()
             (pkg / "btrc.toml").write_text(manifest("CrossTargetCheck", "Library.Core", "Library.System", "Library.Net"))
             (pkg / "Main.btrc").write_text(
-                "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
+                "import Library.Net.{HTTP, HTTPStatus, IPAddr, MIMEType, UnixSocket, URL};\n"
                 "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
                 "import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
-                "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"
-                "\tstring m = MimeType.fromPath(u.path);\n"
-                "\tstring r = HttpStatus.reasonPhrase(200);\n"
-                "\tbool okCat = HttpStatus.category(200) == HttpStatusCategory.Success;\n"
+                "\tURL u = URL.parse(\"https://example.com/\" + p);\n"
+                "\tstring m = MIMEType.fromPath(u.path);\n"
+                "\tstring r = HTTPStatus.reasonPhrase(200);\n"
+                "\tbool okCat = HTTPStatus.category(200) == HTTPStatusCategory.Success;\n"
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
                 "\tTargetOs osTag = TargetOS.Windows;\n"
@@ -895,7 +895,7 @@ void main() {
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"
                 "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
-                "\tHttpRequest req = HttpRequest.withText(HttpMethod.Get, u.path, m + r);\n"
+                "\tHTTPRequest req = HTTPRequest.withText(HTTPMethod.Get, u.path, m + r);\n"
                 "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
@@ -911,14 +911,14 @@ void main() {
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"{pkg_name} left build/ directory behind in repo")
 
     def test_http_round1_smuggling_and_ctl_hardening(self):
-        lines = _run_prog("""import Library.Net.Http;
+        lines = _run_prog("""import Library.Net.HTTP;
 
 bool reqFails(MemoryRange<u8> raw) {
-	try { HttpCodec.decodeRequest(raw); return false; } catch (FormatError e) { return true; }
+	try { HTTPCodec.decodeRequest(raw); return false; } catch (FormatError e) { return true; }
 }
 
 bool chunkFails(MemoryRange<u8> raw) {
-	try { HttpCodec.decodeChunked(raw); return false; } catch (FormatError e) { return true; }
+	try { HTTPCodec.decodeChunked(raw); return false; } catch (FormatError e) { return true; }
 }
 
 void main() {
@@ -938,7 +938,7 @@ void main() {
 	Console.print(chunkFails("0\\r\\nnot-a-header\\r\\n\\r\\n".toBytes()));
 
 	// 4. Valid chunked trailer passes.
-	MemoryRange<u8> okChunk = HttpCodec.decodeChunked("5\\r\\nhello\\r\\n0\\r\\nX-Check: ok\\r\\n\\r\\n".toBytes());
+	MemoryRange<u8> okChunk = HTTPCodec.decodeChunked("5\\r\\nhello\\r\\n0\\r\\nX-Check: ok\\r\\n\\r\\n".toBytes());
 	Console.print(string.fromBytes(okChunk) == "hello");
 
 	// 5. Invalid HTTP version token rejected.

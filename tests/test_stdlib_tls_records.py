@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROBE = """//! Two ends of a TLS connection that is past its handshake, for tests/test_stdlib_tls_records.py.
 
 import Library.Crypto.ConstantTime;
-import Library.Net.{Socket, Tcp, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
+import Library.Net.{Socket, TCP, TLSKeySchedule, TLSRecord, TLSWireTable, TLSWireTypes, Transport};
 
 /// One direction of a connection in memory that is set aside once.
 class Slots {
@@ -88,11 +88,11 @@ class SlotTransport implements ITransport {
 
 /// A stream whose keys are set by hand.
 class End {
-	private TlsRecordEngine engine;
+	private TLSRecordEngine engine;
 
-	End(ITransport transport, bool isServer, TlsCipherSuite suite, MemoryRange<u8> secret) {
-		self.engine = TlsRecordEngine(transport, isServer);
-		self.engine.setNegotiated(suite, TlsNamedGroup.X25519);
+	End(ITransport transport, bool isServer, TLSCipherSuite suite, MemoryRange<u8> secret) {
+		self.engine = TLSRecordEngine(transport, isServer);
+		self.engine.setNegotiated(suite, TLSNamedGroup.X25519);
 		self.engine.changeWriteKey(secret);
 		self.engine.changeReadKey(secret);
 		self.engine.establish(secret, "", "", false);
@@ -120,7 +120,7 @@ class End {
 public class RecordProbe {
 	/// Sends `data` there and back `rounds` times, reading it in pieces of another length each time, and returns how often that allocated, or -1
 	/// if something else arrived.
-	private static i64 exchange(ITransport one, ITransport other, TlsCipherSuite suite, MemoryRange<u8> data, i64 rounds) {
+	private static i64 exchange(ITransport one, ITransport other, TLSCipherSuite suite, MemoryRange<u8> data, i64 rounds) {
 		MemoryRange<u8> secret = MemoryRange.allocate<u8>(48);
 		Vector<MemoryRange<u8>> buffers = Vector<MemoryRange<u8>>();
 		// Less than a record, a byte less, just one, more than one.
@@ -152,7 +152,7 @@ public class RecordProbe {
 		return Runtime.allocationCount() - before;
 	}
 
-	public static i64 inMemory(TlsCipherSuite suite, MemoryRange<u8> data, i64 rounds) {
+	public static i64 inMemory(TLSCipherSuite suite, MemoryRange<u8> data, i64 rounds) {
 		Slots one = Slots();
 		Slots other = Slots();
 		SlotTransport near = SlotTransport(one, other);
@@ -166,13 +166,13 @@ public class RecordProbe {
 	}
 
 	/// As `inMemory` over sockets: both ends connect to `relay`, or to each other without one.
-	public static i64 overTcp(TlsCipherSuite suite, MemoryRange<u8> data, i64 rounds, u16 relay = 0) {
-		TcpListener listener = TcpListener.bind(SocketAddr.parse("127.0.0.1:0"));
+	public static i64 overTCP(TLSCipherSuite suite, MemoryRange<u8> data, i64 rounds, u16 relay = 0) {
+		TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
 		try {
 			SocketAddr meeting = relay == 0 ? listener.localAddr() : SocketAddr.parse(f"127.0.0.1:{relay}");
-			TcpStream one = TcpStream.connect(meeting);
+			TCPStream one = TCPStream.connect(meeting);
 			try {
-				TcpStream other = relay == 0 ? listener.accept() : TcpStream.connect(meeting);
+				TCPStream other = relay == 0 ? listener.accept() : TCPStream.connect(meeting);
 				try {
 					return RecordProbe.exchange(one, other, suite, data, rounds);
 				} finally {
@@ -187,20 +187,20 @@ public class RecordProbe {
 	}
 
 	/// Seals and opens a record of every length up to `most`, and returns how often that allocated, or -1 if one didn't come back.
-	public static i64 records(TlsCipherSuite suite, i64 most) {
+	public static i64 records(TLSCipherSuite suite, i64 most) {
 		MemoryRange<u8> secret = MemoryRange.allocate<u8>(48);
 		MemoryRange<u8> record = MemoryRange.allocate<u8>(most + 100);
-		TlsRecordCipher sender = TlsRecordCipher(suite, secret);
+		TLSRecordCipher sender = TLSRecordCipher(suite, secret);
 		try {
-			TlsRecordCipher receiver = TlsRecordCipher(suite, secret);
+			TLSRecordCipher receiver = TLSRecordCipher(suite, secret);
 			try {
 				i64 before = Runtime.allocationCount();
 				bool same = true;
 				for (i64 length = 0; length <= most; length += 1) {
 					record.fill(7);
-					MemoryRange<u8> sealed = sender.seal(TlsContentType.ApplicationData, record, length);
+					MemoryRange<u8> sealed = sender.seal(TLSContentType.ApplicationData, record, length);
 					var (kind, opened) = receiver.open(sealed);
-					same = same && kind == u8(TlsContentType.ApplicationData) && opened.length == length && (length == 0 || opened[0] == 7 && opened[length - 1] == 7);
+					same = same && kind == u8(TLSContentType.ApplicationData) && opened.length == length && (length == 0 || opened[0] == 7 && opened[length - 1] == 7);
 				}
 				return same ? Runtime.allocationCount() - before : -1;
 			} finally {
@@ -213,11 +213,11 @@ public class RecordProbe {
 }
 """
 
-MAIN = """import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
+MAIN = """import Library.Net.{RecordProbe, TLSWireTable, TLSWireTypes};
 
 void main() {
 	if (Runtime.arg(1) == "lengths") {
-		Console.print(RecordProbe.inMemory(TlsCipherSuite.ChaCha20Poly1305Sha256, MemoryRange.allocate<u8>(40000), 5));
+		Console.print(RecordProbe.inMemory(TLSCipherSuite.ChaCha20Poly1305Sha256, MemoryRange.allocate<u8>(40000), 5));
 		return;
 	}
 	u16 relay = u16(Runtime.arg(1).parseI64() || 0);
@@ -226,9 +226,9 @@ void main() {
 		data[i] = u8((i * 7) & 0xFF);
 	}
 	MemoryRange<u8> short = data.slice(0, 100);
-	for suite in [TlsCipherSuite.ChaCha20Poly1305Sha256, TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384] {
-		Console.print(f"records {RecordProbe.records(suite, 300)}, full {RecordProbe.inMemory(suite, data, 5)}, short {RecordProbe.inMemory(suite, short, 20)}, TCP {RecordProbe.overTcp(suite, data, 5)} and {RecordProbe.overTcp(suite, short, 20)}");
-		Console.print(f"in pieces {RecordProbe.overTcp(suite, data, 5, relay)}");
+	for suite in [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384] {
+		Console.print(f"records {RecordProbe.records(suite, 300)}, full {RecordProbe.inMemory(suite, data, 5)}, short {RecordProbe.inMemory(suite, short, 20)}, TCP {RecordProbe.overTCP(suite, data, 5)} and {RecordProbe.overTCP(suite, short, 20)}");
+		Console.print(f"in pieces {RecordProbe.overTCP(suite, data, 5, relay)}");
 	}
 }
 """

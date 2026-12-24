@@ -2,8 +2,8 @@
 
 import Library.Core.Bytes.ByteStream;
 import Library.Net.ConnectRace;
-import Library.Net.Dns;
-import Library.Net.IpAddr;
+import Library.Net.DNS;
+import Library.Net.IPAddr;
 import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
@@ -11,23 +11,23 @@ import Library.Net.Transport;
 import Library.Core.Time.Clock;
 
 /// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
-public class TcpStream extends ByteStream implements ITransport {
+public class TCPStream extends ByteStream implements ITransport {
 	private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
 	private i64? deadlineNs = null;
 
-	TcpStream(@closes PlatformRawSocket sock) {
+	TCPStream(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
-	~TcpStream() {
+	~TCPStream() {
 		self.sock.close();
 	}
 
 	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
-	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		return TcpStream(ConnectRace.connect([addr], addr.toString(), SocketDeadline.after(connectTimeoutMs)));
+	public static TCPStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return TCPStream(ConnectRace.connect([addr], addr.toString(), SocketDeadline.after(connectTimeoutMs)));
 	}
 
 	/// Resolves `host` and connects to `port` at whichever of its addresses answers first, all within one `connectTimeoutMs` (`< 0` for as long
@@ -35,13 +35,13 @@ public class TcpStream extends ByteStream implements ITransport {
 	///
 	/// The addresses are tried in the resolver's order, IPv6 and IPv4 in turns (RFC 8305). Each has 250 ms for itself, or until it fails, and
 	/// then the next one is tried as well.
-	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		return TcpStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
+	public static TCPStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		return TCPStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
 	}
 
 	/// Like `connectHost`, but until `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	static TcpStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
-		return TcpStream(ConnectRace.connect(Dns.resolveBefore(host, port, deadlineNs), host, deadlineNs));
+	static TCPStream connectHostBefore(string host, u16 port, i64? deadlineNs) {
+		return TCPStream(ConnectRace.connect(DNS.resolveBefore(host, port, deadlineNs), host, deadlineNs));
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.
@@ -124,7 +124,7 @@ public class TcpStream extends ByteStream implements ITransport {
 			offset += n;
 			// The peer may make room for ever, a little at a time.
 			if (offset < data.length && SocketDeadline.isOver(deadlineNs)) {
-				throw SocketDeadline.timeOut("TcpStream.write");
+				throw SocketDeadline.timeOut("TCPStream.write");
 			}
 		}
 		return offset;
@@ -160,20 +160,20 @@ public class TcpStream extends ByteStream implements ITransport {
 }
 
 /// Owned, deterministically closed TCP listening socket (`@closes`, IPv4 + IPv6).
-public class TcpListener {
+public class TCPListener {
 	private PlatformRawSocket sock;
 
-	TcpListener(@closes PlatformRawSocket sock) {
+	TCPListener(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
-	~TcpListener() {
+	~TCPListener() {
 		self.sock.close();
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
-	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
-		return TcpListener(PlatformRawSocket.bindTcpListener(addr, backlog));
+	public static TCPListener bind(SocketAddr addr, i32 backlog = 128) {
+		return TCPListener(PlatformRawSocket.bindTCPListener(addr, backlog));
 	}
 
 	/// Returns the actual bound local IPv4 or IPv6 address and assigned port.
@@ -181,9 +181,9 @@ public class TcpListener {
 		return self.sock.localAddr();
 	}
 
-	/// Accepts the next incoming TCP connection and returns a connected `TcpStream`.
-	public TcpStream accept() {
-		return TcpStream(self.sock.accept());
+	/// Accepts the next incoming TCP connection and returns a connected `TCPStream`.
+	public TCPStream accept() {
+		return TCPStream(self.sock.accept());
 	}
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.

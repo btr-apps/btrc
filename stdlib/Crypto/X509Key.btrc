@@ -1,6 +1,6 @@
 //! X509Key: X.509 SubjectPublicKeyInfo, PKCS#8/SEC1/PKCS#1 private keys, and RFC 4055/5758/8410 signature algorithms.
 
-import Library.Crypto.Asn1;
+import Library.Crypto.ASN1;
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
@@ -9,7 +9,7 @@ import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
 import Library.Crypto.NistCurve;
 import Library.Crypto.RSA;
-import Library.Crypto.X509Oids;
+import Library.Crypto.X509OIDs;
 
 const u8 ASN1_TAG_CTX0_CONSTRUCTED = 0xA0;
 const u8 ASN1_TAG_CTX1_CONSTRUCTED = 0xA1;
@@ -30,16 +30,16 @@ const i64 PKCS1_RSA_MIN_FIELDS = 9;
 const i64 SEC1_EC_MIN_FIELDS = 2;
 
 /// Public key algorithm kinds supported for X.509 certificates and TLS 1.3 `CertificateVerify`.
-public enum X509PublicKeyKind { Rsa, EcdsaP256, EcdsaP384, Ed25519 }
+public enum X509PublicKeyKind { RSA, P256, P384, Ed25519 }
 
 /// The curve of an ECDSA key, or null for a key of another kind.
 NistCurve? curveOf(X509PublicKeyKind kind) {
 	switch (kind) {
-		case X509PublicKeyKind.EcdsaP256:
+		case X509PublicKeyKind.P256:
 			return NistCurve.p256();
-		case X509PublicKeyKind.EcdsaP384:
+		case X509PublicKeyKind.P384:
 			return NistCurve.p384();
-		case X509PublicKeyKind.Rsa:
+		case X509PublicKeyKind.RSA:
 			return null;
 		case X509PublicKeyKind.Ed25519:
 			return null;
@@ -51,7 +51,7 @@ NistCurve? curveOf(X509PublicKeyKind kind) {
 public enum X509SignatureAlgorithm { RsaPkcs1Sha256, RsaPkcs1Sha384, RsaPkcs1Sha512, RsaPssSha256, RsaPssSha384, RsaPssSha512, EcdsaSha256, EcdsaSha384, EcdsaSha512, Ed25519, UnsupportedLegacy }
 
 /// Validates X.509/TLS RSA modulus (`2048..8192` bits) and public exponent (`3 <= e`, odd, `<= 64` bits) bounds.
-void validateX509RsaBounds(BigInt n, BigInt e) {
+void validateRSABounds(BigInt n, BigInt e) {
 	i64 nBits = n.bitLength;
 	if (nBits < X509_RSA_MIN_BITS || nBits > X509_RSA_MAX_BITS || !n.isOdd) {
 		throw InvalidKeyError("X.509 RSA modulus must be odd and between 2048 and 8192 bits");
@@ -62,32 +62,32 @@ void validateX509RsaBounds(BigInt n, BigInt e) {
 }
 
 /// Maps a digest OID element (`AlgorithmIdentifier`) to `HashAlgorithm` (rejecting SHA-1/MD5/unknown and invalid params).
-HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
+HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 	algSeq.expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> parts = algSeq.children();
+	Vector<ASN1Element> parts = algSeq.children();
 	if (parts.length < 1 || parts.length > 2) {
 		throw FormatError("malformed digest AlgorithmIdentifier");
 	}
 	if (parts.length == 2) {
 		parts[1].expectNull();
 	}
-	string oid = parts[0].asOidString();
-	if (oid == oidSha256()) {
+	string oid = parts[0].asOIDString();
+	if (oid == oidSHA256()) {
 		return HashAlgorithm.SHA256;
 	}
-	if (oid == oidSha384()) {
+	if (oid == oidSHA384()) {
 		return HashAlgorithm.SHA384;
 	}
-	if (oid == oidSha512()) {
+	if (oid == oidSHA512()) {
 		return HashAlgorithm.SHA512;
 	}
 	throw FormatError(f"unsupported or weak digest algorithm OID '{oid}'");
 }
 
 /// Parses RFC 4055 `RSASSA-PSS-params` strictly (rejects implicit SHA-1 default, verifies MGF1 hash == digest hash, parses `saltLength`).
-(X509SignatureAlgorithm, i64) parseRsaPssParams(Asn1Element paramsSeq) {
+(X509SignatureAlgorithm, i64) parsePSSParameters(ASN1Element paramsSeq) {
 	paramsSeq.expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> fields = paramsSeq.children();
+	Vector<ASN1Element> fields = paramsSeq.children();
 	HashAlgorithm? hashAlg = null;
 	HashAlgorithm? mgfHashAlg = null;
 	i64 saltLen = X509_PSS_DEFAULT_SALT_LEN;
@@ -101,7 +101,7 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 				throw FormatError("duplicate or out-of-order [0] hashAlgorithm in RSASSA-PSS-params");
 			}
 			sawHash = true;
-			Vector<Asn1Element> inner = field.children();
+			Vector<ASN1Element> inner = field.children();
 			if (inner.length != 1) {
 				throw FormatError("RSASSA-PSS hashAlgorithm must contain 1 AlgorithmIdentifier");
 			}
@@ -111,13 +111,13 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 				throw FormatError("duplicate or out-of-order [1] maskGenAlgorithm in RSASSA-PSS-params");
 			}
 			sawMgf = true;
-			Vector<Asn1Element> inner = field.children();
+			Vector<ASN1Element> inner = field.children();
 			if (inner.length != 1) {
 				throw FormatError("RSASSA-PSS maskGenAlgorithm must contain 1 AlgorithmIdentifier");
 			}
 			inner[0].expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> mgfParts = inner[0].children();
-			if (mgfParts.length != 2 || mgfParts[0].asOidString() != oidMgf1()) {
+			Vector<ASN1Element> mgfParts = inner[0].children();
+			if (mgfParts.length != 2 || mgfParts[0].asOIDString() != oidMgf1()) {
 				throw FormatError("RSASSA-PSS maskGenAlgorithm must be id-mgf1 with hash parameter");
 			}
 			mgfHashAlg = parseDigestAlgorithmId(mgfParts[1]);
@@ -126,7 +126,7 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 				throw FormatError("duplicate or out-of-order [2] saltLength in RSASSA-PSS-params");
 			}
 			sawSalt = true;
-			Vector<Asn1Element> inner = field.children();
+			Vector<ASN1Element> inner = field.children();
 			if (inner.length != 1) {
 				throw FormatError("RSASSA-PSS saltLength must contain 1 INTEGER");
 			}
@@ -136,7 +136,7 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 				throw FormatError("duplicate [3] trailerField in RSASSA-PSS-params");
 			}
 			sawTrailer = true;
-			Vector<Asn1Element> inner = field.children();
+			Vector<ASN1Element> inner = field.children();
 			if (inner.length != 1 || inner[0].asNonNegativeI64() != X509_PSS_TRAILER_FIELD_BC) {
 				throw FormatError("RSASSA-PSS trailerField must equal 1");
 			}
@@ -170,50 +170,50 @@ HashAlgorithm parseDigestAlgorithmId(Asn1Element algSeq) {
 
 /// Parses an X.509 `AlgorithmIdentifier` returning `(algorithm, pssSaltLen)` with strict RFC 4055/5758/8410 param checks.
 /// When `allowLegacyAnchor` is `true` (trust anchors only), unrecognized/SHA-1 OIDs map to `UnsupportedLegacy`.
-public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(Asn1Element algSeq, bool allowLegacyAnchor = false) {
+public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(ASN1Element algSeq, bool allowLegacyAnchor = false) {
 	algSeq.expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> parts = algSeq.children();
+	Vector<ASN1Element> parts = algSeq.children();
 	if (parts.length < 1 || parts.length > 2) {
 		throw FormatError("malformed X.509 signature AlgorithmIdentifier");
 	}
-	string oidStr = parts[0].asOidString();
-	if (oidStr == oidSha256WithRsa()) {
+	string oidStr = parts[0].asOIDString();
+	if (oidStr == oidSHA256WithRSA()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha256, -1);
 	}
-	if (oidStr == oidSha384WithRsa()) {
+	if (oidStr == oidSHA384WithRSA()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha384, -1);
 	}
-	if (oidStr == oidSha512WithRsa()) {
+	if (oidStr == oidSHA512WithRSA()) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
 		return (X509SignatureAlgorithm.RsaPkcs1Sha512, -1);
 	}
-	if (oidStr == oidRsaSsaPss()) {
+	if (oidStr == oidRSAPSS()) {
 		if (parts.length != 2) {
 			throw FormatError("RSASSA-PSS signature AlgorithmIdentifier missing parameters");
 		}
-		return parseRsaPssParams(parts[1]);
+		return parsePSSParameters(parts[1]);
 	}
-	if (oidStr == oidEcdsaWithSha256()) {
+	if (oidStr == oidECDSAWithSHA256()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
 		return (X509SignatureAlgorithm.EcdsaSha256, -1);
 	}
-	if (oidStr == oidEcdsaWithSha384()) {
+	if (oidStr == oidECDSAWithSHA384()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
 		return (X509SignatureAlgorithm.EcdsaSha384, -1);
 	}
-	if (oidStr == oidEcdsaWithSha512()) {
+	if (oidStr == oidECDSAWithSHA512()) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
@@ -232,56 +232,56 @@ public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(Asn1Element alg
 }
 
 /// Parses an X.509 `SubjectPublicKeyInfo` DER element into a validated `X509PublicKey`.
-public X509PublicKey parseX509Spki(Asn1Element spki) {
+public X509PublicKey parsePublicKeyInfo(ASN1Element spki) {
 	spki.expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> parts = spki.children();
+	Vector<ASN1Element> parts = spki.children();
 	if (parts.length != 2) {
 		throw FormatError("SubjectPublicKeyInfo must contain algorithm and subjectPublicKey");
 	}
 	parts[0].expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> algParts = parts[0].children();
+	Vector<ASN1Element> algParts = parts[0].children();
 	if (algParts.length < 1 || algParts.length > 2) {
 		throw FormatError("malformed SPKI AlgorithmIdentifier");
 	}
-	string algOidStr = algParts[0].asOidString();
+	string algOIDStr = algParts[0].asOIDString();
 	MemoryRange<u8> pubBits = parts[1].asBitStringBytes();
-	if (algOidStr == oidRsaEncryption()) {
+	if (algOIDStr == oidRSAEncryption()) {
 		if (algParts.length != 2) {
 			throw FormatError("rsaEncryption SPKI must include NULL parameter");
 		}
 		algParts[1].expectNull();
-		return parseRsaPublicKeyFromBitString(pubBits, false, null, null);
+		return parseRSAPublicKeyFromBitString(pubBits, false, null, null);
 	}
-	if (algOidStr == oidRsaSsaPss()) {
+	if (algOIDStr == oidRSAPSS()) {
 		X509SignatureAlgorithm? reqAlgo = null;
 		i64? minSalt = null;
 		if (algParts.length == 2) {
-			var (pa, ps) = parseRsaPssParams(algParts[1]);
+			var (pa, ps) = parsePSSParameters(algParts[1]);
 			reqAlgo = pa;
 			minSalt = ps;
 		}
-		return parseRsaPublicKeyFromBitString(pubBits, true, reqAlgo, minSalt);
+		return parseRSAPublicKeyFromBitString(pubBits, true, reqAlgo, minSalt);
 	}
-	if (algOidStr == oidEcPublicKey()) {
+	if (algOIDStr == oidEcPublicKey()) {
 		if (algParts.length != 2) {
 			throw FormatError("id-ecPublicKey SPKI requires namedCurve OID parameter");
 		}
-		string curveOid = algParts[1].asOidString();
-		if (curveOid == oidPrime256v1()) {
+		string curveOID = algParts[1].asOIDString();
+		if (curveOID == oidPrime256v1()) {
 			if (!NistCurve.p256().isValidPublicKey(pubBits)) {
 				throw FormatError("P-256 SPKI must be a valid on-curve 65-byte uncompressed SEC1 point");
 			}
-			return X509PublicKey(X509PublicKeyKind.EcdsaP256, null, pubBits, false);
+			return X509PublicKey(X509PublicKeyKind.P256, null, pubBits, false);
 		}
-		if (curveOid == oidSecp384r1()) {
+		if (curveOID == oidSecp384r1()) {
 			if (!NistCurve.p384().isValidPublicKey(pubBits)) {
 				throw FormatError("P-384 SPKI must be a valid on-curve 97-byte uncompressed SEC1 point");
 			}
-			return X509PublicKey(X509PublicKeyKind.EcdsaP384, null, pubBits, false);
+			return X509PublicKey(X509PublicKeyKind.P384, null, pubBits, false);
 		}
 		throw FormatError("unsupported EC curve in SPKI (expected prime256v1 or secp384r1)");
 	}
-	if (algOidStr == oidEd25519()) {
+	if (algOIDStr == oidEd25519()) {
 		if (algParts.length != 1) {
 			throw FormatError("Ed25519 SPKI must omit AlgorithmIdentifier parameters");
 		}
@@ -290,47 +290,47 @@ public X509PublicKey parseX509Spki(Asn1Element spki) {
 		}
 		return X509PublicKey(X509PublicKeyKind.Ed25519, null, pubBits, false);
 	}
-	throw FormatError(f"unsupported SPKI public key OID '{algOidStr}'");
+	throw FormatError(f"unsupported SPKI public key OID '{algOIDStr}'");
 }
 
-X509PublicKey parseRsaPublicKeyFromBitString(MemoryRange<u8> pubBits, bool isPssKey, X509SignatureAlgorithm? pssRequiredAlgo, i64? pssMinSaltLen) {
-	Asn1Element rsaSeq = Asn1.parseExact(pubBits);
+X509PublicKey parseRSAPublicKeyFromBitString(MemoryRange<u8> pubBits, bool isPSSKey, X509SignatureAlgorithm? pssRequiredAlgo, i64? pssMinSaltLen) {
+	ASN1Element rsaSeq = ASN1.parseExact(pubBits);
 	rsaSeq.expectTag(ASN1_TAG_SEQUENCE);
-	Vector<Asn1Element> rsaParts = rsaSeq.children();
+	Vector<ASN1Element> rsaParts = rsaSeq.children();
 	if (rsaParts.length != 2) {
 		throw FormatError("DER RSAPublicKey must contain modulus and publicExponent");
 	}
 	BigInt n = BigInt.fromBigEndian(rsaParts[0].asUnsignedIntegerBytes());
 	BigInt e = BigInt.fromBigEndian(rsaParts[1].asUnsignedIntegerBytes());
-	validateX509RsaBounds(n, e);
-	return X509PublicKey(X509PublicKeyKind.Rsa, RSAPublicKey(n, e), pubBits, isPssKey, pssRequiredAlgo, pssMinSaltLen);
+	validateRSABounds(n, e);
+	return X509PublicKey(X509PublicKeyKind.RSA, RSAPublicKey(n, e), pubBits, isPSSKey, pssRequiredAlgo, pssMinSaltLen);
 }
 
 /// Parsed X.509 SubjectPublicKeyInfo capable of verifying RSA (PKCS#1/PSS), ECDSA P-256, ECDSA P-384, and Ed25519 signatures.
 public struct X509PublicKey {
 	/// Key algorithm family.
 	public const X509PublicKeyKind kind;
-	/// Parsed RSA public key when `kind == X509PublicKeyKind.Rsa`.
+	/// Parsed RSA public key when `kind == X509PublicKeyKind.RSA`.
 	public const RSAPublicKey? rsaKey;
 	/// Raw uncompressed EC point bytes (65B P-256 / 97B P-384), 32B Ed25519 key, or DER RSA key bytes.
 	public const MemoryRange<u8> rawBytes;
 	/// True when the SPKI OID was `id-RSASSA-PSS` rather than `rsaEncryption` (required for TLS `rsa_pss_pss_*`).
-	public const bool isRsaPssKey;
+	public const bool isPSSOnly;
 	/// Optional required PSS algorithm when `id-RSASSA-PSS` SPKI carried RFC 4055 parameters.
 	public const X509SignatureAlgorithm? pssRequiredAlgo;
 	/// Optional minimum PSS salt length when `id-RSASSA-PSS` SPKI carried RFC 4055 parameters.
 	public const i64? pssMinSaltLen;
 
-	X509PublicKey(X509PublicKeyKind kind, RSAPublicKey? rsaKey, MemoryRange<u8> rawBytes, bool isRsaPssKey, X509SignatureAlgorithm? pssRequiredAlgo = null, i64? pssMinSaltLen = null) {
+	X509PublicKey(X509PublicKeyKind kind, RSAPublicKey? rsaKey, MemoryRange<u8> rawBytes, bool isPSSOnly, X509SignatureAlgorithm? pssRequiredAlgo = null, i64? pssMinSaltLen = null) {
 		self.kind = kind;
 		self.rsaKey = rsaKey;
 		self.rawBytes = rawBytes;
-		self.isRsaPssKey = isRsaPssKey;
+		self.isPSSOnly = isPSSOnly;
 		self.pssRequiredAlgo = pssRequiredAlgo;
 		self.pssMinSaltLen = pssMinSaltLen;
 	}
 
-	private bool checkPssKeyConstraints(X509SignatureAlgorithm algo, HashAlgorithm hashAlgo, i64 pssSaltLen) {
+	private bool checkPSSKeyConstraints(X509SignatureAlgorithm algo, HashAlgorithm hashAlgo, i64 pssSaltLen) {
 		X509SignatureAlgorithm? req = self.pssRequiredAlgo;
 		if (req != null && req != algo) {
 			return false;
@@ -353,28 +353,28 @@ public struct X509PublicKey {
 			switch (algo) {
 				case X509SignatureAlgorithm.RsaPkcs1Sha256:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && !self.isRsaPssKey && rk != null && RSA.verifyPkcs1v15WithHash(rk, HashAlgorithm.SHA256, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA256, message, signature);
 				case X509SignatureAlgorithm.RsaPkcs1Sha384:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && !self.isRsaPssKey && rk != null && RSA.verifyPkcs1v15WithHash(rk, HashAlgorithm.SHA384, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA384, message, signature);
 				case X509SignatureAlgorithm.RsaPkcs1Sha512:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && !self.isRsaPssKey && rk != null && RSA.verifyPkcs1v15WithHash(rk, HashAlgorithm.SHA512, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA512, message, signature);
 				case X509SignatureAlgorithm.RsaPssSha256:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && rk != null && self.checkPssKeyConstraints(algo, HashAlgorithm.SHA256, pssSaltLen) && RSA.verifyPssWithHash(rk, HashAlgorithm.SHA256, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA256, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA256, message, signature, pssSaltLen);
 				case X509SignatureAlgorithm.RsaPssSha384:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && rk != null && self.checkPssKeyConstraints(algo, HashAlgorithm.SHA384, pssSaltLen) && RSA.verifyPssWithHash(rk, HashAlgorithm.SHA384, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA384, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA384, message, signature, pssSaltLen);
 				case X509SignatureAlgorithm.RsaPssSha512:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.Rsa && rk != null && self.checkPssKeyConstraints(algo, HashAlgorithm.SHA512, pssSaltLen) && RSA.verifyPssWithHash(rk, HashAlgorithm.SHA512, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA512, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA512, message, signature, pssSaltLen);
 				case X509SignatureAlgorithm.EcdsaSha256:
-					return self.verifyEcdsa(HashAlgorithm.SHA256, message, signature, strictCurveHash);
+					return self.verifyECDSA(HashAlgorithm.SHA256, message, signature, strictCurveHash);
 				case X509SignatureAlgorithm.EcdsaSha384:
-					return self.verifyEcdsa(HashAlgorithm.SHA384, message, signature, strictCurveHash);
+					return self.verifyECDSA(HashAlgorithm.SHA384, message, signature, strictCurveHash);
 				case X509SignatureAlgorithm.EcdsaSha512:
-					return self.verifyEcdsa(HashAlgorithm.SHA512, message, signature, strictCurveHash);
+					return self.verifyECDSA(HashAlgorithm.SHA512, message, signature, strictCurveHash);
 				case X509SignatureAlgorithm.Ed25519:
 					if (self.kind != X509PublicKeyKind.Ed25519 || signature.length != X509_ED25519_SIG_BYTES) {
 						return false;
@@ -392,12 +392,12 @@ public struct X509PublicKey {
 		}
 	}
 
-	private bool verifyEcdsa(HashAlgorithm hashAlgo, MemoryRange<u8> message, MemoryRange<u8> derSig, bool strictCurveHash) {
+	private bool verifyECDSA(HashAlgorithm hashAlgo, MemoryRange<u8> message, MemoryRange<u8> derSig, bool strictCurveHash) {
 		NistCurve? curve = curveOf(self.kind);
 		if (curve == null || (strictCurveHash && hashAlgo != curve.hashAlgorithm)) {
 			return false;
 		}
-		return curve.verifyDigest(self.rawBytes, hashWith(hashAlgo, message), Asn1.decodeEcdsaSignature(derSig, curve.bytes));
+		return curve.verifyDigest(self.rawBytes, hashWith(hashAlgo, message), ASN1.decodeECDSASignature(derSig, curve.bytes));
 	}
 }
 
@@ -406,14 +406,14 @@ public class X509PrivateKey {
 	/// Key algorithm family.
 	public const X509PublicKeyKind kind;
 	/// Whether this RSA key was loaded with `id-RSASSA-PSS` OID.
-	public const bool isRsaPssKey;
+	public const bool isPSSOnly;
 	private MemoryRange<u8> rawSecret;
 	private RSAPrivateKey? rsaKey;
 	private Atomic<u64> wipeFence;
 
-	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isRsaPssKey = false) {
+	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
 		self.kind = kind;
-		self.isRsaPssKey = isRsaPssKey;
+		self.isPSSOnly = isPSSOnly;
 		self.rawSecret = rawSecret;
 		self.rsaKey = rsaKey;
 		self.wipeFence = Atomic<u64>(0);
@@ -424,23 +424,23 @@ public class X509PrivateKey {
 	}
 
 	/// Creates an ECDSA P-256 signing key from a 32-byte big-endian private scalar.
-	public static X509PrivateKey fromEcdsaP256Scalar(MemoryRange<u8> scalar32) {
+	public static X509PrivateKey fromP256Scalar(MemoryRange<u8> scalar32) {
 		if (scalar32.length != X509_P256_SCALAR_BYTES) {
 			throw InvalidKeyError("ECDSA P-256 private key must be 32 bytes");
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(X509_P256_SCALAR_BYTES);
 		copy.copyFrom(scalar32);
-		return X509PrivateKey(X509PublicKeyKind.EcdsaP256, copy, null);
+		return X509PrivateKey(X509PublicKeyKind.P256, copy, null);
 	}
 
 	/// Creates an ECDSA P-384 signing key from a 48-byte big-endian private scalar.
-	public static X509PrivateKey fromEcdsaP384Scalar(MemoryRange<u8> scalar48) {
+	public static X509PrivateKey fromP384Scalar(MemoryRange<u8> scalar48) {
 		if (scalar48.length != X509_P384_SCALAR_BYTES) {
 			throw InvalidKeyError("ECDSA P-384 private key must be 48 bytes");
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(X509_P384_SCALAR_BYTES);
 		copy.copyFrom(scalar48);
-		return X509PrivateKey(X509PublicKeyKind.EcdsaP384, copy, null);
+		return X509PrivateKey(X509PublicKeyKind.P384, copy, null);
 	}
 
 	/// Creates an Ed25519 signing key from a 32-byte private seed.
@@ -458,16 +458,16 @@ public class X509PrivateKey {
 	}
 
 	/// Creates an RSA signing key from an `RSAPrivateKey` (validating X.509 key bounds).
-	public static X509PrivateKey fromRsa(RSAPrivateKey key, bool isRsaPssKey = false) {
-		validateX509RsaBounds(key.n, key.e);
-		return X509PrivateKey(X509PublicKeyKind.Rsa, MemoryRange.allocate<u8>(0), key, isRsaPssKey);
+	public static X509PrivateKey fromRSA(RSAPrivateKey key, bool isPSSOnly = false) {
+		validateRSABounds(key.n, key.e);
+		return X509PrivateKey(X509PublicKeyKind.RSA, MemoryRange.allocate<u8>(0), key, isPSSOnly);
 	}
 
 	/// Parses a DER-encoded PKCS#1 `RSAPrivateKey` (loading CRT factors for accelerated signing when present).
-	public static X509PrivateKey parsePkcs1RsaDer(MemoryRange<u8> der, bool isRsaPssKey = false) {
-		Asn1Element seq = Asn1.parseExact(der);
+	public static X509PrivateKey parsePKCS1(MemoryRange<u8> der, bool isPSSOnly = false) {
+		ASN1Element seq = ASN1.parseExact(der);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = seq.children();
+		Vector<ASN1Element> parts = seq.children();
 		if (parts.length < PKCS1_RSA_MIN_FIELDS) {
 			throw FormatError("PKCS#1 RSAPrivateKey requires at least 9 INTEGER fields");
 		}
@@ -480,8 +480,8 @@ public class X509PrivateKey {
 		BigInt dQ = BigInt.fromBigEndian(parts[7].asUnsignedIntegerBytes());
 		BigInt qInv = BigInt.fromBigEndian(parts[8].asUnsignedIntegerBytes());
 		try {
-			validateX509RsaBounds(n, e);
-			return X509PrivateKey(X509PublicKeyKind.Rsa, MemoryRange.allocate<u8>(0), RSAPrivateKey.fromCrt(n, e, d, p, q, dP, dQ, qInv), isRsaPssKey);
+			validateRSABounds(n, e);
+			return X509PrivateKey(X509PublicKeyKind.RSA, MemoryRange.allocate<u8>(0), RSAPrivateKey.fromCRT(n, e, d, p, q, dP, dQ, qInv), isPSSOnly);
 		} finally {
 			d.wipe();
 			p.wipe();
@@ -493,10 +493,10 @@ public class X509PrivateKey {
 	}
 
 	/// Parses a DER-encoded SEC1 `ECPrivateKey` for NIST P-256 or P-384, validating optional `[0]` curve OID if present.
-	public static X509PrivateKey parseSec1EcDer(MemoryRange<u8> der, X509PublicKeyKind? expectedKind = null) {
-		Asn1Element seq = Asn1.parseExact(der);
+	public static X509PrivateKey parseSEC1(MemoryRange<u8> der, X509PublicKeyKind? expectedKind = null) {
+		ASN1Element seq = ASN1.parseExact(der);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = seq.children();
+		Vector<ASN1Element> parts = seq.children();
 		if (parts.length < SEC1_EC_MIN_FIELDS) {
 			throw FormatError("SEC1 ECPrivateKey requires version and privateKey");
 		}
@@ -506,21 +506,21 @@ public class X509PrivateKey {
 		X509PublicKeyKind? curveKind = expectedKind;
 		for (i64 i = 2; i < parts.length; i += 1) {
 			if (parts[i].tag == ASN1_TAG_CTX0_CONSTRUCTED) {
-				Vector<Asn1Element> inner = parts[i].children();
+				Vector<ASN1Element> inner = parts[i].children();
 				if (inner.length != 1) {
 					throw FormatError("malformed SEC1 ECPrivateKey parameters");
 				}
-				string cOid = inner[0].asOidString();
-				if (cOid == oidPrime256v1()) {
-					if (curveKind != null && curveKind != X509PublicKeyKind.EcdsaP256) {
+				string cOID = inner[0].asOIDString();
+				if (cOID == oidPrime256v1()) {
+					if (curveKind != null && curveKind != X509PublicKeyKind.P256) {
 						throw FormatError("SEC1 ECPrivateKey curve OID conflicts with PKCS#8 curve");
 					}
-					curveKind = X509PublicKeyKind.EcdsaP256;
-				} else if (cOid == oidSecp384r1()) {
-					if (curveKind != null && curveKind != X509PublicKeyKind.EcdsaP384) {
+					curveKind = X509PublicKeyKind.P256;
+				} else if (cOID == oidSecp384r1()) {
+					if (curveKind != null && curveKind != X509PublicKeyKind.P384) {
 						throw FormatError("SEC1 ECPrivateKey curve OID conflicts with PKCS#8 curve");
 					}
-					curveKind = X509PublicKeyKind.EcdsaP384;
+					curveKind = X509PublicKeyKind.P384;
 				} else {
 					throw FormatError("unsupported SEC1 ECPrivateKey curve OID");
 				}
@@ -529,94 +529,94 @@ public class X509PrivateKey {
 		MemoryRange<u8> privOctets = parts[1].asOctetString();
 		if (curveKind == null) {
 			if (privOctets.length <= X509_P256_SCALAR_BYTES) {
-				curveKind = X509PublicKeyKind.EcdsaP256;
+				curveKind = X509PublicKeyKind.P256;
 			} else if (privOctets.length <= X509_P384_SCALAR_BYTES) {
-				curveKind = X509PublicKeyKind.EcdsaP384;
+				curveKind = X509PublicKeyKind.P384;
 			} else {
 				throw FormatError("SEC1 ECPrivateKey scalar length exceeds P-384");
 			}
 		}
-		i64 targetLen = curveKind == X509PublicKeyKind.EcdsaP384 ? X509_P384_SCALAR_BYTES : X509_P256_SCALAR_BYTES;
+		i64 targetLen = curveKind == X509PublicKeyKind.P384 ? X509_P384_SCALAR_BYTES : X509_P256_SCALAR_BYTES;
 		if (privOctets.length == 0 || privOctets.length > targetLen) {
 			throw FormatError("SEC1 ECPrivateKey scalar length mismatch for curve");
 		}
 		MemoryRange<u8> padded = MemoryRange.allocate<u8>(targetLen);
 		padded.copyRange(targetLen - privOctets.length, privOctets, 0, privOctets.length);
 		try {
-			if (curveKind == X509PublicKeyKind.EcdsaP384) {
-				return X509PrivateKey.fromEcdsaP384Scalar(padded);
+			if (curveKind == X509PublicKeyKind.P384) {
+				return X509PrivateKey.fromP384Scalar(padded);
 			}
-			return X509PrivateKey.fromEcdsaP256Scalar(padded);
+			return X509PrivateKey.fromP256Scalar(padded);
 		} finally {
 			ConstantTime.wipe(padded);
 		}
 	}
 
 	/// Parses a DER-encoded PKCS#8 `PrivateKeyInfo` (RSA, RSA-PSS, ECDSA P-256, ECDSA P-384, or Ed25519).
-	public static X509PrivateKey parsePkcs8Der(MemoryRange<u8> der) {
-		Asn1Element seq = Asn1.parseExact(der);
+	public static X509PrivateKey parsePKCS8(MemoryRange<u8> der) {
+		ASN1Element seq = ASN1.parseExact(der);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = seq.children();
+		Vector<ASN1Element> parts = seq.children();
 		if (parts.length < PKCS8_MIN_FIELDS) {
 			throw FormatError("PKCS#8 PrivateKeyInfo requires version, algorithm, and privateKey");
 		}
 		parts[1].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> algParts = parts[1].children();
+		Vector<ASN1Element> algParts = parts[1].children();
 		if (algParts.isEmpty) {
 			throw FormatError("empty PKCS#8 AlgorithmIdentifier");
 		}
-		string oid = algParts[0].asOidString();
+		string oid = algParts[0].asOIDString();
 		MemoryRange<u8> innerKey = parts[2].asOctetString();
-		if (oid == oidRsaEncryption()) {
-			return X509PrivateKey.parsePkcs1RsaDer(innerKey, false);
+		if (oid == oidRSAEncryption()) {
+			return X509PrivateKey.parsePKCS1(innerKey, false);
 		}
-		if (oid == oidRsaSsaPss()) {
-			return X509PrivateKey.parsePkcs1RsaDer(innerKey, true);
+		if (oid == oidRSAPSS()) {
+			return X509PrivateKey.parsePKCS1(innerKey, true);
 		}
 		if (oid == oidEcPublicKey()) {
 			if (algParts.length < 2) {
 				throw FormatError("PKCS#8 EC private key missing curve OID");
 			}
-			string curveOid = algParts[1].asOidString();
-			if (curveOid == oidPrime256v1()) {
-				return X509PrivateKey.parseSec1EcDer(innerKey, X509PublicKeyKind.EcdsaP256);
+			string curveOID = algParts[1].asOIDString();
+			if (curveOID == oidPrime256v1()) {
+				return X509PrivateKey.parseSEC1(innerKey, X509PublicKeyKind.P256);
 			}
-			if (curveOid == oidSecp384r1()) {
-				return X509PrivateKey.parseSec1EcDer(innerKey, X509PublicKeyKind.EcdsaP384);
+			if (curveOID == oidSecp384r1()) {
+				return X509PrivateKey.parseSEC1(innerKey, X509PublicKeyKind.P384);
 			}
 			throw FormatError("unsupported PKCS#8 EC curve (expected prime256v1 or secp384r1)");
 		}
 		if (oid == oidEd25519()) {
-			Asn1Element seedElem = Asn1.parseExact(innerKey);
+			ASN1Element seedElem = ASN1.parseExact(innerKey);
 			return X509PrivateKey.fromEd25519Seed(seedElem.asOctetString());
 		}
 		throw FormatError(f"unsupported PKCS#8 private key OID '{oid}'");
 	}
 
 	/// Parses a PEM-encoded private key (`PRIVATE KEY`, `EC PRIVATE KEY`, or `RSA PRIVATE KEY`). `pemText` itself stays in memory until that is
-	/// used for something else, since a string can't be wiped: read a key from a file as bytes and use `parsePemBytes`.
-	public static X509PrivateKey parsePem(string pemText) {
+	/// used for something else, since a string can't be wiped: read a key from a file as bytes and use `parsePEMBytes`.
+	public static X509PrivateKey parsePEM(string pemText) {
 		MemoryRange<u8> copy = pemText.toBytes();
 		try {
-			return X509PrivateKey.parsePemBytes(copy);
+			return X509PrivateKey.parsePEMBytes(copy);
 		} finally {
 			ConstantTime.wipe(copy);
 		}
 	}
 
-	/// Like `parsePem`, for the bytes of the PEM text. They are the caller's to wipe; no other copy of them stays behind.
-	public static X509PrivateKey parsePemBytes(MemoryRange<u8> pem) {
-		Vector<PemBlock> blocks = Asn1.decodePem(pem);
+	/// Like `parsePEM`, for the bytes of the PEM text. They are the caller's to wipe; no other copy of them stays behind.
+	public static X509PrivateKey parsePEMBytes(MemoryRange<u8> pem) {
+		Vector<PEMBlock> blocks = ASN1.decodePEM(pem);
 		try {
 			for blk in blocks {
 				if (blk.label == "PRIVATE KEY") {
-					return X509PrivateKey.parsePkcs8Der(blk.der);
+					return X509PrivateKey.parsePKCS8(blk.der);
 				}
 				if (blk.label == "EC PRIVATE KEY") {
-					return X509PrivateKey.parseSec1EcDer(blk.der);
+					return X509PrivateKey.parseSEC1(blk.der);
 				}
 				if (blk.label == "RSA PRIVATE KEY") {
-					return X509PrivateKey.parsePkcs1RsaDer(blk.der);
+					return X509PrivateKey.parsePKCS1(blk.der);
 				}
 			}
 		} finally {
@@ -633,32 +633,32 @@ public class X509PrivateKey {
 			return false;
 		}
 		switch (self.kind) {
-			case X509PublicKeyKind.Rsa:
+			case X509PublicKeyKind.RSA:
 				RSAPrivateKey? mine = self.rsaKey;
 				RSAPublicKey? theirs = publicKey.rsaKey;
 				return mine != null && theirs != null && mine.n == theirs.n && mine.e == theirs.e;
-			case X509PublicKeyKind.EcdsaP256:
+			case X509PublicKeyKind.P256:
 				return ConstantTime.equals(NistCurve.p256().publicKey(self.rawSecret), publicKey.rawBytes);
-			case X509PublicKeyKind.EcdsaP384:
+			case X509PublicKeyKind.P384:
 				return ConstantTime.equals(NistCurve.p384().publicKey(self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.Ed25519:
 				return ConstantTime.equals(self.rawSecret.sliceFrom(X509_ED25519_KEY_BYTES), publicKey.rawBytes);
 		}
 	}
 
-	/// Signs `message` under `algo` (DER-encoded `Ecdsa-Sig-Value` for ECDSA, raw 64B for Ed25519, modulus-len for RSA).
+	/// Signs `message` under `algo` (DER-encoded `ECDSA-Sig-Value` for ECDSA, raw 64B for Ed25519, modulus-len for RSA).
 	public MemoryRange<u8> sign(X509SignatureAlgorithm algo, MemoryRange<u8> message) {
 		switch (algo) {
 			case X509SignatureAlgorithm.EcdsaSha256:
-				if (self.kind != X509PublicKeyKind.EcdsaP256) {
+				if (self.kind != X509PublicKeyKind.P256) {
 					throw InvalidKeyError("ECDSA P-256 SHA-256 signature requires an ECDSA P-256 private key");
 				}
-				return Asn1.encodeEcdsaP256Signature(NistCurve.p256().sign(self.rawSecret, message));
+				return ASN1.encodeP256Signature(NistCurve.p256().sign(self.rawSecret, message));
 			case X509SignatureAlgorithm.EcdsaSha384:
-				if (self.kind != X509PublicKeyKind.EcdsaP384) {
+				if (self.kind != X509PublicKeyKind.P384) {
 					throw InvalidKeyError("ECDSA P-384 SHA-384 signature requires an ECDSA P-384 private key");
 				}
-				return Asn1.encodeEcdsaP384Signature(NistCurve.p384().sign(self.rawSecret, message));
+				return ASN1.encodeP384Signature(NistCurve.p384().sign(self.rawSecret, message));
 			case X509SignatureAlgorithm.Ed25519:
 				if (self.kind != X509PublicKeyKind.Ed25519) {
 					throw InvalidKeyError("Ed25519 signature requires an Ed25519 private key");
@@ -666,40 +666,40 @@ public class X509PrivateKey {
 				return Ed25519.sign(self.rawSecret, message);
 			case X509SignatureAlgorithm.RsaPssSha256:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PSS SHA-256 signature requires an RSA private key");
 				}
-				return RSA.signPssWithHash(rk, HashAlgorithm.SHA256, message);
+				return RSA.signPSSWithHash(rk, HashAlgorithm.SHA256, message);
 			case X509SignatureAlgorithm.RsaPssSha384:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PSS SHA-384 signature requires an RSA private key");
 				}
-				return RSA.signPssWithHash(rk, HashAlgorithm.SHA384, message);
+				return RSA.signPSSWithHash(rk, HashAlgorithm.SHA384, message);
 			case X509SignatureAlgorithm.RsaPssSha512:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PSS SHA-512 signature requires an RSA private key");
 				}
-				return RSA.signPssWithHash(rk, HashAlgorithm.SHA512, message);
+				return RSA.signPSSWithHash(rk, HashAlgorithm.SHA512, message);
 			case X509SignatureAlgorithm.RsaPkcs1Sha256:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PKCS1 SHA-256 signature requires an RSA private key");
 				}
-				return RSA.signPkcs1v15WithHash(rk, HashAlgorithm.SHA256, message);
+				return RSA.signPKCS1v15WithHash(rk, HashAlgorithm.SHA256, message);
 			case X509SignatureAlgorithm.RsaPkcs1Sha384:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PKCS1 SHA-384 signature requires an RSA private key");
 				}
-				return RSA.signPkcs1v15WithHash(rk, HashAlgorithm.SHA384, message);
+				return RSA.signPKCS1v15WithHash(rk, HashAlgorithm.SHA384, message);
 			case X509SignatureAlgorithm.RsaPkcs1Sha512:
 				RSAPrivateKey? rk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rk == null) {
+				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
 					throw InvalidKeyError("RSA-PKCS1 SHA-512 signature requires an RSA private key");
 				}
-				return RSA.signPkcs1v15WithHash(rk, HashAlgorithm.SHA512, message);
+				return RSA.signPKCS1v15WithHash(rk, HashAlgorithm.SHA512, message);
 			case X509SignatureAlgorithm.EcdsaSha512:
 				throw InvalidKeyError("ECDSA SHA-512 signing is not supported");
 			case X509SignatureAlgorithm.UnsupportedLegacy:

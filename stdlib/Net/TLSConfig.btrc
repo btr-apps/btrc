@@ -1,20 +1,20 @@
-//! TlsConfig: what a TLS 1.3 client and a TLS 1.3 server ask of a connection.
+//! TLSConfig: what a TLS 1.3 client and a TLS 1.3 server ask of a connection.
 
 import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
-import Library.Net.TlsKeySchedule;
-import Library.Net.TlsWireTable;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireTable;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
 
 /// Configuration for a TLS 1.3 client connection.
-public struct TlsConfig {
+public struct TLSConfig {
 	/// Server hostname or IP literal used for SNI and X.509 certificate verification.
 	public string serverName;
 	/// Ordered TLS 1.3 AEAD cipher suites to offer.
-	public Vector<TlsCipherSuite> cipherSuites;
+	public Vector<TLSCipherSuite> cipherSuites;
 	/// Ordered key exchange groups to offer (`supportedGroups[0]` is sent in initial `key_share`).
-	public Vector<TlsNamedGroup> supportedGroups;
+	public Vector<TLSNamedGroup> supportedGroups;
 	/// Optional ALPN protocol labels in client preference order.
 	public Vector<string> alpnProtocols;
 	/// Optional explicit `TrustStore` (`null` uses the OS verifier, or `TrustStore.system()` where the OS has none).
@@ -26,7 +26,7 @@ public struct TlsConfig {
 	/// Optional override for verification UTC Unix timestamp (`null` uses `Clock.unixSeconds()`).
 	public i64? verificationTimeUnix = null;
 	/// Whether to request OCSP stapling (`status_request` extension) during the handshake.
-	public bool requestOcspStapling = false;
+	public bool requestOCSPStapling = false;
 	/// The certificate and key this client shows a server that asks for one (mutual TLS).
 	public X509Identity? identity = null;
 	/// How long connecting may take, in milliseconds (`< 0` for as long as the system tries).
@@ -42,17 +42,17 @@ public struct TlsConfig {
 	SystemTrustCache systemTrust = SystemTrustCache();
 
 	/// Creates a default RFC 8446 TLS 1.3 client configuration targeting `serverName` (preferring ChaCha20-Poly1305 for software speed).
-	public TlsConfig(string serverName = "") {
+	public TLSConfig(string serverName = "") {
 		self.serverName = serverName;
-		self.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256, TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384];
-		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1, TlsNamedGroup.Secp384r1];
+		self.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384];
+		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
 		self.alpnProtocols = Vector<string>();
 	}
 
-	/// Creates a `TlsConfig` pinning one or more PEM root CA certificates.
-	public static TlsConfig withPinnedRootPem(string serverName, string rootCaPem) {
-		TlsConfig cfg = TlsConfig(serverName);
-		cfg.trustStore = TrustStore.fromPem(rootCaPem);
+	/// Creates a `TLSConfig` pinning one or more PEM root CA certificates.
+	public static TLSConfig withPinnedRootPEM(string serverName, string rootPEM) {
+		TLSConfig cfg = TLSConfig(serverName);
+		cfg.trustStore = TrustStore.fromPEM(rootPEM);
 		return cfg;
 	}
 
@@ -70,15 +70,15 @@ public struct TlsConfig {
 	}
 }
 
-/// Configuration for a TLS 1.3 server (`TlsServer`).
-public struct TlsServerConfig {
+/// Configuration for a TLS 1.3 server (`TLSServer`).
+public struct TLSServerConfig {
 	/// The certificate and key this server shows its clients (ECDSA P-256, ECDSA P-384, Ed25519, or RSA).
 	public X509Identity identity;
 	/// Enabled TLS 1.3 AEAD cipher suites in server preference order.
-	public Vector<TlsCipherSuite> cipherSuites;
+	public Vector<TLSCipherSuite> cipherSuites;
 	/// Enabled key exchange groups in server preference order. A group the client has already sent a share for goes first, because any
 	/// other costs a round trip.
-	public Vector<TlsNamedGroup> supportedGroups;
+	public Vector<TLSNamedGroup> supportedGroups;
 	/// Optional server ALPN protocol preference list.
 	public Vector<string> alpnProtocols;
 	/// Optional `TrustStore` for verifying client certificates (enables mutual TLS `CertificateRequest`).
@@ -99,15 +99,15 @@ public struct TlsServerConfig {
 	bool alwaysRetries = false;
 
 	/// Creates a server configuration that shows `identity`.
-	public TlsServerConfig(X509Identity identity) {
+	public TLSServerConfig(X509Identity identity) {
 		self.identity = identity;
-		self.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256, TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384];
-		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1, TlsNamedGroup.Secp384r1];
+		self.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256, TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.Aes256GcmSha384];
+		self.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1, TLSNamedGroup.Secp384r1];
 		self.alpnProtocols = Vector<string>();
 	}
 
-	/// Creates a `TlsServerConfig` from PEM-encoded certificate chain and private key strings.
-	public static TlsServerConfig fromPem(string certChainPem, string privateKeyPem) {
-		return TlsServerConfig(X509Identity.fromPem(certChainPem, privateKeyPem));
+	/// Creates a `TLSServerConfig` from PEM-encoded certificate chain and private key strings.
+	public static TLSServerConfig fromPEM(string certChainPEM, string privateKeyPEM) {
+		return TLSServerConfig(X509Identity.fromPEM(certChainPEM, privateKeyPEM));
 	}
 }

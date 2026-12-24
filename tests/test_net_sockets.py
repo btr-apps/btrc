@@ -22,7 +22,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
+PROGRAM = """import Library.Net.{DNS, IPAddr, Socket, TCP, UDP, UnixSocket};
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
@@ -32,12 +32,12 @@ string failure(PlatformError e) {
 
 /// Binds to a link-local address, which exists once for each interface, and connects to it.
 void linkLocal(string address) {
-	TcpListener listener = TcpListener.bind(SocketAddr.parse(address));
+	TCPListener listener = TCPListener.bind(SocketAddr.parse(address));
 	try {
 		SocketAddr bound = listener.localAddr();
-		TcpStream client = TcpStream.connect(bound);
+		TCPStream client = TCPStream.connect(bound);
 		try {
-			TcpStream server = listener.accept();
+			TCPStream server = listener.accept();
 			try {
 				client.writeText("scoped");
 				Console.print(string.fromBytes(server.readExact(6)));
@@ -55,7 +55,7 @@ void linkLocal(string address) {
 
 /// Tells the test, which listens on `port`, where this program can be reached.
 void tell(SocketAddr mine, u16 port) {
-	TcpStream test = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
+	TCPStream test = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
 	try {
 		test.writeText(f"{mine.port}");
 	} finally {
@@ -64,11 +64,11 @@ void tell(SocketAddr mine, u16 port) {
 }
 
 void datagrams(i32 wanted, u16 test) {
-	UdpSocket udp = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	UDPSocket udp = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		tell(udp.localAddr(), test);
 		for (i32 i = 0; i < 3; i += 1) {
-			UdpDatagram got = udp.recvFrom(wanted);
+			UDPDatagram got = udp.recvFrom(wanted);
 			Console.print(f"{got.bodyText()} {got.truncated}");
 		}
 	} finally {
@@ -78,13 +78,13 @@ void datagrams(i32 wanted, u16 test) {
 
 /// Says hello to two clients, passing over whoever is gone already.
 void accepts(u16 test) {
-	TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		tell(listener.localAddr(), test);
 		// Both clients are there, and the first is gone again, before the first accept.
 		Clock.sleepMillis(500);
 		while (true) {
-			TcpStream server = listener.accept();
+			TCPStream server = listener.accept();
 			try {
 				if (server.read(MemoryRange.allocate<u8>(1)) == 1) {
 					Console.print("served");
@@ -140,7 +140,7 @@ void main() {
 		accepts(u16(Runtime.arg(2).parseI64() || 0));
 	} else if (step == "unknown name") {
 		try {
-			TcpStream.connectHost("no-such-name.invalid", 80).close();
+			TCPStream.connectHost("no-such-name.invalid", 80).close();
 		} catch (PlatformError e) {
 			Console.print(failure(e));
 		}
@@ -168,7 +168,7 @@ Vector<SocketAddr> osResolveHost(string host) {
 }
 """
 
-NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
+NAMES = """import Library.Net.{DNS, IPAddr, Socket, TCP};
 import Library.Core.Time.Clock;
 import Library.System.{Process, Terminal};
 
@@ -176,7 +176,7 @@ string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
 	string end = "";
 	try {
-		end = Dns.resolveEndpoints("slow.example", 80, timeoutMs)[0].toString();
+		end = DNS.resolveEndpoints("slow.example", 80, timeoutMs)[0].toString();
 	} catch (PlatformError e) {
 		end = e.message();
 	}
@@ -190,7 +190,7 @@ void slow() {
 	// The last thread to let go of an abandoned lookup is the lookup's own.
 	Clock.sleepMillis(1500);
 	try {
-		TcpStream.connectHost("slow.example", 1, 200).close();
+		TCPStream.connectHost("slow.example", 1, 200).close();
 	} catch (PlatformError e) {
 		Console.print(e.message());
 	}
@@ -201,7 +201,7 @@ void slow() {
 void connects(string host, u16 port, i32 limit) {
 	i64 start = Clock.monotonicMillis();
 	try {
-		TcpStream tcp = TcpStream.connectHost(host, port, limit);
+		TCPStream tcp = TCPStream.connectHost(host, port, limit);
 		try {
 			// Not `Console.print`, whose text stays in this program until it ends.
 			Stdio.writeStdout(f"{tcp.peerAddr()} {Clock.monotonicMillis() - start}\\n");
@@ -223,7 +223,7 @@ void main() {
 		connects(Runtime.arg(2), u16(Runtime.arg(3).parseI64() || 0), i32(Runtime.arg(4).parseI64() || 0));
 	} else {
 		try {
-			Dns.resolveEndpoints(step, 80);
+			DNS.resolveEndpoints(step, 80);
 		} catch (PlatformError e) {
 			Console.print(f"{PlatformError.kindLabel(e.kind)} {e.code}");
 		}
@@ -358,7 +358,7 @@ class TestNames(LimitsTestCase):
         resolver = copy / "HostResolverPosix.btrc"
         text = resolver.read_text()
         for old, new in (("Vector<SocketAddr> osResolveHost(", "Vector<SocketAddr> systemResolveHost("),
-                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.Core.Time.Clock;")):
+                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IPAddr};\nimport Library.Core.Time.Clock;")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
         resolver.write_text(text + RESOLVER)

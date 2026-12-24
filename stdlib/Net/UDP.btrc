@@ -7,13 +7,13 @@ import Library.Net.Socket;
 const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
-public struct UdpDatagram {
+public struct UDPDatagram {
 	public SocketAddr sender;
 	public MemoryRange<u8> data;
 	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
 	public bool truncated;
 
-	@inline @noThrow public UdpDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
+	@inline @noThrow public UDPDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
 		self.sender = sender;
 		self.data = data;
 		self.truncated = truncated;
@@ -26,20 +26,20 @@ public struct UdpDatagram {
 }
 
 /// Owned, deterministically closed UDP datagram socket (`@closes`, IPv4 + IPv6).
-public class UdpSocket {
+public class UDPSocket {
 	private PlatformRawSocket sock;
 
-	UdpSocket(@closes PlatformRawSocket sock) {
+	UDPSocket(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
-	~UdpSocket() {
+	~UDPSocket() {
 		self.sock.close();
 	}
 
 	/// Creates and binds a UDP socket to IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port).
-	public static UdpSocket bind(SocketAddr addr) {
-		return UdpSocket(PlatformRawSocket.bindUdp(addr));
+	public static UDPSocket bind(SocketAddr addr) {
+		return UDPSocket(PlatformRawSocket.bindUDP(addr));
 	}
 
 	/// Returns the actual bound local address and port.
@@ -58,7 +58,7 @@ public class UdpSocket {
 	}
 
 	/// Receives one datagram along with the sender's `SocketAddr`. Of a longer one the first `maxBytes` arrive, marked as `truncated`.
-	public UdpDatagram recvFrom(i64 maxBytes = MAX_UDP_DATAGRAM_BYTES) {
+	public UDPDatagram recvFrom(i64 maxBytes = MAX_UDP_DATAGRAM_BYTES) {
 		if (maxBytes <= 0) {
 			throw InvalidArgumentError("recvFrom maxBytes must be positive");
 		}
@@ -68,7 +68,7 @@ public class UdpSocket {
 		var (length, sender) = self.sock.recvFrom(buffer);
 		MemoryRange<u8> data = MemoryRange.allocate<u8>(Math.min(length, wanted));
 		data.copyFrom(buffer);
-		return UdpDatagram(data, sender, length > wanted);
+		return UDPDatagram(data, sender, length > wanted);
 	}
 
 	/// Polls for an incoming datagram up to `timeoutMs` milliseconds.

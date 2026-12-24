@@ -1,4 +1,4 @@
-//! Asn1: strict bounds-checked X.690 DER parser/encoder and RFC 7468 PEM decoder.
+//! ASN1: strict bounds-checked X.690 DER parser/encoder and RFC 7468 PEM decoder.
 
 import Library.Core.Bytes.{Ascii, Base64, ByteReader, ByteWriter};
 import Library.Core.Text.UTF8;
@@ -67,7 +67,7 @@ const u32 UNICODE_SURROGATE_MAX = 0xDFFF;
 const u32 UNICODE_MAX_SCALAR = 0x10FFFF;
 
 /// A decoded X.690 DER element.
-public struct Asn1Element {
+public struct ASN1Element {
 	/// The identifier octet.
 	public const u8 tag;
 	/// The whole element: tag, length and content.
@@ -88,14 +88,14 @@ public struct Asn1Element {
 	}
 
 	/// The elements in this one, which has to be a constructed one.
-	public Vector<Asn1Element> children() {
+	public Vector<ASN1Element> children() {
 		if (!self.isConstructed) {
 			throw FormatError(f"cannot parse children of primitive ASN.1 element (tag {self.tag})");
 		}
-		Vector<Asn1Element> all = Vector<Asn1Element>();
-		ByteReader reader = Asn1.readerOf(self.content);
+		Vector<ASN1Element> all = Vector<ASN1Element>();
+		ByteReader reader = ASN1.readerOf(self.content);
 		while (!reader.isEOF) {
-			all.push(Asn1.read(reader, self.depth + 1));
+			all.push(ASN1.read(reader, self.depth + 1));
 		}
 		return all;
 	}
@@ -204,11 +204,11 @@ public struct Asn1Element {
 	}
 
 	/// Decodes a canonical DER `OBJECT IDENTIFIER` into dotted decimal form.
-	public string asOidString() {
+	public string asOIDString() {
 		self.expectTag(ASN1_TAG_OID);
-		ByteReader reader = Asn1.readerOf(self.content);
+		ByteReader reader = ASN1.readerOf(self.content);
 		// The first number holds the first two arcs, and only an arc below 2 is followed by a number below 40 (X.690, 8.19.4).
-		u64 both = Asn1.readArc(reader);
+		u64 both = ASN1.readArc(reader);
 		u64 first = Math.min(both / ASN1_OID_FIRST_ARC_MUL, 2);
 		StringBuilder text = StringBuilder(32);
 		text.appendNumber(first);
@@ -219,14 +219,14 @@ public struct Asn1Element {
 				throw FormatError("DER OID exceeds maximum arc count");
 			}
 			text.appendByte('.');
-			text.appendNumber(Asn1.readArc(reader));
+			text.appendNumber(ASN1.readArc(reader));
 		}
 		return text.toString();
 	}
 
 	/// The content as the ASCII text that an `IA5String` holds, whatever the tag is, which may be a context's own. Throws `FormatError` for a
 	/// NUL and for bytes beyond ASCII: names are compared, so nothing is replaced in them.
-	public string asIa5Text() {
+	public string asIA5Text() {
 		for (i64 i = 0; i < self.content.length; i += 1) {
 			if (self.content[i] == 0 || self.content[i] > ASN1_ASCII_MAX) {
 				throw FormatError("NUL or a byte beyond ASCII in an ASN.1 text");
@@ -243,11 +243,11 @@ public struct Asn1Element {
 	public string asTextString() {
 		switch (self.tag) {
 			case ASN1_TAG_BMP_STRING:
-				return Asn1.decodeWide(self.content, 2);
+				return ASN1.decodeWide(self.content, 2);
 			case ASN1_TAG_UNIVERSAL_STRING:
-				return Asn1.decodeWide(self.content, 4);
+				return ASN1.decodeWide(self.content, 4);
 			case ASN1_TAG_TELETEX_STRING:
-				return Asn1.decodeWide(self.content, 1);
+				return ASN1.decodeWide(self.content, 1);
 			case ASN1_TAG_UTF8_STRING:
 				for (i64 i = 0; i < self.content.length; i += 1) {
 					if (self.content[i] == 0) {
@@ -259,9 +259,9 @@ public struct Asn1Element {
 				}
 				return string.fromBytes(self.content);
 			case ASN1_TAG_PRINTABLE_STRING:
-				return self.asIa5Text();
+				return self.asIA5Text();
 			case ASN1_TAG_IA5_STRING:
-				return self.asIa5Text();
+				return self.asIA5Text();
 			default:
 				throw FormatError(f"unexpected ASN.1 string tag {self.tag}");
 		}
@@ -273,16 +273,16 @@ public struct Asn1Element {
 		if (!isShort) {
 			self.expectTag(ASN1_TAG_GENERALIZED_TIME);
 		}
-		ByteReader reader = Asn1.readerOf(self.content);
-		i64 year = Asn1.readDigits(reader, isShort ? 2 : 4);
+		ByteReader reader = ASN1.readerOf(self.content);
+		i64 year = ASN1.readDigits(reader, isShort ? 2 : 4);
 		if (isShort) {
 			year += year >= ASN1_UTC_PIVOT_YEAR ? ASN1_UTC_YEAR_1900 : ASN1_UTC_YEAR_2000;
 		}
-		i64 month = Asn1.readDigits(reader, 2);
-		i64 day = Asn1.readDigits(reader, 2);
-		i64 hour = Asn1.readDigits(reader, 2);
-		i64 minute = Asn1.readDigits(reader, 2);
-		i64 second = Asn1.readDigits(reader, 2);
+		i64 month = ASN1.readDigits(reader, 2);
+		i64 day = ASN1.readDigits(reader, 2);
+		i64 hour = ASN1.readDigits(reader, 2);
+		i64 minute = ASN1.readDigits(reader, 2);
+		i64 second = ASN1.readDigits(reader, 2);
 		if (reader.readU8() != 'Z' || !reader.isEOF) {
 			throw FormatError("a DER time must end with its seconds and a Z");
 		}
@@ -295,7 +295,7 @@ public struct Asn1Element {
 }
 
 /// A decoded RFC 7468 PEM block.
-public struct PemBlock {
+public struct PEMBlock {
 	/// What its markers name, as in `-----BEGIN <label>-----`.
 	public const string label;
 	/// What its Base64 text stands for.
@@ -303,11 +303,11 @@ public struct PemBlock {
 }
 
 /// Strict bounds-checked X.690 DER parser, DER encoder, and RFC 7468 PEM decoder.
-public class Asn1 {
+public class ASN1 {
 	/// Reads text whose characters have `width` bytes each: 1, 2 or 4, most significant first.
 	static string decodeWide(MemoryRange<u8> content, i64 width) {
 		StringBuilder text = StringBuilder(content.length);
-		ByteReader reader = Asn1.readerOf(content);
+		ByteReader reader = ASN1.readerOf(content);
 		while (!reader.isEOF) {
 			u32 character = width == 4 ? reader.readU32BE() : (width == 2 ? u32(reader.readU16BE()) : u32(reader.readU8()));
 			// `appendChar` would write U+FFFD for what is no character, and two different names could become the same.
@@ -377,7 +377,7 @@ public class Asn1 {
 	}
 
 	/// Reads the strict DER element that comes next, `depth` levels below its document's root.
-	static Asn1Element read(ByteReader reader, i64 depth) {
+	static ASN1Element read(ByteReader reader, i64 depth) {
 		if (depth > ASN1_MAX_DEPTH) {
 			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
 		}
@@ -386,17 +386,17 @@ public class Asn1 {
 		if ((tag & ASN1_TAG_LOW_MASK) == ASN1_TAG_LOW_MASK) {
 			throw FormatError("high-tag-number ASN.1 tags are not supported");
 		}
-		i64 length = Asn1.readLength(reader);
+		i64 length = ASN1.readLength(reader);
 		i64 header = reader.position - start;
 		reader.seek(start);
 		MemoryRange<u8> raw = reader.readBytes(header + length);
-		return Asn1Element(tag, raw, raw.sliceFrom(header), depth);
+		return ASN1Element(tag, raw, raw.sliceFrom(header), depth);
 	}
 
 	/// Parses a complete DER document containing exactly one root TLV (rejecting trailing bytes).
-	public static Asn1Element parseExact(MemoryRange<u8> data) {
-		ByteReader reader = Asn1.readerOf(data);
-		Asn1Element root = Asn1.read(reader, 0);
+	public static ASN1Element parseExact(MemoryRange<u8> data) {
+		ByteReader reader = ASN1.readerOf(data);
+		ASN1Element root = ASN1.read(reader, 0);
 		if (!reader.isEOF) {
 			throw FormatError("trailing bytes after root DER element");
 		}
@@ -404,10 +404,10 @@ public class Asn1 {
 	}
 
 	/// The elements of the SEQUENCE that is all of `data`. There has to be one at least, or else the error says that `what` is empty.
-	static Vector<Asn1Element> parseItems(MemoryRange<u8> data, string what) {
-		Asn1Element sequence = Asn1.parseExact(data);
+	static Vector<ASN1Element> parseItems(MemoryRange<u8> data, string what) {
+		ASN1Element sequence = ASN1.parseExact(data);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> items = sequence.children();
+		Vector<ASN1Element> items = sequence.children();
 		if (items.isEmpty) {
 			throw FormatError(f"empty {what}");
 		}
@@ -444,7 +444,7 @@ public class Asn1 {
 		for item in items {
 			body.writeBytes(item);
 		}
-		return Asn1.encodeTlv(ASN1_TAG_SEQUENCE, body.toMemoryRange());
+		return ASN1.encodeTlv(ASN1_TAG_SEQUENCE, body.toMemoryRange());
 	}
 
 	/// Encodes an unsigned big-endian integer as a canonical positive DER `INTEGER`.
@@ -462,27 +462,27 @@ public class Asn1 {
 			}
 			body.writeBytes(bigEndianBytes.slice(start, bigEndianBytes.length - start));
 		}
-		return Asn1.encodeTlv(ASN1_TAG_INTEGER, body.toMemoryRange());
+		return ASN1.encodeTlv(ASN1_TAG_INTEGER, body.toMemoryRange());
 	}
 
-	/// Encodes a fixed-width raw ECDSA `r || s` signature (`2 * scalarBytes`) into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaSignature(MemoryRange<u8> rawRS, i64 scalarBytes) {
+	/// Encodes a fixed-width raw ECDSA `r || s` signature (`2 * scalarBytes`) into DER `ECDSA-Sig-Value`.
+	public static MemoryRange<u8> encodeECDSASignature(MemoryRange<u8> rawRS, i64 scalarBytes) {
 		if (scalarBytes <= 0 || rawRS.length != scalarBytes * 2) {
 			throw InvalidArgumentError("raw ECDSA signature length must equal 2 * scalarBytes");
 		}
-		MemoryRange<u8> rDer = Asn1.encodeUnsignedInteger(rawRS.slice(0, scalarBytes));
-		MemoryRange<u8> sDer = Asn1.encodeUnsignedInteger(rawRS.slice(scalarBytes, scalarBytes));
-		return Asn1.encodeSequence([rDer, sDer]);
+		MemoryRange<u8> rDER = ASN1.encodeUnsignedInteger(rawRS.slice(0, scalarBytes));
+		MemoryRange<u8> sDER = ASN1.encodeUnsignedInteger(rawRS.slice(scalarBytes, scalarBytes));
+		return ASN1.encodeSequence([rDER, sDER]);
 	}
 
-	/// Strictly decodes a DER `Ecdsa-Sig-Value` into fixed-width `2 * scalarBytes` `r || s` (32 for P-256, 48 for P-384).
-	public static MemoryRange<u8> decodeEcdsaSignature(MemoryRange<u8> derSig, i64 scalarBytes) {
+	/// Strictly decodes a DER `ECDSA-Sig-Value` into fixed-width `2 * scalarBytes` `r || s` (32 for P-256, 48 for P-384).
+	public static MemoryRange<u8> decodeECDSASignature(MemoryRange<u8> derSig, i64 scalarBytes) {
 		if (scalarBytes <= 0) {
 			throw InvalidArgumentError("ECDSA scalarBytes must be positive");
 		}
-		Asn1Element seq = Asn1.parseExact(derSig);
+		ASN1Element seq = ASN1.parseExact(derSig);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = seq.children();
+		Vector<ASN1Element> parts = seq.children();
 		if (parts.length != 2) {
 			throw FormatError("DER ECDSA signature must contain exactly 2 INTEGER components");
 		}
@@ -497,35 +497,35 @@ public class Asn1 {
 		return raw;
 	}
 
-	/// Encodes a 64-byte raw ECDSA P-256 `r || s` signature into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaP256Signature(MemoryRange<u8> rawRS64) {
-		return Asn1.encodeEcdsaSignature(rawRS64, ASN1_ECDSA_P256_SCALAR_BYTES);
+	/// Encodes a 64-byte raw ECDSA P-256 `r || s` signature into DER `ECDSA-Sig-Value`.
+	public static MemoryRange<u8> encodeP256Signature(MemoryRange<u8> rawRS64) {
+		return ASN1.encodeECDSASignature(rawRS64, ASN1_ECDSA_P256_SCALAR_BYTES);
 	}
 
-	/// Strictly decodes a DER `Ecdsa-Sig-Value` into 64-byte fixed-width `r || s` for P-256 verification.
-	public static MemoryRange<u8> decodeEcdsaP256Signature(MemoryRange<u8> derSig) {
-		return Asn1.decodeEcdsaSignature(derSig, ASN1_ECDSA_P256_SCALAR_BYTES);
+	/// Strictly decodes a DER `ECDSA-Sig-Value` into 64-byte fixed-width `r || s` for P-256 verification.
+	public static MemoryRange<u8> decodeP256Signature(MemoryRange<u8> derSig) {
+		return ASN1.decodeECDSASignature(derSig, ASN1_ECDSA_P256_SCALAR_BYTES);
 	}
 
-	/// Encodes a 96-byte raw ECDSA P-384 `r || s` signature into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaP384Signature(MemoryRange<u8> rawRS96) {
-		return Asn1.encodeEcdsaSignature(rawRS96, ASN1_ECDSA_P384_SCALAR_BYTES);
+	/// Encodes a 96-byte raw ECDSA P-384 `r || s` signature into DER `ECDSA-Sig-Value`.
+	public static MemoryRange<u8> encodeP384Signature(MemoryRange<u8> rawRS96) {
+		return ASN1.encodeECDSASignature(rawRS96, ASN1_ECDSA_P384_SCALAR_BYTES);
 	}
 
-	/// Strictly decodes a DER `Ecdsa-Sig-Value` into 96-byte fixed-width `r || s` for P-384 verification.
-	public static MemoryRange<u8> decodeEcdsaP384Signature(MemoryRange<u8> derSig) {
-		return Asn1.decodeEcdsaSignature(derSig, ASN1_ECDSA_P384_SCALAR_BYTES);
+	/// Strictly decodes a DER `ECDSA-Sig-Value` into 96-byte fixed-width `r || s` for P-384 verification.
+	public static MemoryRange<u8> decodeP384Signature(MemoryRange<u8> derSig) {
+		return ASN1.decodeECDSASignature(derSig, ASN1_ECDSA_P384_SCALAR_BYTES);
 	}
 
 	/// Decodes the RFC 7468 blocks of `pemText`, or only those whose label is `expectedLabel`.
-	public static Vector<PemBlock> decodePemBlocks(string pemText, string expectedLabel = "") {
-		return Asn1.decodePem(pemText.toBytes(), expectedLabel);
+	public static Vector<PEMBlock> decodePEMBlocks(string pemText, string expectedLabel = "") {
+		return ASN1.decodePEM(pemText.toBytes(), expectedLabel);
 	}
 
 	/// Decodes the RFC 7468 blocks of `pem`, or only those whose label is `expectedLabel`. What lies between them can be anything. The text
 	/// goes from `pem` straight into each block's own bytes, so whoever wipes both leaves no copy of a private key behind.
-	public static Vector<PemBlock> decodePem(MemoryRange<u8> pem, string expectedLabel = "") {
-		Vector<PemBlock> blocks = Vector<PemBlock>();
+	public static Vector<PEMBlock> decodePEM(MemoryRange<u8> pem, string expectedLabel = "") {
+		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
 			string? open = null;
 			i64 bodyStart = 0;
@@ -535,13 +535,13 @@ public class Asn1 {
 				while (lineEnd < pem.length && pem[lineEnd] != '\n') {
 					lineEnd += 1;
 				}
-				string? label = Asn1.pemLabel(pem, lineStart, lineEnd, open == null ? "-----BEGIN " : "-----END ");
+				string? label = ASN1.pemLabel(pem, lineStart, lineEnd, open == null ? "-----BEGIN " : "-----END ");
 				if (open == null) {
 					open = label;
 					bodyStart = lineEnd;
 				} else if (label != null && label == open) {
 					if (expectedLabel.isEmpty || open == expectedLabel) {
-						blocks.push(PemBlock(open, Asn1.decodePemBody(pem.slice(bodyStart, lineStart - bodyStart))));
+						blocks.push(PEMBlock(open, ASN1.decodePEMBody(pem.slice(bodyStart, lineStart - bodyStart))));
 					}
 					open = null;
 				}
@@ -593,7 +593,7 @@ public class Asn1 {
 	}
 
 	/// Decodes the Base64 lines between two PEM markers. Which character stands for what is computed and not looked up, as it may be a key.
-	private static MemoryRange<u8> decodePemBody(MemoryRange<u8> body) {
+	private static MemoryRange<u8> decodePEMBody(MemoryRange<u8> body) {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(body.length / 4 * 3 + 3);
 		i64 written = 0;
 		i64 characters = 0;
@@ -628,8 +628,8 @@ public class Asn1 {
 	}
 
 	/// Decodes the first PEM block matching `expectedLabel`, throwing `FormatError` if none exists.
-	public static MemoryRange<u8> decodePemFirst(string pemText, string expectedLabel) {
-		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText, expectedLabel);
+	public static MemoryRange<u8> decodePEMFirst(string pemText, string expectedLabel) {
+		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText, expectedLabel);
 		if (blocks.isEmpty) {
 			throw FormatError(f"no PEM block with label '{expectedLabel}' found");
 		}

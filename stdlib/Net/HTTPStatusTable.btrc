@@ -1,6 +1,6 @@
-//! HttpStatusTable: the registered HTTP status codes (RFC 9110, 15, and the IANA registry).
+//! HTTPStatusTable: the registered HTTP status codes (RFC 9110, 15, and the IANA registry).
 
-import Library.Net.HttpStatus;
+import Library.Net.HTTPStatus;
 
 /// What the registry calls `code`, or null if it doesn't have it.
 @realtime string? httpRegisteredReason(i32 code) {
@@ -139,20 +139,20 @@ string httpReasonPhrase(i32 code) {
 }
 
 /// The class of a registered code, which its first digit names (RFC 9110, 15).
-@realtime HttpStatusCategory httpStatusCategory(i32 code) {
+@realtime HTTPStatusCategory httpStatusCategory(i32 code) {
 	if (httpRegisteredReason(code) == null) {
-		return HttpStatusCategory.Unknown;
+		return HTTPStatusCategory.Unknown;
 	}
 	switch (code / 100) {
 		case 1:
-			return HttpStatusCategory.Informational;
+			return HTTPStatusCategory.Informational;
 		case 2:
-			return HttpStatusCategory.Success;
+			return HTTPStatusCategory.Success;
 		case 3:
-			return HttpStatusCategory.Redirect;
+			return HTTPStatusCategory.Redirect;
 		case 4:
-			return HttpStatusCategory.ClientError;
+			return HTTPStatusCategory.ClientError;
 		default:
-			return HttpStatusCategory.ServerError;
+			return HTTPStatusCategory.ServerError;
 	}
 }

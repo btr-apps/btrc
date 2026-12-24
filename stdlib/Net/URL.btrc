@@ -1,7 +1,7 @@
 //! Strict RFC 3986 URL parser, relative resolver, serializer, percent-encoding, and query codec (pure-btrc).
 
 import Library.Core.Bytes.{Ascii, Hex};
-import Library.Net.IpAddr;
+import Library.Net.IPAddr;
 
 const u8 ASCII_DEL = 0x7F;
 const u16 DEFAULT_HTTP_PORT = 80;
@@ -10,7 +10,7 @@ const u16 DEFAULT_FTP_PORT = 21;
 const u16 DEFAULT_SSH_PORT = 22;
 
 /// Parsed RFC 3986 URI/URL with strict IPv6 authority validation, relative resolution, and query helpers.
-public struct Url implements IFormattable {
+public struct URL implements IFormattable {
 	public const string scheme;
 	public const string userInfo;
 	public const string host;
@@ -20,7 +20,7 @@ public struct Url implements IFormattable {
 	public const string? fragment;
 	public const bool hasAuthority;
 
-	public Url(string scheme, string userInfo, string host, u16? port, string path, string? query, string? fragment, bool hasAuthority = true) {
+	public URL(string scheme, string userInfo, string host, u16? port, string path, string? query, string? fragment, bool hasAuthority = true) {
 		self.scheme = scheme;
 		self.userInfo = userInfo;
 		self.host = host;
@@ -92,7 +92,7 @@ public struct Url implements IFormattable {
 				}
 				string pStr = after.slice(1, after.length);
 				if (!pStr.isEmpty) {
-					port = Url.requirePort(pStr);
+					port = URL.requirePort(pStr);
 				}
 			}
 		} else if (hostPort.contains("[") || hostPort.contains("]")) {
@@ -106,7 +106,7 @@ public struct Url implements IFormattable {
 					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
 				}
 				if (!pStr.isEmpty) {
-					port = Url.requirePort(pStr);
+					port = URL.requirePort(pStr);
 				}
 			} else {
 				host = hostPort.toLowerAscii();
@@ -128,7 +128,7 @@ public struct Url implements IFormattable {
 		return null;
 	}
 
-	static Url parseParts(string input, bool requireScheme) {
+	static URL parseParts(string input, bool requireScheme) {
 		string rest = input;
 		string? fragment = null;
 		i64 hash = rest.indexOf("#");
@@ -143,10 +143,10 @@ public struct Url implements IFormattable {
 			rest = rest.slice(0, qm);
 		}
 		string scheme = "";
-		i64? colon = Url.findSchemeColon(rest);
+		i64? colon = URL.findSchemeColon(rest);
 		if (colon != null) {
 			string cand = rest.slice(0, colon);
-			if (!Url.isValidScheme(cand)) {
+			if (!URL.isValidScheme(cand)) {
 				throw FormatError(f"invalid URL scheme '{cand}'");
 			}
 			scheme = cand.toLowerAscii();
@@ -165,29 +165,29 @@ public struct Url implements IFormattable {
 			i64 slash = afterSlashes.indexOf("/");
 			string authStr = slash >= 0 ? afterSlashes.slice(0, slash) : afterSlashes;
 			path = slash >= 0 ? afterSlashes.slice(slash, afterSlashes.length) : "";
-			var (u, h, p) = Url.parseAuthority(authStr);
+			var (u, h, p) = URL.parseAuthority(authStr);
 			userInfo = u;
 			host = h;
 			port = p;
 		} else {
 			path = rest;
 		}
-		return Url(scheme, userInfo, host, port, path, query, fragment, hasAuth);
+		return URL(scheme, userInfo, host, port, path, query, fragment, hasAuth);
 	}
 
 	/// Parses an absolute RFC 3986 URL (requiring a valid scheme), throwing `FormatError` on invalid syntax.
-	public static Url parse(string input) {
+	public static URL parse(string input) {
 		if (input.isEmpty) {
 			throw FormatError("empty URL");
 		}
-		Url.rejectControlOrSpace(input, "URL");
-		return Url.parseParts(input, true);
+		URL.rejectControlOrSpace(input, "URL");
+		return URL.parseParts(input, true);
 	}
 
 	/// Parses an absolute RFC 3986 URL, returning `null` if invalid.
-	public static Url? tryParse(string input) {
+	public static URL? tryParse(string input) {
 		try {
-			return Url.parse(input);
+			return URL.parse(input);
 		} catch (FormatError ignored) {
 			return null;
 		}
@@ -307,14 +307,14 @@ public struct Url implements IFormattable {
 	}
 
 	/// Resolves a relative or absolute RFC 3986 reference against `self` as base URL.
-	public Url resolve(string reference) {
-		Url.rejectControlOrSpace(reference, "URL reference");
-		Url r = Url.parseParts(reference, false);
+	public URL resolve(string reference) {
+		URL.rejectControlOrSpace(reference, "URL reference");
+		URL r = URL.parseParts(reference, false);
 		if (!r.scheme.isEmpty) {
-			return Url(r.scheme, r.userInfo, r.host, r.port, Url.removeDotSegments(r.path), r.query, r.fragment, r.hasAuthority);
+			return URL(r.scheme, r.userInfo, r.host, r.port, URL.removeDotSegments(r.path), r.query, r.fragment, r.hasAuthority);
 		}
 		if (r.hasAuthority) {
-			return Url(self.scheme, r.userInfo, r.host, r.port, Url.removeDotSegments(r.path), r.query, r.fragment, true);
+			return URL(self.scheme, r.userInfo, r.host, r.port, URL.removeDotSegments(r.path), r.query, r.fragment, true);
 		}
 		string tPath = "";
 		string? tQuery = r.query;
@@ -324,15 +324,15 @@ public struct Url implements IFormattable {
 				tQuery = self.query;
 			}
 		} else if (r.path.startsWith("/")) {
-			tPath = Url.removeDotSegments(r.path);
+			tPath = URL.removeDotSegments(r.path);
 		} else if (self.hasAuthority && self.path.isEmpty) {
-			tPath = Url.removeDotSegments("/" + r.path);
+			tPath = URL.removeDotSegments("/" + r.path);
 		} else {
 			i64 lastSlash = self.path.lastIndexOf("/");
 			string merged = lastSlash >= 0 ? self.path.slice(0, lastSlash + 1) + r.path : r.path;
-			tPath = Url.removeDotSegments(merged);
+			tPath = URL.removeDotSegments(merged);
 		}
-		return Url(self.scheme, self.userInfo, self.host, self.port, tPath, tQuery, r.fragment, self.hasAuthority);
+		return URL(self.scheme, self.userInfo, self.host, self.port, tPath, tQuery, r.fragment, self.hasAuthority);
 	}
 
 	/// Percent-encodes bytes outside RFC 3986 unreserved set (`A-Za-z0-9-._~`).
@@ -340,7 +340,7 @@ public struct Url implements IFormattable {
 		StringBuilder sb = StringBuilder(value.length);
 		for (i64 i = 0; i < value.length; i += 1) {
 			u8 ch = value.byteAt(i);
-			if (Url.isUnreserved(ch) || (!encodeSlash && ch == '/')) {
+			if (URL.isUnreserved(ch) || (!encodeSlash && ch == '/')) {
 				sb.appendByte(ch);
 			} else {
 				sb.appendByte('%');
@@ -399,10 +399,10 @@ public struct Url implements IFormattable {
 			}
 			i64 eq = part.indexOf("=");
 			if (eq < 0) {
-				pairs.push((Url.percentDecode(part, true), ""));
+				pairs.push((URL.percentDecode(part, true), ""));
 			} else {
-				string k = Url.percentDecode(part.slice(0, eq), true);
-				string v = Url.percentDecode(part.slice(eq + 1, part.length), true);
+				string k = URL.percentDecode(part.slice(0, eq), true);
+				string v = URL.percentDecode(part.slice(eq + 1, part.length), true);
 				pairs.push((k, v));
 			}
 		}
@@ -417,9 +417,9 @@ public struct Url implements IFormattable {
 				sb.appendByte('&');
 			}
 			var (k, v) = pairs[i];
-			sb.append(Url.percentEncode(k, true));
+			sb.append(URL.percentEncode(k, true));
 			sb.appendByte('=');
-			sb.append(Url.percentEncode(v, true));
+			sb.append(URL.percentEncode(v, true));
 		}
 		return sb.toString();
 	}

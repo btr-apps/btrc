@@ -313,8 +313,8 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, Asn1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, NistCurve, RSA, SHA512, X509Key};
-import Library.Net.{TlsKeySchedule, TlsWireTable};
+import Library.Crypto.{AESGCM, ASN1, BigInt, ChaCha20, ConstantTime, ECDH, Errors, HKDF, HMAC, KeyPair, NistCurve, RSA, SHA512, X509Key};
+import Library.Net.{TLSKeySchedule, TLSWireTable};
 import Library.System.File;
 
 void main() {
@@ -327,11 +327,11 @@ void main() {
 
 	// 2. RFC 8446 §7.1 HKDF-Expand-Label + length guard + §7.5 TLS Exporter
 	MemoryRange<u8> sec384 = Hex.decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30");
-	Console.print(Hex.encode(TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA384, sec384, "key", Hex.decode("aabbccdd"), 32)));
-	Console.print(Hex.encode(TlsKeySchedule.exportKeyingMaterial(HashAlgorithm.SHA384, sec384, "EXPORTER-btrc-test", "ctx-data".toBytes(), 32)));
+	Console.print(Hex.encode(TLSKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA384, sec384, "key", Hex.decode("aabbccdd"), 32)));
+	Console.print(Hex.encode(TLSKeySchedule.exportKeyingMaterial(HashAlgorithm.SHA384, sec384, "EXPORTER-btrc-test", "ctx-data".toBytes(), 32)));
 	bool hkdfBoundsOk = false;
 	try {
-		TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA256, sec384.slice(0, 32), "key", MemoryRange.allocate<u8>(0), 65536);
+		TLSKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA256, sec384.slice(0, 32), "key", MemoryRange.allocate<u8>(0), 65536);
 	} catch (InvalidArgumentError e) {
 		hkdfBoundsOk = true;
 	}
@@ -342,12 +342,12 @@ void main() {
 	KeyPair b = NistCurve.p384().generateKeyPair();
 	MemoryRange<u8> s1 = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
 	MemoryRange<u8> s2 = ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey);
-	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOid(NamedCurve.P384) == "1.3.132.0.34";
+	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOID(NamedCurve.P384) == "1.3.132.0.34";
 	MemoryRange<u8> sig1 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
 	MemoryRange<u8> sig2 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
-	MemoryRange<u8> der384 = Asn1.encodeEcdsaP384Signature(sig1);
+	MemoryRange<u8> der384 = ASN1.encodeP384Signature(sig1);
 	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
-		&& ConstantTime.equals(Asn1.decodeEcdsaP384Signature(der384), sig1)
+		&& ConstantTime.equals(ASN1.decodeP384Signature(der384), sig1)
 		&& NistCurve.p384().verify(a.publicKey, "p384-message".toBytes(), sig1)
 		&& !NistCurve.p384().verify(a.publicKey, "tampered".toBytes(), sig1);
 	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);
@@ -363,18 +363,18 @@ void main() {
 	b.wipe();
 	Console.print(ecdh384Ok && ecdsa384Ok && offCurveRejected);
 
-	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify + RSAPrivateKey.fromCrt bogus dP/dQ rejection
+	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify + RSAPrivateKey.fromCRT bogus dP/dQ rejection
 	string rsaPem = File.readText(Runtime.arg(1));
-	X509PrivateKey rsaPriv = X509PrivateKey.parsePem(rsaPem);
+	X509PrivateKey rsaPriv = X509PrivateKey.parsePEM(rsaPem);
 	MemoryRange<u8> msg = "rsa-sha384-sha512-msg".toBytes();
 	MemoryRange<u8> pss384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha384, msg);
 	MemoryRange<u8> pss512 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha512, msg);
 	MemoryRange<u8> pkcs384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, msg);
-	X509PrivateKey p384Priv = X509PrivateKey.parsePem(File.readText(Runtime.arg(2)));
+	X509PrivateKey p384Priv = X509PrivateKey.parsePEM(File.readText(Runtime.arg(2)));
 	MemoryRange<u8> p384DerSig = p384Priv.sign(X509SignatureAlgorithm.EcdsaSha384, msg);
-	Vector<PemBlock> rsaBlks = Asn1.decodePemBlocks(rsaPem);
-	Vector<Asn1Element> pkcs8Parts = Asn1.parseExact(rsaBlks[0].der).children();
-	Vector<Asn1Element> rsaNums = Asn1.parseExact(pkcs8Parts[2].asOctetString()).children();
+	Vector<PEMBlock> rsaBlks = ASN1.decodePEMBlocks(rsaPem);
+	Vector<ASN1Element> pkcs8Parts = ASN1.parseExact(rsaBlks[0].der).children();
+	Vector<ASN1Element> rsaNums = ASN1.parseExact(pkcs8Parts[2].asOctetString()).children();
 	BigInt rn = BigInt.fromBigEndian(rsaNums[1].asUnsignedIntegerBytes());
 	BigInt re = BigInt.fromBigEndian(rsaNums[2].asUnsignedIntegerBytes());
 	BigInt rd = BigInt.fromBigEndian(rsaNums[3].asUnsignedIntegerBytes());
@@ -383,20 +383,20 @@ void main() {
 	BigInt rdp = BigInt.fromBigEndian(rsaNums[6].asUnsignedIntegerBytes());
 	BigInt rdq = BigInt.fromBigEndian(rsaNums[7].asUnsignedIntegerBytes());
 	BigInt rqinv = BigInt.fromBigEndian(rsaNums[8].asUnsignedIntegerBytes());
-	RSAPrivateKey crtGood = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp, rdq, rqinv);
-	RSAPrivateKey crtBadDp = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp + BigInt.one(), rdq, rqinv);
-	RSAPrivateKey crtBadDq = RSAPrivateKey.fromCrt(rn, re, rd, rp, rq, rdp, rdq + BigInt.one(), rqinv);
+	RSAPrivateKey crtGood = RSAPrivateKey.fromCRT(rn, re, rd, rp, rq, rdp, rdq, rqinv);
+	RSAPrivateKey crtBadDp = RSAPrivateKey.fromCRT(rn, re, rd, rp, rq, rdp + BigInt.one(), rdq, rqinv);
+	RSAPrivateKey crtBadDq = RSAPrivateKey.fromCRT(rn, re, rd, rp, rq, rdp, rdq + BigInt.one(), rqinv);
 	RSAPublicKey rsaPub = crtGood.publicKey();
-	MemoryRange<u8> sigGood = RSA.signPkcs1v15WithHash(crtGood, HashAlgorithm.SHA384, msg);
-	MemoryRange<u8> sigBadDp = RSA.signPkcs1v15WithHash(crtBadDp, HashAlgorithm.SHA384, msg);
-	MemoryRange<u8> sigBadDq = RSA.signPkcs1v15WithHash(crtBadDq, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigGood = RSA.signPKCS1v15WithHash(crtGood, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigBadDp = RSA.signPKCS1v15WithHash(crtBadDp, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigBadDq = RSA.signPKCS1v15WithHash(crtBadDq, HashAlgorithm.SHA384, msg);
 	bool crtOk = ConstantTime.equals(sigGood, sigBadDp) && ConstantTime.equals(sigGood, sigBadDq)
-		&& RSA.verifyPkcs1v15WithHash(rsaPub, HashAlgorithm.SHA384, msg, sigGood)
-		&& RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA384, msg, pss384)
-		&& RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA512, msg, pss512);
+		&& RSA.verifyPKCS1v15WithHash(rsaPub, HashAlgorithm.SHA384, msg, sigGood)
+		&& RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA384, msg, pss384)
+		&& RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA512, msg, pss512);
 	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98 && crtOk);
 
-	// 5. Zero-alloc AESGCMScratch & ChaCha20Poly1305Scratch parity with one-shot AEAD + TlsRecordCipher openRecordInto
+	// 5. Zero-alloc AESGCMScratch & ChaCha20Poly1305Scratch parity with one-shot AEAD + TLSRecordCipher openRecordInto
 	MemoryRange<u8> key32 = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
 	MemoryRange<u8> nonce12 = Hex.decode("a0a1a2a3a4a5a6a7a8a9aaab");
 	MemoryRange<u8> aad = "tls-aad".toBytes();
@@ -443,14 +443,14 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.{Bytes, Hex};
-import Library.Crypto.{Asn1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
-import Library.Net.{TlsKeySchedule, TrustStore};
+import Library.Crypto.{ASN1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
+import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
 bool parseFails(string hexStr) {
 	try {
-		Asn1.parseExact(Hex.decode(hexStr));
+		ASN1.parseExact(Hex.decode(hexStr));
 		return false;
 	} catch (FormatError e) {
 		return true;
@@ -460,40 +460,40 @@ bool parseFails(string hexStr) {
 void main() {
 	// 1. Hardened ASN.1: multi-byte first OID subid (2.48, 2.999, 2.25.12345678901234567890), u64 > I64_MAX arc,
 	//    invalid calendar date -> FormatError, primitive children(), NUL in string, BMPString/UniversalString, depth cap.
-	string oid248 = Asn1.parseExact(Hex.decode("06028100")).asOidString();
-	string oid2999 = Asn1.parseExact(Hex.decode("06028837")).asOidString();
+	string oid248 = ASN1.parseExact(Hex.decode("06028100")).asOIDString();
+	string oid2999 = ASN1.parseExact(Hex.decode("06028837")).asOIDString();
 	// u64 arc = 2^63 + 1 = 9223372036854775809 (VLQ: 81 80 80 80 80 80 80 80 80 01)
-	string oidBig = Asn1.parseExact(Hex.decode("060b2a81808080808080808001")).asOidString();
+	string oidBig = ASN1.parseExact(Hex.decode("060b2a81808080808080808001")).asOIDString();
 	bool oidOk = oid248 == "2.48" && oid2999 == "2.999" && oidBig == "1.2.9223372036854775809";
 
 	bool badDateOk = false;
 	try {
-		Asn1.parseExact(Hex.decode("170d3236303233303030303030305a")).asUnixSeconds();
+		ASN1.parseExact(Hex.decode("170d3236303233303030303030305a")).asUnixSeconds();
 	} catch (FormatError e) {
 		badDateOk = true;
 	}
 	bool primChildOk = false;
 	try {
-		Asn1.parseExact(Hex.decode("04023000")).children();
+		ASN1.parseExact(Hex.decode("04023000")).children();
 	} catch (FormatError e) {
 		primChildOk = true;
 	}
 	bool nulStrOk = false;
 	try {
-		Asn1.parseExact(Hex.decode("0c0461006263")).asTextString();
+		ASN1.parseExact(Hex.decode("0c0461006263")).asTextString();
 	} catch (FormatError e) {
 		nulStrOk = true;
 	}
-	string bmpTxt = Asn1.parseExact(Hex.decode("1e0400480069")).asTextString();
-	string uniTxt = Asn1.parseExact(Hex.decode("1c080000004f0000004b")).asTextString();
+	string bmpTxt = ASN1.parseExact(Hex.decode("1e0400480069")).asTextString();
+	string uniTxt = ASN1.parseExact(Hex.decode("1c080000004f0000004b")).asTextString();
 	// 70 nested SEQUENCEs must fail depth cap (> 64)
 	MemoryRange<u8> deepDer = MemoryRange.allocate<u8>(0);
 	for (i64 d = 0; d < 70; d += 1) {
-		deepDer = Asn1.encodeTlv(ASN1_TAG_SEQUENCE, deepDer);
+		deepDer = ASN1.encodeTlv(ASN1_TAG_SEQUENCE, deepDer);
 	}
 	bool depthCapOk = false;
 	try {
-		Asn1Element cur = Asn1.parseExact(deepDer);
+		ASN1Element cur = ASN1.parseExact(deepDer);
 		for (i64 d = 0; d < 70; d += 1) {
 			cur = cur.children()[0];
 		}
@@ -503,61 +503,61 @@ void main() {
 	Console.print(oidOk && badDateOk && primChildOk && nulStrOk && bmpTxt == "Hi" && uniTxt == "OK" && depthCapOk && parseFails("30800000"));
 
 	// 2. Positive X.509: P-256 3-tier, P-384, Ed25519, RSA-PSS SHA-384, IPv4-mapped IPv6, cross-signed DFS backtracking!
-	X509Certificate rootEc = X509Certificate.parsePem(File.readText(Runtime.arg(1)));
-	Vector<X509Certificate> chainEc = X509Certificate.parsePemBundle(File.readText(Runtime.arg(2)));
-	Vector<X509Certificate> crossChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(3)));
-	X509Certificate rootP384 = X509Certificate.parsePem(File.readText(Runtime.arg(4)));
-	X509Certificate leafP384 = X509Certificate.parsePem(File.readText(Runtime.arg(5)));
-	X509Certificate rootEd = X509Certificate.parsePem(File.readText(Runtime.arg(6)));
-	X509Certificate leafEd = X509Certificate.parsePem(File.readText(Runtime.arg(7)));
-	X509Certificate rootRsa = X509Certificate.parsePem(File.readText(Runtime.arg(8)));
-	X509Certificate leafRsaPss = X509Certificate.parsePem(File.readText(Runtime.arg(9)));
+	X509Certificate rootEc = X509Certificate.parsePEM(File.readText(Runtime.arg(1)));
+	Vector<X509Certificate> chainEc = X509Certificate.parsePEMBundle(File.readText(Runtime.arg(2)));
+	Vector<X509Certificate> crossChain = X509Certificate.parsePEMBundle(File.readText(Runtime.arg(3)));
+	X509Certificate rootP384 = X509Certificate.parsePEM(File.readText(Runtime.arg(4)));
+	X509Certificate leafP384 = X509Certificate.parsePEM(File.readText(Runtime.arg(5)));
+	X509Certificate rootEd = X509Certificate.parsePEM(File.readText(Runtime.arg(6)));
+	X509Certificate leafEd = X509Certificate.parsePEM(File.readText(Runtime.arg(7)));
+	X509Certificate rootRsa = X509Certificate.parsePEM(File.readText(Runtime.arg(8)));
+	X509Certificate leafRsaPss = X509Certificate.parsePEM(File.readText(Runtime.arg(9)));
 	i64 now = Clock.unixSeconds();
 
-	bool posOk = X509Chain.verify(chainEc, [rootEc], X509Host.Dns("localhost"), now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], X509Host.Dns("api.btrc.test"), now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], X509Host.Ip(Hex.decode("00000000000000000000ffff7f000001")), now).isValid
-		&& !chainEc[0].isFor(X509Host.Dns("*.btrc.test"))
-		&& X509Chain.verify(crossChain, [rootEc], X509Host.Dns("localhost"), now).isValid
-		&& X509Chain.verify([leafP384], [rootP384], X509Host.Dns("localhost"), now).isValid
-		&& X509Chain.verify([leafEd], [rootEd], X509Host.Dns("localhost"), now).isValid
-		&& X509Chain.verify([leafRsaPss], [rootRsa], X509Host.Dns("localhost"), now).isValid;
+	bool posOk = X509Chain.verify(chainEc, [rootEc], X509Host.DNS("localhost"), now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], X509Host.DNS("api.btrc.test"), now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], X509Host.IP(Hex.decode("00000000000000000000ffff7f000001")), now).isValid
+		&& !chainEc[0].isFor(X509Host.DNS("*.btrc.test"))
+		&& X509Chain.verify(crossChain, [rootEc], X509Host.DNS("localhost"), now).isValid
+		&& X509Chain.verify([leafP384], [rootP384], X509Host.DNS("localhost"), now).isValid
+		&& X509Chain.verify([leafEd], [rootEd], X509Host.DNS("localhost"), now).isValid
+		&& X509Chain.verify([leafRsaPss], [rootRsa], X509Host.DNS("localhost"), now).isValid;
 	Console.print(posOk);
 
 	// 3. Negative X.509: weak RSA-1024 rejected at parse, critical unknown ext, NameConstraints, intermediate EKU, clientAuth EKU, distrusted TRUSTED CERTIFICATE, pathLen
 	bool weakRsaRejected = false;
 	try {
-		X509Certificate.parsePem(File.readText(Runtime.arg(10)));
+		X509Certificate.parsePEM(File.readText(Runtime.arg(10)));
 	} catch (InvalidKeyError e) {
 		weakRsaRejected = true;
 	}
-	X509Certificate critLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(11)));
-	X509Certificate ncCa = X509Certificate.parsePem(File.readText(Runtime.arg(12)));
-	X509Certificate ncOk = X509Certificate.parsePem(File.readText(Runtime.arg(13)));
-	X509Certificate ncBadDns = X509Certificate.parsePem(File.readText(Runtime.arg(14)));
-	X509Certificate ncBadIp = X509Certificate.parsePem(File.readText(Runtime.arg(15)));
-	X509Certificate cliInt = X509Certificate.parsePem(File.readText(Runtime.arg(16)));
-	X509Certificate srvUnderCliInt = X509Certificate.parsePem(File.readText(Runtime.arg(17)));
-	X509Certificate cliLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(18)));
-	X509Certificate distrustedRoot = X509Certificate.parsePem(File.readText(Runtime.arg(19)));
-	Vector<X509Certificate> deepChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(20)));
+	X509Certificate critLeaf = X509Certificate.parsePEM(File.readText(Runtime.arg(11)));
+	X509Certificate ncCa = X509Certificate.parsePEM(File.readText(Runtime.arg(12)));
+	X509Certificate ncOk = X509Certificate.parsePEM(File.readText(Runtime.arg(13)));
+	X509Certificate ncBadDns = X509Certificate.parsePEM(File.readText(Runtime.arg(14)));
+	X509Certificate ncBadIp = X509Certificate.parsePEM(File.readText(Runtime.arg(15)));
+	X509Certificate cliInt = X509Certificate.parsePEM(File.readText(Runtime.arg(16)));
+	X509Certificate srvUnderCliInt = X509Certificate.parsePEM(File.readText(Runtime.arg(17)));
+	X509Certificate cliLeaf = X509Certificate.parsePEM(File.readText(Runtime.arg(18)));
+	X509Certificate distrustedRoot = X509Certificate.parsePEM(File.readText(Runtime.arg(19)));
+	Vector<X509Certificate> deepChain = X509Certificate.parsePEMBundle(File.readText(Runtime.arg(20)));
 
 	bool neg1Ok = weakRsaRejected
-		&& X509Chain.verify([critLeaf], [rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.CriticalExtensionUnsupported
-		&& X509Chain.verify([ncOk, ncCa], [rootEc], X509Host.Dns("ok.btrc.test"), now).isValid
-		&& X509Chain.verify([ncBadDns, ncCa], [rootEc], X509Host.Dns("blocked.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncBadIp, ncCa], [rootEc], X509Host.Dns("ok.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation;
-	bool neg2Ok = X509Chain.verify([srvUnderCliInt, cliInt], [rootEc], X509Host.Dns("localhost"), now, true, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([critLeaf], [rootEc], X509Host.DNS("localhost"), now).status == X509VerifyStatus.CriticalExtensionUnsupported
+		&& X509Chain.verify([ncOk, ncCa], [rootEc], X509Host.DNS("ok.btrc.test"), now).isValid
+		&& X509Chain.verify([ncBadDns, ncCa], [rootEc], X509Host.DNS("blocked.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncBadIp, ncCa], [rootEc], X509Host.DNS("ok.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool neg2Ok = X509Chain.verify([srvUnderCliInt, cliInt], [rootEc], X509Host.DNS("localhost"), now, true, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
 		&& X509Chain.verify([cliLeaf, cliInt], [rootEc], null, now, false, true).isValid
 		&& X509Chain.verify(chainEc, [rootEc], null, now, false, true).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [distrustedRoot], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(deepChain, [rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.PathLengthExceeded;
+		&& X509Chain.verify(chainEc, [distrustedRoot], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(deepChain, [rootEc], X509Host.DNS("localhost"), now).status == X509VerifyStatus.PathLengthExceeded;
 	Console.print(neg1Ok && neg2Ok);
 
 	// 4. RSA-PSS params validation, RSA short-modulus/negative-salt safety, and non-contiguous CIDR mask rejection
 	bool pssOmittedSha1Rejected = false;
 	try {
-		parseX509SignatureAlgorithm(Asn1.parseExact(Hex.decode("300d06092a864886f70d01010a3000")));
+		parseX509SignatureAlgorithm(ASN1.parseExact(Hex.decode("300d06092a864886f70d01010a3000")));
 	} catch (FormatError e) {
 		pssOmittedSha1Rejected = true;
 	}
@@ -568,42 +568,42 @@ void main() {
 		badMaskRejected = true;
 	}
 	RSAPublicKey? rsaPub = leafRsaPss.publicKey.rsaKey;
-	bool rsaEdgeOk = rsaPub != null && !RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA256, "m".toBytes(), MemoryRange.allocate<u8>(256), -2);
+	bool rsaEdgeOk = rsaPub != null && !RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA256, "m".toBytes(), MemoryRange.allocate<u8>(256), -2);
 	Console.print(pssOmittedSha1Rejected && badMaskRejected && rsaEdgeOk);
 
 	// 5. Round-2 P0/Critical fixes: wildcard/trailing-dot/per-tag NameConstraints, canonical DN injectivity,
 	//    hasSanExtension no-CN-fallback, distrust overriding pinned leaf & duplicate root, SHA-1 root anchor vs SHA-1 peer, and ALL 123 macOS roots!
-	X509Certificate ncMixCa = X509Certificate.parsePem(File.readText(Runtime.arg(21)));
-	X509Certificate ncMixOk = X509Certificate.parsePem(File.readText(Runtime.arg(22)));
-	X509Certificate ncMixWc = X509Certificate.parsePem(File.readText(Runtime.arg(23)));
-	X509Certificate ncMixDot = X509Certificate.parsePem(File.readText(Runtime.arg(24)));
-	X509Certificate ncMixEmail = X509Certificate.parsePem(File.readText(Runtime.arg(25)));
-	X509Certificate emailOnlyLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(26)));
-	X509Certificate dnA = X509Certificate.parsePem(File.readText(Runtime.arg(27)));
-	X509Certificate dnB = X509Certificate.parsePem(File.readText(Runtime.arg(28)));
-	X509Certificate sha1Root = X509Certificate.parsePem(File.readText(Runtime.arg(29)), true);
-	X509Certificate sha1Child = X509Certificate.parsePem(File.readText(Runtime.arg(30)));
-	X509Certificate distrustedLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(31)));
+	X509Certificate ncMixCa = X509Certificate.parsePEM(File.readText(Runtime.arg(21)));
+	X509Certificate ncMixOk = X509Certificate.parsePEM(File.readText(Runtime.arg(22)));
+	X509Certificate ncMixWc = X509Certificate.parsePEM(File.readText(Runtime.arg(23)));
+	X509Certificate ncMixDot = X509Certificate.parsePEM(File.readText(Runtime.arg(24)));
+	X509Certificate ncMixEmail = X509Certificate.parsePEM(File.readText(Runtime.arg(25)));
+	X509Certificate emailOnlyLeaf = X509Certificate.parsePEM(File.readText(Runtime.arg(26)));
+	X509Certificate dnA = X509Certificate.parsePEM(File.readText(Runtime.arg(27)));
+	X509Certificate dnB = X509Certificate.parsePEM(File.readText(Runtime.arg(28)));
+	X509Certificate sha1Root = X509Certificate.parsePEM(File.readText(Runtime.arg(29)), true);
+	X509Certificate sha1Child = X509Certificate.parsePEM(File.readText(Runtime.arg(30)));
+	X509Certificate distrustedLeaf = X509Certificate.parsePEM(File.readText(Runtime.arg(31)));
 
 	bool sha1PeerRejected = false;
 	try {
-		X509Certificate.parsePem(File.readText(Runtime.arg(32)));
+		X509Certificate.parsePEM(File.readText(Runtime.arg(32)));
 	} catch (FormatError e) {
 		sha1PeerRejected = true;
 	}
-	bool r2NcOk = X509Chain.verify([ncMixOk, ncMixCa], [rootEc], X509Host.Dns("www.mit.edu"), now).isValid
-		&& X509Chain.verify([ncMixWc, ncMixCa], [rootEc], X509Host.Dns("foo.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], X509Host.Dns("secret.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], X509Host.Dns("www.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool r2NcOk = X509Chain.verify([ncMixOk, ncMixCa], [rootEc], X509Host.DNS("www.mit.edu"), now).isValid
+		&& X509Chain.verify([ncMixWc, ncMixCa], [rootEc], X509Host.DNS("foo.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], X509Host.DNS("secret.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], X509Host.DNS("www.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation;
 	bool r2DistrustAndDnOk = dnA.canonicalSubject != dnB.canonicalSubject
-		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.isFor(X509Host.Dns("localhost"))
-		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify([sha1Child], [sha1Root], X509Host.Dns("localhost"), now).isValid
+		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.isFor(X509Host.DNS("localhost"))
+		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], X509Host.DNS("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([sha1Child], [sha1Root], X509Host.DNS("localhost"), now).isValid
 		&& sha1PeerRejected && !sha1Root.publicKey.verifySignature(X509SignatureAlgorithm.UnsupportedLegacy, sha1Root.tbsRaw, sha1Root.signatureBytes);
 	bool onMac = Runtime.arg(33) == "darwin";
-	TrustStore macPem = onMac ? TrustStore.fromPemFile("/etc/ssl/cert.pem") : TrustStore();
+	TrustStore macPem = onMac ? TrustStore.fromPEMFile("/etc/ssl/cert.pem") : TrustStore();
 	TrustStore sys = TrustStore.system();
 	ICertificateVerifier? appleVer = TrustStore.platformVerifier();
 	bool appleRejectsSelfSigned = false;
@@ -612,45 +612,45 @@ void main() {
 	bool appleDateHonored = false;
 	if (appleVer != null) {
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDer], "localhost");
-		} catch (TlsCertificateError e) {
+			appleVer.verifyPeerChain([rootEc.rawDER], "localhost");
+		} catch (TLSCertificateError e) {
 			appleRejectsSelfSigned = true;
 		}
 		try {
 			appleVer.verifyPeerChain([Hex.decode("deadbeef")], "localhost");
-		} catch (TlsCertificateError e) {
+		} catch (TLSCertificateError e) {
 			appleBadDerTyped = e.verifyStatus == X509VerifyStatus.MalformedCertificate;
 		}
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDer], string.fromBytes(Hex.decode("610062")));
-		} catch (TlsCertificateError e) {
+			appleVer.verifyPeerChain([rootEc.rawDER], string.fromBytes(Hex.decode("610062")));
+		} catch (TLSCertificateError e) {
 			appleNulHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
 		}
-		Vector<X509Certificate> macCerts = X509Certificate.parsePemBundle(File.readText("/etc/ssl/cert.pem"), true);
+		Vector<X509Certificate> macCerts = X509Certificate.parsePEMBundle(File.readText("/etc/ssl/cert.pem"), true);
 		for mc in macCerts {
 			if (mc.notBeforeUnix < now && now < mc.notAfterUnix && mc.signatureAlgorithm != X509SignatureAlgorithm.UnsupportedLegacy) {
 				try {
-					appleVer.verifyPeerChain([mc.rawDer], "", now, false, false);
+					appleVer.verifyPeerChain([mc.rawDER], "", now, false, false);
 					try {
-						appleVer.verifyPeerChain([mc.rawDer], "", mc.notBeforeUnix - 86400, false, false);
-					} catch (TlsCertificateError e) {
+						appleVer.verifyPeerChain([mc.rawDER], "", mc.notBeforeUnix - 86400, false, false);
+					} catch (TLSCertificateError e) {
 						appleDateHonored = true;
 						break;
 					}
-				} catch (TlsCertificateError ignored) {}
+				} catch (TLSCertificateError ignored) {}
 			}
 		}
 	}
 	// Redundant trailing SHA-1 self-signed root tolerated by TrustStore.verifyPeerChain, while SHA-1 leaf stays rejected!
 	TrustStore tsSha1 = TrustStore();
-	tsSha1.addRootDer(sha1Root.rawDer);
-	X509Certificate okTrailingSha1 = tsSha1.verifyPeerChain([sha1Child.rawDer, sha1Root.rawDer], "localhost", now);
-	bool trailingSha1Ok = okTrailingSha1.isFor(X509Host.Dns("localhost"));
-	Vector<PemBlock> badSha1Blks = Asn1.decodePemBlocks(File.readText(Runtime.arg(32)));
+	tsSha1.addRootDER(sha1Root.rawDER);
+	X509Certificate okTrailingSha1 = tsSha1.verifyPeerChain([sha1Child.rawDER, sha1Root.rawDER], "localhost", now);
+	bool trailingSha1Ok = okTrailingSha1.isFor(X509Host.DNS("localhost"));
+	Vector<PEMBlock> badSha1Blks = ASN1.decodePEMBlocks(File.readText(Runtime.arg(32)));
 	bool sha1LeafTsRejected = false;
 	try {
 		tsSha1.verifyPeerChain([badSha1Blks[0].der], "localhost", now);
-	} catch (TlsCertificateError e) {
+	} catch (TLSCertificateError e) {
 		sha1LeafTsRejected = true;
 	}
 	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null
@@ -709,12 +709,12 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Crypto.{X509, X509Chain, X509Key, X509Name};
-import Library.Net.{TlsKeySchedule, TrustStore};
+import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
 X509Certificate load(string name) {
-	return X509Certificate.parsePem(File.readText(f"{Runtime.arg(1)}/{name}.pem"));
+	return X509Certificate.parsePEM(File.readText(f"{Runtime.arg(1)}/{name}.pem"));
 }
 
 string statusOf(Vector<string> names) {
@@ -722,7 +722,7 @@ string statusOf(Vector<string> names) {
 	for name in names {
 		chain.push(load(name));
 	}
-	X509VerifyStatus status = X509Chain.verify(chain, [load("root")], X509Host.Dns("localhost"), Clock.unixSeconds()).status;
+	X509VerifyStatus status = X509Chain.verify(chain, [load("root")], X509Host.DNS("localhost"), Clock.unixSeconds()).status;
 	return status == X509VerifyStatus.Valid ? "valid" : (status == X509VerifyStatus.NameConstraintsViolation ? "constraint" : "other");
 }
 
@@ -731,17 +731,17 @@ string trustOf(Vector<string> distrusted, bool distrustFirst) {
 	if (!distrustFirst) {
 		store.addRoot(load("root"));
 	}
-	store.addDistrustedDer("not a certificate".toBytes());
+	store.addDistrustedDER("not a certificate".toBytes());
 	for name in distrusted {
-		store.addDistrustedDer(load(name).rawDer);
+		store.addDistrustedDER(load(name).rawDER);
 	}
 	if (distrustFirst) {
 		store.addRoot(load("root"));
 	}
 	try {
-		store.verifyPeerChain([load("ok").rawDer, load("ca").rawDer], "localhost");
+		store.verifyPeerChain([load("ok").rawDER, load("ca").rawDER], "localhost");
 		return "trusted";
-	} catch (TlsCertificateError e) {
+	} catch (TLSCertificateError e) {
 		return e.verifyStatus == X509VerifyStatus.ExtendedKeyUsageViolation ? "distrusted" : "other";
 	}
 }

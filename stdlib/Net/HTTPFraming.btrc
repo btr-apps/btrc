@@ -1,14 +1,14 @@
-//! HttpFraming: what an HTTP/1.1 client sends and reads for one request over `ITransport`, and its configuration.
+//! HTTPFraming: what an HTTP/1.1 client sends and reads for one request over `ITransport`, and its configuration.
 
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
 import Library.Crypto.X509;
 import Library.Crypto.X509Identity;
-import Library.Net.Http;
-import Library.Net.HttpExchange;
-import Library.Net.HttpReader;
-import Library.Net.TlsKeySchedule;
+import Library.Net.HTTP;
+import Library.Net.HTTPExchange;
+import Library.Net.HTTPReader;
+import Library.Net.TLSKeySchedule;
 import Library.Net.Transport;
-import Library.Net.Url;
+import Library.Net.URL;
 
 /// The `User-Agent` a client sends unless its config names another.
 string httpDefaultUserAgent() {
@@ -34,14 +34,14 @@ const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
 const u16 HTTP_DEFAULT_PORT = 80;
 const u16 HTTPS_DEFAULT_PORT = 443;
 
-/// Resource limits enforced by `HttpFraming` to prevent memory and CPU DoS.
-public struct HttpLimits {
+/// Resource limits enforced by `HTTPFraming` to prevent memory and CPU DoS.
+public struct HTTPLimits {
 	public i64 maxHeaderBytes;
 	public i64 maxBodyBytes;
 	public i64 maxTrailerBytes;
 	public i64 maxInterimResponses;
 
-	@inline @noThrow public HttpLimits(i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES, i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES, i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES, i64 maxInterimResponses = HTTP_MAX_INTERIM_RESPONSES) {
+	@inline @noThrow public HTTPLimits(i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES, i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES, i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES, i64 maxInterimResponses = HTTP_MAX_INTERIM_RESPONSES) {
 		self.maxHeaderBytes = maxHeaderBytes > 0 ? maxHeaderBytes : HTTP_DEFAULT_MAX_HEADER_BYTES;
 		self.maxBodyBytes = maxBodyBytes >= 0 ? maxBodyBytes : HTTP_DEFAULT_MAX_BODY_BYTES;
 		self.maxTrailerBytes = maxTrailerBytes > 0 ? maxTrailerBytes : HTTP_DEFAULT_MAX_TRAILER_BYTES;
@@ -49,18 +49,18 @@ public struct HttpLimits {
 	}
 }
 
-/// Portable configuration for `HttpClient` covering TLS verification, custom verifiers/`TrustStore`, mTLS, timeouts, limits, redirects, and decompression.
-public struct HttpClientConfig {
+/// Portable configuration for `HTTPClient` covering TLS verification, custom verifiers/`TrustStore`, mTLS, timeouts, limits, redirects, and decompression.
+public struct HTTPClientConfig {
 	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
 	public bool verifyCertificates = true;
 	/// Optional custom `ICertificateVerifier` (accepts any `TrustStore`, `AppleSecTrustVerifier`, or user verifier).
 	public ICertificateVerifier? certificateVerifier = null;
 	/// Optional DER-encoded pinned root CA certificates (`null` uses `certificateVerifier` or cached OS system trust store).
-	public Vector<MemoryRange<u8>>? pinnedRootsDer = null;
+	public Vector<MemoryRange<u8>>? pinnedRootsDER = null;
 	/// Optional override UTC Unix timestamp for TLS certificate verification.
 	public i64? verificationTimeUnix = null;
 	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
-	public bool requestOcspStapling = false;
+	public bool requestOCSPStapling = false;
 	/// The certificate and key shown to a server that asks for one (mutual TLS).
 	public X509Identity? identity = null;
 	/// How long a whole request may take, in milliseconds (null for no limit): looking up the name, every redirect and the last byte of the
@@ -95,45 +95,45 @@ public struct HttpClientConfig {
 	/// Default `User-Agent` header value sent when caller does not supply one.
 	public string userAgent = httpDefaultUserAgent();
 
-	/// Creates a default `HttpClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
-	public HttpClientConfig() {}
+	/// Creates a default `HTTPClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
+	public HTTPClientConfig() {}
 
-	/// Creates an `HttpClientConfig` trusting only the DER-encoded root CA certificates in `rootsDer`.
-	public static HttpClientConfig withPinnedRootsDer(Vector<MemoryRange<u8>> rootsDer) {
-		HttpClientConfig cfg = HttpClientConfig();
-		cfg.pinnedRootsDer = rootsDer;
+	/// Creates an `HTTPClientConfig` trusting only the DER-encoded root CA certificates in `rootsDER`.
+	public static HTTPClientConfig withPinnedRootsDER(Vector<MemoryRange<u8>> rootsDER) {
+		HTTPClientConfig cfg = HTTPClientConfig();
+		cfg.pinnedRootsDER = rootsDER;
 		return cfg;
 	}
 
-	/// Builds `HttpLimits` reflecting this configuration's header, body, and trailer caps.
-	public HttpLimits limits() {
-		return HttpLimits(self.maxHeaderBytes, self.maxBodyBytes, self.maxTrailerBytes, HTTP_MAX_INTERIM_RESPONSES);
+	/// Builds `HTTPLimits` reflecting this configuration's header, body, and trailer caps.
+	public HTTPLimits limits() {
+		return HTTPLimits(self.maxHeaderBytes, self.maxBodyBytes, self.maxTrailerBytes, HTTP_MAX_INTERIM_RESPONSES);
 	}
 }
 
 /// One HTTP/1.1 request and its response over an open connection.
-public class HttpFraming {
-	/// Writes `wireRequest` and reads one complete HTTP/1.1 `HttpResponse` over `transport`.
+public class HTTPFraming {
+	/// Writes `wireRequest` and reads one complete HTTP/1.1 `HTTPResponse` over `transport`.
 	///
 	/// The whole request is sent, whatever the server answers in the meantime, so that `transport` can carry another one afterwards. Only if
 	/// the server closes the connection before it has all of it, but after an answer of 300 or more, is that the result all the same.
 	///
 	/// Set `handsOver` if the server may answer by turning the connection into something else, as it does for CONNECT and for an upgrade:
 	/// then nothing that follows the answer is taken from `transport`.
-	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null, bool handsOver = false) {
-		HttpExchange exchange = HttpExchange(transport, reqMethod, limits || HttpLimits(), handsOver);
+	public static HTTPResponse exchange(ITransport transport, HTTPMethod reqMethod, MemoryRange<u8> wireRequest, HTTPLimits? limits = null, bool handsOver = false) {
+		HTTPExchange exchange = HTTPExchange(transport, reqMethod, limits || HTTPLimits(), handsOver);
 		exchange.send(wireRequest, false);
 		return exchange.receive();
 	}
 
 	/// Reads one HTTP/1.1 response from `transport`, passing over `1xx`. RFC 9112, 6.3 says which responses have no body.
-	public static HttpResponse readResponse(ITransport transport, HttpMethod reqMethod, HttpLimits? limits = null, bool handsOver = false) {
-		return HttpExchange(transport, reqMethod, limits || HttpLimits(), handsOver).receive();
+	public static HTTPResponse readResponse(ITransport transport, HTTPMethod reqMethod, HTTPLimits? limits = null, bool handsOver = false) {
+		return HTTPExchange(transport, reqMethod, limits || HTTPLimits(), handsOver).receive();
 	}
 
 	/// The request target of RFC 9112, 3.2: `host:port` for CONNECT, and otherwise the path and the query.
-	public static string requestTarget(HttpMethod method, Url url, u16 port) {
-		if (method == HttpMethod.Connect) {
+	public static string requestTarget(HTTPMethod method, URL url, u16 port) {
+		if (method == HTTPMethod.Connect) {
 			return url.host.contains(":") ? f"[{url.host}]:{port}" : f"{url.host}:{port}";
 		}
 		string path = url.path.isEmpty ? "/" : url.path;
@@ -142,15 +142,15 @@ public class HttpFraming {
 	}
 
 	/// Formats the RFC 9110 `Host` header value (omitting default ports 80/443 and bracketing IPv6 literals).
-	public static string hostHeaderValue(Url url, u16 port) {
+	public static string hostHeaderValue(URL url, u16 port) {
 		bool isDefault = (url.scheme == "http" && port == HTTP_DEFAULT_PORT) || (url.scheme == "https" && port == HTTPS_DEFAULT_PORT);
 		string hostPart = url.host.contains(":") ? f"[{url.host}]" : url.host;
 		return isDefault ? hostPart : f"{hostPart}:{port}";
 	}
 
 	/// A copy of the caller's headers without those that this program writes itself: `Host`, `Content-Length` and `Transfer-Encoding`.
-	public static HttpHeaders copyHeaders(HttpHeaders? src) {
-		HttpHeaders out = HttpHeaders();
+	public static HTTPHeaders copyHeaders(HTTPHeaders? src) {
+		HTTPHeaders out = HTTPHeaders();
 		if (src == null) {
 			return out;
 		}
@@ -165,7 +165,7 @@ public class HttpFraming {
 	}
 
 	/// Removes what no other server may see after a redirect: credentials, and the address of the page that led there.
-	static void removeSecrets(HttpHeaders headers) {
+	static void removeSecrets(HTTPHeaders headers) {
 		Vector<string> secrets = ["Authorization", "Proxy-Authorization", "Cookie", "Cookie2", "Referer"];
 		for name in secrets {
 			headers.remove(name);
@@ -173,7 +173,7 @@ public class HttpFraming {
 	}
 
 	/// Removes what describes a body, after a redirect that drops the body (RFC 9110, 15.4).
-	static void removeBodyHeaders(HttpHeaders headers) {
+	static void removeBodyHeaders(HTTPHeaders headers) {
 		for entry in headers.entries() {
 			var (name, _) = entry;
 			string low = name.toLowerAscii();
@@ -184,9 +184,9 @@ public class HttpFraming {
 	}
 
 	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
-	public static (MemoryRange<u8>, bool) buildWireRequest(HttpMethod method, Url url, u16 port, MemoryRange<u8>? body, HttpHeaders? baseHeaders, HttpClientConfig config) {
-		HttpHeaders reqHeaders = HttpFraming.copyHeaders(baseHeaders);
-		reqHeaders.set("Host", HttpFraming.hostHeaderValue(url, port));
+	public static (MemoryRange<u8>, bool) buildWireRequest(HTTPMethod method, URL url, u16 port, MemoryRange<u8>? body, HTTPHeaders? baseHeaders, HTTPClientConfig config) {
+		HTTPHeaders reqHeaders = HTTPFraming.copyHeaders(baseHeaders);
+		reqHeaders.set("Host", HTTPFraming.hostHeaderValue(url, port));
 		if (!reqHeaders.has("Connection")) {
 			reqHeaders.set("Connection", "close");
 		}
@@ -201,12 +201,12 @@ public class HttpFraming {
 			reqHeaders.set("Accept-Encoding", "gzip, deflate, br");
 			addedAcceptEncoding = true;
 		}
-		HttpRequest req = HttpRequest(method, HttpFraming.requestTarget(method, url, port), reqHeaders, body, "HTTP/1.1");
-		return (HttpCodec.encodeRequest(req, false), addedAcceptEncoding);
+		HTTPRequest req = HTTPRequest(method, HTTPFraming.requestTarget(method, url, port), reqHeaders, body, "HTTP/1.1");
+		return (HTTPCodec.encodeRequest(req, false), addedAcceptEncoding);
 	}
 
 	/// Decompresses `resp.body` across all `Content-Encoding` headers (`gzip`, `deflate`, `br`) with strict depth (`<= 4`) and `maxOutputBytes` bomb caps.
-	public static HttpResponse decompressIfEncoded(HttpResponse resp, i64 maxOutputBytes) {
+	public static HTTPResponse decompressIfEncoded(HTTPResponse resp, i64 maxOutputBytes) {
 		Vector<string> hdrVals = resp.headers.getAll("Content-Encoding");
 		if (hdrVals.isEmpty || resp.body.length == 0) {
 			return resp;
@@ -214,7 +214,7 @@ public class HttpFraming {
 		Vector<string> codings = Vector<string>();
 		for hv in hdrVals {
 			for tok in hv.split(",") {
-				string c = HttpReader.trimBlanks(tok).toLowerAscii();
+				string c = HTTPReader.trimBlanks(tok).toLowerAscii();
 				if (c.isEmpty || c == "identity") {
 					continue;
 				}
@@ -250,6 +250,6 @@ public class HttpFraming {
 		}
 		resp.headers.remove("Content-Encoding");
 		resp.headers.remove("Content-Length");
-		return HttpResponse(resp.statusCode, resp.reasonPhrase, resp.headers, data, resp.version);
+		return HTTPResponse(resp.statusCode, resp.reasonPhrase, resp.headers, data, resp.version);
 	}
 }

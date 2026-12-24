@@ -1,8 +1,8 @@
-//! HttpExchange: one HTTP/1.1 request over an open connection and its answer, which may come before the whole request is out.
+//! HTTPExchange: one HTTP/1.1 request over an open connection and its answer, which may come before the whole request is out.
 
-import Library.Net.Http;
-import Library.Net.HttpFraming;
-import Library.Net.HttpReader;
+import Library.Net.HTTP;
+import Library.Net.HTTPFraming;
+import Library.Net.HTTPReader;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
@@ -11,11 +11,11 @@ const i64 HTTP_FIRST_WRITE_BYTES = 16384;
 
 /// Watches for the answer while it sends the request (RFC 9112, 9.5). A server that refuses a large body says so at once, and then either
 /// closes the connection or stops reading, so that a client that first sends everything never gets to see why.
-class HttpExchange {
+class HTTPExchange {
 	private ITransport transport;
-	private HttpReader reader;
-	private HttpMethod method;
-	private HttpLimits limits;
+	private HTTPReader reader;
+	private HTTPMethod method;
+	private HTTPLimits limits;
 	private bool handsOver;
 	private i64? deadlineNs;
 	private i64 interimAnswers = 0;
@@ -24,13 +24,13 @@ class HttpExchange {
 
 	/// `handsOver` says that the server may turn the connection into something else, so that nothing after the answer may be read from it.
 	/// Everything ends at `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	HttpExchange(ITransport transport, HttpMethod method, HttpLimits limits, bool handsOver = false, i64? deadlineNs = null) {
+	HTTPExchange(ITransport transport, HTTPMethod method, HTTPLimits limits, bool handsOver = false, i64? deadlineNs = null) {
 		self.transport = transport;
 		self.method = method;
 		self.limits = limits;
 		self.handsOver = handsOver;
 		self.deadlineNs = deadlineNs;
-		self.reader = handsOver ? HttpReader(transport, 1, deadlineNs) : HttpReader(transport, HTTP_READ_AHEAD_BYTES, deadlineNs);
+		self.reader = handsOver ? HTTPReader(transport, 1, deadlineNs) : HTTPReader(transport, HTTP_READ_AHEAD_BYTES, deadlineNs);
 	}
 
 	/// Sends `request`. With `stopsEarly` it sends only as much as the server wants to have, and then the connection is good for nothing else.
@@ -38,7 +38,7 @@ class HttpExchange {
 		i64? writeNs = SocketDeadline.earlier(self.deadlineNs, self.transport.writeDeadline());
 		try {
 			// Whatever arrives before the server has the head is no answer to it.
-			i64 sent = Math.min(request.length, Math.max(HttpExchange.headLength(request), HTTP_FIRST_WRITE_BYTES));
+			i64 sent = Math.min(request.length, Math.max(HTTPExchange.headLength(request), HTTP_FIRST_WRITE_BYTES));
 			self.transport.writeAllBefore(request.slice(0, sent), writeNs);
 			bool isOut = sent == request.length;
 			while (!isOut) {
@@ -62,7 +62,7 @@ class HttpExchange {
 		} catch (IError e) {
 			// The server may have refused the request and closed the connection. That says more than a broken pipe. After a time-out the
 			// connection may still be there, with half a request in it.
-			if ((HttpExchange.isTimeOut(e) && !stopsEarly) || !self.wasRefused()) {
+			if ((HTTPExchange.isTimeOut(e) && !stopsEarly) || !self.wasRefused()) {
 				throw e;
 			}
 		}
@@ -92,11 +92,11 @@ class HttpExchange {
 	private bool isRefusal() {
 		while (self.reader.hasHead()) {
 			string statusLine = self.reader.firstLine();
-			if (!HttpExchange.isInterim(statusLine)) {
+			if (!HTTPExchange.isInterim(statusLine)) {
 				if (self.reader.buffered - self.limits.maxHeaderBytes > self.limits.maxBodyBytes) {
 					throw FormatError("the HTTP answer is over the limit before the request is out");
 				}
-				var (_, statusCode, _) = HttpCodec.parseStatusLine(statusLine);
+				var (_, statusCode, _) = HTTPCodec.parseStatusLine(statusLine);
 				return statusCode >= HTTP_STATUS_MULTIPLE;
 			}
 			self.passOver(self.reader.readHead(self.limits.maxHeaderBytes));
@@ -108,12 +108,12 @@ class HttpExchange {
 	}
 
 	private static bool isInterim(string statusLine) {
-		var (_, statusCode, _) = HttpCodec.parseStatusLine(statusLine);
+		var (_, statusCode, _) = HTTPCodec.parseStatusLine(statusLine);
 		return statusCode < HTTP_STATUS_OK && statusCode != HTTP_STATUS_SWITCHING;
 	}
 
 	private void passOver(Vector<string> interimHead) {
-		HttpReader.headersOf(interimHead, true);
+		HTTPReader.headersOf(interimHead, true);
 		self.interimAnswers += 1;
 		if (self.interimAnswers > self.limits.maxInterimResponses) {
 			throw FormatError("exceeded maximum HTTP 1xx interim responses");
@@ -135,19 +135,19 @@ class HttpExchange {
 	}
 
 	/// Reads the answer, passing over interim ones.
-	HttpResponse receive() {
+	HTTPResponse receive() {
 		Vector<string> head = self.reader.readHead(self.limits.maxHeaderBytes);
-		while (HttpExchange.isInterim(head[0])) {
+		while (HTTPExchange.isInterim(head[0])) {
 			self.passOver(head);
 			head = self.reader.readHead(self.limits.maxHeaderBytes);
 		}
-		var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);
+		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);
 		if (statusCode == HTTP_STATUS_SWITCHING && !self.handsOver) {
 			throw FormatError("the HTTP server switched protocols without being asked");
 		}
-		HttpHeaders headers = HttpReader.headersOf(head, true);
-		bool hasBody = HttpCodec.mayHaveBody(statusCode, self.method);
+		HTTPHeaders headers = HTTPReader.headersOf(head, true);
+		bool hasBody = HTTPCodec.mayHaveBody(statusCode, self.method);
 		MemoryRange<u8> body = hasBody ? self.reader.readBody(headers, version, true, self.limits.maxBodyBytes, self.limits.maxTrailerBytes) : MemoryRange.allocate<u8>(0);
-		return HttpResponse(statusCode, reason, headers, body, version);
+		return HTTPResponse(statusCode, reason, headers, body, version);
 	}
 }

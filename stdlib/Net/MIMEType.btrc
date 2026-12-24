@@ -1,4 +1,4 @@
-//! MimeType: the media type of a file by its extension, and which types are text or worth compressing.
+//! MIMEType: the media type of a file by its extension, and which types are text or worth compressing.
 
 /// The media type of files that end in `ext`, or "".
 string mimeForExtension(string ext) {
@@ -307,7 +307,7 @@ bool mimeIsUncompressed(string base) {
 }
 
 /// MIME media-type lookup and classification utilities.
-public class MimeType {
+public class MIMEType {
 	/// Default fallback MIME type for unknown binary payloads.
 	public static string defaultBinary() {
 		return "application/octet-stream";
@@ -336,25 +336,25 @@ public class MimeType {
 			clean = clean.slice(1, clean.length);
 		}
 		if (clean.isEmpty) {
-			return MimeType.defaultBinary();
+			return MIMEType.defaultBinary();
 		}
 		string hit = mimeForExtension(clean);
-		return hit.isEmpty ? MimeType.defaultBinary() : hit;
+		return hit.isEmpty ? MIMEType.defaultBinary() : hit;
 	}
 
 	/// Resolves a file path's extension to its canonical MIME type.
 	public static string fromPath(string path) {
-		return MimeType.fromExtension(MimeType.extractExtension(path));
+		return MIMEType.fromExtension(MIMEType.extractExtension(path));
 	}
 
 	/// Returns `true` when `mime` represents textual content.
 	public static bool isText(string mime) {
-		return mimeIsText(MimeType.stripParams(mime));
+		return mimeIsText(MIMEType.stripParams(mime));
 	}
 
 	/// Returns `true` when `mime` benefits from HTTP/content compression (gzip/zstd/brotli).
 	public static bool isCompressible(string mime) {
-		string base = MimeType.stripParams(mime);
+		string base = MIMEType.stripParams(mime);
 		return mimeIsText(base) || mimeIsUncompressed(base);
 	}
 }

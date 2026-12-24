@@ -26,7 +26,7 @@ from manifests import manifest
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
 
-CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, Transport};
+CLIENT = """import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, Transport};
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
@@ -53,17 +53,17 @@ void main() {
 	BODY
 }
 """
-TCP = """TcpStream tcp = TcpStream.connect(peer, 5000);
+TCP = """TCPStream tcp = TCPStream.connect(peer, 5000);
 	try {
 		tcp.setWriteTimeout(500);
 		writeTooMuch(tcp);
 	} finally {
 		tcp.close();
 	}"""
-TLS = """TlsConfig config = TlsConfig("localhost");
+TLS = """TLSConfig config = TLSConfig("localhost");
 	config.verifyCertificates = false;
 	config.writeTimeoutMs = 500;
-	TlsStream tls = TlsStream.connect(peer, config);
+	TLSStream tls = TLSStream.connect(peer, config);
 	try {
 		writeTooMuch(tls);
 		try {
@@ -173,7 +173,7 @@ class TestWriteDeadline(LimitsTestCase):
 
 # One step for each program run, with a peer that doesn't do its part.
 DEFAULTS = """import Library.Crypto.Keys;
-import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, Transport};
+import Library.Net.{ChannelStream, IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
@@ -185,10 +185,10 @@ class Stuffing {
 
 /// A TCP connection whose buffer can be filled behind the back of the stream above it.
 class StuffedTransport implements ITransport {
-	private TcpStream tcp;
+	private TCPStream tcp;
 	private Stuffing stuffing;
 
-	StuffedTransport(@closes TcpStream tcp, Stuffing stuffing) {
+	StuffedTransport(@closes TCPStream tcp, Stuffing stuffing) {
 		self.tcp = tcp;
 		self.stuffing = stuffing;
 	}
@@ -263,7 +263,7 @@ void main() {
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
 	// What every limit is set to, in milliseconds, or 0 to leave them as they are.
 	i32 limit = i32(Runtime.arg(3).parseI64() || 0);
-	TlsConfig config = TlsConfig("localhost");
+	TLSConfig config = TLSConfig("localhost");
 	config.verifyCertificates = false;
 	if (limit > 0) {
 		config.handshakeTimeoutMs = limit;
@@ -276,31 +276,31 @@ void main() {
 	i64 start = Clock.monotonicNanos();
 	try {
 		if (step == "connect") {
-			TcpStream tcp = limit > 0 ? TcpStream.connect(peer, limit) : TcpStream.connect(peer);
+			TCPStream tcp = limit > 0 ? TCPStream.connect(peer, limit) : TCPStream.connect(peer);
 			tcp.close();
 			report("connected", start, 0);
 		} else if (step == "tls-client") {
-			TlsStream.connect(peer, config).close();
+			TLSStream.connect(peer, config).close();
 			report("shook hands", start, 0);
 		} else if (step == "tls-server") {
-			TlsServerConfig serving = TlsServerConfig.fromPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+			TLSServerConfig serving = TLSServerConfig.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
 			if (limit > 0) {
 				serving.handshakeTimeoutMs = limit;
 			}
 			start = Clock.monotonicNanos();
-			TlsServer.handshakeOverTransport(TcpStream.connect(peer), serving).close();
+			TLSServer.handshakeOverTransport(TCPStream.connect(peer), serving).close();
 			report("shook hands", start, 0);
 		} else if (step == "channel") {
-			ChannelStream channel = limit > 0 ? ChannelStream.client(TcpStream.connect(peer), own, keys, limit) : ChannelStream.client(TcpStream.connect(peer), own, keys);
+			ChannelStream channel = limit > 0 ? ChannelStream.client(TCPStream.connect(peer), own, keys, limit) : ChannelStream.client(TCPStream.connect(peer), own, keys);
 			channel.close();
 			report("shook hands", start, 0);
 		} else if (step == "tls-close") {
-			TlsStream tls = TlsStream.clientOverTransport(StuffedTransport(TcpStream.connect(peer), stuffing), config);
+			TLSStream tls = TLSStream.clientOverTransport(StuffedTransport(TCPStream.connect(peer), stuffing), config);
 			stuffing.on = true;
 			tls.close();
 			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
 		} else if (step == "channel-close") {
-			ChannelStream channel = ChannelStream.client(StuffedTransport(TcpStream.connect(peer), stuffing), own, keys);
+			ChannelStream channel = ChannelStream.client(StuffedTransport(TCPStream.connect(peer), stuffing), own, keys);
 			if (limit > 0) {
 				channel.setCloseTimeout(limit);
 			}
@@ -309,7 +309,7 @@ void main() {
 			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
 		} else {
 			// The other side of `channel-close`: after its handshake it waits until it is stopped.
-			ChannelStream channel = ChannelStream.server(TcpStream.connect(peer), own, keys);
+			ChannelStream channel = ChannelStream.server(TCPStream.connect(peer), own, keys);
 			try {
 				channel.receive();
 			} finally {
@@ -405,7 +405,7 @@ class TestDefaultDeadlines(LimitsTestCase):
 
 
 CHANNEL = """import Library.Crypto.{Channel, Errors, Keys};
-import Library.Net.{ChannelStream, IpAddr, Socket, Tcp};
+import Library.Net.{ChannelStream, IPAddr, Socket, TCP};
 import Library.Core.Time.Clock;
 
 Ed25519SigningKey identity(u8 number) {
@@ -438,7 +438,7 @@ void main() {
 	ChannelPairing attempt = ChannelPairing(identity(calls ? 1 : 2));
 	i64 start = Clock.monotonicNanos();
 	try {
-		TcpStream tcp = TcpStream.connect(peer, 5000);
+		TCPStream tcp = TCPStream.connect(peer, 5000);
 		tcp.setReadTimeout(10000);
 		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, 500) : ChannelStream.pairAsServer(tcp, attempt, 5000);
 		try {
@@ -568,7 +568,7 @@ class TestChannelStream(LimitsTestCase):
 
 # Work that a task does away from the thread that started it. Every call blocks, so a program with a window makes it from a task.
 SPAWN = """import Library.Crypto.{Channel, Keys};
-import Library.Net.{ChannelStream, Dns, HttpClient, IpAddr, Socket, Tcp, Tls, TlsConfig, Udp};
+import Library.Net.{ChannelStream, DNS, HTTPClient, IPAddr, Socket, TCP, TLS, TLSConfig, UDP};
 
 Ed25519SigningKey key(u8 number) {
 	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
@@ -588,7 +588,7 @@ void main() {
 }
 """
 SPAWN_TCP = """Task<string> echoed = spawn(() => {
-		TcpStream tcp = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
+		TCPStream tcp = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port));
 		try {
 			tcp.setReadTimeout(5000);
 			tcp.writeText("over tcp");
@@ -599,7 +599,7 @@ SPAWN_TCP = """Task<string> echoed = spawn(() => {
 	});
 	Console.print(echoed.join());"""
 SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
-		UdpSocket udp = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		UDPSocket udp = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 		try {
 			udp.sendTextTo("over udp", udp.localAddr());
 			return udp.recvFrom().data.length;
@@ -607,16 +607,16 @@ SPAWN_OTHERS = """Task<i64> datagram = spawn(() => {
 			udp.close();
 		}
 	});
-	Task<bool> found = spawn(() => Dns.resolveAddrs("localhost").length > 0);
+	Task<bool> found = spawn(() => DNS.resolveAddrs("localhost").length > 0);
 	Task<i64> signed = spawn(() => Ed25519SigningKey.generate().sign("x".toBytes()).length);
 	Console.print(f"{datagram.join()} {found.join()} {signed.join()}");"""
 # The first client connects and says nothing, and the second one is served all the same. HANDSHAKE says where the second handshake runs.
 SPAWN_TLS = """import Library.Crypto.Errors;
-import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
+import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer};
 import Library.System.File;
 
-string serve(TlsPendingConnection connection) {
-	TlsStream tls = connection.handshake();
+string serve(TLSPendingConnection connection) {
+	TLSStream tls = connection.handshake();
 	try {
 		tls.writeText(string.fromBytes(tls.readExact(5)).toUpperAscii());
 		return "served";
@@ -626,7 +626,7 @@ string serve(TlsPendingConnection connection) {
 }
 
 string ask(SocketAddr address, string rootPem) {
-	TlsStream tls = TlsStream.connect(address, TlsConfig.withPinnedRootPem("localhost", rootPem));
+	TLSStream tls = TLSStream.connect(address, TLSConfig.withPinnedRootPEM("localhost", rootPem));
 	try {
 		tls.writeText("hello");
 		return string.fromBytes(tls.readExact(5));
@@ -636,16 +636,16 @@ string ask(SocketAddr address, string rootPem) {
 }
 
 void main() {
-	TlsServer server = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
+	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
 	try {
 		SocketAddr address = server.localAddr();
 		string rootPem = File.readText(Runtime.arg(3));
-		TcpStream silent = TcpStream.connect(address);
+		TCPStream silent = TCPStream.connect(address);
 		try {
-			TlsPendingConnection first = server.accept();
+			TLSPendingConnection first = server.accept();
 			try {
 				Task<string> answer = spawn(() => ask(address, rootPem));
-				TlsPendingConnection second = server.accept();
+				TLSPendingConnection second = server.accept();
 				try {
 					Console.print(HANDSHAKE);
 					Console.print(answer.join());
@@ -663,13 +663,13 @@ void main() {
 	}
 }
 """
-SPAWN_HTTP = """Task<string> body = spawn(() => HttpClient().get(f"http://127.0.0.1:{port}/").bodyText());
+SPAWN_HTTP = """Task<string> body = spawn(() => HTTPClient().get(f"http://127.0.0.1:{port}/").bodyText());
 	Console.print(body.join());"""
-SPAWN_CHANNEL = """TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+SPAWN_CHANNEL = """TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		SocketAddr address = listener.localAddr();
 		Task<string> client = spawn(() => {
-			ChannelStream channel = ChannelStream.client(TcpStream.connect(address), key(1), trusting(key(2)));
+			ChannelStream channel = ChannelStream.client(TCPStream.connect(address), key(1), trusting(key(2)));
 			try {
 				channel.send("over a channel".toBytes());
 				return string.fromBytes(channel.receive() || MemoryRange.allocate<u8>(0));
