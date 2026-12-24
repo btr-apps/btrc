@@ -114,11 +114,9 @@ class Checker(Flow):
             tried, called = [r for f, o in over for r in self.fit(f, o, given, word, [])], []
             fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
-        best = min(((len(core.converted), core.feature.derived, len(core.feature.generics)) for core in fits),
-                   default=None)
+        ranks = [self.rank(core) for core in fits]
         makes = {core.feature: head for core in fits if (head := split(core.feature.result)[0]) in self.types.generic}
-        fits = [core for core in fits
-                if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
+        fits = [core for core, rank in zip(fits, ranks) if rank == min(ranks)]
         if len(fits) == 1:
             if self.types.has_native:
                 self.check_native(self.types.get(fits[0].type), word, expansion)
@@ -233,6 +231,7 @@ class Checker(Flow):
             while not hidden:
                 core = Core(feature, list(values), word)
                 core.types.update(wider)
+                core.widened = len(wider) > len(types)
                 try:
                     tried.append(self.fitted(core, function))
                     break

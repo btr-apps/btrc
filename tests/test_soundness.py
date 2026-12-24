@@ -989,11 +989,11 @@ class Soundness(Programs):
     @unittest.expectedFailure
     def test_a_struct_without_an_equality_says_which_field_is_why(self):
         for field, value, name, type in (
-                ("i64? count;", "null", "count", "i64?"), ("string name;", '"a"', "name", "string"),
+                ("Bare? made;", "null", "made", "Bare?"), ("Bare made;", "Bare()", "made", "Bare"),
                 ("i64 id; Vector<i64> list;", "1, []", "list", "Vector<i64>"),
-                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "i64?")):
+                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "Bare?")):
             why = (f": Sample has no 'operator ==' because of its field '{name}' ({type}), so it has to declare one")
-            before = f"struct Inner {{ i64? link; }} struct Sample {{ {field} }}\n"
+            before = f"class Bare {{}} struct Inner {{ Bare? link; }} struct Sample {{ {field} }}\n"
             for code, message, lines in (
                     ("E0106", "no '==' takes (Sample, Sample)", ["Console.print(one == one);"]),
                     ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),

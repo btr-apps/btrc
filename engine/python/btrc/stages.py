@@ -215,7 +215,7 @@ class Stages(Annotations, Constants, Run):
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "promises", "constructor",
                                                       "closes", "closes_params", "lazy", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise")
+                                                      "result_range", "proven", "mutating", "memberwise", "derived")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")

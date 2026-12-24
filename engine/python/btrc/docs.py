@@ -153,8 +153,9 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
         tok = decl["first"] + (decl["tokens"][iface["token"]] if decl["tokens"] else iface["token"])
         if iface.get("kind") == "TypeName":
             owner_name_tok[decl["label"]] = tok
-        # Skip compiler-synthesized default constructors and duplicate property accessors at one token.
-        if iface.get("constructor") and decl["first"] == owner_name_tok.get(loader.split(decl.get("owner") or "")[0]):
+        # Skip members that a type gets without declaring them, and duplicate property accessors at one token.
+        if (iface.get("constructor") or iface.get("derived")) and decl["first"] == owner_name_tok.get(
+                loader.split(decl.get("owner") or "")[0]):
             continue
         decl_key = (decl["first"], decl["label"])
         if decl_key in seen_decls:

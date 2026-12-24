@@ -252,12 +252,10 @@ class Optionals(Case):
                                 "Console.print(none == loud());", "if (some == 5) {", "\ti64 plain = some;",
                                 "\tConsole.print(plain);", "}", before=self.PICK + more)
         self.assertIn("\tputs(some.present && some.value == 5 ? \"true\" : \"false\");\n", workspace.c("Hello.Program"))
-        # Two optionals aren't compared: each is checked first.
-        for expected, line in ((f"11:21: {self.UNCHECKED}", "Console.print(a == b);"),
-                               (f"11:21: {self.UNCHECKED}", "Console.print(5 == a);")):
-            with self.subTest(line):
-                self.reports(f"Program.btrc:{expected}", "i64? a = pick(true);", "i64? b = pick(true);", line,
-                             before=self.PICK)
+        # Two optionals are compared too: they are equal where neither has a value.
+        self.prints(["true", "false", "true", "true", "false"], "i64? a = pick(true);", "i64? b = pick(true);",
+                    "Console.print(a == b);", "b = pick(false);", "Console.print(a == b);", "a = pick(false);",
+                    "Console.print(a == b);", "Console.print(5 == pick(true));", "Console.print(5 == b);", before=self.PICK)
 
     def test_a_method_is_called_only_where_there_is_an_object(self):
         # Where there is none, nothing is called and the arguments aren't evaluated: `loud` prints one line.
