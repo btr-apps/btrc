@@ -61,6 +61,8 @@ const i64 LIVE = 5;
 const i64 BYTES = 6;
 /// Like FAIL_ALL, with a new device for each run.
 const i64 LOSE = 7;
+/// Whether GPU_TEST_LOSES is set. A program for Windows can't ask `Env`.
+const i64 WANTS_LOSE = 8;
 
 /// A device, and the way to get a swapchain of it.
 interface IStage {
@@ -469,7 +471,8 @@ void countLeft() {
 # Counts the calls, and says which one fails.
 DRIVER_C = """#include <stdint.h>
 #include <stdio.h>
-enum { FAIL_ONE, FAIL_SILENTLY, FAIL_ALL, CALLS, FAILED, LIVE, BYTES };
+#include <stdlib.h>
+enum { FAIL_ONE, FAIL_SILENTLY, FAIL_ALL, CALLS, FAILED, LIVE, BYTES, LOSE, WANTS_LOSE };
 static int64_t kind, at, calls, failed, live;
 int gpu_test_fails(int function) {
 	calls += 1;
@@ -497,6 +500,7 @@ int64_t gpu_test_driver(int64_t what, int64_t number) {
 		case FAILED: return failed;
 		case LIVE: return live;
 		case BYTES: return gpu_test_bytes();
+		case WANTS_LOSE: return getenv("GPU_TEST_LOSES") != 0;
 		default: break;
 	}
 	fflush(stdout);
