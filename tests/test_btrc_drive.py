@@ -1024,7 +1024,7 @@ i32 main(Vector<string> args) {
             self.assertTrue(run_json["passed"] and run_json["steps"] == 2)
 
         self.assertFalse((BTRC_DRIVE_PKG / "build").exists(), "tools/btrc-drive left build/ behind")
-        self.assertFalse((ROOT / "stdlib" / "TestingUI" / "build").exists(), "stdlib/TestingUI left build/ behind")
+        self.assertFalse((ROOT / "stdlib" / "Testing" / "UI" / "build").exists(), "stdlib/Testing/UI left build/ behind")
 
 
 if __name__ == "__main__":
