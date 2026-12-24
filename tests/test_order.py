@@ -458,6 +458,17 @@ class Places(Programs):
                      "range 2 104", "read 202 201 102"], *KINDS.partition("void main() {\n")[2].rpartition("}")[0].split("\n"),
                     before=KINDS.partition("void main() {\n")[0])
 
+    def test_a_part_of_what_no_variable_has_is_read_from_a_copy(self):
+        """`cross` keeps its operands in variables, which stay before what is computed from them."""
+        self.prints(["3", "12", "5"], "Console.print(i64(cross(made(1), made(2)).y));", "Console.print((step() > 0 ? spot(step()) : spot(9)).n);",
+                    "Console.print(step());", before="""import Library.Core.Math;
+struct Spot { public i64 n = 0; }
+class At { public static i64 n = 0; }
+i64 step() { At.n += 1; return At.n; }
+Spot spot(i64 n) { Spot made = Spot(); made.n = n * 3; return made; }
+f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
+""")
+
     def test_a_loop_sees_what_another_thread_writes_to_a_cell(self):
         """All fields of the object are private and never assigned, but its cell changes, so a loop can't read a copy."""
         workspace = self.program((

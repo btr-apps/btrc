@@ -18,9 +18,9 @@ const f64 CURVE_HANDLE_HIT_SIZE = 24.0;
 
 /// Interactive monotonic cubic-Hermite curve editor with `@realtime` evaluation and LUT baking.
 public class CurveEditor implements IUiWidget {
-	Handle<View> rootH;
-	Handle<View> canvasH;
-	Handle<View> resetBtnH;
+	Handle<View> rootH = Handle();
+	Handle<View> canvasH = Handle();
+	Handle<View> resetBtnH = Handle();
 	MemoryRange<Handle<View>> handleNodes;
 	MemoryRange<f64> ptX;
 	MemoryRange<f64> ptY;
@@ -51,58 +51,56 @@ public class CurveEditor implements IUiWidget {
 		self.secants = MemoryRange.allocate<f64>(maxPoints);
 		self.tangents = MemoryRange.allocate<f64>(maxPoints);
 
-		Handle<View> vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		Handle<View> stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
-		self.rootH = vp;
-		host.tree.setViewportMode(vp, ViewportMode.Fixed);
-		host.tree.setPreferredSize(vp, w, h);
+		Handle<View> vp = host.createChild(parentHandle, ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		try {
+			Handle<View> stage = host.createChild(vp, ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+			self.rootH = vp;
+			host.tree.setViewportMode(vp, ViewportMode.Fixed);
+			host.tree.setPreferredSize(vp, w, h);
 
-		Vector<GridTrack> single = Vector<GridTrack>(1);
-		single.push(GridTrack.fr(1.0));
-		host.tree.setGridTrackColumns(stage, single, 0.0);
-		host.tree.setGridTrackRows(stage, single, 0.0);
-		host.tree.setAlign(stage, LayoutAlign.Stretch);
-		host.tree.setFlexGrow(stage, 1.0);
-		host.appendChild(vp, stage);
+			Vector<GridTrack> single = Vector<GridTrack>(1);
+			single.push(GridTrack.fr(1.0));
+			host.tree.setGridTrackColumns(stage, single, 0.0);
+			host.tree.setGridTrackRows(stage, single, 0.0);
+			host.tree.setAlign(stage, LayoutAlign.Stretch);
+			host.tree.setFlexGrow(stage, 1.0);
 
-		Handle<View> canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
-		self.canvasH = canv;
-		host.tree.setGridPlacement(canv, 0, 0, 1, 1);
-		host.tree.setAlignSelf(canv, LayoutAlign.Stretch);
-		host.tree.setZIndex(canv, 0);
-		host.appendChild(stage, canv);
+			Handle<View> canv = host.createChild(stage, ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
+			self.canvasH = canv;
+			host.tree.setGridPlacement(canv, 0, 0, 1, 1);
+			host.tree.setAlignSelf(canv, LayoutAlign.Stretch);
+			host.tree.setZIndex(canv, 0);
 
-		Handle<View> rst = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "reset"));
-		self.resetBtnH = rst;
-		host.tree.setTitle(rst, "Reset");
-		host.tree.setGridPlacement(rst, 0, 0, 1, 1);
-		host.tree.setAlignSelf(rst, LayoutAlign.End);
-		host.tree.setZIndex(rst, 60);
-		host.tree.setPreferredSize(rst, 56.0, 24.0);
-		host.appendChild(stage, rst);
+			Handle<View> rst = host.createChild(stage, ControlKind.Button, scopedTag(tagPrefix, "reset"));
+			self.resetBtnH = rst;
+			host.tree.setTitle(rst, "Reset");
+			host.tree.setGridPlacement(rst, 0, 0, 1, 1);
+			host.tree.setAlignSelf(rst, LayoutAlign.End);
+			host.tree.setZIndex(rst, 60);
+			host.tree.setPreferredSize(rst, 56.0, 24.0);
 
-		for (i64 i = 0; i < maxPoints; i += 1) {
-			Handle<View> hBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, f"pt_{i}"));
-			host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
-			host.tree.setZIndex(hBtn, 10 + i);
-			host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
-			host.tree.setCornerRadius(hBtn, f64(radiusPx(Corner.Full)));
-			host.tree.setVisible(hBtn, false);
-			host.appendChild(stage, hBtn);
-			self.handleNodes[i] = hBtn;
-		}
-
-		host.onClick(rst, (Handle<View> _h) => {
-			ControlHost? liveHost = @weak(host);
-			if (liveHost != null) {
-				self.resetLinear(liveHost);
+			for (i64 i = 0; i < maxPoints; i += 1) {
+				Handle<View> hBtn = host.createChild(stage, ControlKind.Button, scopedTag(tagPrefix, f"pt_{i}"));
+				host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
+				host.tree.setZIndex(hBtn, 10 + i);
+				host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
+				host.tree.setCornerRadius(hBtn, f64(radiusPx(Corner.Full)));
+				host.tree.setVisible(hBtn, false);
+				self.handleNodes[i] = hBtn;
 			}
-		});
 
-		if (!parentHandle.isNone) {
-			host.appendChild(parentHandle, vp);
+			host.onClick(rst, (Handle<View> _h) => {
+				ControlHost? liveHost = @weak(host);
+				if (liveHost != null) {
+					self.resetLinear(liveHost);
+				}
+			});
+
+			self.resetLinear(host);
+		} catch (IError error) {
+			host.discard(vp);
+			throw error;
 		}
-		self.resetLinear(host);
 	}
 
 	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }

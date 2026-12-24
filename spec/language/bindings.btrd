@@ -64,6 +64,14 @@ Declaration externRecordCopy(String cType, String guard, String fields);
 @extern @irreducible("@externTagCopy(tag, guard, fields);")
 Declaration externTagCopy(String tag, String guard, String fields);
 
+/// Declares the C function `symbol`, as an Objective-C header does that no C file can include. A pointer is `void *`.
+@extern @irreducible("@externFunctionCopy(symbol, cResult, cTypes);")
+Declaration externFunctionCopy(String symbol, String cResult, String cTypes);
+
+/// Declares the C variable `symbol`, as `externFunctionCopy` does a function.
+@extern @irreducible("@externVariableCopy(symbol, cType);")
+Declaration externVariableCopy(String symbol, String cType);
+
 /// Lets the C compiler check that a number of the C type `cType` is one of `type`, as the binder read it.
 @extern @irreducible("@externNumberCheck(cType, type);")
 Declaration externNumberCheck<T : plain>(String cType, Type<T> type);
@@ -507,6 +515,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	recordCopy = "@externRecordCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
 	recordCopyTag = "@externTagCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
 	recordCopyField = " {c_type} {name}{length};",
+	functionCopy = "@externFunctionCopy(\"{symbol}\", \"{c_result}\", \"{c_types}\");",
+	variableCopy = "@externVariableCopy(\"{symbol}\", \"{c_type}\");",
 	functionCheck = "@externFunctionCheck(\"{symbol}\", \"{c_result}\", \"{c_types}\");",
 	cPositive = "{value}ULL",
 	cNegative = "(-{value}LL - 1)",
