@@ -1,6 +1,8 @@
 //! WeightedCache: index-based LRU cache with a maximum weight budget and zero ARC cycles.
 
+import Library.Core.Collections.Deque;
 import Library.Core.Error;
+import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Vector;
 
@@ -32,6 +34,8 @@ public class WeightedCache<K : IEquatable, V> {
 	Map<K, i64> keyToSlot;
 	Vector<CacheEntry<K, V>?> entries;
 	Vector<i64> freeSlots;
+	/// Entries that a `put` evicted and that nobody has heard of yet. Empty, with its room kept, between calls.
+	Deque<CacheEntry<K, V>> evicted;
 	Function<void(K, V)>? onEvictCallback = null;
 
 	/// Creates a cache allowing entries whose combined weight does not exceed `maxWeight`,
@@ -44,6 +48,7 @@ public class WeightedCache<K : IEquatable, V> {
 		self.keyToSlot = Map<K, i64>();
 		self.entries = Vector<CacheEntry<K, V>?>();
 		self.freeSlots = Vector<i64>();
+		self.evicted = Deque<CacheEntry<K, V>>();
 		self.onEvictCallback = onEvict;
 	}
 
@@ -104,13 +109,13 @@ public class WeightedCache<K : IEquatable, V> {
 		return self.get(key);
 	}
 
-	/// Inserts or updates `key` with `value` and `weight`, evicting LRU entries as needed.
+	/// Inserts or updates `key` with `value` and `weight`, evicting LRU entries as needed. Every evicted entry gets its
+	/// `onEvict` call, and the first error that one throws comes out of `put` after the last call.
 	/// Returns `true` if retained, or `false` if `weight` alone exceeds `maxWeight`.
 	public bool put(K key, V value, i64 weight = 1) {
 		if (weight < 0) {
 			throw InvalidArgumentError("entry weight must be non-negative");
 		}
-		Function<void(K, V)>? cb = self.onEvictCallback;
 		i64? existing = self.keyToSlot[key];
 		if (existing != null) {
 			i64 slot = existing;
@@ -125,23 +130,23 @@ public class WeightedCache<K : IEquatable, V> {
 			self.usedWeight -= entry.weight;
 			entry.weight = 0;
 			self.moveToFront(slot);
-			var (first, extra) = self.evictUntilFits(weight, slot);
+			self.evictUntilFits(weight, slot);
 			entry.weight = weight;
 			self.usedWeight += weight;
 			entry.value = value;
-			self.notifyEvicted(cb, first, extra);
+			self.endEvicted();
 			return true;
 		}
 		if (weight > self.budget) {
 			return false;
 		}
-		var (first, extra) = self.evictUntilFits(weight, -1);
+		self.evictUntilFits(weight, -1);
 		i64 slot = self.allocSlot(key, value, weight);
 		self.keyToSlot[key] = slot;
 		self.linkFront(slot);
 		self.usedWeight += weight;
 		self.liveCount += 1;
-		self.notifyEvicted(cb, first, extra);
+		self.endEvicted();
 		return true;
 	}
 
@@ -250,38 +255,36 @@ public class WeightedCache<K : IEquatable, V> {
 		return e;
 	}
 
-	/// Makes room for `needed` and returns the evicted entries, so that none ends before the caller is done.
-	private (CacheEntry<K, V>?, Vector<CacheEntry<K, V>>?) evictUntilFits(i64 needed, i64 protectSlot) {
-		CacheEntry<K, V>? first = null;
-		Vector<CacheEntry<K, V>>? extra = null;
-		while (needed > self.budget - self.usedWeight && self.tail >= 0) {
-			if (self.tail == protectSlot) {
+	/// Makes room for `needed`. What it evicts stays in `evicted`, so that nothing ends before the caller is done.
+	private void evictUntilFits(i64 needed, i64 protectSlot) {
+		while (needed > self.budget - self.usedWeight && self.tail >= 0 && self.tail != protectSlot) {
+			CacheEntry<K, V>? entry = self.removeSlot(self.tail);
+			self.evictionCount += 1;
+			if (entry != null) {
+				self.evicted.pushBack(entry);
+			}
+		}
+	}
+
+	/// Tells `onEvict` of each evicted entry and lets the entry end. A call that uses the cache can evict more.
+	private void endEvicted() {
+		IError? first = null;
+		while (true) {
+			CacheEntry<K, V>? entry = self.evicted.popFront();
+			if (entry == null) {
 				break;
 			}
-			CacheEntry<K, V>? evicted = self.removeSlot(self.tail);
-			self.evictionCount += 1;
-			if (evicted != null) {
-				if (first == null) {
-					first = evicted;
-				} else {
-					Vector<CacheEntry<K, V>> list = extra || Vector<CacheEntry<K, V>>();
-					list.push(evicted);
-					extra = list;
+			Function<void(K, V)>? callback = self.onEvictCallback;
+			if (callback != null) {
+				try {
+					callback(entry.key, entry.value);
+				} catch (IError error) {
+					first = first || error;
 				}
 			}
 		}
-		return (first, extra);
-	}
-
-	private void notifyEvicted(Function<void(K, V)>? cb, CacheEntry<K, V>? first, Vector<CacheEntry<K, V>>? extra) {
-		if (cb == null || first == null) {
-			return;
-		}
-		cb(first.key, first.value);
-		if (extra != null) {
-			for item in extra {
-				cb(item.key, item.value);
-			}
+		if (first != null) {
+			throw first;
 		}
 	}
 }
