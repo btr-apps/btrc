@@ -1,0 +1,156 @@
+//! DescriptionCheck: the rules for what textures, samplers, swapchains and render passes are made from, once for every
+//! backend. The device checks a description before a backend sees it, and an encoder when a pass begins.
+
+import Library.GPU.Device;
+import Library.GPU.Features;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+
+const i32 MAX_SAMPLER_ANISOTROPY = 16;
+
+void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures features) {
+	if (desc.width <= 0 || desc.height <= 0 || desc.depthOrArrayLayers <= 0 || desc.mipLevels <= 0) {
+		throw InvalidArgumentError("the sides, layers and mip levels of a texture must be positive");
+	}
+	if (!isValidSampleCount(desc.sampleCount)) {
+		throw InvalidArgumentError(f"a texture has 1, 2, 4 or 8 samples, and not {desc.sampleCount}");
+	}
+	if (desc.usage == 0 || (desc.usage & ~ALL_TEXTURE_USAGES) != 0) {
+		throw InvalidArgumentError("a texture needs a usage of TEXTURE_USAGE_ flags");
+	}
+	requireDimension(desc);
+	if (isSrgbFormat(desc.format) && (desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+		throw InvalidArgumentError("a shader can't store in an sRGB format: leave out TEXTURE_USAGE_STORAGE");
+	}
+	if (desc.sampleCount > 1) {
+		requireSamples(desc, features);
+	}
+	bool is3d = desc.dimension == GpuTextureDimension.D3;
+	i32 side = is3d ? limits.maxTextureDimension3D : limits.maxTextureDimension2D;
+	if (desc.width > side || desc.height > side) {
+		throw InvalidArgumentError(f"the texture is {desc.width}x{desc.height}, and the device allows {side} on a side");
+	}
+	i32 deepest = is3d ? side : limits.maxTextureArrayLayers;
+	if (desc.depthOrArrayLayers > deepest) {
+		throw InvalidArgumentError(f"the texture has {desc.depthOrArrayLayers} layers, and the device allows {deepest}");
+	}
+	i32 mostLevels = GpuTexture.calculateMipLevels(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1);
+	if (desc.mipLevels > mostLevels) {
+		throw InvalidArgumentError(f"the texture has {desc.mipLevels} mip levels, and its size allows {mostLevels}");
+	}
+}
+
+/// What each kind of texture can have.
+void requireDimension(GpuTextureDesc desc) {
+	switch (desc.dimension) {
+		case GpuTextureDimension.D1:
+			if (desc.height != 1 || desc.depthOrArrayLayers != 1 || desc.mipLevels != 1) {
+				throw InvalidArgumentError("a D1 texture has a height of 1, one layer and one mip level");
+			}
+			if (isDepth(desc.format) || (desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+				throw InvalidArgumentError("a D1 texture can't be drawn to, and has no depth format");
+			}
+		case GpuTextureDimension.D2:
+			if (desc.depthOrArrayLayers != 1) {
+				throw InvalidArgumentError("a D2 texture has one layer: use D2Array for more");
+			}
+		case GpuTextureDimension.D2Array:
+			return;
+		case GpuTextureDimension.D3:
+			if (isDepth(desc.format)) {
+				throw InvalidArgumentError("a D3 texture has no depth format");
+			}
+		case GpuTextureDimension.Cube:
+			if (desc.width != desc.height || desc.depthOrArrayLayers != 6) {
+				throw InvalidArgumentError("a cube has 6 layers, and is as wide as it's high");
+			}
+	}
+}
+
+/// The rules for a texture with several samples.
+void requireSamples(GpuTextureDesc desc, GpuFeatures features) {
+	if (desc.mipLevels != 1) {
+		throw InvalidArgumentError("a texture with several samples has one mip level");
+	}
+	if (desc.dimension != GpuTextureDimension.D2 && desc.dimension != GpuTextureDimension.D2Array) {
+		throw InvalidArgumentError("a texture with several samples has to be D2 or D2Array");
+	}
+	if ((desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) == 0) {
+		throw InvalidArgumentError("a texture with several samples needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
+	}
+	if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+		throw InvalidArgumentError("a shader can't store in a texture with several samples: leave out TEXTURE_USAGE_STORAGE");
+	}
+	if (desc.dimension != GpuTextureDimension.D2 && (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0 && !features.sampledMultisampledArrays) {
+		throw InvalidArgumentError("this device can't sample a texture with several samples and layers");
+	}
+}
+
+void requireSamplerDesc(SamplerDesc desc) {
+	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
+		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");
+	}
+	if (!Math.isFinite(f64(desc.lodMinClamp)) || !Math.isFinite(f64(desc.lodMaxClamp)) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
+		throw InvalidArgumentError("a sampler goes from the mip level lodMinClamp, at least 0, to lodMaxClamp, at least as much");
+	}
+	if (desc.maxAnisotropy > 1 && (desc.minFilter != GpuFilterMode.Linear || desc.magFilter != GpuFilterMode.Linear || desc.mipFilter != GpuFilterMode.Linear)) {
+		throw InvalidArgumentError("a maxAnisotropy above 1 needs linear filters");
+	}
+}
+
+void requireSwapchainDesc(SwapchainDesc desc, GpuLimits limits) {
+	requireSwapchainSize(desc.width, desc.height, limits.maxTextureDimension2D);
+	if (!canPresent(desc.format)) {
+		throw InvalidArgumentError(f"no display shows {webgpuFormatName(desc.format)}: use BGRA8, RGBA8, RGB10A2 or RGBA16Float");
+	}
+	if (desc.bufferCount < 2 || desc.bufferCount > 3) {
+		throw InvalidArgumentError(f"a swapchain has 2 or 3 images, and not {desc.bufferCount}");
+	}
+	if (desc.refreshRateHz != 0.0) {
+		requireRefreshRate(desc.refreshRateHz);
+	}
+}
+
+/// `side` is the most that the device allows.
+void requireSwapchainSize(i32 width, i32 height, i32 side) {
+	if (width <= 0 || height <= 0 || width > side || height > side) {
+		throw InvalidArgumentError(f"a swapchain can't be {width}x{height}: the device allows 1 to {side} on a side");
+	}
+}
+
+/// What can be said about a pass without its textures. The rest is checked when the commands are submitted.
+void requireRenderPassDesc(RenderPassDesc desc) {
+	DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
+	if (desc.colorAttachments.length > i64(MAX_COLOR_ATTACHMENTS) || (desc.colorAttachments.isEmpty && depth == null)) {
+		throw InvalidArgumentError(f"a render pass needs a depth attachment or up to {MAX_COLOR_ATTACHMENTS} color attachments");
+	}
+	for color in desc.colorAttachments {
+		if (color.textureId.isNone) {
+			throw InvalidArgumentError("a color attachment needs a texture");
+		}
+		requireClearColor(color.clearR, color.clearG, color.clearB, color.clearA);
+	}
+	if (depth != null) {
+		if (depth.textureId.isNone) {
+			throw InvalidArgumentError("a depth attachment needs a texture");
+		}
+		requireClearDepth(depth.clearDepth);
+	}
+}
+
+void requireClearColor(f32 r, f32 g, f32 b, f32 a) {
+	if (!Math.isFinite(f64(r)) || !Math.isFinite(f64(g)) || !Math.isFinite(f64(b)) || !Math.isFinite(f64(a))) {
+		throw InvalidArgumentError("the components of a clear color must be finite");
+	}
+}
+
+void requireClearDepth(f32 depth) {
+	// A depth that is no number fails both comparisons.
+	if (!(depth >= 0.0 && depth <= 1.0)) {
+		throw InvalidArgumentError("clearDepth must be from 0 to 1");
+	}
+}

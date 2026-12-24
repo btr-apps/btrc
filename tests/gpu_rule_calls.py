@@ -6,7 +6,7 @@ from __future__ import annotations
 CALLS_SRC = """
 void makeTexture(GpuDevice dev, GpuFormat format, u32 usage, GpuTextureDimension dimension, i32 layers = 1, i32 samples = 1) {
 	i32 height = dimension == GpuTextureDimension.D1 ? 1 : 16;
-	dev.createTextureWithDesc(GpuTextureDesc(16, height, format, usage, dimension, 1, layers, samples)).close();
+	dev.createTextureWithDesc(GpuTextureDesc(16, height, format, usage, dimension, depthOrArrayLayers = layers, sampleCount = samples)).close();
 }
 
 void wrongDescriptions(GpuDevice dev) {
@@ -20,18 +20,15 @@ void wrongDescriptions(GpuDevice dev) {
 	wrong("buffer without a usage", () => dev.createBuffer(16, 0).close());
 	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 256 | BUFFER_USAGE_COPY_SRC).close());
 	wrong("anisotropy between nearest texels", () => dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4).close());
-	wrong("stencil test without a stencil", () => {
-		DepthStencilState made = DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true, StencilFaceState());
-	});
 	wrong("depth cleared to 2", () => {
 		GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
-			emptyPass(dev, RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, GpuLoadOp.Clear, GpuStoreOp.Store, 2.0)));
+			emptyPass(dev, RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, clearDepth = 2.0)));
 		} finally { depth.close(); }
 	});
 }
 
 void pipelineWith(GpuDevice dev, Kernels k, Vector<VertexBufferLayoutDesc> layouts, Vector<VertexAttributeDesc> attributes, Vector<ColorTargetState> targets, GpuTopology topology = GpuTopology.TriangleList, DepthStencilState? depth = null) {
-	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("wrong", k.pulled, k.shaded, layouts, attributes, targets, depth, topology)).close();
+	dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, colorTargets = targets, depthStencil = depth, vertexLayouts = layouts, vertexAttributes = attributes, topology = topology, label = "wrong")).close();
 }
 
 /// The vertex buffers and attributes that `pulled` reads.
@@ -44,7 +41,7 @@ Vector<VertexAttributeDesc> pulledAttributes(VertexFormat corner = VertexFormat.
 }
 
 void wrongPipelines(GpuDevice dev, Kernels k) {
-	Vector<ColorTargetState> plain = [ColorTargetState(GpuFormat.RGBA8Unorm)];
+	Vector<ColorTargetState> plain = [ColorTargetState()];
 	wrong("stride of 6", () => pipelineWith(dev, k, [VertexBufferLayoutDesc(0, 6)], [], plain));
 	wrong("stride of 4096", () => pipelineWith(dev, k, [VertexBufferLayoutDesc(0, 4096)], [], plain));
 	wrong("attribute at byte 2", () => pipelineWith(dev, k, pulledLayouts(), [VertexAttributeDesc(0, 0, 2, VertexFormat.Float)], plain));
@@ -63,16 +60,17 @@ void wrongPipelines(GpuDevice dev, Kernels k) {
 	wrong("integers for a float attribute", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(VertexFormat.Float2, VertexFormat.Uint), plain));
 	wrong("floats for an integer target", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(GpuFormat.R32Uint)]));
 	wrong("target without an output", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(), ColorTargetState()]));
-	ColorTargetState unwritten = ColorTargetState(GpuFormat.RGBA8Unorm, false, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, GpuBlendFactor.One, GpuBlendFactor.Zero, GpuBlendOp.Add, COLOR_WRITE_NONE);
+	ColorTargetState unwritten = ColorTargetState(writeMask = COLOR_WRITE_NONE);
 	wrong("target that isn't written", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), [ColorTargetState(), unwritten]));
-	wrong("depth bias on lines", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), plain, GpuTopology.LineList, DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true, null, null, 255, 255, 4.0)));
+	wrong("depth bias on lines", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), plain, GpuTopology.LineList, DepthStencilState(GpuFormat.D32Float, depthWrite = true, depthBias = DepthBias(4.0))));
+	wrong("stencil test without a stencil", () => pipelineWith(dev, k, pulledLayouts(), pulledAttributes(), plain, GpuTopology.TriangleList, DepthStencilState(GpuFormat.D32Float, depthWrite = true, stencilFront = StencilFaceState())));
 }
 
 /// A vertex buffer with a stride of 0: every instance has the shade of the first.
 void strideOfNothing(Canvas c, Kernels k) {
-	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-		"still", k.pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0, VertexStepMode.PerInstance)],
-		pulledAttributes(), [ColorTargetState()]
+	GpuRenderPipeline pipe = c.dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0, VertexStepMode.PerInstance)],
+		vertexAttributes = pulledAttributes(),
+		label = "still"
 	)); try {
 		drawWith(c, pipe, (GpuCommandEncoder enc) => {
 			c.bind(enc);
@@ -94,7 +92,7 @@ void drawStarts(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
 }
 
 void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
-	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("starts", numbered, shaded, [], [], [ColorTargetState()])); try {
+	GpuRenderPipeline pipe = c.dev.createRenderPipeline(RenderPipelineDesc(numbered, shaded, label = "starts")); try {
 	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
 		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
 		for (i64 i = 0; i < 6; i += 1) {
@@ -106,7 +104,7 @@ void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
 }
 
 ColorAttachmentDesc cleared(GpuTexture to, f32 shade) {
-	return ColorAttachmentDesc(to.id, GpuLoadOp.Clear, GpuStoreOp.Store, shade);
+	return ColorAttachmentDesc(to.id, clearR = shade);
 }
 
 /// Two passes from one list, which is empty before they are submitted, and a command buffer whose encoder goes on.
@@ -155,7 +153,7 @@ void wrongRasterState(Canvas c, GpuRenderPipeline pipe) {
 }
 
 GpuRenderPipeline mixedPipeline(GpuDevice dev, ShaderModule vertex, ShaderModule mixed) {
-	return dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("mixed", vertex, mixed, [], [], [ColorTargetState()]));
+	return dev.createRenderPipeline(RenderPipelineDesc(vertex, mixed, label = "mixed"));
 }
 
 /// A block of two colors, which the shader adds: `second` has 16 bytes, or all 32.
@@ -207,7 +205,7 @@ void columns(Canvas c, GpuRenderPipeline pipe, GpuBuffer left, GpuBuffer right, 
 }
 
 void ownBuffers(Canvas c, Kernels k) {
-	GpuRenderPipeline own = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("own", k.placed, k.tinted, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+	GpuRenderPipeline own = c.dev.createRenderPipeline(RenderPipelineDesc(k.placed, k.tinted, label = "own")); try {
 	GpuRenderPipeline mixed = mixedPipeline(c.dev, k.placed, k.mixed); try {
 	GpuBuffer left = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
 	GpuBuffer right = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
@@ -263,10 +261,10 @@ void paintFrom(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, GpuTextur
 /// Textures that aren't what the shader takes them for: one of 2D, with one sample, of floats.
 void wrongTextureShapes(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, GpuTexture otherFormat) {
 	wrong("plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
-	wrong("layers for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, 1, 2)));
-	wrong("3D for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2)));
+	wrong("layers for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, depthOrArrayLayers = 2)));
+	wrong("3D for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, depthOrArrayLayers = 2)));
 	wrong("integers for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.R32Uint, TEXTURE_USAGE_SAMPLED)));
-	wrong("samples for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)));
+	wrong("samples for a plain texture", () => paintFrom(dev, paint, to, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)));
 	wrong("storage of another format", () => paintFrom(dev, paint, otherFormat, GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
 }
 
@@ -301,9 +299,8 @@ void promisedFeatures(GpuDevice dev, Kernels k) {
 		} finally { tex.close(); }
 	});
 	promised("sampled layers of several samples", can.sampledMultisampledArrays, () => makeTexture(dev, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, 2, 4));
-	promised("specialization constants", can.specializationConstants, () => dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-		"special", k.pulled, k.shaded, pulledLayouts(), pulledAttributes(), [ColorTargetState()], null, GpuTopology.TriangleList, GpuCullMode.None,
-		FrontFaceWinding.CounterClockwise, 1, 0, [ShaderSpecConstant.fromBool(7, true)]
+	promised("specialization constants", can.specializationConstants, () => dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, vertexLayouts = pulledLayouts(), vertexAttributes = pulledAttributes(), specializationConstants = [ShaderSpecConstant.fromBool(7, true)],
+		label = "special"
 	)).close());
 	promised("largest step rate", can.maxStepRate == LARGEST, () => pulledPipeline(dev, k, GpuTopology.TriangleList, LARGEST).close());
 	Console.print("every promise was compared");

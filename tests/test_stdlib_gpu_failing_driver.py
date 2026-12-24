@@ -203,12 +203,12 @@ void refuse(Function<void()> run) {
 /// A pipeline with three targets of 16 bytes.
 void pipeline(GpuDevice dev, Kernels k) {
 	ColorTargetState wide = ColorTargetState(GpuFormat.RGBA32Float);
-	dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("older", k.placed, k.shaded, null, null, [wide, wide, wide])).close();
+	dev.createRenderPipeline(RenderPipelineDesc(k.placed, k.shaded, colorTargets = [wide, wide, wide], label = "older")).close();
 }
 
 void older(GpuDevice dev) {
 	SHOWN
-	refuse(() => dev.createTextureWithDesc(GpuTextureDesc(8, 8, GpuFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)).close());
+	refuse(() => dev.createTextureWithDesc(GpuTextureDesc(8, 8, GpuFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)).close());
 	refuse(() => pipeline(dev, kernels()));
 	Console.print(f"shaders write when drawing: {dev.features.vertexStorageWrites}, {dev.features.pixelStorageWrites}");
 }
@@ -233,11 +233,10 @@ OLDER_REFUSALS = [
 ONE_VALUE_SRC = """
 void oneValue(string name, GpuDevice dev, Kernels k) {
 	Canvas c = Canvas(dev); try {
-	GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-		"one value", k.pulled, k.shaded,
-		[VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 0, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0)],
-		[attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 8, VertexFormat.Float), VertexAttributeDesc(2, 2, 4, VertexFormat.Float)],
-		[ColorTargetState(GpuFormat.RGBA8Unorm)]
+	GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded,
+		vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 0, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0)],
+		vertexAttributes = [attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 8, VertexFormat.Float), VertexAttributeDesc(2, 2, 4, VertexFormat.Float)],
+		label = "one value"
 	)); try {
 		GpuCommandEncoder enc = c.begin();
 		enc.setRenderPipeline(pipe.id);
@@ -275,7 +274,7 @@ ShaderModule own(string name, GpuShaderStage stage) {{
 }}
 
 GpuRenderPipeline drawing(GpuDevice dev, string pixel) {{
-	return dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(pixel, own("column", GpuShaderStage.Vertex), own(pixel, GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
+	return dev.createRenderPipeline(RenderPipelineDesc(own("column", GpuShaderStage.Vertex), own(pixel, GpuShaderStage.Pixel), label = pixel));
 }}
 
 MemoryRange<u8> shade(f32 digit) {{
@@ -416,12 +415,12 @@ Vector<(string, GpuTextureDesc)> textures() {
 		("short uints", GpuTextureDesc(8, 8, GpuFormat.R16Uint, TEXTURE_USAGE_SAMPLED)),
 		("depth", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN)),
 		("depth and stencil", GpuTextureDesc(8, 8, GpuFormat.D32FloatStencil8, SHOWN)),
-		("layers", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, 1, 2)),
-		("cube", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6)),
-		("volume", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2)),
-		("samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2, 1, 1, 4)),
-		("layered samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2Array, 1, 2, 4)),
-		("depth samples", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN, GpuTextureDimension.D2, 1, 1, 4))
+		("layers", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, depthOrArrayLayers = 2)),
+		("cube", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, depthOrArrayLayers = 6)),
+		("volume", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, depthOrArrayLayers = 2)),
+		("samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, sampleCount = 4)),
+		("layered samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2Array, depthOrArrayLayers = 2, sampleCount = 4)),
+		("depth samples", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN, sampleCount = 4))
 	];
 }
 
@@ -461,7 +460,7 @@ void pullWith(GpuDevice dev, string name, Vector<VertexAttributeDesc> attributes
 	Kernels k = kernels();
 	ShaderModule pulled = ShaderModule(ShaderFormat.Msl, ShaderReflection("pulled", GpuShaderStage.Vertex), mslSource());
 	try {
-		dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("told", pulled, k.shaded, [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4), VertexBufferLayoutDesc(2, 4)], attributes)).close();
+		dev.createRenderPipeline(RenderPipelineDesc(pulled, k.shaded, vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4), VertexBufferLayoutDesc(2, 4)], vertexAttributes = attributes, label = "told")).close();
 		Console.print(f"{name}: ok");
 	} catch (IError e) { Console.print(f"{name}: {e.message()}"); }
 }
@@ -609,7 +608,7 @@ void main() {
 	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
 	ShaderModule vert = ShaderModule(ShaderFormat.Msl, ShaderReflection("place", GpuShaderStage.Vertex), source());
 	ShaderModule frag = ShaderModule(ShaderFormat.Msl, ShaderReflection("shade", GpuShaderStage.Pixel), source());
-	GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("draws", vert, frag, [VertexBufferLayoutDesc(0, 8)], [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2)], [ColorTargetState(GpuFormat.BGRA8Unorm)])); try {
+	GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], vertexLayouts = [VertexBufferLayoutDesc(0, 8)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2)], label = "draws")); try {
 	GpuBuffer corners = dev.createBuffer(32, BUFFER_USAGE_VERTEX); try {
 	GpuBuffer order = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
 	GpuBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {

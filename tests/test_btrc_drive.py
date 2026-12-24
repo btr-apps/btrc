@@ -822,7 +822,7 @@ i32 main(Vector<string> args) {
 			bool prev = st.accentOn;
 			bool next = args.flag("active", !prev);
 			applyAccent(next);
-			ses.commands.record(() => { applyAccent(prev); }, () => { applyAccent(next); });
+			args.commands.record(() => { applyAccent(prev); }, () => { applyAccent(next); });
 			return JSONValue.Object({"active": JSONValue.Bool(next), "clicks": JSONValue.Int(st.clicks)});
 		});
 

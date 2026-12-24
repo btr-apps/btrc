@@ -83,7 +83,7 @@ bool draws(GpuDevice device, ShaderCalls shaders) {
 			f32x4 red = f32x4(1.0, 0.0, 0.0, 1.0);
 			f32x4 green = f32x4(0.0, 1.0, 0.0, 1.0);
 			GpuCall place = Gpu.call(corner, corners.argument(), f32x4(0.0));
-			GpuRenderPipeline pipeline = device.createRenderPipelineFromDesc(RenderPipelineDesc.create("typed", shaders.module(place), shaders.module(Gpu.call(shade, red, 1.0)), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)]));
+			GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(Gpu.call(shade, red, 1.0)), label = "typed"));
 			try {
 				GpuCommandEncoder encoder = device.createCommandEncoder();
 				encoder.beginRenderPass(color.id);
