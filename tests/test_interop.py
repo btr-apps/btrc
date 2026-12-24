@@ -58,7 +58,7 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
     for rel, text in files.items():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text("#pragma once\n" + text if p.suffix == ".h" else text)  # like real headers, they are included more than once
 
 
 LINUX_STUB_HEADERS = {
@@ -90,7 +90,7 @@ LINUX_STUB_HEADERS = {
         "int open(const char *path, int oflag, ...);\n"
     ),
     "usr/include/sys/stat.h": (
-        "#include <stdint.h>\n#include <time.h>\n"
+        "#include <stdint.h>\n#include <time.h>\n#include <unistd.h>\n"
         "#define S_IFMT 61440\n#define S_IFDIR 16384\n#define S_IFREG 32768\n#define S_IFLNK 40960\n"
         "struct stat { int64_t st_size; uint32_t st_mode; uint32_t st_uid; uint32_t st_gid; uint64_t st_nlink; uint64_t st_dev; uint64_t st_ino; "
         "struct timespec st_mtim; };\n"
