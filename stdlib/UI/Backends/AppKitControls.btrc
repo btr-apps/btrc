@@ -5,6 +5,7 @@ import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
@@ -373,6 +374,10 @@ void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView 
 				NSPopUpButton_selectItemAtIndex(v, 0);
 			}
 		}
+	}
+	if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		NSAccessibility_setAccessibilityLabel(v, spoken.isEmpty ? null : makeAppKitString(spoken));
 	}
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);

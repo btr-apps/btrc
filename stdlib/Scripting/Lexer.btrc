@@ -1,8 +1,12 @@
-//! Lexer: source-location-tracking tokenizer driven by generated `TokenTable`.
+//! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
 import Library.Scripting.Error;
+import Library.Scripting.Limits;
 import Library.Scripting.TokenTable;
+
+/// How many bytes the lexer reads between two counts of its work.
+const i64 LEXER_COUNTED_BYTES = 4096;
 
 /// One lexical token with source coordinates.
 struct ScriptToken {
@@ -30,14 +34,19 @@ class ScriptLexer {
 	i64 line = 1;
 	i64 col = 1;
 
+	i64 nextCount = LEXER_COUNTED_BYTES;
+	/// What counts the work, if anything does.
+	ScriptUsage? usage;
+
 	/// Creates a lexer over `source`.
-	ScriptLexer(string source) {
+	ScriptLexer(string source, ScriptUsage? usage) {
 		self.source = source;
+		self.usage = usage;
 	}
 
 	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
-	static Vector<ScriptToken> tokenize(string source) {
-		ScriptLexer lexer = ScriptLexer(source);
+	static Vector<ScriptToken> tokenize(string source, ScriptUsage? usage) {
+		ScriptLexer lexer = ScriptLexer(source, usage);
 		return lexer.scanAll();
 	}
 
@@ -54,6 +63,13 @@ class ScriptLexer {
 	private u8 advance() {
 		u8 ch = self.source.byteAt(self.pos);
 		self.pos += 1;
+		if (self.pos == self.nextCount) {
+			self.nextCount += LEXER_COUNTED_BYTES;
+			ScriptUsage? usage = self.usage;
+			if (usage != null) {
+				usage.workOnText(LEXER_COUNTED_BYTES);
+			}
+		}
 		if (ch == '\n') {
 			self.line += 1;
 			self.col = 1;

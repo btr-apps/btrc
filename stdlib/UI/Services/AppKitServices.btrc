@@ -86,7 +86,7 @@ NSPasteboard resolvePasteboard(string? boardName) {
 	return pb;
 }
 
-string? appkitClipboardReadText(string? boardName) {
+string? platformClipboardReadText(string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	SvcObj? val = NSPasteboard_stringForType(pb, makeSvcString("public.utf8-plain-text"));
 	if (val == null) {
@@ -95,13 +95,13 @@ string? appkitClipboardReadText(string? boardName) {
 	return svcToString(val);
 }
 
-bool appkitClipboardWriteText(string text, string? boardName) {
+bool platformClipboardWriteText(string text, string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	NSPasteboard_clearContents(pb);
 	return NSPasteboard_setString_forType(pb, makeSvcString(text), makeSvcString("public.utf8-plain-text"));
 }
 
-void appkitClipboardClear(string? boardName) {
+void platformClipboardClear(string? boardName) {
 	NSPasteboard pb = resolvePasteboard(boardName);
 	NSPasteboard_clearContents(pb);
 }
@@ -152,90 +152,34 @@ class MenuTargetNode {
 	}
 }
 
-/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuTarget`.
-class AppKitMenuPeer {
-	SvcObj menuObj;
+/// Where an item with an id is in its menu.
+struct MenuPlace {
+	i64 index;
+	bool enabled;
+}
+
+/// The native items for a menu. They are made before the menu shows them, and those that no menu shows any more, or
+/// never did, do nothing when they are chosen.
+class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
+	Vector<SvcObj> objs;
+	Map<string, MenuPlace> places;
 	MenuTargetNode? targets = null;
-	Map<string, i64> itemIndices;
-	Map<string, bool> itemEnabled;
-	Vector<SvcObj> itemObjs;
-	ObjcSel actionSel;
-	bool closedFlag = false;
 
-	AppKitMenuPeer(string title, Function<void(string)> onInvoke) {
-		bootstrapAppKitApplication();
-		ObjcClass? cls = objc_lookUpClass("NSMenu");
-		if (cls == null) {
-			throw PlatformError("objc_lookUpClass(NSMenu)", -1);
-		}
-		SvcObj? raw = class_createInstance(cls, 0);
-		if (raw == null) {
-			throw PlatformError("class_createInstance(NSMenu)", -1);
-		}
-		SvcObj? created = NSMenu_initWithTitle(raw, makeSvcString(title));
-		if (created == null) {
-			throw PlatformError("NSMenu.initWithTitle:", -1);
-		}
-		NSMenu_setAutoenablesItems(created, false);
-		self.menuObj = created;
+	PlatformMenuItems(Function<void(string)>? onInvoke) {
 		self.invokeCb = onInvoke;
-		self.itemIndices = Map<string, i64>();
-		self.itemEnabled = Map<string, bool>();
-		self.itemObjs = Vector<SvcObj>();
-		self.actionSel = sel_registerName("onMenuAction:");
+		self.objs = Vector<SvcObj>();
+		self.places = Map<string, MenuPlace>();
 	}
 
-	@inline @realtime bool isNative { get => true; }
-
-	i64 nativeItemCount { get => self.closedFlag ? 0 : NSMenu_numberOfItems(self.menuObj); }
-
-	string title { get => self.closedFlag ? "" : svcToString(NSMenu_title(self.menuObj)); }
-
-	@inline @realtime SvcObj nativeMenuObject { get => self.menuObj; }
-
-	void clearItems() {
-		if (self.closedFlag) {
-			return;
-		}
-		for item in self.itemObjs {
-			NSMenuItem_setTarget(item, null);
-			NSMenuItem_setAction(item, null);
-		}
-		NSMenu_removeAllItems(self.menuObj);
-		self.itemObjs.clear();
-		self.itemIndices.clear();
-		self.itemEnabled.clear();
-		MenuTargetNode? t = self.targets;
-		self.targets = null;
-		if (t != null) {
-			t.closeAll();
-		}
-	}
-
-	void appendSeparator() {
-		if (self.closedFlag) {
-			return;
-		}
+	void addSeparator() {
 		SvcObj? sep = createNativeMenuSeparator();
 		if (sep != null) {
-			NSMenu_addItem(self.menuObj, sep);
-			self.itemObjs.push(sep);
+			self.objs.push(sep);
 		}
 	}
 
-	bool isSeparatorAt(i64 index) {
-		if (self.closedFlag || index < 0 || index >= NSMenu_numberOfItems(self.menuObj)) {
-			return false;
-		}
-		SvcObj? item = NSMenu_itemAtIndex(self.menuObj, index);
-		return item != null && NSMenuItem_isSeparatorItem(item);
-	}
-
-	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, AppKitMenuPeer? submenu) {
-		if (self.closedFlag) {
-			return;
-		}
+	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
 		ObjcClass? cls = objc_lookUpClass("NSMenuItem");
 		if (cls == null) {
 			throw PlatformError("objc_lookUpClass(NSMenuItem)", -1);
@@ -273,35 +217,109 @@ class AppKitMenuPeer {
 				target.close();
 				throw err;
 			}
-			MenuTargetNode node = MenuTargetNode(target, self.targets);
-			self.targets = node;
+			self.targets = MenuTargetNode(target, self.targets);
 			if (bridged != null) {
 				NSMenuItem_setTarget(item, bridged);
-				NSMenuItem_setAction(item, self.actionSel);
+				NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
+			}
+			if (!id.isEmpty) {
+				self.places[id] = MenuPlace(self.objs.length, enabled);
 			}
 		}
-		i64 idx = NSMenu_numberOfItems(self.menuObj);
-		NSMenu_addItem(self.menuObj, item);
-		self.itemObjs.push(item);
-		if (submenu == null && !id.isEmpty) {
-			self.itemIndices[id] = idx;
-			self.itemEnabled[id] = enabled;
+		self.objs.push(item);
+	}
+
+	@noThrow void letGo() {
+		self.invokeCb = null;
+		try {
+			for item in self.objs {
+				NSMenuItem_setTarget(item, null);
+				NSMenuItem_setAction(item, null);
+			}
+			self.objs.clear();
+			self.places.clear();
+		} catch (IError ignored) {}
+		MenuTargetNode? t = self.targets;
+		self.targets = null;
+		if (t != null) {
+			t.closeAll();
 		}
 	}
 
-	bool triggerNativeItem(string id) {
+	~PlatformMenuItems() {
+		self.letGo();
+	}
+}
+
+/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuTarget`.
+class PlatformMenuPeer {
+	SvcObj menuObj;
+	Function<void(string)>? invokeCb;
+	PlatformMenuItems shown;
+	bool closedFlag = false;
+
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
+		bootstrapAppKitApplication();
+		ObjcClass? cls = objc_lookUpClass("NSMenu");
+		if (cls == null) {
+			throw PlatformError("objc_lookUpClass(NSMenu)", -1);
+		}
+		SvcObj? raw = class_createInstance(cls, 0);
+		if (raw == null) {
+			throw PlatformError("class_createInstance(NSMenu)", -1);
+		}
+		SvcObj? created = NSMenu_initWithTitle(raw, makeSvcString(title));
+		if (created == null) {
+			throw PlatformError("NSMenu.initWithTitle:", -1);
+		}
+		NSMenu_setAutoenablesItems(created, false);
+		self.menuObj = created;
+		self.invokeCb = onInvoke;
+		self.shown = PlatformMenuItems(null);
+	}
+
+	@inline @realtime bool isNative { get => true; }
+
+	i64 nativeItemCount { get => self.closedFlag ? 0 : NSMenu_numberOfItems(self.menuObj); }
+
+	string title { get => self.closedFlag ? "" : svcToString(NSMenu_title(self.menuObj)); }
+
+	@inline @realtime SvcObj nativeMenuObject { get => self.menuObj; }
+
+	/// Items for this menu, with none in them yet.
+	PlatformMenuItems newItems() {
+		return PlatformMenuItems(self.invokeCb);
+	}
+
+	/// Shows `items` in place of the ones that are in the menu.
+	void show(PlatformMenuItems items) {
 		if (self.closedFlag) {
+			return;
+		}
+		PlatformMenuItems old = self.shown;
+		self.shown = items;
+		NSMenu_removeAllItems(self.menuObj);
+		for item in items.objs {
+			NSMenu_addItem(self.menuObj, item);
+		}
+		old.letGo();
+	}
+
+	bool isSeparatorAt(i64 index) {
+		if (self.closedFlag || index < 0 || index >= NSMenu_numberOfItems(self.menuObj)) {
 			return false;
 		}
-		i64? idx = self.itemIndices[id];
-		if (idx != null) {
-			if (self.itemEnabled[id] != true) {
-				return false;
-			}
-			NSMenu_performActionForItemAtIndex(self.menuObj, idx);
-			return true;
+		SvcObj? item = NSMenu_itemAtIndex(self.menuObj, index);
+		return item != null && NSMenuItem_isSeparatorItem(item);
+	}
+
+	bool triggerNativeItem(string id) {
+		MenuPlace? place = self.closedFlag ? null : self.shown.places[id];
+		if (place == null || !place.enabled) {
+			return false;
 		}
-		return false;
+		NSMenu_performActionForItemAtIndex(self.menuObj, place.index);
+		return true;
 	}
 
 	void installAsMainMenu() {
@@ -318,27 +336,14 @@ class AppKitMenuPeer {
 		}
 		self.closedFlag = true;
 		self.invokeCb = null;
-		try {
-			for item in self.itemObjs {
-				NSMenuItem_setTarget(item, null);
-				NSMenuItem_setAction(item, null);
-			}
-			self.itemObjs.clear();
-			self.itemIndices.clear();
-			self.itemEnabled.clear();
-		} catch (IError ignored) {}
-		MenuTargetNode? t = self.targets;
-		self.targets = null;
-		if (t != null) {
-			t.closeAll();
-		}
+		self.shown.letGo();
 	}
 
 	@closes @noThrow void close() {
 		self.closeInternal();
 	}
 
-	~AppKitMenuPeer() {
+	~PlatformMenuPeer() {
 		self.closeInternal();
 	}
 }
@@ -376,7 +381,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	}
 }
 
-(bool, Vector<string>) appkitFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	if (!canChooseFiles && !canChooseDirectories) {
 		throw InvalidArgumentError("FilePicker open requires canChooseFiles or canChooseDirectories");
 	}
@@ -418,7 +423,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	return (!out.isEmpty, out);
 }
 
-(bool, string?) appkitFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
 	bootstrapAppKitApplication();
 	NSSavePanel? panel = NSSavePanel_savePanel();
 	if (panel == null) {
@@ -444,12 +449,12 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 }
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
-class AppKitTrayPeer {
+class PlatformTrayPeer {
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool closedFlag = false;
 
-	AppKitTrayPeer(string title, string tooltip, string symbolIcon) {
+	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
 		bootstrapAppKitApplication();
 		NSStatusBar? bar = NSStatusBar_systemStatusBar();
 		if (bar == null) {
@@ -548,7 +553,7 @@ class AppKitTrayPeer {
 		}
 	}
 
-	void setMenu(AppKitMenuPeer? menu) {
+	void setMenu(PlatformMenuPeer? menu) {
 		NSStatusItem? st = self.item;
 		if (self.closedFlag || st == null) {
 			throw StateError("TrayItem is closed");
@@ -581,7 +586,7 @@ class AppKitTrayPeer {
 		self.closeInternal();
 	}
 
-	~AppKitTrayPeer() {
+	~PlatformTrayPeer() {
 		self.closeInternal();
 	}
 }

@@ -317,20 +317,23 @@ void main() {
         ])
 
     def test_crypto_and_scripting_round1_hardening(self):
-        lines = _run(r"""import Library.Crypto.{Channel, Errors};
+        lines = _run(r"""import Library.Crypto.{Channel, Errors, Keys};
 import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM, Value};
 
 void main() {
-	// 1. SecureChannel rejects replay via second acceptPeerHeader() call.
-	MemoryRange<u8> shared = MemoryRange.allocate<u8>(32);
-	shared[0] = 0x42;
-	SecureChannel a = SecureChannel.createInitiator(shared);
+	// 1. ChannelHandshake rejects replay via a second receive() of the initiator's messages.
+	Ed25519SigningKey own = Ed25519SigningKey.generate();
+	TrustedKeys ring = TrustedKeys();
+	ring.add("own", own.publicKey());
+	ChannelHandshake hsA = ChannelHandshake.initiator(own, ring);
+	ChannelHandshake hsB = ChannelHandshake.responder(own, ring);
+	MemoryRange<u8> keyA = hsA.receive(hsB.receive(hsA.start()));
+	hsA.receive(hsB.receive(keyA));
+	SecureChannel a = hsA.finish();
 	bool chOk = false;
 	try {
-		SecureChannel b = SecureChannel.createResponder(shared);
+		SecureChannel b = hsB.finish();
 		try {
-			MemoryRange<u8> hdrA = a.outboundHeader();
-			b.acceptPeerHeader(hdrA);
 			MemoryRange<u8> f1 = a.send("pay $100".toBytes());
 			ChannelReceive r1 = b.receive(f1);
 			bool firstOk = false;
@@ -342,7 +345,7 @@ void main() {
 			}
 			bool secondRejected = false;
 			try {
-				b.acceptPeerHeader(hdrA);
+				hsB.receive(keyA);
 			} catch (StateError e) {
 				secondRejected = true;
 			}

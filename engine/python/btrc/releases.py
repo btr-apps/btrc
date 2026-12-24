@@ -5,11 +5,11 @@ that nothing stores at the end of its statement. bounds.py forgets there what it
 objects, and code_generator.py leaves out what an object that owns nothing doesn't need.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 from .flow_analysis import every, variable
 from .inference import Core
-from .loader import VALUE, Type
+from .loader import TYPE, VALUE, Type
 from .reader import Feature, Parameter
 from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_parts
 
@@ -38,10 +38,14 @@ def source(types: Types, core: Core) -> Core:
     return core
 
 
-def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
-    """Whether `field_name` on `obj_type` (or an extended ancestor) is declared `@weak`."""
-    info = next((each.fields[field_name] for each in types.chain(obj_type) if field_name in each.fields), ())
-    return len(info) > 3 and bool(info[3])
+def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
+    """The name of the field that a place is, and what its type declares of it. Nothing if it is no field of a value."""
+    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
+    field, value = named.get("Field"), named.get("value")
+    if not isinstance(field, Word) or not isinstance(value, Core):
+        return "", ()
+    name = field.text
+    return name, next((each.fields[name] for each in types.chain(value.type) if name in each.fields), ())
 
 
 def is_weak_expr(types: Types, core) -> bool:
@@ -50,13 +54,33 @@ def is_weak_expr(types: Types, core) -> bool:
         return False
     if len(core.values) == 1 and isinstance(core.values[0], Local):
         return core.values[0].weak
-    field_idx = next((i for i, p in enumerate(core.feature.parameters)
-                      if p.takes == "Field" and p.has("memberOf")), None)
-    if field_idx is None or not isinstance(core.values[field_idx], Word):
-        return False
-    recv_idx = next((i for i, p in enumerate(core.feature.parameters)
-                     if p.takes == "value" and isinstance(core.values[i], Core) and core.values[i].type), None)
-    return recv_idx is not None and is_weak_field(types, core.values[recv_idx].type, core.values[field_idx].text)
+    declared = field_of(types, core)[1]
+    return len(declared) > 3 and bool(declared[3])
+
+
+def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+    """The expression for the object that one of a node's values is `itself`, or that it is a place in, with a name for
+    it. None if that is a variable, which keeps its object until the statement ends."""
+    parameter, place = core.feature.parameters[index], core.values[index]
+    while isinstance(place, Core) and place.values is not None:
+        feature = place.feature
+        if itself and types[place.type].heap:
+            found = source(types, place).values
+            local = found[0] if len(found) == 1 else None
+            kept = isinstance(local, Local) and not (local.weak or local.boxed or local.module)
+            return None if kept else (parameter.name, place)
+        parameter, place = next((each for each in zip(feature.parameters, place.values)
+                                 if each[0].takes == "value" and feature.annotation("lvalue")), (parameter, None))
+        itself = True
+    return None
+
+
+def holder(types: Types, core: Core) -> tuple[str, Core] | None:
+    """The object that an assignment writes to, if finding the value could end it."""
+    if core.feature.setter_for is not None:
+        return owner(types, core, 0) if may_end(core.values[1:]) else None
+    return next((owner(types, core, place, False) for place, value in core.feature.assigns
+                 if value is not None and may_end(core.values[value])), None)
 
 
 def called(core: Core) -> dict:
@@ -115,25 +139,23 @@ def taken(node: Core) -> list[str]:
 
 def flows(types: Types, node: Core) -> list[tuple[str, str]]:
     """Each type whose places can have objects of another type because of a node, with that type:
-    an interface that a class is given as, and a closure for what it captures."""
+    an interface that a class is given as, and a closure for what it captures. An object that a
+    struct or an optional has in it keeps its type when that is unwrapped or passed on."""
     if not counted(types, node.type):
         return []
     feature, given = node.feature, taken(node)
     if feature.kind == VALUE and not feature.callable and not any(
             each.takes in ("Field", "Function") for each in feature.parameters):
         given = [each.type for each in node.values if isinstance(each, Core)]
-    return [(to, each) for to in objects(types, node.type) for name in given if counted(types, name)
-            for each in objects(types, name) if each != to]
+    wanted = objects(types, node.type)
+    return [(to, each) for to in wanted for name in given if counted(types, name)
+            for each in objects(types, name) if each not in wanted]
 
 
 def unset(types: Types, place: Core) -> str | None:
     """The field that a place is, if the field has no value until a constructor sets it."""
-    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
-    if not {"Field", "value"} <= named.keys():
-        return None
-    field = named["Field"].text
-    return next((field for each in types.chain(named["value"].type) if field in each.fields and each.fields[field][2]),
-                None)
+    name, declared = field_of(types, place)
+    return name if declared and declared[2] else None
 
 
 def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list[tuple[str, str]]]:
@@ -211,10 +233,40 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
                         yield made
 
 
+def runs_methods(feature: Feature) -> bool:
+    """Whether an expression has the error effect, because it runs methods that it doesn't name."""
+    return feature.kind == VALUE and feature.language.error_effect in feature.effects
+
+
+def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
+    """The methods that a node runs without naming them, each with the type that has it: those that the interface it
+    is given wants, of the value it is given and of the values in that. An object can be of a class that extends its
+    own."""
+    if not runs_methods(node.feature):
+        return []
+    wanted = next(node.resolve(each.of)[1] for each in node.feature.parameters if each.takes == TYPE)
+    todo = [value.type for value in node.values if isinstance(value, Core)]
+    found = []
+    for name in todo:
+        own = [types.used(name, method) for method in types[wanted].functions if types.subtype(name, wanted)]
+        if own or types[name].heap or types[name].abstract and types[name].reference_counted:
+            found += own or [(types[wanted], one) for each in types[wanted].functions.values() for one in each]
+        else:
+            todo += [each for each in inside(types[name]) if each not in todo]
+    return found
+
+
 def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
-    return node.feature.callable == "apply" or any(calls(parameter) and isinstance(value, dict) and "names" not in value
-                                                   for parameter, value in zip(node.feature.parameters, node.values))
+    return node.feature.callable == "apply" or runs_methods(node.feature) or any(
+        calls(parameter) and isinstance(value, dict) and "names" not in value
+        for parameter, value in zip(node.feature.parameters, node.values))
+
+
+def may_end(code: Core | list) -> bool:
+    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
+    value, where the cycle collector can start."""
+    return any(runs_functions(node) or taken(node) for node in every(code))
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:

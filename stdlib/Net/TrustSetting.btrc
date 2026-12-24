@@ -1,0 +1,62 @@
+//! TrustSetting: what macOS's settings for a certificate mean in TLS, apart from how they are read (see `SystemTrustMac`).
+
+// `SecTrustSettingsResult`. A result of 0, or one that isn't listed, is invalid.
+const i64 TRUST_SETTING_ROOT = 1;
+const i64 TRUST_SETTING_AS_ROOT = 2;
+const i64 TRUST_SETTING_UNSPECIFIED = 4;
+
+/// One entry in a certificate's trust settings: a result, and the uses that it is for.
+struct TrustSetting {
+	/// The object identifier of the policy that the entry is for: null for every policy, and empty if it couldn't be read.
+	string? policy;
+	/// Whether the entry is only for one host, application or key usage.
+	bool limited;
+	/// Null if the entry doesn't say, which stands for `TRUST_SETTING_ROOT`.
+	i64? result;
+
+	TrustSetting(string? policy, bool limited, i64? result) {
+		self.policy = policy;
+		self.limited = limited;
+		self.result = result;
+	}
+
+	/// Whether the entry may be about TLS: it is for every policy, for `kSecPolicyAppleX509Basic`, for `kSecPolicyAppleSSL`, or for one that
+	/// couldn't be read.
+	bool isForTls { get => self.policy == null || self.policy == "" || self.policy == "1.2.840.113635.100.1.2" || self.policy == "1.2.840.113635.100.1.3"; }
+}
+
+/// What the settings in one domain say about a certificate in TLS.
+enum TrustSettingVerdict { Nothing, Trust, Deny }
+
+/// Reads the settings of one domain, or null if it has none for the certificate; an empty list means "always trust".
+///
+/// An entry for one host, application or key usage denies the certificate for all of them, since a `TrustStore` doesn't know what it is asked
+/// for, but it doesn't make the certificate trusted. A result that Apple doesn't define denies too.
+TrustSettingVerdict trustVerdict(Vector<TrustSetting>? settings) {
+	if (settings == null) {
+		return TrustSettingVerdict.Nothing;
+	}
+	TrustSettingVerdict verdict = settings.isEmpty ? TrustSettingVerdict.Trust : TrustSettingVerdict.Nothing;
+	for setting in settings {
+		if (setting.isForTls) {
+			i64 result = setting.result || TRUST_SETTING_ROOT;
+			if (result == TRUST_SETTING_ROOT || result == TRUST_SETTING_AS_ROOT) {
+				if (!setting.limited) {
+					verdict = TrustSettingVerdict.Trust;
+				}
+			} else if (result != TRUST_SETTING_UNSPECIFIED) {
+				return TrustSettingVerdict.Deny;
+			}
+		}
+	}
+	return verdict;
+}
+
+/// Whether a certificate must not be trusted. As in macOS, what the user set counts before what an administrator set.
+bool isNeverTrusted(Vector<TrustSetting>? ofUser, Vector<TrustSetting>? ofAdministrator) {
+	TrustSettingVerdict verdict = trustVerdict(ofUser);
+	if (verdict == TrustSettingVerdict.Nothing) {
+		verdict = trustVerdict(ofAdministrator);
+	}
+	return verdict == TrustSettingVerdict.Deny;
+}

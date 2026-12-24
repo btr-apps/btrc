@@ -11,7 +11,7 @@
 //! Making objects can start the cycle collector, and a destructor that it runs can edit the very thing that a plan is being
 //! made from. So whoever makes plans from something that has edits calls `noteEdit` at each of them and publishes with
 //! `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.Realtime.PlanSwitch;
 //!
 //! class Scale { public f32 factor; public Scale(f32 factor) { self.factor = factor; } }

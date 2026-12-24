@@ -1,0 +1,603 @@
+//! ColorProfile: what an image's stored values mean, from an ICC profile or a file's own color tags, and ICC writing.
+//!
+//! A profile that says the same as a `ColorSpace`, to within half an 8-bit step, has that as its `colorSpace`. Of any
+//! other, `Color.convertColorSpace` applies the table, or the curves and the matrix if it has no table that can be used. A
+//! profile that btrc can't apply says why in `problem`, and keeps its bytes, so that an image can still be written with it.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Text.UTF8;
+import Library.Media.{Color, ColorTables, IccProfile, IccTable, ImageHeaders};
+
+const u32 ICC_SPACE_RGB = 0x52474220;
+const u32 ICC_SPACE_GRAY = 0x47524159;
+const u32 ICC_TYPE_XYZ = 0x58595A20;
+const u32 ICC_TYPE_CURVE = 0x63757276;
+const u32 ICC_TYPE_FORMULA = 0x70617261;
+const u32 ICC_TYPE_TEXTS = 0x6D6C7563;
+const u32 ICC_TYPE_NUMBERS = 0x73663332;
+const u32 ICC_TYPE_CODES = 0x63696370;
+const u32 ICC_TAG_RED = 0x7258595A;
+const u32 ICC_TAG_GREEN = 0x6758595A;
+const u32 ICC_TAG_BLUE = 0x6258595A;
+const u32 ICC_TAG_RED_CURVE = 0x72545243;
+const u32 ICC_TAG_GREEN_CURVE = 0x67545243;
+const u32 ICC_TAG_BLUE_CURVE = 0x62545243;
+const u32 ICC_TAG_GRAY_CURVE = 0x6B545243;
+const u32 ICC_TAG_WHITE = 0x77747074;
+const u32 ICC_TAG_ADAPTATION = 0x63686164;
+const u32 ICC_TAG_COPYRIGHT = 0x63707274;
+
+/// How far apart two curves may be, as sRGB's curve spaces them, and still be one: half an 8-bit step.
+const f64 CURVE_TOLERANCE = 0.00196;
+
+/// How many places the table of a formula gets.
+const i64 TONE_CURVE_PLACES = 4097;
+
+/// How far apart two matrices may be per entry, in XYZ of white 1, and still be one.
+const f64 MATRIX_TOLERANCE = 0.002;
+
+/// ICC's profile connection space is relative to this white, close to daylight of 5000 K.
+f32x3 iccWhite() {
+	return f32x3(0.9642, 1.0, 0.8249);
+}
+
+/// Daylight (D65), the white that the color spaces convert through.
+f32x3 daylight() {
+	return xyzOfChromaticity(0.3127, 0.3290);
+}
+
+/// The way from XYZ for the white of profiles to XYZ for daylight, as the color spaces have it.
+f32x3x3 iccToDaylight() {
+	return Color.bradfordAdapt(iccWhite(), daylight());
+}
+
+/// The XYZ of a chromaticity `(x, y)` at luminance 1.
+f32x3 xyzOfChromaticity(f64 x, f64 y) {
+	return f32x3(f32(x / y), 1.0, f32((1.0 - x - y) / y));
+}
+
+/// One channel's way from stored values to linear light: `(a x + b)^gamma + e` from `d` on and `c x + f` below it, or a table.
+class ToneCurve {
+	f64 gamma;
+	f64 a;
+	f64 b;
+	f64 c;
+	f64 d;
+	f64 e;
+	f64 f;
+	MemoryRange<u16> table;
+
+	ToneCurve(f64 gamma, f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, MemoryRange<u16> table) {
+		self.gamma = gamma;
+		self.a = a;
+		self.b = b;
+		self.c = c;
+		self.d = d;
+		self.e = e;
+		self.f = f;
+		self.table = table;
+	}
+
+	static ToneCurve formula(f64 gamma, f64 a = 1.0, f64 b = 0.0, f64 c = 0.0, f64 d = 0.0, f64 e = 0.0, f64 f = 0.0) {
+		return ToneCurve(gamma, a, b, c, d, e, f, MemoryRange.allocate<u16>(0));
+	}
+
+	/// A curve through the values of `table`, which are spaced evenly.
+	static ToneCurve through(MemoryRange<u16> table) {
+		return ToneCurve(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, table);
+	}
+
+	/// The curve of `transfer`, or `null` for one that isn't a power with a straight start.
+	static ToneCurve? of(TransferFunction transfer) {
+		switch (transfer) {
+			case TransferFunction.Linear:
+				return ToneCurve.formula(1.0);
+			case TransferFunction.SRGB:
+				return ToneCurve.formula(2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045);
+			case TransferFunction.Rec2020:
+				return ToneCurve.formula(1.0 / 0.45, 1.0 / 1.09929682680944, 0.09929682680944 / 1.09929682680944, 1.0 / 4.5, 4.5 * 0.018053968510807);
+			case TransferFunction.AdobeRGB:
+				return ToneCurve.formula(563.0 / 256.0);
+			case TransferFunction.ProPhoto:
+				return ToneCurve.formula(1.8, 1.0, 0.0, 1.0 / 16.0, 16.0 / 512.0);
+			default:
+				return null;
+		}
+	}
+
+	private static f64 readFixed(MemoryRange<u8> tag, i64 offset) {
+		return f64(CodecOps.readI32BE(tag, offset)) / 65536.0;
+	}
+
+	/// How many numbers a formula of this kind has, or 0 if there is none.
+	private static i64 numbersOf(u16 kind) {
+		return kind == 0 ? 1 : (kind < 4 ? i64(kind) + 2 : (kind == 4 ? 7 : 0));
+	}
+
+	/// Reads a `curv` or `para` tag.
+	static ToneCurve parse(MemoryRange<u8> tag) {
+		if (tag.length < 12) {
+			throw FormatError("ICC curve is truncated");
+		}
+		u32 type = CodecOps.readU32BE(tag, 0);
+		if (type == ICC_TYPE_CURVE) {
+			i64 count = i64(CodecOps.readU32BE(tag, 8));
+			if (count > (tag.length - 12) / 2) {
+				throw FormatError("ICC curve is truncated");
+			}
+			if (count == 0) {
+				return ToneCurve.formula(1.0);
+			}
+			if (count == 1) {
+				return ToneCurve.formula(f64(CodecOps.readU16BE(tag, 12)) / 256.0);
+			}
+			MemoryRange<u16> table = MemoryRange.allocate<u16>(count);
+			for (i64 i = 0; i < count; i += 1) {
+				table[i] = CodecOps.readU16BE(tag, 12 + i * 2);
+			}
+			return ToneCurve.through(table);
+		}
+		if (type != ICC_TYPE_FORMULA) {
+			throw FormatError("ICC curve has an unknown type");
+		}
+		u16 kind = CodecOps.readU16BE(tag, 8);
+		i64 count = ToneCurve.numbersOf(kind);
+		if (count == 0 || tag.length < 12 + count * 4) {
+			throw FormatError("ICC curve is truncated or has an unknown formula");
+		}
+		Vector<f64> p = Vector<f64>(7);
+		p.resize(7, 0.0);
+		for (i64 i = 0; i < count; i += 1) {
+			p[i] = ToneCurve.readFixed(tag, 12 + i * 4);
+		}
+		if (kind == 0) {
+			return ToneCurve.formula(p[0]);
+		}
+		if (kind >= 3) {
+			return ToneCurve.formula(p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
+		}
+		if (p[1] == 0.0) {
+			throw FormatError("ICC curve divides by zero");
+		}
+		return ToneCurve.formula(p[0], p[1], p[2], 0.0, -p[2] / p[1], p[3], p[3]);
+	}
+
+	/// How many bytes the `curv` or `para` tag at the start of `tag` takes, which `parse` accepted.
+	static i64 sizeOf(MemoryRange<u8> tag) {
+		if (CodecOps.readU32BE(tag, 0) == ICC_TYPE_CURVE) {
+			return 12 + i64(CodecOps.readU32BE(tag, 8)) * 2;
+		}
+		return 12 + ToneCurve.numbersOf(CodecOps.readU16BE(tag, 8)) * 4;
+	}
+
+	/// The table of this curve, or one of a formula from 0 to 1.
+	MemoryRange<u16> asTable() {
+		return self.table.length > 1 ? self.table : self.sampled(false);
+	}
+
+	/// The curve to light of one that gives a lightness from 0 to 1, which stands for 0 to 100.
+	ToneCurve fromLightness() {
+		return ToneCurve.through(self.sampled(true));
+	}
+
+	/// The values of the curve, or the light that they stand for if they are a lightness.
+	private MemoryRange<u16> sampled(bool isLightness) {
+		MemoryRange<u16> table = MemoryRange.allocate<u16>(TONE_CURVE_PLACES);
+		for (i64 i = 0; i < table.length; i += 1) {
+			f64 v = Math.clamp(self.toLinear(f64(i) / f64(table.length - 1)), 0.0, 1.0);
+			table[i] = u16(Math.round((isLightness ? IccTable.lightOfLightness(v * 100.0) : v) * 65535.0));
+		}
+		return table;
+	}
+
+	/// The linear light of a stored value. A formula goes on beyond 0 to 1, below 0 as its mirror image; a table ends there.
+	f64 toLinear(f64 v) {
+		i64 last = self.table.length - 1;
+		if (last > 0) {
+			f64 at = Math.clamp(v, 0.0, 1.0) * f64(last);
+			i64 low = Math.min(i64(Math.floor(at)), last - 1);
+			f64 share = at - f64(low);
+			return (f64(self.table[low]) * (1.0 - share) + f64(self.table[low + 1]) * share) / 65535.0;
+		}
+		f64 x = Math.absFloat(v);
+		f64 y = x >= self.d ? (Math.pow(Math.max(self.a * x + self.b, 0.0), self.gamma) + self.e) : (self.c * x + self.f);
+		return v < 0.0 ? -y : y;
+	}
+
+	/// Whether both curves give the same light, to within half an 8-bit step.
+	bool matches(ToneCurve other) {
+		for (i64 i = 0; i <= 256; i += 1) {
+			f64 v = f64(i) / 256.0;
+			if (Math.absFloat(Color.linearToSrgb(self.toLinear(v)) - Color.linearToSrgb(other.toLinear(v))) > CURVE_TOLERANCE) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// This curve as a `curv` or `para` tag.
+	MemoryRange<u8> encode() {
+		ByteBuffer out = ByteBuffer(12 + Math.max(self.table.length * 2, 28));
+		if (self.table.length > 0) {
+			out.writeU32BE(ICC_TYPE_CURVE);
+			out.writeU32BE(0);
+			out.writeU32BE(u32(self.table.length));
+			for v in self.table {
+				out.writeU16BE(v);
+			}
+			return out.toMemoryRange();
+		}
+		bool offsets = self.e != 0.0 || self.f != 0.0;
+		out.writeU32BE(ICC_TYPE_FORMULA);
+		out.writeU32BE(0);
+		out.writeU16BE(offsets ? u16(4) : u16(3));
+		out.writeU16BE(0);
+		Vector<f64> parameters = [self.gamma, self.a, self.b, self.c, self.d];
+		if (offsets) {
+			parameters.push(self.e);
+			parameters.push(self.f);
+		}
+		for p in parameters {
+			writeFixed(out, p);
+		}
+		return out.toMemoryRange();
+	}
+}
+
+/// Writes `v` as ICC's signed number of 16 whole and 16 fraction bits.
+void writeFixed(ByteBuffer out, f64 v) {
+	out.writeI32BE(i32(Math.round(v * 65536.0)));
+}
+
+/// What an image's stored values mean: a curve per channel and a matrix, or a table, or the reason that btrc can't tell.
+public class ColorProfile {
+	string nameText;
+	/// The profile's table, which gives XYZ. The matrix only goes to daylight then, and the curves aren't used.
+	IccTable? table = null;
+	/// Why the profile's table can't be used, if its matrix and curves are used instead, or `null`.
+	string? tableProblem = null;
+	ToneCurve red;
+	ToneCurve green;
+	ToneCurve blue;
+	f32x3x3 matrix;
+	MemoryRange<u8> fileBytes;
+	bool fileIsGray;
+	string? reason;
+	ColorSpace? space;
+
+	private ColorProfile(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> fileBytes, bool fileIsGray, string? reason, ColorSpace? space) {
+		self.nameText = name;
+		self.red = red;
+		self.green = green;
+		self.blue = blue;
+		self.matrix = matrix;
+		self.fileBytes = fileBytes;
+		self.fileIsGray = fileIsGray;
+		self.reason = reason;
+		self.space = space;
+	}
+
+	/// The profile's own description, such as `Display P3`.
+	public string name { get => self.nameText; }
+
+	/// Why btrc can't convert colors that have this profile, or `null` if it can.
+	public string? problem { get => self.reason; }
+
+	/// The color space that this profile describes, or `null` if it is none of them.
+	public ColorSpace? colorSpace { get => self.space; }
+
+	/// Reads an ICC profile of any version. One that can't be read or applied is returned with its `problem`.
+	public static ColorProfile fromIcc(MemoryRange<u8> bytes) {
+		try {
+			IccProfile icc = IccProfile.parse(bytes);
+			return ColorProfile.fromParsed(icc, bytes);
+		} catch (FormatError e) {
+			return ColorProfile.unusable(f"the profile can't be read: {e.message()}", "", bytes);
+		}
+	}
+
+	/// The profile of a color space, or `null` for one that no ICC curve and matrix describe (PQ, HLG, XYZ and Oklab).
+	public static ColorProfile? of(ColorSpace space) {
+		ToneCurve? curve = ToneCurve.of(colorSpaceTransfer(space));
+		if (curve == null || space == ColorSpace.XYZ_D65) {
+			return null;
+		}
+		return ColorProfile(colorSpaceName(space), curve, curve, curve, Color.matrixToXyzD65(space), MemoryRange.allocate<u8>(0), false, null, space);
+	}
+
+	/// A profile that btrc can't apply, because of `reason`.
+	static ColorProfile unusable(string reason, string name, MemoryRange<u8> bytes) {
+		ToneCurve none = ToneCurve.formula(1.0);
+		return ColorProfile(name, none, none, none, f32x3x3(1.0), bytes, false, reason, null);
+	}
+
+	/// The profile of primaries and a white point, given as `x, y` pairs in red, green, blue, white order, and one curve.
+	static ColorProfile fromChromaticities(string name, Vector<f64> xy, ToneCurve curve) {
+		for (i64 i = 1; i < 8; i += 2) {
+			if (xy[i] <= 0.0) {
+				return ColorProfile.unusable("the file's chromaticities aren't colors", name, MemoryRange.allocate<u8>(0));
+			}
+		}
+		f32x3 r = xyzOfChromaticity(xy[0], xy[1]);
+		f32x3 g = xyzOfChromaticity(xy[2], xy[3]);
+		f32x3 b = xyzOfChromaticity(xy[4], xy[5]);
+		f32x3 white = xyzOfChromaticity(xy[6], xy[7]);
+		f32 det = dot(r, cross(g, b));
+		if (Math.absFloat(f64(det)) < 1e-9) {
+			return ColorProfile.unusable("the file's chromaticities aren't three different colors", name, MemoryRange.allocate<u8>(0));
+		}
+		f32x3x3 toWhite = f32x3x3(r * (dot(white, cross(g, b)) / det), g * (dot(white, cross(b, r)) / det), b * (dot(white, cross(r, g)) / det));
+		return ColorProfile.matched(name, curve, curve, curve, Color.bradfordAdapt(white, daylight()) * toWhite, MemoryRange.allocate<u8>(0), false);
+	}
+
+	/// The profile of a pair of code points for primaries and transfer (ITU-T H.273), as PNG and ICC carry them, or `null` for others.
+	static ColorProfile? fromCodePoints(u8 primaries, u8 transfer) {
+		ColorSpace? gamut = null;
+		switch (primaries) {
+			case 1:
+				gamut = ColorSpace.SRGB;
+			case 9:
+				gamut = ColorSpace.Rec2020;
+			case 12:
+				gamut = ColorSpace.DisplayP3;
+			default:
+				return null;
+		}
+		if (gamut == null) {
+			return null;
+		}
+		ToneCurve none = ToneCurve.formula(1.0);
+		if (primaries == 9 && (transfer == 16 || transfer == 18)) {
+			ColorSpace hdr = transfer == 16 ? ColorSpace.Rec2020PQ : ColorSpace.Rec2020HLG;
+			return ColorProfile(colorSpaceName(hdr), none, none, none, Color.matrixToXyzD65(hdr), MemoryRange.allocate<u8>(0), false, null, hdr);
+		}
+		ToneCurve? curve = null;
+		switch (transfer) {
+			case 1:
+				curve = ToneCurve.of(TransferFunction.Rec2020);
+			case 4:
+				curve = ToneCurve.formula(2.2);
+			case 6:
+				curve = ToneCurve.of(TransferFunction.Rec2020);
+			case 8:
+				curve = none;
+			case 13:
+				curve = ToneCurve.of(TransferFunction.SRGB);
+			case 14:
+				curve = ToneCurve.of(TransferFunction.Rec2020);
+			case 15:
+				curve = ToneCurve.of(TransferFunction.Rec2020);
+			default:
+				return null;
+		}
+		if (curve == null) {
+			return null;
+		}
+		return ColorProfile.matched(f"primaries {primaries}, transfer {transfer}", curve, curve, curve, Color.matrixToXyzD65(gamut), MemoryRange.allocate<u8>(0), false);
+	}
+
+	private static f32x3 colorant(IccProfile icc, u32 signature) {
+		MemoryRange<u8>? tag = icc.tagBytes(signature);
+		if (tag == null || tag.length < 20 || CodecOps.readU32BE(tag, 0) != ICC_TYPE_XYZ) {
+			throw FormatError("an RGB profile has neither a matrix nor a table");
+		}
+		return f32x3(f32(f64(CodecOps.readI32BE(tag, 8)) / 65536.0), f32(f64(CodecOps.readI32BE(tag, 12)) / 65536.0), f32(f64(CodecOps.readI32BE(tag, 16)) / 65536.0));
+	}
+
+	private static ToneCurve curve(IccProfile icc, u32 signature) {
+		MemoryRange<u8>? tag = icc.tagBytes(signature);
+		if (tag == null) {
+			throw FormatError("a tone curve is missing");
+		}
+		return ToneCurve.parse(tag);
+	}
+
+	private static ColorProfile fromParsed(IccProfile icc, MemoryRange<u8> bytes) {
+		MemoryRange<u8>? codes = icc.tagBytes(ICC_TYPE_CODES);
+		if (codes != null && codes.length >= 12) {
+			ColorProfile? coded = ColorProfile.fromCodePoints(codes[8], codes[9]);
+			if (coded != null && coded.space != null) {
+				return ColorProfile(icc.description, coded.red, coded.green, coded.blue, coded.matrix, bytes, false, null, coded.space);
+			}
+		}
+		bool isGray = icc.header.colorSpace == ICC_SPACE_GRAY;
+		if (!isGray && icc.header.colorSpace != ICC_SPACE_RGB) {
+			return ColorProfile.unusable(f"the profile is for {icc.colorSpaceTag.trim()} values, not RGB or gray", icc.description, bytes);
+		}
+		bool isLab = icc.connectsThroughLab;
+		bool hasCurves = icc.findTag(isGray ? ICC_TAG_GRAY_CURVE : ICC_TAG_RED_CURVE) != null;
+		try {
+			IccTable? table = IccTable.of(icc, isGray ? 1 : 3, hasCurves);
+			if (table != null) {
+				ToneCurve none = ToneCurve.formula(1.0);
+				ColorProfile out = ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null);
+				out.table = table;
+				return out;
+			}
+		} catch (FormatError error) {
+			if (!hasCurves) {
+				throw error;
+			}
+			ColorProfile out = ColorProfile.fromCurves(icc, isGray, isLab, bytes);
+			out.tableProblem = f"the table of the profile can't be used: {error.message()}";
+			return out;
+		}
+		return ColorProfile.fromCurves(icc, isGray, isLab, bytes);
+	}
+
+	/// The profile as its curves and, unless it is for gray, its matrix say.
+	private static ColorProfile fromCurves(IccProfile icc, bool isGray, bool isLab, MemoryRange<u8> bytes) {
+		if (isGray) {
+			// A gray profile without a table only has a curve: every gray is a shade of white, which is the same with any primaries.
+			ToneCurve stated = ColorProfile.curve(icc, ICC_TAG_GRAY_CURVE);
+			ToneCurve gray = isLab ? stated.fromLightness() : stated;
+			return ColorProfile.matched(icc.description, gray, gray, gray, Color.matrixToXyzD65(ColorSpace.SRGB), bytes, true);
+		}
+		f32x3x3 toIcc = f32x3x3(ColorProfile.colorant(icc, ICC_TAG_RED), ColorProfile.colorant(icc, ICC_TAG_GREEN), ColorProfile.colorant(icc, ICC_TAG_BLUE));
+		f32x3x3 matrix = iccToDaylight() * toIcc;
+		return ColorProfile.matched(icc.description, ColorProfile.curve(icc, ICC_TAG_RED_CURVE), ColorProfile.curve(icc, ICC_TAG_GREEN_CURVE), ColorProfile.curve(icc, ICC_TAG_BLUE_CURVE), matrix, bytes, false);
+	}
+
+	@realtime private static bool closeTo(f32x3 a, f32x3 b) {
+		f32x3 d = a - b;
+		return Math.absFloat(f64(d.x)) < MATRIX_TOLERANCE && Math.absFloat(f64(d.y)) < MATRIX_TOLERANCE && Math.absFloat(f64(d.z)) < MATRIX_TOLERANCE;
+	}
+
+	/// The profile, with the color space it equals if there is one.
+	private static ColorProfile matched(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> bytes, bool isGray) {
+		Vector<ColorSpace> named = [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3, ColorSpace.Rec2020, ColorSpace.AdobeRGB, ColorSpace.ProPhotoRGB];
+		ColorSpace? found = null;
+		for candidate in named {
+			f32x3x3 other = Color.matrixToXyzD65(candidate);
+			ToneCurve? curve = ToneCurve.of(colorSpaceTransfer(candidate));
+			bool sameGamut = ColorProfile.closeTo(matrix * f32x3(1.0, 0.0, 0.0), other * f32x3(1.0, 0.0, 0.0)) && ColorProfile.closeTo(matrix * f32x3(0.0, 1.0, 0.0), other * f32x3(0.0, 1.0, 0.0)) && ColorProfile.closeTo(matrix * f32x3(0.0, 0.0, 1.0), other * f32x3(0.0, 0.0, 1.0));
+			if (sameGamut && curve != null && red.matches(curve) && green.matches(curve) && blue.matches(curve)) {
+				found = candidate;
+				break;
+			}
+		}
+		return ColorProfile(name, red, green, blue, matrix, bytes, isGray, null, found);
+	}
+
+	/// The linear light of stored values, relative to the profile's own primaries, or as XYZ if it has a table. `matrix` takes it
+	/// from there to XYZ for daylight.
+	f32x3 toLinear(f32x3 stored) {
+		IccTable? table = self.table;
+		if (table != null) {
+			return table.colorOf(stored);
+		}
+		return f32x3(f32(self.red.toLinear(f64(stored.x))), f32(self.green.toLinear(f64(stored.y))), f32(self.blue.toLinear(f64(stored.z))));
+	}
+
+	/// This profile as an ICC file for RGB or for gray images: the bytes it was read from, or a new version 4 profile.
+	public MemoryRange<u8> iccBytes(bool gray = false) {
+		if (!self.fileBytes.isEmpty && (self.fileIsGray == gray || self.reason != null)) {
+			return self.fileBytes;
+		}
+		string? reason = self.reason;
+		if (reason != null) {
+			throw InvalidArgumentError(f"can't write an ICC profile, because {reason}");
+		}
+		if (self.space == ColorSpace.Rec2020PQ || self.space == ColorSpace.Rec2020HLG) {
+			throw InvalidArgumentError(f"an ICC profile of a matrix and curves can't describe {self.nameText}");
+		}
+		if (self.table != null) {
+			throw InvalidArgumentError(f"the profile '{self.nameText}' has a table for {self.fileIsGray ? "gray" : "RGB"} images only");
+		}
+		if (gray && !(self.red.matches(self.green) && self.red.matches(self.blue))) {
+			throw InvalidArgumentError(f"the profile '{self.nameText}' has a curve for each channel, so a gray image can't have it");
+		}
+		IccWriter out = IccWriter();
+		out.add(ICC_TAG_DESC, IccWriter.text(self.nameText));
+		out.add(ICC_TAG_COPYRIGHT, IccWriter.text("CC0"));
+		out.add(ICC_TAG_WHITE, IccWriter.xyz(iccWhite()));
+		f32x3x3 toIcc = Color.bradfordAdapt(daylight(), iccWhite());
+		out.add(ICC_TAG_ADAPTATION, IccWriter.numbers(toIcc));
+		if (gray) {
+			out.add(ICC_TAG_GRAY_CURVE, self.green.encode());
+			return out.finish(ICC_SPACE_GRAY);
+		}
+		f32x3x3 matrix = toIcc * self.matrix;
+		out.add(ICC_TAG_RED, IccWriter.xyz(matrix * f32x3(1.0, 0.0, 0.0)));
+		out.add(ICC_TAG_GREEN, IccWriter.xyz(matrix * f32x3(0.0, 1.0, 0.0)));
+		out.add(ICC_TAG_BLUE, IccWriter.xyz(matrix * f32x3(0.0, 0.0, 1.0)));
+		out.add(ICC_TAG_RED_CURVE, self.red.encode());
+		out.add(ICC_TAG_GREEN_CURVE, self.green.encode());
+		out.add(ICC_TAG_BLUE_CURVE, self.blue.encode());
+		return out.finish(ICC_SPACE_RGB);
+	}
+}
+
+/// Collects tags and writes them as one ICC version 4 display profile.
+class IccWriter {
+	Vector<u32> signatures = Vector<u32>();
+	Vector<i64> offsets = Vector<i64>();
+	Vector<i64> sizes = Vector<i64>();
+	ByteBuffer data = ByteBuffer();
+
+	IccWriter() {}
+
+	/// Adds a tag. One with the same bytes as the tag before it shares them.
+	void add(u32 signature, MemoryRange<u8> content) {
+		i64 last = self.offsets.length - 1;
+		if (last >= 0 && self.sizes[last] == content.length && self.data.toMemoryRange().slice(self.offsets[last], content.length) == content) {
+			self.offsets.push(self.offsets[last]);
+		} else {
+			while (self.data.length % 4 != 0) {
+				self.data.writeU8(0);
+			}
+			self.offsets.push(self.data.length);
+			self.data.writeBytes(content);
+		}
+		self.signatures.push(signature);
+		self.sizes.push(content.length);
+	}
+
+	static MemoryRange<u8> text(string value) {
+		MemoryRange<u8> units = UTF8.encodeUTF16LE(value);
+		ByteBuffer out = ByteBuffer(28 + units.length);
+		out.writeU32BE(ICC_TYPE_TEXTS);
+		out.writeU32BE(0);
+		out.writeU32BE(1);
+		out.writeU32BE(12);
+		out.writeString("enUS");
+		out.writeU32BE(u32(units.length));
+		out.writeU32BE(28);
+		for (i64 i = 0; i + 1 < units.length; i += 2) {
+			out.writeU8(units[i + 1]);
+			out.writeU8(units[i]);
+		}
+		return out.toMemoryRange();
+	}
+
+	static MemoryRange<u8> xyz(f32x3 value) {
+		ByteBuffer out = ByteBuffer(20);
+		out.writeU32BE(ICC_TYPE_XYZ);
+		out.writeU32BE(0);
+		writeFixed(out, f64(value.x));
+		writeFixed(out, f64(value.y));
+		writeFixed(out, f64(value.z));
+		return out.toMemoryRange();
+	}
+
+	/// The nine entries of `matrix`, row by row.
+	static MemoryRange<u8> numbers(f32x3x3 matrix) {
+		f32x3 x = matrix * f32x3(1.0, 0.0, 0.0);
+		f32x3 y = matrix * f32x3(0.0, 1.0, 0.0);
+		f32x3 z = matrix * f32x3(0.0, 0.0, 1.0);
+		ByteBuffer out = ByteBuffer(44);
+		out.writeU32BE(ICC_TYPE_NUMBERS);
+		out.writeU32BE(0);
+		Vector<f32> entries = [x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z];
+		for v in entries {
+			writeFixed(out, f64(v));
+		}
+		return out.toMemoryRange();
+	}
+
+	MemoryRange<u8> finish(u32 colorSpace) {
+		while (self.data.length % 4 != 0) {
+			self.data.writeU8(0);
+		}
+		i64 start = ICC_TAG_TABLE_OFFSET + self.signatures.length * IccTagRecord.byteSize();
+		i64 total = start + self.data.length;
+		ByteBuffer out = ByteBuffer(total);
+		// Version 4.3, class 'mntr', connection space 'XYZ ', and a fixed date, so that the same profile is always the same bytes.
+		out.writeBytes(IccProfileHeader(u32(total), 0, 0x04300000, 0x6D6E7472, colorSpace, ICC_TYPE_XYZ, 2026, 1, 1, 0, 0, 0, 0x61637370).encode());
+		while (out.length < 68) {
+			out.writeU8(0);
+		}
+		writeFixed(out, f64(iccWhite().x));
+		writeFixed(out, f64(iccWhite().y));
+		writeFixed(out, f64(iccWhite().z));
+		while (out.length < ICC_HEADER_SIZE) {
+			out.writeU8(0);
+		}
+		out.writeU32BE(u32(self.signatures.length));
+		for (i64 i = 0; i < self.signatures.length; i += 1) {
+			out.writeBytes(IccTagRecord(self.signatures[i], u32(start + self.offsets[i]), u32(self.sizes[i])).encode());
+		}
+		out.writeBytes(self.data.toMemoryRange());
+		return out.toMemoryRange();
+	}
+}

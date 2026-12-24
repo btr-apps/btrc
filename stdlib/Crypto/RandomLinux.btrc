@@ -4,7 +4,7 @@ import Library.Crypto.Errors;
 import Library.Crypto.RawRandomLinux;
 
 /// Fills `out` with OS cryptographic randomness via `getrandom`, retrying on `EINTR`.
-void linuxFillRandom(MemoryRange<u8> out) {
+void fillPlatformRandom(MemoryRange<u8> out) {
 	i64 offset = 0;
 	while (offset < out.length) {
 		try {

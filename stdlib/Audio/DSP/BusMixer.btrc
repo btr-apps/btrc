@@ -6,7 +6,7 @@
 //! One control thread creates, routes and removes buses while an audio thread plays them: each edit takes effect in between two
 //! blocks, and the buses that were there keep their delay and reverb tails. Everything marked `@dsp` may be called on the audio
 //! thread.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.BusMixer;
 //!
 //! void main() {

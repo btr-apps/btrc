@@ -1,0 +1,201 @@
+//! DTypeTables: the types a tensor can be stored as, and what GGUF and Safetensors call them.
+
+/// Tensor element and block-quantization data types.
+public enum DType : u8 { F32 = 0, F16 = 1, BF16 = 2, I8 = 3, I32 = 4, I64 = 5, Q4_0 = 6, Q8_0 = 7 }
+
+/// GGUF metadata value wire type codes (GGUF specification §Metadata).
+public enum GgufValueType : u32 { UInt8 = 0, Int8 = 1, UInt16 = 2, Int16 = 3, UInt32 = 4, Int32 = 5, Float32 = 6, Bool = 7, String = 8, Array = 9, UInt64 = 10, Int64 = 11, Float64 = 12 }
+
+/// How a type is stored: in blocks of `elements` values that take `bytes` bytes. `ggufType` is its `ggml_type`.
+struct DTypeStorage {
+	i64 bytes;
+	i64 elements;
+	u32 ggufType;
+	bool isFloat;
+}
+
+@inline @realtime DTypeStorage dtypeStorage(DType dt) {
+	switch (dt) {
+		case DType.F32:
+			return DTypeStorage(4, 1, 0, true);
+		case DType.F16:
+			return DTypeStorage(2, 1, 1, true);
+		case DType.BF16:
+			return DTypeStorage(2, 1, 30, true);
+		case DType.I8:
+			return DTypeStorage(1, 1, 24, false);
+		case DType.I32:
+			return DTypeStorage(4, 1, 26, false);
+		case DType.I64:
+			return DTypeStorage(8, 1, 27, false);
+		case DType.Q4_0:
+			return DTypeStorage(18, 32, 2, false);
+		case DType.Q8_0:
+			return DTypeStorage(34, 32, 8, false);
+	}
+}
+
+/// Encoded byte size of one scalar element or quantization block for `dt`.
+@inline @realtime public i64 dtypeBlockBytes(DType dt) {
+	return dtypeStorage(dt).bytes;
+}
+
+/// Number of scalar elements per storage block (`1` for dense types, `32` for `Q4_0`/`Q8_0`).
+@inline @realtime public i64 dtypeBlockElements(DType dt) {
+	return dtypeStorage(dt).elements;
+}
+
+/// GGUF `ggml_type` numeric code for `dt`.
+@inline @realtime public u32 dtypeGgufType(DType dt) {
+	return dtypeStorage(dt).ggufType;
+}
+
+/// Whether `dt` is a floating-point scalar type (`F32`, `F16`, `BF16`).
+@inline @realtime public bool dtypeIsFloat(DType dt) {
+	return dtypeStorage(dt).isFloat;
+}
+
+/// Whether `dt` is a block-quantized format (`Q4_0`, `Q8_0`).
+@inline @realtime public bool dtypeIsQuantized(DType dt) {
+	return dtypeStorage(dt).elements > 1;
+}
+
+/// Canonical string name of `dt`.
+@noThrow public string dtypeName(DType dt) {
+	switch (dt) {
+		case DType.F32:
+			return "F32";
+		case DType.F16:
+			return "F16";
+		case DType.BF16:
+			return "BF16";
+		case DType.I8:
+			return "I8";
+		case DType.I32:
+			return "I32";
+		case DType.I64:
+			return "I64";
+		case DType.Q4_0:
+			return "Q4_0";
+		case DType.Q8_0:
+			return "Q8_0";
+	}
+}
+
+/// Safetensors dtype identifier (empty string for block-quantized GGUF-only types).
+@noThrow public string dtypeSafetensorsName(DType dt) {
+	return dtypeIsQuantized(dt) ? "" : dtypeName(dt);
+}
+
+/// Maps a Safetensors dtype string to a `DType`, or `null` if unsupported.
+@noThrow public DType? dtypeFromSafetensorsName(string name) {
+	if (name == "F32") {
+		return DType.F32;
+	}
+	if (name == "F16") {
+		return DType.F16;
+	}
+	if (name == "BF16") {
+		return DType.BF16;
+	}
+	if (name == "I8") {
+		return DType.I8;
+	}
+	if (name == "I32") {
+		return DType.I32;
+	}
+	if (name == "I64") {
+		return DType.I64;
+	}
+	return null;
+}
+
+/// Maps a GGUF `ggml_type` code to a `DType`, or `null` if unsupported.
+@noThrow public DType? dtypeFromGgufType(u32 code) {
+	switch (code) {
+		case 0:
+			return DType.F32;
+		case 1:
+			return DType.F16;
+		case 2:
+			return DType.Q4_0;
+		case 8:
+			return DType.Q8_0;
+		case 24:
+			return DType.I8;
+		case 26:
+			return DType.I32;
+		case 27:
+			return DType.I64;
+		case 30:
+			return DType.BF16;
+		default:
+			return null;
+	}
+}
+
+/// Maps a wire GGUF metadata type code to `GgufValueType`, or `null` if unknown.
+@inline @realtime public GgufValueType? ggufValueTypeFromCode(u32 code) {
+	switch (code) {
+		case 0:
+			return GgufValueType.UInt8;
+		case 1:
+			return GgufValueType.Int8;
+		case 2:
+			return GgufValueType.UInt16;
+		case 3:
+			return GgufValueType.Int16;
+		case 4:
+			return GgufValueType.UInt32;
+		case 5:
+			return GgufValueType.Int32;
+		case 6:
+			return GgufValueType.Float32;
+		case 7:
+			return GgufValueType.Bool;
+		case 8:
+			return GgufValueType.String;
+		case 9:
+			return GgufValueType.Array;
+		case 10:
+			return GgufValueType.UInt64;
+		case 11:
+			return GgufValueType.Int64;
+		case 12:
+			return GgufValueType.Float64;
+		default:
+			return null;
+	}
+}
+
+/// How many bytes a number of this type takes in a GGUF header, or 0 for a text or an array.
+@inline @realtime public i64 ggufValueTypeBytes(GgufValueType type) {
+	switch (type) {
+		case GgufValueType.UInt8:
+			return 1;
+		case GgufValueType.Int8:
+			return 1;
+		case GgufValueType.Bool:
+			return 1;
+		case GgufValueType.UInt16:
+			return 2;
+		case GgufValueType.Int16:
+			return 2;
+		case GgufValueType.UInt32:
+			return 4;
+		case GgufValueType.Int32:
+			return 4;
+		case GgufValueType.Float32:
+			return 4;
+		case GgufValueType.UInt64:
+			return 8;
+		case GgufValueType.Int64:
+			return 8;
+		case GgufValueType.Float64:
+			return 8;
+		case GgufValueType.String:
+			return 0;
+		case GgufValueType.Array:
+			return 0;
+	}
+}

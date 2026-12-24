@@ -2,6 +2,7 @@
 
 import Library.Scripting.Error;
 import Library.Scripting.Lexer;
+import Library.Scripting.Limits;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
 import Library.Scripting.Value;
@@ -25,10 +26,18 @@ public struct ScriptInstruction {
 	}
 }
 
+/// Where a chunk has each of its numbers and texts. Floating-point numbers go by their bits.
+class ScriptConstantIndex {
+	Map<i64, i64> ints = Map<i64, i64>();
+	Map<i64, i64> floats = Map<i64, i64>();
+	Map<string, i64> texts = Map<string, i64>();
+}
+
 /// Sequence of bytecode instructions and its associated constant pool.
 public class ScriptChunk {
 	public Vector<ScriptInstruction> code;
 	public Vector<ScriptValue> constants;
+	private ScriptConstantIndex? index = null;
 
 	/// Creates an empty bytecode chunk.
 	public ScriptChunk() {
@@ -43,16 +52,30 @@ public class ScriptChunk {
 		return idx;
 	}
 
-	/// Interns a constant value by exact variant and bit pattern, returning its pool index.
+	/// Adds a constant and returns its index in the pool. A number or text that is there already keeps its place.
 	public i64 addConstant(ScriptValue value) {
-		for (i64 i = 0; i < self.constants.length; i += 1) {
-			if (self.constants[i].sameConstant(value)) {
-				return i;
-			}
+		ScriptConstantIndex index = self.index || ScriptConstantIndex();
+		self.index = index;
+		i64 next = self.constants.length;
+		i64? found = null;
+		switch (value.data) {
+			case ScriptData.Int(i):
+				found = index.ints[i];
+				index.ints[i] = found || next;
+			case ScriptData.Float(f):
+				i64 bits = i64(Math.f64ToBits(f));
+				found = index.floats[bits];
+				index.floats[bits] = found || next;
+			case ScriptData.Text(s):
+				found = index.texts[s];
+				index.texts[s] = found || next;
+			default:
+				break;
 		}
-		i64 idx = self.constants.length;
-		self.constants.push(value);
-		return idx;
+		if (found == null) {
+			self.constants.push(value);
+		}
+		return found || next;
 	}
 
 	/// Patches operand `a` of instruction at `index` (used for jump backpatching).
@@ -72,7 +95,7 @@ public class ScriptChunk {
 	/// Current code length (next instruction IP).
 	@inline @realtime @range(min = 0) public i64 length { get => self.code.length; }
 
-	/// Produces a human-readable disassembly using generated `OpcodeTable` names.
+	/// Produces a human-readable disassembly using `OpcodeTable` names.
 	public string disassemble(string title) {
 		StringBuilder sb = StringBuilder();
 		sb.appendLine(f"== {title} ==");
@@ -383,6 +406,15 @@ class ScriptCompileState {
 	FuncCompileState current;
 	Function<void(ScriptCompileState)>? compileBlockFn = null;
 	i64 nestingDepth = 0;
+	/// What counts the work, if anything does.
+	ScriptUsage? usage;
+
+	private void work(i64 count) {
+		ScriptUsage? usage = self.usage;
+		if (usage != null) {
+			usage.work(count);
+		}
+	}
 
 	/// Enters a nested parser/compiler construct, rejecting nesting deeper than `MAX_COMPILER_NESTING` levels.
 	void enterNesting(i64 line, i64 col) {
@@ -399,11 +431,12 @@ class ScriptCompileState {
 		}
 	}
 
-	ScriptCompileState(Vector<ScriptToken> tokens) {
+	ScriptCompileState(Vector<ScriptToken> tokens, ScriptUsage? usage) {
 		Vector<CompiledFunction> fns = Vector<CompiledFunction>();
 		CompiledFunction top = CompiledFunction("<script>");
 		fns.push(top);
 		self.tokens = tokens;
+		self.usage = usage;
 		self.functions = fns;
 		self.current = FuncCompileState(top, null);
 	}
@@ -454,6 +487,7 @@ class ScriptCompileState {
 
 	/// Emits one instruction into the active function chunk.
 	i64 emit(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
+		self.work(1);
 		i64 ln = line > 0 ? line : self.peek(0).line;
 		return self.current.fn.chunk.emit(op, a, b, ln);
 	}
@@ -492,11 +526,7 @@ class ScriptCompileState {
 				throw ScriptCompileError(f"duplicate variable '{name}' in the same scope", line, col);
 			}
 		}
-		i64 slot = self.current.nextSlot;
-		self.current.nextSlot += 1;
-		if (self.current.nextSlot > self.current.fn.localCount) {
-			self.current.fn.localCount = self.current.nextSlot;
-		}
+		i64 slot = self.allocTempSlot();
 		self.current.locals.push(LocalBinding(name, self.current.scopeDepth, slot));
 		return slot;
 	}
@@ -504,6 +534,10 @@ class ScriptCompileState {
 	/// Allocates an unnamed compiler temporary slot in the active function.
 	i64 allocTempSlot() {
 		i64 slot = self.current.nextSlot;
+		if (slot >= MAX_FUNCTION_LOCALS) {
+			ScriptToken tok = self.peek(0);
+			throw ScriptCompileError(f"a function has more than {MAX_FUNCTION_LOCALS} variables", tok.line, tok.column);
+		}
 		self.current.nextSlot += 1;
 		if (self.current.nextSlot > self.current.fn.localCount) {
 			self.current.fn.localCount = self.current.nextSlot;
@@ -512,7 +546,8 @@ class ScriptCompileState {
 	}
 
 	/// Resolves `name` in `fnState`'s local bindings, returning its slot or `-1`.
-	static i64 resolveLocal(FuncCompileState fnState, string name) {
+	i64 resolveLocal(FuncCompileState fnState, string name) {
+		self.work(fnState.locals.length / LIMITS_NAMES_PER_ITEM);
 		for (i64 i = fnState.locals.length - 1; i >= 0; i -= 1) {
 			if (fnState.locals[i].name == name) {
 				return fnState.locals[i].slot;
@@ -521,7 +556,7 @@ class ScriptCompileState {
 		return -1;
 	}
 
-	private static i64 addUpvalue(FuncCompileState fnState, i64 slot, bool isLocal) {
+	private i64 addUpvalue(FuncCompileState fnState, i64 slot, bool isLocal) {
 		CompiledFunction fn = fnState.fn;
 		for (i64 i = 0; i < fn.captures.length; i += 1) {
 			var (s, local) = fn.captures[i];
@@ -530,23 +565,27 @@ class ScriptCompileState {
 			}
 		}
 		i64 idx = fn.captures.length;
+		if (idx >= MAX_FUNCTION_CAPTURES) {
+			ScriptToken tok = self.peek(0);
+			throw ScriptCompileError(f"a function uses more than {MAX_FUNCTION_CAPTURES} variables of the functions around it", tok.line, tok.column);
+		}
 		fn.captures.push((slot, isLocal));
 		return idx;
 	}
 
 	/// Resolves `name` as a captured upvalue from enclosing functions, returning upvalue index or `-1`.
-	static i64 resolveUpvalue(FuncCompileState fnState, string name) {
+	i64 resolveUpvalue(FuncCompileState fnState, string name) {
 		FuncCompileState? enc = fnState.enclosing;
 		if (enc == null) {
 			return -1;
 		}
-		i64 localSlot = ScriptCompileState.resolveLocal(enc, name);
+		i64 localSlot = self.resolveLocal(enc, name);
 		if (localSlot >= 0) {
-			return ScriptCompileState.addUpvalue(fnState, localSlot, true);
+			return self.addUpvalue(fnState, localSlot, true);
 		}
-		i64 upIdx = ScriptCompileState.resolveUpvalue(enc, name);
+		i64 upIdx = self.resolveUpvalue(enc, name);
 		if (upIdx >= 0) {
-			return ScriptCompileState.addUpvalue(fnState, upIdx, false);
+			return self.addUpvalue(fnState, upIdx, false);
 		}
 		return -1;
 	}
@@ -578,15 +617,17 @@ class ScriptCell {
 	}
 }
 
-/// Runtime closure binding a `CompiledFunction` index to its captured upvalue cells.
+/// A function value of a running script: the code it runs, and the variables that it captured.
 class ScriptClosure {
+	i64 id;
+	Vector<CompiledFunction> functions;
 	i64 funcIndex;
-	i64 funcOffset;
 	Vector<ScriptCell> upvalues;
 
-	ScriptClosure(i64 funcIndex, i64 funcOffset, Vector<ScriptCell> upvalues) {
+	ScriptClosure(i64 id, Vector<CompiledFunction> functions, i64 funcIndex, Vector<ScriptCell> upvalues) {
+		self.id = id;
+		self.functions = functions;
 		self.funcIndex = funcIndex;
-		self.funcOffset = funcOffset;
 		self.upvalues = upvalues;
 	}
 }
@@ -596,12 +637,15 @@ class CallFrame {
 	ScriptClosure closure;
 	CompiledFunction fn;
 	Vector<ScriptCell> locals;
+	ScriptAllocation memory;
 	i64 ip = 0;
 	i64 stackBase;
 
-	CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase) {
+	/// `memory` holds what the frame's variables take, until the frame ends.
+	CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase, ScriptAllocation memory) {
 		self.closure = closure;
 		self.fn = fn;
+		self.memory = memory;
 		self.stackBase = stackBase;
 		Vector<ScriptCell> cells = Vector<ScriptCell>(fn.localCount);
 		for (i64 i = 0; i < fn.localCount; i += 1) {

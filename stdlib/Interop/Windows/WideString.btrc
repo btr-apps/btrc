@@ -1,15 +1,82 @@
-//! Pure-btrc UTF-8 <-> UTF-16LE codec for Win32 `LPCWSTR` (`wide_text`) APIs, backed by `Library.Core.Text.UTF8`.
+//! Text for Windows, which takes and returns UTF-16.
+//!
+//! A name in Windows may have half of a surrogate pair in it, which no UTF-8 text can hold. Such a half becomes the three bytes
+//! that UTF-8 would use for its number (this is called WTF-8), and those bytes become the half again, so every name that Windows
+//! lists can be opened too.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 
-/// Encodes a UTF-8 `string` into a NUL-terminated UTF-16LE `MemoryRange<u16>`.
-/// Ill-formed UTF-8 byte subsequences are replaced per Unicode maximal-subpart U+FFFD rules.
-public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
-	return UTF8.encodeUTF16UnitsNullTerminated(text);
+const u8 SURROGATE_FIRST_BYTE = 0xED;
+
+/// Whether the three bytes of half a surrogate pair are at `offset`.
+@inline bool isSurrogateHalf(string text, i64 offset) {
+	return offset + 2 < text.length && text.byteAt(offset) == SURROGATE_FIRST_BYTE && text.byteAt(offset + 1) >= 0xA0 && text.byteAt(offset + 1) <= 0xBF && (text.byteAt(offset + 2) & 0xC0) == 0x80;
 }
 
-/// Decodes a UTF-16LE `MemoryRange<u16>` (stopping at the first NUL unit if present) to UTF-8.
-/// Unpaired surrogates are replaced with U+FFFD.
+/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NulError` for text with a NUL in it.
+public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
+	bool hasHalf = false;
+	for (i64 i = 0; i < text.length && !hasHalf; i += 1) {
+		hasHalf = isSurrogateHalf(text, i);
+	}
+	if (!hasHalf) {
+		return UTF8.encodeUTF16UnitsNullTerminated(text);
+	}
+	for (i64 at = 0; at < text.length; at += 1) {
+		if (text.byteAt(at) == 0) {
+			throw NulError(at);
+		}
+	}
+	Vector<u16> units = Vector<u16>(text.length + 1);
+	i64 i = 0;
+	while (i < text.length) {
+		if (isSurrogateHalf(text, i)) {
+			units.push(u16(0xD000 | (u16(text.byteAt(i + 1) & 0x3F) << 6) | u16(text.byteAt(i + 2) & 0x3F)));
+			i += 3;
+			continue;
+		}
+		var (decoded, step) = UTF8.decodeNextString(text, i);
+		i32 char = decoded < 0 ? 0xFFFD : decoded;
+		i += Math.max(1, step);
+		if (char < 0x10000) {
+			units.push(u16(char));
+		} else {
+			units.push(u16(0xD800 | ((char - 0x10000) >> 10)));
+			units.push(u16(0xDC00 | ((char - 0x10000) & 0x3FF)));
+		}
+	}
+	units.push(0);
+	return units.memoryRange();
+}
+
+/// The text of `wide` up to its first NUL, or all of it.
 public string wideToUtf8(MemoryRange<u16> wide) {
-	return UTF8.decodeUTF16UnitsNullTerminated(wide);
+	ByteBuffer out = ByteBuffer(wide.length);
+	i64 i = 0;
+	while (i < wide.length && wide[i] != 0) {
+		i32 char = i32(wide[i]);
+		i += 1;
+		if (char >= 0xD800 && char < 0xDC00 && i < wide.length && wide[i] >= 0xDC00 && wide[i] <= 0xDFFF) {
+			char = 0x10000 + ((char - 0xD800) << 10) + (i32(wide[i]) - 0xDC00);
+			i += 1;
+		}
+		if (char < 0x80) {
+			out.writeU8(u8(char));
+		} else if (char < 0x800) {
+			out.writeU8(u8(0xC0 | (char >> 6)));
+			out.writeU8(u8(0x80 | (char & 0x3F)));
+		} else if (char < 0x10000) {
+			out.writeU8(u8(0xE0 | (char >> 12)));
+			out.writeU8(u8(0x80 | ((char >> 6) & 0x3F)));
+			out.writeU8(u8(0x80 | (char & 0x3F)));
+		} else {
+			out.writeU8(u8(0xF0 | (char >> 18)));
+			out.writeU8(u8(0x80 | ((char >> 12) & 0x3F)));
+			out.writeU8(u8(0x80 | ((char >> 6) & 0x3F)));
+			out.writeU8(u8(0x80 | (char & 0x3F)));
+		}
+	}
+	MemoryRange<u8> bytes = out.toMemoryRange();
+	return string.fromBytes(bytes, bytes.length);
 }

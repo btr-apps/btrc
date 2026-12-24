@@ -1,6 +1,6 @@
 //! ComponentStore: extensible typed dense SoA user-component storage backed by an O(1)
 //! `@inline @realtime` sparse slot-indexed table keyed by generational `EntityId` handles.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.ComponentStore;
 //! import Library.Game.Scene;
 //!

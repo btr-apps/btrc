@@ -1,0 +1,115 @@
+//! ServiceCatalog: the services of a system that Library.UI wraps, and what each system calls them.
+
+import Library.UI.ControlCatalog;
+
+/// A service that the system offers to an app.
+public enum UiServiceKind : u8 { Menu = 0, FilePicker = 1, Clipboard = 2, TrayItem = 3 }
+
+/// Total number of UI services.
+public const i64 UI_SERVICE_COUNT = 4;
+
+/// Native API identifier implementing `service` on `backend`.
+@noThrow public string serviceNativeApi(UiServiceKind service, UiBackendKind backend) {
+	switch (service) {
+		case UiServiceKind.Menu:
+			return menuApi(backend);
+		case UiServiceKind.FilePicker:
+			return filePickerApi(backend);
+		case UiServiceKind.Clipboard:
+			return clipboardApi(backend);
+		case UiServiceKind.TrayItem:
+			return trayItemApi(backend);
+	}
+}
+
+@noThrow string menuApi(UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return "NSMenu";
+		case UiBackendKind.UIKit:
+			return "UIMenu";
+		case UiBackendKind.WinUI3:
+			return "Microsoft.UI.Xaml.Controls.MenuBar";
+		case UiBackendKind.Win32:
+			return "CreateMenu/TrackPopupMenuEx";
+		case UiBackendKind.Gtk4Adw:
+			return "GMenu/GtkPopoverMenu";
+		case UiBackendKind.Qt6:
+			return "QMenuBar/QMenu";
+		case UiBackendKind.AndroidView:
+			return "android.widget.PopupMenu";
+		case UiBackendKind.WebDom:
+			return "menu[role=menu]";
+		case UiBackendKind.GpuSdf:
+			return "SdfMenuOverlay";
+	}
+}
+
+@noThrow string filePickerApi(UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return "NSOpenPanel/NSSavePanel";
+		case UiBackendKind.UIKit:
+			return "UIDocumentPickerViewController";
+		case UiBackendKind.WinUI3:
+			return "Windows.Storage.Pickers.FileOpenPicker";
+		case UiBackendKind.Win32:
+			return "IFileOpenDialog/IFileSaveDialog";
+		case UiBackendKind.Gtk4Adw:
+			return "GtkFileDialog";
+		case UiBackendKind.Qt6:
+			return "QFileDialog";
+		case UiBackendKind.AndroidView:
+			return "Intent.ACTION_OPEN_DOCUMENT";
+		case UiBackendKind.WebDom:
+			return "window.showOpenFilePicker";
+		case UiBackendKind.GpuSdf:
+			return "SdfFileDialog";
+	}
+}
+
+@noThrow string clipboardApi(UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return "NSPasteboard";
+		case UiBackendKind.UIKit:
+			return "UIPasteboard";
+		case UiBackendKind.WinUI3:
+			return "Windows.ApplicationModel.DataTransfer.Clipboard";
+		case UiBackendKind.Win32:
+			return "OpenClipboard/GetClipboardData";
+		case UiBackendKind.Gtk4Adw:
+			return "GdkClipboard";
+		case UiBackendKind.Qt6:
+			return "QClipboard";
+		case UiBackendKind.AndroidView:
+			return "android.content.ClipboardManager";
+		case UiBackendKind.WebDom:
+			return "navigator.clipboard";
+		case UiBackendKind.GpuSdf:
+			return "InMemoryClipboard";
+	}
+}
+
+@noThrow string trayItemApi(UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return "NSStatusItem";
+		case UiBackendKind.UIKit:
+			return "Unsupported";
+		case UiBackendKind.WinUI3:
+			return "Shell_NotifyIconW";
+		case UiBackendKind.Win32:
+			return "Shell_NotifyIconW";
+		case UiBackendKind.Gtk4Adw:
+			return "org.kde.StatusNotifierItem";
+		case UiBackendKind.Qt6:
+			return "QSystemTrayIcon";
+		case UiBackendKind.AndroidView:
+			return "NotificationCompat";
+		case UiBackendKind.WebDom:
+			return "Unsupported";
+		case UiBackendKind.GpuSdf:
+			return "Unsupported";
+	}
+}

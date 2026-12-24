@@ -1,0 +1,37 @@
+//! Single-threaded WebAssembly synchronization provider for `Library.System.Sync` and `WorkScheduler`.
+
+/// WebAssembly runs single-threaded on the browser event loop without preemptive background OS threads.
+@inline @realtime @send bool platformSupportsBackgroundThreads() {
+	return false;
+}
+
+/// Single-threaded WebAssembly mutual-exclusion lock.
+class PlatformMutex {
+	PlatformMutex() {}
+
+	@inline @realtime @send void lock() {}
+
+	@inline @realtime @send void unlock() {}
+
+	void withLock(Function<void()> action) {
+		self.lock();
+		try {
+			action();
+		} finally {
+			self.unlock();
+		}
+	}
+}
+
+/// Single-threaded WebAssembly condition variable (`wait` returns `false` so callers never deadlock).
+class PlatformCondVar {
+	PlatformCondVar() {}
+
+	@inline @realtime @send void wakeOne() {}
+
+	@inline @realtime @send void wakeAll() {}
+
+	@inline @realtime @send bool wait(PlatformMutex mutex) {
+		return false;
+	}
+}

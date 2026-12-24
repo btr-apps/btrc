@@ -1,6 +1,6 @@
 //! FlacCodec: reads FLAC files (RFC 9639) of any encoder with 4 to 32 bits per sample, and checks every checksum in them.
 //! It writes files that any decoder reads, but stores the samples without compressing them.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.FlacCodec;
 //!
 //! void main() {

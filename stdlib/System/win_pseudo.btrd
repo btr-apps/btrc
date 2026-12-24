@@ -1,0 +1,19 @@
+//! Package-local Windows pseudo/stdio handle convention (`HANDLE` borrowed, `-lpsapi` link flag).
+
+@extends(windows) @reader(c)
+convention win_pseudo;
+
+@map(pattern = "^HANDLE$", name = "WinPseudoHandle", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "HANDLE", send = "true")
+handle win_pseudo_handle;
+
+@map(kind = "link_flags", prefix = "psapi.h", flags = "-lpsapi")
+rule win_pseudo_psapi_lib;
+
+@map(pattern = "^PCONSOLE_READCONSOLE_CONTROL$", name = "WinReadConsoleControl", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "PCONSOLE_READCONSOLE_CONTROL", recTag = "*")
+handle win_pseudo_read_control;
+
+@map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "FILE *")
+handle win_pseudo_c_file;

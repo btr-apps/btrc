@@ -179,11 +179,13 @@ public class RawImage {
 		return f32x3(vVal, c, hVal);
 	}
 
-	/// Runs black/white normalization, white balance, CFA demosaic, and color matrixing into a scene-linear `RGBA32F` buffer.
-	public ImageBuffer demosaic(ColorSpace outputSpace = ColorSpace.LinearSRGB) {
+	/// Runs black/white normalization, white balance, CFA demosaic, and color matrixing into a scene-linear `RGBA32F` buffer of
+	/// at most `maxBytes` bytes.
+	public ImageBuffer demosaic(ColorSpace outputSpace = ColorSpace.LinearSRGB, i64 maxBytes = IMAGE_MAX_BYTES) {
 		if (!colorSpaceIsLinear(outputSpace)) {
 			throw InvalidArgumentError("RawImage.demosaic requires a linear output ColorSpace");
 		}
+		ImageBuffer out = ImageBuffer.allocateRGBA32F(self.imgWidth, self.imgHeight, outputSpace, maxBytes);
 		i64 n = self.imgWidth * self.imgHeight;
 		MemoryRange<f32> norm = MemoryRange.allocate<f32>(n);
 		f32 black = self.profileVal.blackLevel;
@@ -209,7 +211,6 @@ public class RawImage {
 		}
 
 		f32x3x3 mat = Color.matrixFromXyzD65(outputSpace) * self.profileVal.cameraToXyz;
-		ImageBuffer out = ImageBuffer.allocateRGBA32F(self.imgWidth, self.imgHeight, outputSpace);
 		bool isXTrans = self.cfaVal == CfaPattern.XTrans6x6;
 		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			for (i64 x = 0; x < self.imgWidth; x += 1) {

@@ -9,6 +9,10 @@
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
+@emit("static const _Alignas(16) unsigned char wgsl__[] = {{ {compiled.wgsl:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"wgsl\", wgsl__, sizeof wgsl__ }}, {{ NULL, NULL, 0U }} }};")
+helper gpuShaders;
+
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tvoid *err__;\n}};",
 	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")

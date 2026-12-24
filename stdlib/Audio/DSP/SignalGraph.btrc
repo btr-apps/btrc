@@ -3,7 +3,7 @@
 //! Edits change the graph, not the sound. `prepare` or `publish` compiles the graph into a plan and swaps the plan in between two
 //! blocks: nodes that were there before keep their state, so delay and reverb tails ring on. `processBlock`, `reset` and `rewindBufferInputs` may be called on the audio thread; everything else belongs to one
 //! control thread.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //!
 //! void main() {

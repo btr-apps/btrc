@@ -419,14 +419,3 @@ class CReader:
                         extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:
         return bind_c_decl.parse_c_type_ref(toks, meta, assume_nonnull, self.conv, self.s_const, self.s_c_tags,
                                             arr_len, extra_ptrs, top_const, bool(self.s_objc_if))
-
-
-def read_c_headers(conv: Convention, headers: list[tuple[str, bool]], search_dirs: list[Path] = (),
-                   type_ranges: dict[str, tuple[int, int]] | None = None) -> RawUnit:
-    """Reads a list of `(header_name, is_sdk)` headers with `CReader`."""
-    reader = CReader(conv, search_dirs, type_ranges)
-    for logical, is_sdk in headers:
-        if (resolved := bind_scan.resolve_header(logical, is_sdk, reader.search_dirs, None, conv)) is None:
-            raise FileNotFoundError(f"cannot locate header '{logical}'")
-        reader.read_header(logical, resolved, bind_scan.sdk_depth(conv) if is_sdk else 8, is_sdk)
-    return reader.unit

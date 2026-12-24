@@ -1,6 +1,6 @@
 //! Renderer for Library.Core.Bytes.Crc32Tables.
 
-@render("file", body = "//! Generated IEEE CRC-32 and Castagnoli CRC-32C lookup tables.\n\n{@consts32}\n\n@inline @realtime u32 crc32Byte(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee}\n\t}}\n}}\n\n@inline @realtime u32 crc32cByte(u8 index) {{\n\tswitch (index) {{\n{@crc_cast}\n\t}}\n}}\n")
+@render("file", body = "//! Generated IEEE CRC-32 and Castagnoli CRC-32C lookup tables.\n\n{@consts32}\n\n@inline @realtime u32 crc32Byte(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee}\n\t}}\n}}\n\n@inline @realtime u32 crc32cByte(u8 index) {{\n\tswitch (index) {{\n{@crc_cast}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte1(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee1}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte2(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee2}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte3(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee3}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte4(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee4}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte5(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee5}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte6(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee6}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte7(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee7}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte8(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee8}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte9(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee9}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte10(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee10}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte11(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee11}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte12(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee12}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte13(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee13}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte14(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee14}\n\t}}\n}}\n\n@inline @realtime u32 crc32Byte15(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee15}\n\t}}\n}}\n")
 render file;
 
 @render("consts32", each = "constant_u32", sep = "\n", body = "const u32 {name} = {val};")
@@ -11,3 +11,48 @@ render crc_ieee;
 
 @render("crc_cast", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {castagnoli};")
 render crc_cast;
+
+@render("crc_ieee1", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee1};")
+render crc_ieee1;
+
+@render("crc_ieee2", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee2};")
+render crc_ieee2;
+
+@render("crc_ieee3", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee3};")
+render crc_ieee3;
+
+@render("crc_ieee4", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee4};")
+render crc_ieee4;
+
+@render("crc_ieee5", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee5};")
+render crc_ieee5;
+
+@render("crc_ieee6", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee6};")
+render crc_ieee6;
+
+@render("crc_ieee7", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee7};")
+render crc_ieee7;
+
+@render("crc_ieee8", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee8};")
+render crc_ieee8;
+
+@render("crc_ieee9", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee9};")
+render crc_ieee9;
+
+@render("crc_ieee10", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee10};")
+render crc_ieee10;
+
+@render("crc_ieee11", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee11};")
+render crc_ieee11;
+
+@render("crc_ieee12", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee12};")
+render crc_ieee12;
+
+@render("crc_ieee13", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee13};")
+render crc_ieee13;
+
+@render("crc_ieee14", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee14};")
+render crc_ieee14;
+
+@render("crc_ieee15", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee15};")
+render crc_ieee15;

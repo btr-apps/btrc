@@ -1,4 +1,0 @@
-//! Portable non-POSIX fallback for `Library.System.PosixHostTables` (Windows and Web).
-
-@render("file", body = "//! Generated portable fallback host errno/signal tables. Do not edit.\n\nimport Library.System.SignalTable;\n\nstring generatedPosixErrnoSymbol(i32 code) {{\n\treturn \"UNKNOWN\";\n}}\n\ni32 generatedHostSignalNumber(Signal sig) {{\n\treturn 0;\n}}\n")
-render file;
