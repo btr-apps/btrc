@@ -350,6 +350,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	}
 	sleeps.sortBy((a, b) => a < b ? -1 : (a > b ? 1 : 0));
 	check.that(sleeps[50] < 12000000, f"most sleeps of 1 ms take {sleeps[50]} ns");
+	Console.print(f"100 sleeps of 1 ms: the median is {sleeps[50]} ns, the 99th percentile {sleeps[98]} ns, the longest {sleeps[99]} ns");
 	Vector<i64> times = [1, 500000, 2000000, 20000000];
 	for nanos in times {
 		i64 start = Clock.monotonicNanos();
