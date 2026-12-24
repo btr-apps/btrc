@@ -432,22 +432,23 @@ public class X509Certificate {
 		return X509NameUtil.matchDnsPattern(pattern, hostname);
 	}
 
-	/// Whether this certificate is for the DNS name or IP address `hostname`. Only its alternative names count (RFC 9525).
-	public bool matchesHost(string hostname) {
-		MemoryRange<u8>? address = X509NameUtil.tryParseIpv4Bytes(hostname) || X509NameUtil.tryParseIpv6Bytes(hostname);
-		if (address != null) {
-			for mine in self.sanIpAddresses {
-				if (ConstantTime.equals(mine, address)) {
-					return true;
+	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).
+	public bool isFor(X509Host host) {
+		switch (host) {
+			case X509Host.Dns(name):
+				for mine in self.sanDnsNames {
+					if (X509NameUtil.matchDnsPattern(mine, name)) {
+						return true;
+					}
 				}
-			}
-			return false;
+				return false;
+			case X509Host.Ip(address):
+				for mine in self.sanIpAddresses {
+					if (ConstantTime.equals(mine, address)) {
+						return true;
+					}
+				}
+				return false;
 		}
-		for mine in self.sanDnsNames {
-			if (X509NameUtil.matchDnsPattern(mine, hostname)) {
-				return true;
-			}
-		}
-		return false;
 	}
 }

@@ -512,14 +512,14 @@ void main() {
 	X509Certificate leafRsaPss = X509Certificate.parsePem(File.readText(Runtime.arg(9)));
 	i64 now = Clock.unixSeconds();
 
-	bool posOk = X509Chain.verify(chainEc, [rootEc], "localhost", now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "api.btrc.test", now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "::ffff:127.0.0.1", now).isValid
-		&& !chainEc[0].matchesHost("*.btrc.test")
-		&& X509Chain.verify(crossChain, [rootEc], "localhost", now).isValid
-		&& X509Chain.verify([leafP384], [rootP384], "localhost", now).isValid
-		&& X509Chain.verify([leafEd], [rootEd], "localhost", now).isValid
-		&& X509Chain.verify([leafRsaPss], [rootRsa], "localhost", now).isValid;
+	bool posOk = X509Chain.verify(chainEc, [rootEc], X509Host.Dns("localhost"), now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], X509Host.Dns("api.btrc.test"), now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], X509Host.Ip(Hex.decode("00000000000000000000ffff7f000001")), now).isValid
+		&& !chainEc[0].isFor(X509Host.Dns("*.btrc.test"))
+		&& X509Chain.verify(crossChain, [rootEc], X509Host.Dns("localhost"), now).isValid
+		&& X509Chain.verify([leafP384], [rootP384], X509Host.Dns("localhost"), now).isValid
+		&& X509Chain.verify([leafEd], [rootEd], X509Host.Dns("localhost"), now).isValid
+		&& X509Chain.verify([leafRsaPss], [rootRsa], X509Host.Dns("localhost"), now).isValid;
 	Console.print(posOk);
 
 	// 3. Negative X.509: weak RSA-1024 rejected at parse, critical unknown ext, NameConstraints, intermediate EKU, clientAuth EKU, distrusted TRUSTED CERTIFICATE, pathLen
@@ -541,15 +541,15 @@ void main() {
 	Vector<X509Certificate> deepChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(20)));
 
 	bool neg1Ok = weakRsaRejected
-		&& X509Chain.verify([critLeaf], [rootEc], "localhost", now).status == X509VerifyStatus.CriticalExtensionUnsupported
-		&& X509Chain.verify([ncOk, ncCa], [rootEc], "ok.btrc.test", now).isValid
-		&& X509Chain.verify([ncBadDns, ncCa], [rootEc], "blocked.btrc.test", now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncBadIp, ncCa], [rootEc], "ok.btrc.test", now).status == X509VerifyStatus.NameConstraintsViolation;
-	bool neg2Ok = X509Chain.verify([srvUnderCliInt, cliInt], [rootEc], "localhost", now, true, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify([cliLeaf, cliInt], [rootEc], "", now, false, true).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "", now, false, true).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [distrustedRoot], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(deepChain, [rootEc], "localhost", now).status == X509VerifyStatus.PathLengthExceeded;
+		&& X509Chain.verify([critLeaf], [rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.CriticalExtensionUnsupported
+		&& X509Chain.verify([ncOk, ncCa], [rootEc], X509Host.Dns("ok.btrc.test"), now).isValid
+		&& X509Chain.verify([ncBadDns, ncCa], [rootEc], X509Host.Dns("blocked.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncBadIp, ncCa], [rootEc], X509Host.Dns("ok.btrc.test"), now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool neg2Ok = X509Chain.verify([srvUnderCliInt, cliInt], [rootEc], X509Host.Dns("localhost"), now, true, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([cliLeaf, cliInt], [rootEc], null, now, false, true).isValid
+		&& X509Chain.verify(chainEc, [rootEc], null, now, false, true).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [distrustedRoot], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(deepChain, [rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.PathLengthExceeded;
 	Console.print(neg1Ok && neg2Ok);
 
 	// 4. RSA-PSS params validation, RSA short-modulus/negative-salt safety, and non-contiguous CIDR mask rejection
@@ -589,16 +589,16 @@ void main() {
 	} catch (FormatError e) {
 		sha1PeerRejected = true;
 	}
-	bool r2NcOk = X509Chain.verify([ncMixOk, ncMixCa], [rootEc], "www.mit.edu", now).isValid
-		&& X509Chain.verify([ncMixWc, ncMixCa], [rootEc], "foo.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], "secret.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation
-		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], "www.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool r2NcOk = X509Chain.verify([ncMixOk, ncMixCa], [rootEc], X509Host.Dns("www.mit.edu"), now).isValid
+		&& X509Chain.verify([ncMixWc, ncMixCa], [rootEc], X509Host.Dns("foo.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], X509Host.Dns("secret.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], X509Host.Dns("www.mit.edu"), now).status == X509VerifyStatus.NameConstraintsViolation;
 	bool r2DistrustAndDnOk = dnA.canonicalSubject != dnB.canonicalSubject
-		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.matchesHost("localhost")
-		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
-		&& X509Chain.verify([sha1Child], [sha1Root], "localhost", now).isValid
+		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.isFor(X509Host.Dns("localhost"))
+		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], X509Host.Dns("localhost"), now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([sha1Child], [sha1Root], X509Host.Dns("localhost"), now).isValid
 		&& sha1PeerRejected && !sha1Root.publicKey.verifySignature(X509SignatureAlgorithm.UnsupportedLegacy, sha1Root.tbsRaw, sha1Root.signatureBytes);
 	bool onMac = Runtime.arg(33) == "darwin";
 	TrustStore macPem = onMac ? TrustStore.fromPemFile("/etc/ssl/cert.pem") : TrustStore();
@@ -643,7 +643,7 @@ void main() {
 	TrustStore tsSha1 = TrustStore();
 	tsSha1.addRootDer(sha1Root.rawDer);
 	X509Certificate okTrailingSha1 = tsSha1.verifyPeerChain([sha1Child.rawDer, sha1Root.rawDer], "localhost", now);
-	bool trailingSha1Ok = okTrailingSha1.matchesHost("localhost");
+	bool trailingSha1Ok = okTrailingSha1.isFor(X509Host.Dns("localhost"));
 	Vector<PemBlock> badSha1Blks = Asn1.decodePemBlocks(File.readText(Runtime.arg(32)));
 	bool sha1LeafTsRejected = false;
 	try {
@@ -707,7 +707,7 @@ void main() {
         lines = self._run(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
-import Library.Crypto.{X509, X509Chain, X509Key};
+import Library.Crypto.{X509, X509Chain, X509Key, X509Name};
 import Library.Net.{TlsKeySchedule, TrustStore};
 import Library.System.{Clock, File};
 
@@ -720,7 +720,7 @@ string statusOf(Vector<string> names) {
 	for name in names {
 		chain.push(load(name));
 	}
-	X509VerifyStatus status = X509Chain.verify(chain, [load("root")], "localhost", Clock.unixSeconds()).status;
+	X509VerifyStatus status = X509Chain.verify(chain, [load("root")], X509Host.Dns("localhost"), Clock.unixSeconds()).status;
 	return status == X509VerifyStatus.Valid ? "valid" : (status == X509VerifyStatus.NameConstraintsViolation ? "constraint" : "other");
 }
 

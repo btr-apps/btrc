@@ -5,6 +5,7 @@
 //! loopback interface instead.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Text.UTF8;
 import Library.Core.Time.Duration;
 import Library.Net.UnixSocketBackend;
 
@@ -193,7 +194,11 @@ public class UnixStream {
 					throw FormatError("UnixStream line exceeds maxBytes");
 				}
 				i64 trimLen = (lineLen > 0 && self.rxData[i - 1] == '\r') ? lineLen - 1 : lineLen;
-				string result = string.fromBytes(self.rxData.slice(self.rxPos, trimLen));
+				MemoryRange<u8> line = self.rxData.slice(self.rxPos, trimLen);
+				if (!UTF8.isValid(line)) {
+					throw FormatError("UnixStream line isn't UTF-8");
+				}
+				string result = string.fromBytes(line);
 				self.rxPos = i + 1;
 				self.compactRx();
 				return result;

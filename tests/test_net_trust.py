@@ -20,7 +20,7 @@ from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
-PROGRAM = """import Library.Crypto.{ConstantTime, X509, X509Identity, X509Key};
+PROGRAM = """import Library.Crypto.{Asn1, ConstantTime, X509, X509Identity, X509Key};
 import Library.Net.{TlsKeySchedule, TrustStore};
 import Library.System.{Clock, Error, File, Terminal};
 
@@ -46,8 +46,8 @@ void holdKey(string path) {
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
 	Vector<MemoryRange<u8>> chain = Vector<MemoryRange<u8>>();
-	for cert in X509Certificate.parsePemBundle(File.readText(arguments[2]), true) {
-		chain.push(cert.rawDer);
+	for block in Asn1.decodePemBlocks(File.readText(arguments[2])) {
+		chain.push(block.der);
 	}
 	i64 days = arguments[1].parseI64() || 0;
 	try {
@@ -175,6 +175,27 @@ class TestTrust(LimitsTestCase):
     def test_a_common_name_is_no_host_name(self) -> None:
         self.made.make("no_names", "ca", LEAF.replace("subjectAltName=DNS:localhost\n", ""), subject="/CN=localhost")
         self.assertEqual(self.refused("no_names", "ca")[0], "HostnameMismatch")
+
+    def test_an_address_is_no_dns_name(self) -> None:
+        self.made.make("address", "ca", LEAF.replace("DNS:localhost", "DNS:127.0.0.1,DNS:*.0.0.1,IP:127.0.0.2,IP:::1"))
+        for host, status in (("127.0.0.2", "Valid"), ("::1", "Valid"), ("[::1]", "Valid"), ("0:0:0:0:0:0:0:1", "Valid"), ("127.0.0.1", "HostnameMismatch"),
+                             ("[127.0.0.2", "HostnameMismatch"), ("::2", "HostnameMismatch"), ("127.1", "HostnameMismatch"), ("", "HostnameMismatch")):
+            self.assertEqual(self.refused("address", "ca", host=host)[0], status, host)
+
+    def test_a_name_beyond_ascii_or_with_a_nul_is_malformed(self) -> None:
+        # The names localhost.\u00e9 in Latin-1 and in UTF-8, and "local\0host".
+        for at, name in enumerate((b"localhost.\xe9", "localhost.\u00e9".encode(), b"local\0host")):
+            encoded = b"\x30" + bytes([len(name) + 2]) + b"\x82" + bytes([len(name)]) + name
+            self.made.make(f"odd{at}", "ca", LEAF.replace("DNS:localhost", "DER:" + ":".join(f"{byte:02x}" for byte in encoded)))
+            self.assertEqual(self.refused(f"odd{at}", "ca")[0], "MalformedCertificate", name)
+
+    def test_more_names_and_constraints_than_anyone_needs_are_refused(self) -> None:
+        many = "\n".join(f"permitted;DNS.{number} = n{number}.example" for number in range(600))
+        names = "\n".join(f"DNS.{number} = n{number}.example" for number in range(600))
+        self.made.make("wide_ca", "root", f"{CA}nameConstraints=critical,@allowed\n[allowed]\n{many}\npermitted;DNS.600 = localhost\n")
+        self.made.make("wide", "wide_ca", LEAF.replace("DNS:localhost", "@names") + f"[names]\nDNS.600 = localhost\n{names}\n")
+        self.made.make("narrow", "wide_ca", LEAF)
+        self.assertEqual((self.refused("wide", "wide_ca")[0], self.refused("narrow", "wide_ca")[0]), ("NameConstraintsViolation", "Valid"))
 
     def test_a_constraint_on_mail_addresses_covers_the_subjects(self) -> None:
         self.made.make("mail_ca", "root", CA + "nameConstraints=critical,permitted;email:example.org\n")

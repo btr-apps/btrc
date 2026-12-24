@@ -15,6 +15,8 @@ import Library.Crypto.X25519;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
+import Library.Crypto.X509Name;
+import Library.Net.IpAddr;
 import Library.Net.TlsWireTable;
 
 /// Legacy TLS record version `0x0303` (TLS 1.2 compatibility header).
@@ -111,6 +113,28 @@ public class TlsCertificateError extends TlsError {
 	}
 }
 
+/// Whom a certificate has to be for if it is to be `serverName`'s: null for `""`, which names nobody.
+X509Host? certificateHost(string serverName) {
+	if (serverName.isEmpty) {
+		return null;
+	}
+	bool bracketed = serverName.startsWith("[") && serverName.endsWith("]");
+	IPAddr? address = tryParseIPAddr(bracketed ? serverName.slice(1, serverName.length - 1) : serverName);
+	if (address == null) {
+		return X509Host.Dns(serverName);
+	}
+	switch (address) {
+		case IPAddr.V4(v4):
+			MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
+			v4.writeTo(four);
+			return X509Host.Ip(four);
+		case IPAddr.V6(v6):
+			MemoryRange<u8> sixteen = MemoryRange.allocate<u8>(16);
+			v6.writeTo(sixteen);
+			return X509Host.Ip(sixteen);
+	}
+}
+
 /// Checks everything in the peer's chain `certChainDer` that doesn't depend on whom to trust, for a verifier that leaves that to the
 /// operating system, and returns the peer's own certificate.
 X509Certificate checkedPeerLeaf(Vector<MemoryRange<u8>> certChainDer, string serverName, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth) {
@@ -118,7 +142,7 @@ X509Certificate checkedPeerLeaf(Vector<MemoryRange<u8>> certChainDer, string ser
 		throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 	}
 	X509Certificate leaf = parsePeerCertificate(certChainDer[0]);
-	X509VerifyResult? wrong = X509Chain.checkLeaf(leaf, serverName, nowUnixSeconds, requireServerAuth, requireClientAuth);
+	X509VerifyResult? wrong = X509Chain.checkLeaf(leaf, certificateHost(serverName), nowUnixSeconds, requireServerAuth, requireClientAuth);
 	if (wrong != null) {
 		throw TlsCertificateError(wrong.detail, wrong.status);
 	}

@@ -12,11 +12,7 @@ const u8 X509_GN_IP_TAG = 0x87;
 const u8 X509_NC_PERMITTED_TAG = 0xA0;
 const u8 X509_NC_EXCLUDED_TAG = 0xA1;
 const i64 X509_IPV4_BYTES = 4;
-const i64 X509_IPV4_MAX_OCTET = 255;
-const i64 X509_IPV4_MAX_DIGITS = 3;
 const i64 X509_IPV6_BYTES = 16;
-const i64 X509_IPV6_GROUPS = 8;
-const i64 X509_IPV6_MAX_HEX_DIGITS = 4;
 const i64 X509_IPV4_CIDR_BYTES = 8;
 const i64 X509_IPV6_CIDR_BYTES = 32;
 
@@ -350,107 +346,22 @@ class X509DistinguishedName {
 	}
 }
 
-/// Host names and IP addresses as certificates hold them.
+/// Whom a certificate has to be for: a DNS name, or an IP address as its 4 or 16 bytes in network order. An address written out as text is
+/// no DNS name and matches nothing.
+public enum X509Host { Dns(string name), Ip(MemoryRange<u8> address) }
+
+/// `host` as an error shows it.
+string x509HostText(X509Host host) {
+	switch (host) {
+		case X509Host.Dns(name):
+			return name;
+		case X509Host.Ip(address):
+			return address.length == X509_IPV4_BYTES ? f"{address[0]}.{address[1]}.{address[2]}.{address[3]}" : f"IP address {Hex.encode(address)}";
+	}
+}
+
+/// Compares DNS names as certificates hold them.
 class X509NameUtil {
-	static MemoryRange<u8>? tryParseIpv4Bytes(string host) {
-		Vector<string> parts = host.split(".");
-		if (parts.length != X509_IPV4_BYTES) {
-			return null;
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV4_BYTES);
-		for (i64 i = 0; i < X509_IPV4_BYTES; i += 1) {
-			string p = parts[i];
-			if (p.isEmpty || p.length > X509_IPV4_MAX_DIGITS || (p.length > 1 && p.byteAt(0) == '0')) {
-				return null;
-			}
-			i64 val = 0;
-			for (i64 j = 0; j < p.length; j += 1) {
-				u8 ch = p.byteAt(j);
-				if (!Ascii.isDigit(ch)) {
-					return null;
-				}
-				val = val * 10 + i64(ch - '0');
-			}
-			if (val > X509_IPV4_MAX_OCTET) {
-				return null;
-			}
-			out[i] = u8(val);
-		}
-		return out;
-	}
-
-	private static bool appendIpv6Side(string side, Vector<u16> dst, bool allowEmbeddedV4) {
-		if (side.isEmpty) {
-			return true;
-		}
-		Vector<string> parts = side.split(":");
-		for (i64 i = 0; i < parts.length; i += 1) {
-			string tok = parts[i];
-			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
-				MemoryRange<u8>? v4 = X509NameUtil.tryParseIpv4Bytes(tok);
-				if (v4 == null) {
-					return false;
-				}
-				dst.push((u16(v4[0]) << 8) | u16(v4[1]));
-				dst.push((u16(v4[2]) << 8) | u16(v4[3]));
-				continue;
-			}
-			if (tok.isEmpty || tok.length > X509_IPV6_MAX_HEX_DIGITS) {
-				return false;
-			}
-			u16 v = 0;
-			for (i64 j = 0; j < tok.length; j += 1) {
-				i32 nib = Ascii.hexNibble(tok.byteAt(j));
-				if (nib < 0) {
-					return false;
-				}
-				v = (v << 4) | u16(nib);
-			}
-			dst.push(v);
-		}
-		return true;
-	}
-
-	static MemoryRange<u8>? tryParseIpv6Bytes(string rawHost) {
-		string host = rawHost;
-		if (host.startsWith("[") && host.endsWith("]") && host.length > 2) {
-			host = host.slice(1, host.length - 1);
-		}
-		if (!host.contains(":")) {
-			return null;
-		}
-		Vector<u16> groups = Vector<u16>(X509_IPV6_GROUPS);
-		i64 dbl = host.indexOf("::");
-		if (dbl >= 0) {
-			if (host.indexOf("::", dbl + 2) >= 0) {
-				return null;
-			}
-			string leftStr = host.slice(0, dbl);
-			string rightStr = host.slice(dbl + 2, host.length);
-			Vector<u16> left = Vector<u16>();
-			Vector<u16> right = Vector<u16>();
-			if (!X509NameUtil.appendIpv6Side(leftStr, left, false) || !X509NameUtil.appendIpv6Side(rightStr, right, true)) {
-				return null;
-			}
-			if (left.length + right.length >= X509_IPV6_GROUPS) {
-				return null;
-			}
-			groups.extend(left);
-			groups.resize(X509_IPV6_GROUPS - right.length, 0);
-			groups.extend(right);
-		} else {
-			if (!X509NameUtil.appendIpv6Side(host, groups, true) || groups.length != X509_IPV6_GROUPS) {
-				return null;
-			}
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV6_BYTES);
-		for (i64 i = 0; i < X509_IPV6_GROUPS; i += 1) {
-			out[i * 2] = u8((groups[i] >> 8) & 0xFF);
-			out[i * 2 + 1] = u8(groups[i] & 0xFF);
-		}
-		return out;
-	}
-
 	/// Returns `true` when `name` has non-empty dot-separated DNS labels (rejects leading `.`, trailing `.`, and empty `..` labels).
 	private static bool hasValidDnsLabels(string name) {
 		if (name.isEmpty || name.startsWith(".") || name.endsWith(".")) {

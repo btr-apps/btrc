@@ -290,7 +290,7 @@ public class TrustStore implements ICertificateVerifier {
 			}
 		}
 		i64 nowSec = nowUnixSeconds || Clock.unixSeconds();
-		X509VerifyResult res = X509Chain.verify(chain, self.roots, serverName, nowSec, requireServerAuth, requireClientAuth);
+		X509VerifyResult res = X509Chain.verify(chain, self.roots, certificateHost(serverName), nowSec, requireServerAuth, requireClientAuth);
 		if (!res.isValid) {
 			string left = res.status == X509VerifyStatus.UntrustedRoot && !self.skipped.isEmpty ? f" ({self.skipped.length} certificates of the trust store couldn't be loaded)" : "";
 			throw TlsCertificateError(f"{res.detail}{left}", res.status);
