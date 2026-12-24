@@ -322,6 +322,7 @@ import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
 import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.ReverbDelay;
@@ -378,14 +379,14 @@ void main() {
 	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
 	LevelMeterProcessor meter = LevelMeterProcessor(200.0, 20.0, 500.0);
 
-	u64 hGain = chain.add(gain);
-	u64 hPan = chain.add(panner);
-	u64 hEq = chain.add(eq);
-	u64 hComp = chain.add(comp);
-	u64 hDelay = chain.add(delay);
-	u64 hShape = chain.add(shaper);
-	u64 hVerb = chain.add(verb);
-	u64 hMeter = chain.add(meter);
+	Handle<IAudioProcessor> hGain = chain.add(gain);
+	Handle<IAudioProcessor> hPan = chain.add(panner);
+	Handle<IAudioProcessor> hEq = chain.add(eq);
+	Handle<IAudioProcessor> hComp = chain.add(comp);
+	Handle<IAudioProcessor> hDelay = chain.add(delay);
+	Handle<IAudioProcessor> hShape = chain.add(shaper);
+	Handle<IAudioProcessor> hVerb = chain.add(verb);
+	Handle<IAudioProcessor> hMeter = chain.add(meter);
 	chain.prepare(48000.0, 512);
 
 	MemoryRange<f32> aL = MemoryRange.allocate<f32>(512); MemoryRange<f32> aR = MemoryRange.allocate<f32>(512);
@@ -446,15 +447,15 @@ void main() {
 	// 4. SignalGraph on HandleTable + pluggable IAudioProcessor (including custom user processor & node removal!).
 	SignalGraph g = SignalGraph(48000.0);
 	g.prepare(64);
-	u64 nOsc1 = g.addSineOsc(220.0, 0.4);
-	u64 nOsc2 = g.addSineOsc(330.0, 0.3);
-	u64 nTemp = g.addSineOsc(880.0, 0.2);
-	u64 nMix = g.addMixer(0.8);
+	Handle<SignalNode> nOsc1 = g.addSineOsc(220.0, 0.4);
+	Handle<SignalNode> nOsc2 = g.addSineOsc(330.0, 0.3);
+	Handle<SignalNode> nTemp = g.addSineOsc(880.0, 0.2);
+	Handle<SignalNode> nMix = g.addMixer(0.8);
 	WaveshaperProcessor gShape = WaveshaperProcessor(WaveshaperCurve.SoftTanh, 4.0);
-	u64 nFx = g.addProcessor(gShape);
+	Handle<SignalNode> nFx = g.addProcessor(gShape);
 	CustomDcOffsetProcessor customProc = CustomDcOffsetProcessor(0.05);
-	u64 nCustom = g.addProcessor(customProc);
-	u64 nOut = g.addOutput();
+	Handle<SignalNode> nCustom = g.addProcessor(customProc);
+	Handle<SignalNode> nOut = g.addOutput();
 	g.connect(nOsc1, nMix); g.connect(nOsc2, nMix); g.connect(nTemp, nMix);
 	g.connect(nMix, nFx); g.connect(nFx, nCustom); g.connect(nCustom, nOut);
 	bool removedTemp = g.removeNode(nTemp) && !g.hasNode(nTemp) && g.nodeCount == 6 && g.edgeCount == 5;
@@ -465,7 +466,7 @@ void main() {
 	g.prepare(64);
 	Console.print(removedTemp && staleConnRej && selfRej && cycRej);
 
-	Vector<u64> topo = g.topologicalOrder();
+	Vector<Handle<SignalNode>> topo = g.topologicalOrder();
 	u64 d1 = g.digest(); u64 d2 = g.digest();
 	gShape[WAVESHAPER_PARAM_DRIVE] = 6.0;
 	u64 d3 = g.digest();
@@ -489,11 +490,11 @@ void main() {
 	// dirty-graph guard outputs silence after un-prepared edits; NaN inputs are sanitized.
 	SignalGraph gRew = SignalGraph(48000.0);
 	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
-	u64 rwBuf = gRew.addBufferInput(rwInL, rwInR);
+	Handle<SignalNode> rwBuf = gRew.addBufferInput(rwInL, rwInR);
 	DelayProcessor rwDly = DelayProcessor(100.0);
 	rwDly[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly[DELAY_PARAM_FEEDBACK] = 0.0; rwDly[DELAY_PARAM_MIX] = 1.0;
-	u64 rwFx = gRew.addProcessor(rwDly);
-	u64 rwOut = gRew.addOutput();
+	Handle<SignalNode> rwFx = gRew.addProcessor(rwDly);
+	Handle<SignalNode> rwOut = gRew.addOutput();
 	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
 	gRew.prepare(32);
 	rwInL[0] = 1.0; rwInR[0] = 1.0;
@@ -530,6 +531,7 @@ import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Error;
@@ -544,11 +546,11 @@ class WeakProcProbe {
 void main() {
 	// Arbitrary user-defined bus hierarchy: Footsteps -> World -> Master, plus Music -> Master, Dialogue -> Master.
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
-	u64 master = mixer.createBus("Master");
-	u64 music = mixer.createBus("Music", master, 0.0);
-	u64 world = mixer.createBus("World", master, 0.0);
-	u64 footsteps = mixer.createBus("Footsteps", world, -6.0206);
-	u64 dialogue = mixer.createBus("Dialogue", master, 0.0);
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> music = mixer.createBus("Music", master, 0.0);
+	Handle<AudioBus> world = mixer.createBus("World", master, 0.0);
+	Handle<AudioBus> footsteps = mixer.createBus("Footsteps", world, -6.0206);
+	Handle<AudioBus> dialogue = mixer.createBus("Dialogue", master, 0.0);
 	u64 d0 = mixer.digest();
 
 	bool cycleRej = false;
@@ -613,8 +615,8 @@ void main() {
 
 	// Parent fader isolation: changing `master` fader must not alter child `DynamicsProcessor` gain reduction.
 	AudioBusMixer isoMix = AudioBusMixer(48000.0, 64);
-	u64 isoMaster = isoMix.createBus("Master");
-	u64 isoChild = isoMix.createBus("Child", isoMaster, 0.0);
+	Handle<AudioBus> isoMaster = isoMix.createBus("Master");
+	Handle<AudioBus> isoChild = isoMix.createBus("Child", isoMaster, 0.0);
 	DynamicsProcessor childComp = DynamicsProcessor(-12.0, 4.0, 0.0, 50.0, 0.0, 0.0);
 	isoMix.addBusProcessor(isoChild, childComp);
 	MemoryRange<f32> loud = MemoryRange.allocate<f32>(64);
@@ -631,10 +633,10 @@ void main() {
 
 	// Post-child-summed sidechain trigger: parent submix `sub` triggers ducking on `bed` from child `vox` voices!
 	AudioBusMixer scMix = AudioBusMixer(768000.0, 32);
-	u64 scMaster = scMix.createBus("Master");
-	u64 scSub = scMix.createBus("Submix", scMaster, 0.0);
-	u64 scVox = scMix.createBus("Vox", scSub, 0.0);
-	u64 scBed = scMix.createBus("Bed", scMaster, 0.0);
+	Handle<AudioBus> scMaster = scMix.createBus("Master");
+	Handle<AudioBus> scSub = scMix.createBus("Submix", scMaster, 0.0);
+	Handle<AudioBus> scVox = scMix.createBus("Vox", scSub, 0.0);
+	Handle<AudioBus> scBed = scMix.createBus("Bed", scMaster, 0.0);
 	scMix.addDuckingRule(scSub, scBed, -12.0, 0.05, 0.5, 150.0);
 	MemoryRange<f32> scSig = MemoryRange.allocate<f32>(32);
 	scSig.fill(0.5);
@@ -653,11 +655,11 @@ void main() {
 
 	// Subtree height validation in setBusParent: joining depth-31 + height-32 (>= 64) throws StateError.
 	AudioBusMixer deepMix = AudioBusMixer(48000.0, 16);
-	u64 aHead = deepMix.createBus("A0");
-	u64 aTail = aHead;
+	Handle<AudioBus> aHead = deepMix.createBus("A0");
+	Handle<AudioBus> aTail = aHead;
 	for (i64 i = 1; i < 32; i += 1) { aTail = deepMix.createBus("A", aTail); }
-	u64 bHead = deepMix.createBus("B0");
-	u64 bTail = bHead;
+	Handle<AudioBus> bHead = deepMix.createBus("B0");
+	Handle<AudioBus> bTail = bHead;
 	for (i64 i = 1; i < 33; i += 1) { bTail = deepMix.createBus("B", bTail); }
 	bool joinDepthRejected = false;
 	try { deepMix.setBusParent(bHead, aTail); } catch (StateError e) { joinDepthRejected = true; }
@@ -674,9 +676,9 @@ void main() {
 	bool rmDropOk = false;
 	{
 		AudioBusMixer leakMix = AudioBusMixer(48000.0, 16);
-		u64 pBus = leakMix.createBus("P");
-		u64 cBus = leakMix.createBus("C", pBus);
-		u64 rmBus = leakMix.createBus("Rm", cBus);
+		Handle<AudioBus> pBus = leakMix.createBus("P");
+		Handle<AudioBus> cBus = leakMix.createBus("C", pBus);
+		Handle<AudioBus> rmBus = leakMix.createBus("Rm", cBus);
 		{
 			GainProcessor gp = GainProcessor(0.0);
 			GainProcessor gc = GainProcessor(0.0);
@@ -893,6 +895,7 @@ import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
+import Library.Core.Collections.Handle;
 import Library.Audio.DSP.Effects;
 import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.SignalGraph;
@@ -954,8 +957,8 @@ void main() {
             ),
             (
                 "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Audio.DSP.BusMixer;\n"
-                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(u64(1), u64(2)); }\nvoid main() {}\n",
+                "import Library.Audio.DSP.BusMixer;\nimport Library.Core.Collections.Handle;\n"
+                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(Handle<AudioBus>(1), Handle<AudioBus>(2)); }\nvoid main() {}\n",
             ),
         )
         for label, src in bad_cases:
