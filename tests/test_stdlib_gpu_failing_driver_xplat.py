@@ -110,9 +110,9 @@ class VulkanFailureTests(unittest.TestCase):
         cls.runs = runs_of(cls.output, VULKAN_FAILURES)
 
     def test_every_failing_call_is_an_error(self):
-        # Closing can't fail, and memory can come from another heap.
+        # Memory can come from another heap, and closing can't fail, which waits for the work and asks if it's done.
         quiet = {run.function for run in self.runs if not run.error and not run.later and run.function != "none"}
-        self.assertEqual(sorted(quiet - {"vkAllocateMemory", "vkDeviceWaitIdle"}), [])
+        self.assertEqual(sorted(quiet - {"vkAllocateMemory", "vkDeviceWaitIdle", "vkGetFenceStatus"}), [])
 
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
@@ -162,6 +162,21 @@ def d3d12_changes() -> Changed:
     return Changed("Library.GPU.RawD3d12", lines)
 
 
+# The operations that open a device and close it.
+D3D12_CLOSING = ("open a device", "close while busy")
+
+
+def run_failing(program: Path, tmp: Path, kind: dict[str, str]) -> str:
+    """What the program writes with the setting `kind`. All runs together can take longer than one program may."""
+    with mock.patch.dict(os.environ, kind):
+        done = run_windows_program(program, tmp)
+    if "Direct3D 12 found no GPU" in done.stderr:
+        raise unittest.SkipTest(done.stderr.strip())
+    if done.returncode:
+        raise AssertionError(f"ended with {done.returncode}:\n{done.stdout[-6000:]}{done.stderr[-6000:]}")
+    return done.stdout
+
+
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
 class D3d12FailureTests(unittest.TestCase):
     maxDiff = None
@@ -173,9 +188,9 @@ class D3d12FailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", "FAIL_ONE, LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
+            source = failing_source(D3D12_MAIN, "OffscreenStage(GpuBackendKind.D3D12)", 'Env.get("GPU_TEST_LOSES") == null ? FAIL_ONE : LOSE').replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
-                app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
+                app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\nimport Library.System.Env;\n" + source)
             (app / "btrc.toml").write_text(HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
             (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
             with cross_target_sdkroot("windows", tmp) as inc:
@@ -188,20 +203,20 @@ class D3d12FailureTests(unittest.TestCase):
                 libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
                 zig = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc)]
                 run_tool([*zig, *files, *map(str, changed.values()), *(f"-l{name}" for name in libraries), "-o", str(tmp / "failing.exe")], env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
-            proc = run_windows_program(tmp / "failing.exe", tmp)
-        if "Direct3D 12 found no GPU" in proc.stderr:
-            raise unittest.SkipTest(proc.stderr.strip())
-        if proc.returncode:
-            raise AssertionError(f"ended with {proc.returncode}:\n{proc.stdout[-6000:]}{proc.stderr[-6000:]}")
-        cls.output = proc.stdout.replace("\r", "")
-        cls.runs = runs_of(cls.output, D3D12_FAILURES)
+            cls.outputs = [run_failing(tmp / "failing.exe", tmp, kind) for kind in ({}, {"GPU_TEST_LOSES": "1"})]
+        cls.runs = [run for output in cls.outputs for run in runs_of(output, D3D12_FAILURES)]
 
     def test_every_failing_call_is_an_error(self):
-        quiet = {run.function for run in self.runs if not run.error and not run.later and run.function != "none"}
-        self.assertEqual(sorted(quiet), [])
+        # A signal that fails is tried again with the next one.
+        quiet = [run for run in self.runs if not run.error and not run.later and run.function not in ("none", "D3D12CmdQueue_signal")]
+        self.assertEqual([run for run in quiet if run.operation not in D3D12_CLOSING], [])
+        for operation in D3D12_CLOSING:
+            # Closing can't fail, and it's the last thing that these operations do.
+            opening = [run.number for run in self.runs if run.operation == operation and run.error]
+            self.assertEqual([run for run in quiet if run.operation == operation and run.number < max(opening)], [])
 
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
     def test_everything_ends_with_the_device(self):
-        self.assertIn("\nleft\t0\n", self.output)
+        self.assertEqual([output.splitlines()[-1] for output in self.outputs], ["left\t0"] * 2)
