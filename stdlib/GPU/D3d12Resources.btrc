@@ -408,14 +408,6 @@ class D3d12ResourceTable {
 		}
 		return found;
 	}
-
-	void clear() {
-		self.buffers.clear();
-		self.textures.clear();
-		self.samplers.clear();
-		self.renderPipelines.clear();
-		self.computePipelines.clear();
-	}
 }
 
 /// A resource or pipeline that the caller has closed. The GPU may still need it until `serial` has finished.

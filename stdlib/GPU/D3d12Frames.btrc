@@ -430,11 +430,4 @@ class D3d12SubmitQueue {
 			D3d12Retired? dropped = self.retired.pop();
 		}
 	}
-
-	/// Lets go of everything. The GPU must be idle.
-	void clear() {
-		self.retired.clear();
-		self.slots.clear();
-		self.next = null;
-	}
 }
