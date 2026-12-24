@@ -152,6 +152,84 @@ void main() {
            "back at the end: line 102 to line 111", "in a smaller window: line 108 to line 112",
            "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
 
+    ROWS = """import Library.Testing.Measure;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
+import Library.UI.Widgets.GridView;
+import Library.UI.Widgets.ListView;
+import Library.UI.Widgets.LogView;
+import Library.UI.Widgets.StripView;
+import Library.UI.Widgets.TreeView;
+
+/// Scrolls a view from its start to its end and back in `frames` frames each way, and prints how many of them allocated.
+void scrollThrough(string name, UiSession session, string tag, bool sideways, f64 length, i64 frames, FrameBuffer frame) {
+	session.sync();
+	session.captureFrame(frame);
+	u64 view = session.tree.findByTag(tag) || 0;
+	f64 step = length / f64(frames);
+	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, sideways ? step : 0.0, sideways ? 0.0 : step);
+	UiSyntheticEvent back = UiSyntheticEvent.Scroll(view, sideways ? -step : 0.0, sideways ? 0.0 : -step);
+	i64 moved = 0;
+	i64 allocating = 0;
+	i64 most = 0;
+	for (i64 i = 0; i < frames * 2; i += 1) {
+		i64 before = Measure.allocations();
+		moved += session.dispatchEvent(i < frames ? on : back) ? 1 : 0;
+		session.captureFrame(frame);
+		i64 made = Measure.allocations() - before;
+		allocating += made > 0 ? 1 : 0;
+		most = Math.max(most, made);
+	}
+	Console.print(f"{name}: {moved > frames} {allocating} frames allocated, {most} at most");
+}
+"""
+
+    @unittest.expectedFailure  # Each frame of a scroll makes hundreds of objects.
+    def test_a_scroll_through_a_long_list_allocates_nothing(self):
+        self.assertEqual(self.lines(WINDOW + self.ROWS + """
+void main() {
+	i64 rows = 100000;
+	Vector<string> songs = Vector<string>();
+	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	for (i64 i = 0; i < rows; i += 1) {
+		songs.push(f"Song {i}");
+		nodes.push(TreeNodeItem<i64>(i, -1, songs[i], i));
+	}
+	UiSession session = UiSession.headless(320, 200, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 320.0, 200.0);
+		FrameBuffer frame = FrameBuffer();
+		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+		list.setItems(host, songs, 320.0, 200.0);
+		scrollThrough("list", session, "list.root", false, f64(rows) * 40.0, 100, frame);
+		scrollThrough("list by the pixel", session, "list.root", false, 90.0, 90, frame);
+		list.unmount(host);
+		GridView<i64> grid = GridView<i64>(host, root, "grid", 2, 150.0, 92.0, 8.0, 2, (i64 index) => songs[index]);
+		grid.setItemCount(host, rows, 320.0, 200.0);
+		scrollThrough("grid", session, "grid.root", false, f64(rows / 2) * 100.0, 40, frame);
+		grid.unmount(host);
+		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
+		strip.setItems(host, songs, 320.0);
+		scrollThrough("strip", session, "strip.root", true, f64(rows) * 100.0, 40, frame);
+		strip.unmount(host);
+		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
+		tree.setNodes(host, nodes, 320.0, 200.0);
+		scrollThrough("tree", session, "tree.root", false, f64(rows) * 40.0, 40, frame);
+		tree.unmount(host);
+		LogView log = LogView(host, root, "log", 1024, 40.0);
+		for (i64 i = 0; i < 1024; i += 1) {
+			log.append(host, LogLevel.Info, songs[i]);
+		}
+		scrollThrough("log", session, "log.vp", false, -1024.0 * 40.0, 40, frame);
+		log.unmount(host);
+	} finally {
+		session.close();
+	}
+}
+""", UI), [f"{name}: true 0 frames allocated, 0 at most"
+           for name in ("list", "list by the pixel", "grid", "strip", "tree", "log")])
+
 
 if __name__ == "__main__":
     unittest.main()
