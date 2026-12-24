@@ -22,6 +22,7 @@ class Blocks implements IGpuBlockSource {
 	i64 opened = 0;
 	i64 closed = 0;
 	i64 mistakes = 0;
+	bool lost = false;
 	Vector<i64> sizes = Vector<i64>();
 	Vector<i32> kinds = Vector<i32>();
 
@@ -32,6 +33,9 @@ class Blocks implements IGpuBlockSource {
 	}
 
 	public bool openBlock(i32 block, i32 kind, i64 bytes) {
+		if (self.lost) {
+			throw StateError("the device was lost");
+		}
 		if (bytes > self.room) {
 			return false;
 		}
@@ -51,7 +55,6 @@ class Blocks implements IGpuBlockSource {
 			self.bytesOpen -= self.sizes[i64(block)];
 			self.closed += 1;
 			self.sizes[i64(block)] = 0;
-			self.kinds[i64(block)] = -1;
 		} catch (IError ignored) {}
 	}
 }
@@ -65,13 +68,11 @@ const i64 MAX_LIVE = 600;
 /// The simple model: every resource that exists, in a list.
 struct Live {
 	GpuPlacement at;
-	i32 kind;
 	i64 size;
 	GpuMemoryTiling tiling;
 
-	Live(GpuPlacement at, i32 kind, i64 size, GpuMemoryTiling tiling) {
+	Live(GpuPlacement at, i64 size, GpuMemoryTiling tiling) {
 		self.at = at;
-		self.kind = kind;
 		self.size = size;
 		self.tiling = tiling;
 	}
@@ -89,8 +90,7 @@ i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind, i64 except) {
 			// The next resource at or after `from`.
 			i64 next = blocks.sizes[b];
 			i64 end = blocks.sizes[b];
-			for (i64 i = 0; i < live.length; i += 1) {
-				Live one = live[i];
+			for one in live {
 				if (i64(one.at.block) == b && one.at.offset >= from && one.at.offset < next) {
 					next = one.at.offset;
 					end = one.at.offset + one.size;
@@ -157,8 +157,7 @@ void main() {
 				i64 b = i64(found.block);
 				outside += found.offset >= 0 && found.offset + size <= blocks.sizes[b] && blocks.kinds[b] == kind ? 0 : 1;
 				misaligned += found.offset % alignment == 0 ? 0 : 1;
-				for (i64 i = 0; i < live.length; i += 1) {
-					Live one = live[i];
+				for one in live {
 					if (one.at.block != found.block) {
 						continue;
 					}
@@ -171,7 +170,7 @@ void main() {
 					}
 				}
 			}
-			live.push(Live(found, kind, size, tiling));
+			live.push(Live(found, size, tiling));
 		} else {
 			i64 i = random.nextRange(0, live.length);
 			Live one = live[i];
@@ -192,9 +191,9 @@ void main() {
 		if (step % 50 == 0) {
 			i64 used = 0;
 			i64 own = 0;
-			for (i64 i = 0; i < live.length; i += 1) {
-				used += live[i].size;
-				own += live[i].at.isAlone ? live[i].size : 0;
+			for one in live {
+				used += one.size;
+				own += one.at.isAlone ? one.size : 0;
 			}
 			GpuMemoryUse total = memory.total;
 			bool right = total.usedBytes == used && total.aloneBytes == own && total.reservedBytes == blocks.bytesOpen + own && total.resources == live.length;
@@ -203,14 +202,10 @@ void main() {
 	}
 	Console.print(f"{overlaps} overlap, {misaligned} misaligned, {sharedPages} share a page, {outside} outside, {wrongSums} wrong sums, {lost} lost, {freedTwice} freed twice, {blocks.mistakes} blocks mixed up");
 	Console.print(f"{allocations} allocations, {placed > 25000} {alone > 100} {refused > 0} {blocks.opened > 10}");
-	while (!live.isEmpty) {
-		i64 i = random.nextRange(0, live.length);
-		memory.free(live[i].at);
-		live[i] = live[live.length - 1];
-		live.pop();
+	for one in live {
+		memory.free(one.at);
 	}
-	GpuMemoryUse end = memory.total;
-	Console.print(f"{end.resources} resources, {end.usedBytes} bytes, {end.freePieces} free pieces in {end.blocks} blocks");
+	Console.print(f"{memory.total.resources} resources, {memory.total.usedBytes} bytes, {memory.total.freePieces} free pieces in {memory.total.blocks} blocks");
 	memory.trim();
 	Console.print(f"{memory.total.reservedBytes} bytes from the device, {blocks.bytesOpen} open");
 }
@@ -228,10 +223,16 @@ void main() {
 	// Each block is as large as all before it, up to the preferred size.
 	Blocks blocks = Blocks(16, 1 << 40);
 	GpuMemoryAllocator grows = GpuMemoryAllocator(blocks, [64 * mb]);
-	for (i64 i = 0; i < 40; i += 1) {
+	for (i64 i = 0; i < 48; i += 1) {
 		grows.allocate(0, 4 * mb);
 	}
 	Console.print(f"{blocks.sizes[0] / mb} {blocks.sizes[1] / mb} {blocks.sizes[2] / mb} {blocks.sizes[3] / mb} {blocks.sizes[4] / mb} {blocks.sizes[5] / mb} {blocks.sizes[6] / mb}");
+
+	// The seven blocks are full. A failure of the device goes to the caller, and the number of the block is used again.
+	blocks.lost = true;
+	try { grows.allocate(0, 4 * mb); } catch (StateError e) { Console.print(f"{e.message()}, {grows.total.resources} in {grows.total.blocks} blocks"); }
+	blocks.lost = false;
+	Console.print(shown(grows.allocate(0, 4 * mb)));
 
 	// A device that is short of memory gives a smaller block, then an empty one of another kind comes back first.
 	Blocks few = Blocks(4, 12 * mb);
@@ -926,7 +927,6 @@ void walk(WorkScheduler sched) {
 	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
 }
 
-
 void main() {
 	WorkScheduler one = WorkScheduler(1, 4); try { order(one); } finally { one.close(); }
 	WorkScheduler sched = WorkScheduler(3, 4); try {
@@ -977,8 +977,8 @@ class GpuMemoryTests(unittest.TestCase):
         self.assertEqual(run_gpu_app("AllocatorCases", ALLOCATOR_CASES_SRC), [
             "256 32 65536",
             "4 4 8 16 32 64 64",
-            "0:0 of 8, 1:0 of 4, none",
-            "2 blocks, 2:0, 0 of kind 0",
+            "the device was lost, 48 in 7 blocks", "7:0",
+            "0:0 of 8, 1:0 of 4, none", "2 blocks, 2:0, 0 of kind 0",
             "alone 600000, alone 100, 0:0, none",
             "3 blocks, 2 alone, 65436 wasted, 65436 free in one piece",
             "GpuMemoryAllocator was made for 4 resources, and all of them exist",

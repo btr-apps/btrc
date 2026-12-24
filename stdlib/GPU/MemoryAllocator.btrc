@@ -8,8 +8,13 @@
 //! bit for each list that has a piece. Placing and freeing take the same few steps however much there is, and all of
 //! its own memory is taken at the start.
 //!
-//! What a backend does is the same for both. The allocator has no lock: all calls to it come from the one thread that makes and closes the device's resources and
-//! polls its queue, and `openBlock` and `closeBlock` run on that thread, inside `allocate`, `free` and `trim`.
+//! What a backend does is the same for both.
+//!
+//! No other thread may call the allocator, not even `useOf` or `total`. It has no lock, and all calls come from the one
+//! thread that makes and closes the device's resources and polls its queue. `openBlock` and `closeBlock` run on that
+//! thread too, inside `allocate`, `free` and `trim`, and must not call the allocator themselves. The compiler refuses a
+//! job for another thread that has the allocator in it. Such a job writes into memory that the device's thread placed
+//! before, or leaves a request that the device's thread carries out when it polls.
 //!
 //! When the device is opened:
 //!
@@ -20,7 +25,8 @@
 //!
 //! 1. Ask the driver for its size, its alignment, the kinds of memory that suit it, and whether it wants memory of its own.
 //! 2. Call `allocate` with the best kind. If it returns null, call it with the next kind that suits. If none is left, the
-//!    device has no memory for the resource. This may call `openBlock`, which returns false when the heap is full.
+//!    device has no memory for the resource. This may call `openBlock`, which returns false when the heap is full, and
+//!    throws for any other failure. `allocate` passes that on and has placed nothing.
 //! 3. If the placement `isAlone`, take `size` bytes from the device for this resource. If that fails, call `free` with
 //!    the placement and go on with the next kind. Otherwise the memory is that of `block`, from `offset` on.
 //! 4. Bind the resource to the memory, and keep the placement beside it. If a later step fails, destroy what was made and
@@ -44,11 +50,27 @@
 //! When the device is closed: wait until it is idle, do these three steps for every resource, and call `trim`, which closes
 //! the blocks that were kept. If `total.reservedBytes` isn't 0 then, a resource was forgotten. Close the device last.
 //!
-//! In Vulkan, a kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan maps a piece of
-//! memory only once at a time. A buffer in it is at the address of the block plus `offset`.
+//! When the device is lost while a submission still has a resource, that submission may never finish. The allocator isn't
+//! told, and the backend frees nothing at that moment:
+//!
+//! 1. It doesn't count a submission as finished because of the loss, or a readback would pass for complete. The resources
+//!    and their placements stay in the queue of retired resources. Closing a resource works as before.
+//! 2. It remembers the loss and makes no more resources: from then on, `openBlock` throws. It must not return false,
+//!    because the allocator takes that for a full heap, and the program is told that memory ran out.
+//! 3. The program closes the device, which goes as above. The wait ends, maybe with an error, and after that the GPU uses
+//!    nothing any more, so every resource goes, whatever its serial number. The driver still takes the calls that destroy
+//!    resources and give memory back, and Vulkan demands them before the device itself is destroyed.
+//! 4. A new device gets a new allocator. A placement of the old one names a block of the old device.
+//!
+//! In Vulkan, a kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan
+//! maps a piece of memory only once at a time. A buffer in it is at the address of the block plus `offset`. The loss is
+//! VK_ERROR_DEVICE_LOST from a submission, a fence or a wait. vkAllocateMemory doesn't return it, so `openBlock` looks at
+//! what the backend remembered. After the loss, mapped memory can still be written and read until its block is closed,
+//! but what is in it means nothing.
 //!
 //!     class VkBlocks implements IGpuBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
+//!             if (self.deviceIsLost) { throw StateError("the Vulkan device was lost"); }
 //!             VkDeviceMemory? made = tryAllocateVkMemory(self.device, u32(kind), bytes);   // null if that heap is full
 //!             self.memory[i64(block)] = made;
 //!             ... vkMapMemory for all of it, if the type is host visible ...
@@ -67,9 +89,10 @@
 //!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, and vkBindImageMemory at 0 ... }
 //!     else { vkBindImageMemory(device, image, blocks.memory[i64(at.block)], at.offset); }
 //!
-//! In Direct3D 12, a kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render targets and depth
-//! textures, so there a kind is the heap type times three plus which of those it is. The serial number is the value of the
-//! queue's fence. A committed resource has its own memory, so releasing it is all of steps 1 and 2.
+//! In Direct3D 12, a kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render targets
+//! and depth textures, so there a kind is the heap type times three plus which of those it is. The serial number is the
+//! value of the queue's fence. When the device was removed, `GetCompletedValue` returns the highest number there is, which
+//! must not be taken for a serial number. A committed resource has its own memory, so releasing it is all of steps 1 and 2.
 //!
 //!     // openBlock: ID3D12Device::CreateHeap, with an alignment of 4 MB if multisampled textures go there.
 //!     memory = GpuMemoryAllocator(heaps, blockBytes);                       // no granularity: every resource starts on 64 KB
