@@ -191,8 +191,8 @@ void main() {
 	for each in ["test-sink", "card-out"] {
 		AudioEndpoint? input = each == "card-out" ? AudioEndpoint("card-in") : null;
 		string result = "";
-		// Another program can make a block late as well, so a busy machine gets three tries.
-		for (i64 i = 0; i < 3 && result != "0 true"; i += 1) {
+		// Another program can make a block late as well, and PipeWire can leave out one on its own, so there are three tries.
+		for (i64 i = 0; i < 3 && result != "as many"; i += 1) {
 			Levels levels = Levels();
 			AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(each), input, bufferFrames = 256), levels);
 			try {
@@ -204,7 +204,9 @@ void main() {
 				stream.start();
 				Clock.sleepMillis(1500);
 				stream.stop();
-				result = f"{without} {levels.late.get() > 3 && stream.xrunCount - without == levels.late.get()}";
+				i64 late = levels.late.get();
+				i64 counted = stream.xrunCount - without;
+				result = without == 0 && late > 3 && counted == late ? "as many" : f"{without} before, {late} late, {counted} counted";
 			} finally {
 				stream.close();
 			}
@@ -213,7 +215,7 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines, ["0 true", "0 true"])
+        self.assertEqual(lines, ["as many", "as many"])
 
     def test_two_clocks_an_unplugged_input_a_new_default_and_the_end_of_the_daemon(self):
         with self.daemon():

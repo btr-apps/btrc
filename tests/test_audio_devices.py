@@ -471,8 +471,6 @@ void main() {
 
 
 class GapTests(unittest.TestCase):
-    # Counts every block that a late one delays, and so up to four gaps where the speaker had one.
-    @unittest.expectedFailure
     def test_blocks_that_a_late_one_delays_belong_to_its_gap(self):
         # When each cycle of 5333 us was due, when its callback began and ended, and how many cycles the clock left out:
         # as measured with PipeWire, whose driver either leaves out what it missed or runs it late.

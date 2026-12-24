@@ -55,10 +55,12 @@ class GapFinder {
 	}
 
 	/// Whether a gap begins with a cycle of `length` nanoseconds that was due from `begin` on, whose callback ran from
-	/// `woke` to `ended`. `skipped` says that the device's clock left out cycles just before it.
+	/// `woke` to `ended`. `skipped` says that the device's clock left out cycles just before it. A slow callback makes one
+	/// gap: the cycles after it that are late as well, or left out, belong to it, unless their own callback was slow too.
 	@realtime @noThrow bool startsGap(i64 begin, i64 length, i64 woke, i64 ended, bool skipped) {
 		bool isLate = ended > begin + length;
-		bool starts = isLate || skipped && !self.wasLate;
+		bool isSlow = ended - woke > length;
+		bool starts = isLate && isSlow || (isLate || skipped) && !self.wasLate;
 		self.wasLate = isLate;
 		return starts;
 	}

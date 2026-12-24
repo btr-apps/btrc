@@ -201,7 +201,8 @@ public class AudioStream {
 	public i64 blockCount { get => self.progress.blockCount; }
 
 	/// Gaps: how often the device needed a block that the callback hadn't finished, or recorded sound found no room. The
-	/// system says so on every platform. A callback that takes long but is still done in time isn't one.
+	/// system says so on every platform. A callback that takes long but is still done in time isn't one, and what a late
+	/// block holds up after it belongs to the same gap.
 	public i64 xrunCount { get => self.progress.missCount; }
 
 	/// Frames from the microphone to the callback.
