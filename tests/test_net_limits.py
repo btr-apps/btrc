@@ -624,7 +624,7 @@ import Library.System.File;
 string serve(TLSPendingConnection connection) {
 	TLSStream tls = connection.handshake();
 	try {
-		tls.writeText(string.fromBytes(tls.readExact(5)).toUpperAscii());
+		tls.writeText(string.fromBytes(tls.readExact(5)).toUpperASCII());
 		return "served";
 	} finally {
 		tls.close();

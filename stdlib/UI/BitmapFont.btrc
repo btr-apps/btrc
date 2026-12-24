@@ -1,7 +1,7 @@
 //! BitmapFont: shared zero-allocation 5x7 ASCII bitmap glyph table and clipped alpha-blended text renderer.
 
-import Library.Core.Bytes.Ascii;
-import Library.UI.PixelSurface;
+import Library.Core.Bytes.ASCII;
+import Library.Image.{Color, Image};
 
 /// Width in logical pixels of one 5x7 glyph bitmap.
 public const i64 BITMAP_FONT_WIDTH = 5;
@@ -15,10 +15,7 @@ public const i64 BITMAP_FONT_ADVANCE = 6;
 /// 5-bit row mask (`0b11111`) selecting one scanline of a 5x7 glyph bitmap.
 public const u64 BITMAP_FONT_ROW_MASK = 31;
 
-const f64 FONT_CHANNEL_MAX = 255.0;
-const f64 FONT_ALPHA_EPS = 0.001;
-
-/// Shared 5x7 uppercase ASCII + punctuation bitmap font renderer for `RgbaFrame` surfaces.
+/// Shared 5x7 uppercase ASCII + punctuation bitmap font, drawn into images.
 public class BitmapFont {
 	@inline @realtime static u64 packGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
 		return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
@@ -26,7 +23,7 @@ public class BitmapFont {
 
 	/// Returns the 35-bit packed 5x7 bitmap for ASCII byte `ch`, or `0` for whitespace/unmapped glyphs.
 	@realtime public static u64 glyph5x7(u8 ch) {
-		u8 c = Ascii.toUpperByte(ch);
+		u8 c = ASCII.toUpperByte(ch);
 		switch (c) {
 			case 'A':
 				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
@@ -139,19 +136,16 @@ public class BitmapFont {
 		}
 	}
 
-	/// Renders `text` directly into raw `RGBA8` `bytes` (`width x height`) at `(startX, startY)` with alpha blending and clip bounds.
-	@realtime public static void drawText5x7Bytes(MemoryRange<u8> bytes, i64 width, i64 height, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
-		if (text.isEmpty || width < 1 || height < 1) {
+	/// Draws `text` in `color` over `image`, with the top left corner of its first letter at `(startX, startY)`. Each dot of a letter
+	/// is `scale` pixels wide and high. Only the pixels from `(clipX0, clipY0)` to before `(clipX1, clipY1)` change.
+	@realtime public static void drawText5x7(Image image, i64 startX, i64 startY, string text, Color color, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = I64_MAX, i64 clipY1 = I64_MAX) {
+		if (text.isEmpty || color.a == 0) {
 			return;
 		}
-		f64 alpha = f64(rgba & 0xFF) / FONT_CHANNEL_MAX;
-		if (alpha <= FONT_ALPHA_EPS) {
-			return;
-		}
-		i64 x0 = Math.clamp(clipX0, 0, width);
-		i64 y0 = Math.clamp(clipY0, 0, height);
-		i64 x1 = clipX1 < 0 ? width : Math.clamp(clipX1, 0, width);
-		i64 y1 = clipY1 < 0 ? height : Math.clamp(clipY1, 0, height);
+		i64 x0 = Math.clamp(clipX0, 0, image.width);
+		i64 y0 = Math.clamp(clipY0, 0, image.height);
+		i64 x1 = Math.clamp(clipX1, 0, image.width);
+		i64 y1 = Math.clamp(clipY1, 0, image.height);
 		if (x0 >= x1 || y0 >= y1) {
 			return;
 		}
@@ -182,7 +176,7 @@ public class BitmapFont {
 								i64 left = Math.max(x0, cursorX + col * pixScale);
 								i64 right = Math.min(x1, cursorX + (col + 1) * pixScale);
 								for (i64 y = top; y < bottom; y += 1) {
-									blendRun(bytes, y * width + left, right - left, rgba, alpha);
+									image.blendRun(left, y, right - left, color);
 								}
 							}
 						}
@@ -191,10 +185,5 @@ public class BitmapFont {
 			}
 			cursorX += advance;
 		}
-	}
-
-	/// Renders `text` into `frame` at physical pixel origin `(startX, startY)` with alpha blending and clip bounds.
-	@realtime public static void drawText5x7(RgbaFrame frame, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
-		BitmapFont.drawText5x7Bytes(frame.memory, frame.width, frame.height, startX, startY, text, rgba, scale, clipX0, clipY0, clipX1, clipY1);
 	}
 }

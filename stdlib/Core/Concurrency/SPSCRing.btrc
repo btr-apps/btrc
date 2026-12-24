@@ -1,12 +1,12 @@
-//! SpscRing: wait-free single-producer single-consumer power-of-two ring buffer.
+//! SPSCRing: wait-free single-producer single-consumer power-of-two ring buffer.
 //!
 //! Preallocates its backing `MemoryRange<T>` once at construction. Both `tryPush` and `tryPop`
 //! are `@dsp` with zero allocations, zero locks, and acquire/release memory ordering.
 //! ```btrc
-//! import Library.Core.Concurrency.SpscRing;
+//! import Library.Core.Concurrency.SPSCRing;
 //!
 //! void main() {
-//! 	SpscRing<i64> q = SpscRing<i64>(8);
+//! 	SPSCRing<i64> q = SPSCRing<i64>(8);
 //! 	q.tryPush(10);
 //! 	q.tryPush(20);
 //! 	i64? a = q.tryPop();
@@ -30,7 +30,7 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
-public class SpscRing<T : plain> {
+public class SPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	i64 cap;
 	i64 mask;
@@ -38,9 +38,9 @@ public class SpscRing<T : plain> {
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
 
 	/// Creates a power-of-two SPSC ring holding at least `minCapacity` items (rounded up, `<= 2^30`).
-	public SpscRing(i64 minCapacity) {
+	public SPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > SPSC_MAX_CAPACITY) {
-			throw InvalidArgumentError("SpscRing capacity must be in [1, 2^30]");
+			throw InvalidArgumentError("SPSCRing capacity must be in [1, 2^30]");
 		}
 		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		self.cap = cap;

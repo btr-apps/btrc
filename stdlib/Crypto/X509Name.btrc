@@ -1,6 +1,6 @@
 //! X509Name: RFC 5280 §4.2.1.10 `NameConstraints`, RFC 5280 §7.1 canonical DN normalization, and RFC 6125 hostname/IP matching.
 
-import Library.Core.Bytes.{Ascii, Hex};
+import Library.Core.Bytes.{ASCII, Hex};
 import Library.Crypto.ASN1;
 import Library.Crypto.X509OIDs;
 
@@ -47,7 +47,7 @@ public class X509NameConstraints {
 	i64 length { get => self.permittedDNS.length + self.excludedDNS.length + self.permittedIP.length + self.excludedIP.length + self.permittedDirectoryNames.length + self.excludedDirectoryNames.length; }
 
 	private static string stripTrailingDot(string s) {
-		string out = s.toLowerAscii();
+		string out = s.toLowerASCII();
 		if (out.endsWith(".")) {
 			out = out.slice(0, out.length - 1);
 		}
@@ -208,7 +208,7 @@ public class X509NameConstraints {
 			}
 			ASN1Element gn = parts[0];
 			if (gn.tag == X509_GN_DNS_TAG) {
-				dnsOut.push(gn.asIA5Text().toLowerAscii());
+				dnsOut.push(gn.asIA5Text().toLowerASCII());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
 					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
@@ -331,12 +331,12 @@ struct X509DistinguishedName {
 
 	/// `raw` in small letters, with the space around it gone and any inside it made one blank.
 	private static string normalized(string raw) {
-		string trimmed = raw.trim().toLowerAscii();
+		string trimmed = raw.trim().toLowerASCII();
 		StringBuilder out = StringBuilder(trimmed.length);
 		bool afterSpace = false;
 		for (i64 i = 0; i < trimmed.length; i += 1) {
 			u8 character = trimmed.byteAt(i);
-			bool space = Ascii.isSpace(character);
+			bool space = ASCII.isSpace(character);
 			if (!space || !afterSpace) {
 				out.appendByte(space ? ' ' : character);
 			}
@@ -384,8 +384,8 @@ class X509NameUtil {
 
 	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL, `*`, leading/trailing dots, and empty `..` labels).
 	static bool matchDNSPattern(string pattern, string hostname) {
-		string p = pattern.toLowerAscii();
-		string h = hostname.toLowerAscii();
+		string p = pattern.toLowerASCII();
+		string h = hostname.toLowerASCII();
 		if (p.endsWith(".")) {
 			p = p.slice(0, p.length - 1);
 		}

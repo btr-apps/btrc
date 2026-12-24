@@ -284,7 +284,7 @@ i64 count(IIterable<i32> items) { return items.length; }
 
     def test_the_number_of_a_ring_that_another_thread_fills(self):
         """It can be higher at each read, while the length of a list stays."""
-        for ring in ("SpscRing", "MpscRing"):
+        for ring in ("SPSCRing", "MPSCRing"):
             for code in ("i64 n = 0; if (q.availableRead <= v.length) { while (n < q.availableRead) { i64 one = v[n]; n += 1; } }",
                          "if (q.availableRead < v.length) { i64 one = v[q.availableRead]; }",
                          "if (q.availableRead == 1 && v.length == 1) { i64 one = v[q.availableRead - 1]; }"):

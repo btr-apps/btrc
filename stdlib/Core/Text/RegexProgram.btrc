@@ -1,6 +1,6 @@
 //! RegexProgram: a regular expression as the instructions that `Regex` runs, and the compiler that makes them.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
 import Library.Core.String;
 import Library.Core.Text.UTF8;
@@ -37,7 +37,7 @@ class CharacterSet {
 	/// Adds the ASCII class that the letter `d`, `w` or `s` names, or everything else for `D`, `W` and `S`.
 	public void addClass(u8 letter) {
 		Vector<u8> bounds = ['\t', '\r', ' ', ' '];
-		u8 name = Ascii.toLowerByte(letter);
+		u8 name = ASCII.toLowerByte(letter);
 		if (name == 'd') {
 			bounds = ['0', '9'];
 		} else if (name == 'w') {
@@ -233,7 +233,7 @@ class RegexCompiler {
 	private i64? takeCount() {
 		i64 at = self.pos;
 		i64 count = 0;
-		while (self.pos < self.pattern.length && Ascii.isDigit(self.pattern.byteAt(self.pos))) {
+		while (self.pos < self.pattern.length && ASCII.isDigit(self.pattern.byteAt(self.pos))) {
 			count = count * 10 + i64(self.pattern.byteAt(self.pos) - '0');
 			if (count > MAX_REPEATS) {
 				throw self.error(f"a part may repeat {MAX_REPEATS} times at most", at);
@@ -401,7 +401,7 @@ class RegexCompiler {
 	/// The character that the escape at `at` stands for, whose '\\' has been read.
 	private i64 takeEscaped(i64 at) {
 		i64 c = self.takeCharacter();
-		if (c >= 128 || !Ascii.isAlphaNum(u8(c))) {
+		if (c >= 128 || !ASCII.isAlphaNum(u8(c))) {
 			return c;
 		}
 		switch (c) {
@@ -423,7 +423,7 @@ class RegexCompiler {
 				if (c == 'p' || c == 'P') {
 					throw self.error("Unicode classes are not supported", at);
 				}
-				if (Ascii.isDigit(u8(c))) {
+				if (ASCII.isDigit(u8(c))) {
 					throw self.error("references to a group are not supported, since no search with them is always quick", at);
 				}
 				throw self.error("this escape has no meaning", at);
@@ -435,8 +435,8 @@ class RegexCompiler {
 		bool braces = self.take('{');
 		i64 code = 0;
 		i64 count = 0;
-		while (self.pos < self.pattern.length && (braces || count < digits) && Ascii.isHexDigit(self.pattern.byteAt(self.pos))) {
-			code = code * 16 + i64(Ascii.hexNibble(self.pattern.byteAt(self.pos)));
+		while (self.pos < self.pattern.length && (braces || count < digits) && ASCII.isHexDigit(self.pattern.byteAt(self.pos))) {
+			code = code * 16 + i64(ASCII.hexNibble(self.pattern.byteAt(self.pos)));
 			if (code > MAX_CHARACTER) {
 				break;
 			}
@@ -531,8 +531,8 @@ class RegexCompiler {
 
 /// Whether the ASCII character `c` is in the POSIX class `name`. `word` is no POSIX class, but common.
 @noThrow bool posixClassContains(string name, u8 c) {
-	bool digit = Ascii.isDigit(c);
-	bool letter = Ascii.isAlpha(c);
+	bool digit = ASCII.isDigit(c);
+	bool letter = ASCII.isAlpha(c);
 	bool visible = c > ' ' && c < 0x7F;
 	if (name == "alnum") {
 		return letter || digit;
@@ -573,5 +573,5 @@ class RegexCompiler {
 	if (name == "word") {
 		return letter || digit || c == '_';
 	}
-	return name == "xdigit" && Ascii.isHexDigit(c);
+	return name == "xdigit" && ASCII.isHexDigit(c);
 }

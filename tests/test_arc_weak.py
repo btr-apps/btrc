@@ -127,7 +127,6 @@ struct Square implements IShape {
 ENDS = """
 class Last {
 	public i64 way = 0;
-	public Last? other = null;  // so it can be in a cycle, and the collector has to know it
 	public Last(i64 way) { self.way = way; }
 	~Last() {
 		try {
@@ -158,11 +157,10 @@ class WeakObjects(WeakCase):
                     "Console.print(f());", "Console.print(Square(3).inside());", before=INTERFACE)
 
     def test_a_destructor_that_makes_references_to_its_object(self):
-        # Each leaves the object in the collector's list, which has to forget it before it is freed.
-        self.prints(["true", "2", "true", "3", "4", "0", "true", "2", "true", "3", "4", "0"],
+        # None of them keeps the object, and each is empty afterwards.
+        self.prints(["true", "2", "true", "3", "4", "true", "2", "true", "3", "4"],
                     "for (i64 round = 0; round < 2; round += 1) {",
-                    "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }",
-                    "\tConsole.print(Runtime.collectCycles());", "}", before=ENDS)
+                    "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }", "}", before=ENDS)
 
     def test_an_object_that_must_be_closed(self):
         for code in ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",

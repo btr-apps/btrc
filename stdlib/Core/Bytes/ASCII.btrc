@@ -1,9 +1,9 @@
-//! Ascii: `@realtime` ASCII character classification and hex nibble helpers.
+//! ASCII: `@realtime` ASCII character classification and hex nibble helpers.
 
 const u8 ASCII_CASE_DIFF = u8('a') - u8('A');
 
 /// Pure `@realtime` ASCII character predicates and hex decoding helpers.
-public class Ascii {
+public class ASCII {
 	/// Decodes one ASCII hex digit byte (`'0'..'9'`, `'A'..'F'`, `'a'..'f'`) to `0..15`, or `-1` if invalid.
 	@inline @realtime public static i32 hexNibble(u8 ch) {
 		if (ch >= '0' && ch <= '9') {
@@ -28,7 +28,7 @@ public class Ascii {
 
 	/// Whether `ch` is an ASCII hexadecimal digit.
 	@inline @realtime public static bool isHexDigit(u8 ch) {
-		return Ascii.hexNibble(ch) >= 0;
+		return ASCII.hexNibble(ch) >= 0;
 	}
 
 	/// Whether `ch` is an ASCII letter (`'A'..'Z'` or `'a'..'z'`).
@@ -38,7 +38,7 @@ public class Ascii {
 
 	/// Whether `ch` is an ASCII letter or decimal digit.
 	@inline @realtime public static bool isAlphaNum(u8 ch) {
-		return Ascii.isAlpha(ch) || Ascii.isDigit(ch);
+		return ASCII.isAlpha(ch) || ASCII.isDigit(ch);
 	}
 
 	/// Converts `'A'..'Z'` to lowercase; returns other bytes unchanged.
