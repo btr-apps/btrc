@@ -5,7 +5,6 @@ type_names.py reads one from what a program writes.
 """
 
 import functools
-import itertools
 import re
 
 from .reader import LITERAL, ONE, REPEAT, qualifiers, split
@@ -84,7 +83,7 @@ class Spelling:
         for part in feature.parts:
             text = part[1]
             if part[0] != LITERAL:
-                columns = [itertools.repeat(each[1]) if each[0] == LITERAL else [
+                columns = [[each[1]] * len(arguments) if each[0] == LITERAL else [
                     self.spell(one, full) for one in of.get(feature.parameters[each[1]].of, ())]
                            for each in (text if part[0] == REPEAT else [part])]
                 rows = [functools.reduce(beside, row) for row in zip(*columns)]

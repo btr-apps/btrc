@@ -169,7 +169,8 @@ def check_size(checker, word: Word, name: str, stored: bool) -> None:
                    if each.layout and each.layout[2]), (float("inf"),) * 2)
     size, limit = size_of(checker.types, name), limits[not stored]
     if size > limit and not checker.table.own.get("types"):
-        raise CheckError(word, "E0103", f"'{word.text}' takes {size} bytes, and {limit} is the most " + (
+        what = f"'{word.text}'" if word.text.isidentifier() else "this"
+        raise CheckError(word, "E0103", f"{what} takes {size} bytes, and {limit} is the most " + (
             "a type can have" if stored else "on the stack: put it in an object's field, or use a MemoryRange"))
 
 

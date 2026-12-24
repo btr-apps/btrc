@@ -47,10 +47,10 @@ class TypeWriter:
 
         text = template.fill(fill)
         self.includes.update(emit.includes)
-        filled_needs = [(section, needed.fill(fill)) for section, needed in (emit.needs if type.instance_of else [])]
-        meta = (symbol, tuple(sorted({*self.type_deps(type), *extra_deps}))) if type.instance_of else None
-        for section, body in filled_needs:
-            self.needs[section, body] = meta
+        if type.instance_of:
+            filled = [(section, needed.fill(fill)) for section, needed in emit.needs]
+            meta = symbol, tuple(sorted({*self.type_deps(type), *extra_deps}))
+            self.needs.update(dict.fromkeys(filled, meta))
         return text
 
     def value_dep(self, name: str) -> str | None:

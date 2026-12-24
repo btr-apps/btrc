@@ -57,21 +57,18 @@ class Constants:
             return True
         vars_map, table = yield [("variables", path), ("table",)]
         asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        oks = yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]
-        return all(oks)
+        return all((yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]))
 
 
 def static_init_cat(language: Language, target=None) -> str | None:
     """Category required by mutable static member variables (for example `staticInit`), if supported."""
-    mem = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
-    for f in language.features:
-        if f.body is None and f.kind in mem and "Variable" in f.declares:
-            vp = next((p for p in f.parameters if p.has("declares") and p.takes == "Variable"), None)
-            val = next((p for p in f.parameters if p.takes == "value"), None)
-            if vp is not None and not vp.has("immutable") and val is not None:
-                if target is not None and all(e.partial for e in target.emits.get(f.name, ())):
-                    return None
-                return f.generics.get(val.kind)
+    kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
+    for each in language.features:
+        value = next((p for p in each.parameters if p.takes == "value"), None)
+        if value is not None and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
+                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
+            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
+            return None if missing else each.generics.get(value.kind)
     return None
 
 
