@@ -4,8 +4,9 @@
 //!
 //! `spec/schema.btrd` explains every annotation and node used here.
 
-/// btrc. A file is a list of declarations.
-@root(Declaration)
+/// btrc. A file is a list of declarations. Annotations can be written as one list, so
+/// `@(dsp, inline)` is `@dsp @inline`, and `@(dsp)` is `@dsp`.
+@root(Declaration) @list("@(")
 language btrc;
 
 /// What a file is made of: imports, functions and classes.

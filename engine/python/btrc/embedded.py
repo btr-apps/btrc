@@ -16,6 +16,7 @@ Only what the entry can reach is compiled. Elsewhere the bytes are `empty`, or o
 import re
 
 from . import jobs
+from .expansion import Unsupported
 from .loader import COMPILED
 
 MARKER = re.compile(r"\x00C(\w+)\x00([^\x00]*)\x00([^\x00]*)\x00")
@@ -37,7 +38,11 @@ class Embedded:
     def compiled(self, module: str, path: str, label: str, n: int):
         whole = [{**jobs.NOTHING, "uses": [[module, label, n]]}]
         text, errors, elsewhere = yield from self.bundled(module, whole, set())
-        return ["" if text is None else self.encoded(text).decode("latin-1"), errors or elsewhere]
+        try:
+            data = b"" if text is None else b"".join(self.encoded(text).values())
+        except Unsupported as err:
+            data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
+        return [data.decode("latin-1"), errors or elsewhere]
 
     def reached(self):
         table, modules = yield [("table",), ("reachable",)]

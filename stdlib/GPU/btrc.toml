@@ -45,10 +45,15 @@ symbols = ["objc_lookUpClass", "NSString.stringWithUTF8String:", "NSObject.value
 [[native.bindings]]
 module = "Library.GPU.RawMetalCA"
 os = ["macos", "ios", "ipados"]
-conventions = "metal_ca"
-conventions-file = "metal_ca.btrd"
-sdk-header = ["QuartzCore/CATransaction.h"]
-symbols = ["CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:"]
+conventions = "apple"
+sdk-header = [
+	"QuartzCore/CATransaction.h",
+]
+symbols = [
+	"CATransaction.begin",
+	"CATransaction.commit",
+	"CATransaction.setDisableActions:",
+]
 
 [[native.bindings]]
 module = "Library.GPU.RawUptime"

@@ -75,14 +75,6 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
     return None
 
 
-def holder(types: Types, core: Core) -> tuple[str, Core] | None:
-    """The object that an assignment writes to, if finding the value could end it."""
-    if core.feature.setter_for is not None:
-        return owner(types, core, 0) if may_end(core.values[1:]) else None
-    return next((owner(types, core, place, False) for place, value in core.feature.assigns
-                 if value is not None and may_end(core.values[value])), None)
-
-
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
     return next((value for parameter, value in zip(core.feature.parameters, core.values)
@@ -263,12 +255,6 @@ def runs_functions(node: Core) -> bool:
         for parameter, value in zip(node.feature.parameters, node.values))
 
 
-def may_end(code: Core | list) -> bool:
-    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
-    value, where the cycle collector can start."""
-    return any(runs_functions(node) or taken(node) for node in every(code))
-
-
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
     """Whether running `body` can release anything, in it or in what it calls."""
     def one(node: Core) -> bool:
@@ -334,22 +320,3 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))
-
-
-def runs_code(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end,
-    except a variable that `code` itself declares, which lives on after it."""
-    for node in every(code):
-        for each in ended(types, node):
-            if isinstance(each, Local):
-                if node is code:
-                    continue
-                made = next((source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
-                             if parameter.has("retains") and isinstance(value, Core)), None)
-            else:
-                made = each
-            exact = made is not None and any(calls(parameter) and value.get("constructor") for parameter, value
-                                             in zip(made.feature.parameters, made.values) if isinstance(value, dict))
-            if not quiet(types, made.type if exact else each.type, exact):
-                return True
-    return False

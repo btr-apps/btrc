@@ -1,0 +1,15 @@
+//! PlatformAudio on Linux.
+
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.AlsaBackend;
+import Library.Audio.Devices.PipeWireBackend;
+import Library.Audio.Devices.PipeWireGraph;
+
+/// PipeWire where its daemon runs for this user, and the sound cards themselves otherwise.
+IAudioDeviceBackend createPlatformAudioBackend(bool records) {
+	try {
+		return PipeWireBackend();
+	} catch (PipeWireUnavailableError noDaemon) {
+		return AlsaBackend();
+	}
+}

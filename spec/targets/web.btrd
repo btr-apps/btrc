@@ -6,6 +6,41 @@
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
 @flags(stage = link, profile = live, replace)
+@predefined("_ILP32", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=128", "__FLOAT128__",
+	"__GCC_DESTRUCTIVE_SIZE=64", "__ILP32__", "__INT64_C(c)=c##LL", "__INT64_C_SUFFIX__=LL", "__INT64_FMTd__=\"lld\"",
+	"__INT64_FMTi__=\"lli\"", "__INT64_MAX__=9223372036854775807LL", "__INT64_TYPE__=long long int",
+	"__INTMAX_C(c)=c##LL", "__INTMAX_C_SUFFIX__=LL", "__INTMAX_FMTd__=\"lld\"", "__INTMAX_FMTi__=\"lli\"",
+	"__INTMAX_MAX__=9223372036854775807LL", "__INTMAX_TYPE__=long long int", "__INTPTR_FMTd__=\"ld\"",
+	"__INTPTR_FMTi__=\"li\"", "__INTPTR_MAX__=2147483647L", "__INTPTR_TYPE__=long int", "__INTPTR_WIDTH__=32",
+	"__INT_FAST64_FMTd__=\"lld\"", "__INT_FAST64_FMTi__=\"lli\"", "__INT_FAST64_MAX__=9223372036854775807LL",
+	"__INT_FAST64_TYPE__=long long int", "__INT_LEAST64_FMTd__=\"lld\"", "__INT_LEAST64_FMTi__=\"lli\"",
+	"__INT_LEAST64_MAX__=9223372036854775807LL", "__INT_LEAST64_TYPE__=long long int", "__LDBL_DECIMAL_DIG__=36",
+	"__LDBL_DENORM_MIN__=6.47517511943802511092443895822764655e-4966L", "__LDBL_DIG__=33",
+	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L", "__LDBL_MANT_DIG__=113", "__LDBL_MAX_10_EXP__=4932",
+	"__LDBL_MAX_EXP__=16384", "__LDBL_MAX__=1.18973149535723176508575932662800702e+4932L",
+	"__LDBL_MIN_10_EXP__=(-4931)", "__LDBL_MIN_EXP__=(-16381)",
+	"__LDBL_MIN__=3.36210314311209350626267781732175260e-4932L",
+	"__LDBL_NORM_MAX__=1.18973149535723176508575932662800702e+4932L", "__LONG_MAX__=2147483647L", "__LONG_WIDTH__=32",
+	"__OBJC_BOOL_IS_BOOL=0", "__POINTER_WIDTH__=32", "__PTRDIFF_FMTd__=\"ld\"", "__PTRDIFF_FMTi__=\"li\"",
+	"__PTRDIFF_MAX__=2147483647L", "__PTRDIFF_TYPE__=long int", "__PTRDIFF_WIDTH__=32",
+	"__SIG_ATOMIC_MAX__=2147483647L", "__SIZEOF_LONG_DOUBLE__=16", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
+	"__SIZEOF_PTRDIFF_T__=4", "__SIZEOF_SIZE_T__=4", "__SIZEOF_WCHAR_T__=4", "__SIZEOF_WINT_T__=4",
+	"__SIZE_FMTX__=\"lX\"", "__SIZE_FMTo__=\"lo\"", "__SIZE_FMTu__=\"lu\"", "__SIZE_FMTx__=\"lx\"",
+	"__SIZE_MAX__=4294967295UL", "__SIZE_TYPE__=long unsigned int", "__SIZE_WIDTH__=32", "__UINT64_C(c)=c##ULL",
+	"__UINT64_C_SUFFIX__=ULL", "__UINT64_FMTX__=\"llX\"", "__UINT64_FMTo__=\"llo\"", "__UINT64_FMTu__=\"llu\"",
+	"__UINT64_FMTx__=\"llx\"", "__UINT64_MAX__=18446744073709551615ULL", "__UINT64_TYPE__=long long unsigned int",
+	"__UINTMAX_C(c)=c##ULL", "__UINTMAX_C_SUFFIX__=ULL", "__UINTMAX_FMTX__=\"llX\"", "__UINTMAX_FMTo__=\"llo\"",
+	"__UINTMAX_FMTu__=\"llu\"", "__UINTMAX_FMTx__=\"llx\"", "__UINTMAX_MAX__=18446744073709551615ULL",
+	"__UINTMAX_TYPE__=long long unsigned int", "__UINTPTR_FMTX__=\"lX\"", "__UINTPTR_FMTo__=\"lo\"",
+	"__UINTPTR_FMTu__=\"lu\"", "__UINTPTR_FMTx__=\"lx\"", "__UINTPTR_MAX__=4294967295UL",
+	"__UINTPTR_TYPE__=long unsigned int", "__UINTPTR_WIDTH__=32", "__UINT_FAST64_FMTX__=\"llX\"",
+	"__UINT_FAST64_FMTo__=\"llo\"", "__UINT_FAST64_FMTu__=\"llu\"", "__UINT_FAST64_FMTx__=\"llx\"",
+	"__UINT_FAST64_MAX__=18446744073709551615ULL", "__UINT_FAST64_TYPE__=long long unsigned int",
+	"__UINT_LEAST64_FMTX__=\"llX\"", "__UINT_LEAST64_FMTo__=\"llo\"", "__UINT_LEAST64_FMTu__=\"llu\"",
+	"__UINT_LEAST64_FMTx__=\"llx\"", "__UINT_LEAST64_MAX__=18446744073709551615ULL",
+	"__UINT_LEAST64_TYPE__=long long unsigned int", "__USER_LABEL_PREFIX__=", "__WCHAR_MAX__=2147483647",
+	"__WCHAR_TYPE__=int", "__WCHAR_WIDTH__=32", "__WINT_MAX__=2147483647", "__WINT_TYPE__=int", "__WINT_WIDTH__=32",
+	"__clang_wide_literal_encoding__=\"UTF-32\"", "__wasi__", "__wasm", "__wasm32", "__wasm32__", "__wasm__")
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 
@@ -13,21 +48,29 @@ target web;
 @emit("static const _Alignas(16) unsigned char wgsl__[] = {{ {compiled.wgsl:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"wgsl\", wgsl__, sizeof wgsl__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;
 
-@emit("struct btrc__thread__",
-	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tvoid *err__;\n}};",
-	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
-@include("stddef.h")
-helper threadState;
+// The one thread there is can't wait: nothing else could wake it. A wait with a limit has run out at once, and one
+// without a limit is an error, which -1 tells.
+@emit("btrc__wait__",
+	helpers = "static inline int64_t btrc__wait__(_Atomic int32_t *cell__, int32_t expected__, int64_t nanos__) {{\n\t(void)cell__;\n\t(void)expected__;\n\treturn nanos__ == INT64_MAX ? -1 : 0;\n}}")
+@include("stdatomic.h", "stdint.h")
+helper wait;
 
-@emit("btrc__thread_start__",
-	helpers = "static inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), _Alignof({helper.threadState}), btrc__thread____class__);\n\tvoid *saved_err__ = {helper.error};\n\tvoid (*saved_rep__)(void *) = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\tvoid *kept__ = {helper.retain}(entry__);\n\tinvoke__(kept__);\n\tth__->err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(kept__);\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t}}\n\t{helper.error} = saved_err__;\n\t(*btrc__report_slot__()) = saved_rep__;\n\treturn th__;\n}}")
-@include("stddef.h")
-helper threadStart;
+@emit("btrc__wake__",
+	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n\t(void)cell__;\n\t(void)all__;\n}}")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+helper wake;
 
-@emit("btrc__thread_join__",
-	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__, bool release_handle__) {{\n\tvoid *err__ = release_handle__ ? NULL : {helper.retain}(th__->err__);\n\tif (release_handle__) {{\n\t\t{helper.release}(th__);\n\t}}\n\treturn err__;\n}}")
-@include("stdbool.h", "stddef.h")
-helper threadJoin;
+@emit("")
+helper sharedWaits;
+
+@emit("0")
+helper countedThreads;
+
+// A task runs where it is started.
+@emit("btrc__thread_run__",
+	helpers = "static inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\t{helper.threadWork}(made__);\n\treturn true;\n}}")
+@include("stdbool.h")
+helper threadRun;
 
 @emit("((int64_t)1)")
 @include("stdint.h")

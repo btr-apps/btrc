@@ -1,0 +1,10 @@
+//! AudioPurpose: what the sound of a stream is for, which decides how each system treats it.
+
+/// What a stream plays or records. The system chooses by it which volume counts, what makes way for the sound, and how a
+/// recording is processed.
+///
+/// `Music` plays also when an iPhone's ringer is off, and records without the system's own processing where a device has
+/// such an input. `Voice` is for calls: Android and Windows then record with the echo cancellation that the device has,
+/// and iOS only tunes the sound for speech. `Game` mixes with the user's own music and is silent with the ringer off, and
+/// so is `Alert`. macOS and ALSA treat all of them alike.
+public enum AudioPurpose : u8 { Music = 0, Movie = 1, Game = 2, Voice = 3, Alert = 4 }

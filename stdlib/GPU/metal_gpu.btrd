@@ -8,7 +8,6 @@
 convention metal_gpu;
 
 @syntax("__BLOCKS__")
-syntax pp_true;
 
 @syntax("OBJC_RETURNS_RETAINED")
 syntax returns_retained;

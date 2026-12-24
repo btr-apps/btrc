@@ -1,0 +1,124 @@
+//! WasapiFormat: how samples lie in the memory of a Windows audio device.
+//!
+//! Windows mixes shared streams in 32-bit float. A device that one program has for itself takes only what its hardware
+//! takes, mostly whole numbers, so the samples are converted here.
+
+import Library.Audio.Devices.Windows.RawWasapi;
+
+/// Kinds of samples, in the order in which a device is asked for them.
+enum WasapiSample : u8 { Float32 = 0, Int32 = 1, Int24In32 = 2, Int24 = 3, Int16 = 4 }
+
+const f64 I32_SCALE = 2147483648.0;
+const f64 I32_LARGEST = 2147483647.0;
+
+/// The GUID written as `first-second-third-last`, with the dash inside its last 16 digits left out.
+ComGuid comGuid(u32 first, u16 second, u16 third, u64 last) {
+	MemoryRange<u8> tail = MemoryRange.allocate<u8>(8);
+	for (i64 i = 0; i < 8; i += 1) {
+		tail[i] = u8((last >> u64(56 - i * 8)) & 0xFF);
+	}
+	ComGuid id = ComGuid();
+	id.setData1(first);
+	id.setData2(second);
+	id.setData3(third);
+	id.setData4(tail);
+	return id;
+}
+
+/// One format, and the way between it and packed 32-bit float samples.
+class WasapiFormat {
+	WaveFormatExtensible wave;
+	WasapiSample sample;
+	i64 channels;
+	i64 sampleBytes;
+
+	/// `speakers` says which speaker each channel belongs to; zero for the first ones there are.
+	WasapiFormat(WasapiSample sample, i64 channels, f64 sampleRate, u32 speakers) {
+		i64 bytes = sample == WasapiSample.Int16 ? 2 : sample == WasapiSample.Int24 ? 3 : 4;
+		u32 rate = u32(Math.round(sampleRate));
+		u32 frameBytes = u32(channels * bytes);
+		u32 front = channels == 1 ? u32(SPEAKER_FRONT_CENTER()) : (u32(1) << u32(Math.min(channels, 18))) - 1;
+		// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT and KSDATAFORMAT_SUBTYPE_PCM.
+		ComGuid kind = comGuid(sample == WasapiSample.Float32 ? 3 : 1, 0x0000, 0x0010, 0x800000AA00389B71);
+		WaveFormatExtensible format = WaveFormatExtensible();
+		format.setTag(u16(WAVE_FORMAT_EXTENSIBLE()));
+		format.setChannels(u16(channels));
+		format.setSampleRate(rate);
+		format.setBytesPerSecond(rate * frameBytes);
+		format.setFrameBytes(u16(frameBytes));
+		format.setBitsPerSample(u16(bytes * 8));
+		format.setExtraBytes(u16(WaveFormatExtensible.byteSize() - WaveFormatEx.byteSize()));
+		format.setValidBits(u16(sample == WasapiSample.Int24In32 ? 24 : bytes * 8));
+		format.setSpeakers(speakers != 0 ? speakers : front);
+		format.setSubFormat1(kind.data1());
+		format.setSubFormat2(kind.data2());
+		format.setSubFormat3(kind.data3());
+		format.setSubFormat4(kind.data4());
+		self.wave = format;
+		self.sample = sample;
+		self.channels = channels;
+		self.sampleBytes = bytes;
+	}
+
+	/// The first format that a device takes when one program has it for itself, or `null`.
+	static WasapiFormat? forDevice(IAudioClient client, i64 channels, f64 sampleRate, u32 speakers) {
+		Vector<WasapiSample> kinds = [WasapiSample.Float32, WasapiSample.Int32, WasapiSample.Int24In32, WasapiSample.Int24, WasapiSample.Int16];
+		for sample in kinds {
+			WasapiFormat format = WasapiFormat(sample, channels, sampleRate, speakers);
+			if (audioClientIsFormatSupported(client, u32(AUDCLNT_SHAREMODE_EXCLUSIVE()), format.wave, null) == 0) {
+				return format;
+			}
+		}
+		return null;
+	}
+
+	/// Writes `frames` frames to the device's memory. `bytes` are the bytes of `packed`.
+	@send @realtime @noThrow void write(ForeignWriteView target, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+		i64 count = frames * self.channels;
+		if (self.sample == WasapiSample.Float32) {
+			target.writeBytesRangeAt(0, bytes, 0, count * 4);
+			return;
+		}
+		for (i64 i = 0; i < count && i < packed.length; i += 1) {
+			i32 value = i32(Math.clamp(f64(packed[i]) * I32_SCALE, -I32_SCALE, I32_LARGEST));
+			switch (self.sample) {
+				case WasapiSample.Int16:
+					target.writeU16At(i * 2, u16((value >> 16) & 0xFFFF));
+				case WasapiSample.Int24:
+					target.writeByteAt(i * 3, u8((value >> 8) & 0xFF));
+					target.writeByteAt(i * 3 + 1, u8((value >> 16) & 0xFF));
+					target.writeByteAt(i * 3 + 2, u8((value >> 24) & 0xFF));
+				case WasapiSample.Int24In32:
+					target.writeI32At(i * 4, value & -256);
+				default:
+					target.writeI32At(i * 4, value);
+			}
+		}
+	}
+
+	/// Reads `frames` frames of the device's memory.
+	@send @realtime @noThrow void read(ForeignReadView source, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+		i64 count = frames * self.channels;
+		if (self.sample == WasapiSample.Float32) {
+			source.copyBytesRangeAt(0, bytes, 0, count * 4);
+			return;
+		}
+		for (i64 i = 0; i < count && i < packed.length; i += 1) {
+			f32 value = f32(f64(self.valueAt(source, i)) / I32_SCALE);
+			if (i < packed.length) {
+				packed[i] = value;
+			}
+		}
+	}
+
+	/// One sample as if it had 32 bits.
+	@send @realtime @noThrow private i32 valueAt(ForeignReadView source, i64 index) {
+		if (self.sample == WasapiSample.Int16) {
+			return i32(source.readU16At(index * 2)) << 16;
+		}
+		if (self.sample == WasapiSample.Int24) {
+			return i32(source.readByteAt(index * 3)) << 8 | i32(source.readByteAt(index * 3 + 1)) << 16 | i32(source.readByteAt(index * 3 + 2)) << 24;
+		}
+		return source.readI32At(index * 4);
+	}
+}

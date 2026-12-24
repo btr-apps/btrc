@@ -4,9 +4,9 @@
 //! limit, and nothing here ever sleeps between two looks. The child stays in the process group of this program, so that a terminal
 //! treats both alike. Only when a limit is exceeded does the run look for the processes that the child started, to end them.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;

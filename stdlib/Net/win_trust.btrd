@@ -3,12 +3,6 @@
 @extends(windows) @reader(c)
 convention win_trust;
 
-@syntax("MIDL_PASS", "__midl")
-syntax pp_false;
-
-@syntax("PASCAL", "__MINGW_EXTENSION")
-syntax bare_ignored;
-
 @map(foreign = "HCRYPTPROV_LEGACY", to = "u64")
 typeMap w_hcryptprov_legacy;
 

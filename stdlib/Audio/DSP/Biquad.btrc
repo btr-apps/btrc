@@ -17,6 +17,26 @@ import Library.Audio.DSP.AudioMath;
 /// Audio EQ Cookbook biquad filter response shapes.
 public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3, Peak = 4, LowShelf = 5, HighShelf = 6 }
 
+/// The shape with the value `value`: atomics hold numbers, so a shape crosses threads as one.
+@dsp BiquadType biquadTypeOf(u8 value) {
+	switch (value) {
+		case 1:
+			return BiquadType.HighPass;
+		case 2:
+			return BiquadType.BandPass;
+		case 3:
+			return BiquadType.Notch;
+		case 4:
+			return BiquadType.Peak;
+		case 5:
+			return BiquadType.LowShelf;
+		case 6:
+			return BiquadType.HighShelf;
+		default:
+			return BiquadType.LowPass;
+	}
+}
+
 /// Direct Form II Transposed biquad filter with finite/denormal sanitization and `f32x4` SIMD support (64B cache-line aligned).
 @align(64) public struct BiquadFilter {
 	f32x4 vz1 = f32x4(0.0);
