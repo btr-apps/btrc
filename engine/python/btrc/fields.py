@@ -78,7 +78,7 @@ def harmless(run, path: str):
         word for _, words, number in kinds if number for word in words} - {
         word for _, words, number in kinds if not number for word in words}
     found: dict[str, bool] = {}
-    for each in parsed["declarations"]:
+    for each in parsed.get("declarations", ()):
         made = each["declares"]
         if each["owner"] and made.get("kind") == "Function" and not made.get("constructor"):
             limits = dict(made["generics"])
