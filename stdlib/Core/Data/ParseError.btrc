@@ -28,15 +28,8 @@ public class ParseError extends FormatError {
 
 	/// The mistake that `source` is no UTF-8, or `null` if it is.
 	static ParseError? notUTF8(string source) {
-		i64 at = 0;
-		while (at < source.length) {
-			var (c, size) = UTF8.decodeNextString(source, at);
-			if (c < 0) {
-				return ParseError("this is no UTF-8", source, at);
-			}
-			at += size;
-		}
-		return null;
+		i64? at = UTF8.firstBroken(source);
+		return at == null ? null : ParseError("this is no UTF-8", source, at);
 	}
 
 	private static string describe(string problem, string source, i64 at, string path) {

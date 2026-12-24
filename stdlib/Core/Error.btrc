@@ -199,6 +199,21 @@ public class FormatError extends Error {
 	}
 }
 
+/// Thrown when bytes that should become text are no UTF-8.
+public class EncodingError extends FormatError {
+	/// The byte where the first part starts that is no character.
+	public i64 index;
+
+	public EncodingError(i64 index) {
+		super("the bytes are no UTF-8");
+		self.index = index;
+	}
+
+	public override string message() {
+		return f"the bytes are no UTF-8 from byte {self.index} on";
+	}
+}
+
 /// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
 public class RangeOpenError extends StateError {
 	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
