@@ -1,4 +1,4 @@
-//! Layers: `ILayer`, `IOptimizer`, `Linear`, `RmsNormLayer`, causal `MultiHeadAttention`, `MlpBlock`, and `AdamW`/`Sgd` optimizers.
+//! Layers: the parts that models are made of, and the optimizers that train them.
 
 import Library.ML.{Autograd, Tensor};
 
@@ -23,12 +23,16 @@ public interface IOptimizer {
 	void zeroGrad(Vector<VarNode> params);
 }
 
-/// Fully-connected affine projection layer `y = x @ W + b`.
+/// Multiplies rows of `inFeatures` numbers by a matrix and adds a row: `x @ weight + bias`.
 public class Linear implements ILayer {
-	i64 inDim;
-	i64 outDim;
-	Tensor weightTensor;
-	Tensor biasTensor;
+	@range(min = 1) public const i64 inFeatures;
+	@range(min = 1) public const i64 outFeatures;
+
+	/// `[inFeatures, outFeatures]`.
+	public const Tensor weight;
+
+	/// `[outFeatures]`.
+	public const Tensor bias;
 
 	public Linear(i64 inFeatures, i64 outFeatures, Tensor weight, Tensor bias) {
 		if (inFeatures <= 0 || outFeatures <= 0) {
@@ -40,10 +44,10 @@ public class Linear implements ILayer {
 		if (bias.rank != 1 || bias.dim(0) != outFeatures) {
 			throw InvalidArgumentError("Linear bias shape must be [outFeatures]");
 		}
-		self.inDim = inFeatures;
-		self.outDim = outFeatures;
-		self.weightTensor = weight;
-		self.biasTensor = bias;
+		self.inFeatures = inFeatures;
+		self.outFeatures = outFeatures;
+		self.weight = weight;
+		self.bias = bias;
 	}
 
 	/// Creates a `Linear` layer with deterministic Xavier initialization.
@@ -57,46 +61,31 @@ public class Linear implements ILayer {
 		return Linear(inFeatures, outFeatures, w, b);
 	}
 
-	/// Input feature dimension.
-	@inline @realtime @range(min = 1) public i64 inFeatures { get {
-		i64 v = self.inDim;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Output feature dimension.
-	@inline @realtime @range(min = 1) public i64 outFeatures { get {
-		i64 v = self.outDim;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Weight matrix `[inFeatures, outFeatures]`.
-	@inline @realtime public Tensor weight { get => self.weightTensor; }
-
-	/// Bias vector `[outFeatures]`.
-	@inline @realtime public Tensor bias { get => self.biasTensor; }
-
 	/// Inference forward pass `[B, inFeatures] -> [B, outFeatures]`.
 	public Tensor forward(Tensor x) {
-		return x.matMul(self.weightTensor) + self.biasTensor;
+		return x.matMul(self.weight) + self.bias;
 	}
 
 	/// Differentiable forward pass recording weight and bias parameters on `tape` (safe under weight tying/reuse).
 	public VarNode forwardTape(AutogradTape tape, VarNode x) {
-		VarNode wn = tape.param(self.weightTensor);
-		VarNode bn = tape.param(self.biasTensor);
+		VarNode wn = tape.param(self.weight);
+		VarNode bn = tape.param(self.bias);
 		return tape.add(tape.matMul(x, wn), bn);
 	}
 
 	/// Trainable parameters `[weight, bias]`.
 	public Vector<Tensor> parameters() {
-		return [self.weightTensor, self.biasTensor];
+		return [self.weight, self.bias];
 	}
 }
 
 /// Learnable RMSNorm layer over the last feature dimension.
 public class RmsNormLayer implements ILayer {
-	Tensor weightTensor;
-	f32 epsVal;
+	/// What each number of a row is multiplied by after that, `[dim]`.
+	public const Tensor weight;
+
+	/// What is added to the mean square, so that a row of zeros doesn't divide by 0.
+	public const f32 eps;
 
 	public RmsNormLayer(i64 dim, f32 eps = 1e-5) {
 		if (dim <= 0) {
@@ -105,114 +94,81 @@ public class RmsNormLayer implements ILayer {
 		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
 			throw InvalidArgumentError("RmsNormLayer eps must be finite and positive");
 		}
-		self.weightTensor = Tensor.ones([dim]);
-		self.epsVal = eps;
+		self.weight = Tensor.ones([dim]);
+		self.eps = eps;
 	}
-
-	/// Learnable per-channel scale vector `[dim]`.
-	@inline @realtime public Tensor weight { get => self.weightTensor; }
-
-	/// Numerical stability epsilon.
-	@inline @realtime public f32 eps { get => self.epsVal; }
 
 	/// Normalizes `x` along its last dimension.
 	public Tensor forward(Tensor x) {
-		return x.rmsNorm(self.weightTensor, self.epsVal);
+		return x.rmsNorm(self.weight, self.eps);
 	}
 
 	/// Differentiable RMSNorm forward pass recording `weight` on `tape`.
 	public VarNode forwardTape(AutogradTape tape, VarNode x) {
-		VarNode normed = tape.rmsNorm(x, self.epsVal);
-		return tape.mul(normed, tape.param(self.weightTensor));
+		VarNode normed = tape.rmsNorm(x, self.eps);
+		return tape.mul(normed, tape.param(self.weight));
 	}
 
 	/// Trainable parameters `[weight]`.
 	public Vector<Tensor> parameters() {
-		return [self.weightTensor];
+		return [self.weight];
 	}
 }
 
 /// Multi-head scaled dot-product self-attention layer with exact causal masking and differentiable `forwardTape`.
 public class MultiHeadAttention implements ILayer {
-	i64 embedDimVal;
-	i64 numHeadsVal;
-	i64 headDimVal;
-	bool causalFlag;
-	Linear qLinear;
-	Linear kLinear;
-	Linear vLinear;
-	Linear outLinear;
+	/// How many numbers a row has.
+	@range(min = 1) public const i64 embedDim;
+	@range(min = 1) public const i64 numHeads;
+
+	/// How many of them each head uses: `embedDim / numHeads`.
+	@range(min = 1) public const i64 headDim;
+
+	/// Whether a row uses only itself and the rows before it.
+	public const bool causal;
+	public const Linear qProj;
+	public const Linear kProj;
+	public const Linear vProj;
+	public const Linear outProj;
 
 	public MultiHeadAttention(i64 embedDim, i64 numHeads, u64 seed, bool causal = true) {
 		if (embedDim <= 0 || numHeads <= 0 || embedDim % numHeads != 0) {
 			throw InvalidArgumentError("embedDim must be positively divisible by numHeads");
 		}
-		self.embedDimVal = embedDim;
-		self.numHeadsVal = numHeads;
-		self.headDimVal = embedDim / numHeads;
-		self.causalFlag = causal;
-		self.qLinear = Linear.create(embedDim, embedDim, seed);
-		self.kLinear = Linear.create(embedDim, embedDim, seed + 101);
-		self.vLinear = Linear.create(embedDim, embedDim, seed + 202);
-		self.outLinear = Linear.create(embedDim, embedDim, seed + 303);
+		i64 headDim = embedDim / numHeads;
+		self.embedDim = embedDim;
+		self.numHeads = numHeads;
+		self.headDim = headDim < 1 ? 1 : headDim;
+		self.causal = causal;
+		self.qProj = Linear.create(embedDim, embedDim, seed);
+		self.kProj = Linear.create(embedDim, embedDim, seed + 101);
+		self.vProj = Linear.create(embedDim, embedDim, seed + 202);
+		self.outProj = Linear.create(embedDim, embedDim, seed + 303);
 	}
-
-	/// Model embedding width.
-	@inline @realtime @range(min = 1) public i64 embedDim { get {
-		i64 v = self.embedDimVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Number of attention heads.
-	@inline @realtime @range(min = 1) public i64 numHeads { get {
-		i64 v = self.numHeadsVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Per-head projection dimension (`embedDim / numHeads`).
-	@inline @realtime @range(min = 1) public i64 headDim { get {
-		i64 v = self.headDimVal;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Whether future positions (`j > i`) are causally masked.
-	@inline @realtime public bool causal { get => self.causalFlag; }
-
-	/// Query projection layer.
-	@inline @realtime public Linear qProj { get => self.qLinear; }
-
-	/// Key projection layer.
-	@inline @realtime public Linear kProj { get => self.kLinear; }
-
-	/// Value projection layer.
-	@inline @realtime public Linear vProj { get => self.vLinear; }
-
-	/// Output projection layer.
-	@inline @realtime public Linear outProj { get => self.outLinear; }
 
 	/// Runs multi-head self-attention on `[seqLen, embedDim]` -> `[seqLen, embedDim]`.
 	public Tensor forward(Tensor x) {
-		if (x.rank != 2 || x.dim(1) != self.embedDimVal) {
+		if (x.rank != 2 || x.dim(1) != self.embedDim) {
 			throw InvalidArgumentError("MultiHeadAttention expects [seqLen, embedDim] input");
 		}
 		i64 seqLen = x.dim(0);
-		Tensor q = self.qLinear.forward(x);
-		Tensor k = self.kLinear.forward(x);
-		Tensor v = self.vLinear.forward(x);
-		Tensor concat = Tensor.zeros([seqLen, self.embedDimVal]);
-		f64 scale = 1.0 / Math.sqrt(f64(self.headDimVal));
+		Tensor q = self.qProj.forward(x);
+		Tensor k = self.kProj.forward(x);
+		Tensor v = self.vProj.forward(x);
+		Tensor concat = Tensor.zeros([seqLen, self.embedDim]);
+		f64 scale = 1.0 / Math.sqrt(f64(self.headDim));
 		MemoryRange<f64> rowScores = MemoryRange.allocate<f64>(seqLen);
 
-		for (i64 h = 0; h < self.numHeadsVal; h += 1) {
-			i64 hOff = h * self.headDimVal;
+		for (i64 h = 0; h < self.numHeads; h += 1) {
+			i64 hOff = h * self.headDim;
 			for (i64 i = 0; i < seqLen; i += 1) {
-				i64 qBase = i * self.embedDimVal + hOff;
-				i64 jLimit = self.causalFlag ? (i + 1) : seqLen;
+				i64 qBase = i * self.embedDim + hOff;
+				i64 jLimit = self.causal ? (i + 1) : seqLen;
 				f64 mx = 0.0;
 				for (i64 j = 0; j < jLimit; j += 1) {
-					i64 kBase = j * self.embedDimVal + hOff;
+					i64 kBase = j * self.embedDim + hOff;
 					f64 acc = 0.0;
-					for (i64 d = 0; d < self.headDimVal; d += 1) {
+					for (i64 d = 0; d < self.headDim; d += 1) {
 						acc += f64(q.data[qBase + d]) * f64(k.data[kBase + d]);
 					}
 					f64 s = acc * scale;
@@ -228,35 +184,35 @@ public class MultiHeadAttention implements ILayer {
 					sumExp += w;
 				}
 				f64 invSum = 1.0 / sumExp;
-				i64 outBase = i * self.embedDimVal + hOff;
+				i64 outBase = i * self.embedDim + hOff;
 				MemoryRange<f32> concatData = concat.data;
 				for (i64 j = 0; j < jLimit; j += 1) {
 					f64 p = rowScores[j] * invSum;
-					i64 vBase = j * self.embedDimVal + hOff;
-					for (i64 d = 0; d < self.headDimVal; d += 1) {
+					i64 vBase = j * self.embedDim + hOff;
+					for (i64 d = 0; d < self.headDim; d += 1) {
 						i64 outIdx = outBase + d;
 						concatData[outIdx] += f32(p * f64(v.data[vBase + d]));
 					}
 				}
 			}
 		}
-		return self.outLinear.forward(concat);
+		return self.outProj.forward(concat);
 	}
 
 	/// Differentiable multi-head self-attention on `[seqLen, embedDim]` -> `[seqLen, embedDim]`.
 	public VarNode forwardTape(AutogradTape tape, VarNode x) {
-		if (x.value.rank != 2 || x.value.dim(1) != self.embedDimVal) {
+		if (x.value.rank != 2 || x.value.dim(1) != self.embedDim) {
 			throw InvalidArgumentError("MultiHeadAttention expects [seqLen, embedDim] input");
 		}
 		i64 seqLen = x.value.dim(0);
-		VarNode q = self.qLinear.forwardTape(tape, x);
-		VarNode k = self.kLinear.forwardTape(tape, x);
-		VarNode v = self.vLinear.forwardTape(tape, x);
+		VarNode q = self.qProj.forwardTape(tape, x);
+		VarNode k = self.kProj.forwardTape(tape, x);
+		VarNode v = self.vProj.forwardTape(tape, x);
 
-		f32 scaleVal = f32(1.0 / Math.sqrt(f64(self.headDimVal)));
+		f32 scaleVal = f32(1.0 / Math.sqrt(f64(self.headDim)));
 		VarNode scaleNode = tape.constant(Tensor.full([seqLen, seqLen], scaleVal));
 		VarNode? causalMask = null;
-		if (self.causalFlag) {
+		if (self.causal) {
 			Tensor mask = Tensor.zeros([seqLen, seqLen]);
 			f32 negInf = f32(-Math.inf());
 			for (i64 i = 0; i < seqLen; i += 1) {
@@ -268,10 +224,10 @@ public class MultiHeadAttention implements ILayer {
 		}
 
 		VarNode? concat = null;
-		for (i64 h = 0; h < self.numHeadsVal; h += 1) {
-			Tensor sel = Tensor.zeros([self.embedDimVal, self.headDimVal]);
-			i64 hOff = h * self.headDimVal;
-			for (i64 d = 0; d < self.headDimVal; d += 1) {
+		for (i64 h = 0; h < self.numHeads; h += 1) {
+			Tensor sel = Tensor.zeros([self.embedDim, self.headDim]);
+			i64 hOff = h * self.headDim;
+			for (i64 d = 0; d < self.headDim; d += 1) {
 				sel.setAt2D(hOff + d, d, 1.0);
 			}
 			VarNode selN = tape.constant(sel);
@@ -295,86 +251,62 @@ public class MultiHeadAttention implements ILayer {
 		if (concat == null) {
 			throw StateError("MultiHeadAttention produced empty head output");
 		}
-		return self.outLinear.forwardTape(tape, concat);
+		return self.outProj.forwardTape(tape, concat);
 	}
 
 	/// Trainable parameters across Q, K, V, and output projections.
 	public Vector<Tensor> parameters() {
-		Vector<Tensor> out = Vector<Tensor>(8);
-		for p in self.qLinear.parameters() {
-			out.push(p);
-		}
-		for p in self.kLinear.parameters() {
-			out.push(p);
-		}
-		for p in self.vLinear.parameters() {
-			out.push(p);
-		}
-		for p in self.outLinear.parameters() {
-			out.push(p);
-		}
-		return out;
+		return [self.qProj.weight, self.qProj.bias, self.kProj.weight, self.kProj.bias, self.vProj.weight, self.vProj.bias, self.outProj.weight, self.outProj.bias];
 	}
 }
 
 /// Two-layer SiLU feed-forward MLP block (`Linear -> SiLU -> Linear`).
 public class MlpBlock implements ILayer {
-	Linear layer1;
-	Linear layer2;
+	public const Linear fc1;
+	public const Linear fc2;
 
 	public MlpBlock(i64 inDim, i64 hiddenDim, i64 outDim, u64 seed) {
-		self.layer1 = Linear.create(inDim, hiddenDim, seed);
-		self.layer2 = Linear.create(hiddenDim, outDim, seed + 777);
+		self.fc1 = Linear.create(inDim, hiddenDim, seed);
+		self.fc2 = Linear.create(hiddenDim, outDim, seed + 777);
 	}
-
-	/// First linear projection.
-	@inline @realtime public Linear fc1 { get => self.layer1; }
-
-	/// Second linear projection.
-	@inline @realtime public Linear fc2 { get => self.layer2; }
 
 	/// Inference forward pass.
 	public Tensor forward(Tensor x) {
-		return self.layer2.forward(self.layer1.forward(x).silu());
+		return self.fc2.forward(self.fc1.forward(x).silu());
 	}
 
 	/// Differentiable forward pass on `tape`.
 	public VarNode forwardTape(AutogradTape tape, VarNode x) {
-		VarNode h = tape.silu(self.layer1.forwardTape(tape, x));
-		return self.layer2.forwardTape(tape, h);
+		VarNode h = tape.silu(self.fc1.forwardTape(tape, x));
+		return self.fc2.forwardTape(tape, h);
 	}
 
 	/// Trainable parameters across both linear projections.
 	public Vector<Tensor> parameters() {
-		return [self.layer1.weight, self.layer1.bias, self.layer2.weight, self.layer2.bias];
+		return [self.fc1.weight, self.fc1.bias, self.fc2.weight, self.fc2.bias];
 	}
 }
 
-/// First and second moment buffers bound to one specific parameter `Tensor` identity in `AdamW`.
-class AdamMomentState {
-	public Tensor param;
-	public MemoryRange<f32> m;
-	public MemoryRange<f32> v;
-	public i64 steps;
-
-	AdamMomentState(Tensor param) {
-		self.param = param;
-		self.m = MemoryRange.allocate<f32>(param.elementCount);
-		self.v = MemoryRange.allocate<f32>(param.elementCount);
-		self.steps = 0;
-	}
+/// What `AdamW` keeps for one tensor: the running means of its slopes and of their squares, and how often it was changed.
+struct AdamMoments {
+	Tensor param;
+	MemoryRange<f32> means;
+	MemoryRange<f32> squares;
+	i64 steps;
 }
 
-/// Decoupled weight-decay AdamW optimizer keying moment buffers by `Tensor` identity (`===`).
+/// The AdamW optimizer. It knows a tensor again by the object, so the parameters can come in any order.
 public class AdamW implements IOptimizer {
-	f32 lrVal;
-	f32 beta1Val;
-	f32 beta2Val;
-	f32 epsVal;
-	f32 weightDecayVal;
-	i64 totalSteps = 0;
-	Vector<AdamMomentState> moments;
+	public const f32 lr;
+	public const f32 beta1;
+	public const f32 beta2;
+	public const f32 eps;
+	public const f32 weightDecay;
+	private i64 steps = 0;
+	private Vector<AdamMoments> moments = [];
 
+	/// `lr` is how far a step goes, `beta1` and `beta2` how much the means keep of what they were, `eps` what is added to a
+	/// divisor, and `weightDecay` how much of itself a number loses in a step.
 	public AdamW(f32 lr = 0.001, f32 beta1 = 0.9, f32 beta2 = 0.999, f32 eps = 1e-8, f32 weightDecay = 0.01) {
 		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
 			throw InvalidArgumentError("AdamW lr must be finite and non-negative");
@@ -391,103 +323,85 @@ public class AdamW implements IOptimizer {
 		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
 			throw InvalidArgumentError("AdamW weightDecay must be finite and non-negative");
 		}
-		self.lrVal = lr;
-		self.beta1Val = beta1;
-		self.beta2Val = beta2;
-		self.epsVal = eps;
-		self.weightDecayVal = weightDecay;
-		self.moments = Vector<AdamMomentState>();
+		self.lr = lr;
+		self.beta1 = beta1;
+		self.beta2 = beta2;
+		self.eps = eps;
+		self.weightDecay = weightDecay;
 	}
 
-	/// Learning rate.
-	@inline @realtime public f32 lr { get => self.lrVal; }
+	/// How often `step` has run.
+	@inline @realtime public i64 stepCount { get => self.steps; }
 
-	/// First-moment exponential decay rate.
-	@inline @realtime public f32 beta1 { get => self.beta1Val; }
-
-	/// Second-moment exponential decay rate.
-	@inline @realtime public f32 beta2 { get => self.beta2Val; }
-
-	/// Denominator numerical stability epsilon.
-	@inline @realtime public f32 eps { get => self.epsVal; }
-
-	/// Decoupled weight decay coefficient.
-	@inline @realtime public f32 weightDecay { get => self.weightDecayVal; }
-
-	/// Total number of `step()` invocations performed.
-	@inline @realtime @range(min = 0) public i64 stepCount { get {
-		i64 v = self.totalSteps;
-		return v >= 0 ? v : 0;
-	} }
-
-	private AdamMomentState momentFor(Tensor param) {
-		for st in self.moments {
-			if (st.param === param) {
-				return st;
+	/// The number of the moments of `param`, which it makes if there are none. `guess` is where they are if every step has the
+	/// parameters in the same order.
+	private i64 momentsOf(Tensor param, i64 guess) {
+		if (guess < self.moments.length && self.moments[guess].param === param) {
+			return guess;
+		}
+		for (i64 i = 0; i < self.moments.length; i += 1) {
+			if (self.moments[i].param === param) {
+				return i;
 			}
 		}
-		AdamMomentState created = AdamMomentState(param);
-		self.moments.push(created);
-		return created;
+		self.moments.push(AdamMoments(param, MemoryRange.allocate<f32>(param.elementCount), MemoryRange.allocate<f32>(param.elementCount), 0));
+		return self.moments.length - 1;
 	}
 
-	/// Zeros gradients on all parameter nodes in `params`.
+	/// Sets the slopes of `params` to 0.
 	public void zeroGrad(Vector<VarNode> params) {
-		for p in params {
-			p.grad.data.fill(0.0);
-		}
+		clearSlopes(params);
 	}
 
-	/// Updates each parameter tensor in `params` in-place from its `.grad`, looking up moments by `Tensor` identity.
+	/// Changes the numbers of each of `params` by its slopes.
 	public void step(Vector<VarNode> params) {
-		self.totalSteps += 1;
-		f64 b1 = f64(self.beta1Val);
-		f64 b2 = f64(self.beta2Val);
-		f64 stepLr = f64(self.lrVal);
-		f64 wd = f64(self.weightDecayVal);
-		f64 eps64 = f64(self.epsVal);
+		self.steps += 1;
+		for (i64 i = 0; i < params.length; i += 1) {
+			VarNode node = params[i];
+			i64 slot = self.momentsOf(node.value, i);
+			AdamMoments moments = self.moments[slot];
+			moments.steps += 1;
+			self.moments[slot] = moments;
+			self.change(node.value.data, node.grad.data, moments);
+		}
+	}
 
-		for p in params {
-			Tensor param = p.value;
-			AdamMomentState st = self.momentFor(param);
-			st.steps += 1;
-			f64 biasCorr1 = 1.0 - Math.pow(b1, f64(st.steps));
-			f64 biasCorr2 = 1.0 - Math.pow(b2, f64(st.steps));
-			i64 n = param.elementCount;
-			for (i64 i = 0; i < n; i += 1) {
-				f64 g = f64(p.grad.data[i]);
-				f64 mi = b1 * f64(st.m[i]) + (1.0 - b1) * g;
-				f64 vi = b2 * f64(st.v[i]) + (1.0 - b2) * g * g;
-				st.m[i] = f32(mi);
-				st.v[i] = f32(vi);
-				f64 mHat = mi / biasCorr1;
-				f64 vHat = vi / biasCorr2;
-				f64 w = f64(param.data[i]);
-				w = w * (1.0 - stepLr * wd) - stepLr * (mHat / (Math.sqrt(vHat) + eps64));
-				param.data[i] = f32(w);
-			}
+	private void change(MemoryRange<f32> numbers, MemoryRange<f32> slopes, AdamMoments moments) {
+		MemoryRange<f32> means = moments.means;
+		MemoryRange<f32> squares = moments.squares;
+		f64 b1 = f64(self.beta1);
+		f64 b2 = f64(self.beta2);
+		f64 rate = f64(self.lr);
+		f64 kept = 1.0 - rate * f64(self.weightDecay);
+		f64 added = f64(self.eps);
+		f64 meanPart = 1.0 - Math.pow(b1, f64(moments.steps));
+		f64 squarePart = 1.0 - Math.pow(b2, f64(moments.steps));
+		for (i64 i = 0; i < numbers.length && i < slopes.length && i < means.length && i < squares.length; i += 1) {
+			f64 slope = f64(slopes[i]);
+			f64 mean = b1 * f64(means[i]) + (1.0 - b1) * slope;
+			f64 square = b2 * f64(squares[i]) + (1.0 - b2) * slope * slope;
+			means[i] = f32(mean);
+			squares[i] = f32(square);
+			numbers[i] = f32(f64(numbers[i]) * kept - rate * (mean / meanPart / (Math.sqrt(square / squarePart) + added)));
 		}
 	}
 }
 
-/// Velocity buffer bound to one specific parameter `Tensor` identity in `Sgd`.
-class SgdVelocityState {
-	public Tensor param;
-	public MemoryRange<f32> velocity;
-
-	SgdVelocityState(Tensor param) {
-		self.param = param;
-		self.velocity = MemoryRange.allocate<f32>(param.elementCount);
-	}
+/// What `Sgd` keeps for one tensor: how fast each number moves.
+struct SgdVelocity {
+	Tensor param;
+	MemoryRange<f32> velocity;
 }
 
-/// Stochastic Gradient Descent optimizer with optional momentum and L2 weight decay keyed by `Tensor` identity (`===`).
+/// Stochastic gradient descent with momentum. It knows a tensor again by the object, so the parameters can come in any order.
 public class Sgd implements IOptimizer {
-	f32 lrVal;
-	f32 momentumVal;
-	f32 weightDecayVal;
-	Vector<SgdVelocityState> velocities;
+	public const f32 lr;
+	public const f32 momentum;
+	public const f32 weightDecay;
+	private Vector<SgdVelocity> velocities = [];
 
+	/// `lr` is how far a step goes, `momentum` how much of the last step is in the next one, and `weightDecay` how much of a
+	/// number is added to its slope.
 	public Sgd(f32 lr = 0.01, f32 momentum = 0.0, f32 weightDecay = 0.0) {
 		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
 			throw InvalidArgumentError("Sgd lr must be finite and non-negative");
@@ -498,56 +412,55 @@ public class Sgd implements IOptimizer {
 		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
 			throw InvalidArgumentError("Sgd weightDecay must be finite and non-negative");
 		}
-		self.lrVal = lr;
-		self.momentumVal = momentum;
-		self.weightDecayVal = weightDecay;
-		self.velocities = Vector<SgdVelocityState>();
+		self.lr = lr;
+		self.momentum = momentum;
+		self.weightDecay = weightDecay;
 	}
 
-	/// Learning rate.
-	@inline @realtime public f32 lr { get => self.lrVal; }
-
-	/// Momentum factor.
-	@inline @realtime public f32 momentum { get => self.momentumVal; }
-
-	/// L2 weight decay coefficient.
-	@inline @realtime public f32 weightDecay { get => self.weightDecayVal; }
-
-	private MemoryRange<f32> velocityFor(Tensor param) {
-		for st in self.velocities {
-			if (st.param === param) {
-				return st.velocity;
+	/// How fast the numbers of `param` move. `guess` is where that is if every step has the parameters in the same order.
+	private MemoryRange<f32> velocityOf(Tensor param, i64 guess) {
+		if (guess < self.velocities.length && self.velocities[guess].param === param) {
+			return self.velocities[guess].velocity;
+		}
+		for known in self.velocities {
+			if (known.param === param) {
+				return known.velocity;
 			}
 		}
-		SgdVelocityState created = SgdVelocityState(param);
-		self.velocities.push(created);
-		return created.velocity;
+		MemoryRange<f32> velocity = MemoryRange.allocate<f32>(param.elementCount);
+		self.velocities.push(SgdVelocity(param, velocity));
+		return velocity;
 	}
 
-	/// Zeros gradients on all parameter nodes in `params`.
+	/// Sets the slopes of `params` to 0.
 	public void zeroGrad(Vector<VarNode> params) {
-		for p in params {
-			p.grad.data.fill(0.0);
-		}
+		clearSlopes(params);
 	}
 
-	/// Updates each parameter tensor in `params` in-place from its `.grad`, looking up velocity by `Tensor` identity.
+	/// Changes the numbers of each of `params` by its slopes. Without momentum nothing is kept between steps.
 	public void step(Vector<VarNode> params) {
-		for p in params {
-			Tensor param = p.value;
-			MemoryRange<f32> pData = param.data;
-			MemoryRange<f32> vel = self.velocityFor(param);
-			i64 n = param.elementCount;
-			for (i64 i = 0; i < n; i += 1) {
-				f32 g = p.grad.data[i] + self.weightDecayVal * pData[i];
-				if (self.momentumVal != 0.0) {
-					f32 nv = self.momentumVal * vel[i] + g;
-					vel[i] = nv;
-					pData[i] -= self.lrVal * nv;
-				} else {
-					pData[i] -= self.lrVal * g;
+		for (i64 at = 0; at < params.length; at += 1) {
+			VarNode node = params[at];
+			MemoryRange<f32> numbers = node.value.data;
+			MemoryRange<f32> slopes = node.grad.data;
+			if (self.momentum == 0.0) {
+				for (i64 i = 0; i < numbers.length && i < slopes.length; i += 1) {
+					numbers[i] -= self.lr * (slopes[i] + self.weightDecay * numbers[i]);
 				}
+				continue;
+			}
+			MemoryRange<f32> velocity = self.velocityOf(node.value, at);
+			for (i64 i = 0; i < numbers.length && i < slopes.length && i < velocity.length; i += 1) {
+				f32 speed = self.momentum * velocity[i] + (slopes[i] + self.weightDecay * numbers[i]);
+				velocity[i] = speed;
+				numbers[i] -= self.lr * speed;
 			}
 		}
+	}
+}
+
+void clearSlopes(Vector<VarNode> params) {
+	for node in params {
+		node.grad.data.fill(0.0);
 	}
 }

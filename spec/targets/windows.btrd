@@ -66,8 +66,15 @@
 @probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint wmain(void) {\n\treturn 0;\n}\n", extension = "exe")
 target windows;
 
-// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
-@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ NULL, NULL, 0U }} }};")
+// The C runtime's own. Its header declares it only behind a macro.
+@emit("btrc__random__",
+	helpers = "extern int rand_s(unsigned int *number__);\n\nstatic inline void btrc__random__(uint64_t *number__) {{\n\tunsigned int low__ = 0U;\n\tunsigned int high__ = 0U;\n\tif (rand_s(&low__) != 0 || rand_s(&high__) != 0) {{\n\t\tabort();\n\t}}\n\t*number__ = (uint64_t)high__ << 32 | low__;\n}}")
+@include("stdint.h", "stdlib.h")
+helper random;
+
+// What the devices of this system read: a `@gpu` function that the program calls is compiled for it too. The CUDA
+// device reads PTX, which has compute alone, so a function that PTX can't have has no bytes there.
+@emit("static const _Alignas(16) unsigned char dxil__[] = {{ {compiled.dxil:, } }};\nstatic const _Alignas(16) unsigned char ptx__[] = {{ {compiled.ptx:, |0} }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"dxil\", dxil__, sizeof dxil__ }}, {{ \"ptx\", ptx__, sizeof ptx__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;
 
 @emit("_aligned_free")

@@ -1,4 +1,6 @@
-//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and PTX.
+
+import Library.ML.Activations;
 
 /// The sizes of a product of two matrices: the first has `rows` rows of `inner` numbers, and the second `inner` rows of
 /// `columns`.
@@ -29,8 +31,7 @@ public struct MatMulSize {
 	if (idx >= count) {
 		return;
 	}
-	f32 v = src[idx];
-	dst[idx] = v <= 0.0 ? 0.0 : v;
+	dst[idx] = relu(src[idx]);
 }
 
 /// Vector SAXPY `dst[i] = alpha * x[i] + y[i]`.

@@ -140,10 +140,10 @@ class Store:
         self.write(self.root / "live" / key(package), packed({"package": package, "graph": graph}), replace=True)
 
     def sweep(self, keep_seconds: float, using: set[str]) -> int:
-        """Deletes actions that no package's build graph uses and that are older than `keep_seconds`,
-        then the blobs nothing points to. `using` is the actions of the package being built,
-        which stay whatever their age. It runs at most once per `keep_seconds` and returns how
-        many entries it deleted. Other packages not built within that time stop protecting theirs."""
+        """Deletes the packages and actions that no package's build graph uses and that are older than
+        `keep_seconds`, then the blobs nothing points to. `using` is the actions and packages of this build,
+        which stay whatever their age. It runs at most once per `keep_seconds` and returns how many entries
+        it deleted. Other packages not built within that time stop protecting theirs."""
         now = time.time_ns()
         age = int(keep_seconds * 1e9)
         if now - self.swept < age:
@@ -157,7 +157,14 @@ class Store:
                 continue
             graph, _ = kept(entry["graph"], True)[1] or ({}, [])
             live.update(action for node in graph.values() for action in node[3])
+            live.update(node[1] for node in graph if node[0] == "package")
         deleted, pointed = 0, set()
+        for path in (self.root / "packages").glob("*"):
+            if str(path) not in live and path.stat().st_mtime_ns < cutoff:
+                for each in sorted(path.rglob("*"), reverse=True):  # what is in a folder comes before it
+                    each.rmdir() if each.is_dir(follow_symlinks=False) else each.unlink()
+                path.rmdir()
+                deleted += 1
         for path in (self.root / "actions").glob("*/*"):
             if path.name not in live and path.stat().st_mtime_ns < cutoff:
                 path.unlink()

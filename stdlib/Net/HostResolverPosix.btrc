@@ -18,7 +18,7 @@ PlatformError posixLookupError(i32 code, string host) {
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
-HostAddresses osResolveHost(string host) {
+Vector<SocketAddr> osResolveHost(string host) {
 	// One socket type, so the resolver lists each address once.
 	AddrInfo hints = AddrInfo();
 	hints.setSocktype(i32(SOCK_STREAM()));
@@ -38,7 +38,7 @@ HostAddresses osResolveHost(string host) {
 				}
 				each = each.next();
 			}
-			return HostAddresses(all);
+			return all;
 		} finally {
 			freeaddrinfo(found);
 		}

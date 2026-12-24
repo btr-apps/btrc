@@ -54,7 +54,7 @@ class Run:
         self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked, self.compiler = 0, {}, {}, None, ""
-        self.others = {}
+        self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value = [], 0, {}
@@ -231,7 +231,8 @@ class Run:
         if not self.inputs.target:
             self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
-        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
+        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
+                         | {*self.roots})
 
     # Helpers for rules
 
@@ -295,12 +296,11 @@ class Run:
     def bindings_rule(self, root: str):
         """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
         from . import bind_gen
-        lock_path = os.path.join(root, "btrc.lock")
-        return (yield from bind_gen.bindings(self, root, lock_path, (yield [("file", lock_path)])[0]))
+        return (yield from bind_gen.bindings(self, root))
 
-    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
+    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str):
         from . import bind_gen
-        return (yield from bind_gen.bind_entry(self, root, host, entry_json, lock_expected))
+        return (yield from bind_gen.bind_entry(self, root, host, entry_json))
 
     def bind_inc_rule(self, owner: str, path: str):
         from . import bind_lazy
