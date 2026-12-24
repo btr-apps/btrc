@@ -5,6 +5,7 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
+import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
@@ -158,8 +159,8 @@ public class UI {
 	}
 
 	/// Text: `UI.label("Tracks")`, or `UI.label(f"{tracks.value} tracks")`, which follows the state.
-	public static View label(@lazy Function<string()> text) {
-		return View(ControlKind.Label).bind<string>(text, (host, node, now) => {
+	public static View label(@lazy Function<string(TextBuffer)> text) {
+		return View(ControlKind.Label).bindText(text, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
 	}
