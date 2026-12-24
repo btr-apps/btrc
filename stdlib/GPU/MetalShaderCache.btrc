@@ -1,7 +1,7 @@
 //! MetalShaderCache: content-keyed `MTLLibrary` compilation cache, IEEE-754 safe-math
 //! `MTLCompileOptions`, `.metallib` binary loading, and `MTLFunctionConstantValues` specialization.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Fnv1a64;
 import Library.GPU.MetalBlit;
 import Library.GPU.PipelineState;
@@ -112,15 +112,15 @@ class MetalShaderCache {
 					RawVoidPtr pBool = bridge.stageScalarBytes(self.scalarScratch.slice(0, 1));
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pBool, MTL_DATA_TYPE_BOOL, u64(sc.id));
 				case ShaderSpecKind.Int32:
-					CodecOps.writeI32LE(self.scalarScratch, 0, sc.asI32);
+					Bytes.writeI32LE(self.scalarScratch, 0, sc.asI32);
 					RawVoidPtr pI32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pI32, MTL_DATA_TYPE_INT, u64(sc.id));
 				case ShaderSpecKind.Uint32:
-					CodecOps.writeU32LE(self.scalarScratch, 0, sc.asU32);
+					Bytes.writeU32LE(self.scalarScratch, 0, sc.asU32);
 					RawVoidPtr pU32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pU32, MTL_DATA_TYPE_UINT, u64(sc.id));
 				case ShaderSpecKind.Float32:
-					CodecOps.writeF32LE(self.scalarScratch, 0, sc.asF32);
+					Bytes.writeF32LE(self.scalarScratch, 0, sc.asF32);
 					RawVoidPtr pF32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pF32, MTL_DATA_TYPE_FLOAT, u64(sc.id));
 			}

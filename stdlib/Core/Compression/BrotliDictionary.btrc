@@ -1,6 +1,7 @@
 //! BrotliDictionary: the words that RFC 7932 builds into every Brotli decoder (its appendices A and B).
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Hex;
 import Library.Core.Compression.CompressionError;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -114,7 +115,7 @@ class BrotliDictionary {
 			case BrotliChange.DropLast:
 				word = word.sliceTo(transform.count < length ? length - transform.count : 0);
 		}
-		ByteBuffer whole = ByteBuffer(transform.before.length + word.length + transform.after.length);
+		ByteWriter whole = ByteWriter(transform.before.length + word.length + transform.after.length);
 		whole.writeString(transform.before);
 		whole.writeBytes(word);
 		whole.writeString(transform.after);
@@ -124,28 +125,28 @@ class BrotliDictionary {
 	private MemoryRange<u8> plainWord(i64 length, i64 number) {
 		if (length == 8 && number >= 1003) {
 			i64 at = (number - 1003) * 16;
-			return Bytes.hexDecode(BrotliDictionary.binaryWords().slice(at, at + 16));
+			return Hex.decode(BrotliDictionary.binaryWords().slice(at, at + 16));
 		}
 		// Words of 4 and 5 bytes that end inside a character.
 		switch (length * 1024 + number) {
 			case 4532:
-				return Bytes.hexDecode("7a683ae5");
+				return Hex.decode("7a683ae5");
 			case 4635:
-				return Bytes.hexDecode("7a683ae6");
+				return Hex.decode("7a683ae6");
 			case 4673:
-				return Bytes.hexDecode("7a683ae8");
+				return Hex.decode("7a683ae8");
 			case 4718:
-				return Bytes.hexDecode("7a683ae4");
+				return Hex.decode("7a683ae4");
 			case 4729:
-				return Bytes.hexDecode("7a683ae7");
+				return Hex.decode("7a683ae7");
 			case 4746:
-				return Bytes.hexDecode("7a683ae9");
+				return Hex.decode("7a683ae9");
 			case 4871:
-				return Bytes.hexDecode("6b6f3aec");
+				return Hex.decode("6b6f3aec");
 			case 5739:
-				return Bytes.hexDecode("6a613ae382");
+				return Hex.decode("6a613ae382");
 			case 5818:
-				return Bytes.hexDecode("6a613ae383");
+				return Hex.decode("6a613ae383");
 			default:
 				string line = self.lines[self.firstLines[length] + number / 64];
 				i64 at = number % 64 * length;

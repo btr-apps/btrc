@@ -13,7 +13,7 @@ import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Apple.RawAppleMobileAudio;
 import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Fnv1a64;
 
 /// The session's preferences are requests: the caller reads the value that came of them, so a refusal isn't an error here.
@@ -265,7 +265,7 @@ bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool 
 	} catch (IError serverRestarted) {
 		return true;
 	}
-	return CodecOps.readU32LE(raw, 0) == 0;
+	return Bytes.readU32LE(raw, 0) == 0;
 }
 
 /// iOS has no notification for late blocks: `CoreAudioRenderState` sees them in the sample time, which jumps.

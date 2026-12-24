@@ -1,7 +1,7 @@
 //! VulkanDevice: creates the Vulkan instance, chooses the best Vulkan 1.3 GPU, and opens a logical
 //! device with the features btrc's shaders and render passes need, together with that GPU's limits.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.Device;
@@ -339,7 +339,7 @@ VkOpenDevice openVkDevice() {
 		vkGetPhysicalDeviceMemoryProperties(chosen, memory);
 
 		MemoryRange<u8> priority = MemoryRange.allocate<u8>(4);
-		CodecOps.writeF32LE(priority, 0, 1.0);
+		Bytes.writeF32LE(priority, 0, 1.0);
 		VkDeviceQueueCreateInfo qci = VkDeviceQueueCreateInfo();
 		qci.setSType(VK_STYPE_DEVICE_QUEUE_CREATE_INFO);
 		qci.setQueueFamilyIndex(u32(chosenFamily));

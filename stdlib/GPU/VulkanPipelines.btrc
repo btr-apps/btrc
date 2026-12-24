@@ -1,7 +1,7 @@
 //! VulkanPipelines: builds samplers, pipeline layouts, and graphics and compute pipelines from SPIR-V
 //! shader modules and their specialization constants.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.Features;
@@ -85,13 +85,13 @@ VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
 		e.setSize(4);
 		switch (sc.kind) {
 			case ShaderSpecKind.Bool:
-				CodecOps.writeU32LE(data, i * 4, sc.asBool ? 1 : 0);
+				Bytes.writeU32LE(data, i * 4, sc.asBool ? 1 : 0);
 			case ShaderSpecKind.Int32:
-				CodecOps.writeI32LE(data, i * 4, sc.asI32);
+				Bytes.writeI32LE(data, i * 4, sc.asI32);
 			case ShaderSpecKind.Uint32:
-				CodecOps.writeU32LE(data, i * 4, sc.asU32);
+				Bytes.writeU32LE(data, i * 4, sc.asU32);
 			case ShaderSpecKind.Float32:
-				CodecOps.writeF32LE(data, i * 4, sc.asF32);
+				Bytes.writeF32LE(data, i * 4, sc.asF32);
 		}
 	}
 	VkSpecializationInfo info = VkSpecializationInfo();
@@ -440,7 +440,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 				ba.setDstAlphaBlendFactor(vulkanBlendFactor(ct.dstAlphaBlend));
 				ba.setAlphaBlendOp(vulkanBlendOp(ct.alphaBlendOp));
 				ba.setColorWriteMask(u32(ct.writeMask));
-				CodecOps.writeI32LE(colorFmtBytes, i * 4, vulkanFormat(ct.format));
+				Bytes.writeI32LE(colorFmtBytes, i * 4, vulkanFormat(ct.format));
 			}
 			cb.setAttachmentCount(u32(colorCount));
 			cb.setPAttachments(blendArr);
@@ -455,11 +455,11 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		}
 
 		MemoryRange<u8> dynBytes = MemoryRange.allocate<u8>(20);
-		CodecOps.writeU32LE(dynBytes, 0, VK_DYNAMIC_STATE_VIEWPORT);
-		CodecOps.writeU32LE(dynBytes, 4, VK_DYNAMIC_STATE_SCISSOR);
-		CodecOps.writeU32LE(dynBytes, 8, VK_DYNAMIC_STATE_DEPTH_BIAS);
-		CodecOps.writeU32LE(dynBytes, 12, VK_DYNAMIC_STATE_BLEND_CONSTANTS);
-		CodecOps.writeU32LE(dynBytes, 16, VK_DYNAMIC_STATE_STENCIL_REFERENCE);
+		Bytes.writeU32LE(dynBytes, 0, VK_DYNAMIC_STATE_VIEWPORT);
+		Bytes.writeU32LE(dynBytes, 4, VK_DYNAMIC_STATE_SCISSOR);
+		Bytes.writeU32LE(dynBytes, 8, VK_DYNAMIC_STATE_DEPTH_BIAS);
+		Bytes.writeU32LE(dynBytes, 12, VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+		Bytes.writeU32LE(dynBytes, 16, VK_DYNAMIC_STATE_STENCIL_REFERENCE);
 		VkPipelineDynamicStateCreateInfo dyn = VkPipelineDynamicStateCreateInfo();
 		dyn.setSType(VK_STYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
 		dyn.setDynamicStateCount(5);

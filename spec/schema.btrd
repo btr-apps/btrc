@@ -451,7 +451,7 @@ annotation matches;
 /// declares type parameters, the new type is generic: each instance of it is a type, and its
 /// member functions are generic functions of those type parameters. On a `Field<T>` it is a field
 /// of that type, of type T.
-@on(Variable, Function, TypeName, Field)
+@on(Variable, Function, TypeName, Field, Annotation)
 annotation declares;
 
 /// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
@@ -960,6 +960,13 @@ node Function;
 
 /// The name of a field. `Field<T>` has type T. With @declares it is a new one.
 node Field;
+
+/// The name of an annotation that a program declares, which a pattern has right after its symbol, as in
+/// `@irreducible("@name") Effect namedEffect(Annotation name)`. With @declares it is a new one. It is an effect of its
+/// own, which a function has that it is on. If the feature that declares it has parameters whose features have an
+/// @effect, it is a rule instead, and forbids those effects as a feature with @forbids does. A node that has a feature
+/// with such a name and features that only have an @effect takes the names of effects, and not of rules.
+node Annotation;
 
 /// A plain identifier written by the program without symbol lookup, such as a named argument's
 /// parameter label.
