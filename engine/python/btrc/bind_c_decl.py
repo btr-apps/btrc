@@ -329,6 +329,13 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
     return out
 
 
+def declarations(toks: list[str]) -> list[list[str]]:
+    """A declaration for each name of a field's: `int a` and `int *b[2]` for `int a, *b[2]`."""
+    first, *rest = split_delim(toks, ",")
+    end = next((i - (tok == "[") for i, tok in enumerate(first) if tok in ("*", "(", "[")), len(first) - 1)
+    return [first, *([*first[:end], *each] for each in rest)]
+
+
 def parse_callable_sig(reader, name: str, base_spec: list[str], decl_toks: list[str], dm: dict,
                        assume_nonnull: bool) -> RawFunc | None:
     """Parses a simple `typedef R (*Name)(params...)` callable declarator into its `RawFunc`."""
