@@ -388,7 +388,7 @@ class Program(Stages):
             def callee_mods(info: dict) -> list[str]:
                 return [c[0] for *_, d in info["items"] for calls in (
                     d.get("calls", ()), *(each.get("calls", ()) for *_, each in d.get("nodes", ())),
-                    *(calls for _, calls, _ in d.get("inner", ())), *d.get("under", ())) for c in calls
+                    *(each[1] for each in d.get("inner", ())), *d.get("under", ())) for c in calls
                         if c[0] not in seen_m and c[0] in table["names"]]
 
             q_mods = [m for _, _, info in entries for m in callee_mods(info)]
