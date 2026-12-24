@@ -210,6 +210,65 @@ void run() {
 class Box { public Handle<Item> handle = Handle<Item>(); }
 """)
 
+    def test_handle_map(self):
+        self.prints(["1: 3 true", "set", "4: 2 false", "removed", "2: 0 false", "3: 0 false", "cleared 0 0"],
+                    "Collections.Handle Collections.HandleMap", """
+void run() {
+	HandleAllocator<string> names = HandleAllocator<string>();
+	HandleMap<string, Item> map = HandleMap<string, Item>();
+	Handle<string> first = names.allocate();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {map.length} {map.has(first)}"); };
+	map[first] = Item(1, see);
+	map[names.allocate()] = Item(2, see);
+	map[names.allocate()] = Item(3, see);
+	map[first] = Item(4, see);
+	Console.print("set");
+	map.remove(first);
+	Console.print("removed");
+	map.clear();
+	Console.print(f"cleared {map.length} {map.slotCount}");
+}
+""")
+
+    def test_a_handle_map_whose_table_uses_a_slot_again(self):
+        self.prints(["true 1 0 false", "the handle was removed, and its slot has another one", "0 2 1", "ends 2", "0 0 3 1",
+                     "0 3 4 2", "4 0 1", "the handle belongs to another table", "the handle is missing", "0 0 1", "0 5 1"],
+                    "Collections.Handle Collections.HandleMap", """
+void change(HandleMap<string, Item> map, Handle<string> handle, Item item) {
+	try { map[handle] = item; } catch (StateError error) { Console.print(error.message()); }
+}
+void run() {
+	HandleAllocator<string> names = HandleAllocator<string>();
+	HandleMap<string, Item> map = HandleMap<string, Item>();
+	Handle<string> first = names.allocate();
+	map[first] = Item(1);
+	names.release(first);
+	Handle<string> second = names.allocate();
+	Console.print(f"{second.slot == first.slot} {idOf(map[first])} {idOf(map[second])} {map.has(Handle<string>())}");
+	map[second] = Item(2, (id) => { Console.print(f"ends {id}"); });
+	change(map, first, Item(9));
+	Console.print(f"{idOf(map[first])} {idOf(map[second])} {map.length}");
+	names.release(second);
+	Handle<string> third = names.allocate();
+	map[third] = Item(3);
+	Console.print(f"{idOf(map[first])} {idOf(map[second])} {idOf(map[third])} {map.length}");
+	Handle<string> far = third;
+	for (i64 i = 0; i < 100; i += 1) { far = names.allocate(); }
+	i64 before = idOf(map[far]);
+	map[far] = Item(4);
+	Console.print(f"{before} {idOf(map[third])} {idOf(map[far])} {map.length}");
+	Item? gone = map.remove(far);
+	Console.print(f"{idOf(gone)} {idOf(map[far])} {map.length}");
+	Handle<string> other = HandleAllocator<string>().allocate();
+	change(map, other, Item(9));
+	change(map, Handle<string>(), Item(9));
+	Console.print(f"{idOf(map[other])} {idOf(map[Handle<string>()])} {map.length}");
+	map.remove(third);
+	map[other] = Item(5);
+	Console.print(f"{idOf(map[third])} {idOf(map[other])} {map.length}");
+}
+""")
+
     def test_a_handle_that_is_not_in_use(self):
         self.prints(["true false -1", "the item was removed", "the item belongs to another table", "the item is missing", "0 1 none",
                      "2 true", "1048575", "1 1 1", "2"], "Collections.Handle", """
@@ -441,6 +500,24 @@ void run() {
 }
 """)
 
+    def test_adding_to_a_handle_map_that_is_cleared(self):
+        self.prints(["3 11 12 13", "0"], "Collections.Handle Collections.HandleMap", """
+void run() {
+	HandleAllocator<string> names = HandleAllocator<string>();
+	HandleMap<string, Item> map = HandleMap<string, Item>();
+	Vector<Handle<string>> handles = [];
+	for (i64 id = 1; id <= 3; id += 1) {
+		handles.push(names.allocate());
+		// The first one's destructor gives the last handle its new value, and so on.
+		map[handles[id - 1]] = Item(id, (id) => { map[handles[3 - id]] = Item(id + 10); });
+	}
+	map.clear();
+	Console.print(f"{map.length} {idOf(map[handles[2]])} {idOf(map[handles[1]])} {idOf(map[handles[0]])}");
+	map.clear();
+	Console.print(map.length);
+}
+""")
+
     def test_using_a_slot_pool_that_evicts_or_releases(self):
         self.prints(["evicted 2: 1 0 -1", "released 0"], "Memory.SlotPool", """
 void run() {
@@ -544,7 +621,7 @@ class WithNothingInIt(Containers):
     stops the program at such a copy, with a C library that says so in its headers, as glibc does."""
 
     def test_every_change_of_an_empty_container(self):
-        self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleTable Collections.Heap
+        self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleMap Collections.HandleTable Collections.Heap
                     Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.ByteWriter""", """
 void check<T>(T value) {
 	HandleTable<T> handles = HandleTable<T>();
@@ -553,6 +630,13 @@ void check<T>(T value) {
 	handles.remove(handles.insert(value));
 	handles.clear();
 	for (i64 count = 0; count < 20; count += 1) { handles.insert(value); }
+
+	HandleMap<T, T> beside = HandleMap<T, T>();
+	beside.clear();
+	beside.remove(handles.handleAt(0));
+	beside.reserve(0);
+	for (i64 slot = 0; slot < 20; slot += 1) { beside[handles.handleAt(slot)] = value; }
+	beside.clear();
 
 	Vector<T>().clear();
 	Vector<T>().pop();

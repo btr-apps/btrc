@@ -1,0 +1,139 @@
+//! HandleMap: values for the handles of another table, each found without a hash.
+//! ```btrc
+//! import Library.Core.Collections.{Handle, HandleMap, HandleTable};
+//!
+//! void main() {
+//! 	HandleTable<string> tracks = HandleTable<string>();
+//! 	HandleMap<string, i64> volumes = HandleMap<string, i64>();
+//! 	Handle<string> drums = tracks.insert("Drums");
+//! 	volumes[drums] = 70;
+//! 	tracks.remove(drums);
+//! 	Handle<string> bass = tracks.insert("Bass");
+//! 	Console.print(f"{volumes[drums] || 0} {volumes.has(bass)}"); // => 70 false
+//! }
+//! ```
+
+import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+const i64 LEAST_ROOM = 8;
+
+/// Values of type `V` for the values that a `HandleTable<K>` or a `HandleAllocator<K>` has, such as what a backend keeps for
+/// each node of a tree.
+///
+/// A value lies in the row of its handle's slot, with the handle beside it. So finding one takes the same short time however
+/// many there are, and a handle whose slot was given out again doesn't find the new value. There is a row for each slot up to
+/// the highest that has a value, so a map in which few handles of a large table have one takes less memory as a `Map`.
+///
+/// The handles come from one table: that of the first one that gets a value, until the map is empty again. Whoever removes a
+/// value from the table removes the one here too. If nobody did, the next handle of the slot replaces it.
+public class HandleMap<K, V> {
+	// For each slot the handle that has a value, or 0. A row without a value is zero in both.
+	Storage<u64> keys;
+	Storage<V> values;
+	i64 valueCount = 0;
+	i64 highest = -1;
+	// The table whose handles have the values.
+	i64 table = 0;
+
+	/// Makes room for the slots below `capacity`.
+	public HandleMap(i64 capacity = 0) {
+		self.keys = Storage.zeroed<u64>(capacity);
+		self.values = Storage.zeroed<V>(capacity);
+	}
+
+	/// How many values there are.
+	@inline @realtime @range(min = 0) public i64 length { get => self.valueCount; }
+
+	@inline @realtime public bool isEmpty { get => self.valueCount == 0; }
+
+	/// `handleAt` has the handle of each slot below this, so a loop up to here meets every value.
+	@inline @realtime @range(min = 0) public i64 slotCount { get => self.highest + 1; }
+
+	/// The handle that has a value in `slot`, or the one that stands for none.
+	@inline @realtime @noThrow public Handle<K> handleAt(i64 slot) {
+		return Handle<K>(slot >= 0 && slot < self.keys.count ? Memory.read(self.keys.start, slot) : 0);
+	}
+
+	/// The row of `handle`, or -1 if it has no value here.
+	@inline @realtime @noThrow private i64 rowOf(Handle<K> handle) {
+		i64 slot = handle.slot;
+		return slot < self.keys.count && !handle.isNone && Memory.read(self.keys.start, slot) == handle.bits ? slot : -1;
+	}
+
+	/// Whether `handle` has a value here.
+	@inline @realtime @noThrow public bool has(Handle<K> handle) {
+		return self.rowOf(handle) >= 0;
+	}
+
+	/// The value of `handle`, or null if it has none: `map[handle]`.
+	@inline @realtime public V? operator [](Handle<K> handle) {
+		i64 row = self.rowOf(handle);
+		return row < 0 ? null : Memory.read(self.values.start, row);
+	}
+
+	/// Gives `handle` a value, in place of the one that its slot had. It's a `StateError` if `handle` stands for none, is
+	/// another table's than those with a value, or is older than the one in its slot, because then its table removed it.
+	public void operator []=(Handle<K> handle, V value) {
+		if (handle.isNone || self.valueCount > 0 && handle.table != self.table) {
+			throw StateError(handle.isNone ? "the handle is missing" : "the handle belongs to another table");
+		}
+		i64 slot = handle.slot;
+		if (slot >= self.keys.count) {
+			self.reserve(slot + 1);
+		}
+		Handle<K> known = self.handleAt(slot);
+		if (known.generation > handle.generation) {
+			throw StateError("the handle was removed, and its slot has another one");
+		}
+		self.table = handle.table;
+		self.valueCount += known.isNone ? 1 : 0;
+		self.highest = Math.max(self.highest, slot);
+		Memory.write(self.keys.start, slot, handle.bits);
+		Memory.replace(self.values, self.values.start, slot, value);
+	}
+
+	/// Removes the value of `handle` and returns it, or null if there was none. It needs no memory.
+	@noThrow public V? remove(Handle<K> handle) {
+		i64 row = self.rowOf(handle);
+		if (row < 0) {
+			return null;
+		}
+		Memory.write(self.keys.start, row, 0);
+		self.valueCount -= 1;
+		return Memory.take(self.values.start, row);
+	}
+
+	/// Removes every value. It needs no memory. A value that another one's destructor adds stays.
+	public void clear() {
+		i64 rows = self.slotCount;
+		self.valueCount = 0;
+		self.highest = -1;
+		for (i64 slot = 0; slot < rows; slot += 1) {
+			Memory.write(self.keys.start, slot, 0);
+		}
+		for (i64 slot = 0; slot < rows; slot += 1) {
+			if (self.handleAt(slot).isNone) {
+				Memory.destroy(Memory.offset(self.values.start, slot), 1);
+			}
+		}
+	}
+
+	/// Makes room for the slots below `capacity`. A handle of one of them gets its value without new memory.
+	public void reserve(i64 capacity) {
+		if (capacity <= self.keys.count) {
+			return;
+		}
+		i64 rows = Math.max(capacity, Math.max(LEAST_ROOM, self.keys.count * 2));
+		// The keys say how many rows there are, so they come last: there may be no memory for them.
+		if (self.values.count < rows) {
+			self.values = self.values.moved(rows);
+			self.values.count = rows;
+		}
+		self.keys = self.keys.moved(rows);
+		self.keys.count = rows;
+	}
+}
