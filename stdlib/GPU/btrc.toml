@@ -1,55 +1,46 @@
-[[generate]]
-module = "Library.GPU.Formats"
-schema = ["tables/formats.btrd"]
-template = "tables/formats_emit.btrd"
+[[platform.modules]]
+module = "Library.GPU.NativeBackend"
+os = ["macos", "ios", "ipados"]
+file = "NativeBackendApple.btrc"
 
-[[generate]]
-module = "Library.GPU.PipelineState"
-schema = ["tables/pipeline_state.btrd"]
-template = "tables/pipeline_state_emit.btrd"
-from-targets = ["metal", "wgsl", "cuda", "spirv", "dxil"]
+[[platform.modules]]
+module = "Library.GPU.NativeBackend"
+os = ["linux", "android"]
+file = "NativeBackendVulkan.btrc"
 
-[[generate]]
-module = "Library.GPU.Commands"
-schema = ["tables/gpu_ops.btrd"]
-template = "tables/gpu_ops_emit.btrd"
+[[platform.modules]]
+module = "Library.GPU.NativeBackend"
+os = ["windows"]
+file = "NativeBackendWindows.btrc"
 
-[[generate]]
-module = "Library.GPU.ContainerHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
+[[platform.modules]]
+module = "Library.GPU.NativeBackend"
+os = ["web"]
+file = "NativeBackendWeb.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = [
-	"MetalPool.btrc",
-	"MetalQueue.btrc",
-	"MetalBlit.btrc",
-	"MetalTransfer.btrc",
-	"MetalShaderCache.btrc",
-	"MetalRender.btrc",
-	"MetalSwapchain.btrc",
-	"MetalEncoder.btrc",
-	"MetalBackend.btrc",
-]
+modules = ["MetalPool.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalBlit.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalDriver.btrc", "MetalBackend.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android", "windows"]
+modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanResources.btrc", "VulkanDevice.btrc", "VulkanPipelines.btrc", "VulkanFrames.btrc", "VulkanCopies.btrc", "VulkanRender.btrc", "VulkanSwapchain.btrc", "VulkanBackend.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["D3d12Helpers.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Device.btrc", "D3d12Resources.btrc", "D3d12Frames.btrc", "D3d12Pipelines.btrc", "D3d12Copies.btrc", "D3d12Render.btrc", "D3d12Objects.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
+
+[[platform.modules]]
+os = ["linux", "windows"]
+modules = ["CudaMemory.btrc", "CudaBackend.btrc", "CudaCompiler.btrc"]
 
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
 os = ["macos", "ios", "ipados"]
 conventions = "metal_pool"
 conventions-file = "metal_pool.btrd"
-sdk-header = [
-	"objc/runtime.h",
-	"Foundation/NSString.h",
-	"Foundation/NSKeyValueCoding.h",
-	"Foundation/NSAutoreleasePool.h",
-]
-symbols = [
-	"objc_lookUpClass",
-	"NSString.stringWithUTF8String:",
-	"NSObject.valueForKey:",
-	"NSAutoreleasePool.drain",
-]
+sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSAutoreleasePool.h"]
+symbols = ["objc_lookUpClass", "NSString.stringWithUTF8String:", "NSObject.valueForKey:", "NSAutoreleasePool.drain"]
 
 [[native.bindings]]
 module = "Library.GPU.RawMetalCA"
@@ -65,203 +56,797 @@ symbols = [
 ]
 
 [[native.bindings]]
+module = "Library.GPU.RawUptime"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["time.h"]
+symbols = ["clock_gettime_nsec_np", "CLOCK_UPTIME_RAW"]
+
+[[native.bindings]]
 module = "Library.GPU.RawMetal"
 os = ["macos", "ios", "ipados"]
 conventions = "metal_gpu"
 conventions-file = "metal_gpu.btrd"
 sdk-header = [
-	"stdio.h",
-	"string.h",
-	"strings.h",
-	"objc/runtime.h",
-	"CoreFoundation/CFString.h",
-	"CoreGraphics/CGColorSpace.h",
-	"Foundation/NSString.h",
-	"Foundation/NSURL.h",
-	"Foundation/NSError.h",
-	"Foundation/NSKeyValueCoding.h",
-	"Foundation/NSMethodSignature.h",
-	"Foundation/NSInvocation.h",
-	"Metal/MTLArgument.h",
-	"Metal/MTLDevice.h",
-	"Metal/MTLBuffer.h",
-	"Metal/MTLCommandQueue.h",
-	"Metal/MTLCommandBuffer.h",
-	"Metal/MTLCommandEncoder.h",
-	"Metal/MTLComputeCommandEncoder.h",
-	"Metal/MTLComputePipeline.h",
-	"Metal/MTLBlitCommandEncoder.h",
-	"Metal/MTLFunctionConstantValues.h",
-	"Metal/MTLLibrary.h",
-	"Metal/MTLTexture.h",
-	"Metal/MTLResource.h",
-	"Metal/MTLVertexDescriptor.h",
-	"Metal/MTLDepthStencil.h",
-	"Metal/MTLSampler.h",
-	"Metal/MTLRenderPipeline.h",
-	"Metal/MTLRenderPass.h",
-	"Metal/MTLRenderCommandEncoder.h",
-	"Metal/MTLDrawable.h",
+	"objc/runtime.h", "CoreFoundation/CFString.h", "CoreGraphics/CGColorSpace.h", "Foundation/NSString.h", "Foundation/NSArray.h", "Foundation/NSURL.h", "Foundation/NSError.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSMethodSignature.h", "Foundation/NSInvocation.h",
+	"Metal/MTLArgument.h", "Metal/MTLDevice.h", "Metal/MTLBuffer.h", "Metal/MTLCommandQueue.h", "Metal/MTLCommandBuffer.h", "Metal/MTLCommandEncoder.h", "Metal/MTLComputeCommandEncoder.h", "Metal/MTLComputePipeline.h", "Metal/MTLBlitCommandEncoder.h",
+	"Metal/MTLFunctionConstantValues.h", "Metal/MTLLibrary.h", "Metal/MTLTexture.h", "Metal/MTLResource.h", "Metal/MTLVertexDescriptor.h", "Metal/MTLDepthStencil.h", "Metal/MTLSampler.h", "Metal/MTLRenderPipeline.h", "Metal/MTLRenderPass.h", "Metal/MTLRenderCommandEncoder.h", "Metal/MTLDrawable.h",
 ]
 symbols = [
-	"fmemopen",
-	"fseeko",
-	"fread",
-	"fwrite",
-	"fflush",
-	"SEEK_SET",
-	"memcpy",
-	"bcopy",
-	"sel_registerName",
-	"objc_lookUpClass",
-	"class_respondsToSelector",
-	"CFStringCreateWithCString",
-	"CGColorSpaceCreateWithName",
-	"NSObject.valueForKey:",
-	"NSString.stringWithCharacters:length:",
-	"NSString.UTF8String",
-	"NSURL.fileURLWithPath:",
-	"NSError.localizedDescription",
-	"NSMethodSignature.signatureWithObjCTypes:",
-	"NSInvocation.invocationWithMethodSignature:",
-	"NSInvocation.target",
-	"NSInvocation.setTarget:",
-	"NSInvocation.setSelector:",
-	"NSInvocation.setArgument:atIndex:",
-	"NSInvocation.getReturnValue:",
-	"NSInvocation.invoke",
-	"MTLDevice.name",
-	"MTLDevice.hasUnifiedMemory",
-	"MTLDevice.maxBufferLength",
-	"MTLDevice.minimumLinearTextureAlignmentForPixelFormat:",
-	"MTLDevice.newCommandQueue",
-	"MTLDevice.newBufferWithLength:options:",
-	"MTLDevice.newBufferWithBytes:length:options:",
-	"MTLDevice.newLibraryWithSource:options:error:",
-	"MTLDevice.newLibraryWithURL:error:",
-	"MTLDevice.newComputePipelineStateWithFunction:error:",
-	"MTLDevice.newRenderPipelineStateWithDescriptor:error:",
-	"MTLDevice.newDepthStencilStateWithDescriptor:",
-	"MTLDevice.newSamplerStateWithDescriptor:",
-	"MTLDevice.newTextureWithDescriptor:",
-	"MTLCompileOptions.setFastMathEnabled:",
-	"MTLFunctionConstantValues.setConstantValue:type:atIndex:",
-	"MTLLibrary.newFunctionWithName:",
-	"MTLLibrary.newFunctionWithName:constantValues:error:",
-	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup",
-	"MTLBuffer.contents",
-	"MTLCommandQueue.commandBuffer",
-	"MTLCommandBuffer.computeCommandEncoder",
-	"MTLCommandBuffer.renderCommandEncoderWithDescriptor:",
-	"MTLCommandBuffer.blitCommandEncoder",
-	"MTLCommandBuffer.presentDrawable:",
-	"MTLCommandBuffer.commit",
-	"MTLCommandBuffer.waitUntilCompleted",
-	"MTLCommandBuffer.status",
-	"MTLCommandBuffer.error",
-	"MTLCommandEncoder.endEncoding",
-	"MTLComputeCommandEncoder.setComputePipelineState:",
-	"MTLComputeCommandEncoder.setBuffer:offset:atIndex:",
-	"MTLComputeCommandEncoder.setBytes:length:atIndex:",
-	"MTLComputeCommandEncoder.setTexture:atIndex:",
-	"MTLComputeCommandEncoder.setSamplerState:atIndex:",
-	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",
-	"MTLBlitCommandEncoder.generateMipmapsForTexture:",
-	"MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
-	"MTLTextureDescriptor.setTextureType:",
-	"MTLTextureDescriptor.setUsage:",
-	"MTLTextureDescriptor.setStorageMode:",
-	"MTLTextureDescriptor.setMipmapLevelCount:",
-	"MTLTextureDescriptor.setArrayLength:",
-	"MTLTextureDescriptor.setDepth:",
-	"MTLTextureDescriptor.setSampleCount:",
-	"MTLVertexDescriptor.vertexDescriptor",
-	"MTLVertexDescriptor.layouts",
-	"MTLVertexDescriptor.attributes",
-	"MTLVertexBufferLayoutDescriptorArray.objectAtIndexedSubscript:",
-	"MTLVertexBufferLayoutDescriptor.setStride:",
-	"MTLVertexBufferLayoutDescriptor.setStepFunction:",
-	"MTLVertexBufferLayoutDescriptor.setStepRate:",
-	"MTLVertexAttributeDescriptorArray.objectAtIndexedSubscript:",
-	"MTLVertexAttributeDescriptor.setFormat:",
-	"MTLVertexAttributeDescriptor.setOffset:",
-	"MTLVertexAttributeDescriptor.setBufferIndex:",
-	"MTLRenderPipelineDescriptor.setLabel:",
-	"MTLRenderPipelineDescriptor.setVertexFunction:",
-	"MTLRenderPipelineDescriptor.setFragmentFunction:",
-	"MTLRenderPipelineDescriptor.setVertexDescriptor:",
-	"MTLRenderPipelineDescriptor.colorAttachments",
-	"MTLRenderPipelineDescriptor.setDepthAttachmentPixelFormat:",
-	"MTLRenderPipelineDescriptor.setStencilAttachmentPixelFormat:",
-	"MTLRenderPipelineDescriptor.setRasterSampleCount:",
-	"MTLRenderPipelineColorAttachmentDescriptorArray.objectAtIndexedSubscript:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setPixelFormat:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setWriteMask:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setBlendingEnabled:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setSourceRGBBlendFactor:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setDestinationRGBBlendFactor:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setRgbBlendOperation:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setSourceAlphaBlendFactor:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setDestinationAlphaBlendFactor:",
-	"MTLRenderPipelineColorAttachmentDescriptor.setAlphaBlendOperation:",
-	"MTLDepthStencilDescriptor.setDepthCompareFunction:",
-	"MTLDepthStencilDescriptor.setDepthWriteEnabled:",
-	"MTLDepthStencilDescriptor.setFrontFaceStencil:",
-	"MTLDepthStencilDescriptor.setBackFaceStencil:",
-	"MTLStencilDescriptor.setStencilCompareFunction:",
-	"MTLStencilDescriptor.setStencilFailureOperation:",
-	"MTLStencilDescriptor.setDepthFailureOperation:",
-	"MTLStencilDescriptor.setDepthStencilPassOperation:",
-	"MTLStencilDescriptor.setReadMask:",
-	"MTLStencilDescriptor.setWriteMask:",
-	"MTLSamplerDescriptor.setMinFilter:",
-	"MTLSamplerDescriptor.setMagFilter:",
-	"MTLSamplerDescriptor.setMipFilter:",
-	"MTLSamplerDescriptor.setSAddressMode:",
-	"MTLSamplerDescriptor.setTAddressMode:",
-	"MTLSamplerDescriptor.setRAddressMode:",
-	"MTLSamplerDescriptor.setMaxAnisotropy:",
-	"MTLSamplerDescriptor.setCompareFunction:",
-	"MTLSamplerDescriptor.setNormalizedCoordinates:",
-	"MTLSamplerDescriptor.setLodMinClamp:",
-	"MTLSamplerDescriptor.setLodMaxClamp:",
-	"MTLSamplerDescriptor.setBorderColor:",
-	"MTLRenderPassDescriptor.renderPassDescriptor",
-	"MTLRenderPassDescriptor.colorAttachments",
-	"MTLRenderPassDescriptor.depthAttachment",
-	"MTLRenderPassDescriptor.stencilAttachment",
-	"MTLRenderPassColorAttachmentDescriptorArray.objectAtIndexedSubscript:",
-	"MTLRenderPassAttachmentDescriptor.setTexture:",
-	"MTLRenderPassAttachmentDescriptor.setLevel:",
-	"MTLRenderPassAttachmentDescriptor.setSlice:",
-	"MTLRenderPassAttachmentDescriptor.setDepthPlane:",
-	"MTLRenderPassAttachmentDescriptor.setResolveTexture:",
-	"MTLRenderPassAttachmentDescriptor.setResolveLevel:",
-	"MTLRenderPassAttachmentDescriptor.setResolveSlice:",
-	"MTLRenderPassAttachmentDescriptor.setLoadAction:",
-	"MTLRenderPassAttachmentDescriptor.setStoreAction:",
-	"MTLRenderPassDepthAttachmentDescriptor.setClearDepth:",
-	"MTLRenderPassStencilAttachmentDescriptor.setClearStencil:",
-	"MTLRenderCommandEncoder.setRenderPipelineState:",
-	"MTLRenderCommandEncoder.setDepthStencilState:",
-	"MTLRenderCommandEncoder.setCullMode:",
-	"MTLRenderCommandEncoder.setFrontFacingWinding:",
-	"MTLRenderCommandEncoder.setBlendColorRed:green:blue:alpha:",
-	"MTLRenderCommandEncoder.setStencilFrontReferenceValue:backReferenceValue:",
-	"MTLRenderCommandEncoder.setDepthBias:slopeScale:clamp:",
-	"MTLRenderCommandEncoder.setVertexBuffer:offset:atIndex:",
-	"MTLRenderCommandEncoder.setFragmentBuffer:offset:atIndex:",
-	"MTLRenderCommandEncoder.setVertexBytes:length:atIndex:",
-	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:",
-	"MTLRenderCommandEncoder.setVertexTexture:atIndex:",
-	"MTLRenderCommandEncoder.setFragmentTexture:atIndex:",
-	"MTLRenderCommandEncoder.setVertexSamplerState:atIndex:",
-	"MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
-	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
-	"MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
+	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription",
+	"NSMethodSignature.signatureWithObjCTypes:", "NSInvocation.invocationWithMethodSignature:", "NSInvocation.target", "NSInvocation.setTarget:", "NSInvocation.setSelector:", "NSInvocation.setArgument:atIndex:", "NSInvocation.getReturnValue:", "NSInvocation.invoke",
+	"MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
+	"MTLDevice.newLibraryWithSource:options:error:", "MTLDevice.newLibraryWithURL:error:", "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:", "MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:", "MTLDevice.newDepthStencilStateWithDescriptor:",
+	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
+	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
+	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.used", "MTLBufferBinding.bufferDataSize",
+	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
+	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
+	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
+	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", "MTLBlitCommandEncoder.generateMipmapsForTexture:", "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+	"MTLTexture.newTextureViewWithPixelFormat:", "MTLTextureDescriptor.setTextureType:", "MTLTextureDescriptor.setUsage:", "MTLTextureDescriptor.setStorageMode:", "MTLTextureDescriptor.setMipmapLevelCount:", "MTLTextureDescriptor.setArrayLength:", "MTLTextureDescriptor.setDepth:", "MTLTextureDescriptor.setSampleCount:",
+	"MTLVertexDescriptor.vertexDescriptor", "MTLVertexDescriptor.layouts", "MTLVertexDescriptor.attributes", "MTLVertexBufferLayoutDescriptorArray.objectAtIndexedSubscript:", "MTLVertexBufferLayoutDescriptor.setStride:", "MTLVertexBufferLayoutDescriptor.setStepFunction:",
+	"MTLVertexBufferLayoutDescriptor.setStepRate:", "MTLVertexAttributeDescriptorArray.objectAtIndexedSubscript:", "MTLVertexAttributeDescriptor.setFormat:", "MTLVertexAttributeDescriptor.setOffset:", "MTLVertexAttributeDescriptor.setBufferIndex:",
+	"MTLRenderPipelineDescriptor.setLabel:", "MTLRenderPipelineDescriptor.setVertexFunction:", "MTLRenderPipelineDescriptor.setFragmentFunction:", "MTLRenderPipelineDescriptor.setVertexDescriptor:", "MTLRenderPipelineDescriptor.colorAttachments",
+	"MTLRenderPipelineDescriptor.setDepthAttachmentPixelFormat:", "MTLRenderPipelineDescriptor.setStencilAttachmentPixelFormat:", "MTLRenderPipelineDescriptor.setRasterSampleCount:", "MTLRenderPipelineColorAttachmentDescriptorArray.objectAtIndexedSubscript:",
+	"MTLRenderPipelineColorAttachmentDescriptor.setPixelFormat:", "MTLRenderPipelineColorAttachmentDescriptor.setWriteMask:", "MTLRenderPipelineColorAttachmentDescriptor.setBlendingEnabled:", "MTLRenderPipelineColorAttachmentDescriptor.setSourceRGBBlendFactor:",
+	"MTLRenderPipelineColorAttachmentDescriptor.setDestinationRGBBlendFactor:", "MTLRenderPipelineColorAttachmentDescriptor.setRgbBlendOperation:", "MTLRenderPipelineColorAttachmentDescriptor.setSourceAlphaBlendFactor:",
+	"MTLRenderPipelineColorAttachmentDescriptor.setDestinationAlphaBlendFactor:", "MTLRenderPipelineColorAttachmentDescriptor.setAlphaBlendOperation:", "MTLDepthStencilDescriptor.setDepthCompareFunction:", "MTLDepthStencilDescriptor.setDepthWriteEnabled:",
+	"MTLDepthStencilDescriptor.setFrontFaceStencil:", "MTLDepthStencilDescriptor.setBackFaceStencil:", "MTLStencilDescriptor.setStencilCompareFunction:", "MTLStencilDescriptor.setStencilFailureOperation:", "MTLStencilDescriptor.setDepthFailureOperation:",
+	"MTLStencilDescriptor.setDepthStencilPassOperation:", "MTLStencilDescriptor.setReadMask:", "MTLStencilDescriptor.setWriteMask:", "MTLSamplerDescriptor.setMinFilter:", "MTLSamplerDescriptor.setMagFilter:", "MTLSamplerDescriptor.setMipFilter:",
+	"MTLSamplerDescriptor.setSAddressMode:", "MTLSamplerDescriptor.setTAddressMode:", "MTLSamplerDescriptor.setRAddressMode:", "MTLSamplerDescriptor.setMaxAnisotropy:", "MTLSamplerDescriptor.setCompareFunction:", "MTLSamplerDescriptor.setNormalizedCoordinates:",
+	"MTLSamplerDescriptor.setLodMinClamp:", "MTLSamplerDescriptor.setLodMaxClamp:", "MTLSamplerDescriptor.setBorderColor:", "MTLRenderPassDescriptor.renderPassDescriptor", "MTLRenderPassDescriptor.colorAttachments", "MTLRenderPassDescriptor.depthAttachment",
+	"MTLRenderPassDescriptor.stencilAttachment", "MTLRenderPassColorAttachmentDescriptorArray.objectAtIndexedSubscript:", "MTLRenderPassAttachmentDescriptor.setTexture:", "MTLRenderPassAttachmentDescriptor.setLevel:", "MTLRenderPassAttachmentDescriptor.setSlice:",
+	"MTLRenderPassAttachmentDescriptor.setDepthPlane:", "MTLRenderPassAttachmentDescriptor.setResolveTexture:", "MTLRenderPassAttachmentDescriptor.setResolveLevel:", "MTLRenderPassAttachmentDescriptor.setResolveSlice:", "MTLRenderPassAttachmentDescriptor.setLoadAction:",
+	"MTLRenderPassAttachmentDescriptor.setStoreAction:", "MTLRenderPassDepthAttachmentDescriptor.setClearDepth:", "MTLRenderPassStencilAttachmentDescriptor.setClearStencil:", "MTLRenderCommandEncoder.setRenderPipelineState:", "MTLRenderCommandEncoder.setDepthStencilState:",
+	"MTLRenderCommandEncoder.setCullMode:", "MTLRenderCommandEncoder.setFrontFacingWinding:", "MTLRenderCommandEncoder.setBlendColorRed:green:blue:alpha:", "MTLRenderCommandEncoder.setStencilFrontReferenceValue:backReferenceValue:",
+	"MTLRenderCommandEncoder.setDepthBias:slopeScale:clamp:", "MTLRenderCommandEncoder.setVertexBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setFragmentBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:",
+	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
+	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
+]
+[native.bindings.overrides]
+"MTLBuffer.contents" = { length = "MTLBuffer.length" }
+"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLComputeCommandEncoder.setBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+"MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
+
+[[native.bindings]]
+module = "Library.GPU.RawVulkan"
+os = ["linux", "android", "windows"]
+conventions = "vulkan_gpu"
+conventions-file = "vulkan_gpu.btrd"
+sdk-header = ["vulkan/vulkan_core.h"]
+symbols = [
+	"vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices", "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceMemoryProperties", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceQueue", "vkQueueSubmit", "vkDeviceWaitIdle",
+	"vkAllocateMemory", "vkFreeMemory", "vkMapMemory", "vkCreateBuffer", "vkDestroyBuffer", "vkGetBufferMemoryRequirements", "vkBindBufferMemory", "vkCreateImage", "vkDestroyImage", "vkGetImageMemoryRequirements", "vkBindImageMemory",
+	"vkCreateImageView", "vkDestroyImageView", "vkCreateSampler", "vkDestroySampler", "vkCreateShaderModule", "vkDestroyShaderModule", "vkCreateDescriptorSetLayout", "vkDestroyDescriptorSetLayout", "vkCreatePipelineLayout", "vkDestroyPipelineLayout",
+	"vkCreateDescriptorPool", "vkDestroyDescriptorPool", "vkAllocateDescriptorSets", "vkUpdateDescriptorSets", "vkCreateGraphicsPipelines", "vkCreateComputePipelines", "vkDestroyPipeline", "vkCreateCommandPool", "vkDestroyCommandPool", "vkResetCommandPool",
+	"vkAllocateCommandBuffers", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkCreateFence", "vkDestroyFence", "vkGetFenceStatus", "vkResetFences", "vkWaitForFences", "vkCreateQueryPool", "vkDestroyQueryPool", "vkCmdResetQueryPool", "vkCmdWriteTimestamp", "vkGetQueryPoolResults", "vkCreateSemaphore", "vkDestroySemaphore",
+	"vkCmdBeginRendering", "vkCmdEndRendering", "vkCmdBindPipeline", "vkCmdBindDescriptorSets", "vkCmdBindVertexBuffers", "vkCmdBindIndexBuffer", "vkCmdSetViewport", "vkCmdSetScissor", "vkCmdSetDepthBias", "vkCmdSetBlendConstants", "vkCmdSetStencilReference",
+	"vkCmdDraw", "vkCmdDrawIndexed", "vkCmdDispatch", "vkCmdCopyBuffer", "vkCmdCopyBufferToImage", "vkCmdCopyImageToBuffer", "vkCmdCopyImage", "vkCmdBlitImage", "vkCmdPipelineBarrier",
+	"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
+]
+handle-arrays = [
+	{ name = "VkPhysicalDeviceArray", handle = "VkPhysicalDevice", c-type = "VkPhysicalDevice" },
+	{ name = "VkImageArray", handle = "VkImage", c-type = "VkImage" },
+	{ name = "VkBufferArray", handle = "VkBuffer", c-type = "VkBuffer" },
+	{ name = "VkCommandBufferArray", handle = "VkCommandBuffer", c-type = "VkCommandBuffer" },
+	{ name = "VkDescriptorSetLayoutArray", handle = "VkDescriptorSetLayout", c-type = "VkDescriptorSetLayout" },
+	{ name = "VkDescriptorSetArray", handle = "VkDescriptorSet", c-type = "VkDescriptorSet" },
+	{ name = "VkFenceArray", handle = "VkFence", c-type = "VkFence" },
+	{ name = "VkSemaphoreArray", handle = "VkSemaphore", c-type = "VkSemaphore" },
+	{ name = "VkSwapchainKHRArray", handle = "VkSwapchainKHR", c-type = "VkSwapchainKHR" },
+	{ name = "VkPipelineArray", handle = "VkPipeline", c-type = "VkPipeline" },
 ]
 
-[native.bindings.overrides.fmemopen]
-status = "nullErrno"
-[native.bindings.overrides.fmemopen.parameters]
-arg0 = "borrowed"
+[native.bindings.overrides]
+vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
+vkCreateInstance = { parameters = { pInstance = "out" } }
+vkGetPhysicalDeviceImageFormatProperties = { status = "none" }
+vkGetPhysicalDeviceSurfaceSupportKHR = { parameters = { pSupported = "out" } }
+vkGetPhysicalDeviceSurfaceFormatsKHR = { parameters = { pSurfaceFormatCount = "inout", pSurfaceFormats = "nullable" } }
+vkGetPhysicalDeviceSurfacePresentModesKHR = { parameters = { pPresentModeCount = "inout", pPresentModes = "nullable_raw_buffer" } }
+vkEnumeratePhysicalDevices = { parameters = { pPhysicalDeviceCount = "inout", pPhysicalDevices = "nullable" } }
+vkGetPhysicalDeviceQueueFamilyProperties = { parameters = { pQueueFamilyPropertyCount = "inout", pQueueFamilyProperties = "nullable" } }
+vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
+vkCreateDevice = { parameters = { pDevice = "out" } }
+vkGetDeviceQueue = { parameters = { pQueue = "out" } }
+vkQueueSubmit = { parameters = { fence = "nullable" } }
+vkAllocateMemory = { parameters = { pMemory = "out" } }
+vkMapMemory = { length = "size", parameters = { ppData = "out_view:ForeignWriteView" } }
+vkCreateBuffer = { parameters = { pBuffer = "out" } }
+vkCreateImage = { parameters = { pImage = "out" } }
+vkCreateImageView = { parameters = { pView = "out" } }
+vkCreateSampler = { parameters = { pSampler = "out" } }
+vkCreateShaderModule = { parameters = { pShaderModule = "out" } }
+vkCreateDescriptorSetLayout = { parameters = { pSetLayout = "out" } }
+vkCreatePipelineLayout = { parameters = { pPipelineLayout = "out" } }
+vkCreateDescriptorPool = { parameters = { pDescriptorPool = "out" } }
+vkCreateCommandPool = { parameters = { pCommandPool = "out" } }
+vkCreateFence = { parameters = { pFence = "out" } }
+vkGetFenceStatus = { status = "none" }
+vkWaitForFences = { status = "none" }
+vkCreateQueryPool = { parameters = { pQueryPool = "out" } }
+vkGetQueryPoolResults = { status = "none", parameters = { pData = "buffer:dataSize" } }
+vkCreateSemaphore = { parameters = { pSemaphore = "out" } }
+vkCmdBindDescriptorSets = { parameters = { pDynamicOffsets = "nullable_raw_buffer" } }
+vkCmdBindVertexBuffers = { parameters = { pOffsets = "raw_buffer" } }
+vkCmdSetBlendConstants = { parameters = { blendConstants = "in_array" } }
+vkCmdPipelineBarrier = { parameters = { pMemoryBarriers = "nullable", pBufferMemoryBarriers = "nullable", pImageMemoryBarriers = "nullable" } }
+vkCreateSwapchainKHR = { parameters = { pSwapchain = "out" } }
+vkGetSwapchainImagesKHR = { parameters = { pSwapchainImageCount = "inout", pSwapchainImages = "nullable" } }
+vkAcquireNextImageKHR = { status = "none", parameters = { semaphore = "nullable", fence = "nullable", pImageIndex = "out" } }
+vkQueuePresentKHR = { status = "none" }
+
+[[native.bindings.records]]
+name = "VkApplicationInfo"
+c-type = "VkApplicationInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pApplicationName", kind = "cstr_ptr" }, { name = "pEngineName", kind = "cstr_ptr" }, { name = "apiVersion", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkInstanceCreateInfo"
+c-type = "VkInstanceCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pApplicationInfo", kind = "handle", handle = "VkApplicationInfo", c-type = "const VkApplicationInfo *" }, { name = "ppEnabledExtensionNames", kind = "str_array", count-field = "enabledExtensionCount", count-c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkExtensionProperties"
+c-type = "VkExtensionProperties"
+array = true
+array-handle-pattern = "^(?:const\\s+)?VkExtensionProperties\\s*\\*$"
+fields = [{ name = "extensionName", kind = "cstr" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT"
+c-type = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "maxVertexAttribDivisor", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVulkan13Properties"
+c-type = "VkPhysicalDeviceVulkan13Properties"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT", c-type = "void *" }, { name = "maxBufferSize", type = "u64", read-only = true }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceProperties2"
+c-type = "VkPhysicalDeviceProperties2"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan13Properties", c-type = "void *" }, { name = "properties.apiVersion", btrc = "apiVersion", type = "u32", read-only = true }, { name = "properties.vendorID", btrc = "vendorID", type = "u32", read-only = true }, { name = "properties.deviceType", btrc = "deviceType", type = "u32", read-only = true }, { name = "properties.deviceName", btrc = "deviceName", kind = "cstr" },
+	{ name = "properties.limits.maxImageDimension2D", btrc = "maxImageDimension2D", type = "u32", read-only = true }, { name = "properties.limits.maxImageArrayLayers", btrc = "maxImageArrayLayers", type = "u32", read-only = true }, { name = "properties.limits.maxUniformBufferRange", btrc = "maxUniformBufferRange", type = "u32", read-only = true }, { name = "properties.limits.maxStorageBufferRange", btrc = "maxStorageBufferRange", type = "u32", read-only = true },
+	{ name = "properties.limits.minUniformBufferOffsetAlignment", btrc = "minUniformBufferOffsetAlignment", type = "u64", read-only = true }, { name = "properties.limits.minStorageBufferOffsetAlignment", btrc = "minStorageBufferOffsetAlignment", type = "u64", read-only = true }, { name = "properties.limits.optimalBufferCopyRowPitchAlignment", btrc = "optimalBufferCopyRowPitchAlignment", type = "u64", read-only = true },
+	{ name = "properties.limits.timestampPeriod", btrc = "timestampPeriod", type = "f32", read-only = true }, { name = "properties.limits.maxVertexInputBindings", btrc = "maxVertexInputBindings", type = "u32", read-only = true }, { name = "properties.limits.maxColorAttachments", btrc = "maxColorAttachments", type = "u32", read-only = true }, { name = "properties.limits.maxSamplerAnisotropy", btrc = "maxSamplerAnisotropy", type = "f32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupSize[0]", btrc = "maxComputeWorkGroupSizeX", type = "u32", read-only = true },
+	{ name = "properties.limits.maxComputeWorkGroupSize[1]", btrc = "maxComputeWorkGroupSizeY", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupSize[2]", btrc = "maxComputeWorkGroupSizeZ", type = "u32", read-only = true },
+	{ name = "properties.limits.maxImageDimension3D", btrc = "maxImageDimension3D", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupInvocations", btrc = "maxComputeWorkGroupInvocations", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[0]", btrc = "maxComputeWorkGroupCountX", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[1]", btrc = "maxComputeWorkGroupCountY", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[2]", btrc = "maxComputeWorkGroupCountZ", type = "u32", read-only = true },
+]
+[[native.bindings.records]]
+name = "VkFormatProperties"
+c-type = "VkFormatProperties"
+fields = [{ name = "optimalTilingFeatures", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkImageFormatProperties"
+c-type = "VkImageFormatProperties"
+fields = [{ name = "maxExtent.width", btrc = "maxWidth", type = "u32", read-only = true }, { name = "maxExtent.height", btrc = "maxHeight", type = "u32", read-only = true }, { name = "maxExtent.depth", btrc = "maxDepth", type = "u32", read-only = true }, { name = "maxMipLevels", type = "u32", read-only = true }, { name = "maxArrayLayers", type = "u32", read-only = true }, { name = "sampleCounts", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkMemoryType"
+c-type = "VkMemoryType"
+fields = [{ name = "propertyFlags", type = "u32", read-only = true }, { name = "heapIndex", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceMemoryProperties"
+c-type = "VkPhysicalDeviceMemoryProperties"
+fields = [{ name = "memoryTypeCount", type = "u32", read-only = true }, { name = "memoryTypes", kind = "bytes", max-len = 256, read-only = true }]
+[[native.bindings.records]]
+name = "VkQueueFamilyProperties"
+c-type = "VkQueueFamilyProperties"
+array = true
+array-handle-pattern = "^(?:const\\s+)?VkQueueFamilyProperties\\s*\\*$"
+fields = [{ name = "queueFlags", type = "u32", read-only = true }, { name = "queueCount", type = "u32", read-only = true }, { name = "timestampValidBits", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkDeviceQueueCreateInfo"
+c-type = "VkDeviceQueueCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "queueFamilyIndex", type = "u32", c-type = "uint32_t" }, { name = "queueCount", type = "u32", c-type = "uint32_t" }, { name = "pQueuePriorities", kind = "bytes_ptr", c-type = "const float *" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT"
+c-type = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "vertexAttributeInstanceRateDivisor", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVulkan13Features"
+c-type = "VkPhysicalDeviceVulkan13Features"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT", c-type = "void *" }, { name = "dynamicRendering", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVulkan12Features"
+c-type = "VkPhysicalDeviceVulkan12Features"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan13Features", c-type = "void *" }, { name = "storageBuffer8BitAccess", type = "u32", c-type = "VkBool32" }, { name = "uniformAndStorageBuffer8BitAccess", type = "u32", c-type = "VkBool32" }, { name = "shaderFloat16", type = "u32", c-type = "VkBool32" }, { name = "shaderInt8", type = "u32", c-type = "VkBool32" }, { name = "scalarBlockLayout", type = "u32", c-type = "VkBool32" }, { name = "uniformBufferStandardLayout", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceVulkan11Features"
+c-type = "VkPhysicalDeviceVulkan11Features"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan12Features", c-type = "void *" }, { name = "storageBuffer16BitAccess", type = "u32", c-type = "VkBool32" }, { name = "uniformAndStorageBuffer16BitAccess", type = "u32", c-type = "VkBool32" }, { name = "variablePointersStorageBuffer", type = "u32", c-type = "VkBool32" }, { name = "variablePointers", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkPhysicalDeviceFeatures2"
+c-type = "VkPhysicalDeviceFeatures2"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan11Features", c-type = "void *" }, { name = "features.robustBufferAccess", btrc = "robustBufferAccess", type = "u32", c-type = "VkBool32" }, { name = "features.fullDrawIndexUint32", btrc = "fullDrawIndexUint32", type = "u32", c-type = "VkBool32" }, { name = "features.independentBlend", btrc = "independentBlend", type = "u32", c-type = "VkBool32" }, { name = "features.depthBiasClamp", btrc = "depthBiasClamp", type = "u32", c-type = "VkBool32" }, { name = "features.samplerAnisotropy", btrc = "samplerAnisotropy", type = "u32", c-type = "VkBool32" }, { name = "features.vertexPipelineStoresAndAtomics", btrc = "vertexPipelineStoresAndAtomics", type = "u32", c-type = "VkBool32" }, { name = "features.fragmentStoresAndAtomics", btrc = "fragmentStoresAndAtomics", type = "u32", c-type = "VkBool32" }, { name = "features.shaderInt64", btrc = "shaderInt64", type = "u32", c-type = "VkBool32" }, { name = "features.shaderInt16", btrc = "shaderInt16", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkDeviceCreateInfo"
+c-type = "VkDeviceCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceFeatures2", c-type = "const void *" }, { name = "queueCreateInfoCount", type = "u32", c-type = "uint32_t" }, { name = "pQueueCreateInfos", kind = "handle", handle = "VkDeviceQueueCreateInfo", c-type = "const VkDeviceQueueCreateInfo *" }, { name = "ppEnabledExtensionNames", kind = "str_array", count-field = "enabledExtensionCount", count-c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkMemoryRequirements"
+c-type = "VkMemoryRequirements"
+fields = [{ name = "size", type = "u64", read-only = true }, { name = "alignment", type = "u64", read-only = true }, { name = "memoryTypeBits", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkMemoryAllocateInfo"
+c-type = "VkMemoryAllocateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "allocationSize", type = "u64", c-type = "VkDeviceSize" }, { name = "memoryTypeIndex", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkBufferCreateInfo"
+c-type = "VkBufferCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "size", type = "u64", c-type = "VkDeviceSize" }, { name = "usage", type = "u32", c-type = "VkBufferUsageFlags" }, { name = "sharingMode", type = "u32", c-type = "VkSharingMode" }]
+[[native.bindings.records]]
+name = "VkImageCreateInfo"
+c-type = "VkImageCreateInfo"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkImageCreateFlags" }, { name = "imageType", type = "u32", c-type = "VkImageType" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "extent.width", btrc = "extentWidth", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extentHeight", type = "u32", c-type = "uint32_t" }, { name = "extent.depth", btrc = "extentDepth", type = "u32", c-type = "uint32_t" },
+	{ name = "mipLevels", type = "u32", c-type = "uint32_t" }, { name = "arrayLayers", type = "u32", c-type = "uint32_t" }, { name = "samples", type = "u32", c-type = "VkSampleCountFlagBits" }, { name = "tiling", type = "u32", c-type = "VkImageTiling" }, { name = "usage", type = "u32", c-type = "VkImageUsageFlags" }, { name = "sharingMode", type = "u32", c-type = "VkSharingMode" }, { name = "initialLayout", type = "u32", c-type = "VkImageLayout" },
+]
+[[native.bindings.records]]
+name = "VkImageViewCreateInfo"
+c-type = "VkImageViewCreateInfo"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }, { name = "viewType", type = "u32", c-type = "VkImageViewType" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "subresourceRange.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" },
+	{ name = "subresourceRange.baseMipLevel", btrc = "baseMipLevel", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.levelCount", btrc = "levelCount", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkSamplerCreateInfo"
+c-type = "VkSamplerCreateInfo"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "magFilter", type = "u32", c-type = "VkFilter" }, { name = "minFilter", type = "u32", c-type = "VkFilter" }, { name = "mipmapMode", type = "u32", c-type = "VkSamplerMipmapMode" }, { name = "addressModeU", type = "u32", c-type = "VkSamplerAddressMode" }, { name = "addressModeV", type = "u32", c-type = "VkSamplerAddressMode" }, { name = "addressModeW", type = "u32", c-type = "VkSamplerAddressMode" },
+	{ name = "anisotropyEnable", type = "u32", c-type = "VkBool32" }, { name = "maxAnisotropy", type = "f32", c-type = "float" }, { name = "compareEnable", type = "u32", c-type = "VkBool32" }, { name = "compareOp", type = "u32", c-type = "VkCompareOp" }, { name = "minLod", type = "f32", c-type = "float" }, { name = "maxLod", type = "f32", c-type = "float" }, { name = "borderColor", type = "u32", c-type = "VkBorderColor" },
+]
+[[native.bindings.records]]
+name = "VkShaderModuleCreateInfo"
+c-type = "VkShaderModuleCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pCode", kind = "bytes_ptr", c-type = "const uint32_t *", len-field = "codeSize", len-c-type = "size_t" }]
+[[native.bindings.records]]
+name = "VkSpecializationMapEntry"
+c-type = "VkSpecializationMapEntry"
+array = true
+fields = [{ name = "constantID", type = "u32", c-type = "uint32_t" }, { name = "offset", type = "u32", c-type = "uint32_t" }, { name = "size", type = "i64", c-type = "size_t" }]
+[[native.bindings.records]]
+name = "VkSpecializationInfo"
+c-type = "VkSpecializationInfo"
+fields = [{ name = "mapEntryCount", type = "u32", c-type = "uint32_t" }, { name = "pMapEntries", kind = "handle", handle = "VkSpecializationMapEntryArray", c-type = "const VkSpecializationMapEntry *" }, { name = "pData", kind = "bytes_ptr", c-type = "const void *", len-field = "dataSize", len-c-type = "size_t" }]
+[[native.bindings.records]]
+name = "VkPipelineShaderStageCreateInfo"
+c-type = "VkPipelineShaderStageCreateInfo"
+array = true
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "stage", type = "u32", c-type = "VkShaderStageFlagBits" }, { name = "module", kind = "handle", handle = "VkShaderModule", c-type = "VkShaderModule" }, { name = "pName", kind = "cstr_ptr" }, { name = "pSpecializationInfo", kind = "handle", handle = "VkSpecializationInfo", c-type = "const VkSpecializationInfo *" }]
+[[native.bindings.records]]
+name = "VkVertexInputBindingDescription"
+c-type = "VkVertexInputBindingDescription"
+array = true
+fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "stride", type = "u32", c-type = "uint32_t" }, { name = "inputRate", type = "u32", c-type = "VkVertexInputRate" }]
+[[native.bindings.records]]
+name = "VkVertexInputAttributeDescription"
+c-type = "VkVertexInputAttributeDescription"
+array = true
+fields = [{ name = "location", type = "u32", c-type = "uint32_t" }, { name = "binding", type = "u32", c-type = "uint32_t" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "offset", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkVertexInputBindingDivisorDescriptionEXT"
+c-type = "VkVertexInputBindingDivisorDescriptionEXT"
+array = true
+fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "divisor", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkPipelineVertexInputDivisorStateCreateInfoEXT"
+c-type = "VkPipelineVertexInputDivisorStateCreateInfoEXT"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "vertexBindingDivisorCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexBindingDivisors", kind = "handle", handle = "VkVertexInputBindingDivisorDescriptionEXTArray", c-type = "const VkVertexInputBindingDivisorDescriptionEXT *" }]
+[[native.bindings.records]]
+name = "VkPipelineVertexInputStateCreateInfo"
+c-type = "VkPipelineVertexInputStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPipelineVertexInputDivisorStateCreateInfoEXT", c-type = "const void *" }, { name = "vertexBindingDescriptionCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexBindingDescriptions", kind = "handle", handle = "VkVertexInputBindingDescriptionArray", c-type = "const VkVertexInputBindingDescription *" }, { name = "vertexAttributeDescriptionCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexAttributeDescriptions", kind = "handle", handle = "VkVertexInputAttributeDescriptionArray", c-type = "const VkVertexInputAttributeDescription *" }]
+[[native.bindings.records]]
+name = "VkPipelineInputAssemblyStateCreateInfo"
+c-type = "VkPipelineInputAssemblyStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "topology", type = "u32", c-type = "VkPrimitiveTopology" }, { name = "primitiveRestartEnable", type = "u32", c-type = "VkBool32" }]
+[[native.bindings.records]]
+name = "VkPipelineViewportStateCreateInfo"
+c-type = "VkPipelineViewportStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "viewportCount", type = "u32", c-type = "uint32_t" }, { name = "scissorCount", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkPipelineRasterizationStateCreateInfo"
+c-type = "VkPipelineRasterizationStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "polygonMode", type = "u32", c-type = "VkPolygonMode" }, { name = "cullMode", type = "u32", c-type = "VkCullModeFlags" }, { name = "frontFace", type = "u32", c-type = "VkFrontFace" }, { name = "depthBiasEnable", type = "u32", c-type = "VkBool32" }, { name = "depthBiasConstantFactor", type = "f32", c-type = "float" }, { name = "depthBiasClamp", type = "f32", c-type = "float" }, { name = "depthBiasSlopeFactor", type = "f32", c-type = "float" }, { name = "lineWidth", type = "f32", c-type = "float" }]
+[[native.bindings.records]]
+name = "VkPipelineMultisampleStateCreateInfo"
+c-type = "VkPipelineMultisampleStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "rasterizationSamples", type = "u32", c-type = "VkSampleCountFlagBits" }]
+[[native.bindings.records]]
+name = "VkPipelineDepthStencilStateCreateInfo"
+c-type = "VkPipelineDepthStencilStateCreateInfo"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "depthTestEnable", type = "u32", c-type = "VkBool32" }, { name = "depthWriteEnable", type = "u32", c-type = "VkBool32" }, { name = "depthCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "stencilTestEnable", type = "u32", c-type = "VkBool32" },
+	{ name = "front.failOp", btrc = "frontFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.passOp", btrc = "frontPassOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.depthFailOp", btrc = "frontDepthFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.compareOp", btrc = "frontCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "front.compareMask", btrc = "frontCompareMask", type = "u32", c-type = "uint32_t" }, { name = "front.writeMask", btrc = "frontWriteMask", type = "u32", c-type = "uint32_t" },
+	{ name = "back.failOp", btrc = "backFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.passOp", btrc = "backPassOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.depthFailOp", btrc = "backDepthFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.compareOp", btrc = "backCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "back.compareMask", btrc = "backCompareMask", type = "u32", c-type = "uint32_t" }, { name = "back.writeMask", btrc = "backWriteMask", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkPipelineColorBlendAttachmentState"
+c-type = "VkPipelineColorBlendAttachmentState"
+array = true
+fields = [{ name = "blendEnable", type = "u32", c-type = "VkBool32" }, { name = "srcColorBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "dstColorBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "colorBlendOp", type = "u32", c-type = "VkBlendOp" }, { name = "srcAlphaBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "dstAlphaBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "alphaBlendOp", type = "u32", c-type = "VkBlendOp" }, { name = "colorWriteMask", type = "u32", c-type = "VkColorComponentFlags" }]
+[[native.bindings.records]]
+name = "VkPipelineColorBlendStateCreateInfo"
+c-type = "VkPipelineColorBlendStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "attachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pAttachments", kind = "handle", handle = "VkPipelineColorBlendAttachmentStateArray", c-type = "const VkPipelineColorBlendAttachmentState *" }]
+[[native.bindings.records]]
+name = "VkPipelineDynamicStateCreateInfo"
+c-type = "VkPipelineDynamicStateCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "dynamicStateCount", type = "u32", c-type = "uint32_t" }, { name = "pDynamicStates", kind = "bytes_ptr", c-type = "const VkDynamicState *" }]
+[[native.bindings.records]]
+name = "VkPipelineRenderingCreateInfo"
+c-type = "VkPipelineRenderingCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "colorAttachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pColorAttachmentFormats", kind = "bytes_ptr", c-type = "const VkFormat *" }, { name = "depthAttachmentFormat", type = "u32", c-type = "VkFormat" }, { name = "stencilAttachmentFormat", type = "u32", c-type = "VkFormat" }]
+[[native.bindings.records]]
+name = "VkGraphicsPipelineCreateInfo"
+c-type = "VkGraphicsPipelineCreateInfo"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPipelineRenderingCreateInfo", c-type = "const void *" }, { name = "stageCount", type = "u32", c-type = "uint32_t" }, { name = "pStages", kind = "handle", handle = "VkPipelineShaderStageCreateInfoArray", c-type = "const VkPipelineShaderStageCreateInfo *" },
+	{ name = "pVertexInputState", kind = "handle", handle = "VkPipelineVertexInputStateCreateInfo", c-type = "const VkPipelineVertexInputStateCreateInfo *" }, { name = "pInputAssemblyState", kind = "handle", handle = "VkPipelineInputAssemblyStateCreateInfo", c-type = "const VkPipelineInputAssemblyStateCreateInfo *" }, { name = "pViewportState", kind = "handle", handle = "VkPipelineViewportStateCreateInfo", c-type = "const VkPipelineViewportStateCreateInfo *" },
+	{ name = "pRasterizationState", kind = "handle", handle = "VkPipelineRasterizationStateCreateInfo", c-type = "const VkPipelineRasterizationStateCreateInfo *" }, { name = "pMultisampleState", kind = "handle", handle = "VkPipelineMultisampleStateCreateInfo", c-type = "const VkPipelineMultisampleStateCreateInfo *" }, { name = "pDepthStencilState", kind = "handle", handle = "VkPipelineDepthStencilStateCreateInfo", c-type = "const VkPipelineDepthStencilStateCreateInfo *" },
+	{ name = "pColorBlendState", kind = "handle", handle = "VkPipelineColorBlendStateCreateInfo", c-type = "const VkPipelineColorBlendStateCreateInfo *" }, { name = "pDynamicState", kind = "handle", handle = "VkPipelineDynamicStateCreateInfo", c-type = "const VkPipelineDynamicStateCreateInfo *" }, { name = "layout", kind = "handle", handle = "VkPipelineLayout", c-type = "VkPipelineLayout" },
+]
+[[native.bindings.records]]
+name = "VkComputePipelineCreateInfo"
+c-type = "VkComputePipelineCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "stage.sType", btrc = "stageSType", type = "u32", c-type = "VkStructureType" }, { name = "stage.stage", btrc = "stageKind", type = "u32", c-type = "VkShaderStageFlagBits" }, { name = "stage.module", btrc = "stageModule", kind = "handle", handle = "VkShaderModule", c-type = "VkShaderModule" }, { name = "stage.pName", btrc = "stageName", kind = "cstr_ptr" }, { name = "stage.pSpecializationInfo", btrc = "stageSpecInfo", kind = "handle", handle = "VkSpecializationInfo", c-type = "const VkSpecializationInfo *" }, { name = "layout", kind = "handle", handle = "VkPipelineLayout", c-type = "VkPipelineLayout" }]
+[[native.bindings.records]]
+name = "VkPipelineLayoutCreateInfo"
+c-type = "VkPipelineLayoutCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "setLayoutCount", type = "u32", c-type = "uint32_t" }, { name = "pSetLayouts", kind = "handle", handle = "VkDescriptorSetLayoutArray", c-type = "const VkDescriptorSetLayout *" }]
+[[native.bindings.records]]
+name = "VkDescriptorSetLayoutBinding"
+c-type = "VkDescriptorSetLayoutBinding"
+array = true
+fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "descriptorType", type = "u32", c-type = "VkDescriptorType" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }, { name = "stageFlags", type = "u32", c-type = "VkShaderStageFlags" }]
+[[native.bindings.records]]
+name = "VkDescriptorSetLayoutCreateInfo"
+c-type = "VkDescriptorSetLayoutCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "bindingCount", type = "u32", c-type = "uint32_t" }, { name = "pBindings", kind = "handle", handle = "VkDescriptorSetLayoutBindingArray", c-type = "const VkDescriptorSetLayoutBinding *" }]
+[[native.bindings.records]]
+name = "VkDescriptorPoolSize"
+c-type = "VkDescriptorPoolSize"
+array = true
+fields = [{ name = "type", type = "u32", c-type = "VkDescriptorType" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkDescriptorPoolCreateInfo"
+c-type = "VkDescriptorPoolCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "maxSets", type = "u32", c-type = "uint32_t" }, { name = "poolSizeCount", type = "u32", c-type = "uint32_t" }, { name = "pPoolSizes", kind = "handle", handle = "VkDescriptorPoolSizeArray", c-type = "const VkDescriptorPoolSize *" }]
+[[native.bindings.records]]
+name = "VkDescriptorSetAllocateInfo"
+c-type = "VkDescriptorSetAllocateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "descriptorPool", kind = "handle", handle = "VkDescriptorPool", c-type = "VkDescriptorPool" }, { name = "descriptorSetCount", type = "u32", c-type = "uint32_t" }, { name = "pSetLayouts", kind = "handle", handle = "VkDescriptorSetLayoutArray", c-type = "const VkDescriptorSetLayout *" }]
+[[native.bindings.records]]
+name = "VkDescriptorBufferInfo"
+c-type = "VkDescriptorBufferInfo"
+fields = [{ name = "buffer", kind = "handle", handle = "VkBuffer", c-type = "VkBuffer" }, { name = "offset", type = "u64", c-type = "VkDeviceSize" }, { name = "range", type = "u64", c-type = "VkDeviceSize" }]
+[[native.bindings.records]]
+name = "VkDescriptorImageInfo"
+c-type = "VkDescriptorImageInfo"
+fields = [{ name = "sampler", kind = "handle", handle = "VkSampler", c-type = "VkSampler" }, { name = "imageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "imageLayout", type = "u32", c-type = "VkImageLayout" }]
+[[native.bindings.records]]
+name = "VkWriteDescriptorSet"
+c-type = "VkWriteDescriptorSet"
+array = true
+array-handle-pattern = "^(?:const\\s+)?VkWriteDescriptorSet\\s*\\*$"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "dstSet", kind = "handle", handle = "VkDescriptorSet", c-type = "VkDescriptorSet" }, { name = "dstBinding", type = "u32", c-type = "uint32_t" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }, { name = "descriptorType", type = "u32", c-type = "VkDescriptorType" }, { name = "pImageInfo", kind = "handle", handle = "VkDescriptorImageInfo", c-type = "const VkDescriptorImageInfo *" }, { name = "pBufferInfo", kind = "handle", handle = "VkDescriptorBufferInfo", c-type = "const VkDescriptorBufferInfo *" }]
+[[native.bindings.records]]
+name = "VkCommandPoolCreateInfo"
+c-type = "VkCommandPoolCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkCommandPoolCreateFlags" }, { name = "queueFamilyIndex", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkCommandBufferAllocateInfo"
+c-type = "VkCommandBufferAllocateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "commandPool", kind = "handle", handle = "VkCommandPool", c-type = "VkCommandPool" }, { name = "level", type = "u32", c-type = "VkCommandBufferLevel" }, { name = "commandBufferCount", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkCommandBufferBeginInfo"
+c-type = "VkCommandBufferBeginInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkCommandBufferUsageFlags" }]
+[[native.bindings.records]]
+name = "VkFenceCreateInfo"
+c-type = "VkFenceCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkFenceCreateFlags" }]
+[[native.bindings.records]]
+name = "VkQueryPoolCreateInfo"
+c-type = "VkQueryPoolCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "queryType", type = "u32", c-type = "VkQueryType" }, { name = "queryCount", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkSemaphoreCreateInfo"
+c-type = "VkSemaphoreCreateInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }]
+[[native.bindings.records]]
+name = "VkSubmitInfo"
+c-type = "VkSubmitInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "waitSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pWaitSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }, { name = "pWaitDstStageMask", kind = "bytes_ptr", c-type = "const VkPipelineStageFlags *" }, { name = "commandBufferCount", type = "u32", c-type = "uint32_t" }, { name = "pCommandBuffers", kind = "handle", handle = "VkCommandBufferArray", c-type = "const VkCommandBuffer *" }, { name = "signalSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pSignalSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }]
+[[native.bindings.records]]
+name = "VkRenderingAttachmentInfo"
+c-type = "VkRenderingAttachmentInfo"
+array = true
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "imageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "imageLayout", type = "u32", c-type = "VkImageLayout" }, { name = "resolveMode", type = "u32", c-type = "VkResolveModeFlagBits" }, { name = "resolveImageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "resolveImageLayout", type = "u32", c-type = "VkImageLayout" }, { name = "loadOp", type = "u32", c-type = "VkAttachmentLoadOp" }, { name = "storeOp", type = "u32", c-type = "VkAttachmentStoreOp" },
+	{ name = "clearValue.color.float32[0]", btrc = "clearR", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[1]", btrc = "clearG", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[2]", btrc = "clearB", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[3]", btrc = "clearA", type = "f32", c-type = "float" }, { name = "clearValue.depthStencil.depth", btrc = "clearDepth", type = "f32", c-type = "float" }, { name = "clearValue.depthStencil.stencil", btrc = "clearStencil", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkRenderingInfo"
+c-type = "VkRenderingInfo"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "renderArea.extent.width", btrc = "areaWidth", type = "u32", c-type = "uint32_t" }, { name = "renderArea.extent.height", btrc = "areaHeight", type = "u32", c-type = "uint32_t" }, { name = "layerCount", type = "u32", c-type = "uint32_t" }, { name = "colorAttachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pColorAttachments", kind = "handle", handle = "VkRenderingAttachmentInfoArray", c-type = "const VkRenderingAttachmentInfo *" }, { name = "pDepthAttachment", kind = "handle", handle = "VkRenderingAttachmentInfo", c-type = "const VkRenderingAttachmentInfo *" }, { name = "pStencilAttachment", kind = "handle", handle = "VkRenderingAttachmentInfo", c-type = "const VkRenderingAttachmentInfo *" }]
+[[native.bindings.records]]
+name = "VkViewport"
+c-type = "VkViewport"
+fields = [{ name = "x", type = "f32", c-type = "float" }, { name = "y", type = "f32", c-type = "float" }, { name = "width", type = "f32", c-type = "float" }, { name = "height", type = "f32", c-type = "float" }, { name = "minDepth", type = "f32", c-type = "float" }, { name = "maxDepth", type = "f32", c-type = "float" }]
+[[native.bindings.records]]
+name = "VkRect2D"
+c-type = "VkRect2D"
+fields = [{ name = "offset.x", btrc = "offX", type = "i32", c-type = "int32_t" }, { name = "offset.y", btrc = "offY", type = "i32", c-type = "int32_t" }, { name = "extent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }]
+[[native.bindings.records]]
+name = "VkBufferCopy"
+c-type = "VkBufferCopy"
+fields = [{ name = "srcOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "dstOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "size", type = "u64", c-type = "VkDeviceSize" }]
+[[native.bindings.records]]
+name = "VkBufferImageCopy"
+c-type = "VkBufferImageCopy"
+fields = [
+	{ name = "bufferOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "bufferRowLength", type = "u32", c-type = "uint32_t" }, { name = "bufferImageHeight", type = "u32", c-type = "uint32_t" }, { name = "imageSubresource.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" }, { name = "imageSubresource.mipLevel", btrc = "mipLevel", type = "u32", c-type = "uint32_t" }, { name = "imageSubresource.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" },
+	{ name = "imageSubresource.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" }, { name = "imageOffset.x", btrc = "offX", type = "i32", c-type = "int32_t" }, { name = "imageOffset.y", btrc = "offY", type = "i32", c-type = "int32_t" }, { name = "imageOffset.z", btrc = "offZ", type = "i32", c-type = "int32_t" }, { name = "imageExtent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.depth", btrc = "extD", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkImageCopy"
+c-type = "VkImageCopy"
+fields = [
+	{ name = "srcSubresource.aspectMask", btrc = "srcAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "srcSubresource.mipLevel", btrc = "srcMip", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.baseArrayLayer", btrc = "srcBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.layerCount", btrc = "srcLayerCount", type = "u32", c-type = "uint32_t" }, { name = "srcOffset.x", btrc = "srcOffX", type = "i32", c-type = "int32_t" }, { name = "srcOffset.y", btrc = "srcOffY", type = "i32", c-type = "int32_t" },
+	{ name = "srcOffset.z", btrc = "srcOffZ", type = "i32", c-type = "int32_t" }, { name = "dstSubresource.aspectMask", btrc = "dstAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "dstSubresource.mipLevel", btrc = "dstMip", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.baseArrayLayer", btrc = "dstBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.layerCount", btrc = "dstLayerCount", type = "u32", c-type = "uint32_t" },
+	{ name = "dstOffset.x", btrc = "dstOffX", type = "i32", c-type = "int32_t" }, { name = "dstOffset.y", btrc = "dstOffY", type = "i32", c-type = "int32_t" }, { name = "dstOffset.z", btrc = "dstOffZ", type = "i32", c-type = "int32_t" }, { name = "extent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }, { name = "extent.depth", btrc = "extD", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkImageBlit"
+c-type = "VkImageBlit"
+fields = [
+	{ name = "srcSubresource.aspectMask", btrc = "srcAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "srcSubresource.mipLevel", btrc = "srcMip", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.baseArrayLayer", btrc = "srcBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.layerCount", btrc = "srcLayerCount", type = "u32", c-type = "uint32_t" }, { name = "srcOffsets[1].x", btrc = "srcMaxX", type = "i32", c-type = "int32_t" }, { name = "srcOffsets[1].y", btrc = "srcMaxY", type = "i32", c-type = "int32_t" }, { name = "srcOffsets[1].z", btrc = "srcMaxZ", type = "i32", c-type = "int32_t" },
+	{ name = "dstSubresource.aspectMask", btrc = "dstAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "dstSubresource.mipLevel", btrc = "dstMip", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.baseArrayLayer", btrc = "dstBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.layerCount", btrc = "dstLayerCount", type = "u32", c-type = "uint32_t" }, { name = "dstOffsets[1].x", btrc = "dstMaxX", type = "i32", c-type = "int32_t" }, { name = "dstOffsets[1].y", btrc = "dstMaxY", type = "i32", c-type = "int32_t" }, { name = "dstOffsets[1].z", btrc = "dstMaxZ", type = "i32", c-type = "int32_t" },
+]
+[[native.bindings.records]]
+name = "VkMemoryBarrier"
+c-type = "VkMemoryBarrier"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "srcAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "dstAccessMask", type = "u32", c-type = "VkAccessFlags" }]
+[[native.bindings.records]]
+name = "VkImageMemoryBarrier"
+c-type = "VkImageMemoryBarrier"
+array = true
+array-handle-pattern = "^(?:const\\s+)?VkImageMemoryBarrier\\s*\\*$"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "srcAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "dstAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "oldLayout", type = "u32", c-type = "VkImageLayout" }, { name = "newLayout", type = "u32", c-type = "VkImageLayout" }, { name = "srcQueueFamilyIndex", type = "u32", c-type = "uint32_t" }, { name = "dstQueueFamilyIndex", type = "u32", c-type = "uint32_t" },
+	{ name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }, { name = "subresourceRange.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" }, { name = "subresourceRange.baseMipLevel", btrc = "baseMipLevel", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.levelCount", btrc = "levelCount", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" },
+]
+[[native.bindings.records]]
+name = "VkSurfaceCapabilitiesKHR"
+c-type = "VkSurfaceCapabilitiesKHR"
+fields = [
+	{ name = "minImageCount", type = "u32", read-only = true }, { name = "maxImageCount", type = "u32", read-only = true }, { name = "currentExtent.width", btrc = "currentWidth", type = "u32", read-only = true }, { name = "currentExtent.height", btrc = "currentHeight", type = "u32", read-only = true }, { name = "minImageExtent.width", btrc = "minWidth", type = "u32", read-only = true }, { name = "minImageExtent.height", btrc = "minHeight", type = "u32", read-only = true },
+	{ name = "maxImageExtent.width", btrc = "maxWidth", type = "u32", read-only = true }, { name = "maxImageExtent.height", btrc = "maxHeight", type = "u32", read-only = true }, { name = "supportedTransforms", type = "u32", read-only = true }, { name = "currentTransform", type = "u32", read-only = true }, { name = "supportedCompositeAlpha", type = "u32", read-only = true }, { name = "supportedUsageFlags", type = "u32", read-only = true },
+]
+[[native.bindings.records]]
+name = "VkSurfaceFormatKHR"
+c-type = "VkSurfaceFormatKHR"
+array = true
+array-handle-pattern = "^(?:const\\s+)?VkSurfaceFormatKHR\\s*\\*$"
+fields = [{ name = "format", type = "u32", read-only = true }, { name = "colorSpace", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "VkSwapchainCreateInfoKHR"
+c-type = "VkSwapchainCreateInfoKHR"
+fields = [
+	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "surface", kind = "handle", handle = "VkSurfaceKHR", c-type = "VkSurfaceKHR" }, { name = "minImageCount", type = "u32", c-type = "uint32_t" }, { name = "imageFormat", type = "u32", c-type = "VkFormat" }, { name = "imageColorSpace", type = "u32", c-type = "VkColorSpaceKHR" }, { name = "imageExtent.width", btrc = "extentWidth", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.height", btrc = "extentHeight", type = "u32", c-type = "uint32_t" },
+	{ name = "imageArrayLayers", type = "u32", c-type = "uint32_t" }, { name = "imageUsage", type = "u32", c-type = "VkImageUsageFlags" }, { name = "imageSharingMode", type = "u32", c-type = "VkSharingMode" }, { name = "preTransform", type = "u32", c-type = "VkSurfaceTransformFlagBitsKHR" }, { name = "compositeAlpha", type = "u32", c-type = "VkCompositeAlphaFlagBitsKHR" }, { name = "presentMode", type = "u32", c-type = "VkPresentModeKHR" }, { name = "clipped", type = "u32", c-type = "VkBool32" }, { name = "oldSwapchain", kind = "handle", handle = "VkSwapchainKHR", c-type = "VkSwapchainKHR" },
+]
+[[native.bindings.records]]
+name = "VkPresentInfoKHR"
+c-type = "VkPresentInfoKHR"
+fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "waitSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pWaitSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }, { name = "swapchainCount", type = "u32", c-type = "uint32_t" }, { name = "pSwapchains", kind = "handle", handle = "VkSwapchainKHRArray", c-type = "const VkSwapchainKHR *" }, { name = "pImageIndices", kind = "bytes_ptr", c-type = "const uint32_t *" }]
+
+[[native.bindings]]
+module = "Library.GPU.RawD3d12"
+os = ["windows"]
+conventions = "d3d12_gpu"
+conventions-file = "d3d12_gpu.btrd"
+sdk-header = ["unknwnbase.h", "d3d12.h", "dxgi1_3.h", "dxgi1_4.h", "dxgi1_5.h", "synchapi.h", "handleapi.h", "dwmapi.h"]
+symbols = ["D3D12CreateDevice", "D3D12SerializeRootSignature", "CreateDXGIFactory2", "WaitForSingleObjectEx", "CloseHandle", "DwmGetCompositionTimingInfo"]
+handle-arrays = [
+	{ name = "ID3D12CommandListArray", handle = "ID3D12GraphicsCommandList", c-type = "ID3D12CommandList *" },
+	{ name = "ID3D12DescriptorHeapArray", handle = "ID3D12DescriptorHeap", c-type = "ID3D12DescriptorHeap *" },
+]
+com-calls = [
+	{ name = "D3D12Device_createCommandQueue", handle = "ID3D12Device", slot = 8, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12CommandQueueDesc", c-type = "const D3D12_COMMAND_QUEUE_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outQueue", role = "out_handle", handle = "ID3D12CommandQueue", c-type = "void **" }] },
+	{ name = "D3D12Device_createCommandAllocator", handle = "ID3D12Device", slot = 9, c-result = "HRESULT", status = "negative", params = [{ name = "type", role = "value", c-type = "D3D12_COMMAND_LIST_TYPE", type = "u32" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outAlloc", role = "out_handle", handle = "ID3D12CommandAllocator", c-type = "void **" }] },
+	{ name = "D3D12Device_createGraphicsPso", handle = "ID3D12Device", slot = 10, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12GraphicsPsoDesc", c-type = "const D3D12_GRAPHICS_PIPELINE_STATE_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outPso", role = "out_handle", handle = "ID3D12PipelineState", c-type = "void **" }] },
+	{ name = "D3D12Device_createComputePso", handle = "ID3D12Device", slot = 11, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12ComputePsoDesc", c-type = "const D3D12_COMPUTE_PIPELINE_STATE_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outPso", role = "out_handle", handle = "ID3D12PipelineState", c-type = "void **" }] },
+	{ name = "D3D12Device_checkFeatureSupport", handle = "ID3D12Device", slot = 13, c-result = "HRESULT", status = "negative", params = [{ name = "feature", role = "value", c-type = "D3D12_FEATURE", type = "u32" }, { name = "data", role = "handle", handle = "D3d12ArchitectureData", c-type = "void *" }, { name = "size", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12Device_getRemovedReason", handle = "ID3D12Device", slot = 37, c-result = "HRESULT", result = "i32", params = [] },
+	{ name = "D3D12Device_createQueryHeap", handle = "ID3D12Device", slot = 39, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12QueryHeapDesc", c-type = "const D3D12_QUERY_HEAP_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outHeap", role = "out_handle", handle = "ID3D12QueryHeap", c-type = "void **" }] },
+	{ name = "D3D12Device_getAdapterLuid", handle = "ID3D12Device", slot = 43, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "LUID *", type = "D3d12Luid" }] },
+	{ name = "D3D12Device_createCommandList", handle = "ID3D12Device", slot = 12, c-result = "HRESULT", status = "negative", params = [{ name = "nodeMask", role = "value", c-type = "UINT", type = "u32" }, { name = "type", role = "value", c-type = "D3D12_COMMAND_LIST_TYPE", type = "u32" }, { name = "alloc", role = "handle", handle = "ID3D12CommandAllocator", c-type = "ID3D12CommandAllocator *" }, { name = "initState", role = "handle", handle = "ID3D12PipelineState", c-type = "ID3D12PipelineState *", nullable = true }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outList", role = "out_handle", handle = "ID3D12GraphicsCommandList", c-type = "void **" }] },
+	{ name = "D3D12Device_createDescriptorHeap", handle = "ID3D12Device", slot = 14, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12DescriptorHeapDesc", c-type = "const D3D12_DESCRIPTOR_HEAP_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outHeap", role = "out_handle", handle = "ID3D12DescriptorHeap", c-type = "void **" }] },
+	{ name = "D3D12Device_getDescriptorIncrement", handle = "ID3D12Device", slot = 15, c-result = "UINT", result = "u32", params = [{ name = "type", role = "value", c-type = "D3D12_DESCRIPTOR_HEAP_TYPE", type = "u32" }] },
+	{ name = "D3D12Device_createRootSignature", handle = "ID3D12Device", slot = 16, c-result = "HRESULT", status = "negative", params = [{ name = "nodeMask", role = "value", c-type = "UINT", type = "u32" }, { name = "blob", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "blobLen", role = "value", c-type = "SIZE_T", type = "i64" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outSig", role = "out_handle", handle = "ID3D12RootSignature", c-type = "void **" }] },
+	{ name = "D3D12Device_createCbv", handle = "ID3D12Device", slot = 17, c-result = "void", params = [{ name = "desc", role = "handle", handle = "D3d12CbvDesc", c-type = "const D3D12_CONSTANT_BUFFER_VIEW_DESC *", nullable = true }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_createSrv", handle = "ID3D12Device", slot = 18, c-result = "void", params = [{ name = "resource", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *", nullable = true }, { name = "desc", role = "handle", handle = "D3d12SrvDesc", c-type = "const D3D12_SHADER_RESOURCE_VIEW_DESC *" }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_createUav", handle = "ID3D12Device", slot = 19, c-result = "void", params = [{ name = "resource", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *", nullable = true }, { name = "counter", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *", nullable = true }, { name = "desc", role = "handle", handle = "D3d12UavDesc", c-type = "const D3D12_UNORDERED_ACCESS_VIEW_DESC *", nullable = true }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_createRtv", handle = "ID3D12Device", slot = 20, c-result = "void", params = [{ name = "resource", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "desc", role = "handle", handle = "D3d12RtvDesc", c-type = "const D3D12_RENDER_TARGET_VIEW_DESC *", nullable = true }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_createDsv", handle = "ID3D12Device", slot = 21, c-result = "void", params = [{ name = "resource", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "desc", role = "handle", handle = "D3d12DsvDesc", c-type = "const D3D12_DEPTH_STENCIL_VIEW_DESC *", nullable = true }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_createSampler", handle = "ID3D12Device", slot = 22, c-result = "void", params = [{ name = "desc", role = "handle", handle = "D3d12SamplerDesc", c-type = "const D3D12_SAMPLER_DESC *" }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12Device_copyDescriptorsSimple", handle = "ID3D12Device", slot = 24, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "src", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "heapType", role = "value", c-type = "D3D12_DESCRIPTOR_HEAP_TYPE", type = "u32" }] },
+	{ name = "D3D12Device_createCommittedResource", handle = "ID3D12Device", slot = 27, c-result = "HRESULT", status = "negative", params = [{ name = "heapProps", role = "handle", handle = "D3d12HeapProperties", c-type = "const D3D12_HEAP_PROPERTIES *" }, { name = "heapFlags", role = "value", c-type = "D3D12_HEAP_FLAGS", type = "u32" }, { name = "desc", role = "handle", handle = "D3d12ResourceDesc", c-type = "const D3D12_RESOURCE_DESC *" }, { name = "initState", role = "value", c-type = "D3D12_RESOURCE_STATES", type = "u32" }, { name = "optClear", role = "handle", handle = "D3d12OptClearValue", c-type = "const D3D12_CLEAR_VALUE *", nullable = true }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outRes", role = "out_handle", handle = "ID3D12Resource", c-type = "void **" }] },
+	{ name = "D3D12Device_createFence", handle = "ID3D12Device", slot = 36, c-result = "HRESULT", status = "negative", params = [{ name = "initVal", role = "value", c-type = "UINT64", type = "u64" }, { name = "flags", role = "value", c-type = "D3D12_FENCE_FLAGS", type = "u32" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outFence", role = "out_handle", handle = "ID3D12Fence", c-type = "void **" }] },
+	{ name = "D3D12DescriptorHeap_getCpuStart", handle = "ID3D12DescriptorHeap", slot = 9, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE *", type = "D3d12CpuHandle" }] },
+	{ name = "D3D12DescriptorHeap_getGpuStart", handle = "ID3D12DescriptorHeap", slot = 10, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE *", type = "D3d12GpuHandle" }] },
+	{ name = "D3D12CmdQueue_executeCommandLists", handle = "ID3D12CommandQueue", slot = 10, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "lists", role = "handle", handle = "ID3D12CommandListArray", c-type = "ID3D12CommandList * const *" }] },
+	{ name = "D3D12CmdQueue_getTimestampFrequency", handle = "ID3D12CommandQueue", slot = 16, c-result = "HRESULT", status = "negative", params = [{ name = "out", role = "out_scalar", c-type = "UINT64 *", type = "u64" }] },
+	{ name = "D3D12CmdQueue_signal", handle = "ID3D12CommandQueue", slot = 14, c-result = "HRESULT", status = "negative", params = [{ name = "fence", role = "handle", handle = "ID3D12Fence", c-type = "ID3D12Fence *" }, { name = "val", role = "value", c-type = "UINT64", type = "u64" }] },
+	{ name = "D3D12CmdAlloc_reset", handle = "ID3D12CommandAllocator", slot = 8, c-result = "HRESULT", status = "negative", params = [] },
+	{ name = "D3D12CmdList_close", handle = "ID3D12GraphicsCommandList", slot = 9, c-result = "HRESULT", status = "negative", params = [] },
+	{ name = "D3D12CmdList_reset", handle = "ID3D12GraphicsCommandList", slot = 10, c-result = "HRESULT", status = "negative", params = [{ name = "alloc", role = "handle", handle = "ID3D12CommandAllocator", c-type = "ID3D12CommandAllocator *" }, { name = "initState", role = "handle", handle = "ID3D12PipelineState", c-type = "ID3D12PipelineState *", nullable = true }] },
+	{ name = "D3D12CmdList_drawInstanced", handle = "ID3D12GraphicsCommandList", slot = 12, c-result = "void", params = [{ name = "vc", role = "value", c-type = "UINT", type = "u32" }, { name = "ic", role = "value", c-type = "UINT", type = "u32" }, { name = "fv", role = "value", c-type = "UINT", type = "u32" }, { name = "fi", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12CmdList_drawIndexedInstanced", handle = "ID3D12GraphicsCommandList", slot = 13, c-result = "void", params = [{ name = "ic", role = "value", c-type = "UINT", type = "u32" }, { name = "inst", role = "value", c-type = "UINT", type = "u32" }, { name = "fi", role = "value", c-type = "UINT", type = "u32" }, { name = "bv", role = "value", c-type = "INT", type = "i32" }, { name = "finst", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12CmdList_dispatch", handle = "ID3D12GraphicsCommandList", slot = 14, c-result = "void", params = [{ name = "gx", role = "value", c-type = "UINT", type = "u32" }, { name = "gy", role = "value", c-type = "UINT", type = "u32" }, { name = "gz", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12CmdList_copyBufferRegion", handle = "ID3D12GraphicsCommandList", slot = 15, c-result = "void", params = [{ name = "dst", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "dstOff", role = "value", c-type = "UINT64", type = "u64" }, { name = "src", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "srcOff", role = "value", c-type = "UINT64", type = "u64" }, { name = "bytes", role = "value", c-type = "UINT64", type = "u64" }] },
+	{ name = "D3D12CmdList_copyTextureRegion", handle = "ID3D12GraphicsCommandList", slot = 16, c-result = "void", params = [{ name = "dst", role = "handle", handle = "D3d12TexCopyLocation", c-type = "const D3D12_TEXTURE_COPY_LOCATION *" }, { name = "dstX", role = "value", c-type = "UINT", type = "u32" }, { name = "dstY", role = "value", c-type = "UINT", type = "u32" }, { name = "dstZ", role = "value", c-type = "UINT", type = "u32" }, { name = "src", role = "handle", handle = "D3d12TexCopyLocation", c-type = "const D3D12_TEXTURE_COPY_LOCATION *" }, { name = "box", role = "handle", handle = "D3d12Box", c-type = "const D3D12_BOX *", nullable = true }] },
+	{ name = "D3D12CmdList_resolveSubresource", handle = "ID3D12GraphicsCommandList", slot = 19, c-result = "void", params = [{ name = "dst", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "dstSub", role = "value", c-type = "UINT", type = "u32" }, { name = "src", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "srcSub", role = "value", c-type = "UINT", type = "u32" }, { name = "fmt", role = "value", c-type = "DXGI_FORMAT", type = "u32" }] },
+	{ name = "D3D12CmdList_iaSetPrimitiveTopology", handle = "ID3D12GraphicsCommandList", slot = 20, c-result = "void", params = [{ name = "topo", role = "value", c-type = "D3D12_PRIMITIVE_TOPOLOGY", type = "u32" }] },
+	{ name = "D3D12CmdList_rsSetViewports", handle = "ID3D12GraphicsCommandList", slot = 21, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "vp", role = "handle", handle = "D3d12Viewport", c-type = "const D3D12_VIEWPORT *" }] },
+	{ name = "D3D12CmdList_rsSetScissorRects", handle = "ID3D12GraphicsCommandList", slot = 22, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "rect", role = "handle", handle = "D3d12Rect", c-type = "const D3D12_RECT *" }] },
+	{ name = "D3D12CmdList_omSetBlendFactor", handle = "ID3D12GraphicsCommandList", slot = 23, c-result = "void", params = [{ name = "rgba", role = "buffer", elem = "f32", c-type = "const FLOAT *" }] },
+	{ name = "D3D12CmdList_omSetStencilRef", handle = "ID3D12GraphicsCommandList", slot = 24, c-result = "void", params = [{ name = "refVal", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12CmdList_setPipelineState", handle = "ID3D12GraphicsCommandList", slot = 25, c-result = "void", params = [{ name = "pso", role = "handle", handle = "ID3D12PipelineState", c-type = "ID3D12PipelineState *" }] },
+	{ name = "D3D12CmdList_resourceBarrier", handle = "ID3D12GraphicsCommandList", slot = 26, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "bars", role = "handle", handle = "D3d12ResourceBarrierArray", c-type = "const D3D12_RESOURCE_BARRIER *" }] },
+	{ name = "D3D12CmdList_setDescriptorHeaps", handle = "ID3D12GraphicsCommandList", slot = 28, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "heaps", role = "handle", handle = "ID3D12DescriptorHeapArray", c-type = "ID3D12DescriptorHeap * const *" }] },
+	{ name = "D3D12CmdList_setComputeRootSig", handle = "ID3D12GraphicsCommandList", slot = 29, c-result = "void", params = [{ name = "sig", role = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }] },
+	{ name = "D3D12CmdList_setGraphicsRootSig", handle = "ID3D12GraphicsCommandList", slot = 30, c-result = "void", params = [{ name = "sig", role = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }] },
+	{ name = "D3D12CmdList_setComputeRootDescTable", handle = "ID3D12GraphicsCommandList", slot = 31, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "base", role = "value", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE", type = "D3d12GpuHandle" }] },
+	{ name = "D3D12CmdList_setGraphicsRootDescTable", handle = "ID3D12GraphicsCommandList", slot = 32, c-result = "void", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "base", role = "value", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE", type = "D3d12GpuHandle" }] },
+	{ name = "D3D12CmdList_iaSetIndexBuffer", handle = "ID3D12GraphicsCommandList", slot = 43, c-result = "void", params = [{ name = "view", role = "handle", handle = "D3d12IndexBufferView", c-type = "const D3D12_INDEX_BUFFER_VIEW *" }] },
+	{ name = "D3D12CmdList_iaSetVertexBuffers", handle = "ID3D12GraphicsCommandList", slot = 44, c-result = "void", params = [{ name = "slot", role = "value", c-type = "UINT", type = "u32" }, { name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "views", role = "handle", handle = "D3d12VertexBufferView", c-type = "const D3D12_VERTEX_BUFFER_VIEW *" }] },
+	{ name = "D3D12CmdList_omSetRenderTargets", handle = "ID3D12GraphicsCommandList", slot = 46, c-result = "void", params = [{ name = "numRtv", role = "value", c-type = "UINT", type = "u32" }, { name = "rtvs", role = "buffer", elem = "u64", c-type = "const D3D12_CPU_DESCRIPTOR_HANDLE *", nullable = true }, { name = "single", role = "value", c-type = "WINBOOL", type = "i32" }, { name = "dsv", role = "buffer", elem = "u64", c-type = "const D3D12_CPU_DESCRIPTOR_HANDLE *", nullable = true }] },
+	{ name = "D3D12CmdList_clearDsv", handle = "ID3D12GraphicsCommandList", slot = 47, c-result = "void", params = [{ name = "dsv", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "flags", role = "value", c-type = "D3D12_CLEAR_FLAGS", type = "u32" }, { name = "depth", role = "value", c-type = "FLOAT", type = "f32" }, { name = "stencil", role = "value", c-type = "UINT8", type = "u8" }, { name = "numRects", role = "value", c-type = "UINT", type = "u32" }, { name = "rects", role = "handle", handle = "D3d12RectPtr", c-type = "const D3D12_RECT *", nullable = true }] },
+	{ name = "D3D12CmdList_clearRtv", handle = "ID3D12GraphicsCommandList", slot = 48, c-result = "void", params = [{ name = "rtv", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "rgba", role = "buffer", elem = "f32", c-type = "const FLOAT *" }, { name = "numRects", role = "value", c-type = "UINT", type = "u32" }, { name = "rects", role = "handle", handle = "D3d12RectPtr", c-type = "const D3D12_RECT *", nullable = true }] },
+	{ name = "D3D12CmdList_endQuery", handle = "ID3D12GraphicsCommandList", slot = 53, c-result = "void", params = [{ name = "heap", role = "handle", handle = "ID3D12QueryHeap", c-type = "ID3D12QueryHeap *" }, { name = "type", role = "value", c-type = "D3D12_QUERY_TYPE", type = "u32" }, { name = "index", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12CmdList_resolveQueryData", handle = "ID3D12GraphicsCommandList", slot = 54, c-result = "void", params = [{ name = "heap", role = "handle", handle = "ID3D12QueryHeap", c-type = "ID3D12QueryHeap *" }, { name = "type", role = "value", c-type = "D3D12_QUERY_TYPE", type = "u32" }, { name = "first", role = "value", c-type = "UINT", type = "u32" }, { name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "dst", role = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "dstOff", role = "value", c-type = "UINT64", type = "u64" }] },
+	{ name = "D3D12Resource_map", handle = "ID3D12Resource", slot = 8, c-result = "HRESULT", status = "negative", params = [{ name = "sub", role = "value", c-type = "UINT", type = "u32" }, { name = "range", role = "handle", handle = "D3d12Range", c-type = "const D3D12_RANGE *", nullable = true }, { name = "outPtr", role = "out_view", view = "ForeignWriteView", c-type = "void **" }] },
+	{ name = "D3D12Resource_unmap", handle = "ID3D12Resource", slot = 9, c-result = "void", params = [{ name = "sub", role = "value", c-type = "UINT", type = "u32" }, { name = "range", role = "handle", handle = "D3d12Range", c-type = "const D3D12_RANGE *", nullable = true }] },
+	{ name = "D3D12Resource_getGpuVirtualAddress", handle = "ID3D12Resource", slot = 11, c-result = "D3D12_GPU_VIRTUAL_ADDRESS", result = "u64", params = [] },
+	{ name = "D3D12Fence_getCompletedValue", handle = "ID3D12Fence", slot = 8, c-result = "UINT64", result = "u64", params = [] },
+	{ name = "D3D12Fence_setEventOnCompletion", handle = "ID3D12Fence", slot = 9, c-result = "HRESULT", status = "negative", params = [{ name = "val", role = "value", c-type = "UINT64", type = "u64" }, { name = "ev", role = "handle", handle = "WinHandle", c-type = "HANDLE", nullable = true }] },
+	{ name = "D3D10Blob_getBufferPointer", handle = "ID3DBlob", slot = 3, c-result = "void *", result-view = "ForeignReadView", params = [] },
+	{ name = "D3D10Blob_getBufferSize", handle = "ID3DBlob", slot = 4, c-result = "SIZE_T", result = "i64", params = [] },
+	{ name = "DXGIFactory4_enumAdapterByLuid", handle = "IDXGIFactory4", slot = 26, c-result = "HRESULT", status = "negative", params = [{ name = "luid", role = "value", c-type = "LUID", type = "D3d12Luid" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outAdapter", role = "out_handle", handle = "IDXGIAdapter1", c-type = "void **" }] },
+	{ name = "DXGIFactory4_queryInterface5", handle = "IDXGIFactory4", slot = 0, c-result = "HRESULT", status = "negative", params = [{ name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outFactory", role = "out_handle", handle = "IDXGIFactory5", c-type = "void **" }] },
+	{ name = "DXGIFactory5_checkFeatureSupport", handle = "IDXGIFactory5", slot = 28, c-result = "HRESULT", status = "negative", params = [{ name = "feature", role = "value", c-type = "DXGI_FEATURE", type = "u32" }, { name = "data", role = "buffer", elem = "i32", c-type = "void *" }, { name = "size", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "DXGIAdapter1_getDesc1", handle = "IDXGIAdapter1", slot = 10, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "DxgiAdapterDesc1", c-type = "DXGI_ADAPTER_DESC1 *" }] },
+	{ name = "DXGIFactory4_createSwapChainForHwnd", handle = "IDXGIFactory4", slot = 15, c-result = "HRESULT", status = "negative", params = [{ name = "dev", role = "handle", handle = "ID3D12CommandQueue", c-type = "IUnknown *" }, { name = "hwnd", role = "value", c-type = "UINT_PTR", type = "u64" }, { name = "desc", role = "handle", handle = "DxgiSwapChainDesc1", c-type = "const DXGI_SWAP_CHAIN_DESC1 *" }, { name = "fsDesc", role = "handle", handle = "DxgiFullscreenDesc", c-type = "const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *", nullable = true }, { name = "restrict", role = "handle", handle = "IDXGIOutput", c-type = "IDXGIOutput *", nullable = true }, { name = "outSc", role = "out_handle", handle = "IDXGISwapChain1", c-type = "IDXGISwapChain1 **" }] },
+	{ name = "DXGISwapChain1_queryInterface3", handle = "IDXGISwapChain1", slot = 0, c-result = "HRESULT", status = "negative", params = [{ name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outSc", role = "out_handle", handle = "IDXGISwapChain3", c-type = "void **" }] },
+	{ name = "DXGISwapChain3_present", handle = "IDXGISwapChain3", slot = 8, c-result = "HRESULT", status = "negative", params = [{ name = "sync", role = "value", c-type = "UINT", type = "u32" }, { name = "flags", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "DXGISwapChain3_getBuffer", handle = "IDXGISwapChain3", slot = 9, c-result = "HRESULT", status = "negative", params = [{ name = "idx", role = "value", c-type = "UINT", type = "u32" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outRes", role = "out_handle", handle = "ID3D12Resource", c-type = "void **" }] },
+	{ name = "DXGISwapChain3_resizeBuffers", handle = "IDXGISwapChain3", slot = 13, c-result = "HRESULT", status = "negative", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "w", role = "value", c-type = "UINT", type = "u32" }, { name = "h", role = "value", c-type = "UINT", type = "u32" }, { name = "fmt", role = "value", c-type = "DXGI_FORMAT", type = "u32" }, { name = "flags", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "DXGISwapChain3_getCurrentBackBufferIndex", handle = "IDXGISwapChain3", slot = 36, c-result = "UINT", result = "u32", params = [] },
+	{ name = "DXGISwapChain3_setMaximumFrameLatency", handle = "IDXGISwapChain3", slot = 31, c-result = "HRESULT", status = "negative", params = [{ name = "frames", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "DXGISwapChain3_getFrameLatencyWaitableObject", handle = "IDXGISwapChain3", slot = 33, c-result = "HANDLE", result-handle = "WinHandle", params = [] },
+	{ name = "DXGISwapChain3_checkColorSpaceSupport", handle = "IDXGISwapChain3", slot = 37, c-result = "HRESULT", status = "negative", params = [{ name = "cs", role = "value", c-type = "DXGI_COLOR_SPACE_TYPE", type = "u32" }, { name = "out", role = "out_scalar", c-type = "UINT *", type = "u32" }] },
+	{ name = "DXGISwapChain3_setColorSpace1", handle = "IDXGISwapChain3", slot = 38, c-result = "HRESULT", status = "negative", params = [{ name = "cs", role = "value", c-type = "DXGI_COLOR_SPACE_TYPE", type = "u32" }] },
+]
+
+[native.bindings.overrides]
+D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
+D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
+CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
+WaitForSingleObjectEx = { status = "none" }
+DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
+
+[[native.bindings.records]]
+name = "D3d12CpuHandle"
+c-type = "D3D12_CPU_DESCRIPTOR_HANDLE"
+by-value = true
+fields = [{ name = "ptr", type = "i64", c-type = "SIZE_T" }]
+[[native.bindings.records]]
+name = "D3d12GpuHandle"
+c-type = "D3D12_GPU_DESCRIPTOR_HANDLE"
+by-value = true
+fields = [{ name = "ptr", type = "u64", c-type = "UINT64" }]
+[[native.bindings.records]]
+name = "D3d12Guid"
+c-type = "GUID"
+handle-pattern = "^REFIID$"
+fields = [{ name = "Data1", type = "u32", c-type = "unsigned __LONG32" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
+[[native.bindings.records]]
+name = "D3d12CommandQueueDesc"
+c-type = "D3D12_COMMAND_QUEUE_DESC"
+fields = [{ name = "Type", type = "u32", c-type = "D3D12_COMMAND_LIST_TYPE" }, { name = "Priority", type = "i32", c-type = "INT" }, { name = "Flags", type = "u32", c-type = "D3D12_COMMAND_QUEUE_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12DescriptorHeapDesc"
+c-type = "D3D12_DESCRIPTOR_HEAP_DESC"
+fields = [{ name = "Type", type = "u32", c-type = "D3D12_DESCRIPTOR_HEAP_TYPE" }, { name = "NumDescriptors", type = "u32", c-type = "UINT" }, { name = "Flags", type = "u32", c-type = "D3D12_DESCRIPTOR_HEAP_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12HeapProperties"
+c-type = "D3D12_HEAP_PROPERTIES"
+fields = [{ name = "Type", type = "u32", c-type = "D3D12_HEAP_TYPE" }]
+[[native.bindings.records]]
+name = "D3d12ResourceDesc"
+c-type = "D3D12_RESOURCE_DESC"
+fields = [{ name = "Dimension", type = "u32", c-type = "D3D12_RESOURCE_DIMENSION" }, { name = "Width", type = "u64", c-type = "UINT64" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "DepthOrArraySize", type = "u16", c-type = "UINT16" }, { name = "MipLevels", type = "u16", c-type = "UINT16" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "Layout", type = "u32", c-type = "D3D12_TEXTURE_LAYOUT" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12Range"
+c-type = "D3D12_RANGE"
+fields = [{ name = "Begin", type = "i64", c-type = "SIZE_T" }, { name = "End", type = "i64", c-type = "SIZE_T" }]
+[[native.bindings.records]]
+name = "D3d12ResourceBarrier"
+c-type = "D3D12_RESOURCE_BARRIER"
+array = true
+fields = [{ name = "Type", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_TYPE" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_FLAGS" }, { name = "Transition.pResource", btrc = "transResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "Transition.Subresource", btrc = "transSubresource", type = "u32", c-type = "UINT" }, { name = "Transition.StateBefore", btrc = "transBefore", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "Transition.StateAfter", btrc = "transAfter", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "UAV.pResource", btrc = "uavResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }]
+[[native.bindings.records]]
+name = "D3d12TexCopyLocation"
+c-type = "D3D12_TEXTURE_COPY_LOCATION"
+fields = [
+	{ name = "pResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "Type", type = "u32", c-type = "D3D12_TEXTURE_COPY_TYPE" }, { name = "SubresourceIndex", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Offset", btrc = "fpOffset", type = "u64", c-type = "UINT64" },
+	{ name = "PlacedFootprint.Footprint.Format", btrc = "fpFormat", type = "u32", c-type = "DXGI_FORMAT" }, { name = "PlacedFootprint.Footprint.Width", btrc = "fpWidth", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.Height", btrc = "fpHeight", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.Depth", btrc = "fpDepth", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.RowPitch", btrc = "fpRowPitch", type = "u32", c-type = "UINT" },
+]
+[[native.bindings.records]]
+name = "D3d12Box"
+c-type = "D3D12_BOX"
+fields = [{ name = "left", type = "u32", c-type = "UINT" }, { name = "top", type = "u32", c-type = "UINT" }, { name = "front", type = "u32", c-type = "UINT" }, { name = "right", type = "u32", c-type = "UINT" }, { name = "bottom", type = "u32", c-type = "UINT" }, { name = "back", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12Viewport"
+c-type = "D3D12_VIEWPORT"
+fields = [{ name = "TopLeftX", type = "f32", c-type = "FLOAT" }, { name = "TopLeftY", type = "f32", c-type = "FLOAT" }, { name = "Width", type = "f32", c-type = "FLOAT" }, { name = "Height", type = "f32", c-type = "FLOAT" }, { name = "MinDepth", type = "f32", c-type = "FLOAT" }, { name = "MaxDepth", type = "f32", c-type = "FLOAT" }]
+[[native.bindings.records]]
+name = "D3d12Rect"
+c-type = "D3D12_RECT"
+fields = [{ name = "left", type = "i32", c-type = "LONG" }, { name = "top", type = "i32", c-type = "LONG" }, { name = "right", type = "i32", c-type = "LONG" }, { name = "bottom", type = "i32", c-type = "LONG" }]
+[[native.bindings.records]]
+name = "D3d12VertexBufferView"
+c-type = "D3D12_VERTEX_BUFFER_VIEW"
+fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }, { name = "StrideInBytes", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12IndexBufferView"
+c-type = "D3D12_INDEX_BUFFER_VIEW"
+fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }]
+[[native.bindings.records]]
+name = "D3d12SamplerDesc"
+c-type = "D3D12_SAMPLER_DESC"
+fields = [{ name = "Filter", type = "u32", c-type = "D3D12_FILTER" }, { name = "AddressU", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "AddressV", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "AddressW", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "MaxAnisotropy", type = "u32", c-type = "UINT" }, { name = "ComparisonFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" }, { name = "BorderColor", kind = "bytes", max-len = 16 }, { name = "MinLOD", type = "f32", c-type = "FLOAT" }, { name = "MaxLOD", type = "f32", c-type = "FLOAT" }]
+[[native.bindings.records]]
+name = "D3d12CbvDesc"
+c-type = "D3D12_CONSTANT_BUFFER_VIEW_DESC"
+fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12UavDesc"
+c-type = "D3D12_UNORDERED_ACCESS_VIEW_DESC"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_UAV_DIMENSION" }, { name = "Buffer.FirstElement", btrc = "bufFirstElem", type = "u64", c-type = "UINT64" }, { name = "Buffer.NumElements", btrc = "bufNumElems", type = "u32", c-type = "UINT" }, { name = "Buffer.Flags", btrc = "bufFlags", type = "u32", c-type = "D3D12_BUFFER_UAV_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12SrvDesc"
+c-type = "D3D12_SHADER_RESOURCE_VIEW_DESC"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_SRV_DIMENSION" }, { name = "Shader4ComponentMapping", type = "u32", c-type = "UINT" }, { name = "Buffer.FirstElement", btrc = "bufFirstElem", type = "u64", c-type = "UINT64" }, { name = "Buffer.NumElements", btrc = "bufNumElems", type = "u32", c-type = "UINT" }, { name = "Buffer.Flags", btrc = "bufFlags", type = "u32", c-type = "D3D12_BUFFER_SRV_FLAGS" }, { name = "Texture2D.MipLevels", btrc = "tex2dMipLevels", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipLevels", btrc = "tex2dArrMipLevels", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12RtvDesc"
+c-type = "D3D12_RENDER_TARGET_VIEW_DESC"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_RTV_DIMENSION" }, { name = "Texture2D.MipSlice", btrc = "tex2dMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipSlice", btrc = "tex2dArrMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.FirstArraySlice", btrc = "tex2dArrFirstSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12DsvDesc"
+c-type = "D3D12_DEPTH_STENCIL_VIEW_DESC"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_DSV_DIMENSION" }, { name = "Texture2D.MipSlice", btrc = "tex2dMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipSlice", btrc = "tex2dArrMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.FirstArraySlice", btrc = "tex2dArrFirstSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12DescriptorRange"
+c-type = "D3D12_DESCRIPTOR_RANGE"
+array = true
+fields = [{ name = "RangeType", type = "u32", c-type = "D3D12_DESCRIPTOR_RANGE_TYPE" }, { name = "NumDescriptors", type = "u32", c-type = "UINT" }, { name = "BaseShaderRegister", type = "u32", c-type = "UINT" }, { name = "RegisterSpace", type = "u32", c-type = "UINT" }, { name = "OffsetInDescriptorsFromTableStart", btrc = "tableOffset", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12RootParameter"
+c-type = "D3D12_ROOT_PARAMETER"
+array = true
+fields = [
+	{ name = "ParameterType", type = "u32", c-type = "D3D12_ROOT_PARAMETER_TYPE" }, { name = "DescriptorTable.NumDescriptorRanges", btrc = "tableRangeCount", type = "u32", c-type = "UINT" }, { name = "DescriptorTable.pDescriptorRanges", btrc = "tableRanges", kind = "handle", handle = "D3d12DescriptorRangeArray", c-type = "const D3D12_DESCRIPTOR_RANGE *" }, { name = "ShaderVisibility", type = "u32", c-type = "D3D12_SHADER_VISIBILITY" },
+]
+[[native.bindings.records]]
+name = "D3d12RootSignatureDesc"
+c-type = "D3D12_ROOT_SIGNATURE_DESC"
+fields = [{ name = "NumParameters", type = "u32", c-type = "UINT" }, { name = "pParameters", kind = "handle", handle = "D3d12RootParameterArray", c-type = "const D3D12_ROOT_PARAMETER *" }, { name = "Flags", type = "u32", c-type = "D3D12_ROOT_SIGNATURE_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12InputElementDesc"
+c-type = "D3D12_INPUT_ELEMENT_DESC"
+array = true
+fields = [{ name = "SemanticName", kind = "cstr_ptr" }, { name = "SemanticIndex", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "InputSlot", type = "u32", c-type = "UINT" }, { name = "AlignedByteOffset", type = "u32", c-type = "UINT" }, { name = "InputSlotClass", type = "u32", c-type = "D3D12_INPUT_CLASSIFICATION" }, { name = "InstanceDataStepRate", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12GraphicsPsoDesc"
+c-type = "D3D12_GRAPHICS_PIPELINE_STATE_DESC"
+fields = [
+	{ name = "pRootSignature", kind = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }, { name = "VS.pShaderBytecode", btrc = "vsCode", kind = "bytes_ptr", c-type = "const void *", len-field = "VS.BytecodeLength", len-c-type = "SIZE_T" }, { name = "PS.pShaderBytecode", btrc = "psCode", kind = "bytes_ptr", c-type = "const void *", len-field = "PS.BytecodeLength", len-c-type = "SIZE_T" },
+	{ name = "InputLayout.pInputElementDescs", btrc = "inputElems", kind = "handle", handle = "D3d12InputElementDescArray", c-type = "const D3D12_INPUT_ELEMENT_DESC *" }, { name = "InputLayout.NumElements", btrc = "inputCount", type = "u32", c-type = "UINT" }, { name = "RasterizerState.FillMode", btrc = "fillMode", type = "u32", c-type = "D3D12_FILL_MODE" }, { name = "RasterizerState.CullMode", btrc = "cullMode", type = "u32", c-type = "D3D12_CULL_MODE" },
+	{ name = "RasterizerState.FrontCounterClockwise", btrc = "frontCCW", type = "i32", c-type = "WINBOOL" }, { name = "RasterizerState.DepthBias", btrc = "depthBias", type = "i32", c-type = "INT" }, { name = "RasterizerState.DepthBiasClamp", btrc = "depthBiasClamp", type = "f32", c-type = "FLOAT" }, { name = "RasterizerState.SlopeScaledDepthBias", btrc = "slopeScaledDepthBias", type = "f32", c-type = "FLOAT" }, { name = "RasterizerState.DepthClipEnable", btrc = "depthClipEnable", type = "i32", c-type = "WINBOOL" },
+	{ name = "SampleMask", type = "u32", c-type = "UINT" }, { name = "IBStripCutValue", btrc = "stripCut", type = "u32", c-type = "D3D12_INDEX_BUFFER_STRIP_CUT_VALUE" }, { name = "PrimitiveTopologyType", type = "u32", c-type = "D3D12_PRIMITIVE_TOPOLOGY_TYPE" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "NumRenderTargets", type = "u32", c-type = "UINT" }, { name = "BlendState.IndependentBlendEnable", btrc = "independentBlend", type = "i32", c-type = "WINBOOL" }, { name = "RTVFormats", btrc = "rtvFormats", kind = "bytes", max-len = 32 }, { name = "DSVFormat", btrc = "dsvFormat", type = "u32", c-type = "DXGI_FORMAT" },
+	{ name = "BlendState.RenderTarget[0].BlendEnable", btrc = "rt0BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[0].SrcBlend", btrc = "rt0SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].DestBlend", btrc = "rt0DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].BlendOp", btrc = "rt0BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[0].SrcBlendAlpha", btrc = "rt0SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].DestBlendAlpha", btrc = "rt0DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].BlendOpAlpha", btrc = "rt0BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[0].RenderTargetWriteMask", btrc = "rt0WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[1].BlendEnable", btrc = "rt1BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[1].SrcBlend", btrc = "rt1SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].DestBlend", btrc = "rt1DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].BlendOp", btrc = "rt1BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[1].SrcBlendAlpha", btrc = "rt1SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].DestBlendAlpha", btrc = "rt1DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].BlendOpAlpha", btrc = "rt1BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[1].RenderTargetWriteMask", btrc = "rt1WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[2].BlendEnable", btrc = "rt2BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[2].SrcBlend", btrc = "rt2SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].DestBlend", btrc = "rt2DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].BlendOp", btrc = "rt2BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[2].SrcBlendAlpha", btrc = "rt2SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].DestBlendAlpha", btrc = "rt2DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].BlendOpAlpha", btrc = "rt2BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[2].RenderTargetWriteMask", btrc = "rt2WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[3].BlendEnable", btrc = "rt3BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[3].SrcBlend", btrc = "rt3SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].DestBlend", btrc = "rt3DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].BlendOp", btrc = "rt3BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[3].SrcBlendAlpha", btrc = "rt3SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].DestBlendAlpha", btrc = "rt3DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].BlendOpAlpha", btrc = "rt3BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[3].RenderTargetWriteMask", btrc = "rt3WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[4].BlendEnable", btrc = "rt4BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[4].SrcBlend", btrc = "rt4SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].DestBlend", btrc = "rt4DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].BlendOp", btrc = "rt4BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[4].SrcBlendAlpha", btrc = "rt4SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].DestBlendAlpha", btrc = "rt4DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].BlendOpAlpha", btrc = "rt4BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[4].RenderTargetWriteMask", btrc = "rt4WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[5].BlendEnable", btrc = "rt5BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[5].SrcBlend", btrc = "rt5SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].DestBlend", btrc = "rt5DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].BlendOp", btrc = "rt5BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[5].SrcBlendAlpha", btrc = "rt5SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].DestBlendAlpha", btrc = "rt5DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].BlendOpAlpha", btrc = "rt5BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[5].RenderTargetWriteMask", btrc = "rt5WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[6].BlendEnable", btrc = "rt6BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[6].SrcBlend", btrc = "rt6SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].DestBlend", btrc = "rt6DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].BlendOp", btrc = "rt6BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[6].SrcBlendAlpha", btrc = "rt6SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].DestBlendAlpha", btrc = "rt6DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].BlendOpAlpha", btrc = "rt6BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[6].RenderTargetWriteMask", btrc = "rt6WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "BlendState.RenderTarget[7].BlendEnable", btrc = "rt7BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[7].SrcBlend", btrc = "rt7SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].DestBlend", btrc = "rt7DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].BlendOp", btrc = "rt7BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[7].SrcBlendAlpha", btrc = "rt7SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].DestBlendAlpha", btrc = "rt7DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].BlendOpAlpha", btrc = "rt7BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[7].RenderTargetWriteMask", btrc = "rt7WriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "DepthStencilState.DepthEnable", btrc = "depthEnable", type = "i32", c-type = "WINBOOL" }, { name = "DepthStencilState.DepthWriteMask", btrc = "depthWriteMask", type = "u32", c-type = "D3D12_DEPTH_WRITE_MASK" }, { name = "DepthStencilState.DepthFunc", btrc = "depthFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" }, { name = "DepthStencilState.StencilEnable", btrc = "stencilEnable", type = "i32", c-type = "WINBOOL" }, { name = "DepthStencilState.StencilReadMask", btrc = "stencilReadMask", type = "u8", c-type = "UINT8" }, { name = "DepthStencilState.StencilWriteMask", btrc = "stencilWriteMask", type = "u8", c-type = "UINT8" },
+	{ name = "DepthStencilState.FrontFace.StencilFailOp", btrc = "frontFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilDepthFailOp", btrc = "frontDepthFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilPassOp", btrc = "frontPass", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilFunc", btrc = "frontFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" },
+	{ name = "DepthStencilState.BackFace.StencilFailOp", btrc = "backFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilDepthFailOp", btrc = "backDepthFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilPassOp", btrc = "backPass", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilFunc", btrc = "backFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" },
+]
+[[native.bindings.records]]
+name = "D3d12ComputePsoDesc"
+c-type = "D3D12_COMPUTE_PIPELINE_STATE_DESC"
+fields = [{ name = "pRootSignature", kind = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }, { name = "CS.pShaderBytecode", btrc = "csCode", kind = "bytes_ptr", c-type = "const void *", len-field = "CS.BytecodeLength", len-c-type = "SIZE_T" }]
+[[native.bindings.records]]
+name = "DxgiSwapChainDesc1"
+c-type = "DXGI_SWAP_CHAIN_DESC1"
+fields = [{ name = "Width", type = "u32", c-type = "UINT" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "BufferUsage", type = "u32", c-type = "DXGI_USAGE" }, { name = "BufferCount", type = "u32", c-type = "UINT" }, { name = "Scaling", type = "u32", c-type = "DXGI_SCALING" }, { name = "SwapEffect", type = "u32", c-type = "DXGI_SWAP_EFFECT" }, { name = "AlphaMode", type = "u32", c-type = "DXGI_ALPHA_MODE" }, { name = "Flags", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "D3d12Luid"
+c-type = "LUID"
+by-value = true
+fields = [{ name = "LowPart", type = "u32", c-type = "DWORD" }, { name = "HighPart", type = "i32", c-type = "LONG" }]
+[[native.bindings.records]]
+name = "D3d12ArchitectureData"
+c-type = "D3D12_FEATURE_DATA_ARCHITECTURE"
+fields = [{ name = "UMA", btrc = "unified", type = "i32", read-only = true }]
+[[native.bindings.records]]
+name = "D3d12QueryHeapDesc"
+c-type = "D3D12_QUERY_HEAP_DESC"
+fields = [{ name = "Type", type = "u32", c-type = "D3D12_QUERY_HEAP_TYPE" }, { name = "Count", type = "u32", c-type = "UINT" }]
+[[native.bindings.records]]
+name = "DxgiAdapterDesc1"
+c-type = "DXGI_ADAPTER_DESC1"
+fields = [{ name = "Description", btrc = "description", kind = "wstr", max-len = 128 }, { name = "VendorId", btrc = "vendorId", type = "u32", read-only = true }, { name = "DeviceId", btrc = "deviceId", type = "u32", read-only = true }, { name = "DedicatedVideoMemory", btrc = "ownMemory", type = "i64", read-only = true }, { name = "SharedSystemMemory", btrc = "sharedMemory", type = "i64", read-only = true }, { name = "Flags", btrc = "flags", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "DwmTimingInfo"
+c-type = "DWM_TIMING_INFO"
+fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRefresh.uiNumerator", btrc = "refreshNumerator", type = "u32", read-only = true }, { name = "rateRefresh.uiDenominator", btrc = "refreshDenominator", type = "u32", read-only = true }]
+
+[[native.bindings]]
+module = "Library.GPU.RawCuda"
+os = ["linux", "windows"]
+conventions = "cuda_gpu"
+conventions-file = "cuda_gpu.btrd"
+sdk-header = ["cuda.h"]
+symbols = [
+	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
+	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",
+]
+handle-arrays = [
+	{ name = "CudaParamArray", handle = "CudaHostSlot", c-type = "void *" },
+]
+
+[native.bindings.overrides]
+cuDeviceGet = { parameters = { device = "out" } }
+cuDeviceGetName = { parameters = { name = "buffer:len" } }
+cuDeviceGetAttribute = { parameters = { pi = "out" } }
+cuDeviceTotalMem = { parameters = { bytes = "out" } }
+cuCtxCreate = { parameters = { pctx = "out", ctxCreateParams = "nullable" } }
+cuMemAlloc = { parameters = { dptr = "out" } }
+cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CudaHostSlot" } }
+cuModuleLoadData = { parameters = { module = "out", image = "raw_buffer" } }
+cuModuleGetFunction = { parameters = { hfunc = "out" } }
+cuFuncGetParamCount = { parameters = { paramCount = "out" } }
+cuFuncGetParamInfo = { parameters = { paramOffset = "out", paramSize = "out" } }
+cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable", extra = "nullable" } }
+cuStreamCreate = { parameters = { phStream = "out" } }
+cuEventCreate = { parameters = { phEvent = "out" } }
+cuEventQuery = { status = "none" }
+
+[[native.bindings]]
+module = "Library.GPU.RawNvrtc"
+os = ["linux", "windows"]
+conventions = "cuda_gpu"
+conventions-file = "cuda_gpu.btrd"
+sdk-header = ["nvrtc.h"]
+symbols = ["nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetProgramLogSize", "nvrtcGetProgramLog", "nvrtcGetPTXSize", "nvrtcGetPTX", "nvrtcDestroyProgram"]
+handle-arrays = [
+	{ name = "NvrtcProgramArray", handle = "NvrtcProgram", c-type = "nvrtcProgram" },
+]
+
+[native.bindings.overrides]
+nvrtcCreateProgram = { parameters = { prog = "out", headers = "nullable", includeNames = "nullable" } }
+nvrtcCompileProgram = { status = "none", parameters = { options = "nullable" } }
+nvrtcGetProgramLogSize = { parameters = { logSizeRet = "out" } }
+nvrtcGetProgramLog = { parameters = { log = "raw_buffer" } }
+nvrtcGetPTXSize = { parameters = { ptxSizeRet = "out" } }
+nvrtcGetPTX = { parameters = { ptx = "raw_buffer" } }

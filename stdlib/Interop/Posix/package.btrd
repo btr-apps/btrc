@@ -1,5 +1,5 @@
 //! Safe POSIX system call interop package (macOS, iOS, iPadOS, Linux, Android).
 
-package Interop.Posix;
+package Library.Interop.Posix;
 
 dependency Library.Core;

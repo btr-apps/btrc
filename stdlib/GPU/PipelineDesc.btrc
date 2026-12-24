@@ -4,6 +4,7 @@
 import Library.Core.Time.Duration;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
+import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -56,10 +57,10 @@ const f32 DEFAULT_SAMPLER_LOD_MAX = 32.0;
 }
 
 /// Single vertex shader input attribute binding within a vertex buffer slot (`0..7`).
-public class VertexAttributeDesc {
+public struct VertexAttributeDesc {
+	i64 byteOff;
 	i32 loc;
 	i32 bufSlot;
-	i64 byteOff;
 	VertexFormat attrFmt;
 
 	public VertexAttributeDesc(i32 location, i32 bufferSlot, i64 offset, VertexFormat format) {
@@ -94,11 +95,11 @@ public class VertexAttributeDesc {
 }
 
 /// Stride and step-rate configuration for one vertex buffer binding slot (`0..7`).
-public class VertexBufferLayoutDesc {
-	i32 bufSlot;
+public struct VertexBufferLayoutDesc {
 	i64 byteStride;
-	VertexStepMode mode;
+	i32 bufSlot;
 	i32 rate;
+	VertexStepMode mode;
 
 	public VertexBufferLayoutDesc(i32 bufferSlot, i64 stride, VertexStepMode stepMode = VertexStepMode.PerVertex, i32 stepRate = 1) {
 		if (bufferSlot < 0 || bufferSlot >= MAX_VERTEX_BUFFER_SLOTS) {
@@ -139,19 +140,28 @@ public class VertexBufferLayoutDesc {
 /// and shader specialization constants.
 public class RenderPipelineDesc {
 	string nameLabel;
-	ShaderModule? vertMod;
-	ShaderModule? pixMod;
 	string vertEntry;
 	string pixEntry;
 	Vector<VertexBufferLayoutDesc> layouts;
 	Vector<VertexAttributeDesc> attribs;
 	Vector<ColorTargetState> targets;
-	GpuFormat colorFmt;
+	Vector<ShaderSpecConstant> specVals;
+	ShaderModule? vertMod;
+	ShaderModule? pixMod;
+	u32 flatMask;
+	i32 samples;
+	u32 sReadMask;
+	u32 sWriteMask;
+	f32 dBias;
+	f32 dBiasSlope;
+	f32 dBiasClamp;
+	StencilFaceState? frontStencil;
+	StencilFaceState? backStencil;
 	GpuFormat? depthFmt;
+	GpuFormat colorFmt;
 	GpuTopology primTopology;
 	GpuCullMode faceCull;
 	FrontFaceWinding winding;
-	bool blendOn;
 	GpuBlendFactor srcColor;
 	GpuBlendFactor dstColor;
 	GpuBlendOp opColor;
@@ -160,17 +170,8 @@ public class RenderPipelineDesc {
 	GpuBlendOp opAlpha;
 	u8 writeMaskVal;
 	GpuCompareOp depthCmp;
+	bool blendOn;
 	bool depthWr;
-	u32 flatMask;
-	Vector<ShaderSpecConstant> specVals;
-	i32 samples;
-	StencilFaceState? frontStencil;
-	StencilFaceState? backStencil;
-	u32 sReadMask;
-	u32 sWriteMask;
-	f32 dBias;
-	f32 dBiasSlope;
-	f32 dBiasClamp;
 
 	public RenderPipelineDesc(string label = "", ShaderModule? vertexShader = null, ShaderModule? pixelShader = null, string vertexEntry = "", string pixelEntry = "", Vector<VertexBufferLayoutDesc>? vertexLayouts = null, Vector<VertexAttributeDesc>? vertexAttributes = null, GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, FrontFaceWinding frontFace = FrontFaceWinding.CounterClockwise, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One, GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp alphaBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, u32 flatVaryingMask = 0) {
 		if (vertexShader != null && vertexShader.stage != GpuShaderStage.Vertex) {
@@ -262,7 +263,10 @@ public class RenderPipelineDesc {
 		desc.specVals = specializationConstants || Vector<ShaderSpecConstant>();
 		if (depthStencil != null) {
 			desc.frontStencil = depthStencil.stencilFront;
-			desc.backStencil = depthStencil.stencilBack;
+			if (depthStencil.stencilFront == null && depthStencil.stencilBack != null) {
+				desc.frontStencil = StencilFaceState();
+			}
+			desc.backStencil = depthStencil.stencilBack || depthStencil.stencilFront;
 			desc.sReadMask = depthStencil.stencilReadMask;
 			desc.sWriteMask = depthStencil.stencilWriteMask;
 			desc.dBias = depthStencil.depthBias;
@@ -312,19 +316,19 @@ public class RenderPipelineDesc {
 }
 
 /// Immutable sampler state configuration passed to `IGpuBackend.createSampler`.
-public class SamplerDesc {
+public struct SamplerDesc {
+	string nameLabel;
+	i32 aniso;
+	f32 lodMin;
+	f32 lodMax;
+	GpuCompareOp? cmpOp;
 	GpuFilterMode minF;
 	GpuFilterMode magF;
 	GpuFilterMode mipF;
 	GpuAddressMode addrU;
 	GpuAddressMode addrV;
 	GpuAddressMode addrW;
-	i32 aniso;
-	GpuCompareOp? cmpOp;
-	f32 lodMin;
-	f32 lodMax;
 	GpuBorderColor border;
-	string nameLabel;
 
 	public SamplerDesc(GpuFilterMode minFilter = GpuFilterMode.Linear, GpuFilterMode magFilter = GpuFilterMode.Linear, GpuFilterMode mipFilter = GpuFilterMode.Linear, GpuAddressMode addressU = GpuAddressMode.ClampToEdge, GpuAddressMode addressV = GpuAddressMode.ClampToEdge, GpuAddressMode addressW = GpuAddressMode.ClampToEdge, i32 maxAnisotropy = 1, GpuCompareOp? compareOp = null, string label = "", f32 lodMinClamp = 0.0, f32 lodMaxClamp = DEFAULT_SAMPLER_LOD_MAX, GpuBorderColor borderColor = GpuBorderColor.TransparentBlack) {
 		if (maxAnisotropy < 1 || maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
@@ -364,21 +368,23 @@ public class SamplerDesc {
 	@inline @realtime public string label { get => self.nameLabel; }
 }
 
-/// Configuration descriptor for creating a display-paced `IGpuSwapchain`.
-/// Callers must pass the live display `refreshRateHz` queried at runtime (no hardcoded 60 Hz default).
-public class SwapchainDesc {
+/// What an `IGpuSwapchain` should be like.
+///
+/// `refreshRateHz` is the rate of the display that the window is on, such as 59.94 or 120. Pass 0 to let the
+/// swapchain ask that display. A swapchain without a window, or on a system that can't ask, needs the rate.
+public struct SwapchainDesc {
+	f64 hz;
+	string nameLabel;
 	i32 w;
 	i32 h;
-	i64 hz;
-	GpuFormat fmt;
 	i32 count;
+	GpuFormat fmt;
 	GpuPresentMode mode;
 	GpuColorSpace space;
 	bool fbOnly;
 	bool opaqueLayer;
-	string nameLabel;
 
-	public SwapchainDesc(i32 width, i32 height, i64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
+	public SwapchainDesc(i32 width, i32 height, f64 refreshRateHz, GpuFormat format = GpuFormat.BGRA8Unorm, i32 bufferCount = 3, GpuPresentMode presentMode = GpuPresentMode.Fifo, GpuColorSpace colorSpace = GpuColorSpace.Srgb, bool framebufferOnly = false, bool opaque = true, string label = "") {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError("SwapchainDesc dimensions must be positive");
 		}
@@ -388,8 +394,8 @@ public class SwapchainDesc {
 		if (bufferCount < 2 || bufferCount > 3) {
 			throw InvalidArgumentError("SwapchainDesc bufferCount must be 2 or 3");
 		}
-		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("SwapchainDesc refreshRateHz must be in 1..NANOS_PER_SECOND");
+		if (refreshRateHz != 0.0) {
+			requireRefreshRate(refreshRateHz);
 		}
 		self.w = width;
 		self.h = height;
@@ -411,10 +417,18 @@ public class SwapchainDesc {
 		i32 v = self.h;
 		return v >= 1 ? v : 1;
 	} }
-	@inline @realtime @range(min = 1) public i64 refreshRateHz { get {
-		i64 v = self.hz;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime public f64 refreshRateHz { get => self.hz; }
+
+	/// The rate to time frames against: the one asked for, or else the one that the window's display told.
+	f64 rateOrDisplay(f64? display) {
+		if (self.hz > 0.0) {
+			return self.hz;
+		}
+		if (display == null) {
+			throw StateError("this swapchain can't ask a display for its refresh rate: give SwapchainDesc the rate of the window's display");
+		}
+		return display;
+	}
 	@inline @realtime public GpuFormat format { get => self.fmt; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get {
 		i32 v = self.count;
@@ -433,14 +447,14 @@ public class SwapchainDesc {
 public class SwapchainFrame {
 	i64 fIdx = 0;
 	i32 sIdx;
-	i64 texId;
+	GpuTextureId texId;
 	i32 w;
 	i32 h;
 	GpuFormat fmt;
 	i64 acqNs = 0;
 	bool active = false;
 
-	SwapchainFrame(i32 slotIndex, i64 textureId, i32 width, i32 height, GpuFormat format) {
+	SwapchainFrame(i32 slotIndex, GpuTextureId textureId, i32 width, i32 height, GpuFormat format) {
 		self.sIdx = slotIndex;
 		self.texId = textureId;
 		self.w = width;
@@ -456,7 +470,7 @@ public class SwapchainFrame {
 		i32 v = self.sIdx;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @realtime public i64 textureId { get => self.texId; }
+	@inline @realtime public GpuTextureId textureId { get => self.texId; }
 	@inline @realtime @range(min = 1) public i32 width { get {
 		i32 v = self.w;
 		return v >= 1 ? v : 1;
@@ -469,7 +483,7 @@ public class SwapchainFrame {
 	@inline @realtime public i64 acquireNs { get => self.acqNs; }
 	@inline @realtime public bool isAcquired { get => self.active; }
 
-	@inline @realtime void beginAcquire(i64 frameIndex, i64 textureId, i32 width, i32 height, i64 acquireNs) {
+	@inline @realtime void beginAcquire(i64 frameIndex, GpuTextureId textureId, i32 width, i32 height, i64 acquireNs) {
 		self.fIdx = frameIndex;
 		self.texId = textureId;
 		self.w = width;
@@ -483,12 +497,13 @@ public class SwapchainFrame {
 	}
 }
 
-/// Polymorphic display-paced swapchain contract backed by `CAMetalLayer`, Vulkan KHR, DXGI, WebGPU, or software ring.
+/// Polymorphic display-paced swapchain contract backed by `CAMetalLayer`, Vulkan KHR, DXGI, or a software ring.
 public interface IGpuSwapchain {
 	@realtime @range(min = 1) i32 width { get; }
 	@realtime @range(min = 1) i32 height { get; }
 	@realtime GpuFormat format { get; }
-	@realtime @range(min = 1) i64 refreshRateHz { get; }
+	/// The rate of the display that frames are timed against.
+	@realtime f64 refreshRateHz { get; }
 	@realtime @range(min = 2) i32 bufferCount { get; }
 	@realtime GpuPresentMode presentMode { get; }
 	@realtime GpuColorSpace colorSpace { get; }
@@ -498,8 +513,14 @@ public interface IGpuSwapchain {
 	/// Acquires the next drawable frame slot without per-frame heap allocations, or `null` if all slots are busy.
 	SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null);
 
+	/// Throws unless `frame` is an acquired frame of this swapchain.
+	void requireAcquired(SwapchainFrame frame);
+
 	/// Presents `frame` and records frame-pacing telemetry against `submittedFence`.
 	void present(SwapchainFrame frame, i64 submittedFence = 1, i64? nowNs = null);
+
+	/// Gives back an acquired `frame` that isn't going to be presented. A frame that isn't acquired stays as it is.
+	void cancel(SwapchainFrame frame);
 
 	/// Resizes the swapchain drawable backing store to `(width, height)`.
 	void resize(i32 width, i32 height);

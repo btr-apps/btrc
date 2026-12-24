@@ -86,7 +86,7 @@ public class string implements IFormattable, IHashable {
 			throwOutsideRange<bool>(dstOffset, self.bytes, dst.length);
 			return;
 		}
-		self.copyInto(dst.rangeAddr, dstOffset);
+		self.copyInto(dst.address, dstOffset);
 	}
 
 	/// Throws `NulError` if this string has a NUL, since C would take that for its end.
@@ -146,7 +146,7 @@ public class string implements IFormattable, IHashable {
 			return "";
 		}
 		string text = string.withRoom(n);
-		Memory.move(text.start, bytes.rangeAddr, n);
+		Memory.move(text.start, bytes.address, n);
 		return text;
 	}
 

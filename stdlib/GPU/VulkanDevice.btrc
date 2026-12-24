@@ -1,0 +1,351 @@
+//! VulkanDevice: creates the Vulkan instance, chooses the best Vulkan 1.3 GPU, and opens a logical
+//! device with the features btrc's shaders and render passes need, together with that GPU's limits.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.Backend;
+import Library.GPU.Device;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.VulkanHelpers;
+
+@inline string vkDivisorExtension() {
+	return "VK_EXT_vertex_attribute_divisor";
+}
+
+/// Limits read from the GPU that opened.
+class VkDeviceLimits {
+	i64 maxBufferBytes;
+	i64 maxUniformRange;
+	i64 maxStorageRange;
+	i64 uniformAlignment;
+	i64 storageAlignment;
+	i64 copyRowPitchAlignment;
+	// How many instances can share an element of a vertex buffer.
+	i32 maxVertexDivisor;
+	f32 maxAnisotropy;
+	f64 timestampPeriodNs;
+	bool depthBiasClamp;
+
+	VkDeviceLimits(VkPhysicalDeviceProperties2 props, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, bool anisotropy, bool depthBiasClamp) {
+		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize());
+		self.maxUniformRange = i64(props.maxUniformBufferRange());
+		self.maxStorageRange = i64(props.maxStorageBufferRange());
+		self.uniformAlignment = clampVkLimit64(props.minUniformBufferOffsetAlignment());
+		self.storageAlignment = clampVkLimit64(props.minStorageBufferOffsetAlignment());
+		self.copyRowPitchAlignment = clampVkLimit64(props.optimalBufferCopyRowPitchAlignment());
+		self.maxVertexDivisor = maxVertexDivisor;
+		self.maxAnisotropy = anisotropy ? props.maxSamplerAnisotropy() : 1.0;
+		self.timestampPeriodNs = f64(props.timestampPeriod());
+		self.depthBiasClamp = depthBiasClamp;
+	}
+}
+
+/// What the device promises to every program.
+GpuLimits describeVkLimits(VkPhysicalDeviceProperties2 props, VkDeviceLimits limits) {
+	i32 workgroups = Math.min(clampVkLimit(props.maxComputeWorkGroupCountX()), Math.min(clampVkLimit(props.maxComputeWorkGroupCountY()), clampVkLimit(props.maxComputeWorkGroupCountZ())));
+	return GpuLimits(limits.maxBufferBytes, clampVkLimit(props.maxImageDimension2D()), clampVkLimit(props.maxImageArrayLayers()), limits.uniformAlignment, limits.storageAlignment, limits.copyRowPitchAlignment, VK_MAX_BIND_SLOTS, Math.min(clampVkLimit(props.maxVertexInputBindings()), MAX_VERTEX_BUFFER_SLOTS), clampVkLimit(props.maxComputeWorkGroupSizeX()), clampVkLimit(props.maxComputeWorkGroupSizeY()), clampVkLimit(props.maxComputeWorkGroupSizeZ()), clampVkLimit(props.maxComputeWorkGroupInvocations()), workgroups, Math.min(clampVkLimit(props.maxColorAttachments()), MAX_COLOR_ATTACHMENTS), clampVkLimit(props.maxImageDimension3D()));
+}
+
+/// A `u32` device limit as a positive `i32`: "no limit" values become the largest `i32`.
+@inline @realtime i32 clampVkLimit(u32 value) {
+	return value == 0 ? 1 : (value > 0x7FFFFFFF ? 0x7FFFFFFF : i32(value));
+}
+
+@inline @realtime i64 clampVkLimit64(u64 value) {
+	return value == 0 ? 1 : (value > u64(I64_MAX) ? I64_MAX : i64(value));
+}
+
+/// Everything `openVkDevice` created or found; `VulkanGpuBackend` owns it from then on.
+class VkOpenDevice {
+	VkInstance instance;
+	VkPhysicalDevice physical;
+	VkDevice device;
+	VkQueue queue;
+	u32 queueFamily;
+	// How many bits of a timestamp count, or 0 if the queue has no timestamps.
+	i64 timestampBits;
+	VkPhysicalDeviceMemoryProperties memory;
+	VkDeviceLimits limits;
+	GpuLimits promised;
+	string name;
+	string vendor;
+	bool unified;
+	bool isSoftware;
+	bool canPresent;
+
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkPhysicalDeviceMemoryProperties memory, VkDeviceLimits limits, GpuLimits promised, string name, string vendor, bool unified, bool isSoftware, bool canPresent) {
+		self.instance = instance;
+		self.physical = physical;
+		self.device = device;
+		self.queue = queue;
+		self.queueFamily = queueFamily;
+		self.timestampBits = timestampBits;
+		self.memory = memory;
+		self.limits = limits;
+		self.promised = promised;
+		self.name = name;
+		self.vendor = vendor;
+		self.unified = unified;
+		self.isSoftware = isSoftware;
+		self.canPresent = canPresent;
+	}
+}
+
+/// The surface extensions among `wanted` that this Vulkan loader has.
+Vector<string> availableVkSurfaceExtensions(Vector<string> wanted) {
+	Vector<string> found = Vector<string>();
+	u32 count = vkEnumerateInstanceExtensionProperties(null, 0, null);
+	if (count == 0) {
+		return found;
+	}
+	VkExtensionPropertiesArray all = VkExtensionPropertiesArray(i64(count));
+	u32 got = vkEnumerateInstanceExtensionProperties(null, count, all);
+	for (i64 i = 0; i < i64(got); i += 1) {
+		string name = all.at(i).extensionName();
+		if (wanted.contains(name)) {
+			found.push(name);
+		}
+	}
+	return found;
+}
+
+bool hasVkDeviceExtension(VkPhysicalDevice physical, string wanted) {
+	u32 count = vkEnumerateDeviceExtensionProperties(physical, null, 0, null);
+	if (count == 0) {
+		return false;
+	}
+	VkExtensionPropertiesArray all = VkExtensionPropertiesArray(i64(count));
+	u32 got = vkEnumerateDeviceExtensionProperties(physical, null, count, all);
+	for (i64 i = 0; i < i64(got); i += 1) {
+		if (all.at(i).extensionName() == wanted) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Ranks a GPU: discrete before integrated before virtual before a CPU implementation.
+i32 vkDeviceRank(u32 deviceType) {
+	if (deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+		return 4;
+	}
+	if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+		return 3;
+	}
+	return deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 2 : 1;
+}
+
+/// The first queue family that does both graphics and compute, or `-1`, and how many bits its timestamps have.
+(i32, i64) findVkQueueFamily(VkPhysicalDevice physical) {
+	u32 count = vkGetPhysicalDeviceQueueFamilyProperties(physical, 0, null);
+	if (count == 0) {
+		return (-1, 0);
+	}
+	VkQueueFamilyPropertiesArray families = VkQueueFamilyPropertiesArray(i64(count));
+	u32 got = vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
+	u32 both = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+	for (i64 i = 0; i < i64(got); i += 1) {
+		if ((families.at(i).queueFlags() & both) == both) {
+			return (i32(i), i64(families.at(i).timestampValidBits()));
+		}
+	}
+	return (-1, 0);
+}
+
+/// A feature chain from `VkPhysicalDeviceFeatures2` through the Vulkan 1.1 to 1.3 feature records.
+class VkFeatureChain {
+	VkPhysicalDeviceFeatures2 core;
+	VkPhysicalDeviceVulkan11Features v11;
+	VkPhysicalDeviceVulkan12Features v12;
+	VkPhysicalDeviceVulkan13Features v13;
+	VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisor;
+
+	/// `withDivisor` is whether the device has `VK_EXT_vertex_attribute_divisor`.
+	VkFeatureChain(bool withDivisor) {
+		VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT fDivisor = VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT();
+		fDivisor.setSType(VK_STYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT);
+		VkPhysicalDeviceVulkan13Features f13 = VkPhysicalDeviceVulkan13Features();
+		f13.setSType(VK_STYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+		if (withDivisor) {
+			f13.setPNext(fDivisor);
+		}
+		VkPhysicalDeviceVulkan12Features f12 = VkPhysicalDeviceVulkan12Features();
+		f12.setSType(VK_STYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+		f12.setPNext(f13);
+		VkPhysicalDeviceVulkan11Features f11 = VkPhysicalDeviceVulkan11Features();
+		f11.setSType(VK_STYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES);
+		f11.setPNext(f12);
+		VkPhysicalDeviceFeatures2 f2 = VkPhysicalDeviceFeatures2();
+		f2.setSType(VK_STYPE_PHYSICAL_DEVICE_FEATURES_2);
+		f2.setPNext(f11);
+		self.core = f2;
+		self.v11 = f11;
+		self.v12 = f12;
+		self.v13 = f13;
+		self.divisor = fDivisor;
+	}
+
+	@inline bool canDivide { get => self.divisor.vertexAttributeInstanceRateDivisor() != 0; }
+
+	/// The features btrc uses, each enabled only where `has` supports it.
+	static VkFeatureChain enabledFrom(VkFeatureChain has) {
+		VkFeatureChain on = VkFeatureChain(has.canDivide);
+		on.divisor.setVertexAttributeInstanceRateDivisor(has.divisor.vertexAttributeInstanceRateDivisor());
+		// An address that a shader or an index buffer decides can't be checked before the draw. With this a read
+		// outside its buffer has some value, and a write outside is dropped or stays inside the buffer.
+		on.core.setRobustBufferAccess(has.core.robustBufferAccess());
+		on.core.setFullDrawIndexUint32(has.core.fullDrawIndexUint32());
+		on.core.setIndependentBlend(has.core.independentBlend());
+		on.core.setDepthBiasClamp(has.core.depthBiasClamp());
+		on.core.setSamplerAnisotropy(has.core.samplerAnisotropy());
+		on.core.setVertexPipelineStoresAndAtomics(has.core.vertexPipelineStoresAndAtomics());
+		on.core.setFragmentStoresAndAtomics(has.core.fragmentStoresAndAtomics());
+		on.core.setShaderInt64(has.core.shaderInt64());
+		on.core.setShaderInt16(has.core.shaderInt16());
+		on.v11.setStorageBuffer16BitAccess(has.v11.storageBuffer16BitAccess());
+		on.v11.setUniformAndStorageBuffer16BitAccess(has.v11.uniformAndStorageBuffer16BitAccess());
+		on.v11.setVariablePointersStorageBuffer(has.v11.variablePointersStorageBuffer());
+		on.v11.setVariablePointers(has.v11.variablePointers());
+		on.v12.setStorageBuffer8BitAccess(has.v12.storageBuffer8BitAccess());
+		on.v12.setUniformAndStorageBuffer8BitAccess(has.v12.uniformAndStorageBuffer8BitAccess());
+		on.v12.setShaderFloat16(has.v12.shaderFloat16());
+		on.v12.setShaderInt8(has.v12.shaderInt8());
+		on.v12.setScalarBlockLayout(has.v12.scalarBlockLayout());
+		on.v12.setUniformBufferStandardLayout(has.v12.uniformBufferStandardLayout());
+		on.v13.setDynamicRendering(1);
+		return on;
+	}
+}
+
+VkInstance createVkInstance(Vector<string> extensions) {
+	VkApplicationInfo app = VkApplicationInfo();
+	app.setSType(VK_STYPE_APPLICATION_INFO);
+	app.setPApplicationName("btrc");
+	app.setPEngineName("btrc-gpu");
+	app.setApiVersion(VK_API_VERSION_1_3);
+	VkInstanceCreateInfo ici = VkInstanceCreateInfo();
+	ici.setSType(VK_STYPE_INSTANCE_CREATE_INFO);
+	ici.setPApplicationInfo(app);
+	ici.setPpEnabledExtensionNames(extensions);
+	try {
+		VkInstance? inst = vkCreateInstance(ici, null);
+		if (inst != null) {
+			return inst;
+		}
+	} catch (PlatformError err) {
+		// The loader says so when no driver is installed.
+		if (err.code != VK_ERROR_INCOMPATIBLE_DRIVER) {
+			throw err;
+		}
+	}
+	throw StateError("Vulkan found no GPU");
+}
+
+/// Opens the best GPU that has Vulkan 1.3, dynamic rendering, and one queue for graphics and compute.
+///
+/// The instance enables every window-system surface extension the loader has, so a window toolkit can
+/// create a `VkSurfaceKHR` from it. Without one, the device still renders offscreen.
+VkOpenDevice openVkDevice() {
+	Vector<string> surfaces = availableVkSurfaceExtensions(["VK_KHR_surface", "VK_KHR_wayland_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface", "VK_EXT_headless_surface", "VK_EXT_swapchain_colorspace"]);
+	VkInstance inst = createVkInstance(surfaces);
+	VkDevice? dev = null;
+	try {
+		u32 count = vkEnumeratePhysicalDevices(inst, 0, null);
+		if (count == 0) {
+			throw StateError("Vulkan found no GPU");
+		}
+		VkPhysicalDeviceArray all = VkPhysicalDeviceArray(i64(count));
+		u32 got = vkEnumeratePhysicalDevices(inst, count, all);
+		VkPhysicalDevice? chosen = null;
+		VkFeatureChain chosenFeatures = VkFeatureChain(false);
+		VkPhysicalDeviceProperties2 chosenProps = VkPhysicalDeviceProperties2();
+		VkPhysicalDeviceVulkan13Properties chosenProps13 = VkPhysicalDeviceVulkan13Properties();
+		i32 chosenFamily = -1;
+		i64 chosenTimestampBits = 0;
+		i32 chosenRank = 0;
+		i32 chosenDivisor = 1;
+		for (i64 i = 0; i < i64(got); i += 1) {
+			VkPhysicalDevice? cand = all.at(i);
+			if (cand == null) {
+				continue;
+			}
+			bool withDivisor = hasVkDeviceExtension(cand, vkDivisorExtension());
+			VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisorProps = VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT();
+			divisorProps.setSType(VK_STYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT);
+			VkPhysicalDeviceVulkan13Properties props13 = VkPhysicalDeviceVulkan13Properties();
+			props13.setSType(VK_STYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES);
+			if (withDivisor) {
+				props13.setPNext(divisorProps);
+			}
+			VkPhysicalDeviceProperties2 props = VkPhysicalDeviceProperties2();
+			props.setSType(VK_STYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+			props.setPNext(props13);
+			vkGetPhysicalDeviceProperties2(cand, props);
+			i32 rank = vkDeviceRank(props.deviceType());
+			var (family, timestampBits) = findVkQueueFamily(cand);
+			if (props.apiVersion() < VK_API_VERSION_1_3 || family < 0 || rank <= chosenRank) {
+				continue;
+			}
+			VkFeatureChain has = VkFeatureChain(withDivisor);
+			vkGetPhysicalDeviceFeatures2(cand, has.core);
+			if (has.v13.dynamicRendering() == 0) {
+				continue;
+			}
+			chosen = cand;
+			chosenFeatures = has;
+			chosenProps = props;
+			chosenProps13 = props13;
+			chosenFamily = family;
+			chosenTimestampBits = timestampBits;
+			chosenRank = rank;
+			chosenDivisor = has.canDivide ? clampVkLimit(divisorProps.maxVertexAttribDivisor()) : 1;
+		}
+		if (chosen == null) {
+			throw StateError("Vulkan found no GPU with Vulkan 1.3, dynamic rendering, and a graphics and compute queue");
+		}
+		VkPhysicalDeviceMemoryProperties memory = VkPhysicalDeviceMemoryProperties();
+		vkGetPhysicalDeviceMemoryProperties(chosen, memory);
+
+		MemoryRange<u8> priority = MemoryRange.allocate<u8>(4);
+		CodecOps.writeF32LE(priority, 0, 1.0);
+		VkDeviceQueueCreateInfo qci = VkDeviceQueueCreateInfo();
+		qci.setSType(VK_STYPE_DEVICE_QUEUE_CREATE_INFO);
+		qci.setQueueFamilyIndex(u32(chosenFamily));
+		qci.setQueueCount(1);
+		qci.setPQueuePriorities(priority);
+		VkFeatureChain enabled = VkFeatureChain.enabledFrom(chosenFeatures);
+		VkDeviceCreateInfo dci = VkDeviceCreateInfo();
+		dci.setSType(VK_STYPE_DEVICE_CREATE_INFO);
+		dci.setPNext(enabled.core);
+		dci.setQueueCreateInfoCount(1);
+		dci.setPQueueCreateInfos(qci);
+		bool canPresent = surfaces.contains("VK_KHR_surface") && hasVkDeviceExtension(chosen, "VK_KHR_swapchain");
+		Vector<string> extensions = Vector<string>();
+		if (canPresent) {
+			extensions.push("VK_KHR_swapchain");
+		}
+		if (enabled.canDivide) {
+			extensions.push(vkDivisorExtension());
+		}
+		dci.setPpEnabledExtensionNames(extensions);
+		dev = vkCreateDevice(chosen, dci, null);
+		if (dev == null) {
+			throw StateError("vkCreateDevice returned null");
+		}
+		VkQueue? queue = vkGetDeviceQueue(dev, u32(chosenFamily), 0);
+		if (queue == null) {
+			throw StateError("vkGetDeviceQueue returned null");
+		}
+		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps13, chosenDivisor, enabled.core.samplerAnisotropy() != 0, enabled.core.depthBiasClamp() != 0);
+		bool isSoftware = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_CPU;
+		bool unified = isSoftware || chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, memory, limits, describeVkLimits(chosenProps, limits), chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);
+	} catch (IError err) {
+		if (dev != null) {
+			vkDestroyDevice(dev, null);
+		}
+		vkDestroyInstance(inst, null);
+		throw err;
+	}
+}

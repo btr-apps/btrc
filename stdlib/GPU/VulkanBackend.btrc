@@ -1,0 +1,372 @@
+//! VulkanBackend: the Vulkan 1.3 `IGpuBackend` for Linux, Android and Windows.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.Handles;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanFrames;
+import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanPipelines;
+import Library.GPU.VulkanRender;
+import Library.GPU.VulkanResources;
+import Library.GPU.VulkanSwapchain;
+
+// Reads up to this size go straight to a buffer's mapping even when the CPU doesn't cache it.
+const i64 VK_DIRECT_READ_BYTES = 4096;
+
+/// Hardware Vulkan 1.3 implementation of `IGpuBackend`.
+public class VulkanGpuBackend implements IGpuBackend {
+	VkOpenDevice gpu;
+	GpuResourceTable table;
+	VkObjects objects;
+	VkSubmitQueue submits;
+	VkEncoder encoder;
+	VkLayoutCache layouts;
+	bool closedFlag = false;
+	i64 drawsCount = 0;
+	i64 dispatchesCount = 0;
+	i64 copiesCount = 0;
+	i64 barriersCount = 0;
+
+	private VulkanGpuBackend(VkOpenDevice gpu) {
+		VkObjects objects = VkObjects();
+		VkSubmitQueue queue = VkSubmitQueue(gpu);
+		self.gpu = gpu;
+		self.table = GpuResourceTable();
+		self.objects = objects;
+		self.submits = queue;
+		self.encoder = VkEncoder(gpu, objects, queue.sync);
+		self.layouts = VkLayoutCache();
+	}
+
+	/// Opens the best Vulkan 1.3 GPU of this machine.
+	public static VulkanGpuBackend create() {
+		return VulkanGpuBackend(openVkDevice());
+	}
+
+	/// Opens the best Vulkan 1.3 GPU of this machine for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		VulkanGpuBackend gpu = VulkanGpuBackend.create();
+		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, gpu.gpu.isSoftware);
+	}
+
+	@inline @realtime public string deviceName { get => self.gpu.name; }
+	@inline @realtime public string vendorName { get => self.gpu.vendor; }
+	@inline @realtime public bool hasUnifiedMemory { get => self.gpu.unified; }
+
+	/// The instance that a surface for `createSurfaceSwapchain` has to be made with.
+	@inline @realtime public VkInstance instance { get => self.gpu.instance; }
+
+	@inline public GpuLimits limits { get => self.gpu.promised; }
+	@inline public GpuResourceTable resources { get => self.table; }
+	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Vulkan; }
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
+	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
+	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
+	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+
+	private void requireOpen() {
+		if (self.closedFlag) {
+			throw StateError("VulkanGpuBackend is closed");
+		}
+	}
+
+	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+		self.requireOpen();
+		VkBufferEntry entry = createVkBuffer(self.gpu.device, self.gpu.memory, byteLength, alignedByteLength, usage);
+		GpuBufferId id = self.table.addBuffer(byteLength, usage);
+		self.objects.buffers.put(id.bits, entry);
+		return id;
+	}
+
+	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+		self.requireOpen();
+		self.objects.buffer(bufferId).mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+	}
+
+	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		self.requireOpen();
+		VkBufferEntry buf = self.objects.buffer(bufferId);
+		if (byteCount == 0) {
+			return;
+		}
+		if (buf.cached || byteCount <= VK_DIRECT_READ_BYTES) {
+			self.submits.waitForSerial(buf.sync.lastSerial);
+			buf.mapped.copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+			return;
+		}
+		// The CPU reads device memory very slowly, so the GPU copies it to cached memory first.
+		VkBufferEntry staging = self.stagingOf(byteCount);
+		try {
+			VkSubmitSlot slot = self.submits.begin();
+			try {
+				self.encoder.copy.bufferToBuffer(slot.commands, buf, srcOffset, staging, 0, byteCount);
+				self.submits.submit(slot, 0, null);
+			} catch (IError err) {
+				self.submits.abandon();
+				throw err;
+			}
+			self.submits.waitForSerial(staging.sync.lastSerial);
+			staging.mapped.copyBytesRangeAt(0, dst, dstOffset, byteCount);
+		} finally {
+			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
+		}
+	}
+
+	/// A buffer for the CPU to read what the GPU copies into it. Whoever asked for it retires it.
+	private VkBufferEntry stagingOf(i64 byteLength) {
+		return createVkBuffer(self.gpu.device, self.gpu.memory, byteLength, byteLength, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+	}
+
+	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
+		try {
+			VkBufferEntry? entry = self.objects.buffers.at(bufferId.bits);
+			self.objects.buffers.drop(bufferId.bits);
+			self.table.removeBuffer(bufferId);
+			if (entry != null) {
+				self.submits.retire(VkRetired.ofBuffer(entry.sync.lastSerial, entry));
+			}
+		} catch (IError ignored) {}
+	}
+
+	public (GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+		self.requireOpen();
+		var (mips, totalBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+		if (totalBytes > maxMemoryBytes) {
+			throw InvalidArgumentError(f"the texture needs {totalBytes} bytes, and the device allows {maxMemoryBytes}");
+		}
+		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.device, self.gpu.memory, desc, mips);
+		GpuTextureId id = self.table.addTexture(desc);
+		self.objects.textures.put(id.bits, entry);
+		return (id, totalBytes);
+	}
+
+	public i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel) {
+		return self.objects.texture(textureId).mips[i64(mipLevel)].rowPitch;
+	}
+
+	public i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel) {
+		return self.objects.texture(textureId).mips[i64(mipLevel)].byteSize;
+	}
+
+	public MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer) {
+		self.requireOpen();
+		VkTextureEntry tex = self.objects.texture(textureId);
+		MipLevelLayout mip = tex.mips[i64(mipLevel)];
+		i32 width = textureMipExtent(tex.width, mipLevel);
+		i32 height = textureMipExtent(tex.height, mipLevel);
+		// Vulkan copies depth and stencil one after the other. The stencil values follow the depth without gaps.
+		bool both = isDepth(tex.format) && hasStencil(tex.format);
+		i64 pitch = both ? i64(width) * vkCopyTexelBytes(tex.format) : mip.rowPitch;
+		i64 firstBytes = both ? pitch * i64(height) : mip.byteSize;
+		VkBufferEntry staging = self.stagingOf(firstBytes + (both ? i64(width) * i64(height) : 0));
+		MemoryRange<u8> copied = MemoryRange.allocate<u8>(staging.byteLength);
+		copied.fill(0);
+		try {
+			// Row padding is not part of the copy, so it reads as zero.
+			staging.mapped.writeBytesRangeAt(0, copied, 0, copied.length);
+			VkSubmitSlot slot = self.submits.begin();
+			try {
+				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), TextureRegion(mipLevel, layer, 0, 0), width, height, staging, 0, pitch);
+				if (both) {
+					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, TextureRegion(mipLevel, layer, 0, 0), width, height, staging, firstBytes, i64(width));
+				}
+				self.submits.submit(slot, 0, null);
+			} catch (IError err) {
+				self.submits.abandon();
+				throw err;
+			}
+			self.submits.waitForSerial(staging.sync.lastSerial);
+			staging.mapped.copyBytesRangeAt(0, copied, 0, copied.length);
+		} finally {
+			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
+		}
+		if (!both) {
+			return copied;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		out.fill(0);
+		for (i64 y = 0; y < i64(height); y += 1) {
+			for (i64 x = 0; x < i64(width); x += 1) {
+				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, CodecOps.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
+			}
+		}
+		return out;
+	}
+
+	@noThrow public void destroyTexture(GpuTextureId textureId) {
+		try {
+			VkTextureEntry? entry = self.objects.textures.at(textureId.bits);
+			self.objects.textures.drop(textureId.bits);
+			self.table.removeTexture(textureId);
+			if (entry != null) {
+				self.submits.retire(VkRetired.ofTexture(entry.sync.lastSerial, entry));
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuSamplerId createSampler(SamplerDesc desc) {
+		self.requireOpen();
+		VkSampler made = buildVkSampler(self.gpu.device, desc, self.gpu.limits.maxAnisotropy);
+		GpuSamplerId id = self.table.addSampler();
+		self.objects.samplers.put(id.bits, made);
+		return id;
+	}
+
+	@noThrow public void destroySampler(GpuSamplerId samplerId) {
+		try {
+			VkSampler? sampler = self.objects.samplers.at(samplerId.bits);
+			self.objects.samplers.drop(samplerId.bits);
+			self.table.removeSampler(samplerId);
+			if (sampler != null) {
+				self.submits.retire(VkRetired.ofSampler(self.submits.lastSerial, sampler));
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
+		self.requireOpen();
+		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
+		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts);
+		GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
+		self.objects.renderPipelines.put(id.bits, entry);
+		return id;
+	}
+
+	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {
+		try {
+			VkRenderPipelineEntry? entry = self.objects.renderPipelines.at(pipelineId.bits);
+			self.objects.renderPipelines.drop(pipelineId.bits);
+			self.table.removeRenderPipeline(pipelineId);
+			if (entry != null) {
+				self.submits.retire(VkRetired.ofPipeline(self.submits.lastSerial, entry.pipeline));
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+		throw StateError("Vulkan has no shaders of its own by name: use createComputePipelineFromShader");
+	}
+
+	public GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+		self.requireOpen();
+		GpuPipelineFacts facts = GpuPipelineFacts();
+		facts.addNeeds(shader.reflection, STAGE_FIRST);
+		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu.device, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		GpuComputePipelineId id = self.table.addComputePipeline(facts);
+		self.objects.computePipelines.put(id.bits, entry);
+		return id;
+	}
+
+	@noThrow public void destroyComputePipeline(GpuComputePipelineId pipelineId) {
+		try {
+			VkComputePipelineEntry? entry = self.objects.computePipelines.at(pipelineId.bits);
+			self.objects.computePipelines.drop(pipelineId.bits);
+			self.table.removeComputePipeline(pipelineId);
+			if (entry != null) {
+				self.submits.retire(VkRetired.ofPipeline(self.submits.lastSerial, entry.pipeline));
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Creates offscreen images. A window needs `createSurfaceSwapchain`, as Vulkan takes no window's number.
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		if (nativeSurfaceHandle != 0) {
+			throw InvalidArgumentError("Vulkan shows a window through its VkSurfaceKHR: use VulkanGpuBackend.createSurfaceSwapchain");
+		}
+		return self.openSwapchain(desc, null);
+	}
+
+	/// Creates a swapchain for `surface`, which was made with this backend's `instance` and stays the caller's:
+	/// close the swapchain, then destroy the surface, then close the device.
+	public IGpuSwapchain createSurfaceSwapchain(SwapchainDesc desc, VkSurfaceKHR surface) {
+		return self.openSwapchain(desc, surface);
+	}
+
+	private IGpuSwapchain openSwapchain(SwapchainDesc desc, VkSurfaceKHR? surface) {
+		self.requireOpen();
+		return VulkanSwapchain(VulkanSwapchainState.open(self.gpu, self.submits, self.objects, self.table, desc, surface));
+	}
+
+	/// The submission also hands the image of `frame` to the display, so `present` has nothing left to submit.
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+		self.requireOpen();
+		VulkanSwapchainState? target = frame == null ? null : self.objects.swapchains.at(frame.textureId.bits);
+		VkSubmitSlot slot = self.submits.begin();
+		try {
+			VkCounts counts = self.encoder.encode(slot, cmdBuf);
+			VkSemaphore? rendered = null;
+			if (target != null && frame != null) {
+				rendered = target.recordHandover(slot.commands, frame);
+			}
+			self.submits.submit(slot, fenceTicket, rendered);
+			self.drawsCount += counts.draws;
+			self.dispatchesCount += counts.dispatches;
+			self.copiesCount += counts.copies;
+			self.barriersCount += counts.barriers;
+		} catch (IError err) {
+			self.submits.abandon();
+			throw err;
+		}
+		if (target != null && frame != null) {
+			target.noteHandover(frame);
+		}
+	}
+
+	public i64 pollCompletedFence() {
+		if (!self.closedFlag) {
+			self.submits.poll();
+		}
+		return self.submits.finishedTicket;
+	}
+
+	public i64 finishedNs(i64 ticket) {
+		return self.submits.finishTimes.finishedNs(ticket);
+	}
+
+	public void waitForFence(i64 ticket) {
+		self.requireOpen();
+		self.submits.waitForTicket(ticket);
+	}
+
+	public void waitUntilIdle() {
+		if (!self.closedFlag) {
+			self.submits.waitIdle();
+		}
+	}
+
+	@noThrow public void closeBackend() {
+		if (self.closedFlag) {
+			return;
+		}
+		// Swapchains first: they still need the queue and the device.
+		for state in self.objects.swapchains.items {
+			state?.close();
+		}
+		self.closedFlag = true;
+		self.objects.closed = true;
+		try {
+			vkDeviceWaitIdle(self.gpu.device);
+		} catch (IError lost) {
+			// A lost device has no work left to wait for, and its objects still have to go.
+		}
+		try {
+			self.submits.destroyAll();
+			self.objects.destroyAll(self.gpu.device);
+			self.layouts.destroyAll(self.gpu.device);
+			vkDestroyDevice(self.gpu.device, null);
+			vkDestroyInstance(self.gpu.instance, null);
+		} catch (IError ignored) {}
+	}
+}

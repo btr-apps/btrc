@@ -1,0 +1,419 @@
+//! D3d12Backend: the Direct3D 12 `IGpuBackend` for Windows.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.D3d12Device;
+import Library.GPU.D3d12Frames;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Objects;
+import Library.GPU.D3d12Pipelines;
+import Library.GPU.D3d12Render;
+import Library.GPU.D3d12Resources;
+import Library.GPU.D3d12Swapchain;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.FrameClock;
+import Library.GPU.Handles;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawD3d12;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
+import Library.GPU.ShaderModule;
+
+/// Hardware Direct3D 12 implementation of `IGpuBackend`.
+///
+/// A shader's register `n` is slot `n`, in any register space. Buffers are `ByteAddressBuffer`,
+/// `RWByteAddressBuffer` or `cbuffer`; structured and typed buffers aren't supported. Push constants at slot
+/// `n` are the `cbuffer` in register `bn`. Vertex attribute `n` is the input `TEXCOORDn`.
+///
+/// The depth bias is part of a pipeline here, so a bias that a command sets compiles a variant of the pipeline at its
+/// first use, in whole steps.
+public class D3d12GpuBackend implements IGpuBackend {
+	string adapterName;
+	string adapterVendor;
+	bool unified;
+	GpuLimits deviceLimits;
+	GpuResourceTable table;
+	private D3d12Objects? objects;
+	private FinishTimes finishTimes;
+	// The last finished ticket when the backend closed.
+	private i64 lastTicket = 0;
+	// Where the GPU copies what the CPU reads back. It grows to the largest read.
+	D3d12BufferEntry? readback = null;
+	i64 drawsCount = 0;
+	i64 dispatchesCount = 0;
+	i64 copiesCount = 0;
+	i64 barriersCount = 0;
+
+	private D3d12GpuBackend(D3d12OpenDevice gpu) {
+		self.adapterName = gpu.name;
+		self.adapterVendor = gpu.vendor;
+		self.unified = gpu.unified;
+		self.deviceLimits = gpu.limits;
+		self.table = GpuResourceTable();
+		D3d12Objects made = D3d12Objects(gpu);
+		self.finishTimes = made.submits.finishTimes;
+		self.objects = made;
+	}
+
+	/// Opens the system's default Direct3D 12 adapter.
+	public static D3d12GpuBackend create() {
+		return D3d12GpuBackend(openD3d12Device());
+	}
+
+	/// Opens the system's default Direct3D 12 adapter for `GpuDevice.fromBackend`.
+	public static OpenedBackend open() {
+		D3d12OpenDevice gpu = openD3d12Device();
+		return OpenedBackend(D3d12GpuBackend(gpu), gpu.name, gpu.vendor, gpu.unified, gpu.isSoftware);
+	}
+
+	@inline @realtime public string deviceName { get => self.adapterName; }
+	@inline @realtime public string vendorName { get => self.adapterVendor; }
+	@inline @realtime public bool hasUnifiedMemory { get => self.unified; }
+	@inline public GpuLimits limits { get => self.deviceLimits; }
+	@inline public GpuResourceTable resources { get => self.table; }
+	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.D3D12; }
+	@inline @realtime public bool isClosed { get => self.objects == null; }
+	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
+	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
+	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
+	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+
+	private D3d12Objects live() {
+		D3d12Objects? open = self.objects;
+		if (open == null) {
+			throw StateError("D3d12GpuBackend is closed");
+		}
+		return open;
+	}
+
+	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+		D3d12Objects d3d = self.live();
+		D3d12BufferEntry entry = createD3d12Buffer(d3d.gpu.device, chooseD3d12Heap(usage), byteLength, usage);
+		GpuBufferId id = self.table.addBuffer(byteLength, usage);
+		d3d.entries.buffers.put(id.bits, entry);
+		return id;
+	}
+
+	/// Writes mapped memory directly. A write to GPU memory runs before the next submission's commands.
+	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+		D3d12Objects d3d = self.live();
+		D3d12BufferEntry buf = d3d.entries.buffer(bufferId);
+		if (byteCount == 0) {
+			return;
+		}
+		ForeignWriteView? mapped = buf.mapped;
+		if (mapped != null && buf.heap == D3D12_HEAP_TYPE_UPLOAD) {
+			mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+		} else {
+			d3d.submits.stage(buf, dstOffset, src, srcOffset, byteCount);
+		}
+	}
+
+	/// Memory of at least `byteCount` bytes that the CPU reads fast.
+	private D3d12BufferEntry readbackOf(D3d12Objects d3d, i64 byteCount) {
+		D3d12BufferEntry? have = self.readback;
+		if (have != null && have.allocated >= byteCount) {
+			return have;
+		}
+		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.device, D3D12_HEAP_TYPE_READBACK, byteCount, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		if (have != null) {
+			// A read that failed may have left a copy into it on its way.
+			d3d.submits.retire(have.sync.lastSerial, have.resource, null);
+		}
+		self.readback = made;
+		return made;
+	}
+
+	private ForeignWriteView requireMapped(D3d12BufferEntry buf) {
+		ForeignWriteView? mapped = buf.mapped;
+		if (mapped == null) {
+			throw StateError("Direct3D 12 buffer is not in CPU memory");
+		}
+		return mapped;
+	}
+
+	/// Reads a buffer after the last submission that uses it. A buffer in GPU memory is copied first, which
+	/// also waits for the submissions in between: `COPY_DST | MAP_READ` buffers have no such copy.
+	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		D3d12Objects d3d = self.live();
+		D3d12BufferEntry buf = d3d.entries.buffer(bufferId);
+		if (byteCount == 0) {
+			return;
+		}
+		if (buf.heap != D3D12_HEAP_TYPE_DEFAULT) {
+			d3d.submits.waitForSerial(buf.sync.lastSerial);
+			self.requireMapped(buf).copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+			return;
+		}
+		D3d12BufferEntry staging = self.readbackOf(d3d, byteCount);
+		D3d12SubmitSlot slot = d3d.submits.begin();
+		try {
+			d3d.submits.sync.nextCommand();
+			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, srcOffset, staging, 0, byteCount);
+			d3d.submits.submit(slot, 0);
+		} catch (IError err) {
+			d3d.submits.abandon();
+			throw err;
+		}
+		d3d.submits.waitForSerial(staging.sync.lastSerial);
+		self.requireMapped(staging).copyBytesRangeAt(0, dst, dstOffset, byteCount);
+	}
+
+	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		try {
+			D3d12BufferEntry? entry = d3d.entries.buffers.at(bufferId.bits);
+			d3d.entries.buffers.drop(bufferId.bits);
+			self.table.removeBuffer(bufferId);
+			if (entry != null) {
+				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public (GpuTextureId, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+		D3d12Objects d3d = self.live();
+		var (mips, totalBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+		if (totalBytes > maxMemoryBytes) {
+			throw InvalidArgumentError(f"the texture needs {totalBytes} bytes, and the device allows {maxMemoryBytes}");
+		}
+		D3d12TextureEntry entry = createD3d12Texture(d3d.gpu.device, d3d.heaps, desc, mips);
+		GpuTextureId id = self.table.addTexture(desc);
+		d3d.entries.textures.put(id.bits, entry);
+		return (id, totalBytes);
+	}
+
+	public i64 textureMipRowPitch(GpuTextureId textureId, i32 mipLevel) {
+		return self.live().entries.texture(textureId).mips[i64(mipLevel)].rowPitch;
+	}
+
+	public i64 textureMipByteSize(GpuTextureId textureId, i32 mipLevel) {
+		return self.live().entries.texture(textureId).mips[i64(mipLevel)].byteSize;
+	}
+
+	public MemoryRange<u8> readTextureMipBytes(GpuTextureId textureId, i32 mipLevel, i32 layer) {
+		D3d12Objects d3d = self.live();
+		D3d12TextureEntry tex = d3d.entries.texture(textureId);
+		MipLevelLayout mip = tex.mips[i64(mipLevel)];
+		i64 width = i64(textureMipExtent(tex.width, mipLevel));
+		i64 height = i64(textureMipExtent(tex.height, mipLevel));
+		// The stencil is a plane of its own. It goes behind the depth, at an offset that Direct3D 12 can copy to.
+		bool both = tex.planes > 1;
+		i64 rowBytes = width * d3d12CopyTexelBytes(tex.format, 0);
+		i64 pitch = d3d12AlignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilPitch = d3d12AlignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilAt = d3d12AlignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
+		D3d12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
+		TextureRegion whole = TextureRegion(mipLevel, layer, 0, 0);
+		D3d12SubmitSlot slot = d3d.submits.begin();
+		try {
+			d3d.submits.sync.nextCommand();
+			d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 0, whole, i32(width), i32(height), staging, 0, pitch);
+			if (both) {
+				d3d.submits.sync.nextCommand();
+				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, i32(width), i32(height), staging, stencilAt, stencilPitch);
+			}
+			d3d.submits.submit(slot, 0);
+		} catch (IError err) {
+			d3d.submits.abandon();
+			throw err;
+		}
+		d3d.submits.waitForSerial(staging.sync.lastSerial);
+		ForeignWriteView texels = self.requireMapped(staging);
+		// Row padding is not part of the texture, so it reads as zero.
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		out.fill(0);
+		if (!both) {
+			for (i64 row = 0; row < height; row += 1) {
+				texels.copyBytesRangeAt(row * pitch, out, row * mip.rowPitch, rowBytes);
+			}
+			return out;
+		}
+		MemoryRange<u8> depths = MemoryRange.allocate<u8>(rowBytes);
+		MemoryRange<u8> stencils = MemoryRange.allocate<u8>(width);
+		for (i64 row = 0; row < height; row += 1) {
+			texels.copyBytesRangeAt(row * pitch, depths, 0, rowBytes);
+			texels.copyBytesRangeAt(stencilAt + row * stencilPitch, stencils, 0, width);
+			for (i64 x = 0; x < width; x += 1) {
+				writeDepthStencil(out, row * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, CodecOps.readU32LE(depths, x * 4), stencils[x]);
+			}
+		}
+		return out;
+	}
+
+	@noThrow public void destroyTexture(GpuTextureId textureId) {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		try {
+			D3d12TextureEntry? entry = d3d.entries.textures.at(textureId.bits);
+			d3d.entries.textures.drop(textureId.bits);
+			self.table.removeTexture(textureId);
+			if (entry != null) {
+				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
+				entry.release(d3d.heaps);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuSamplerId createSampler(SamplerDesc desc) {
+		D3d12Objects d3d = self.live();
+		D3d12SamplerDesc described = describeD3d12Sampler(desc);
+		i32 index = d3d.heaps.samplers.take();
+		D3D12Device_createSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
+		GpuSamplerId id = self.table.addSampler();
+		d3d.entries.samplers.put(id.bits, index);
+		return id;
+	}
+
+	@noThrow public void destroySampler(GpuSamplerId samplerId) {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		try {
+			i32? index = d3d.entries.samplers.at(samplerId.bits);
+			d3d.entries.samplers.drop(samplerId.bits);
+			self.table.removeSampler(samplerId);
+			if (index != null) {
+				d3d.heaps.samplers.give(index);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
+		D3d12Objects d3d = self.live();
+		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
+		D3d12RenderPipelineEntry entry = buildD3d12RenderPipeline(d3d.gpu.device, d3d.submits, d3d.layouts, desc, facts);
+		GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
+		d3d.entries.renderPipelines.put(id.bits, entry);
+		return id;
+	}
+
+	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		try {
+			D3d12RenderPipelineEntry? entry = d3d.entries.renderPipelines.at(pipelineId.bits);
+			d3d.entries.renderPipelines.drop(pipelineId.bits);
+			self.table.removeRenderPipeline(pipelineId);
+			if (entry != null) {
+				for pipeline in entry.pipelines {
+					d3d.submits.retire(d3d.submits.lastSerial, null, pipeline);
+				}
+			}
+		} catch (IError ignored) {}
+	}
+
+	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+		throw StateError("Direct3D 12 has no shaders of its own by name: use createComputePipelineFromShader");
+	}
+
+	public GpuComputePipelineId createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+		D3d12Objects d3d = self.live();
+		GpuPipelineFacts facts = GpuPipelineFacts();
+		facts.addNeeds(shader.reflection, STAGE_FIRST);
+		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		GpuComputePipelineId id = self.table.addComputePipeline(facts);
+		d3d.entries.computePipelines.put(id.bits, entry);
+		return id;
+	}
+
+	@noThrow public void destroyComputePipeline(GpuComputePipelineId pipelineId) {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		try {
+			D3d12ComputePipelineEntry? entry = d3d.entries.computePipelines.at(pipelineId.bits);
+			d3d.entries.computePipelines.drop(pipelineId.bits);
+			self.table.removeComputePipeline(pipelineId);
+			if (entry != null) {
+				d3d.submits.retire(d3d.submits.lastSerial, null, entry.pipeline);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Creates a swapchain for `nativeSurfaceHandle`, an `HWND`, or offscreen textures when it is zero.
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		return D3d12Swapchain(D3d12SwapchainState.open(self.live(), self.table, desc, nativeSurfaceHandle));
+	}
+
+	/// The submission also puts the back buffer of `frame` in the state for presenting, so `present` has nothing left
+	/// to submit.
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+		D3d12Objects d3d = self.live();
+		D3d12SwapchainState? target = frame == null ? null : d3d.entries.swapchains.at(frame.textureId.bits);
+		D3d12SubmitSlot slot = d3d.submits.begin();
+		try {
+			D3d12Counts counts = d3d.encoder.encode(slot, d3d.submits.recording, cmdBuf);
+			if (target != null && frame != null) {
+				target.recordHandover(d3d.submits.recording, frame);
+			}
+			d3d.submits.submit(slot, fenceTicket);
+			self.drawsCount += counts.draws;
+			self.dispatchesCount += counts.dispatches;
+			self.copiesCount += counts.copies;
+			self.barriersCount += counts.barriers;
+		} catch (IError err) {
+			d3d.submits.abandon();
+			throw err;
+		}
+		if (target != null && frame != null) {
+			target.noteHandover(frame);
+		}
+	}
+
+	public i64 pollCompletedFence() {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return self.lastTicket;
+		}
+		d3d.submits.poll();
+		return d3d.submits.finishedTicket;
+	}
+
+	public i64 finishedNs(i64 ticket) {
+		return self.finishTimes.finishedNs(ticket);
+	}
+
+	public void waitForFence(i64 ticket) {
+		self.live().submits.waitForTicket(ticket);
+	}
+
+	public void waitUntilIdle() {
+		D3d12Objects? d3d = self.objects;
+		if (d3d != null) {
+			d3d.submits.waitIdle();
+		}
+	}
+
+	@noThrow public void closeBackend() {
+		D3d12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		// Swapchains first: they still need the queue.
+		for state in d3d.entries.swapchains.items {
+			state?.close();
+		}
+		try {
+			d3d.submits.waitIdle();
+		} catch (IError lost) {
+			// A removed device has no work left to wait for.
+		}
+		self.lastTicket = d3d.submits.finishedTicket;
+		self.readback = null;
+		self.objects = null;
+	}
+}

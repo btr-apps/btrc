@@ -68,7 +68,7 @@ import Library.GPU.SoftwareRaster;
 
 void main() {
 	// 1. Cross-API color-space table verification.
-	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 27) {
+	if (vulkanColorSpace(GpuColorSpace.DisplayP3) != 1000104001 || d3d12ColorSpace(GpuColorSpace.DisplayP3) != 0xFFFFFFFF) {
 		throw StateError("DisplayP3 Vulkan/D3D12 table mismatch");
 	}
 	if (vulkanColorSpace(GpuColorSpace.ExtendedLinearFloat16) != 1000104002) {
@@ -94,13 +94,13 @@ void main() {
 	}
 	bool badD1Mips = false;
 	try {
-		GpuTextureDesc ignored = GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 2);
+		GpuTextureDesc ignored = GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 2, 1);
 	} catch (InvalidArgumentError err) {
 		badD1Mips = true;
 	}
 	bool badD2Layers = false;
 	try {
-		GpuTextureDesc ignored = GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 2, 1);
+		GpuTextureDesc ignored = GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 2);
 	} catch (InvalidArgumentError err) {
 		badD2Layers = true;
 	}
@@ -154,11 +154,11 @@ void main() {
 		// 4. Software 1D / 3D / Cube / Compare ClampToBorder+LOD sampling + OOB shader IO throws.
 		GpuTexture t1d = dev.createTextureWithDesc(GpuTextureDesc(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 1));
 		try {
-		GpuTexture t3d = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 2, 1));
+		GpuTexture t3d = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, 2));
 		try {
-		GpuTexture tCube = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 6, 1));
+		GpuTexture tCube = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6));
 		try {
-		GpuTexture tCmp = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 1, 2));
+		GpuTexture tCmp = dev.createTextureWithDesc(GpuTextureDesc(2, 2, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2, 2, 1));
 		try {
 		GpuTexture outTex = dev.createTexture(4, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 		try {
@@ -513,7 +513,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	}} finally {{ msaaTex.close(); }}
 
 	// B. 3D texture (4x4x4, 3 mips): upload slices 0..3, render into z=2 via depthPlane, copy z=1->z=3, generateMipmaps, readback mip0..mip2, reject mip1 z=2.
-	GpuTexture tex3d = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 4, 3));
+	GpuTexture tex3d = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D3, 3, 4));
 	try {{
 	GpuBuffer up3d = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
 	try {{
@@ -563,7 +563,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	}} finally {{ tex3d.close(); }}
 
 	// C. Cube (6 faces) + D1 (8x1) texture copy parity + depth-stencil buffer-copy rejection + bindBuffer offset validation.
-	GpuTexture cubeTex = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 6, 1));
+	GpuTexture cubeTex = dev.createTextureWithDesc(GpuTextureDesc(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6));
 	try {{
 	GpuTexture d1Tex = dev.createTextureWithDesc(GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1, 1, 1));
 	try {{

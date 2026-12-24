@@ -1,6 +1,6 @@
 //! The small files that Linux and Android make up under `/proc`.
 
-import Interop.Posix.Raw;
+import Library.Interop.Posix.Raw;
 import Library.System.RawPosix;
 
 /// Room for `/proc/self/status`. It's longer only for a user in very many groups.

@@ -1,0 +1,31 @@
+//! D3d12Objects: everything that a Direct3D 12 backend and its swapchains have open.
+
+import Library.GPU.D3d12Device;
+import Library.GPU.D3d12Frames;
+import Library.GPU.D3d12Pipelines;
+import Library.GPU.D3d12Render;
+import Library.GPU.D3d12Resources;
+
+/// Each of these keeps the device alive, and Windows has one device for each adapter. So a backend and a swapchain
+/// let go of all of them when they close, also while the program still holds the closed objects: a program that lost
+/// its device can't open a new one before.
+class D3d12Objects {
+	D3d12OpenDevice gpu;
+	D3d12CpuHeaps heaps;
+	D3d12Entries entries;
+	D3d12SubmitQueue submits;
+	D3d12Encoder encoder;
+	D3d12LayoutCache layouts;
+
+	D3d12Objects(D3d12OpenDevice gpu) {
+		D3d12CpuHeaps cpuHeaps = D3d12CpuHeaps(gpu.device);
+		D3d12Entries open = D3d12Entries();
+		D3d12SubmitQueue queue = D3d12SubmitQueue(gpu);
+		self.gpu = gpu;
+		self.heaps = cpuHeaps;
+		self.entries = open;
+		self.submits = queue;
+		self.encoder = D3d12Encoder(gpu.device, cpuHeaps, open, queue);
+		self.layouts = D3d12LayoutCache();
+	}
+}

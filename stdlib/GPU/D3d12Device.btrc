@@ -1,0 +1,78 @@
+//! D3d12Device: opens the system's default Direct3D 12 adapter and reads what it can do.
+
+import Library.Core.Text.UTF8;
+import Library.GPU.Backend;
+import Library.GPU.D3d12Helpers;
+import Library.GPU.Device;
+import Library.GPU.RawD3d12;
+import Library.GPU.RenderPassDesc;
+
+// What every Direct3D 12 device guarantees. There is nothing to ask for these.
+const i32 D3D12_MAX_TEXTURE_2D = 16384;
+const i32 D3D12_MAX_TEXTURE_3D = 2048;
+const i32 D3D12_MAX_ARRAY_LAYERS = 2048;
+const i32 D3D12_MAX_WORKGROUP_XY = 1024;
+const i32 D3D12_MAX_WORKGROUP_Z = 64;
+const i32 D3D12_MAX_INVOCATIONS = 1024;
+const i32 D3D12_MAX_WORKGROUPS = 65535;
+// The largest resource that every device can create: a quarter of its memory, between these bounds.
+const i64 D3D12_MIN_MAX_RESOURCE_BYTES = 128 * 1024 * 1024;
+const i64 D3D12_MAX_MAX_RESOURCE_BYTES = 2048 * 1024 * 1024;
+
+/// An open Direct3D 12 device with its queue and what its adapter reports.
+class D3d12OpenDevice {
+	ID3D12Device device;
+	ID3D12CommandQueue queue;
+	IDXGIFactory4 factory;
+	string name;
+	string vendor;
+	bool unified;
+	bool isSoftware;
+	i64 maxBufferBytes;
+	f64 nanosPerTick;
+
+	D3d12OpenDevice(ID3D12Device device, ID3D12CommandQueue queue, IDXGIFactory4 factory, string name, string vendor, bool unified, bool isSoftware, i64 maxBufferBytes, f64 nanosPerTick) {
+		self.device = device;
+		self.queue = queue;
+		self.factory = factory;
+		self.name = name;
+		self.vendor = vendor;
+		self.unified = unified;
+		self.isSoftware = isSoftware;
+		self.maxBufferBytes = maxBufferBytes;
+		self.nanosPerTick = nanosPerTick;
+	}
+
+	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(D3D12_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D); }
+}
+
+/// Opens a device of feature level 11.0, the lowest that Direct3D 12 has: nothing in the backend needs more.
+ID3D12Device createD3d12Device() {
+	try {
+		return D3D12CreateDevice(null, D3D_FEATURE_LEVEL_11_0, iidID3D12Device());
+	} catch (PlatformError e) {
+		if (e.code == DXGI_ERROR_UNSUPPORTED || e.code == DXGI_ERROR_NOT_FOUND) {
+			throw StateError("Direct3D 12 found no GPU that supports feature level 11.0");
+		}
+		throw e;
+	}
+}
+
+D3d12OpenDevice openD3d12Device() {
+	ID3D12Device dev = createD3d12Device();
+	D3d12CommandQueueDesc qd = D3d12CommandQueueDesc();
+	qd.setType(D3D12_COMMAND_LIST_TYPE_DIRECT);
+	ID3D12CommandQueue queue = D3D12Device_createCommandQueue(dev, qd, iidID3D12CommandQueue());
+	IDXGIFactory4 factory = CreateDXGIFactory2(0, iidIDXGIFactory4());
+	var (_, luid) = D3D12Device_getAdapterLuid(dev);
+	DxgiAdapterDesc1 adapter = DxgiAdapterDesc1();
+	DXGIAdapter1_getDesc1(DXGIFactory4_enumAdapterByLuid(factory, luid, iidIDXGIAdapter1()), adapter);
+	D3d12ArchitectureData memory = D3d12ArchitectureData();
+	D3D12Device_checkFeatureSupport(dev, D3D12_FEATURE_ARCHITECTURE, memory, u32(D3d12ArchitectureData.byteSize()));
+	bool unified = memory.unified() != 0;
+	bool isWarp = adapter.vendorId() == WARP_VENDOR_ID && adapter.deviceId() == WARP_DEVICE_ID;
+	i64 total = unified ? adapter.sharedMemory() : adapter.ownMemory();
+	i64 largest = Math.min(Math.max(total / 4, D3D12_MIN_MAX_RESOURCE_BYTES), D3D12_MAX_MAX_RESOURCE_BYTES);
+	f64 ticksPerSecond = f64(D3D12CmdQueue_getTimestampFrequency(queue));
+	return D3d12OpenDevice(dev, queue, factory, UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), unified, isWarp || (adapter.flags() & DXGI_ADAPTER_FLAG_SOFTWARE) != 0, largest, 1000000000.0 / ticksPerSecond);
+}

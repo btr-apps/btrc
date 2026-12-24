@@ -1,0 +1,355 @@
+//! Resources: what a device knows of its open buffers, textures, samplers and pipelines, the same on each backend.
+//!
+//! The backend keeps the native objects, in lists by the slot of an ID. This table has the facts that decide
+//! what a command may do with a resource, so that `GpuCommandCheck` can refuse it before a backend sees it.
+
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+import Library.GPU.Handles;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+/// Which stage's bindings a need is about. A compute shader has the first set for itself.
+const i32 STAGE_FIRST = 0;
+const i32 STAGE_PIXEL = 1;
+
+struct GpuBufferFacts {
+	i64 byteLength;
+	u32 usage;
+	GpuResourceState state;
+
+	@inline @noThrow GpuBufferFacts(i64 byteLength, u32 usage) {
+		self.byteLength = byteLength;
+		self.usage = usage;
+		self.state = GpuResourceState.Undefined;
+	}
+}
+
+struct GpuTextureFacts {
+	i32 width;
+	i32 height;
+	/// Array layers, or the depth of a 3D texture.
+	i32 layers;
+	i32 mipLevels;
+	i32 sampleCount;
+	u32 usage;
+	GpuTextureDimension dimension;
+	GpuFormat format;
+	GpuResourceState state;
+	/// Whether a swapchain shows it. Such a texture can only be used between acquiring and presenting its frame.
+	bool presentable = false;
+	bool acquired = false;
+
+	@noThrow GpuTextureFacts(GpuTextureDesc desc) {
+		self.width = desc.width;
+		self.height = desc.height;
+		self.layers = desc.depthOrArrayLayers;
+		self.mipLevels = desc.mipLevels;
+		self.sampleCount = desc.sampleCount;
+		self.usage = desc.usage;
+		self.dimension = desc.dimension;
+		self.format = desc.format;
+		self.state = GpuResourceState.Undefined;
+	}
+
+	/// The array layers of one mip level, or the slices of a 3D texture there.
+	@inline @realtime i32 layersAt(i32 mipLevel) {
+		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.layers, mipLevel) : self.layers;
+	}
+}
+
+/// A resource that a shader names, and what the shader does with it.
+struct GpuBindingNeed {
+	i32 stage;
+	i32 slot;
+	ShaderBindingKind kind;
+	bool readOnly;
+	/// The bytes that the shader declares, or 0 if it doesn't say.
+	i64 byteSize;
+	/// The size of the kernel parameter that the slot stands for, or 0 where a slot isn't a parameter. A bound buffer
+	/// passes its address there, and push constants pass their bytes.
+	i64 parameterBytes = 0;
+
+	@inline @noThrow GpuBindingNeed(i32 stage, i32 slot, ShaderBindingKind kind, bool readOnly, i64 byteSize) {
+		self.stage = stage;
+		self.slot = slot;
+		self.kind = kind;
+		self.readOnly = readOnly;
+		self.byteSize = byteSize;
+	}
+}
+
+/// A vertex buffer slot that a pipeline fetches from: `last * stride + reach` bytes for element `last`.
+struct GpuVertexNeed {
+	i32 slot;
+	i32 stepRate;
+	bool perInstance;
+	i64 stride;
+	i64 reach;
+
+	@inline @noThrow GpuVertexNeed(i32 slot, i64 stride, bool perInstance, i32 stepRate) {
+		self.slot = slot;
+		self.stride = stride;
+		self.perInstance = perInstance;
+		self.stepRate = stepRate;
+		self.reach = 0;
+	}
+}
+
+/// What a pipeline needs from the commands before a draw or a dispatch.
+class GpuPipelineFacts {
+	Vector<GpuBindingNeed> needs;
+	Vector<GpuVertexNeed> vertexNeeds;
+	Vector<GpuFormat> colorFormats;
+	GpuFormat? depthFormat = null;
+	i32 sampleCount = 1;
+	bool isStrip = false;
+	/// Why a draw can't start at another vertex or instance than 0, if the backend can't tell the shader.
+	string? fixedVertexBase = null;
+	string? fixedInstanceBase = null;
+	/// The entry name of a shader that the device doesn't have yet.
+	string? missingShader = null;
+
+	GpuPipelineFacts() {
+		self.needs = Vector<GpuBindingNeed>();
+		self.vertexNeeds = Vector<GpuVertexNeed>();
+		self.colorFormats = Vector<GpuFormat>();
+	}
+
+	static GpuPipelineFacts ofRender(RenderPipelineDesc desc) {
+		GpuPipelineFacts facts = GpuPipelineFacts();
+		for target in desc.colorTargets {
+			facts.colorFormats.push(target.format);
+		}
+		facts.depthFormat = desc.depthFormat;
+		facts.sampleCount = desc.sampleCount;
+		facts.isStrip = desc.topology == GpuTopology.TriangleStrip || desc.topology == GpuTopology.LineStrip;
+		for layout in desc.vertexLayouts {
+			facts.vertexNeeds.push(GpuVertexNeed(layout.bufferSlot, layout.stride, layout.stepMode == VertexStepMode.PerInstance, layout.stepRate));
+		}
+		for attribute in desc.vertexAttributes {
+			facts.addAttribute(attribute);
+		}
+		facts.addNeeds(desc.vertexShader.reflection, STAGE_FIRST);
+		facts.addNeeds(desc.pixelShader.reflection, STAGE_PIXEL);
+		return facts;
+	}
+
+	private void addAttribute(VertexAttributeDesc attribute) {
+		i64 reach = attribute.offset + vertexFormatByteSize(attribute.format);
+		for (i64 i = 0; i < self.vertexNeeds.length; i += 1) {
+			GpuVertexNeed need = self.vertexNeeds[i];
+			if (need.slot == attribute.bufferSlot) {
+				need.reach = Math.max(need.reach, reach);
+				self.vertexNeeds[i] = need;
+				return;
+			}
+		}
+		throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
+	}
+
+	/// Adds the bindings that `shader` was declared with.
+	void addNeeds(ShaderReflection? shader, i32 stage) {
+		if (shader == null) {
+			return;
+		}
+		for b in shader.bindings {
+			self.need(stage, b.slot, b.kind, b.readOnly, b.byteSize);
+		}
+	}
+
+	/// Adds a binding, once for each stage and slot.
+	private void need(i32 stage, i32 slot, ShaderBindingKind kind, bool readOnly, i64 byteSize) {
+		if (self.declared(stage, slot, bindingSpace(kind)) == null) {
+			self.needs.push(GpuBindingNeed(stage, slot, kind, readOnly, byteSize));
+		}
+	}
+
+	private GpuBindingNeed? declared(i32 stage, i32 slot, i32 space) {
+		for have in self.needs {
+			if (have.stage == stage && have.slot == slot && bindingSpace(have.kind) == space) {
+				return have;
+			}
+		}
+		return null;
+	}
+
+	/// Puts the bindings that a backend found in the compiled shaders in place of the declared ones. Where the
+	/// compiled shader doesn't tell which kind of buffer or texture it reads, or how much of it, the declared one counts.
+	void compiled(Vector<GpuBindingNeed> found) {
+		for (i64 i = 0; i < found.length; i += 1) {
+			GpuBindingNeed need = found[i];
+			GpuBindingNeed? have = self.declared(need.stage, need.slot, bindingSpace(need.kind));
+			if (have != null) {
+				if (need.kind == ShaderBindingKind.Buffer || need.kind == ShaderBindingKind.Texture) {
+					need.kind = have.kind;
+				}
+				if (need.byteSize == 0) {
+					need.byteSize = have.byteSize;
+				}
+				found[i] = need;
+			}
+		}
+		self.needs = found;
+	}
+}
+
+const i32 SPACE_BUFFER = 0;
+const i32 SPACE_TEXTURE = 1;
+const i32 SPACE_SAMPLER = 2;
+
+/// Buffers, textures and samplers each have slots of their own: slot 0 can hold one of each.
+@inline @realtime i32 bindingSpace(ShaderBindingKind kind) {
+	switch (kind) {
+		case ShaderBindingKind.UniformBuffer:
+			return SPACE_BUFFER;
+		case ShaderBindingKind.StorageBuffer:
+			return SPACE_BUFFER;
+		case ShaderBindingKind.Buffer:
+			return SPACE_BUFFER;
+		case ShaderBindingKind.SampledTexture:
+			return SPACE_TEXTURE;
+		case ShaderBindingKind.StorageTexture:
+			return SPACE_TEXTURE;
+		case ShaderBindingKind.Texture:
+			return SPACE_TEXTURE;
+		case ShaderBindingKind.Sampler:
+			return SPACE_SAMPLER;
+	}
+}
+
+/// The open resources of one device.
+class GpuResourceTable {
+	IdSlots bufferIds;
+	IdSlots textureIds;
+	IdSlots samplerIds;
+	IdSlots renderIds;
+	IdSlots computeIds;
+	Vector<GpuBufferFacts> buffers;
+	Vector<GpuTextureFacts> textures;
+	Vector<GpuPipelineFacts?> renderPipelines;
+	Vector<GpuPipelineFacts?> computePipelines;
+
+	GpuResourceTable() {
+		i64 device = newIdDevice();
+		self.bufferIds = IdSlots(device);
+		self.textureIds = IdSlots(device);
+		self.samplerIds = IdSlots(device);
+		self.renderIds = IdSlots(device);
+		self.computeIds = IdSlots(device);
+		self.buffers = Vector<GpuBufferFacts>();
+		self.textures = Vector<GpuTextureFacts>();
+		self.renderPipelines = Vector<GpuPipelineFacts?>();
+		self.computePipelines = Vector<GpuPipelineFacts?>();
+	}
+
+	GpuBufferId addBuffer(i64 byteLength, u32 usage) {
+		i64 id = self.bufferIds.take();
+		putAt(self.buffers, id & ID_SLOT_MASK, GpuBufferFacts(byteLength, usage));
+		return GpuBufferId.of(id);
+	}
+
+	GpuTextureId addTexture(GpuTextureDesc desc) {
+		i64 id = self.textureIds.take();
+		putAt(self.textures, id & ID_SLOT_MASK, GpuTextureFacts(desc));
+		return GpuTextureId.of(id);
+	}
+
+	GpuSamplerId addSampler() {
+		return GpuSamplerId.of(self.samplerIds.take());
+	}
+
+	GpuRenderPipelineId addRenderPipeline(GpuPipelineFacts facts) {
+		i64 id = self.renderIds.take();
+		putAt(self.renderPipelines, id & ID_SLOT_MASK, facts);
+		return GpuRenderPipelineId.of(id);
+	}
+
+	GpuComputePipelineId addComputePipeline(GpuPipelineFacts facts) {
+		i64 id = self.computeIds.take();
+		putAt(self.computePipelines, id & ID_SLOT_MASK, facts);
+		return GpuComputePipelineId.of(id);
+	}
+
+	@noThrow void removeBuffer(GpuBufferId id) {
+		giveBack(self.bufferIds, id.bits);
+	}
+
+	@noThrow void removeTexture(GpuTextureId id) {
+		giveBack(self.textureIds, id.bits);
+	}
+
+	@noThrow void removeSampler(GpuSamplerId id) {
+		giveBack(self.samplerIds, id.bits);
+	}
+
+	@noThrow void removeRenderPipeline(GpuRenderPipelineId id) {
+		dropAt(self.renderPipelines, giveBack(self.renderIds, id.bits));
+	}
+
+	@noThrow void removeComputePipeline(GpuComputePipelineId id) {
+		dropAt(self.computePipelines, giveBack(self.computeIds, id.bits));
+	}
+
+	GpuResourceState? bufferState(GpuBufferId id) {
+		i64 slot = self.bufferIds.find(id.bits);
+		return slot < 0 ? null : self.buffers[slot].state;
+	}
+
+	GpuResourceState? textureState(GpuTextureId id) {
+		i64 slot = self.textureIds.find(id.bits);
+		return slot < 0 ? null : self.textures[slot].state;
+	}
+
+	/// Notes that the swapchain texture `id` has a new size.
+	void resizeTexture(GpuTextureId id, i32 width, i32 height) {
+		i64 slot = self.textureIds.find(id.bits);
+		if (slot >= 0) {
+			GpuTextureFacts facts = self.textures[slot];
+			facts.width = width;
+			facts.height = height;
+			self.textures[slot] = facts;
+		}
+	}
+
+	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired.
+	void setAcquired(GpuTextureId id, bool acquired) {
+		i64 slot = self.textureIds.find(id.bits);
+		if (slot >= 0) {
+			GpuTextureFacts facts = self.textures[slot];
+			facts.presentable = true;
+			facts.acquired = acquired;
+			self.textures[slot] = facts;
+		}
+	}
+}
+
+/// Closes the slot of `id` and returns it, or -1 if `id` isn't open.
+@noThrow i64 giveBack(IdSlots ids, i64 id) {
+	try {
+		i64 slot = ids.find(id);
+		ids.give(id);
+		return slot;
+	} catch (IError ignored) {
+		return -1;
+	}
+}
+
+@noThrow void dropAt(Vector<GpuPipelineFacts?> list, i64 slot) {
+	try {
+		if (slot >= 0) {
+			list[slot] = null;
+		}
+	} catch (IError ignored) {}
+}
+
+/// Puts `value` at `slot`, which is in the list or right after its end.
+void putAt<T>(Vector<T> list, i64 slot, T value) {
+	if (slot == list.length) {
+		list.push(value);
+	} else {
+		list[slot] = value;
+	}
+}

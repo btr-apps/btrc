@@ -1,8 +1,8 @@
 //! Safe POSIX process, environment, and monotonic/wall clock helpers.
 
-import Interop.Posix.Raw;
-import Interop.Posix.UptimeClock;
 import Library.Core.Time.Duration;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.UptimeClock;
 
 const i64 HOST_NAME_BUF_BYTES = 256;
 

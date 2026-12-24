@@ -1,0 +1,457 @@
+//! VulkanFrames: submits command buffers from a ring of reusable slots. Each slot keeps its command
+//! pool, fence, descriptor sets and push constant memory until the GPU has finished with them.
+
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
+import Library.GPU.FrameClock;
+import Library.GPU.RawVulkan;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanResources;
+import Library.GPU.VulkanSync;
+import Library.System.Clock;
+
+// Descriptor sets allocated together from one pool.
+const i64 VK_SETS_PER_POOL = 16;
+const i64 VK_PUSH_CHUNK_BYTES = 65536;
+// Swapchain images that one submission can wait for.
+const i64 VK_MAX_ACQUIRE_WAITS = 8;
+const i64 VK_TIMESTAMP_BYTES = 8;
+
+/// Where a push constant payload went: `offset` bytes into `buffer`.
+struct VkPushPlace {
+	VkBufferEntry buffer;
+	i64 offset;
+	i64 byteLength;
+
+	@inline @noThrow VkPushPlace(VkBufferEntry buffer, i64 offset, i64 byteLength) {
+		self.buffer = buffer;
+		self.offset = offset;
+		self.byteLength = byteLength;
+	}
+}
+
+/// Memory for the push constants of one command buffer, for shaders that read them as a buffer.
+class VkPushArena {
+	Vector<VkBufferEntry> chunks;
+	i64 chunk = 0;
+	i64 used = 0;
+
+	VkPushArena() {
+		self.chunks = Vector<VkBufferEntry>();
+	}
+
+	void reset() {
+		self.chunk = 0;
+		self.used = 0;
+	}
+
+	/// Copies `payload` into the arena. It allocates only when no earlier command buffer needed as much.
+	VkPushPlace place(VkOpenDevice gpu, PushPayload payload) {
+		i64 alignment = Math.max(gpu.limits.uniformAlignment, gpu.limits.storageAlignment);
+		// A uniform block's size is a multiple of 16 bytes, and the bound range has to cover it.
+		i64 length = (payload.length + 15) / 16 * 16;
+		i64 at = (self.used + alignment - 1) / alignment * alignment;
+		if (self.chunk < self.chunks.length && at + length > VK_PUSH_CHUNK_BYTES) {
+			self.chunk += 1;
+			at = 0;
+		}
+		if (self.chunk == self.chunks.length) {
+			self.chunks.push(createVkBuffer(gpu.device, gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE));
+			at = 0;
+		}
+		VkBufferEntry buffer = self.chunks[self.chunk];
+		buffer.mapped.writeBytesRangeAt(at, payload.bytes, payload.offset, payload.length);
+		self.used = at + length;
+		return VkPushPlace(buffer, at, length);
+	}
+
+	void destroyAll(VkDevice dev) {
+		for c in self.chunks {
+			vkDestroyBuffer(dev, c.buffer, null);
+			vkFreeMemory(dev, c.memory, null);
+		}
+		self.chunks.clear();
+	}
+}
+
+/// Descriptor sets of one layout, handed out in order and reused with the next command buffer.
+class VkSetRing {
+	Vector<VkDescriptorPool> pools;
+	Vector<VkDescriptorSet> sets;
+	i64 used = 0;
+
+	VkSetRing() {
+		self.pools = Vector<VkDescriptorPool>();
+		self.sets = Vector<VkDescriptorSet>();
+	}
+
+	VkDescriptorSet next(VkDevice dev, VkStageLayout layout) {
+		if (self.used == self.sets.length) {
+			self.grow(dev, layout);
+		}
+		VkDescriptorSet set = self.sets[self.used];
+		self.used += 1;
+		return set;
+	}
+
+	private void grow(VkDevice dev, VkStageLayout layout) {
+		VkDescriptorPoolSizeArray sizes = VkDescriptorPoolSizeArray(layout.bindings.length);
+		for (i64 i = 0; i < layout.bindings.length; i += 1) {
+			VkDescriptorPoolSize size = sizes.at(i);
+			size.setType(u32(layout.types[layout.bindings[i]]));
+			size.setDescriptorCount(u32(VK_SETS_PER_POOL));
+		}
+		VkDescriptorPoolCreateInfo pci = VkDescriptorPoolCreateInfo();
+		pci.setSType(VK_STYPE_DESCRIPTOR_POOL_CREATE_INFO);
+		pci.setMaxSets(u32(VK_SETS_PER_POOL));
+		pci.setPoolSizeCount(u32(layout.bindings.length));
+		pci.setPPoolSizes(sizes);
+		VkDescriptorPool? pool = vkCreateDescriptorPool(dev, pci, null);
+		if (pool == null) {
+			throw StateError("vkCreateDescriptorPool returned null");
+		}
+		self.pools.push(pool);
+		VkDescriptorSetLayoutArray layouts = VkDescriptorSetLayoutArray(VK_SETS_PER_POOL);
+		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
+			layouts.set(i, layout.handle);
+		}
+		VkDescriptorSetAllocateInfo ai = VkDescriptorSetAllocateInfo();
+		ai.setSType(VK_STYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+		ai.setDescriptorPool(pool);
+		ai.setDescriptorSetCount(u32(VK_SETS_PER_POOL));
+		ai.setPSetLayouts(layouts);
+		VkDescriptorSetArray made = VkDescriptorSetArray(VK_SETS_PER_POOL);
+		vkAllocateDescriptorSets(dev, ai, made);
+		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
+			VkDescriptorSet? set = made.at(i);
+			if (set == null) {
+				throw StateError("vkAllocateDescriptorSets returned a null set");
+			}
+			self.sets.push(set);
+		}
+	}
+
+	void destroyAll(VkDevice dev) {
+		for p in self.pools {
+			vkDestroyDescriptorPool(dev, p, null);
+		}
+		self.pools.clear();
+		self.sets.clear();
+	}
+}
+
+/// Everything one command buffer needs from recording until the GPU has run it.
+class VkSubmitSlot {
+	VkCommandPool pool;
+	VkCommandBuffer commands;
+	VkCommandBufferArray commandArray;
+	VkFence fence;
+	VkFenceArray fenceArray;
+	// One ring per `VkStageLayout.index`.
+	Vector<VkSetRing> setRings;
+	VkPushArena pushes;
+	// Two timestamps: when the device began the command buffer and when it finished. Null if its queue has none.
+	VkQueryPool? times;
+	i64 submittedNs = 0;
+	// The submission in flight, or zero while the slot is free.
+	i64 serial = 0;
+	i64 ticket = 0;
+
+	VkSubmitSlot(VkCommandPool pool, VkCommandBuffer commands, VkCommandBufferArray commandArray, VkFence fence, VkQueryPool? times) {
+		self.times = times;
+		self.pool = pool;
+		self.commands = commands;
+		self.commandArray = commandArray;
+		self.fence = fence;
+		VkFenceArray fences = VkFenceArray(1);
+		fences.set(0, fence);
+		self.fenceArray = fences;
+		self.setRings = Vector<VkSetRing>();
+		self.pushes = VkPushArena();
+	}
+
+	static VkSubmitSlot create(VkOpenDevice gpu) {
+		VkDevice dev = gpu.device;
+		VkCommandPoolCreateInfo pci = VkCommandPoolCreateInfo();
+		pci.setSType(VK_STYPE_COMMAND_POOL_CREATE_INFO);
+		pci.setFlags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
+		pci.setQueueFamilyIndex(gpu.queueFamily);
+		VkCommandPool? pool = vkCreateCommandPool(dev, pci, null);
+		if (pool == null) {
+			throw StateError("vkCreateCommandPool returned null");
+		}
+		VkFence? fence = null;
+		try {
+			VkCommandBufferAllocateInfo ai = VkCommandBufferAllocateInfo();
+			ai.setSType(VK_STYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+			ai.setCommandPool(pool);
+			ai.setLevel(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+			ai.setCommandBufferCount(1);
+			VkCommandBufferArray commandArray = VkCommandBufferArray(1);
+			vkAllocateCommandBuffers(dev, ai, commandArray);
+			VkCommandBuffer? commands = commandArray.at(0);
+			VkFenceCreateInfo fci = VkFenceCreateInfo();
+			fci.setSType(VK_STYPE_FENCE_CREATE_INFO);
+			fence = vkCreateFence(dev, fci, null);
+			if (commands == null || fence == null) {
+				throw StateError("Vulkan returned a null command buffer or fence");
+			}
+			return VkSubmitSlot(pool, commands, commandArray, fence, gpu.timestampBits > 0 ? createVkTimestampPool(dev) : null);
+		} catch (IError err) {
+			if (fence != null) {
+				vkDestroyFence(dev, fence, null);
+			}
+			// Destroying the pool frees its command buffer.
+			vkDestroyCommandPool(dev, pool, null);
+			throw err;
+		}
+	}
+
+	VkDescriptorSet nextSet(VkDevice dev, VkStageLayout layout) {
+		while (self.setRings.length <= layout.index) {
+			self.setRings.push(VkSetRing());
+		}
+		return self.setRings[layout.index].next(dev, layout);
+	}
+
+	void reset(VkDevice dev) {
+		vkResetCommandPool(dev, self.pool, 0);
+		for r in self.setRings {
+			r.used = 0;
+		}
+		self.pushes.reset();
+	}
+
+	void destroy(VkDevice dev) {
+		for r in self.setRings {
+			r.destroyAll(dev);
+		}
+		self.pushes.destroyAll(dev);
+		VkQueryPool? pair = self.times;
+		if (pair != null) {
+			vkDestroyQueryPool(dev, pair, null);
+		}
+		vkDestroyFence(dev, self.fence, null);
+		vkDestroyCommandPool(dev, self.pool, null);
+	}
+}
+
+VkQueryPool createVkTimestampPool(VkDevice dev) {
+	VkQueryPoolCreateInfo ci = VkQueryPoolCreateInfo();
+	ci.setSType(VK_STYPE_QUERY_POOL_CREATE_INFO);
+	ci.setQueryType(VK_QUERY_TYPE_TIMESTAMP);
+	ci.setQueryCount(2);
+	VkQueryPool? pool = vkCreateQueryPool(dev, ci, null);
+	if (pool == null) {
+		throw StateError("vkCreateQueryPool returned null");
+	}
+	return pool;
+}
+
+/// The device's queue. It numbers submissions with consecutive serials, maps them to the caller's
+/// tickets, and frees slots and closed resources once the GPU has finished with them.
+class VkSubmitQueue {
+	VkOpenDevice gpu;
+	VkSyncRecorder sync;
+	Vector<VkSubmitSlot> slots;
+	VkRetireQueue retired;
+	VkCommandBufferBeginInfo beginInfo;
+	VkSubmitInfo submitInfo;
+	VkSemaphoreArray waits;
+	VkSemaphoreArray signals;
+	FinishTimes finishTimes;
+	DeviceClock clock;
+	MemoryRange<u8> timestamps;
+	i64 lastSerial = 0;
+	i64 finishedSerial = 0;
+	i64 finishedTicket = 0;
+
+	VkSubmitQueue(VkOpenDevice gpu) {
+		self.gpu = gpu;
+		self.sync = VkSyncRecorder();
+		self.slots = Vector<VkSubmitSlot>();
+		self.retired = VkRetireQueue();
+		self.finishTimes = FinishTimes();
+		self.clock = DeviceClock();
+		self.timestamps = MemoryRange.allocate<u8>(2 * VK_TIMESTAMP_BYTES);
+		VkCommandBufferBeginInfo bi = VkCommandBufferBeginInfo();
+		bi.setSType(VK_STYPE_COMMAND_BUFFER_BEGIN_INFO);
+		bi.setFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+		self.beginInfo = bi;
+		VkSemaphoreArray waitArray = VkSemaphoreArray(VK_MAX_ACQUIRE_WAITS);
+		VkSemaphoreArray signalArray = VkSemaphoreArray(1);
+		MemoryRange<u8> stages = MemoryRange.allocate<u8>(VK_MAX_ACQUIRE_WAITS * 4);
+		for (i64 i = 0; i < VK_MAX_ACQUIRE_WAITS; i += 1) {
+			CodecOps.writeU32LE(stages, i * 4, VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+		}
+		VkSubmitInfo si = VkSubmitInfo();
+		si.setSType(VK_STYPE_SUBMIT_INFO);
+		si.setCommandBufferCount(1);
+		si.setPWaitSemaphores(waitArray);
+		si.setPWaitDstStageMask(stages);
+		si.setPSignalSemaphores(signalArray);
+		self.waits = waitArray;
+		self.signals = signalArray;
+		self.submitInfo = si;
+	}
+
+	private VkSubmitSlot? slotOf(i64 serial) {
+		for s in self.slots {
+			if (s.serial == serial) {
+				return s;
+			}
+		}
+		return null;
+	}
+
+	/// Starts a command buffer in a slot the GPU has finished with. It adds a slot only when every one
+	/// is in flight, and never waits.
+	VkSubmitSlot begin() {
+		self.poll();
+		VkSubmitSlot? free = self.slotOf(0);
+		if (free == null) {
+			VkSubmitSlot made = VkSubmitSlot.create(self.gpu);
+			self.slots.push(made);
+			free = made;
+		}
+		free.reset(self.gpu.device);
+		vkBeginCommandBuffer(free.commands, self.beginInfo);
+		VkQueryPool? times = free.times;
+		if (times != null) {
+			vkCmdResetQueryPool(free.commands, times, 0, 2);
+			vkCmdWriteTimestamp(free.commands, VK_STAGE_TOP_OF_PIPE_BIT, times, 0);
+		}
+		return free;
+	}
+
+	/// Ends and submits `slot`. It waits for the acquire semaphore of every swapchain image the command
+	/// buffer uses for the first time, and signals `signal`.
+	void submit(VkSubmitSlot slot, i64 ticket, VkSemaphore? signal) {
+		self.sync.finish(slot.commands);
+		VkQueryPool? times = slot.times;
+		if (times != null) {
+			vkCmdWriteTimestamp(slot.commands, VK_STAGE_BOTTOM_OF_PIPE_BIT, times, 1);
+		}
+		vkEndCommandBuffer(slot.commands);
+		i64 waitCount = 0;
+		for t in self.sync.used {
+			VkSemaphore? acquired = t.acquired;
+			if (acquired != null) {
+				if (waitCount == VK_MAX_ACQUIRE_WAITS) {
+					throw StateError(f"one Vulkan submission can use at most {VK_MAX_ACQUIRE_WAITS} newly acquired swapchain images");
+				}
+				self.waits.set(waitCount, acquired);
+				waitCount += 1;
+			}
+		}
+		self.submitInfo.setWaitSemaphoreCount(u32(waitCount));
+		if (signal != null) {
+			self.signals.set(0, signal);
+		}
+		self.submitInfo.setSignalSemaphoreCount(signal != null ? 1 : 0);
+		self.submitInfo.setPCommandBuffers(slot.commandArray);
+		vkResetFences(self.gpu.device, 1, slot.fenceArray);
+		slot.submittedNs = Clock.monotonicNanos();
+		vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+		self.lastSerial += 1;
+		slot.serial = self.lastSerial;
+		slot.ticket = ticket;
+		self.sync.commit(self.lastSerial);
+	}
+
+	/// Drops a command buffer that was not submitted and puts the resource states back.
+	void abandon() {
+		self.sync.rollback();
+	}
+
+	private void finish(VkSubmitSlot slot) {
+		self.finishedSerial = slot.serial;
+		if (slot.ticket > self.finishedTicket) {
+			self.finishedTicket = slot.ticket;
+		}
+		slot.serial = 0;
+		VkQueryPool? times = slot.times;
+		if (times == null) {
+			return;
+		}
+		i32 status = vkGetQueryPoolResults(self.gpu.device, times, 0, 2, self.timestamps, u64(VK_TIMESTAMP_BYTES), VK_QUERY_RESULT_64_BIT);
+		if (status != VK_SUCCESS) {
+			throw PlatformError("vkGetQueryPoolResults", status);
+		}
+		u64 mask = self.gpu.timestampBits >= 64 ? ~u64(0) : (u64(1) << u64(self.gpu.timestampBits)) - 1;
+		u64 started = CodecOps.readU64LE(self.timestamps, 0) & mask;
+		// The counter may have wrapped around while the commands ran.
+		u64 ran = (CodecOps.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
+		f64 startedNs = f64(started) * self.gpu.limits.timestampPeriodNs;
+		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
+	}
+
+	/// Notes every finished submission, oldest first, and destroys what only they used.
+	void poll() {
+		i64 before = self.finishedSerial;
+		while (self.finishedSerial < self.lastSerial) {
+			VkSubmitSlot? oldest = self.slotOf(self.finishedSerial + 1);
+			if (oldest == null) {
+				throw StateError("Vulkan lost track of a submission");
+			}
+			i32 status = vkGetFenceStatus(self.gpu.device, oldest.fence);
+			if (status < 0) {
+				throw PlatformError("vkGetFenceStatus", status);
+			}
+			if (status != VK_SUCCESS) {
+				break;
+			}
+			self.finish(oldest);
+		}
+		if (self.finishedSerial != before) {
+			self.retired.collect(self.gpu.device, self.finishedSerial);
+		}
+	}
+
+	/// Blocks until submission `serial` has finished.
+	void waitForSerial(i64 serial) {
+		while (self.finishedSerial < serial && self.finishedSerial < self.lastSerial) {
+			VkSubmitSlot? oldest = self.slotOf(self.finishedSerial + 1);
+			if (oldest == null) {
+				throw StateError("Vulkan lost track of a submission");
+			}
+			i32 status = vkWaitForFences(self.gpu.device, 1, oldest.fenceArray, 1, VK_WAIT_FOREVER);
+			if (status != VK_SUCCESS) {
+				throw PlatformError("vkWaitForFences", status);
+			}
+			self.finish(oldest);
+		}
+		self.retired.collect(self.gpu.device, self.finishedSerial);
+	}
+
+	/// Blocks until every submission with a ticket up to `ticket` has finished.
+	void waitForTicket(i64 ticket) {
+		i64 last = 0;
+		for s in self.slots {
+			if (s.serial > last && s.ticket > 0 && s.ticket <= ticket) {
+				last = s.serial;
+			}
+		}
+		self.waitForSerial(last);
+	}
+
+	void waitIdle() {
+		self.waitForSerial(self.lastSerial);
+	}
+
+	/// Destroys `item` now, or once the submission it names has finished.
+	void retire(VkRetired item) {
+		self.retired.retire(self.gpu.device, item, self.finishedSerial);
+	}
+
+	/// Destroys everything. The device must be idle.
+	void destroyAll() {
+		self.retired.collect(self.gpu.device, I64_MAX);
+		for s in self.slots {
+			s.destroy(self.gpu.device);
+		}
+		self.slots.clear();
+	}
+}
