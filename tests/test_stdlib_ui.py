@@ -537,7 +537,7 @@ void main() {
 		g.pointerDown(sld, 10.0, 100.0, 2000000000, 50.0, 0.0, 100.0, 1.0);
 		g.pointerMove(10.0, 80.0, 2010000000, false);
 		bool escOk = ses.dispatchEvent(UiSyntheticEvent.KeyPress("Escape")) && Math.absFloat(g.previewValue - 50.0) < 1e-6;
-		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(true, false, false, false, false, "k");
+		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
 	Console.print(f"{interruptOk}:{settledOk}:{bezierOk}:{reduceOk}:{inputOk}");

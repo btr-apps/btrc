@@ -630,58 +630,45 @@ public class ControlHost {
 		return true;
 	}
 
-	private Vector<u64> collectFocusable() {
-		Vector<u64> out = Vector<u64>();
-		LayoutFrame fr = self.layoutEngine.frame;
-		NodeStorage st = self.uiTree.storage;
-		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
-			i64 s = fr.topoSlotAt(i);
-			u64 h = self.uiTree.handleAtSlot(s);
-			if (h != 0 && self.isInteractable(h) && controlIsFocusable(st.kinds[s])) {
-				out.push(h);
-			}
-		}
-		return out;
+	/// The node painted at place `index` when it can take the focus, or `0`.
+	private u64 focusableAt(LayoutFrame painted, i64 index) {
+		i64 slot = painted.topoSlotAt(index);
+		u64 handle = self.uiTree.handleAtSlot(slot);
+		return handle != 0 && self.isInteractable(handle) && controlIsFocusable(self.uiTree.storage.kinds[slot]) ? handle : 0;
 	}
 
+	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
+	private u64? moveFocus(i64 step) {
+		LayoutFrame painted = self.layoutEngine.frame;
+		i64 count = painted.visibleNodeCount;
+		i64 place = step > 0 ? -1 : count;
+		u64? focused = self.focusedNode;
+		for (i64 i = 0; i < count && focused != null; i += 1) {
+			if (self.focusableAt(painted, i) == focused) {
+				place = i;
+				break;
+			}
+		}
+		for (i64 tried = 0; tried < count; tried += 1) {
+			place = (place + step + count) % count;
+			u64 next = self.focusableAt(painted, place);
+			if (next != 0) {
+				self.setFocus(next);
+				return next;
+			}
+		}
+		self.setFocus(null);
+		return null;
+	}
+
+	/// Moves the focus to the next node that can take it, or to the first one.
 	public u64? focusNext() {
-		Vector<u64> chain = self.collectFocusable();
-		if (chain.isEmpty) {
-			self.setFocus(null);
-			return null;
-		}
-		i64 nextIdx = 0;
-		u64? cur = self.focusedNode;
-		if (cur != null) {
-			for (i64 i = 0; i < chain.length; i += 1) {
-				if (chain[i] == cur) {
-					nextIdx = (i + 1) % chain.length;
-					break;
-				}
-			}
-		}
-		self.setFocus(chain[nextIdx]);
-		return chain[nextIdx];
+		return self.moveFocus(1);
 	}
 
+	/// Moves the focus to the previous node that can take it, or to the last one.
 	public u64? focusPrev() {
-		Vector<u64> chain = self.collectFocusable();
-		if (chain.isEmpty) {
-			self.setFocus(null);
-			return null;
-		}
-		i64 prevIdx = chain.length - 1;
-		u64? cur = self.focusedNode;
-		if (cur != null) {
-			for (i64 i = 0; i < chain.length; i += 1) {
-				if (chain[i] == cur) {
-					prevIdx = i == 0 ? (chain.length - 1) : (i - 1);
-					break;
-				}
-			}
-		}
-		self.setFocus(chain[prevIdx]);
-		return chain[prevIdx];
+		return self.moveFocus(-1);
 	}
 
 	public u64? hitTest(f64 x, f64 y) {
