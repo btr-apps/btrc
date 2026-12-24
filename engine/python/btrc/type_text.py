@@ -4,9 +4,11 @@
 type_names.py reads one from what a program writes.
 """
 
+import functools
+import itertools
 import re
 
-from .reader import LITERAL, REPEAT, SEVERAL, qualifiers, split
+from .reader import LITERAL, ONE, REPEAT, qualifiers, split
 
 # What @bounds calls each step between two whole numbers, and what the step gives, or None.
 STEPS = {"plus": lambda a, b: a + b, "minus": lambda a, b: a - b, "times": lambda a, b: a * b,
@@ -48,6 +50,12 @@ def steps_spelled(text: str, features: list) -> str:
     return text.replace("[", "(").replace("]", ")")
 
 
+def beside(left: str, right: str) -> str:
+    """Two parts of a type as a program writes them: with a space after a comma, and between two names."""
+    gap = left and right and (left[-1] == "," or left[-1].isalnum() and right[0].isalnum())
+    return f"{left} {right}" if gap else left + right
+
+
 class Spelling:
     """How a language writes its types."""
 
@@ -74,25 +82,14 @@ class Spelling:
         of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
         of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
-            if part[0] == REPEAT:
-                first_param = next(each[1] for each in part[1] if each[0] != LITERAL)
-                count = len(of.get(feature.parameters[first_param].of, ()))
-                chunks = []
-                for idx in range(count):
-                    chunk = ""
-                    for inner in part[1]:
-                        piece = inner[1] if inner[0] == LITERAL else self.spell(
-                            of[feature.parameters[inner[1]].of][idx], full)
-                        gap = chunk and piece and (chunk[-1] == "," or (chunk[-1].isalnum() and piece[0].isalnum()))
-                        chunk += f" {piece}" if gap else piece
-                    chunks.append(chunk)
-                text = (f"{part[2]} " if part[2] else "").join(chunks)
-            else:
-                written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
-                texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
-                text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
-            gap = made and text and (made[-1] == "," or (made[-1].isalnum() and text[0].isalnum()))
-            made += f" {text}" if gap else text
+            text = part[1]
+            if part[0] != LITERAL:
+                columns = [itertools.repeat(each[1]) if each[0] == LITERAL else [
+                    self.spell(one, full) for one in of.get(feature.parameters[each[1]].of, ())]
+                           for each in (text if part[0] == REPEAT else [part])]
+                rows = [functools.reduce(beside, row) for row in zip(*columns)]
+                text = rows[0] if part[0] == ONE else (f"{part[2]} " if part[2] else "").join(rows)
+            made = beside(made, text)
         return prefix + made
 
     def spell_forbids(self, forbids: frozenset[str]) -> str:

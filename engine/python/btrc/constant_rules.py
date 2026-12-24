@@ -12,6 +12,7 @@ from . import type_names
 from .inference import Core
 from .loader import HELPER, Language, split
 from .symbol_table import CheckError, usable
+from .templates import Slot
 
 
 class Constants:
@@ -81,35 +82,26 @@ def _inits(target, count: int) -> list:
             if not e.partial and len(e.when) == 1 and "init" in e.named]
 
 
-def _needs_init(target, t) -> bool:
-    return target is not None and t is not None and any(
-        e.takes(next(iter(e.when)), t) for e in _inits(target, len(target.emits)))
-
-
 def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
     """Whether `core` emits as a target compile-time constant expression without runtime helper calls."""
     if core.feature.assigns or core.feature.otherwise or core.feature.generated == "defaultArgument" or (
             core.feature.annotation("extern")):
         return False
-    ct = types.get(core.type) if types is not None and core.type else None
-    if ok_ctor:
-        if not _needs_init(target, ct):
-            return True
-        try:
-            return "braceInit" in target.type_emit(ct, types, core.word).named
-        except CheckError:
-            return False
+    type = types.get(core.type) if types is not None and core.type else None
+    form = target is not None and type is not None and any(  # whether its type has one for data
+        each.takes(next(iter(each.when)), type) for each in _inits(target, len(target.emits)))
+    if ok_ctor and not form:
+        return True
     try:
-        emit = target.emit(core, types)
+        emit = target.type_emit(type, types, core.word) if ok_ctor else target.emit(core, types)
     except CheckError:
         return False
+    if ok_ctor:
+        return "braceInit" in emit.named
     init = emit.named.get("init")
-    if emit.partial or ((emit.needs or emit.around or _needs_init(target, ct)) and init is None):
+    if init is None and (emit.needs or emit.around or form) or emit.partial:
         return False
-    for _, line in (init or emit.template).lines:
-        for i, part in enumerate(line):
-            if hasattr(part, "name"):
-                nxt = line[i + 1] if i + 1 < len(line) else ""
-                if part.name == HELPER or (part.named and isinstance(nxt, str) and nxt.lstrip().startswith("(")):
-                    return False
-    return True
+    calls = [part for _, line in (init or emit.template).lines for part, after in zip(line, [*line[1:], ""])
+             if isinstance(part, Slot) and (
+                 part.name == HELPER or part.named and isinstance(after, str) and after.lstrip().startswith("("))]
+    return not calls

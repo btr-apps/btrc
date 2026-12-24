@@ -100,38 +100,21 @@ def written(language: Language, node: list, leaf: Callable = name, context=None,
         for each in lengths:
             made = f"{split(feature.of)[0]}<{made},{each}>"
         return made
-    forbids, bad_eff, found = [], False, {}
+    forbids, found = [], {}  # what each effect of the type forbids, and the type that each parameter writes
     for index, child in zip(feature.order, node[4]):
-        param = feature.parameters[index]
-        if param.kind in language.effect_kinds:
-            for each in nodes(child):
-                if each[0] == NODE:
-                    one_forbids: list[str] = []
-                    collect_effects(language, each, [], one_forbids)
-                    if not one_forbids:
-                        bad_eff = True
-                    else:
-                        forbids.extend(e for e in one_forbids if e not in forbids)
+        if feature.parameters[index].kind in language.effect_kinds:
+            for each in [one for one in nodes(child) if one[0] == NODE]:
+                forbids.append([])
+                collect_effects(language, each, [], forbids[-1])
         else:
-            found[param.of] = written(language, child, leaf, context, length)
-    if feature.of in found:
-        made = found[feature.of]
-    else:
-        head, args = split(feature.of)
-        if args:
-            head = found.get(head, head)
-            expanded = [part for arg in args for part in (
-                [found[arg]] if arg in found
-                else [TYPE_NAME.sub(lambda n: found.get(n.group(), n.group()), arg)]) if part]
-            made = language.flat(f"{head}<{','.join(expanded)}>")
-        else:
-            made = language.flat(TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
-    if bad_eff:
-        return f"@!{qualifiers(made)[1]}"
-    if forbids:
-        prev, base = qualifiers(made)
-        return qualify_type(prev | set(forbids), base)
-    return made
+            found[feature.parameters[index].of] = written(language, child, leaf, context, length)
+    head, *arguments = [TYPE_NAME.sub(lambda each: found.get(each.group(), each.group()), text)
+                        for text in (split(feature.of)[0], *split(feature.of)[1])]
+    made = language.flat(f"{head}<{','.join(filter(None, arguments))}>" if arguments else head)
+    already, base = qualifiers(made)
+    if [] in forbids:
+        return f"@!{base}"
+    return qualify_type(already.union(*forbids), base) if forbids else made
 
 
 class TypeCode:

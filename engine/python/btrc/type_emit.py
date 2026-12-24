@@ -1,6 +1,6 @@
 """Types in a target's code: their names, their named templates and the helpers that are written for a type."""
 
-from . import layout
+from . import layout, releases
 from .loader import HELPER, TYPE_NAME, Type
 from .reader import LanguageError
 from .symbol_table import value_parts
@@ -64,17 +64,11 @@ class TypeWriter:
 
     def type_deps(self, type: Type) -> list[str]:
         """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""
-        deps: set[str] = set()
-        if type.instance_of is not None:
-            for arg in type.arguments.values():
-                for each in (arg if isinstance(arg, tuple) else (arg,)):
-                    if dep := self.value_dep(each):
-                        deps.add(dep)
-        elif type.shape is not None:
-            if type.extends and (parent := self.types.get(type.extends)) is not None:
-                deps.add(self.symbol(parent))
-            deps.update(dep for ft in value_parts(type) if (dep := self.value_dep(ft)))
-        return sorted(deps)
+        inside = releases.arguments(type) if type.instance_of is not None else value_parts(type)
+        deps = [self.value_dep(each) for each in inside]
+        if type.instance_of is None and type.shape is not None and type.extends and self.types.get(type.extends):
+            deps.append(self.symbol(self.types[type.extends]))
+        return sorted({*filter(None, deps)})
 
     def type_fill(self, type: Type, slot: Slot, value: str, number: str, symbol: str, deps: list[str]) -> str:
         """Fills one slot of a type's template, including nested generic types like `{Vec4<T>}`."""
