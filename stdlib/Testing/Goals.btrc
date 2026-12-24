@@ -362,7 +362,9 @@ public class GoalReport {
 	}
 }
 
-/// Runtime registry of milestones and goals supporting category/milestone queries, evaluation, and JSON export.
+/// Runtime registry of milestones and goals supporting category/milestone queries, evaluation, and JSON export. Lists, reports
+/// and JSON keep the order in which milestones and goals were added.
+///
 /// An app's goals are a function that makes one:
 ///
 /// ```btrc
