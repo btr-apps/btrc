@@ -4,7 +4,6 @@
 //! have memory of their own. A large resource has that, and so does every render target and depth texture: in a heap
 //! they would have to be cleared before anything else, and there are few of them.
 
-import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.MemoryAllocator;
 import Library.GPU.OpenRanges;
@@ -101,40 +100,16 @@ class D3d12Placed {
 	}
 }
 
-/// The buffers over which a range is open when their device closes, the last one first. Nothing changes it, so that a task
-/// can keep it. They end with this object, and Direct3D counts who uses the device.
-class D3d12LeftBuffers {
-	// The buffer goes before the heap that it lies in.
-	private ID3D12Resource resource;
-	private ID3D12Heap? heap;
-	private D3d12LeftBuffers? before;
-	private LeftRanges ranges;
+/// A buffer of a device that has closed, and the heap that it lies in. Direct3D counts who uses the device.
+class D3d12LeftMemory extends LeftMemory {
+	// The buffer goes before the heap.
+	ID3D12Resource? buffer;
+	ID3D12Heap? heap;
 
-	D3d12LeftBuffers(ID3D12Resource resource, ID3D12Heap? heap, OpenRanges ranges, D3d12LeftBuffers? before) {
-		self.resource = resource;
-		self.heap = heap;
-		self.before = before;
-		self.ranges = LeftRanges(ranges, before == null ? null : before.ranges);
-	}
-
-	/// Keeps the buffers until the last range over them has ended.
-	void keep() {
-		D3d12LeftBuffers all = self;
-		freeAfter(self.ranges, () => all.end());
-	}
-
-	/// What the task calls at the end, so that it holds this until then.
-	@send private void end() {}
-
-	/// Adds a buffer to those `before`, if one of the `ranges` over it is open.
-	static D3d12LeftBuffers? add(D3d12LeftBuffers? before, D3d12Placed placed, WeakRef<OpenRanges>? ranges) {
-		ID3D12Resource? resource = placed.resource;
-		OpenRanges? open = ranges == null ? null : ranges.value;
-		if (open == null || resource == null) {
-			return before;
-		}
-		ID3D12Heap? heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
-		return D3d12LeftBuffers(resource, heap, open, before);
+	D3d12LeftMemory(D3d12Placed placed) {
+		super();
+		self.buffer = placed.resource;
+		self.heap = placed.place.isAlone ? null : placed.memory.heaps.heaps[i64(placed.place.block)];
 	}
 }
 

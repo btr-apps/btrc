@@ -461,16 +461,16 @@ class D3d12SubmitQueue {
 		}
 	}
 
-	/// The closed buffers with an open range, for when the backend closes.
-	D3d12LeftBuffers? leftBuffers() {
-		D3d12LeftBuffers? left = null;
+	/// Leaves the memory of closed buffers to the ranges that are open over them, because the backend closes.
+	void leaveOpen() {
 		for item in self.retired {
 			D3d12Placed? placed = item.placed;
-			if (placed != null) {
-				left = D3d12LeftBuffers.add(left, placed, item.ranges);
+			WeakRef<OpenRanges>? ranges = item.ranges;
+			OpenRanges? open = ranges == null ? null : ranges.value;
+			if (placed != null && open != null) {
+				open.left = D3d12LeftMemory(placed);
 			}
 		}
-		return left;
 	}
 
 	private void collect() {

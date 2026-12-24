@@ -415,13 +415,13 @@ public class D3d12GpuBackend implements IGpuBackend {
 			// A removed device has no work left to wait for.
 		}
 		try {
-			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
+			d3d.submits.leaveOpen();
 			for entry in d3d.entries.buffers.items {
-				if (entry != null) {
-					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
+				OpenRanges? open = entry == null ? null : entry.ranges;
+				if (entry != null && open != null) {
+					open.left = D3d12LeftMemory(entry.placed);
 				}
 			}
-			open?.keep();
 		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;
