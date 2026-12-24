@@ -188,6 +188,8 @@ class Target:
         if raw_ext and not isinstance(raw_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.probe_ext = raw_ext or ""
+        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
             raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
