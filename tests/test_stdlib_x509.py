@@ -445,7 +445,8 @@ void main() {
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.{Asn1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
 import Library.Net.{TlsKeySchedule, TrustStore};
-import Library.System.{Clock, File};
+import Library.Core.Time.Clock;
+import Library.System.File;
 
 bool parseFails(string hexStr) {
 	try {
@@ -709,7 +710,8 @@ void main() {
             r"""
 import Library.Crypto.{X509, X509Chain, X509Key, X509Name};
 import Library.Net.{TlsKeySchedule, TrustStore};
-import Library.System.{Clock, File};
+import Library.Core.Time.Clock;
+import Library.System.File;
 
 X509Certificate load(string name) {
 	return X509Certificate.parsePem(File.readText(f"{Runtime.arg(1)}/{name}.pem"));

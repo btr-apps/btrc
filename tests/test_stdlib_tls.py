@@ -220,7 +220,7 @@ import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
 import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport, TrustStore};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(5 + body.length);

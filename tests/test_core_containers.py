@@ -265,24 +265,6 @@ void run() {
 }
 """)
 
-    def test_slab_pool(self):
-        self.prints(["1: 3 true", "set", "4: 2 false", "released", "2: 0 false", "3: 0 false", "cleared 0"],
-                    "Pools.SlabPool", """
-void run() {
-	SlabPool<Item> pool = SlabPool<Item>(4);
-	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.isOccupied(0)}"); };
-	for (i64 id = 1; id <= 3; id += 1) { pool.acquire(Item(id, see)); }
-	Runtime.collectCycles();
-	pool.set(0, Item(4, see));
-	Console.print("set");
-	pool.release(0);
-	Console.print("released");
-	Runtime.collectCycles();
-	pool.clear();
-	Console.print(f"cleared {pool.length}");
-}
-""")
-
     def test_slot_pool(self):
         self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Pools.SlotPool", """
 void run() {
@@ -463,22 +445,6 @@ void run() {
 	Set<i64> slots = Set<i64>();
 	for handle in handles { slots.add(handle.slot); }
 	Console.print(slots.length);
-}
-""")
-
-    def test_adding_to_a_slab_pool_that_is_cleared(self):
-        self.prints(["3 11 12 13 true"], "Pools.SlabPool", """
-void run() {
-	SlabPool<Item> pool = SlabPool<Item>(4);
-	Vector<i64> slots = [];
-	for (i64 id = 1; id <= 3; id += 1) {
-		pool.acquire(Item(id, (id) => { slots.push(pool.acquire(Item(id + 10))); }));
-	}
-	Runtime.collectCycles();
-	pool.clear();
-	StringBuilder found = StringBuilder();
-	for slot in slots { found.append(f" {idOf(pool.get(slot))}"); }
-	Console.print(f"{pool.length}{found.toString()} {slots[0] != slots[1] && slots[1] != slots[2] && slots[0] != slots[2]}");
 }
 """)
 

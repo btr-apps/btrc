@@ -110,6 +110,12 @@ public class MCPServer {
 		return JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": id, key: content}), sortKeys = true);
 	}
 
+	/// The answer that says why the request with this `id` got no result, for a program that couldn't pass it on. `id` is null
+	/// when the request couldn't be read.
+	public static string refusal(JSONValue id, RpcError number, string message) {
+		return MCPServer.envelope(id, "error", JSONValue.Object({"code": JSONValue.Int(i64(number)), "message": JSONValue.Text(message)}));
+	}
+
 	private string failed(JSONValue id, RpcError number, string message) {
 		return MCPServer.envelope(id, "error", JSONValue.Object({"code": JSONValue.Int(i64(number)), "message": JSONValue.Text(message), "data": self.revision}));
 	}

@@ -1,0 +1,77 @@
+//! Window: a window of an app with its title, its toolbar and its content.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.View.View;
+
+/// A window. `UI.window` makes one, and it opens when the app runs.
+public class Window {
+	/// What the title bar says.
+	public const string title;
+	/// The size that the window opens with, in points.
+	public const f64 width;
+	public const f64 height;
+	View? content = null;
+	Vector<View> tools = [];
+	View? mounted = null;
+
+	Window(string title, f64 width, f64 height) {
+		if (!(width >= 1.0 && height >= 1.0)) {
+			throw InvalidArgumentError(f"a window can't be {width} by {height} points large");
+		}
+		self.title = title;
+		self.width = width;
+		self.height = height;
+	}
+
+	/// What the window shows.
+	public Window body(View content) {
+		self.content = content;
+		return self;
+	}
+
+	/// The controls at the top of the window, from the start to the end.
+	public Window toolbar(Vector<View> tools) {
+		self.tools = tools;
+		return self;
+	}
+
+	/// Makes the window's nodes. After an error none of them is there. An app gives its windows to `UI.run` instead.
+	public Handle<View> mount(ControlHost host) {
+		if (self.mounted != null) {
+			throw StateError(f"the window '{self.title}' is open already");
+		}
+		Vector<View> parts = [];
+		if (!self.tools.isEmpty) {
+			parts.push(View(ControlKind.Toolbar, self.tools).with((live, node) => {
+				f64 room = f64(spacingPx(SpacingToken.Sm));
+				live.tree.setHorizontal(node, true);
+				live.tree.setAlign(node, LayoutAlign.Center);
+				live.tree.setMaterial(node, MaterialKind.Toolbar);
+				live.tree.setGap(node, room);
+				live.tree.setPaddingUniform(node, room);
+			}));
+		}
+		View? content = self.content;
+		if (content != null) {
+			parts.push(content.grow());
+		}
+		View root = View(ControlKind.Window, parts).with((live, node) => {
+			live.tree.setTitle(node, self.title);
+			live.tree.setAlign(node, LayoutAlign.Stretch);
+		});
+		Handle<View> made = root.mount(host, Handle());
+		self.mounted = root;
+		return made;
+	}
+
+	/// Takes the window's nodes away and ends their bindings.
+	public void unmount(ControlHost host) {
+		self.mounted?.unmount(host);
+		self.mounted = null;
+	}
+}

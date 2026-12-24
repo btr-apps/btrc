@@ -42,7 +42,7 @@ import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Atomic;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Plays 0.25 on the left and 0.5 on the right.
 class Halves extends DeviceCallback {

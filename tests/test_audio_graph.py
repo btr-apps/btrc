@@ -243,9 +243,9 @@ AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
 	Handle<AudioBus> master = mixer.createBus("Master");
 	Handle<AudioBus> wet = mixer.createBus("Wet", master);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 3.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.7;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.7;
 	ReverbProcessor reverb = ReverbProcessor();
 	mixer.addBusProcessor(wet, delay);
 	mixer.addBusProcessor(wet, reverb);
@@ -327,6 +327,16 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
+    def test_a_block_size_of_the_caller_that_is_wrong_ends_the_program(self):
+        body = "void main() {\n\tSignalGraph graph = SignalGraph(48000.0);\n\tgraph.renderOffline(8, i64(3) - 3);\n}\n"
+        with self.assertRaisesRegex(AssertionError, r"^exit 1\n(.|\n)*precondition failed in SignalGraph.renderOffline: "
+                                                    r"blockSize > 0 \("):
+            _run(body)
+        # How long the render is can come from a user, so that stays an error to catch.
+        self.assertEqual(_run("void main() {\n\ttry {\n\t\tSignalGraph(48000.0).renderOffline(i64(3) - 4);\n"
+                              "\t} catch (InvalidArgumentError e) {\n\t\tConsole.print(e.message());\n\t}\n}\n"),
+                         ["SignalGraph.renderOffline: totalFrames can't be negative"])
+
     def test_a_chain_keeps_state_until_the_rate_changes(self):
         lines = _run(PROBE + """
 f32 peakAfter(EffectChain chain, i64 blocks) {
@@ -346,9 +356,9 @@ f32 peakAfter(EffectChain chain, i64 blocks) {
 
 void main() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.9;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.9;
 	PrepareProbe probe = PrepareProbe();
 	EffectChain chain = EffectChain();
 	Handle<IAudioProcessor> delayStage = chain.add(delay);
@@ -383,12 +393,12 @@ void main() {
 void main() {
 	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
 	filter.prepare(48000.0, 64);
-	filter[BIQUAD_PARAM_FREQ_HZ] = 200.0;
+	filter.parameters[BIQUAD_PARAM_FREQ_HZ] = 200.0;
 	filter.kind = BiquadType.HighPass;
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	BiquadFilter want = BiquadFilter();
-	want.configure(BiquadType.HighPass, 200.0, f64(filter[BIQUAD_PARAM_Q]), 0.0, 48000.0);
+	want.configure(BiquadType.HighPass, 200.0, f64(filter.parameters[BIQUAD_PARAM_Q]), 0.0, 48000.0);
 	bool same = true;
 	for (i64 block = 0; block < 4; block += 1) {
 		left.fill(0.5);
@@ -398,7 +408,7 @@ void main() {
 			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
 		}
 	}
-	Console.print(same && filter[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
+	Console.print(same && filter.parameters[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);
 }
 """)
         self.assertEqual(lines, ["true"])
@@ -407,9 +417,9 @@ void main() {
         lines = _run("""
 DelayProcessor echo() {
 	DelayProcessor delay = DelayProcessor(100.0);
-	delay[DELAY_PARAM_TIME_L_MS] = 2.0;
-	delay[DELAY_PARAM_TIME_R_MS] = 2.0;
-	delay[DELAY_PARAM_FEEDBACK] = 0.5;
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.5;
 	return delay;
 }
 
@@ -477,10 +487,10 @@ void main() {
 	Atomic<i64> blocks = Atomic<i64>(0);
 	Atomic<bool> finite = Atomic<bool>(true);
 	Atomic<i64> silentBlocks = Atomic<i64>(0);
-	MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
-	tone.fill(0.25);
 
 	VoidTask audio = spawn(() => {
+		MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
+		tone.fill(0.25);
 		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 		while (!stop.get()) {
@@ -512,7 +522,7 @@ void main() {
 		mixer.addBusProcessor(bus, reverb);
 		mixer.addBusProcessor(moved, reverb);
 		graph.prepare(8 + edits % 60);
-		filter[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
+		filter.parameters[BIQUAD_PARAM_FREQ_HZ] = f32(200 + edits % 50 * 100);
 		filter.kind = edits % 2 == 0 ? BiquadType.HighPass : BiquadType.LowPass;
 		mixer.setBusGainDb(voice, f32(-(edits % 12)));
 		mixer.setBusSolo(voice, edits % 3 == 0);
@@ -661,7 +671,7 @@ import Library.Audio.Devices.AudioHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudio;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Leaves every block silent. Some blocks take `rounds` of work.
 class Silence implements IAudioCallback {
