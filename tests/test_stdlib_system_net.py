@@ -113,7 +113,8 @@ def _make_synthetic_pecoff() -> bytes:
 
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
-        lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
+        lines = _run_prog("""import Library.Core.Memory.Runtime;
+import Library.Core.Time.{Duration, Timer};
 import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.Core.Errors.ErrorCodes;
@@ -358,7 +359,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 11)
 
     def test_sync_jobs_and_process_metrics(self):
-        lines = _run_prog("""import Library.System.ProcessMetrics;
+        lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
+import Library.System.ProcessMetrics;
 import Library.System.Sync;
 
 void main() {
@@ -448,7 +450,8 @@ void main() {
             bad_pe_p = td / "bad_bss.pe"
             bad_pe_p.write_bytes(bytes(bad_pe))
 
-            lines = _run_prog("""import Library.System.File;
+            lines = _run_prog("""import Library.Core.Memory.Runtime;
+import Library.System.File;
 import Library.System.Symbols;
 
 bool hasSym(Vector<SymbolEntry> syms, string name, u64 addr, bool exported) {
@@ -685,7 +688,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 28)
 
     def test_live_tcp_udp_unix_loopback_and_dns(self):
-        lines = _run_prog("""import Library.Net.Dns;
+        lines = _run_prog("""import Library.Core.Concurrency.Task;
+import Library.Net.Dns;
 import Library.Net.Http;
 import Library.Net.IpAddr;
 import Library.Net.Socket;

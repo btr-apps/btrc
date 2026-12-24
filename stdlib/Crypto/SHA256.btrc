@@ -1,5 +1,6 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 

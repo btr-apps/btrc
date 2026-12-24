@@ -1,0 +1,16 @@
+//! Pipes to a child on the web, where no program can start one.
+
+/// `Process.spawn` throws before anybody could use this.
+class PlatformChildPipe {
+	PlatformChildPipe(bool isInput) {}
+
+	@send i64 read(MemoryRange<u8> buffer) {
+		throw PlatformError("ChildPipe.read", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	}
+
+	@send i64 write(MemoryRange<u8> data) {
+		throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	}
+
+	@closes @noThrow @send void close() {}
+}

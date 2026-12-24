@@ -29,7 +29,8 @@
 //! A feature is one construct of the language: its syntax and its meaning. Its pattern is the
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
-//! separated by that symbol. A keyword or symbol follows `...` to end it, except an unseparated
+//! separated by that symbol. Where a closing bracket ends them, that symbol can also come after the
+//! last, as in `[1, 2,]`. A keyword or symbol follows `...` to end it, except an unseparated
 //! trailing `parameter ...` on an auxiliary clause node (such as `Case` or `Catch`), which ends
 //! when the next token no longer starts a clause of that node (such as the next clause's leading
 //! keyword or the enclosing construct's closing symbol). Every other word or symbol in the pattern is a keyword or a symbol of
@@ -238,8 +239,9 @@ annotation compileError;
 /// body is one statement, block or expression: the node that is the feature's result. A
 /// reducible feature of a declaration or member node may have one or more declarations or members
 /// in its body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
-/// emitted member sets its own access, and literal fields declared in the body scoped to the
-/// enclosing type). A reducible feature that is an expression may also have a body of statements ending
+/// emitted member sets its own access, literal fields declared in the body scoped to the
+/// enclosing type, and an item of a list, such as a statement, repeated once per item where it uses a repeating
+/// parameter). A reducible feature that is an expression may also have a body of statements ending
 /// in a return statement: variable declarations (lowered to `@synthesized(temporary)`), expression
 /// statements (lowered to `@synthesized(sequence)`, and repeated once per item where they use
 /// repeating parameters), and a final return. A body assigns only to an @lvalue parameter. It
@@ -332,9 +334,9 @@ annotation namedArgument;
 @on(feature)
 annotation inline;
 
-/// Who can use what the code in this feature declares. With @public, every package can. With
-/// @private, only the type it is a member of can. A declaration in neither is for its own
-/// package, which can be in at most one of them. One that a file is a list of declares a name.
+/// Who can use what the code in this feature declares, or what the declaration does that has this feature as a word.
+/// With @public, every package can. With @private, only the type it is a member of can. A declaration in neither is for
+/// its own package, and none is in both. One that a file is a list of declares a name.
 @on(feature)
 annotation public;
 
@@ -568,8 +570,9 @@ annotation body;
 
 /// The code in this parameter is the body of a loop: it can run more than once. An expression of
 /// the feature that has @whenTrue or @whenFalse runs after the body, as the step of a `for` loop does,
-/// so a variable that the body assigns isn't narrowed in it.
-@on(code)
+/// so a variable that the body assigns isn't narrowed in it. The word names the effect of a loop that
+/// nothing shows to end.
+@on(code) @takes(0, 1)
 annotation loop;
 
 /// The code or the expression in this parameter runs only where the expression in the named
@@ -669,15 +672,15 @@ annotation constraint;
 @words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, leftShift, rightShift, same, bitAnd, min, range)
 annotation bounds;
 
-/// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
-/// or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
+/// On a statement around a loop, `loop`: the program says that the loop ends. Else it marks a member
+/// wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`, or `safeDiv`) to a checked function or operator, rewritten before effect verification. With
 /// `index`, the checked function raises an error where the index isn't in range, so in a package that
 /// has @native functions the index is known to be in range after a call.
 ///
 /// On an irreducible expression that indexes a type with a length in it: `@proven(index, otherwise = name)`
 /// puts an index that isn't proven to be in range inside the reducible feature of that name, which takes
 /// the index and the length. An index that is never in range is an error.
-@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv)
+@on(feature) @takes(1) @named(otherwise) @words(index, nonzero, safeDiv, loop)
 annotation proven;
 
 /// On a `type`: declares a type alias that resolves to the named type (including generic
@@ -711,8 +714,10 @@ annotation immutable;
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed
 /// category (or the `grant` category when specified) iff all of its instance fields (including
 /// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
-/// the type must also declare at least N instance fields.
-@on(feature, type) @takes(1, any) @named(minFields, grant)
+/// the type must also declare at least N instance fields. With `member = name`, the type gets the member that this
+/// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
+/// the operator of that category nor has the category for another reason.
+@on(feature, type) @takes(1, any) @named(minFields, grant, member)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)

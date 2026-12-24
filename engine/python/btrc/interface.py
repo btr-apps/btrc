@@ -89,10 +89,12 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
-    declares: the annotation of the feature around it that says so, or "" for its package."""
+    declares: the annotation that says so of the feature around it, or of a word in it, or "" for its package."""
     feature = language.grammar.patterns[node[1]][0]
-    said = next((name for name in ACCESS if feature.annotation(name) is not None), "")
-    if said and access:
+    words = [language.grammar.patterns[each[1]][0] for _, child in children(language, node)
+             for each in nodes(child) if each[0] == NODE and not each[4]]
+    said = next((name for name in ACCESS for each in (feature, *words) if each.annotation(name) is not None), "")
+    if said and access and node[4]:
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor

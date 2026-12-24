@@ -273,6 +273,11 @@ public class CudaGpuBackend implements IGpuBackend {
 		chunk.used += byteCount;
 	}
 
+	/// The CPU can't reach the memory of a CUDA device.
+	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
+		return null;
+	}
+
 	/// Waits for the work that writes the buffer, not for the rest.
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.ensureOpen();
@@ -385,7 +390,7 @@ public class CudaGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
 		throw computeOnly("swapchains");
 	}
 

@@ -14,7 +14,7 @@ import unittest
 from test_language import Case
 
 TYPES = """
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;
 
 interface IStage { @realtime void reset(); }

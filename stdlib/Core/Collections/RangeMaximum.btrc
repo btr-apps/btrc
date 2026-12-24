@@ -3,8 +3,8 @@
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 const i64 RANGE_MAX_LIMIT = i64(1) << 60;
 
@@ -92,7 +92,7 @@ public class RangeMaximum {
 		}
 		i64 lo = self.base + l;
 		i64 hi = self.base + r;
-		while (lo < hi) {
+		for (i64 level = self.base; level > 0 && lo < hi; level >>= 1) {
 			if ((lo & 1) != 0) {
 				i64 v = Memory.read(self.tree.start, lo);
 				if (v > result) {

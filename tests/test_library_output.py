@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from btrc import cli
+from btrc.build import build
 from manifests import manifest
 
 SHARED = "libDsp.dylib" if sys.platform == "darwin" else "libDsp.so"
@@ -55,6 +56,35 @@ int main(void) {
 	Dsp__Gain__nothing();
 	printf("%.1f %d %d\\n", Dsp__Gain__gain(3.0, 0.5f), Dsp__Gain__loud(2.0), Dsp__Gain__loud(0.5));
 	return 0;
+}
+"""
+
+
+OPENS = """[[native.libraries]]
+load = ["libDsp.dylib", "libDsp.so"]
+modules = ["Uses.RawDsp"]
+
+[[native.bindings]]
+module = "Uses.RawDsp"
+conventions = "c"
+header = ["names.h"]
+include-dirs = ["."]
+declarations = ["dsp.toml"]
+symbols = ["gain", "loud"]
+"""
+# No name in btrc has two underscores in it, so a header gives the functions other names.
+NAMES = """#include "Dsp.h"
+#define gain Dsp__Gain__gain
+#define loud Dsp__Gain__loud
+"""
+PROGRAM = """import Uses.RawDsp;
+
+void main() {
+	if (RawDspLibrary.isLoaded()) {
+		Console.print(f"{gain(3.0, 0.5)} {loud(2.0)}");
+	} else {
+		Console.print("no library");
+	}
 }
 """
 
@@ -121,6 +151,23 @@ class LibraryOutput(unittest.TestCase):
         made = self.library("shared")
         self.assertEqual(sorted(path.name for path in made.iterdir()), ["Dsp.h", SHARED])
         self.runs(made, f"-L{made}", "-lDsp", f"-Wl,-rpath,{made}")
+
+    def test_a_btrc_program_opens_a_library_that_btrc_built(self):
+        made, uses = self.library("shared"), self.root / "Uses"
+        uses.mkdir()
+        shutil.copy(made / "Dsp.h", uses)
+        for name, text in (("btrc.toml", OPENS + "\n" + manifest("Uses", "Library.Core")),
+                           ("Program.btrc", PROGRAM), ("names.h", NAMES)):
+            (uses / name).write_text(text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["bind", str(uses), "--store", str(self.root / "store")]), 0)
+        result = build(str(uses), str(self.root / "store"), 1)
+        self.assertEqual(result.diagnostics, [])
+        place = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        for folder, line in ((made, "1.5 true\n"), (uses, "no library\n")):
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=30,
+                                  env={**os.environ, place: str(folder)})
+            self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", line))
 
     def test_the_header_says_what_it_leaves_out_and_why(self):
         header = (self.library("static") / "Dsp.h").read_text()
