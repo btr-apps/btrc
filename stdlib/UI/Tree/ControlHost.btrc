@@ -3,7 +3,7 @@
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
 import Library.Core.Bytes.Hash;
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
@@ -118,7 +118,7 @@ public class ControlHost {
 	f64 sliderCurrentVal = 0.0;
 
 	/// The handlers of the nodes that have some.
-	Map<Handle<View>, NodeHandlers> handlers = Map<Handle<View>, NodeHandlers>();
+	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUiBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {

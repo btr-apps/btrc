@@ -200,7 +200,15 @@ void main() {
 		Image fontSurf = Image.allocate(80, 16);
 		fontSurf.fill(Color.hex(0x000000FF));
 		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", Color.white, 1, 0, 0, 80, 16);
-		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && fontSurf.colorAt(2, 8).r == 255;
+		i64 drawn = 0; // The letters of which at least one dot is there.
+		for (i64 letter = 0; letter < 11; letter += 1) {
+			bool hasDot = false;
+			for (i64 dot = 0; dot < 35; dot += 1) {
+				hasDot = hasDot || fontSurf.colorAt(2 + letter * 6 + dot % 5, 2 + dot / 5).r == 255;
+			}
+			drawn += hasDot ? 1 : 0;
+		}
+		bool fontOk = drawn == 11 && fontSurf.colorAt(2, 8).r == 255;
 		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
 		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");

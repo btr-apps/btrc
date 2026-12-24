@@ -110,7 +110,7 @@ void main() {
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
+	bool tokensOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;

@@ -51,7 +51,7 @@ public View telemetryView(@lazy Function<TelemetryStats?()> stats, @lazy Functio
 		UI.label(f"Hitches {hitchesOf(stats()) != null ? Measure.text(hitchesOf(stats())) : "--"}").font(Font.Caption).color(inkOf(hitchesOf(stats()), Ink.Danger)).id("telemetry.hitches"),
 		UI.label(f"Allocs {stats() != null ? Measure.text(stats().maxAllocDelta) : "--"}").font(Font.Caption).color(inkOf(stats().maxAllocDelta, Ink.Warning)).id("telemetry.allocations"),
 		UI.label(memoryText(memory())).font(Font.Caption).color(Ink.TextSecondary).id("telemetry.memory"),
-	], gap = spacingPx(SpacingToken.Xs)).pad(spacingPx(SpacingToken.Sm)), MaterialKind.Hud).corner(Corner.Medium);
+	], gap = 4.0).pad(STANDARD_GAP), MaterialKind.Hud).corner(Corner.Medium);
 }
 
 string memoryText(ProcessSnapshot? memory) {

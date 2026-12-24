@@ -18,7 +18,7 @@ const i64 QUESTION_LEVEL = 1000;
 
 /// `content` on a surface of its own, which the system draws as `material`.
 View raised(ControlKind kind, MaterialKind material, View content) {
-	return View(kind, [content.pad(spacingPx(SpacingToken.Md)).grow()]).corner(Corner.Large).with((host, node) => {
+	return View(kind, [content.pad().grow()]).corner(Corner.Large).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		host.tree.setMaterial(node, material);
 	});

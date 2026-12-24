@@ -99,10 +99,10 @@ public class View {
 		});
 	}
 
-	/// Leaves `points` of room between the view's edges and its content.
-	public View pad(f64 points) {
+	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves.
+	public View pad(f64? points = null) {
 		return self.with((host, node) => {
-			host.tree.setPaddingUniform(node, points);
+			host.tree.setPaddingUniform(node, points || STANDARD_PADDING);
 		});
 	}
 

@@ -50,7 +50,7 @@ const f64 PALETTE_ROW = 30.0;
 /// A container without a `gap` leaves the room that the system leaves.
 public class UI {
 	private static f64 spacing(f64? gap) {
-		return gap || spacingPx(SpacingToken.Sm);
+		return gap || STANDARD_GAP;
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -393,9 +393,8 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			f64 margin = spacingPx(SpacingToken.Sm);
 			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(command.value.shortcut).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
-				host.tree.setPadding(node, margin, 0.0, margin, 0.0);
+				host.tree.setPadding(node, STANDARD_GAP, 0.0, STANDARD_GAP, 0.0);
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
 					UI.run(@weak(host), command.value);
@@ -418,8 +417,7 @@ public class UI {
 		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
 		return UI.row([opener, content.grow()]).with((host, row) => {
 			host.bind(row, (live) => {
-				f64 margin = spacingPx(SpacingToken.Sm);
-				live.tree.setPadding(row, margin + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, margin, 0.0);
+				live.tree.setPadding(row, STANDARD_GAP + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, STANDARD_GAP, 0.0);
 			});
 		});
 	}
