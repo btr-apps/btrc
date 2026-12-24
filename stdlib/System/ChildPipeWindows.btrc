@@ -1,0 +1,50 @@
+//! Pipes to a child on Windows.
+
+import Library.System.RawWinProc;
+import Library.System.WinChildPipe;
+
+/// A pipe on which this program waits.
+class PlatformChildPipe {
+	private const WinChildPipe pipe;
+
+	/// `isInput` is for a pipe that the child reads.
+	PlatformChildPipe(bool isInput) {
+		self.pipe = WinChildPipe(isInput);
+	}
+
+	~PlatformChildPipe() {
+		self.pipe.close();
+	}
+
+	@noThrow WinProcHandle? childEnd() {
+		return self.pipe.childEnd();
+	}
+
+	@noThrow void closeChildEnd() {
+		self.pipe.closeChildEnd();
+	}
+
+	@send i64 read(MemoryRange<u8> buffer) {
+		try {
+			i64 count = 0;
+			while (count == 0) {
+				// A child can write nothing at all, which isn't the end.
+				count = self.pipe.move(buffer);
+			}
+			return count;
+		} catch (PlatformError e) {
+			if (e.kind == ErrorKind.BrokenPipe) {
+				return 0;
+			}
+			throw e;
+		}
+	}
+
+	@send i64 write(MemoryRange<u8> data) {
+		return self.pipe.move(data);
+	}
+
+	@closes @noThrow @send void close() {
+		self.pipe.close();
+	}
+}

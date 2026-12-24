@@ -75,6 +75,7 @@ class TestStdlibTls13Interop(unittest.TestCase):
         btrc_cli_exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
+import Library.Core.Memory.Runtime;
 import Library.Crypto.{X509, X509Identity};
 import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tls, TlsConfig, TlsWireTable};
 import Library.System.File;
@@ -292,6 +293,7 @@ void main() {
         btrc_srv_exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Memory.Runtime;
 import Library.Crypto.X509;
 import Library.Net.{IpAddr, Socket, Tls, TlsConfig, TlsServer, TlsWireTable, TrustStore};
 import Library.System.File;

@@ -367,7 +367,8 @@ void main() {
 
 
 # Data goes to the GPU and back through rings of GPU memory: the lines are the same on every device.
-GPU_MEMORY_SRC = """import Library.GPU.CommandEncoder;
+GPU_MEMORY_SRC = """import Library.Core.Concurrency.JobQueue;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.NativeDevice;
@@ -554,7 +555,8 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 }
 """
 
-ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
+ALLOCATIONS_SRC = """import Library.Core.Memory.Runtime;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;

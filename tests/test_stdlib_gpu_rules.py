@@ -293,7 +293,8 @@ WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPE
 
 
 # Opens a device in the background and uses it there, while the program goes on.
-BESIDE_SRC = """import Library.GPU.Device;
+BESIDE_SRC = """import Library.Core.Concurrency.Task;
+import Library.GPU.Device;
 
 i64 fill() {
 	GpuDevice dev = GpuDevice.createSoftware(); try {

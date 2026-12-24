@@ -1,6 +1,6 @@
 //! FrameStream: the ring of a swapchain's frames, and how long each one took next to the display's refresh period.
 
-import Library.Core.Pools.RingWindow;
+import Library.Core.Collections.RingWindow;
 import Library.Core.Time.Duration;
 import Library.GPU.FrameClock;
 import Library.Core.Time.Clock;

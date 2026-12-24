@@ -11,6 +11,9 @@
 ///         public f64 height = 0.0;
 ///     }
 ///
+/// Two values of a struct can be compared, and one can be a key of a map, if each field's type has an `==`: they are
+/// equal when every field is. A struct can define its own `==` instead, and then a `hashCode` with it.
+///
 /// A struct is immutable if each of its fields is `const`, or private and assigned only by the constructors, and it has
 /// no `@mut` method. Then only an assignment to the variable or the field that holds the struct changes it. Where an
 /// object holds one in a field of these two kinds, an index into it that was compared with its length
@@ -23,6 +26,7 @@
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = plainStruct)
 @derives(structuralEq, grant = IEquatable)
+@derives(IEquatable, grant = IEquatable, member = equalFields)
 Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParameter typeParameters,
 	Implemented interfaces, Member members);
 
@@ -95,7 +99,19 @@ To boxStruct<From : struct, To : interface>(@retains From value);
 @coercion(subtype) @effect(allocates) @retains
 Optional<To> boxStructOptional<From : struct, To : interface>(@retains Optional<From> value);
 
-/// Structural field-wise equality on plain value structs (overridden by any explicit `operator ==`).
+/// The `==` of a struct that doesn't define one, where each of its fields has one: two such structs are equal when every
+/// field of one equals that of the other. A key of a map is found by the same fields.
+@reducible("@equalFields(type, fields, ...)")
+Member equalFields<T>(Type<T> type, Name fields) {
+	public bool operator ==(type other) {
+		if (self.fields != other.fields) {
+			return false;
+		}
+		return true;
+	}
+}
+
+/// The same for a struct of plain numbers, which the target compares by itself.
 @irreducible("a == b", precedence = 6)
 bool structEqual<T : plainStruct>(T a, T b);
 

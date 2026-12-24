@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "others", "closure", "checked", "raw")
+                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -45,6 +45,7 @@ class Core:
         # expression of a wider type can still change. None once the overload is chosen.
         self.loose: tuple | None = ()
         self.converted: tuple = ()  # (expression, the @coercion features it goes inside, each with its types)
+        self.widened = False  # whether a type parameter had to be a wider type than its first expression gave it
         self.narrowed: frozenset | None = None
         self.others: list[tuple] = []  # the overloads that fit too, for a context that expects the type of one
         self.closure: dict | None = None
@@ -266,6 +267,15 @@ class Inference(TypeCode):
             if known and (steps := self.other(value, source)) is not None:
                 return [*steps, (feature, types)]
         return None
+
+    def rank(self, core: Core) -> tuple:
+        """How well an overload fits, where less is better: how many expressions it converts, and how specific it is.
+        A number with no type yet is converted where a type is expected that no number has."""
+        later = [(value.category, self.types.get(core.resolve(wanted)[1])) for wanted, value in core.deferred
+                 if isinstance(value, Core) and value.category is not None]
+        converts = len(core.converted) + sum(
+            type is not None and category not in type.categories for category, type in later)
+        return converts or core.widened, core.feature.derived, len(core.feature.generics)
 
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known

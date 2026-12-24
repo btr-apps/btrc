@@ -20,7 +20,8 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 # More than the buffers of both ends together hold.
 SIZE = 50_000_000
 
-PROGRAM = """import Library.Crypto.X509;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Crypto.X509;
 import Library.Net.{Http, HttpClient, HttpFraming};
 import Library.Core.Time.Clock;
 import Library.System.{File, Process};

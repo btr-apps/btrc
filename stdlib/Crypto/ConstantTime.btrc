@@ -1,6 +1,8 @@
 //! ConstantTime: branchless constant-time comparisons, selections, swaps, and memory wiping.
 
 /// Constant-time primitives safe for secrets and authentication tags.
+import Library.Core.Concurrency.Atomic;
+
 public class ConstantTime {
 	/// Compares two byte ranges in time independent of their contents (lengths are public).
 	@realtime public static bool equals(MemoryRange<u8> a, MemoryRange<u8> b) {

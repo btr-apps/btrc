@@ -1023,7 +1023,7 @@ class OnWindows(Interop):
         self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
         with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
             result = self.package('symbols = ["one"]\n', ONE, (
-                IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+                "import Library.Core.Memory.Runtime;\n\n" + IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
                 "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
                 target="windows")
         self.assertEqual([], result.diagnostics)

@@ -169,6 +169,63 @@ irreducible externFn;
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externFn;
 
+@emit("", types = "{text}")
+@include("stdbool.h", "stddef.h", "stdint.h")
+irreducible externDeclaration;
+
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\treturn dlopen(file__, RTLD_NOW | RTLD_LOCAL);\n}}")
+@include("dlfcn.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\tunion {{\n\t\tvoid *data;\n\t\tbtrc__function__ function;\n\t}} found__;\n\tfound__.data = dlsym(library__, name__);\n\treturn found__.function;\n}}")
+@include("dlfcn.h")
+helper findFunction;
+
+// From here on, C calls the function through the place where it was found. Its own declaration gives that place a type,
+// so the C compiler checks each argument against it.
+@emit("\"{text}\"",
+	at = "static _Atomic(btrc__function__) btrc__at__{text} = NULL;\n#undef {text}\n#define {text}(...) (*(__typeof__({text}) *)atomic_load_explicit(&btrc__at__{text}, memory_order_acquire))(__VA_ARGS__)",
+	find = "atomic_store_explicit(&btrc__at__{text}, {helper.findFunction}(library__, \"{text}\"), memory_order_release);",
+	need = "if (library__ != NULL && {helper.findFunction}(library__, \"{text}\") == NULL) {{\n\t\t\t\tlibrary__ = NULL;\n\t\t\t}}")
+irreducible externLibraryName;
+
+// Two threads can open the library at once: the system counts that, and gives both the same one. What it needs is there
+// before a function that anybody can call.
+@emit("{result} {name}(void) {{\n\tstatic const char *const files__[] = {{ {files:, } }};\n\tstatic _Atomic int state__ = 0;\n\tint known__ = atomic_load_explicit(&state__, memory_order_acquire);\n\tif (known__ == 0) {{\n\t\tvoid *library__ = NULL;\n\t\tfor (size_t i__ = 0; i__ < sizeof files__ / sizeof files__[0] && library__ == NULL; i__++) {{\n\t\t\tlibrary__ = {helper.openLibrary}(files__[i__]);\n\t\t\t{needs.need:\n}\n\t\t}}\n\t\tif (library__ != NULL) {{\n\t\t\t{needs.find:\n}\n\t\t\t{functions.find:\n}\n\t\t}}\n\t\tknown__ = library__ == NULL ? 1 : 2;\n\t\tatomic_store_explicit(&state__, known__, memory_order_release);\n\t}}\n\treturn known__ == 2;\n}}",
+	types = "typedef void (*btrc__function__)(void);\n{needs.at:\n}\n{functions.at:\n}",
+	declarations = "{result} {name}(void);")
+@include("stdatomic.h", "stdbool.h", "stddef.h")
+irreducible externLibrary;
+
+@emit("(atomic_load_explicit(&btrc__at__{symbol}, memory_order_acquire) != NULL)")
+@include("stdatomic.h", "stddef.h")
+irreducible externFnFound;
+
+@when(R, void)
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t(void)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n}}",
+	declarations = "{result} {name}({at}{parameters+:, });")
+@include("stddef.h", "stdint.h")
+irreducible externPointerFn;
+
+@when(R, address)
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({at}{parameters+:, });")
+@include("stddef.h", "stdint.h")
+irreducible externPointerFn;
+
+@when(R, struct)
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = btrc__from_c__{result}__((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({at}{parameters+:, });")
+@include("stddef.h", "stdint.h")
+irreducible externPointerFn;
+
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({at}{parameters+:, });")
+@include("stddef.h", "stdint.h")
+irreducible externPointerFn;
+
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t{parameters.pre:\n}\n\t((void (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n\t{parameters.post:\n}\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",

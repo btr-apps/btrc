@@ -411,7 +411,7 @@ irreducible inlineMember;
 
 @when(T, referenceCounted)
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
-	last = "{T.drop}(object->{name});", visit = "{helper.through}(\"{name}\")\n{T.visit}(object->{name}, cb__, ctx__);")
+	last = "{T.drop}(object->{name});", visit = "{helper.through}(object, {name})\n{T.visit}(object->{name}, cb__, ctx__);")
 irreducible field;
 @emit("{type} {name};", start = "made->{name} = {value};", place = "made->{name}",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
@@ -425,7 +425,7 @@ irreducible field;
 irreducible field;
 @when(T, referenceCounted)
 @emit("{type} {name};", keep = "object->{name} = {T.keep}(object->{name});",
-	last = "{T.drop}(object->{name});", visit = "{helper.through}(\"{name}\")\n{T.visit}(object->{name}, cb__, ctx__);")
+	last = "{T.drop}(object->{name});", visit = "{helper.through}(object, {name})\n{T.visit}(object->{name}, cb__, ctx__);")
 irreducible uninitializedField;
 @emit("{type} {name};", keep = "", last = "", visit = "",
 	hash = "h__ = {helper.hashCombine}(h__, {T.hash}(object->{name}, h_id__));", eq = "",
