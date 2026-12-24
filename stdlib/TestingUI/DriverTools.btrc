@@ -1,18 +1,17 @@
 //! DriverTools: what a driver can do with the window of an app, as commands that an MCP client can call.
 
 import Library.Commands.{Command, CommandArguments, Commands};
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
-import Library.Image.PngCodec;
+import Library.Image.{Image, PngCodec};
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -52,7 +51,7 @@ public void validateDriverOutputPath(string path) {
 		}
 	}
 	string checkPath = path;
-	if (path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
+	if (path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
 		checkPath = path.slice(2, path.length);
 		if (checkPath.isEmpty) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
@@ -70,7 +69,7 @@ public void validateDriverOutputPath(string path) {
 		if (seg == ".." || seg.contains("..")) {
 			throw InvalidArgumentError("output path must not contain '..' traversal segments");
 		}
-		if (seg.endsWith(":") || (seg.length >= 2 && Ascii.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
+		if (seg.endsWith(":") || (seg.length >= 2 && ASCII.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
 			throw InvalidArgumentError("output path must not contain drive or colon-terminated segments");
 		}
 	}
@@ -84,7 +83,7 @@ public void validateDriverOutputPath(string path) {
 			continue;
 		}
 		string prefix = path.slice(0, i);
-		if ((prefix.length == 2 && Ascii.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
+		if ((prefix.length == 2 && ASCII.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
 			continue;
 		}
 		if (isLink(prefix)) {
@@ -401,8 +400,8 @@ class DriverTools {
 			validateDriverOutputPath(path);
 		}
 		self.target.captureFrame(self.captured);
-		RgbaFrame frame = self.captured.frame;
-		MemoryRange<u8> png = PngCodec.encode(ImageDiff.imageOf(frame));
+		Image frame = self.captured.copy();
+		MemoryRange<u8> png = PngCodec.encode(frame);
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
 			File.writeBytes(path, png);

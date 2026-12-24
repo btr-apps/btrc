@@ -156,7 +156,7 @@ public class HTTPFraming {
 		}
 		for entry in src.entries() {
 			var (name, value) = entry;
-			string low = name.toLowerAscii();
+			string low = name.toLowerASCII();
 			if (low != "host" && low != "content-length" && low != "transfer-encoding") {
 				out.add(name, value);
 			}
@@ -176,7 +176,7 @@ public class HTTPFraming {
 	static void removeBodyHeaders(HTTPHeaders headers) {
 		for entry in headers.entries() {
 			var (name, _) = entry;
-			string low = name.toLowerAscii();
+			string low = name.toLowerASCII();
 			if (low.startsWith("content-") || low == "digest" || low == "repr-digest" || low == "last-modified" || low == "trailer" || low == "expect") {
 				headers.remove(name);
 			}
@@ -214,7 +214,7 @@ public class HTTPFraming {
 		Vector<string> codings = Vector<string>();
 		for hv in hdrVals {
 			for tok in hv.split(",") {
-				string c = HTTPReader.trimBlanks(tok).toLowerAscii();
+				string c = HTTPReader.trimBlanks(tok).toLowerASCII();
 				if (c.isEmpty || c == "identity") {
 					continue;
 				}

@@ -149,7 +149,7 @@ public class IccProfile {
 		if (measured.problem == null) {
 			return measured.colorSpace;
 		}
-		string low = self.description.toLowerAscii();
+		string low = self.description.toLowerASCII();
 		if (low.contains("display p3")) {
 			return ColorSpace.DisplayP3;
 		}

@@ -13,7 +13,6 @@ import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
 import Library.GPU.MetalQueue;
 import Library.GPU.MetalRender;
 import Library.GPU.MetalResources;
@@ -32,7 +31,6 @@ enum MetalFunctionKind { Vertex, Pixel, Kernel }
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
 	MtlObject device;
-	MetalInvocationBridge bridge;
 	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
@@ -61,9 +59,8 @@ class MetalEncoder {
 	// What the last command buffer had.
 	GpuCounts counts = GpuCounts();
 
-	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
+	MetalEncoder(MtlObject device, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
 		self.device = device;
-		self.bridge = bridge;
 		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;

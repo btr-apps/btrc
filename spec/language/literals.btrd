@@ -17,6 +17,10 @@ type ConsoleOutput;
 @prelude(Library.Core.IFormattable.IFormattable)
 type IFormattable;
 
+/// Texts that are written into memory that is there already, supplied by the prelude.
+@prelude(Library.Core.Text.TextBuffer.TextBuffer)
+type TextBuffer;
+
 /// A place in a program, supplied by the prelude.
 @prelude(Library.Core.SourceLocation.SourceLocation)
 type SourceLocation;
@@ -89,7 +93,7 @@ string stringLiteral(String text, @count(text) Number length);
 
 /// The number of the line that this is on.
 @irreducible("@sourceLine")
-i64 sourceLine(@place Number line);
+i64 sourceLine(@place(line) Number line);
 
 /// Where this is in the program. As the default value of a parameter, it is where the function is called:
 ///
@@ -105,8 +109,8 @@ i64 sourceLine(@place Number line);
 /// }
 /// ```
 @reducible("@sourceLocation()")
-SourceLocation sourceLocation(@place String module) {
-	SourceLocation(module, @sourceLine)
+SourceLocation sourceLocation(@place(module) String module, @place(function) String function) {
+	SourceLocation(module, function, @sourceLine)
 }
 
 /// Prints text on a line of its own.
@@ -162,6 +166,19 @@ Statement forInMap<K : IEquatable, V>(@declares Variable<K> key, @declares Varia
 	}
 }
 
+/// The same for anything that gives pairs, such as a `Vector<(string, i64)>`.
+@reducible("for key, value in pairs body")
+Statement forInPairs<K, V>(@declares Variable<K> key, @declares Variable<V> value, IIterable<Tuple<K, V>> pairs,
+	Block body) {
+	{
+		var source = pairs;
+		for (i64 index = 0; index < source.length; index += 1) {
+			var (key, value) = source.get(index);
+			body
+		}
+	}
+}
+
 /// One piece of an f-string: literal text, or an expression in braces.
 @reducesTo(Expression)
 node FormatPart;
@@ -198,9 +215,39 @@ FormatPart formatObject(@context TextWriter writer, IFormattable value) {
 
 /// An interpolated string: `f"{count} clips, {total} plays"`. It is written into the memory of the new string, which
 /// has room for most texts from the start. Then the string is the one allocation.
-@reducible("f\"parts ...\"")
+@reducible("f\"parts ...\"") @overload
 string formatString(FormatPart parts, @count(parts) Number count) {
 	var writer = TextWriter(count * 16 + 16);
 	parts;
 	return writer.finish();
+}
+
+/// An interpolated string in a function that is given a `TextBuffer`: it is written into the buffer's memory. So a text
+/// that changes on every frame allocates nothing:
+///
+/// ```btrc
+/// import Library.Core.Text.TextBuffer;
+///
+/// class Label {
+/// 	TextBuffer buffer = TextBuffer();
+/// 	Function<string(TextBuffer)> text;
+/// 	public Label(@lazy Function<string(TextBuffer)> text) { self.text = text; }
+/// 	public void draw() { Console.print(self.buffer.write(self.text)); }
+/// }
+///
+/// class Counter { public i64 value = 1; public Counter() {} }
+///
+/// void main() {
+/// 	Counter clips = Counter();
+/// 	Label label = Label(f"{clips.value} clips");
+/// 	label.draw(); // => 1 clips
+/// 	clips.value = 2;
+/// 	label.draw(); // => 2 clips
+/// }
+/// ```
+@reducible("f\"parts ...\"")
+string formatInto(@context TextBuffer buffer, FormatPart parts, @count(parts) Number count) {
+	var writer = buffer.start(count * 16 + 16);
+	parts;
+	return buffer.finish(writer);
 }

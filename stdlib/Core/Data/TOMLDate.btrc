@@ -1,6 +1,6 @@
 //! TOMLDate: the dates and times of TOML.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.String;
@@ -92,7 +92,7 @@ public struct TOMLDate implements IFormattable {
 			if (TOMLDate.matches(text, at, ".0")) {
 				at += 1;
 				// Digits after the ninth are less than a nanosecond.
-				for (i64 unit = 100000000; at < text.length && Ascii.isDigit(text.byteAt(at)); unit /= 10) {
+				for (i64 unit = 100000000; at < text.length && ASCII.isDigit(text.byteAt(at)); unit /= 10) {
 					nanoseconds += i64(text.byteAt(at) - '0') * unit;
 					at += 1;
 				}
@@ -131,7 +131,7 @@ public struct TOMLDate implements IFormattable {
 		}
 		for (i64 index = 0; index < shape.length; index += 1) {
 			u8 byte = text.byteAt(at + index);
-			if (shape.byteAt(index) == '0' ? !Ascii.isDigit(byte) : byte != shape.byteAt(index)) {
+			if (shape.byteAt(index) == '0' ? !ASCII.isDigit(byte) : byte != shape.byteAt(index)) {
 				return false;
 			}
 		}
