@@ -200,6 +200,21 @@ public class FormatError extends Error {
 	}
 }
 
+/// Thrown when bytes that should become text are no UTF-8.
+public class EncodingError extends FormatError {
+	/// The byte where the first part starts that is no character.
+	public i64 index;
+
+	public EncodingError(i64 index) {
+		super("the bytes are no UTF-8");
+		self.index = index;
+	}
+
+	public override string message() {
+		return f"the bytes are no UTF-8 from byte {self.index} on";
+	}
+}
+
 /// Thrown where a list would grow or shrink while something has the address of its values: a `MemoryRange` that is open,
 /// or a method that changes one of them.
 public class RangeOpenError extends StateError {

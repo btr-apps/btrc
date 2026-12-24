@@ -1,7 +1,7 @@
 //! What differs between Apple systems and Linux in working on files.
 
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.RawAppleFcntl;
 import Library.System.RawFolder;
 import Library.System.RawPosix;

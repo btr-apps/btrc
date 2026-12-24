@@ -18,7 +18,7 @@ from collections.abc import Callable
 
 from . import layout
 from .inference import Core
-from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
+from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .symbol_table import CheckError, Word
@@ -123,7 +123,8 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound"))
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares) + ("result", "place") * (feature.kind == VALUE)
+            + ("enclosing",) * ("Variable" in feature.declares)
+            + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
                                                        for p in feature.parameters))))
@@ -243,7 +244,7 @@ class Target:
             if any(each.generics != generics for each in written) or len(generics) > 1:
                 raise LanguageError(f"{written[0].where}: helper '{helper}' takes at most one type parameter")
             feature = Feature(helper, VALUE, None, generics, [], [], None, written[0].where)
-            emits = self.templates(feature, written, ("n",) if generics else (None,))
+            emits = self.templates(feature, written, ("n",) if generics else (COMPILED,))
             for each in emits:
                 each.param = next(iter(generics), None)
             (self.type_helpers if generics else self.helpers)[helper] = emits

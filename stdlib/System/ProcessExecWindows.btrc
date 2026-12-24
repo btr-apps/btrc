@@ -1,6 +1,6 @@
 //! Windows current executable path lookup via `GetModuleFileNameW(NULL, ...)`.
 
-import Interop.Windows.WideString;
+import Library.Interop.Windows.WideString;
 import Library.System.Error;
 import Library.System.RawWinFs;
 

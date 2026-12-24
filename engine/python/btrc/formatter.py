@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import NAME, STRING, SYMBOL, LexError, Tokens, lex, location
+from .lexer import NAME, STRING, SYMBOL, LexError, Listed, Tokens, lex, location
 from .loader import LITERAL, ONE, Language
 from .parser import LEAF, MANY, ParseError, Parser
 
@@ -371,6 +371,24 @@ def format_source(source: str, loaded: Language) -> str:
             cur_multi = any(k in breaks for k in range(base + 1, min(end_pos, n)))
             if prev_multi or cur_multi:
                 blank_before.add(base)
+
+    if isinstance(tokens, Listed):  # each list is printed as the program has it
+        places, tokens = tokens.places, tokens.written
+        n = len(tokens.kinds) - 1
+        for rule in (gap_space, breaks, ind_after, ind_before):
+            moved = {places[index]: value for index, value in rule.items()}
+            rule.clear()
+            rule.update(moved)
+        blank_before, raw_gaps = {places[index] for index in blank_before}, {places[index] for index in raw_gaps}
+        for place in sorted({*range(n)} - {*places}):
+            if tokens.text(place) in (",", ")"):
+                gap_space[place] = ""
+                gap_space.update({place + 1: " "} if tokens.text(place) == "," else {})
+                continue
+            for rule in (gap_space, breaks, ind_before):  # what comes before a list's first item comes before the list
+                rule.update({place: rule.pop(place + 1)} if place + 1 in rule else {})
+            blank_before = {place if index == place + 1 else index for index in blank_before}
+            gap_space[place + 1] = ""
 
     # Render tokens + comments + normalized indentation.
     out: list[str] = []

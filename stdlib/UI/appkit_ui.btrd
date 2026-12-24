@@ -9,7 +9,6 @@
 convention appkit_ui;
 
 @syntax("__LP64__")
-syntax pp_true;
 
 @syntax("OBJC_RETURNS_RETAINED")
 syntax returns_retained;

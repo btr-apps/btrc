@@ -1,7 +1,7 @@
 //! Tilemap: chunked 16x16 2D tile storage over flat `MemoryRange<u32>`, user-defined 16-bit
 //! tile masks, animated tile frame resolution, zero-allocation camera frustum chunk culling,
 //! and swept AABB collision.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Tilemap;
 //!
 //! void main() {
@@ -475,116 +475,110 @@ public class Tilemap {
 		return false;
 	}
 
-	/// Sweeps `box` by `delta` against tiles matching user `solidMask` (and optional top-blocking `oneWayMask` when moving along `-Y`),
-	/// returning `(resolvedDelta, hitX, hitY)` with zero allocations (`@realtime`).
+	/// The nearest tile of `chunk` that carries a bit in `mask`, on the way from tile `first` to tile `last` of one axis, in
+	/// rows or columns `side0` to `side1`.
+	@realtime private static i64? firstInChunk(TileChunk chunk, bool alongX, i64 first, i64 last, i64 side0, i64 side1, u32 mask) {
+		if (chunk.isEmpty) {
+			return null;
+		}
+		i64 size = i64(TILE_CHUNK_SIZE);
+		i64 base = i64(alongX ? chunk.chunkX : chunk.chunkY) * size;
+		i64 sideBase = i64(alongX ? chunk.chunkY : chunk.chunkX) * size;
+		i64 low = Math.max(side0, sideBase);
+		i64 high = Math.min(side1, sideBase + size - 1);
+		i64 step = first <= last ? 1 : -1;
+		i64 tile = Math.clamp(first, base, base + size - 1);
+		i64 end = Math.clamp(last, base, base + size - 1);
+		if ((first - tile) * step > 0 || (tile - last) * step > 0) {
+			return null;
+		}
+		while ((end - tile) * step >= 0) {
+			i32 along = i32(tile - base);
+			for (i64 side = low; side <= high; side += 1) {
+				i32 across = i32(side - sideBase);
+				if (((alongX ? chunk.flagsAt(along, across) : chunk.flagsAt(across, along)) & mask) != 0) {
+					return tile;
+				}
+			}
+			tile += step;
+		}
+		return null;
+	}
+
+	/// The nearest tile that carries a bit in `mask`, on the way from tile `first` to tile `last` of one axis, in rows or
+	/// columns `side0` to `side1`. This looks only at chunks that exist, however long the way is.
+	@realtime private i64? firstTile(bool alongX, i64 first, i64 last, i64 side0, i64 side1, u32 mask) {
+		i64 step = first <= last ? 1 : -1;
+		i64 chunk = i64(floorDiv16(i32(first)));
+		i64 end = i64(floorDiv16(i32(last)));
+		i64 sideChunk0 = i64(floorDiv16(i32(side0)));
+		i64 sideChunk1 = i64(floorDiv16(i32(side1)));
+		i64? nearest = null;
+		if (((end - chunk) * step + 1) * (sideChunk1 - sideChunk0 + 1) > self.chunkList.length) {
+			for resident in self.chunkList {
+				i64? found = Tilemap.firstInChunk(resident, alongX, first, last, side0, side1, mask);
+				if (found != null && (nearest == null || (nearest - found) * step > 0)) {
+					nearest = found;
+				}
+			}
+			return nearest;
+		}
+		while (nearest == null && (end - chunk) * step >= 0) {
+			for (i64 side = sideChunk0; side <= sideChunk1; side += 1) {
+				TileChunk? resident = alongX ? self.findChunk(i32(chunk), i32(side)) : self.findChunk(i32(side), i32(chunk));
+				i64? found = resident == null ? null : Tilemap.firstInChunk(resident, alongX, first, last, side0, side1, mask);
+				if (found != null && (nearest == null || (nearest - found) * step > 0)) {
+					nearest = found;
+				}
+			}
+			chunk += step;
+		}
+		return nearest;
+	}
+
+	/// How far a box from `low` to `high` on one axis can move by `delta` before a tile with a bit in `mask` stops it, and
+	/// whether one does. The box is in rows or columns `side0` to `side1`. A tile that it is already in doesn't stop it.
+	@realtime private (f32, bool) sweepAxis(bool alongX, f32 low, f32 high, f32 delta, i64 side0, i64 side1, f32 skin, u32 mask) {
+		if (mask == 0 || delta == 0.0 || self.chunkList.isEmpty || !Math.isFinite(f64(low + delta)) || !Math.isFinite(f64(high + delta))) {
+			return (delta, false);
+		}
+		f32 size = alongX ? self.tileW : self.tileH;
+		if (delta > 0.0) {
+			i64 first = clampFloorI32AsI64(f64(high - skin) / f64(size));
+			i64 last = clampFloorI32AsI64(f64(high + delta - skin) / f64(size));
+			while (first <= last && f32(first) * size + skin < high) {
+				first += 1;
+			}
+			i64? tile = first > last ? null : self.firstTile(alongX, first, last, side0, side1, mask);
+			f32 room = tile == null ? delta : f32(tile) * size - high;
+			return room < delta ? (Math.max(room, f32(0.0)), true) : (delta, false);
+		}
+		i64 first = clampFloorI32AsI64(f64(low + skin) / f64(size));
+		i64 last = clampFloorI32AsI64(f64(low + delta) / f64(size));
+		while (first >= last && f32(first) * size + size - skin > low) {
+			first -= 1;
+		}
+		i64? tile = first < last ? null : self.firstTile(alongX, first, last, side0, side1, mask);
+		f32 room = tile == null ? delta : f32(tile) * size + size - low;
+		return room > delta ? (Math.min(room, f32(0.0)), true) : (delta, false);
+	}
+
+	/// Moves `box` by `delta`, first along x and then along y, until tiles with a bit in `solidMask` stop it. Tiles with a bit
+	/// in `oneWayMask` stop it too, but only on its way to lower y. Returns the move that is left, and for each axis whether a
+	/// tile stopped the box there. A move of any length ends at the first such tile.
 	@realtime public (f32x2, bool, bool) sweepAabb(Aabb2D box, f32x2 delta, u32 solidMask = TILE_MASK_SOLID, u32 oneWayMask = 0) {
 		if (!isFiniteVec2(delta)) {
 			return (f32x2(0.0, 0.0), false, false);
 		}
-		f32 minX = box.min.x;
-		f32 maxX = box.max.x;
-		f32 minY = box.min.y;
-		f32 maxY = box.max.y;
-		f32 skinX = scaledSkin(maxX - minX, self.tileW);
-		f32 skinY = scaledSkin(maxY - minY, self.tileH);
-		f32 dx = delta.x;
-		f32 dy = delta.y;
-		bool hitX = false;
-		bool hitY = false;
-		// Axis 1: resolve horizontal X sweep.
-		if (solidMask != 0 && dx != 0.0 && Math.isFinite(f64(minX + dx)) && Math.isFinite(f64(maxX + dx))) {
-			f32 candMinX = minX + dx;
-			f32 candMaxX = maxX + dx;
-			i64 ty0 = clampFloorI32AsI64(f64(minY + skinY) / f64(self.tileH));
-			i64 ty1 = clampFloorI32AsI64(f64(maxY - skinY) / f64(self.tileH));
-			if (ty1 < ty0) {
-				ty1 = ty0;
-			}
-			i64 tx0 = clampFloorI32AsI64(f64(Math.min(minX, candMinX)) / f64(self.tileW));
-			i64 tx1 = clampFloorI32AsI64(f64(Math.max(maxX, candMaxX) - skinX) / f64(self.tileW));
-			if (tx1 < tx0) {
-				tx1 = tx0;
-			}
-			i64 spanX = tx1 - tx0 + 1;
-			i64 spanY = ty1 - ty0 + 1;
-			if (spanX > 0 && spanY > 0 && spanX <= 4096 && spanY <= 4096) {
-				for (i64 iy = 0; iy < spanY; iy += 1) {
-					i32 ty = i32(ty0 + iy);
-					for (i64 ix = 0; ix < spanX; ix += 1) {
-						i32 tx = i32(tx0 + ix);
-						if ((self.tileFlagsAt(tx, ty) & solidMask) != 0) {
-							f32 tileLeft = f32(tx) * self.tileW;
-							f32 tileRight = tileLeft + self.tileW;
-							if (dx > 0.0 && maxX <= tileLeft + skinX && candMaxX > tileLeft) {
-								f32 allowed = tileLeft - maxX;
-								if (allowed < dx) {
-									dx = Math.max(allowed, f32(0.0));
-									candMaxX = maxX + dx;
-									hitX = true;
-								}
-							} else if (dx < 0.0 && minX >= tileRight - skinX && candMinX < tileRight) {
-								f32 allowed = tileRight - minX;
-								if (allowed > dx) {
-									dx = Math.min(allowed, f32(0.0));
-									candMinX = minX + dx;
-									hitX = true;
-								}
-							}
-						}
-					}
-				}
-			}
-			minX += dx;
-			maxX += dx;
-		}
-		// Axis 2: resolve vertical Y sweep from resolved X.
-		if ((solidMask != 0 || oneWayMask != 0) && dy != 0.0 && Math.isFinite(f64(minY + dy)) && Math.isFinite(f64(maxY + dy))) {
-			f32 candMinY = minY + dy;
-			f32 candMaxY = maxY + dy;
-			i64 tx0 = clampFloorI32AsI64(f64(minX + skinX) / f64(self.tileW));
-			i64 tx1 = clampFloorI32AsI64(f64(maxX - skinX) / f64(self.tileW));
-			if (tx1 < tx0) {
-				tx1 = tx0;
-			}
-			i64 ty0 = clampFloorI32AsI64(f64(Math.min(minY, candMinY)) / f64(self.tileH));
-			i64 ty1 = clampFloorI32AsI64(f64(Math.max(maxY, candMaxY) - skinY) / f64(self.tileH));
-			if (ty1 < ty0) {
-				ty1 = ty0;
-			}
-			i64 spanX = tx1 - tx0 + 1;
-			i64 spanY = ty1 - ty0 + 1;
-			if (spanX > 0 && spanY > 0 && spanX <= 4096 && spanY <= 4096) {
-				for (i64 iy = 0; iy < spanY; iy += 1) {
-					i32 ty = i32(ty0 + iy);
-					for (i64 ix = 0; ix < spanX; ix += 1) {
-						i32 tx = i32(tx0 + ix);
-						u32 fl = self.tileFlagsAt(tx, ty);
-						bool isSolid = solidMask != 0 && (fl & solidMask) != 0;
-						bool isOneWay = oneWayMask != 0 && (fl & oneWayMask) != 0;
-						if (!isSolid && !isOneWay) {
-							continue;
-						}
-						f32 tileBot = f32(ty) * self.tileH;
-						f32 tileTop = tileBot + self.tileH;
-						if (dy > 0.0 && isSolid && maxY <= tileBot + skinY && candMaxY > tileBot) {
-							f32 allowed = tileBot - maxY;
-							if (allowed < dy) {
-								dy = Math.max(allowed, f32(0.0));
-								candMaxY = maxY + dy;
-								hitY = true;
-							}
-						} else if (dy < 0.0 && minY >= tileTop - skinY && candMinY < tileTop) {
-							f32 allowed = tileTop - minY;
-							if (allowed > dy) {
-								dy = Math.min(allowed, f32(0.0));
-								candMinY = minY + dy;
-								hitY = true;
-							}
-						}
-					}
-				}
-			}
-		}
+		f32 skinX = scaledSkin(box.max.x - box.min.x, self.tileW);
+		f32 skinY = scaledSkin(box.max.y - box.min.y, self.tileH);
+		i64 row0 = clampFloorI32AsI64(f64(box.min.y + skinY) / f64(self.tileH));
+		i64 row1 = Math.max(row0, clampFloorI32AsI64(f64(box.max.y - skinY) / f64(self.tileH)));
+		var (dx, hitX) = self.sweepAxis(true, box.min.x, box.max.x, delta.x, row0, row1, skinX, solidMask);
+		i64 column0 = clampFloorI32AsI64(f64(box.min.x + dx + skinX) / f64(self.tileW));
+		i64 column1 = Math.max(column0, clampFloorI32AsI64(f64(box.max.x + dx - skinX) / f64(self.tileW)));
+		u32 stops = delta.y > 0.0 ? solidMask : solidMask | oneWayMask;
+		var (dy, hitY) = self.sweepAxis(false, box.min.y, box.max.y, delta.y, column0, column1, skinY, stops);
 		return (f32x2(dx, dy), hitX, hitY);
 	}
 }

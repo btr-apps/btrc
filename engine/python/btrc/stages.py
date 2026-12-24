@@ -31,7 +31,8 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, loader, ownership, reader, releases
+from . import (bind_lazy, captures, effect_graph, gen_btrd, interface as decls, jobs, loader, ownership, reader,
+               releases)
 from .build import ENGINE
 from .constant_rules import Constants
 from .fields import imported, mark
@@ -343,7 +344,7 @@ class Stages(Constants, Run):
         # What is stored in the program before it runs: static fields, and a constant array. Another
         # constant array that it reads is stored too, so only the others are asked about.
         stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
-        asked = [("const init", table["names"][info["module"]], word) for word, info in variables.items()
+        asked = [(*self.on, "const init", table["names"][info["module"]], word) for word, info in variables.items()
                  if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
         found = yield asked
         variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
@@ -452,7 +453,8 @@ class Stages(Constants, Run):
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.
             first, table = declaration["first"], declaration["tokens"]
-            for token, code, message in each["diagnostics"] if each else []:
+            for token, code, message in each["diagnostics"] + (
+                    yield from captures.report(self, path, declaration, each)) if each else []:
                 if code:  # an error without a code is reported by the declaration it is about
                     item = [first + (table[token] if table else token), code, message]
                     if item not in errors:

@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import build, conventions, loader, templates  # noqa: E402
+from btrc import bind_c, bind_pp, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -53,7 +53,7 @@ class Interop(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
 
     def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
-                target: str = "") -> build.Result:
+                target: str = "", check_only: bool = False) -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         (package / "package.btrd").write_text(
@@ -62,7 +62,7 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target)
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target, check_only=check_only)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
                target: str = "", **environment: str) -> str:
@@ -142,6 +142,15 @@ STRESS = (  # three threads make and drop callbacks, while three others call the
     "    for (int i = 0; i < 3; i++) pthread_create(&makers[i], NULL, make_all, NULL);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(makers[i], NULL);\n    atomic_store(&stop, 1);\n"
     "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
+COLLECT = (  # four threads call one callback until the program ends them
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <unistd.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\nstatic tick_fn call_fn;\nstatic void *call_ctx;\nstatic atomic_int stop;\nstatic pthread_t callers[4];\n"
+    "static void *call_all(void *arg) {\n    (void)arg;\n    while (!atomic_load(&stop)) { call_fn(call_ctx, 3); usleep(1); }\n"
+    "    return NULL;\n}\n"
+    "static inline void keep(tick_fn fn, void *ctx) {\n    call_fn = fn;\n    call_ctx = ctx;\n"
+    "    for (int i = 0; i < 4; i++) pthread_create(&callers[i], NULL, call_all, NULL);\n}\n"
+    "static inline void end_calls(void) {\n    atomic_store(&stop, 1);\n"
+    "    for (int i = 0; i < 4; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
 class LateCallbacks(Interop):
@@ -194,6 +203,19 @@ class LateCallbacks(Interop):
                 "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
                 "\t} finally {\n\t\tfirst.close();\n\t}\n"
                 '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
+            # Each call lets go of a second reference to `pair`, which may be in a cycle, while main looks for cycles. The
+            # ring gives main enough to look at, and the pause lets calls begin while it does.
+            self.prints(
+                ["true"], 'symbols = ["end_calls"]\n' + TICK + self.CALL, COLLECT,
+                "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
+                "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
+                "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
+                "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
+                "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 freed = 0;\n"
+                "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
+                "\t\t\tif (n % 8 == 0) {\n\t\t\t\tPair lost = Pair();\n\t\t\t\tlost.other = lost;\n\t\t\t}\n"
+                "\t\t\tfreed += Runtime.collectCycles();\n\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
+                "\t}\n\tConsole.print(freed + Runtime.collectCycles() == 125);\n}\n")
 
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
@@ -274,6 +296,122 @@ class CallsWithCallbacks(Interop):
             'calls = [{ symbol = "say", fn = "seen", ctx = "name" }]\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"
             "static inline void say(seen_fn seen, const char *name) { seen(NULL, puts(name)); }\n")
+
+
+LISTENED = (
+    "#include <stddef.h>\n#include <stdint.h>\n#define OBJECT_VERSION 3\nstruct names { const char *first; };\n"
+    "struct object_events {\n    uint32_t version;\n    void (*added)(void *data, uint32_t id, const struct names *names);\n"
+    "    void (*removed)(void *data, uint32_t id);\n    int32_t (*count)(void *data), size;\n    const struct names *names;\n};\n"
+    '#define OBJECT_NAME "object"\n#define OBJECT_LOWEST (-1)\nextern const int32_t object_size;\n'
+    "struct other_events {\n    void (*tiny)(void *data, int8_t at);\n    void (*many)(void *data, ...);\n"
+    "    void (*both[2])(void *data);\n    void (**far)(void *data);\n};\n"
+    "static inline void other_watch(const struct other_events *events, void *data) { (void)events; (void)data; }\n"
+    "typedef struct { const struct object_events *events; void *data; } hook;\nstatic hook hooks[2];\n"
+    "static inline int32_t object_listen(int32_t at, const void *events, void *data) {\n"
+    "    hooks[at] = (hook){ events, data };\n    return (int32_t)hooks[at].events->version;\n}\n"
+    "static inline void object_watch(int32_t at, const struct object_events *events, void *data) {\n"
+    "    object_listen(at, events, data);\n}\n"
+    "static inline void object_change(struct object_events *events, void *data) { (void)events; (void)data; }\n"
+    "static inline void object_send(uint32_t id) {\n    static const struct names names = { \"first\" };\n"
+    "    for (int i = 0; i < 2; i++) {\n        const struct object_events *each = hooks[i].events;\n"
+    "        if (each && each->added) each->added(hooks[i].data, id, &names);\n"
+    "        if (each && each->removed) each->removed(hooks[i].data, id + 1);\n    }\n}\n")
+
+
+class CallbacksInRecords(Interop):
+    """A C function that takes a record of functions, and one context for them."""
+
+    BOTH = (
+        'symbols = ["object_send"]\n[[native.bindings.records]]\nname = "Names"\nc-type = "struct names"\n'
+        "view = true\nalloc = false\n"
+        '[[native.bindings.callbacks]]\nname = "Added"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
+        '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
+        '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
+        'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
+        'values = { version = "OBJECT_VERSION", size = 8, removed = "null", count = "null" }\n'
+        '[[native.bindings.callbacks]]\nname = "Removed"\nc-result = "void"\nparams = [\n'
+        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" }]\n'
+        '[[native.bindings.callbacks.calls]]\nsymbol = "object_watch"\nctx = "data"\nfn = "events.removed"\n'
+        'values = { added = "null", count = "null" }\n')
+
+    def test_each_listener_gets_its_own_callback(self):
+        program = (
+            "class Seen {\n\tpublic i64 added = 0;\n\tpublic i64 removed = 0;\n}\n\n"
+            "void listenOnce(Seen seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
+            "\t\tseen.added += names.isNull() ? -1 : i64(id);\n\t});\n\ttry {\n"
+            "\t\tConsole.print(listenForAdded(added, 0));\n"
+            "\t\tRemoved removed = Removed((u32 id) => {\n\t\t\tseen.removed += i64(id);\n\t\t});\n"
+            "\t\ttry {\n\t\t\tobject_watch(removed, 1);\n\t\t\tobject_send(1);\n"
+            "\t\t} finally {\n\t\t\tremoved.close();\n\t\t}\n\t} finally {\n\t\tadded.close();\n\t}\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tlistenOnce(seen);\n\tobject_send(5);\n"
+            '\tConsole.print(f"{seen.added} {seen.removed}");\n}\n')
+        self.prints(["3", "1 2"], self.BOTH, LISTENED, program)
+
+    def test_a_field_that_does_not_fit_is_refused(self):
+        for old, new, message in (
+                ("events.added", "events.moved", "'struct object_events' has no field 'moved'"),
+                ("events.added", "events.version", "'version' of 'struct object_events' is no function"),
+                ("events.added", "events.removed", "'removed' of 'struct object_events' takes (void *, unsigned), not "
+                                                   "(void *, unsigned, const struct names *)"),
+                ("events.removed", "events.count", "'count' of 'struct object_events' gives int, not void"),
+                ("size = 8", "length = 8", "'struct object_events' has no field 'length'"),
+                ("size = 8", 'size = "OBJECT_SIZE"', "'OBJECT_SIZE' is no whole number that"),
+                ("size = 8", 'size = "OBJECT_NAME"', "'OBJECT_NAME' is no whole number that"),
+                ("size = 8", 'size = "object_size"', "'object_size' is no whole number that"),
+                ("size = 8", "size = 5000000000", "5000000000 doesn't fit in 'size' of 'struct object_events'"),
+                ('"OBJECT_VERSION"', '"OBJECT_LOWEST"', "OBJECT_LOWEST doesn't fit in 'version'"),
+                ("size = 8", "names = 8", "'names' of 'struct object_events' is no number"),
+                ('removed = "null", count = "null"', 'removed = 8', "'values' has to say removed = \"null\", count = \"null\""),
+                ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
+                ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
+                ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
+                (', c-type = "unsigned int"', "", "takes (void *, unsigned, const struct names *), not (void *, "),
+                ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
+                ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
+                ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
+            with self.subTest(new=new):
+                self.assertIn(old, self.BOTH)
+                self.refuses(message, self.BOTH.replace(old, new), LISTENED)
+
+    def test_a_function_that_c_would_not_accept_is_refused(self):
+        """Two types that btrc has one name for, such as `char` and `signed char`, are two types in C."""
+        manifest = (
+            '[[native.bindings.callbacks]]\nname = "Tiny"\nc-result = "void"\nparams = [\n'
+            '    { name = "data", c-type = "void *", role = "context" }, { name = "at", c-type = "signed char" }]\n'
+            '[[native.bindings.callbacks.calls]]\nsymbol = "other_watch"\nctx = "data"\nfn = "events.tiny"\n'
+            'values = { many = "null", both = "null" }\n')
+        self.assertEqual([], self.package(manifest, LISTENED, "void main() {\n}\n").diagnostics)
+        for old, new, message in (
+                ("signed char", "char", "takes (void *, signed char), not (void *, char)"),
+                ("events.tiny", "events.many", "'many' of 'struct other_events' takes any number of arguments"),
+                ("events.tiny", "events.both", "'both' of 'struct other_events' is no function"),
+                ("events.tiny", "events.far", "'far' of 'struct other_events' is no function")):
+            with self.subTest(new=new):
+                self.refuses(message, manifest.replace(old, new), LISTENED)
+
+    def test_a_listener_of_pipewire(self):
+        if (pipewire := next(iter(sorted(Path("/nix/store").glob("*-pipewire-*-dev/include"))), None)) is None:
+            self.skipTest("no PipeWire headers in the Nix store")
+        self.prints(
+            ["7 3 true"], f'include-dirs = ["{pipewire}/pipewire-0.3", "{pipewire}/spa-0.2"]\n'
+            '[[native.bindings.callbacks]]\nname = "Global"\nc-result = "void"\nparams = [\n'
+            '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "uint32_t" },\n'
+            '    { name = "permissions", c-type = "uint32_t" },\n'
+            '    { name = "type", c-type = "const char *", role = "view", view = "ForeignReadView" },\n'
+            '    { name = "version", c-type = "uint32_t" },\n'
+            '    { name = "props", c-type = "const struct spa_dict *", role = "view", view = "ForeignReadView" }]\n'
+            '[[native.bindings.callbacks.calls]]\nname = "listen"\nsymbol = "announce"\nctx = "data"\n'
+            'fn = "events.global"\nfn-c-type = "struct pw_registry_events"\n'
+            'values = { version = "PW_VERSION_REGISTRY_EVENTS", global_remove = "null" }\n',
+            "#include <pipewire/pipewire.h>\nstatic inline void announce(const void *events, void *data) {\n"
+            "    const struct pw_registry_events *each = events;\n"
+            "    if (!each->global_remove) each->global(data, 7, 0, PW_TYPE_INTERFACE_Node, 3, NULL);\n}\n",
+            "class Seen {\n\tpublic i64 id = 0;\n\tpublic i64 version = 0;\n\tpublic bool bare = false;\n}\n\n"
+            "void main() {\n\tSeen seen = Seen();\n\tGlobal all = Global((u32 id, u32 permissions, ForeignReadView type, "
+            "u32 version, ForeignReadView props) => {\n\t\tseen.id = i64(id);\n\t\tseen.version = i64(version);\n"
+            "\t\tseen.bare = props.isNull();\n\t});\n\ttry {\n\t\tlisten(all);\n"
+            '\t\tConsole.print(f"{seen.id} {seen.version} {seen.bare}");\n\t} finally {\n\t\tall.close();\n\t}\n}\n')
 
 
 SAMPLES = (
@@ -541,14 +679,44 @@ class WhatTheCompilerSees(Interop):
             "void main() {\n\ti32 first = i32(FIRST());\n\ti32 last = i32(LAST());\n\ti32 failed = i32(FAILED());\n"
             '\tConsole.print(f"{first} {last} {failed} {same(first, last, failed)}");\n}\n')
 
-    # Today both branches are read and the last one counts: `count` is an i8 in btrc and an int64_t in C.
-    @unittest.expectedFailure
     def test_the_branch_of_a_condition_is_the_one_the_compiler_takes(self):
         self.prints(
             ["300"], 'symbols = ["next"]\n',
             "#include <stdint.h>\n#if !defined(NARROW)\ntypedef int64_t count;\n#else\ntypedef int8_t count;\n#endif\n"
             "static inline count next(count from) { return from + 1; }\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
+    def test_a_vector_is_no_scalar(self):
+        """A type with an attribute that makes it a vector says `float` and holds several."""
+        for made in ("typedef float seen __attribute__((vector_size(16)));", "typedef __attribute__((__ext_vector_type__(3))) float seen;",
+                     "typedef float four __attribute__((__vector_size__(16)));\ntypedef four seen;",
+                     "typedef float __attribute__((ext_vector_type(2), aligned(4))) seen;"):
+            for use, why in (("float take(seen it);", "cannot classify parameter 'it' of 'take': its type 'seen' is not bindable"),
+                             ("seen take(void);", "cannot classify result of 'take' (type 'seen')"),
+                             ("void take(const seen *it, int count);", "cannot classify parameter 'it' of 'take'")):
+                with self.subTest(made=made, use=use):
+                    self.refuses(why, 'symbols = ["take"]\n', f"{made}\n{use}\n")
+        self.refuses("cannot classify parameter 'it' of 'take': its type 'vector_size float' is not bindable", 'symbols = ["take"]\n',
+                     "float take(float it __attribute__((vector_size(16))));\n")
+
+    def test_a_function_that_has_the_name_of_a_macro(self):
+        """GLib writes the name of g_free in parentheses where it declares it, since a macro has it as well."""
+        self.prints(
+            ["300"], 'symbols = ["next"]\n',
+            "#include <stdint.h>\nstatic inline int64_t (next)(int64_t from) { return from + 1; }\n"
+            "#define next(from) (next)((from) + 0)\n",
+            'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
+    def test_an_enum_that_has_a_type_and_no_name(self):
+        """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
+        reader = bind_c.CReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
+        reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
+                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
+                         "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")
+        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5",
+                          "kOutput": "1635086197", "kNext": "1635086198", "kPlain": "1684434036"},
+                         {name: each.value for name, each in reader.unit.consts.items()})
+        self.assertEqual("choice_set", reader.unit.types["Named"].kind)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
     def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
@@ -557,15 +725,83 @@ class WhatTheCompilerSees(Interop):
             'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
             'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
+    def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
+        """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
+        other = self.folder / "other"
+        (self.folder / "gnu").mkdir()
+        (self.folder / "gnu" / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
+        program = "void main() {\n\tConsole.print(one());\n}\n"
+        for target in ("", "macos" if sys.platform == "darwin" else "linux"):
+            for instead, says in (("", "another processor"), ("-D__aarch64__", "__aarch64__"), ("-D__x86_64__", "__x86_64__")):
+                other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ {instead} -I{self.folder} "$@"\n')
+                other.chmod(0o755)
+                with self.subTest(target=target, instead=instead), mock.patch.dict(os.environ, BTRC_CC=str(other)):
+                    said = "\n".join(self.package('symbols = ["one"]\n', ONE, program, target=target).diagnostics)
+                    read = re.search(r"the headers were read for (\w+), and this compiler makes code for ([\w ]+)", said)
+                    if read:
+                        self.assertEqual(says, read[2])
+                        self.assertNotEqual(*read.groups())
+                    else:  # the one that they were read for, in which this compiler still fails at its own headers
+                        self.assertTrue(instead)
+
+    def test_the_headers_of_another_system(self):
+        """Without the target's own SDK a program can be checked with the headers that are there, and isn't built."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#ifndef __linux__\n#error only for Linux\n#endif\n#define KIND 7\n")
+        (sdk / "kind.h").write_text("#include <features.h>\nint kind_of(int);\n")
+        entry = 'symbols = []\n[[native.bindings]]\nmodule = "App.Kinds"\nconventions = "posix"\nsdk-header = ["{}"]\nsymbols = ["{}"]\n'
+        program = "import App.Kinds;\n\nvoid main() {\n\tConsole.print(kind_of(1));\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            for target in ("macos", "ios", "ipados", "windows", "android", "web"):
+                with self.subTest(target=target):
+                    about = f"(SDKROOT needs the SDK of {target}, and {sdk.parent} has the headers of linux)"
+                    made = self.package(entry.format("kind.h", "kind_of"), "", program, target=target)
+                    if made.executable or made.diagnostics:
+                        self.assertIn("only the headers of linux were there to read: SDKROOT needs the SDK of the target",
+                                      "\n".join(made.diagnostics))
+                    else:  # this computer has no compiler for the target, and another gets the C
+                        self.assertTrue(any("#error \"only the headers of linux" in Path(each).read_text() for each in made.outputs))
+                    self.assertEqual([], self.package(entry.format("kind.h", "kind_of"), "", program, target=target,
+                                                      check_only=True).diagnostics)
+                    for header, symbol, why in (("only_there.h", "one", "cannot locate sdk-header 'only_there.h'"),
+                                                ("kind.h", "kinds", "symbol 'kinds' not found in declared headers/sources")):
+                        said = self.package(entry.format(header, symbol), "", "import App.Kinds;\n\nvoid main() {}\n", target=target)
+                        self.assertIn(f"App.Kinds: {why} {about}", "\n".join(said.diagnostics))
+
+    def test_a_local_header_needs_no_sdk(self):
+        """It's read with the macros of the target, also if the headers of another system are there."""
+        sdk = self.folder / "sdk" / "include"
+        sdk.mkdir(parents=True)
+        (sdk / "features.h").write_text("#define KIND 7\n")
+        header = "#include <stddef.h>\n#ifdef _WIN32\nstatic inline size_t two(void) { return 2; }\n#endif\n"
+        program = "void main() {\n\ti64 count = two();\n\tConsole.print(count);\n}\n"
+        with mock.patch.dict(os.environ, SDKROOT=str(sdk.parent)):
+            made = self.package('symbols = ["two"]\n', header, program, target="windows")
+        self.assertEqual([], made.diagnostics)
+        self.assertFalse(any("only the headers of" in Path(each).read_text() for each in made.outputs))
+
+    def test_typedefs_that_name_each_other(self):
+        """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""
+        self.prints(["5"], 'symbols = ["half"]\n', (
+            "typedef int whole;\ntypedef whole number;\ntypedef number whole;\ntypedef whole whole;\n"
+            "static inline whole half(number of) { return of / 2; }\n"), "void main() {\n\tConsole.print(half(10));\n}\n")
+        for circle in ("typedef one two;\ntypedef two one;\n", "typedef one one;\n", "typedef one *two;\ntypedef two one;\n",
+                       "typedef one two;\ntypedef two three;\ntypedef three four[2];\ntypedef four one;\ntypedef four one;\n",
+                       "typedef int one;\ntypedef one *two;\ntypedef two one;\n"):
+            for taken in ("one", "one *"):
+                with self.subTest(circle=circle, taken=taken):
+                    self.refuses("cannot classify parameter 'from' of 'take'", 'symbols = ["take"]\n',
+                                 f"{circle}int take({taken}from);\n".replace("onefrom", "one from"))
+
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
         posix = conventions.load_conventions(language)["posix"]
         for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
             flags = templates.load(language, name).flags_for("")
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
-            defined = posix.compiled_with(flags)
-            self.assertEqual((flag, not flag), tuple(
-                "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
+            macros = bind_pp.Source(posix.compiled_for(language.targets, name, flags), "").macros
+            self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
 
 
 class LeftOut(Interop):
@@ -602,7 +838,7 @@ class LeftOut(Interop):
         for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
             with self.subTest(symbol=symbol, name=name):
                 self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
-        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal = "#ifndef _In_\n#define _In_\n#define _In_opt_\n#endif\nstatic inline int read(_In_ int *a) { return *a; }\n"
         sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
         rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
         for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
@@ -649,29 +885,30 @@ class Constants(Interop):
         shown = " ".join(f"{{{name}()}}" for name in names)
         self.prints([" ".join(map(str, [*worth.values()] * 2))], f"symbols = {json.dumps(names)}\n", header,
                     f'void main() {{\n\tConsole.print(f"{shown}");\n}}\n')
-        known = Bindings().read("c", header).consts
+        known = Bindings().read("c", header.replace("#include <stdint.h>\n", "")).consts
         self.assertEqual([*map(str, worth.values())] * 2, [known[name].value for name in names])
 
-    def test_an_operand_that_c_skips_gives_no_wrong_value(self):
-        # C never divides here. The reader does, so it gives no value and the symbol isn't found.
-        for text in ("0 && (1 / 0)", "1 || (1 / 0)", "1 ? 4 : (1 / 0)", "1 / 0", "1 % 0"):
-            self.assertEqual({}, Bindings().read("c", f"#define V ({text})\nenum choice {{ C = V }};\n").consts, text)
+    def test_an_operand_that_c_skips_has_no_say(self):
+        # C divides only in the last two, which have no value.
+        for text, value in (("0 && (1 / 0)", "0"), ("1 || (1 / 0)", "1"), ("1 ? 4 : (1 / 0)", "4"), ("1 / 0", None), ("1 % 0", None)):
+            known = Bindings().read("c", f"#define V ({text})\nenum choice {{ C = V }};\n").consts
+            self.assertEqual({name: value for name in ("V", "C") if value}, {name: each.value for name, each in known.items()}, text)
 
     def test_a_choice_that_depends_on_the_size_of_a_record(self):
         # The record has 16 bytes. The reader doesn't know that, so it takes the type of both branches and no value.
         header = (
-            "#include <stdint.h>\nstruct record { int64_t first; int64_t second; };\n"
+            "struct record { int64_t first; int64_t second; };\n"
             "#define LARGE (sizeof(struct record) > 8)\n#define MINUS (LARGE ? -5 : 6)\n"
             "#define WIDE (LARGE ? 5 : 6ULL)\n#define TOP (LARGE ? 0xFFFFFFFFFFFFFFFFULL : 6)\n"
             "#define SECOND (!LARGE ? 5 : 7)\n")
         self.prints(["1 -5 5 18446744073709551615 7"],
-                    'symbols = ["LARGE", "MINUS", "WIDE", "TOP", "SECOND"]\n', header,
+                    'symbols = ["LARGE", "MINUS", "WIDE", "TOP", "SECOND"]\n', "#include <stdint.h>\n" + header,
                     'void main() {\n\ti64 minus = MINUS();\n\tu64 wide = WIDE();\n\tu64 top = TOP();\n'
                     '\tConsole.print(f"{LARGE()} {minus} {wide} {top} {SECOND()}");\n}\n')
         unit = Bindings().read("c", header + (
             "enum choice { FIRST = MINUS, NEXT };\n#define AGAIN (MINUS + 1)\n"
             "struct holder { char bytes[SECOND]; };\nint take(char bytes[SECOND]);\n"))
-        self.assertEqual({}, unit.consts)
+        self.assertEqual([], [name for name, const in unit.consts.items() if const.header == "<memory>"])
         self.assertTrue(unit.tags["choice"].eval_failed)
         self.assertEqual({"LARGE", "MINUS", "WIDE", "TOP", "SECOND", "AGAIN"}, set(unit.sized))
         self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)

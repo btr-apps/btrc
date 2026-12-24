@@ -255,7 +255,7 @@ class Writer(Control):
                 self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
             if core.feature.scoped and self.scopes or ctor_box:
                 self.scopes = [*self.scopes, []]
-            text = template.fill(lambda slot: self.slot(core, slot)[0])
+            text = template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
             if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if throws:

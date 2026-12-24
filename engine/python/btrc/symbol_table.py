@@ -53,12 +53,13 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares.
-    `asked` is whether a proof has read `const_value`."""
+    `asked` is whether a proof has read `const_value`, and `source` the variable whose object a lambda takes in this one
+    without keeping it alive."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token",
-                 "weak", "by_ref", "static_ok", "asked")
+                 "weak", "by_ref", "static_ok", "asked", "source")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
-                 const_value: int | None = None, token: int = -1, static_ok: bool = True):
+                 const_value: int | None = None, token: int = -1, static_ok: bool = True, source: Local | None = None):
         self.text = text
         self.type = type
         self.borrowed = borrowed
@@ -68,7 +69,7 @@ class Local:
         self.const_value = const_value
         self.boxed = False
         self.token = token
-        self.weak = False
+        self.weak, self.source = source is not None, source
         self.by_ref = False
         self.static_ok = static_ok
         self.asked = False
@@ -537,3 +538,18 @@ def merge_generics(base: dict, function: dict, types: dict) -> dict:
             if gc_set and gc_set <= {t for t in types.values() if cur in t.categories}:
                 out[gk] = gc
     return out
+
+
+def shadows_callee(checker, callee: Word) -> bool:
+    """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
+    cat = checker.language.closure_category
+    if not cat:
+        return False
+    loc = next((s[(callee.text, callee.expansion.number)]
+                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
+    if loc is None:
+        return False
+    lt = checker.types[loc.type]
+    return cat in lt.categories or (lt.instance_of in checker.language.flattens
+                                    and any(cat in checker.types[a].categories
+                                            for a in lt.arguments.values() if isinstance(a, str)))

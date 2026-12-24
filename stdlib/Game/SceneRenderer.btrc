@@ -5,7 +5,7 @@
 //! entity's world matrix in the per-instance vertex buffer `SCENE_INSTANCE_SLOT`. `SceneRenderer.instanceLayout()`
 //! and `instanceAttributes(location)` describe that buffer to the pipeline. The position to return is
 //! `camera.viewProjection * (world * f32x4(local, 1.0))`.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.GPU.Device;
 //! import Library.GPU.Formats;
 //! import Library.GPU.FrameStream;
@@ -27,6 +27,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.Game.Camera;
 import Library.Game.Scene;
+import Library.System.Clock;
 
 /// Uniform slot that holds the `SceneCamera` for vertex and pixel shaders. Slot 0 is the entity's own resource.
 public const i32 SCENE_CAMERA_SLOT = 1;
@@ -115,7 +116,7 @@ class ViewBlock {
 	}
 }
 
-/// Compact 64-byte retained per-entity render entry cached across frames until `Scene.componentRevision` changes.
+/// Compact 64-byte retained per-entity render entry cached across frames until `Scene.renderRevision` changes.
 public struct RenderSlot {
 	u64 entRaw;
 	i64 rowIdx;
@@ -187,6 +188,9 @@ public struct DrawBatch {
 /// `SCENE_MAX_WAITING_VIEWS` can wait: building one more is an error.
 public class SceneRenderer {
 	private Vector<RenderSlot> slots;
+
+	/// Memory for the next sort of `slots`.
+	private Vector<RenderSlot> sorted = Vector<RenderSlot>();
 	private MemoryRange<f32x3> slotBoundsMin;
 	private MemoryRange<f32x3> slotBoundsMax;
 	private MemoryRange<u8> slotBounded;
@@ -209,7 +213,7 @@ public class SceneRenderer {
 	Camera3D? boundCamera = null;
 	GpuDevice? boundDevice = null;
 	GpuTexture? boundTarget = null;
-	u64 lastCompRev = 0;
+	u64 lastRenderRev = 0;
 	u64 lastVisRev = 0;
 	u64 lastXformRev = 0;
 	u64 lastCamRev = 0;
@@ -296,7 +300,7 @@ public class SceneRenderer {
 		self.boundCamera = null;
 		self.boundDevice = null;
 		self.boundTarget = null;
-		self.lastCompRev = 0;
+		self.lastRenderRev = 0;
 		self.lastVisRev = 0;
 		self.lastXformRev = 0;
 		self.lastCamRev = 0;
@@ -325,8 +329,40 @@ public class SceneRenderer {
 		return 0;
 	}
 
+	/// Sorts the slots by their keys, and leaves those with equal keys in the order of the scene. It merges sorted parts of 1, 2,
+	/// 4 slots and so on, from one of two vectors into the other. Both stay for the next time, so this allocates only when the
+	/// scene has grown.
 	private void sortSlots() {
-		self.slots.sortBy((a, b) => SceneRenderer.compareSlots(a, b));
+		i64 count = self.slots.length;
+		if (count < 2) {
+			return;
+		}
+		self.sorted.resize(count, self.slots[0]);
+		for (i64 part = 1; part < count; part *= 2) {
+			Vector<RenderSlot> from = self.slots;
+			Vector<RenderSlot> to = self.sorted;
+			for (i64 start = 0; start < count; start += part * 2) {
+				SceneRenderer.mergeParts(from, to, start, Math.min(start + part, count), Math.min(start + part * 2, count));
+			}
+			self.slots = to;
+			self.sorted = from;
+		}
+	}
+
+	/// Merges the sorted slots from `start` to `middle` and from there to `end` into the same places of `to`.
+	private static void mergeParts(Vector<RenderSlot> from, Vector<RenderSlot> to, i64 start, i64 middle, i64 end) {
+		bool inOrder = middle >= end || SceneRenderer.compareSlots(from[middle - 1], from[middle]) <= 0;
+		i64 left = start;
+		i64 right = middle;
+		for (i64 place = start; place < end; place += 1) {
+			if (left < middle && (inOrder || right >= end || SceneRenderer.compareSlots(from[left], from[right]) <= 0)) {
+				to[place] = from[left];
+				left += 1;
+			} else {
+				to[place] = from[right];
+				right += 1;
+			}
+		}
 	}
 
 	private void ensureSoaCapacity(i64 count) {
@@ -334,28 +370,35 @@ public class SceneRenderer {
 			return;
 		}
 		i64 cap = Math.max(count, Math.max(INITIAL_SOA_CAPACITY, self.slotBoundsMin.length * 2));
-		self.slotBoundsMin = MemoryRange.allocate<f32x3>(cap);
-		self.slotBoundsMax = MemoryRange.allocate<f32x3>(cap);
-		self.slotBounded = MemoryRange.allocate<u8>(cap);
-		self.slotHierarchyVis = MemoryRange.allocate<u8>(cap);
-		self.slotFrustumVis = MemoryRange.allocate<u8>(cap);
-		self.slotSeenXformRev = MemoryRange.allocate<u64>(cap);
+		// All of them exist before the first is put in place, so they always have the same length.
+		MemoryRange<f32x3> boundsMin = MemoryRange.allocate<f32x3>(cap);
+		MemoryRange<f32x3> boundsMax = MemoryRange.allocate<f32x3>(cap);
+		MemoryRange<u8> bounded = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u8> hierarchyVis = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u8> frustumVis = MemoryRange.allocate<u8>(cap);
+		MemoryRange<u64> seenXformRev = MemoryRange.allocate<u64>(cap);
+		self.slotBoundsMin = boundsMin;
+		self.slotBoundsMax = boundsMax;
+		self.slotBounded = bounded;
+		self.slotHierarchyVis = hierarchyVis;
+		self.slotFrustumVis = frustumVis;
+		self.slotSeenXformRev = seenXformRev;
 	}
 
 	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
 	public void syncSlots(Scene scene) {
 		Scene? prevScene = self.boundScene;
 		bool sceneChanged = prevScene !== scene;
-		bool compDirty = sceneChanged || self.lastCompRev != scene.componentRevision;
-		bool visDirty = compDirty || self.lastVisRev != scene.visibilityRevision;
-		bool xformDirty = compDirty || self.lastXformRev != scene.transformRevision;
-		if (!compDirty && !visDirty && !xformDirty) {
+		bool slotsDirty = sceneChanged || self.lastRenderRev != scene.renderRevision;
+		bool visDirty = slotsDirty || self.lastVisRev != scene.visibilityRevision;
+		bool xformDirty = slotsDirty || self.lastXformRev != scene.transformRevision;
+		if (!slotsDirty && !visDirty && !xformDirty) {
 			return;
 		}
 		self.cached = null;
 		self.instancesStale = true;
 		self.batches.clear();
-		if (compDirty) {
+		if (slotsDirty) {
 			self.slots.clear();
 			i64 total = scene.entityCount;
 			for (i64 row = 0; row < total; row += 1) {
@@ -374,7 +417,7 @@ public class SceneRenderer {
 				self.slotSeenXformRev[i] = 0;
 			}
 			self.boundScene = scene;
-			self.lastCompRev = scene.componentRevision;
+			self.lastRenderRev = scene.renderRevision;
 			self.slotRebuilds += 1;
 		}
 		if (visDirty) {
@@ -387,7 +430,7 @@ public class SceneRenderer {
 		if (xformDirty) {
 			for (i64 i = 0; i < self.slots.length; i += 1) {
 				u64 curRev = scene.refreshTransformAt(self.slots[i].rowIdx);
-				if (compDirty || self.slotSeenXformRev[i] != curRev) {
+				if (slotsDirty || self.slotSeenXformRev[i] != curRev) {
 					(f32x3, f32x3)? wb = scene.worldBoundsAt(self.slots[i].rowIdx);
 					if (wb != null) {
 						var (bMin, bMax) = wb;
@@ -512,11 +555,13 @@ public class SceneRenderer {
 
 	private void growMatrices(i64 count) {
 		i64 parts = Math.max((count + MATRICES_PER_PART - 1) / MATRICES_PER_PART, self.matrixParts.length * 2);
-		self.matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
-		self.matrixParts.clear();
+		MemoryRange<f32x4x4> matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
+		Vector<MemoryRange<u8>> matrixParts = Vector<MemoryRange<u8>>(parts);
 		for (i64 part = 0; part < parts; part += 1) {
-			self.matrixParts.push(self.matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
+			matrixParts.push(matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
 		}
+		self.matrices = matrices;
+		self.matrixParts = matrixParts;
 	}
 
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
@@ -615,7 +660,7 @@ public class SceneRenderer {
 		Scene? prevScene = self.boundScene;
 		Camera3D? prevCam = self.boundCamera;
 		GpuTexture? prevTarget = self.boundTarget;
-		bool sameScene = prevScene === scene && self.lastCompRev == scene.componentRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
+		bool sameScene = prevScene === scene && self.lastRenderRev == scene.renderRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
 		bool sameCam = prevCam === camera && self.lastCamRev == camera.revision;
 		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
 		if (cached != null && sameScene && sameCam && sameTarget) {
@@ -681,21 +726,33 @@ public class SceneRenderer {
 		return view.commands;
 	}
 
-	/// End-to-end display-paced frame render validating & building commands before acquiring from `stream`
-	/// so command-build errors never leak a recording `FrameSlot`.
+	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
+	/// null if every slot of the stream is still in flight. A frame that ends with an error or with null holds nothing:
+	/// the stream has its slot and the renderer the memory of the view.
 	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+		if (nowNs != null && nowNs < 0) {
+			throw InvalidArgumentError("SceneRenderer: the time of a frame must not be negative");
+		}
 		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearR, clearG, clearB, clearA);
-		FrameSlot? slot = stream.acquireNextFrame(device.queue.completedFence, nowNs);
+		i64 startNs = nowNs || Clock.monotonicNanos();
+		i64 completed = device.queue.completedFence;
+		i64 fence = 0;
+		// A slot can't be given back to the stream, so the commands are submitted before the frame takes one.
+		if (stream.retireAndCountInFlight(completed) < i64(stream.bufferCount)) {
+			try {
+				fence = device.queue.submit(cmd);
+			} catch (IError e) {
+				self.discard(cmd);
+				throw e;
+			}
+		}
+		FrameSlot? slot = stream.acquireNextFrame(completed, startNs);
 		if (slot == null) {
 			self.discard(cmd);
 			return null;
 		}
-		i64 fence = device.queue.submit(cmd);
 		stream.present(slot, fence, nowNs);
 		FrameTiming? timing = stream.latestTiming();
-		if (timing == null) {
-			return null;
-		}
-		return (timing, cmd);
+		return timing == null ? null : (timing, cmd);
 	}
 }

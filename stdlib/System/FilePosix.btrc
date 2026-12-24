@@ -1,9 +1,9 @@
-//! POSIX filesystem provider backing `Library.System.File` via `Interop.Posix`.
+//! POSIX filesystem provider backing `Library.System.File` via `Library.Interop.Posix`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Raw;
-import Interop.Posix.RawStat;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.FileSync;

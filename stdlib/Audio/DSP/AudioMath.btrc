@@ -1,7 +1,7 @@
 //! AudioMath: centralized `@dsp` audio math helpers including denormal/finite sample sanitization,
 //! consistent decibel/linear conversion (`-180 dB` floor), equal-power stereo panning, waveshaping
 //! primitives, one-pole time constants, and 2D/3D spatial attenuation.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.DSP.AudioMath;
 //!
 //! void main() {
