@@ -1,0 +1,109 @@
+//! ZipRecords: the fixed records of a ZIP archive, as section 4.3 of PKWARE's APPNOTE gives them.
+
+import Library.Core.Bytes.Bytes;
+
+const u32 ZIP_LOCAL_FILE = 0x04034B50;
+const u32 ZIP_DIRECTORY_ENTRY = 0x02014B50;
+const u32 ZIP_DIRECTORY_END = 0x06054B50;
+
+/// The version of the format that has Deflate, 2.0.
+const u16 ZIP_VERSION = 20;
+
+/// What an archive says of a file, in front of the file's data and again in its directory.
+struct ZipFileInfo {
+	public u16 flags = 0;
+	public u16 method = 0;
+	public u32 crc32 = 0;
+	public u32 compressedSize = 0;
+	public u32 uncompressedSize = 0;
+	public u16 nameLength = 0;
+	public u16 extraLength = 0;
+
+	static ZipFileInfo read(BinaryReader bytes) {
+		ZipFileInfo info = ZipFileInfo();
+		bytes.skip(2); // the version that a reader needs
+		info.flags = bytes.readU16LE();
+		info.method = bytes.readU16LE();
+		bytes.skip(4); // the time and the date of the file
+		info.crc32 = bytes.readU32LE();
+		info.compressedSize = bytes.readU32LE();
+		info.uncompressedSize = bytes.readU32LE();
+		info.nameLength = bytes.readU16LE();
+		info.extraLength = bytes.readU16LE();
+		return info;
+	}
+
+	void write(ByteBuffer out) {
+		out.writeU16LE(ZIP_VERSION);
+		out.writeU16LE(self.flags);
+		out.writeU16LE(self.method);
+		out.writeU32LE(0); // the time and the date of the file
+		out.writeU32LE(self.crc32);
+		out.writeU32LE(self.compressedSize);
+		out.writeU32LE(self.uncompressedSize);
+		out.writeU16LE(self.nameLength);
+		out.writeU16LE(self.extraLength);
+	}
+}
+
+/// A file in the directory of an archive. Its name comes next, then the extra bytes and the comment.
+struct ZipDirectoryEntry {
+	public ZipFileInfo file = ZipFileInfo();
+	public u16 commentLength = 0;
+	public u32 localFileOffset = 0;
+
+	static ZipDirectoryEntry read(BinaryReader bytes) {
+		ZipDirectoryEntry entry = ZipDirectoryEntry();
+		bytes.expectU32LE(ZIP_DIRECTORY_ENTRY, "this is no entry of a ZIP directory");
+		bytes.skip(2); // the version that wrote the file
+		entry.file = ZipFileInfo.read(bytes);
+		entry.commentLength = bytes.readU16LE();
+		bytes.skip(8); // the disk that the file starts on, and its attributes
+		entry.localFileOffset = bytes.readU32LE();
+		return entry;
+	}
+
+	void write(ByteBuffer out) {
+		out.writeU32LE(ZIP_DIRECTORY_ENTRY);
+		out.writeU16LE(ZIP_VERSION);
+		self.file.write(out);
+		out.writeU16LE(self.commentLength);
+		out.writeU64LE(0); // the disk that the file starts on, and its attributes
+		out.writeU32LE(self.localFileOffset);
+	}
+}
+
+/// The end of an archive, which says where the directory is. A comment comes next.
+struct ZipDirectoryEnd {
+	public u16 disk = 0;
+	public u16 directoryDisk = 0;
+	public u16 entriesOnDisk = 0;
+	public u16 entries = 0;
+	public u32 directorySize = 0;
+	public u32 directoryOffset = 0;
+	public u16 commentLength = 0;
+
+	static ZipDirectoryEnd read(BinaryReader bytes) {
+		ZipDirectoryEnd end = ZipDirectoryEnd();
+		bytes.expectU32LE(ZIP_DIRECTORY_END, "this is no end of a ZIP archive");
+		end.disk = bytes.readU16LE();
+		end.directoryDisk = bytes.readU16LE();
+		end.entriesOnDisk = bytes.readU16LE();
+		end.entries = bytes.readU16LE();
+		end.directorySize = bytes.readU32LE();
+		end.directoryOffset = bytes.readU32LE();
+		end.commentLength = bytes.readU16LE();
+		return end;
+	}
+
+	void write(ByteBuffer out) {
+		out.writeU32LE(ZIP_DIRECTORY_END);
+		out.writeU16LE(self.disk);
+		out.writeU16LE(self.directoryDisk);
+		out.writeU16LE(self.entriesOnDisk);
+		out.writeU16LE(self.entries);
+		out.writeU32LE(self.directorySize);
+		out.writeU32LE(self.directoryOffset);
+		out.writeU16LE(self.commentLength);
+	}
+}

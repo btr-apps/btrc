@@ -2,10 +2,8 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CRC32;
-import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.Deflate;
-import Library.Core.Compression.Headers;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -33,23 +31,22 @@ public class Gzip {
 		MemoryRange<u8> deflated = Deflate.compress(input);
 		u32 crc = CRC32.compute(input);
 		u32 isize = u32(input.length & 0xFFFFFFFF);
-		bool hasName = filename.length > 0;
-		i64 nameBytes = hasName ? (filename.length + 1) : 0;
-		i64 totalLen = GzipHeader.byteSize() + nameBytes + deflated.length + GzipTrailer.byteSize();
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalLen);
-		GzipHeader hdr = GzipHeader(GZIP_ID1, GZIP_ID2, GZIP_METHOD_DEFLATE, hasName ? GZIP_FLG_FNAME : u8(0), 0, 0, GZIP_OS_UNKNOWN);
-		hdr.encodeInto(out, 0);
-		i64 pos = GzipHeader.byteSize();
-		if (hasName) {
-			filename.copyIntoRange(out, pos);
-			out[pos + filename.length] = 0;
-			pos += nameBytes;
+		ByteBuffer out = ByteBuffer(filename.length + deflated.length + 32); // the header and the trailer take less than 32
+		out.writeU8(GZIP_ID1);
+		out.writeU8(GZIP_ID2);
+		out.writeU8(GZIP_METHOD_DEFLATE);
+		out.writeU8(filename.length > 0 ? GZIP_FLG_FNAME : u8(0));
+		out.writeU32LE(0); // the time of the file
+		out.writeU8(0); // how hard the compressor tried
+		out.writeU8(GZIP_OS_UNKNOWN);
+		if (filename.length > 0) {
+			out.writeString(filename);
+			out.writeU8(0);
 		}
-		out.copyRange(pos, deflated, 0, deflated.length);
-		pos += deflated.length;
-		GzipTrailer trl = GzipTrailer(crc, isize);
-		trl.encodeInto(out, pos);
-		return out;
+		out.writeBytes(deflated);
+		out.writeU32LE(crc);
+		out.writeU32LE(isize);
+		return out.take();
 	}
 
 	/// The text of a Gzip stream: that of every member, joined, as `cat a.gz b.gz` makes them. Every header, CRC-32
@@ -91,77 +88,55 @@ public class Gzip {
 		return at;
 	}
 
-	/// The text of the member that `input` starts with, and how many bytes the member has.
-	private static (MemoryRange<u8>, i64) decompressMember(MemoryRange<u8> input, i64? maxOutputBytes) {
-		if (input.length < GzipHeader.byteSize() + GzipTrailer.byteSize()) {
-			throw CompressionError("truncated Gzip stream");
+	/// Reads the header up to the optional fields, and gives its flags.
+	private static u8 readHeader(BinaryReader bytes) {
+		if (bytes.readU8() != GZIP_ID1 || bytes.readU8() != GZIP_ID2 || bytes.readU8() != GZIP_METHOD_DEFLATE) {
+			throw CompressionError("this is no Gzip stream");
 		}
-		GzipHeader hdr = GzipHeader.decode(input, 0);
-		u8 flg = hdr.flags;
-		if ((flg & GZIP_FLG_RESERVED) != 0) {
+		u8 flags = bytes.readU8();
+		if ((flags & GZIP_FLG_RESERVED) != 0) {
 			throw CompressionError("reserved Gzip header flag bits set");
 		}
-		i64 pos = GzipHeader.byteSize();
-		// FEXTRA
-		if ((flg & GZIP_FLG_FEXTRA) != 0) {
-			if (pos + 2 > input.length) {
-				throw CompressionError("truncated Gzip FEXTRA length");
-			}
-			i64 xlen = i64(CodecOps.readU16LE(input, pos));
-			pos += 2 + xlen;
-			if (pos > input.length) {
-				throw CompressionError("truncated Gzip FEXTRA payload");
-			}
+		bytes.skip(6); // the time of the file, how hard the compressor tried, and its system
+		return flags;
+	}
+
+	/// Skips a text that ends in a zero.
+	private static void skipText(BinaryReader bytes) {
+		while (bytes.readU8() != 0) {}
+	}
+
+	/// The text of the member that `input` starts with, and how many bytes the member has.
+	private static (MemoryRange<u8>, i64) decompressMember(MemoryRange<u8> input, i64? maxOutputBytes) {
+		BinaryReader bytes = BinaryReader(input, "truncated Gzip stream");
+		u8 flags = Gzip.readHeader(bytes);
+		if ((flags & GZIP_FLG_FEXTRA) != 0) {
+			bytes.skip(i64(bytes.readU16LE()));
 		}
-		// FNAME
-		if ((flg & GZIP_FLG_FNAME) != 0) {
-			while (pos < input.length && input[pos] != 0) {
-				pos += 1;
-			}
-			if (pos >= input.length) {
-				throw CompressionError("unterminated Gzip FNAME");
-			}
-			pos += 1;
+		if ((flags & GZIP_FLG_FNAME) != 0) {
+			Gzip.skipText(bytes);
 		}
-		// FCOMMENT
-		if ((flg & GZIP_FLG_FCOMMENT) != 0) {
-			while (pos < input.length && input[pos] != 0) {
-				pos += 1;
-			}
-			if (pos >= input.length) {
-				throw CompressionError("unterminated Gzip FCOMMENT");
-			}
-			pos += 1;
+		if ((flags & GZIP_FLG_FCOMMENT) != 0) {
+			Gzip.skipText(bytes);
 		}
-		// FHCRC: verify lower 16 bits of IEEE CRC-32 over all preceding header bytes.
-		if ((flg & GZIP_FLG_FHCRC) != 0) {
-			if (pos + 2 > input.length) {
-				throw CompressionError("truncated Gzip FHCRC");
-			}
-			u16 expectedHcrc = CodecOps.readU16LE(input, pos);
-			u16 actualHcrc = u16(CRC32.compute(input.slice(0, pos)) & 0xFFFF);
-			if (actualHcrc != expectedHcrc) {
+		// The lower 16 bits of the CRC-32 of the header so far.
+		if ((flags & GZIP_FLG_FHCRC) != 0) {
+			u16 actual = u16(CRC32.compute(input.sliceTo(bytes.position)) & 0xFFFF);
+			if (actual != bytes.readU16LE()) {
 				throw CompressionError("Gzip FHCRC checksum mismatch");
 			}
-			pos += 2;
 		}
-		i64 trailerSize = GzipTrailer.byteSize();
-		if (pos + trailerSize > input.length) {
-			throw CompressionError("truncated Gzip payload");
-		}
-		MemoryRange<u8> payload = input.slice(pos, input.length - pos);
-		var (plain, consumed) = Deflate.decompressWithConsumed(payload, maxOutputBytes);
-		i64 trailerOff = pos + consumed;
-		if (trailerOff + trailerSize > input.length) {
+		var (plain, consumed) = Deflate.decompressWithConsumed(input.sliceFrom(bytes.position), maxOutputBytes);
+		bytes.skip(consumed);
+		if (bytes.remaining < 8) {
 			throw CompressionError("truncated Gzip CRC32/ISIZE trailer");
 		}
-		GzipTrailer trl = GzipTrailer.decode(input, trailerOff);
-		if (CRC32.compute(plain) != trl.crc32) {
+		if (CRC32.compute(plain) != bytes.readU32LE()) {
 			throw CompressionError("Gzip CRC-32 checksum mismatch");
 		}
-		if (u32(plain.length & 0xFFFFFFFF) != trl.isize) {
+		if (u32(plain.length & 0xFFFFFFFF) != bytes.readU32LE()) {
 			throw CompressionError("Gzip ISIZE mismatch");
 		}
-		return (plain, trailerOff + trailerSize);
+		return (plain, bytes.position);
 	}
 }
