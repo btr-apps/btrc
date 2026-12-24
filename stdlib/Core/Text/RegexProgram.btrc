@@ -1,0 +1,525 @@
+//! RegexProgram: a regular expression as the instructions that `Regex` runs, and the compiler that makes them.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.String;
+import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.UTF8;
+import Library.Core.Vector;
+
+const i64 MAX_CHARACTER = 0x10FFFF;
+const i64 MAX_INSTRUCTIONS = 4096;
+const i64 MAX_REPEATS = 256;
+const i64 MAX_DEPTH = 64;
+
+enum RegexOp { Character, Any, Set, Split, Jump, Save, TextStart, TextEnd, WordEdge, NoWordEdge, Match }
+
+/// The characters that a `[...]`, `\d`, `\w` or `\s` stands for.
+class CharacterSet {
+	Vector<i64> firsts = Vector<i64>();
+	Vector<i64> lasts = Vector<i64>();
+	/// One bit for each ASCII character, so that they need no search.
+	u64 below64 = 0;
+	u64 below128 = 0;
+	public bool negated = false;
+
+	public void add(i64 first, i64 last) {
+		self.firsts.push(first);
+		self.lasts.push(last);
+		for (i64 c = first; c <= last && c < 128; c += 1) {
+			if (c < 64) {
+				self.below64 |= u64(1) << u64(c);
+			} else {
+				self.below128 |= u64(1) << u64(c - 64);
+			}
+		}
+	}
+
+	/// Adds the ASCII class that the letter `d`, `w` or `s` names, or everything else for `D`, `W` and `S`.
+	public void addClass(u8 letter) {
+		Vector<u8> bounds = ['\t', '\r', ' ', ' '];
+		u8 name = Ascii.toLowerByte(letter);
+		if (name == 'd') {
+			bounds = ['0', '9'];
+		} else if (name == 'w') {
+			bounds = ['0', '9', 'A', 'Z', '_', '_', 'a', 'z'];
+		}
+		i64 from = 0;
+		for (i64 at = 0; at < bounds.length; at += 2) {
+			if (name == letter) {
+				self.add(i64(bounds[at]), i64(bounds[at + 1]));
+			} else {
+				self.add(from, i64(bounds[at]) - 1);
+				from = i64(bounds[at + 1]) + 1;
+			}
+		}
+		if (name != letter) {
+			self.add(from, MAX_CHARACTER);
+		}
+	}
+
+	/// Whether `c` belongs to the set. Broken UTF-8 is -1, which only a negated set has.
+	public bool has(i64 c) {
+		bool found = false;
+		if (c >= 0 && c < 128) {
+			found = ((c < 64 ? self.below64 : self.below128) >> u64(c & 63) & 1) != 0;
+		} else {
+			for (i64 at = 0; at < self.firsts.length && !found; at += 1) {
+				found = c >= self.firsts[at] && c <= self.lasts[at];
+			}
+		}
+		return found != self.negated;
+	}
+}
+
+/// The instructions of a compiled pattern. Each of the four lists has one item for every instruction.
+class RegexProgram {
+	public Vector<RegexOp> ops = Vector<RegexOp>();
+	/// Where to go on.
+	public Vector<i64> next = Vector<i64>();
+	/// Where else to go on, with less priority, for a `Split`.
+	public Vector<i64> other = Vector<i64>();
+	/// The character of a `Character`, the place in `sets` for a `Set`, and the place in the bounds for a `Save`.
+	public Vector<i64> values = Vector<i64>();
+	public Vector<CharacterSet> sets = Vector<CharacterSet>();
+	public i64 start = 0;
+	/// How many groups have a number, from 1.
+	public i64 groups = 0;
+}
+
+/// Turns the text of a pattern into a `RegexProgram`.
+///
+/// Each parsing method returns where its instructions start and their exits, which are the places that still need
+/// a target: `at` for the `next` of an instruction, `-at - 1` for its `other`.
+class RegexCompiler {
+	string pattern;
+	i64 pos = 0;
+	i64 depth = 0;
+	public RegexProgram program = RegexProgram();
+
+	public RegexCompiler(string pattern) {
+		self.pattern = pattern;
+	}
+
+	public void compile() {
+		var (start, exits) = self.parseChoices();
+		if (self.pos < self.pattern.length) {
+			throw self.error("this ')' closes nothing", self.pos);
+		}
+		self.program.start = start;
+		self.connect(exits, self.emit(RegexOp.Match));
+	}
+
+	private FormatError error(string problem, i64 at) {
+		return FormatError(f"{problem}: byte {at} of the regular expression {self.pattern}");
+	}
+
+	private bool isAt(u8 byte) {
+		return self.pos < self.pattern.length && self.pattern.byteAt(self.pos) == byte;
+	}
+
+	private bool take(u8 byte) {
+		bool found = self.isAt(byte);
+		if (found) {
+			self.pos += 1;
+		}
+		return found;
+	}
+
+	/// The character here, which may have several bytes.
+	private i64 takeCharacter() {
+		var (c, size) = UTF8.decodeNextString(self.pattern, self.pos);
+		if (c < 0) {
+			throw self.error("this is no UTF-8", self.pos);
+		}
+		self.pos += size;
+		return i64(c);
+	}
+
+	private i64 emit(RegexOp op, i64 value = 0, i64 next = -1) {
+		RegexProgram program = self.program;
+		i64 at = program.ops.length;
+		if (at >= MAX_INSTRUCTIONS) {
+			throw self.error(f"a regular expression may have {MAX_INSTRUCTIONS} instructions, and repeats copy theirs", self.pos);
+		}
+		program.ops.push(op);
+		program.next.push(next);
+		program.other.push(-1);
+		program.values.push(value);
+		return at;
+	}
+
+	private void connect(Vector<i64> exits, i64 target) {
+		for exit in exits {
+			if (exit >= 0) {
+				self.program.next[exit] = target;
+			} else {
+				self.program.other[-exit - 1] = target;
+			}
+		}
+	}
+
+	/// One instruction as a part of its own.
+	private (i64, Vector<i64>) single(RegexOp op, i64 value = 0) {
+		i64 at = self.emit(op, value);
+		return (at, [at]);
+	}
+
+	private (i64, Vector<i64>) parseChoices() {
+		var (start, exits) = self.parseSequence();
+		if (!self.isAt('|')) {
+			return (start, exits);
+		}
+		i64 choice = self.emit(RegexOp.Split, 0, start);
+		start = choice;
+		while (self.take('|')) {
+			var (nextStart, nextExits) = self.parseSequence();
+			exits.extend(nextExits);
+			if (self.isAt('|')) {
+				nextStart = self.emit(RegexOp.Split, 0, nextStart);
+			}
+			self.program.other[choice] = nextStart;
+			choice = nextStart;
+		}
+		return (start, exits);
+	}
+
+	private (i64, Vector<i64>) parseSequence() {
+		i64 start = -1;
+		Vector<i64> exits = [];
+		while (self.pos < self.pattern.length && !self.isAt('|') && !self.isAt(')')) {
+			var (nextStart, nextExits) = self.parseRepeat();
+			if (start < 0) {
+				start = nextStart;
+			} else {
+				self.connect(exits, nextStart);
+			}
+			exits = nextExits;
+		}
+		return start < 0 ? self.single(RegexOp.Jump) : (start, exits);
+	}
+
+	/// The smallest and largest count of the repeat here, with -1 for no largest, or `null` if there is none.
+	private (i64, i64)? takeRepeat() {
+		if (self.take('*')) {
+			return (0, -1);
+		}
+		if (self.take('+')) {
+			return (1, -1);
+		}
+		if (self.take('?')) {
+			return (0, 1);
+		}
+		i64 at = self.pos;
+		if (self.take('{')) {
+			i64? low = self.takeCount();
+			if (low != null) {
+				bool open = self.take(',');
+				i64? high = open ? self.takeCount() : low;
+				if (self.take('}')) {
+					if (high != null && high < low) {
+						throw self.error("this repeat ends below its start", at);
+					}
+					return (low, high || -1);
+				}
+			}
+			// A brace that is no repeat stands for itself.
+			self.pos = at;
+		}
+		return null;
+	}
+
+	private i64? takeCount() {
+		i64 at = self.pos;
+		i64 count = 0;
+		while (self.pos < self.pattern.length && Ascii.isDigit(self.pattern.byteAt(self.pos))) {
+			count = count * 10 + i64(self.pattern.byteAt(self.pos) - '0');
+			if (count > MAX_REPEATS) {
+				throw self.error(f"a part may repeat {MAX_REPEATS} times at most", at);
+			}
+			self.pos += 1;
+		}
+		return self.pos > at ? count : null;
+	}
+
+	private (i64, Vector<i64>) parseRepeat() {
+		i64 from = self.program.ops.length;
+		var (start, exits) = self.parsePart();
+		i64 to = self.program.ops.length;
+		(i64, i64)? repeat = self.takeRepeat();
+		if (repeat == null) {
+			return (start, exits);
+		}
+		if (self.isAt('?')) {
+			throw self.error("a repeat can't be lazy, since a match is always the longest", self.pos);
+		}
+		i64 second = self.pos;
+		if (self.takeRepeat() != null) {
+			throw self.error("this repeats a repeat, which needs a group", second);
+		}
+		var (low, high) = repeat;
+		if (high == 0) {
+			return self.single(RegexOp.Jump);
+		}
+		// Each copy after the lowest count can be skipped, and the last one loops if there is no highest.
+		i64 copies = high >= 0 ? high : (low > 0 ? low : 1);
+		i64 first = -1;
+		Vector<i64> open = [];
+		Vector<i64> skips = [];
+		for (i64 copy = 0; copy < copies; copy += 1) {
+			var (begin, ends) = copy == 0 ? (start, exits) : self.copyPart(from, to, start, exits);
+			bool loops = high < 0 && copy == copies - 1;
+			if (loops || copy >= low) {
+				i64 split = self.emit(RegexOp.Split, 0, begin);
+				skips.push(-split - 1);
+				if (loops) {
+					self.connect(ends, split);
+					ends = [];
+				}
+				if (copy >= low) {
+					begin = split;
+				}
+			}
+			if (first < 0) {
+				first = begin;
+			} else {
+				self.connect(open, begin);
+			}
+			open = ends;
+		}
+		open.extend(skips);
+		return (first, open);
+	}
+
+	/// Copies the instructions from `from` to before `to`, which start at `start`.
+	private (i64, Vector<i64>) copyPart(i64 from, i64 to, i64 start, Vector<i64> exits) {
+		RegexProgram program = self.program;
+		i64 distance = program.ops.length - from;
+		for (i64 at = from; at < to; at += 1) {
+			i64 next = program.next[at];
+			i64 other = program.other[at];
+			i64 copy = self.emit(program.ops[at], program.values[at], next >= from && next < to ? next + distance : next);
+			program.other[copy] = other >= from && other < to ? other + distance : other;
+		}
+		Vector<i64> ends = Vector<i64>(exits.length);
+		for exit in exits {
+			ends.push(exit >= 0 ? exit + distance : exit - distance);
+		}
+		return (start + distance, ends);
+	}
+
+	private (i64, Vector<i64>) parsePart() {
+		i64 at = self.pos;
+		if (self.takeRepeat() != null) {
+			throw self.error("there is nothing to repeat here", at);
+		}
+		i64 c = self.takeCharacter();
+		switch (c) {
+			case '(':
+				return self.parseGroup(at);
+			case '[':
+				return self.parseSet(at);
+			case '.':
+				return self.single(RegexOp.Any);
+			case '^':
+				return self.single(RegexOp.TextStart);
+			case '$':
+				return self.single(RegexOp.TextEnd);
+			case '\\':
+				return self.parseEscape(at);
+			default:
+				return self.single(RegexOp.Character, c);
+		}
+	}
+
+	private (i64, Vector<i64>) parseGroup(i64 at) {
+		self.depth += 1;
+		if (self.depth > MAX_DEPTH) {
+			throw self.error(f"groups may be {MAX_DEPTH} deep at most", at);
+		}
+		i64 number = 0;
+		if (self.take('?')) {
+			if (!self.take(':')) {
+				throw self.error("after '(?' only ':' has a meaning, for a group without a number", at);
+			}
+		} else {
+			self.program.groups += 1;
+			number = self.program.groups;
+		}
+		var (start, exits) = self.parseChoices();
+		if (!self.take(')')) {
+			throw self.error("this '(' is never closed", at);
+		}
+		self.depth -= 1;
+		if (number == 0) {
+			return (start, exits);
+		}
+		i64 end = self.emit(RegexOp.Save, number * 2 + 1);
+		self.connect(exits, end);
+		return (self.emit(RegexOp.Save, number * 2, start), [end]);
+	}
+
+	private (i64, Vector<i64>) parseEscape(i64 at) {
+		if (self.pos >= self.pattern.length) {
+			throw self.error("nothing follows this '\\'", at);
+		}
+		u8 letter = self.pattern.byteAt(self.pos);
+		switch (letter) {
+			case 'b':
+				self.pos += 1;
+				return self.single(RegexOp.WordEdge);
+			case 'B':
+				self.pos += 1;
+				return self.single(RegexOp.NoWordEdge);
+			case 'A':
+				self.pos += 1;
+				return self.single(RegexOp.TextStart);
+			case 'z':
+				self.pos += 1;
+				return self.single(RegexOp.TextEnd);
+			default:
+				if (!RegexCompiler.isClass(letter)) {
+					return self.single(RegexOp.Character, self.takeEscaped(at));
+				}
+				self.pos += 1;
+				CharacterSet set = CharacterSet();
+				set.addClass(letter);
+				return self.addSet(set);
+		}
+	}
+
+	private static bool isClass(u8 letter) {
+		return letter == 'd' || letter == 'D' || letter == 'w' || letter == 'W' || letter == 's' || letter == 'S';
+	}
+
+	private (i64, Vector<i64>) addSet(CharacterSet set) {
+		self.program.sets.push(set);
+		return self.single(RegexOp.Set, self.program.sets.length - 1);
+	}
+
+	/// The character that the escape at `at` stands for, whose '\\' has been read.
+	private i64 takeEscaped(i64 at) {
+		i64 c = self.takeCharacter();
+		if (c >= 128 || !Ascii.isAlphaNum(u8(c))) {
+			return c;
+		}
+		switch (c) {
+			case 'n':
+				return '\n';
+			case 'r':
+				return '\r';
+			case 't':
+				return '\t';
+			case 'f':
+				return 12;
+			case 'v':
+				return 11;
+			case 'x':
+				return self.takeCode(2, at);
+			case 'u':
+				return self.takeCode(4, at);
+			default:
+				if (c == 'p' || c == 'P') {
+					throw self.error("Unicode classes are not supported", at);
+				}
+				if (Ascii.isDigit(u8(c))) {
+					throw self.error("references to a group are not supported, since no search with them is always quick", at);
+				}
+				throw self.error("this escape has no meaning", at);
+		}
+	}
+
+	/// The character with the code that follows: `digits` hexadecimal digits, or any number of them in braces.
+	private i64 takeCode(i64 digits, i64 at) {
+		bool braces = self.take('{');
+		i64 code = 0;
+		i64 count = 0;
+		while (self.pos < self.pattern.length && (braces || count < digits) && Ascii.isHexDigit(self.pattern.byteAt(self.pos))) {
+			code = code * 16 + i64(Ascii.hexNibble(self.pattern.byteAt(self.pos)));
+			if (code > MAX_CHARACTER) {
+				break;
+			}
+			self.pos += 1;
+			count += 1;
+		}
+		bool complete = braces ? count > 0 && self.take('}') : count == digits;
+		if (!complete || (code >= 0xD800 && code < 0xE000)) {
+			throw self.error("this is the code of no character", at);
+		}
+		return code;
+	}
+
+	private (i64, Vector<i64>) parseSet(i64 at) {
+		CharacterSet set = CharacterSet();
+		set.negated = self.take('^');
+		bool first = true;
+		while (self.pos < self.pattern.length) {
+			if (!first && self.take(']')) {
+				return self.addSet(set);
+			}
+			first = false;
+			if (self.takeNamedClass(set)) {
+				continue;
+			}
+			i64 from = self.pos;
+			i64? low = self.takeMember(set);
+			// A '-' before the ']' stands for itself.
+			bool range = self.isAt('-') && self.pos + 1 < self.pattern.length && self.pattern.byteAt(self.pos + 1) != ']';
+			if (!range) {
+				if (low != null) {
+					set.add(low, low);
+				}
+				continue;
+			}
+			self.pos += 1;
+			i64? high = self.takeMember(set);
+			if (low == null || high == null || high < low) {
+				throw self.error("this range needs a first character and one that isn't below it", from);
+			}
+			set.add(low, high);
+		}
+		throw self.error("this '[' is never closed", at);
+	}
+
+	/// The character here in a set, or `null` for a class such as `\d`, which joins `set`.
+	private i64? takeMember(CharacterSet set) {
+		i64 at = self.pos;
+		if (!self.take('\\')) {
+			return self.takeCharacter();
+		}
+		if (self.pos >= self.pattern.length) {
+			throw self.error("nothing follows this '\\'", at);
+		}
+		u8 letter = self.pattern.byteAt(self.pos);
+		if (RegexCompiler.isClass(letter)) {
+			self.pos += 1;
+			set.addClass(letter);
+			return null;
+		}
+		return self.takeEscaped(at);
+	}
+
+	/// Adds a class such as `[:alpha:]` if one is here.
+	private bool takeNamedClass(CharacterSet set) {
+		if (!self.isAt('[') || self.pos + 1 >= self.pattern.length || self.pattern.byteAt(self.pos + 1) != ':') {
+			return false;
+		}
+		i64 end = self.pattern.indexOf("]", self.pos + 2);
+		if (end < self.pos + 3 || self.pattern.byteAt(end - 1) != ':') {
+			return false;
+		}
+		string name = self.pattern.slice(self.pos + 2, end - 1);
+		bool known = false;
+		for (i64 c = 0; c < 128; c += 1) {
+			if (posixClassContains(name, u8(c))) {
+				set.add(c, c);
+				known = true;
+			}
+		}
+		if (!known) {
+			throw self.error("there is no class with this name", self.pos);
+		}
+		self.pos = end + 1;
+		return true;
+	}
+}

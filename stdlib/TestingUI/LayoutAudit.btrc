@@ -10,6 +10,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
 
 /// Default minimum touch/click hit target size in logical pixels (`24.0px`).
 public const f64 LAYOUT_MIN_HIT_TARGET_PX = 24.0;
@@ -40,7 +41,7 @@ bool isChromeNode(UiInspectNode node) {
 	return lowTag.contains("toolbar") || lowTag.contains("statusbar") || lowTag.contains("chrome");
 }
 
-bool hasEllipsisTruncation(string text) {
+bool endsWithEllipsis(string text) {
 	if (text.endsWith("...")) {
 		return true;
 	}
@@ -211,7 +212,7 @@ public class LayoutAuditReport {
 	}
 }
 
-/// Static layout, typography-overflow, and WCAG contrast auditor over `UiInspectNode` snapshots.
+/// Static layout, typography-overflow, button name, and WCAG contrast auditor over `UiInspectNode` snapshots.
 public class LayoutAudit {
 	private static Vector<i64> ancestorChain(i64 idx, Vector<i64?> parentIdx, i64 maxDepth) {
 		Vector<i64> chain = Vector<i64>();
@@ -334,6 +335,22 @@ public class LayoutAudit {
 			inViewportClip.push(vpClip);
 		}
 
+		// A visible text names its own node and every node around it.
+		Vector<bool> named = Vector<bool>(n);
+		for (i64 i = 0; i < n; i += 1) {
+			named.push(false);
+		}
+		for (i64 i = 0; i < n; i += 1) {
+			if (!nodes[i].visible || (nodes[i].title.trim().isEmpty && nodes[i].text.trim().isEmpty)) {
+				continue;
+			}
+			i64? cur = i;
+			while (cur != null && !named[cur]) {
+				named[cur] = true;
+				cur = parentIdx[cur];
+			}
+		}
+
 		TextMeasureCache textCache = TextMeasureCache();
 		f64 minContrast = themeMinContrast(themeMode);
 		Vector<LayoutViolation> violations = Vector<LayoutViolation>();
@@ -367,9 +384,10 @@ public class LayoutAudit {
 				}
 			}
 
-			// 3. Explicit ellipsis truncation detection ("..." or Unicode ellipsis).
-			if (hasEllipsisTruncation(node.title) || hasEllipsisTruncation(node.text)) {
-				string shown = hasEllipsisTruncation(node.text) ? node.text : node.title;
+			// 3. A label that ends in an ellipsis and still doesn't fit was cut. One that fits, such as "Open...", is as meant.
+			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
+			var (shownWidth, _) = textCache.measure(shown, node.fontSize);
+			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
 				violations.push(LayoutViolation(QaSeverity.Error, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\"", node.handle, node.tag, 0, r));
 			}
 
@@ -386,13 +404,18 @@ public class LayoutAudit {
 
 			// 5. WCAG 2.1 contrast check against active `themeMode` minimum contrast threshold.
 			if (isTextBearingKind(node.kind) && node.fgRgba != 0 && node.bgRgba != 0) {
-				f64 ratio = contrastRatioRgba(node.fgRgba, node.bgRgba);
+				f64 ratio = contrastRatioRgba(colorOver(node.fgRgba, node.bgRgba), node.bgRgba);
 				if (ratio < minContrast) {
 					violations.push(LayoutViolation(QaSeverity.Error, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}", node.handle, node.tag, 0, r));
 				}
 			}
 
-			// 6. Top-level chrome area accumulation (avoid double-counting nested chrome).
+			// 6. A button without a name says nothing to a reader, and nothing at all to a screen reader.
+			if (node.kind == ControlKind.Button && !named[i]) {
+				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"button \"{label}\" has no title, no text and no label inside it", node.handle, node.tag, 0, r));
+			}
+
+			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).
 			i64? par = parentIdx[i];
 			bool parChrome = par != null && inChrome[par];
 			if (isChromeNode(node) && !parChrome && !inOverlay[i]) {
@@ -403,7 +426,7 @@ public class LayoutAudit {
 			}
 		}
 
-		// 7. Overlapping sibling bounds and same-Z-layer non-overlay leaf controls.
+		// 8. Overlapping sibling bounds and same-Z-layer non-overlay leaf controls.
 		for (i64 i = 0; i < n; i += 1) {
 			UiInspectNode a = nodes[i];
 			if (!a.visible || inOverlay[i] || a.frame.isEmpty) {
@@ -437,7 +460,7 @@ public class LayoutAudit {
 			}
 		}
 
-		// 8. Content-to-chrome ratio check.
+		// 9. Content-to-chrome ratio check.
 		f64 viewportArea = viewportW * viewportH;
 		if (!Math.isFinite(viewportArea) || viewportArea < 0.0) {
 			viewportArea = 0.0;

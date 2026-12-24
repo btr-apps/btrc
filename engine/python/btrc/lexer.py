@@ -9,8 +9,6 @@ ones in its patterns, matched longest first, so `<=` is one token in a language 
 in one that doesn't. A comment runs from `//` to the end of its line and isn't a token.
 """
 
-from __future__ import annotations
-
 import re
 
 NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)

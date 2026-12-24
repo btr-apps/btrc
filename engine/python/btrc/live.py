@@ -6,8 +6,6 @@ generic instances and cached reverts) via `toolchain.compile_shared`, and atomic
 all patches for each generation in one manifest read by the running process.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

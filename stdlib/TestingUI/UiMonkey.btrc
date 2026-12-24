@@ -2,11 +2,12 @@
 
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
-import Library.System.ProcessMetrics;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
 import Library.UI.Inspection;
@@ -198,7 +199,7 @@ public class MonkeyRunReport {
 /// Strictly in-process UI benchmark and deterministic `PCG32` monkey fuzzing driver (zero global HID injection).
 public class UiMonkey {
 	/// Sweeps viewport `(minW, minH) -> mid -> (maxW, maxH) -> (minW, minH)` in-process via `Resize`, recording `UiTelemetry` and asserting zero view rebuilds.
-	public static ResizeSweepReport benchmarkResizeSweep(IUiDriverTarget target, f64 minW, f64 minH, f64 maxW, f64 maxH, i64 steps, UiTelemetry telemetry, QaBudget? budget = null) {
+	public static ResizeSweepReport benchmarkResizeSweep(IUiDriverTarget target, f64 minW, f64 minH, f64 maxW, f64 maxH, i64 steps, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (!Math.isFinite(minW) || !Math.isFinite(minH) || !Math.isFinite(maxW) || !Math.isFinite(maxH)) {
 			throw InvalidArgumentError("benchmarkResizeSweep dimensions must be finite");
 		}
@@ -225,29 +226,31 @@ public class UiMonkey {
 			}
 			f64 w = minW + (maxW - minW) * t;
 			f64 h = minH + (maxH - minH) * t;
-			i64 t0 = platformMonotonicNanos();
-			bool ok = target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
-			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
-			telemetry.recordFrame(0, 0, dt, 0, 0, 0, 0, dt);
+			watchdog?.beat(i, QaPhase.Layout);
+			UiSyntheticEvent resize = UiSyntheticEvent.Resize(w, h); // made before anything is measured
+			i64? allocs = Measure.allocations();
+			i64? start = Measure.nanos();
+			bool ok = target.dispatchEvent(resize);
+			i64 taken = Measure.between(start, Measure.nanos()) || 0;
+			telemetry.recordFrame(0, 0, taken, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
 			if (!ok) {
 				violations.push(QaViolation(QaSeverity.Error, "resize_rejected", f"Resize({w}, {h}) returned false at step {i}"));
 			}
 		}
 
 		i64 rebuildsAfter = target.viewRebuildCount;
-		if (rebuildsAfter > rebuildsBefore || rebuildsAfter > 0) {
+		if (rebuildsAfter > rebuildsBefore) {
 			violations.push(QaViolation(QaSeverity.Error, "view_rebuild_on_resize", f"viewRebuildCount changed from {rebuildsBefore} to {rebuildsAfter} during resize sweep"));
 		}
 
 		TelemetryStats stats = telemetry.summarize();
+		i64 most = stats.maxAllocDelta || 0;
 		if (budget != null) {
-			ProcessSnapshot snap = ProcessMetrics.sample();
-			Vector<QaViolation> bViols = budget.evaluate(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes, stats.hitchCount);
-			for bv in bViols {
+			for bv in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
 				violations.push(bv);
 			}
-		} else if (stats.maxAllocDelta > 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"resize sweep incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+		} else if (most > 0) {
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"resize sweep incurred {most} frame allocations (expected 0)"));
 		}
 
 		bool passed = true;
@@ -260,29 +263,30 @@ public class UiMonkey {
 	}
 
 	/// Renders `frames` continuous frames via `target.captureFrame()`, recording per-frame timings into `telemetry`.
-	public static PlaybackReport benchmarkPlayback(IUiDriverTarget target, i64 frames, UiTelemetry telemetry, QaBudget? budget = null) {
+	public static PlaybackReport benchmarkPlayback(IUiDriverTarget target, i64 frames, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (frames <= 0) {
 			throw InvalidArgumentError("benchmarkPlayback frames must be positive");
 		}
 		Vector<QaViolation> violations = Vector<QaViolation>();
 		for (i64 i = 0; i < frames; i += 1) {
-			i64 t0 = platformMonotonicNanos();
+			watchdog?.beat(i, QaPhase.Paint);
+			i64? allocs = Measure.allocations();
+			i64? start = Measure.nanos();
 			RgbaFrame fb = target.captureFrame();
-			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
-			telemetry.recordFrame(0, 0, 0, dt, 0, 0, 0, dt);
+			i64 taken = Measure.between(start, Measure.nanos()) || 0;
+			telemetry.recordFrame(0, 0, 0, taken, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
 			if (fb.width <= 0 || fb.height <= 0) {
 				violations.push(QaViolation(QaSeverity.Error, "empty_framebuffer", f"captureFrame returned empty dimensions at frame {i}"));
 			}
 		}
 		TelemetryStats stats = telemetry.summarize();
+		i64 most = stats.maxAllocDelta || 0;
 		if (budget != null) {
-			ProcessSnapshot snap = ProcessMetrics.sample();
-			Vector<QaViolation> bViols = budget.evaluate(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes, stats.hitchCount);
-			for bv in bViols {
+			for bv in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
 				violations.push(bv);
 			}
-		} else if (stats.maxAllocDelta > 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"playback incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+		} else if (most > 0) {
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"playback incurred {most} frame allocations (expected 0)"));
 		}
 		bool passed = true;
 		for v in violations {
@@ -294,7 +298,7 @@ public class UiMonkey {
 	}
 
 	/// Runs a deterministic `PCG32` seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
-	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry) {
+	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry, IUiWatchdog? watchdog = null) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runSeededMonkey steps must be non-negative");
 		}
@@ -306,6 +310,7 @@ public class UiMonkey {
 		i64 dispatched = 0;
 
 		for (i64 step = 0; step < steps; step += 1) {
+			watchdog?.beat(step, QaPhase.Input);
 			Vector<UiInspectNode> nodes = target.inspectTree();
 			Vector<UiInspectNode> interactive = Vector<UiInspectNode>();
 			Vector<UiInspectNode> textFields = Vector<UiInspectNode>();
@@ -326,64 +331,73 @@ public class UiMonkey {
 
 			i64 op = rng.nextRange(0, MONKEY_OP_COUNT);
 			string label = "";
-			i64 t0 = platformMonotonicNanos();
-			try {
-				bool ok = false;
-				if (op == 0 && !interactive.isEmpty) {
-					UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
-					string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
-					if (pick.kind == ControlKind.Switch) {
-						ok = target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(pick.handle));
-						label = f"toggle:{nm}";
-					} else if (pick.kind == ControlKind.Slider) {
-						f64 val = f64(rng.nextRange(0, MONKEY_SLIDER_MAX_EXCLUSIVE));
-						ok = target.dispatchEvent(UiSyntheticEvent.SetSlider(pick.handle, val, true));
-						label = f"slider:{nm}:{val}";
-					} else {
-						ok = target.dispatchEvent(UiSyntheticEvent.Click(pick.handle));
-						label = f"click:{nm}";
-					}
-				} else if (op == 1) {
-					i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MAX_SURFACE_DIM))));
-					i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MAX_SURFACE_DIM))));
-					f64 x0 = f64(rng.nextRange(0, wSpan));
-					f64 y0 = f64(rng.nextRange(0, hSpan));
-					f64 x1 = f64(rng.nextRange(0, wSpan));
-					f64 y1 = f64(rng.nextRange(0, hSpan));
-					i64 ts0 = platformMonotonicNanos();
-					bool d0 = target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, ts0));
-					bool d1 = target.dispatchEvent(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
-					bool d2 = target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1, ts0 + 2));
-					ok = d0 || d1 || d2;
-					label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
-				} else if (op == 2) {
-					string chord = chords[rng.nextRange(0, chords.length)];
-					ok = target.dispatchEvent(UiSyntheticEvent.KeyPress(chord));
-					label = f"key:{chord}";
-				} else if (op == 3 && !textFields.isEmpty) {
-					UiInspectNode tf = textFields[rng.nextRange(0, textFields.length)];
-					string nm = !tf.tag.isEmpty ? tf.tag : "text";
-					string payload = f"m_{seed}_{step}";
-					ok = target.dispatchEvent(UiSyntheticEvent.TextInput(tf.handle, payload));
-					label = f"text:{nm}:{payload}";
+			Vector<UiSyntheticEvent> events = Vector<UiSyntheticEvent>(3); // made before anything is measured
+			if (op == 0 && !interactive.isEmpty) {
+				UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
+				string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
+				if (pick.kind == ControlKind.Switch) {
+					events.push(UiSyntheticEvent.ToggleSwitch(pick.handle));
+					label = f"toggle:{nm}";
+				} else if (pick.kind == ControlKind.Slider) {
+					f64 val = f64(rng.nextRange(0, MONKEY_SLIDER_MAX_EXCLUSIVE));
+					events.push(UiSyntheticEvent.SetSlider(pick.handle, val, true));
+					label = f"slider:{nm}:{val}";
 				} else {
-					f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
-					f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
-					ok = target.dispatchEvent(UiSyntheticEvent.Resize(rw, rh));
-					label = f"resize:{i64(rw)}x{i64(rh)}";
+					events.push(UiSyntheticEvent.Click(pick.handle));
+					label = f"click:{nm}";
 				}
-				if (ok) {
-					dispatched += 1;
+			} else if (op == 1) {
+				i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MAX_SURFACE_DIM))));
+				i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MAX_SURFACE_DIM))));
+				f64 x0 = f64(rng.nextRange(0, wSpan));
+				f64 y0 = f64(rng.nextRange(0, hSpan));
+				f64 x1 = f64(rng.nextRange(0, wSpan));
+				f64 y1 = f64(rng.nextRange(0, hSpan));
+				i64 ts0 = platformMonotonicNanos();
+				events.push(UiSyntheticEvent.PointerDown(x0, y0, ts0));
+				events.push(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
+				events.push(UiSyntheticEvent.PointerUp(x1, y1, ts0 + 2));
+				label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
+			} else if (op == 2) {
+				string chord = chords[rng.nextRange(0, chords.length)];
+				events.push(UiSyntheticEvent.KeyPress(chord));
+				label = f"key:{chord}";
+			} else if (op == 3 && !textFields.isEmpty) {
+				UiInspectNode tf = textFields[rng.nextRange(0, textFields.length)];
+				string nm = !tf.tag.isEmpty ? tf.tag : "text";
+				string payload = f"m_{seed}_{step}";
+				events.push(UiSyntheticEvent.TextInput(tf.handle, payload));
+				label = f"text:{nm}:{payload}";
+			} else {
+				f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
+				f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
+				events.push(UiSyntheticEvent.Resize(rw, rh));
+				label = f"resize:{i64(rw)}x{i64(rh)}";
+			}
+			bool handled = false;
+			i64? allocs = Measure.allocations();
+			i64? start = Measure.nanos();
+			try {
+				for event in events {
+					if (target.dispatchEvent(event)) {
+						handled = true;
+					}
 				}
 			} catch (IError err) {
 				label = f"error:step_{step}";
 				violations.push(QaViolation(QaSeverity.Error, "monkey_exception", f"seeded monkey threw at step {step}: {err.message()}"));
 			}
-			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
-			telemetry.recordFrame(dt, 0, 0, 0, 0, 0, 0, dt);
+			i64 taken = Measure.between(start, Measure.nanos()) || 0;
+			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
+			if (handled) {
+				dispatched += 1;
+			}
 			actions.push(label);
 		}
 
+		if (steps > 0 && dispatched == 0) {
+			violations.push(QaViolation(QaSeverity.Error, "monkey_did_nothing", f"the app took none of the {steps} events of the seeded monkey run"));
+		}
 		i64 rebuildDelta = Math.max(0, target.viewRebuildCount - rebuildsBefore);
 		if (rebuildDelta > 0) {
 			violations.push(QaViolation(QaSeverity.Error, "view_rebuild_during_monkey", f"viewRebuildCount increased by {rebuildDelta} during seeded monkey run"));

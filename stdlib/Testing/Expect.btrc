@@ -109,6 +109,19 @@ public class Expect {
 		}
 	}
 
+	/// Asserts that two vectors hold equal items in the same order, reporting the first item that differs or both lengths.
+	public static void equalItems<T : IEquatable>(Vector<T> actual, Vector<T> expected, string detail = "") {
+		i64 shared = Math.min(actual.length, expected.length);
+		for (i64 i = 0; i < shared; i += 1) {
+			if (actual[i] != expected[i]) {
+				throw AssertionError("equalItems", "equal items", f"another item {i}", detail);
+			}
+		}
+		if (actual.length != expected.length) {
+			throw AssertionError("equalItems", f"{expected.length} items", f"{actual.length} items", detail);
+		}
+	}
+
 	/// Asserts that two `IEquatable` values are not equal (`actual != unexpected`).
 	public static void notEqual<T : IEquatable>(T actual, T unexpected, string detail = "") {
 		if (actual == unexpected) {

@@ -6,8 +6,6 @@ body in braces. The reader knows the format and not what any name in it means: l
 that, and builds a language's tables from what the reader gives it.
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

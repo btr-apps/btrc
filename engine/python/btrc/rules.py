@@ -13,8 +13,6 @@ own has code for every virtual function. This file also works out the virtual ta
 since the same facts say what is in it: see @virtual and @synthesized(virtualTable).
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 
 from . import effects, layout, ownership
@@ -301,6 +299,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
                   else "the same parameters, the same result and the same access")
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
+        checker.replaced = inherited, replaced
         effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
                                replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)

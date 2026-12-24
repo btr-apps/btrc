@@ -457,6 +457,35 @@ void run() {
 }
 """)
 
+    def test_every_entry_that_a_weighted_cache_evicts_gets_its_call(self):
+        # An owner frees a slot in that call, so an error in one call may not cost the others theirs.
+        self.prints(["evict a", "evict b", "evict c", "error a", "1 3", "evict d", "0 0"], "Collections.WeightedCache", """
+void run() {
+	WeightedCache<string, i64> cache = WeightedCache<string, i64>(3, (string key, i64 value) => {
+		Console.print(f"evict {key}");
+		if (value > 0) {
+			throw StateError(key);
+		}
+	});
+	cache.put("a", 1);
+	cache.put("b", 0);
+	cache.put("c", 1);
+	try {
+		cache.put("d", 0, 3);
+	} catch (StateError error) {
+		Console.print(f"error {error.message()}");
+	}
+	Console.print(f"{cache.length} {cache.totalWeight}");
+	cache.onEvict = (string key, i64 value) => {
+		Console.print(f"evict {key}");
+		cache.clear();
+	};
+	cache.put("e", 0, 3);
+	Console.print(f"{cache.length} {cache.totalWeight}");
+	cache.onEvict = null;
+}
+""")
+
 
 class TheCollector(Containers):
     """The cycle collector can start at any release, and it runs the destructors of what it finds."""

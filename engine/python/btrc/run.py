@@ -20,8 +20,6 @@ the language, sets `flags`, the arguments the C compiler gets, and lists the pac
 files with `inputs.find` if build.py couldn't.
 """
 
-from __future__ import annotations
-
 import json
 import marshal
 import os

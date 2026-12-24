@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -108,6 +109,30 @@ RACE = (
     "    atomic_store(&stop, 1);\n    for (int i = 0; i < 3; i++) pthread_join(threads[i], NULL);\n"
     "    return atomic_load(&wrong);\n}\n")
 
+STRESS = (  # three threads make and drop callbacks, while three others call the last 64, most of them dropped
+    "#include <pthread.h>\n#include <stdatomic.h>\n#include <stdint.h>\n"
+    "typedef int32_t (*tick_fn)(void *ctx, int32_t n);\ntypedef void (*work_fn)(void *ctx);\n"
+    "static _Atomic(tick_fn) tick;\nstatic _Atomic(void *) last[64];\n"
+    "static atomic_int made, gone, wrong, stop;\n"
+    "static work_fn work;\nstatic void *work_ctx;\n"
+    "static void *make_all(void *arg) { (void)arg; for (int i = 0; i < 2000; i++) work(work_ctx); return NULL; }\n"
+    "static void *fire_all(void *arg) {\n    (void)arg;\n"
+    "    for (unsigned turn = 0; !atomic_load(&stop); turn++) {\n"
+    "        void *ctx = atomic_load(&last[turn % 64]);\n        if (ctx == NULL) continue;\n"
+    "        int32_t got = atomic_load(&tick)(ctx, 3);\n"
+    "        if (got != 8 && got != -7) atomic_fetch_add(&wrong, 1);\n    }\n    return NULL;\n}\n"
+    "static inline void keep(tick_fn fn, void *ctx) { (void)ctx; atomic_store(&tick, fn); }\n"
+    "static inline void keep_one(void *ctx) { atomic_store(&last[atomic_fetch_add(&made, 1) % 64], ctx); }\n"
+    "static inline void note(void) { atomic_fetch_add(&gone, 1); }\n"
+    "static inline int32_t kept(void) { return atomic_load(&made) - atomic_load(&gone); }\n"
+    "static inline int32_t wrong_calls(void) { return atomic_load(&wrong); }\n"
+    "static inline void run_all(work_fn fn, void *ctx) {\n    pthread_t makers[3], callers[3];\n"
+    "    work = fn;\n    work_ctx = ctx;\n"
+    "    for (int i = 0; i < 3; i++) pthread_create(&callers[i], NULL, fire_all, NULL);\n"
+    "    for (int i = 0; i < 3; i++) pthread_create(&makers[i], NULL, make_all, NULL);\n"
+    "    for (int i = 0; i < 3; i++) pthread_join(makers[i], NULL);\n    atomic_store(&stop, 1);\n"
+    "    for (int i = 0; i < 3; i++) pthread_join(callers[i], NULL);\n}\n")
+
 
 class LateCallbacks(Interop):
     CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
@@ -134,6 +159,77 @@ class LateCallbacks(Interop):
             "void one(i32 own) {\n\tTick tick = Tick((i32 n) => n == own ? n : -1);\n\ttry {\n\t\tkeep(tick);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
             "void main() {\n\tbegin();\n\tfor (i32 i = 0; i < 4096; i += 1) {\n\t\tone(i);\n\t}\n"
             '\tConsole.print(f"{finish()} wrong");\n}\n')
+
+    def test_threads_share_callbacks_without_a_race(self):
+        checked = self.folder / "checked-cc"
+        checked.write_text('#!/bin/sh\nexec cc -fsanitize=thread "$@"\n')
+        checked.chmod(0o755)
+        trial = subprocess.run([str(checked), "-x", "c", "-", "-o", str(self.folder / "trial")], text=True,
+                               input="int main(void) { return 0; }\n", capture_output=True)
+        if trial.returncode or subprocess.run([str(self.folder / "trial")], capture_output=True).returncode:
+            self.skipTest("a program with ThreadSanitizer does not build or run here")
+        manifest = (
+            'symbols = ["keep_one", "kept", "note", "wrong_calls"]\n[native.bindings.overrides.keep_one]\n'
+            'realtime = true\nparameters = { ctx = "callback_ctx:Tick" }\n' + TICK + "realtime = true\n" + self.CALL
+            + '[[native.bindings.callbacks]]\nname = "Work"\nsig-type = "work_fn"\n'
+            + self.CALL.replace("keep", "run_all"))
+        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+            self.prints(
+                ["0 wrong, 0 kept"], manifest, STRESS,
+                "class Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"
+                "void one() {\n\tNoisy noisy = Noisy();\n\tTick tick = Tick((i32 n) => n + noisy.own);\n"
+                "\tkeep_one(tick);\n\ttick.close();\n}\n\n"
+                "void run() {\n\tWork work = Work(() => {\n\t\tone();\n\t});\n\ttry {\n\t\trun_all(work);\n"
+                "\t} finally {\n\t\twork.close();\n\t}\n}\n\n"
+                "void main() {\n\tTick first = Tick((i32 n) => n);\n\ttry {\n\t\tkeep(first);\n\t\trun();\n"
+                "\t} finally {\n\t\tfirst.close();\n\t}\n"
+                '\tConsole.print(f"{wrong_calls()} wrong, {kept()} kept");\n}\n')
+
+    def test_a_realtime_thread_leaves_the_closure_to_another(self):
+        # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
+        # the last to leave a dropped callback, and no check of what btrc code calls can see that.
+        header = LATE + (
+            "#include <pthread.h>\ntypedef void (*poke_fn)(void *ctx);\nstatic poke_fn poke;\nstatic void *poke_ctx;\n"
+            "static pthread_t audio;\nstatic int32_t got;\n"
+            "static inline void keep_poke(poke_fn fn, void *ctx) { poke = fn; poke_ctx = ctx; }\n"
+            "static inline void run_poke(void) { poke(poke_ctx); }\n"
+            "static void *run(void *arg) { (void)arg; audio = pthread_self(); got = fire(1); return NULL; }\n"
+            "static inline int32_t fire_there(void) {\n    pthread_t at;\n    pthread_create(&at, NULL, run, NULL);\n"
+            "    pthread_join(at, NULL);\n    return got;\n}\n"
+            "static int32_t at;\nstatic inline int32_t where(void) { return at; }\n"
+            "static inline void note(void) { at = pthread_equal(audio, pthread_self()) ? 1 : 2; }\n")
+        manifest = (
+            'symbols = ["fire_there", "note", "run_poke", "where"]\n[native.bindings.overrides]\n'
+            'run_poke = { realtime = true }\n' + TICK + "realtime = true\n" + self.CALL
+            + '[[native.bindings.callbacks]]\nname = "Poke"\nsig-type = "poke_fn"\n'
+            + self.CALL.replace("keep", "keep_poke"))
+        program = (
+            "class Box {\n\tpublic Tick? tick = null;\n}\n\n"
+            "class Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"
+            "void register(Box box) {\n\tNoisy noisy = Noisy();\n\tTick tick = Tick((i32 n) => {\n\t\trun_poke();\n"
+            "\t\treturn n + noisy.own;\n\t});\n\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n"
+            "\t\ttick.close();\n\t}\n}\n\n"
+            "void main() {\n\tBox box = Box();\n\tPoke poke = Poke(() => {\n\t\tbox.tick = null;\n\t});\n\ttry {\n"
+            "\t\tkeep_poke(poke);\n\t\tregister(box);\n"
+            '\t\tConsole.print(f"{fire_there()} {where()}");\n\t} finally {\n\t\tpoke.close();\n\t}\n'
+            '\tConsole.print(f"{where()}");\n}\n')
+        self.prints(["6 0", "2"], manifest, header, program)
+
+    def let_go(self, field: str) -> None:
+        self.refuses(
+            "E0136", 'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
+            LATE + BOX.replace("#include <stdint.h>\n", ""),
+            "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
+            f"void register(Box box) {{\n\tTick tick = Tick((i32 n) => {{\n\t\tbox.{field} = null;\n\t\treturn n;\n\t}});\n"
+            "\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n\t\ttick.close();\n\t}\n}\n\n"
+            "void main() {\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}\n")
+
+    def test_realtime_code_cannot_let_go_of_a_callback(self):
+        self.let_go("tick")
+
+    @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
+    def test_realtime_code_cannot_let_go_of_a_handle(self):
+        self.let_go("handle")
 
 
 class Constants(Interop):

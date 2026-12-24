@@ -245,10 +245,11 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					}
 					if (Math.isFinite(nx) && Math.isFinite(ny)) {
 						self.uiHost.tree.setViewportCamera(target, nx, ny, safeZoom);
-						self.uiHost.syncFrame(self.viewportW, self.viewportH);
 					}
 				}
-				return self.uiHost.dispatchScroll(target, deltaX, deltaY);
+				bool scrolled = self.uiHost.dispatchScroll(target, deltaX, deltaY);
+				self.uiHost.syncFrame(self.viewportW, self.viewportH);
+				return scrolled;
 			case UiSyntheticEvent.Resize(width, height):
 				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 					return false;

@@ -1,9 +1,13 @@
 //! CujRunner: offline PNG visual verification helpers (`diff`, `crop2x`, `filmstrip`) and JSON CUJ script execution.
 
 import BtrcDrive.Client;
+import BtrcDrive.Expected;
 import Library.Core.Data.JSON;
+import Library.Core.Time.Duration;
+import Library.Core.Time.Timer;
 import Library.Media.Image;
 import Library.Media.PngCodec;
+import Library.System.Clock;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.Expect;
@@ -18,6 +22,12 @@ public const i64 FILMSTRIP_DEFAULT_THUMB_W = 240;
 
 /// Default filmstrip thumbnail height in pixels (`160`).
 public const i64 FILMSTRIP_DEFAULT_THUMB_H = 160;
+
+/// How long a `wait` step waits for what it expects when it has no `timeoutMs` (`5000`).
+public const i64 WAIT_DEFAULT_TIMEOUT_MS = 5000;
+
+/// How long a `wait` step sleeps between two looks at the app (`20`).
+const i64 WAIT_POLL_MS = 20;
 
 /// Visual verification and scripted Critical User Journey runner over `DriverClient` and `ImageDiff`.
 public class CujRunner {
@@ -253,6 +263,102 @@ public class CujRunner {
 		return JSONValue.Object(out);
 	}
 
+	/// Fails an input step that the app didn't take, or that it took although the step says `"dispatched": false`.
+	private static (JSONValue, bool) inputResult(JSONValue raw, Map<string, JSONValue> step) {
+		bool wanted = CujRunner.optBool(step, "dispatched") != false;
+		Map<string, JSONValue> answer = JSON.asObject(raw) || Map<string, JSONValue>();
+		i64? sent = JSON.asInt(answer["count"]);
+		i64 taken = JSON.asInt(answer["dispatched"]) || 0;
+		bool ok = sent != null ? (wanted ? sent > 0 && taken == sent : taken == 0) : (JSON.asBool(answer["dispatched"]) == true) == wanted;
+		if (ok) {
+			return (raw, true);
+		}
+		string what = sent != null ? f"{taken} of {sent} events" : (wanted ? "nothing" : "the input");
+		return (CujRunner.withStepFailure(raw, wanted ? f"the app took {what}" : f"the app took {what}, and the step expects it to take nothing"), false);
+	}
+
+	private static (JSONValue, bool) historyResult(JSONValue raw, string op) {
+		return JSON.asBool(raw) != false ? (raw, true) : (CujRunner.withStepFailure(raw, f"there was nothing to {op}"), false);
+	}
+
+	/// The node that a step names by `handle`, `tag` or `title`, or `null` when the app doesn't have it.
+	private static JSONValue? namedNode(DriverClient client, Map<string, JSONValue> step) {
+		u64? handle = CujRunner.optHandle(step, "handle");
+		string? tag = CujRunner.optStr(step, "tag");
+		string? title = CujRunner.optStr(step, "title");
+		if (handle != null || tag != null) {
+			Map<string, JSONValue> found = JSON.asObject(client.inspect(handle, tag)) || Map<string, JSONValue>();
+			JSONValue node = found["node"] || JSONValue.Null;
+			return JSON.isNull(node) ? null : node;
+		}
+		if (title == null) {
+			throw InvalidArgumentError("CUJ step needs a 'handle', 'tag' or 'title' to name a node");
+		}
+		Map<string, JSONValue> tree = JSON.asObject(client.inspect()) || Map<string, JSONValue>();
+		for node in JSON.asArray(tree["nodes"]) || Vector<JSONValue>() {
+			Map<string, JSONValue>? fields = JSON.asObject(node);
+			if (fields != null && (JSON.asString(fields["title"]) == title || JSON.asString(fields["text"]) == title)) {
+				return node;
+			}
+		}
+		return null;
+	}
+
+	/// Asks the app once and compares its answer with the step's `expect`: the answer of the command `id`, or the node
+	/// that the step names. Without `expect`, a named node has to be there and visible.
+	private static (JSONValue, bool) lookOnce(DriverClient client, Map<string, JSONValue> step) {
+		JSONValue? wanted = step["expect"];
+		if (wanted != null && JSON.asObject(wanted) == null) {
+			throw InvalidArgumentError("CUJ step field 'expect' must be an object");
+		}
+		string? id = CujRunner.optStr(step, "id");
+		if (id != null) {
+			if (wanted == null) {
+				throw InvalidArgumentError("CUJ query step missing required object 'expect'");
+			}
+			JSONValue answer = client.command(id, step["arguments"]);
+			string? wrong = Expected.difference(wanted, answer);
+			return wrong == null ? (answer, true) : (CujRunner.withStepFailure(answer, wrong), false);
+		}
+		bool absent = CujRunner.optBool(step, "absent") == true;
+		if (absent && wanted != null) {
+			throw InvalidArgumentError("a CUJ step can't have both 'absent' and 'expect'");
+		}
+		JSONValue? node = CujRunner.namedNode(client, step);
+		if (node == null) {
+			return absent ? (JSONValue.Null, true) : (CujRunner.withStepFailure(JSONValue.Null, "the app has no such node"), false);
+		}
+		if (absent) {
+			return (CujRunner.withStepFailure(node, "the app still has this node"), false);
+		}
+		string? wrong = Expected.difference(wanted || JSONValue.Object({"visible": JSONValue.Bool(true)}), node);
+		return wrong == null ? (node, true) : (CujRunner.withStepFailure(node, wrong), false);
+	}
+
+	private static (JSONValue, bool) executeWaitStep(DriverClient client, Map<string, JSONValue> step) {
+		i64? pause = CujRunner.optInt(step, "ms");
+		if (pause != null) {
+			if (pause < 0 || step.has("expect") || step.has("absent")) {
+				throw InvalidArgumentError("CUJ wait 'ms' must be non-negative, and can't be used with 'expect' or 'absent'");
+			}
+			Clock.sleepMillis(pause);
+			return (JSONValue.Object({"waited_ms": JSONValue.Int(pause)}), true);
+		}
+		i64 limit = CujRunner.optInt(step, "timeoutMs") || WAIT_DEFAULT_TIMEOUT_MS;
+		if (limit < 0) {
+			throw InvalidArgumentError("CUJ wait 'timeoutMs' must be non-negative");
+		}
+		Deadline end = Clock.deadlineAfter(Duration.fromMillis(limit));
+		while (!end.isExpired) {
+			var (answer, ok) = CujRunner.lookOnce(client, step);
+			if (ok) {
+				return (answer, true);
+			}
+			Clock.sleepMillis(WAIT_POLL_MS);
+		}
+		return CujRunner.lookOnce(client, step);
+	}
+
 	private static (JSONValue, bool) executeAuditStep(DriverClient client, Map<string, JSONValue> step) {
 		bool? explicitAssert = CujRunner.optBool(step, "assertPassed");
 		i64? maxViol = CujRunner.optInt(step, "maxViolations");
@@ -303,7 +409,7 @@ public class CujRunner {
 			}
 		}
 		if (!attached) {
-			if (explicitAssert == true || maxViol != null) {
+			if (assertPassed || maxViol != null) {
 				return (CujRunner.withStepFailure(raw, "goals registry is not attached"), false);
 			}
 			return (raw, true);
@@ -417,7 +523,18 @@ public class CujRunner {
 		if (op == "ping") {
 			return (client.ping(), true);
 		} else if (op == "inspect") {
-			return (client.inspect(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), true);
+			if (step.has("handle") || step.has("tag")) {
+				JSONValue? node = CujRunner.namedNode(client, step);
+				return node != null ? (JSONValue.Object({"node": node}), true) : (CujRunner.withStepFailure(JSONValue.Object({"node": JSONValue.Null}), "the app has no such node"), false);
+			}
+			return (client.inspect(), true);
+		} else if (op == "expect" || op == "query") {
+			if ((op == "query") != step.has("id")) {
+				throw InvalidArgumentError("a CUJ query step needs the 'id' of a command, and an expect step names a node instead");
+			}
+			return CujRunner.lookOnce(client, step);
+		} else if (op == "wait") {
+			return CujRunner.executeWaitStep(client, step);
 		} else if (op == "events") {
 			JSONValue? rawEvs = step["events"];
 			if (rawEvs == null) {
@@ -427,47 +544,47 @@ public class CujRunner {
 			if (evArr == null) {
 				throw InvalidArgumentError("CUJ events 'events' field must be an array");
 			}
-			return (client.events(evArr), true);
+			return CujRunner.inputResult(client.events(evArr), step);
 		} else if (op == "screenshot") {
 			return (client.screenshot(CujRunner.optStr(step, "path")), true);
 		} else if (op == "click") {
 			u64? uh = CujRunner.optHandle(step, "handle");
 			if (uh != null) {
-				return (client.clickHandle(uh), true);
+				return CujRunner.inputResult(client.clickHandle(uh), step);
 			}
 			string? tag = CujRunner.optStr(step, "tag");
 			if (tag != null) {
-				return (client.clickTag(tag), true);
+				return CujRunner.inputResult(client.clickTag(tag), step);
 			}
-			return (client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y")), true);
+			return CujRunner.inputResult(client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y")), step);
 		} else if (op == "drag") {
 			i64 steps = CujRunner.optInt(step, "steps") || DRIVER_DEFAULT_DRAG_STEPS;
-			return (client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps), true);
+			return CujRunner.inputResult(client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps), step);
 		} else if (op == "text") {
-			return (client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), true);
+			return CujRunner.inputResult(client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), step);
 		} else if (op == "key") {
-			return (client.keyPress(CujRunner.reqStr(step, "chord")), true);
+			return CujRunner.inputResult(client.keyPress(CujRunner.reqStr(step, "chord")), step);
 		} else if (op == "resize") {
-			return (client.resize(CujRunner.reqNum(step, "width"), CujRunner.reqNum(step, "height")), true);
+			return CujRunner.inputResult(client.resize(CujRunner.reqNum(step, "width"), CujRunner.reqNum(step, "height")), step);
 		} else if (op == "scroll") {
 			f64 dx = CujRunner.optNum(step, "deltaX") || 0.0;
-			return (client.scroll(CujRunner.reqNum(step, "deltaY"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), dx), true);
+			return CujRunner.inputResult(client.scroll(CujRunner.reqNum(step, "deltaY"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), dx), step);
 		} else if (op == "setTheme" || op == "set-theme" || op == "theme") {
-			return (client.setTheme(CujRunner.reqStr(step, "mode")), true);
+			return CujRunner.inputResult(client.setTheme(CujRunner.reqStr(step, "mode")), step);
 		} else if (op == "setScale" || op == "set-scale" || op == "scale") {
-			return (client.setScale(CujRunner.reqNum(step, "scale")), true);
+			return CujRunner.inputResult(client.setScale(CujRunner.reqNum(step, "scale")), step);
 		} else if (op == "setSlider" || op == "set-slider" || op == "slider") {
 			bool? commitOpt = CujRunner.optBool(step, "commit");
 			bool commit = commitOpt != null ? commitOpt : true;
-			return (client.setSlider(CujRunner.reqNum(step, "value"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), commit), true);
+			return CujRunner.inputResult(client.setSlider(CujRunner.reqNum(step, "value"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), commit), step);
 		} else if (op == "toggleSwitch" || op == "toggle-switch" || op == "toggle") {
-			return (client.toggleSwitch(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), CujRunner.optBool(step, "checked")), true);
+			return CujRunner.inputResult(client.toggleSwitch(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), CujRunner.optBool(step, "checked")), step);
 		} else if (op == "command") {
 			return (client.command(CujRunner.reqStr(step, "id"), step["arguments"]), true);
 		} else if (op == "undo") {
-			return (client.undo(), true);
+			return CujRunner.historyResult(client.undo(), op);
 		} else if (op == "redo") {
-			return (client.redo(), true);
+			return CujRunner.historyResult(client.redo(), op);
 		} else if (op == "telemetry") {
 			return (client.telemetry(), true);
 		} else if (op == "audit") {
@@ -511,6 +628,16 @@ public class CujRunner {
 	}
 
 	/// Loads and executes a JSON CUJ script (`{"name": "...", "steps": [...]}` or `[...]`) against `client`.
+	///
+	/// A step is an object with an `op`. An input step (`click`, `drag`, `text`, `key`, `scroll`, `events` and so on)
+	/// fails when the app doesn't take the input, unless it says `"dispatched": false`. Three steps check the app:
+	///
+	/// - `{"op": "query", "id": "library.view", "arguments": {...}, "expect": {"shown": 2}}` runs a command and
+	///   compares its answer.
+	/// - `{"op": "expect", "tag": "play", "expect": {"title": "Pause"}}` compares a node, named by `tag`, `title` or
+	///   `handle`. Without `expect` the node has to be visible, and with `"absent": true` it has to be gone.
+	/// - `{"op": "wait", "ms": 250}` sleeps. With what a `query` or `expect` step has instead of `ms`, it waits until
+	///   that holds, and fails after `timeoutMs`.
 	public static JSONValue runCujScript(DriverClient client, string scriptPath) {
 		JSONValue root = JSON.parse(File.readText(scriptPath));
 		string name = scriptPath;
@@ -529,6 +656,9 @@ public class CujRunner {
 			if (stepVals == null) {
 				throw FormatError("CUJ script 'steps' must be an array");
 			}
+		}
+		if (stepVals.isEmpty) {
+			throw FormatError(f"CUJ script '{name}' has no steps");
 		}
 		Vector<JSONValue> results = Vector<JSONValue>(stepVals.length);
 		bool allPassed = true;

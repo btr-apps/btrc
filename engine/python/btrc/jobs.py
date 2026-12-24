@@ -4,8 +4,6 @@ Each takes a dict of plain data and returns bytes, so it can run on any thread o
 subinterpreter, and its result can be cached under the hash of its input.
 """
 
-from __future__ import annotations
-
 import json
 import marshal
 import os
@@ -232,12 +230,10 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                     possible[feature.name] |= may
                     ops[feature.name] |= op_may
                     changed = True
-                if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
-                    named_feat.add(feature.name)
-                    changed = True
-                if feature.name not in lam_feat and any(each.name in lam_feat for each in overloads):
-                    lam_feat.add(feature.name)
-                    changed = True
+                for marked in (named_feat, lam_feat):
+                    if feature.name not in marked and any(each.name in marked for each in overloads):
+                        marked.add(feature.name)
+                        changed = True
     for feature in language.features:
         feature.prelude = tuple(sorted(required[feature.name]))
     language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
@@ -269,35 +265,7 @@ def parse(job: dict) -> bytes:
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
         return encode({"diagnostics": [[*location(source, offset), "E0001", parser.furthest.message(tokens)]]})
-    diagnostics: list = []
-    file = Declarations(loaded, source, tokens, diagnostics)
-    for base, raw in found:
-        for whole in lowering.expand_structural(loaded, raw):
-            members: list = []
-            declarations.members(loaded, whole, None, members)
-            # A type's declaration without its members has its tokens numbered as if the members
-            # weren't there, so its tree stays the same when a member's body changes.
-            own = sorted(numbers(whole, set())) if members else None
-            type, constructor = file.add(None, renumber(whole, own.index) if members else whole, base, own), False
-            for each, stub in members:  # where a member was, the type's tree names the declaration that it became
-                first = each[3]
-                added = file.add(type, renumber(each, lambda token: token - first), base + first, None)
-                stub += [added["label"], added["n"]]
-                constructor = constructor or added["declares"].get("constructor")
-            default, declared = loaded.default_constructor, type["declares"]
-            if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
-                name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
-                tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)
-                             if declared["reference_counted"] is None
-                             else ([*default[:4], [child or [LEAF, 0, name] for child in default[4]]], "public"))
-                added = file.add(type, tree, base + (own[token] if own else token), None, acc)
-                added["declares"]["memberwise"] = declared["reference_counted"] is None
-    for each in file.declarations:  # each tree as one string, now that it is whole
-        each["tree"] = written(each["tree"])
-        each["hash"] = key(each["tree"])
-    return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics,
-                   "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
-                                      for d in file.declarations)})
+    return encode(Declarations(loaded, source, tokens, []).read(found))
 
 
 class Declarations:
@@ -308,6 +276,43 @@ class Declarations:
         self.declarations: list[dict] = []
         self.imports: list[list] = []
         self.counts: dict[str, int] = {}  # how many times each name is declared so far
+
+    def read(self, found: list[tuple]) -> dict:
+        """Adds what each tree of a file declares, and returns what the parse of the file gives.
+        `found` has the token that each tree starts at, the tree, and from the editor's parser the
+        token after it, which its declarations then have as their `end`."""
+        loaded = self.loaded
+        for base, raw, *end in found:
+            for whole in lowering.expand_structural(loaded, raw):
+                members: list = []
+                declarations.members(loaded, whole, None, members)
+                # A type's declaration without its members has its tokens numbered as if the members
+                # weren't there, so its tree stays the same when a member's body changes.
+                own = sorted(numbers(whole, set())) if members else None
+                type, constructor = self.add(None, renumber(whole, own.index) if members else whole, base, own), False
+                type.update({"end": end[0]} if end else {})
+                for each, stub in members:  # where a member was, the type's tree names the declaration that it became
+                    first = each[3]
+                    last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
+                    added = self.add(type, renumber(each, lambda token: token - first), base + first, None)
+                    added.update(last)
+                    stub += [added["label"], added["n"]]
+                    constructor = constructor or added["declares"].get("constructor")
+                default, declared = loaded.default_constructor, type["declares"]
+                if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
+                    name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
+                    tree, acc = (layout.synthesize_memberwise_ctor(loaded, whole, declared)
+                                 if declared["reference_counted"] is None
+                                 else ([*default[:4], [child or [LEAF, 0, name] for child in default[4]]], "public"))
+                    added = self.add(type, tree, base + (own[token] if own else token), None, acc)
+                    added["declares"]["memberwise"] = declared["reference_counted"] is None
+                    added.update({"implicit": True, "end": added["first"]} if end else {})
+        for each in self.declarations:  # each tree as one string, now that it is whole
+            each["tree"] = written(each["tree"])
+            each["hash"] = key(each["tree"])
+        return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
+                "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
+                                   for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member

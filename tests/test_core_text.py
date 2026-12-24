@@ -4,6 +4,9 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_text
 """
 
+import gzip
+import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,7 +31,11 @@ class Text(unittest.TestCase):
             (self.package / file).write_text(text)
         result = build(self.package, Path(folder.name) / "store", jobs=2)
         self.assertEqual(result.diagnostics, [])
-        done = subprocess.run([result.executable], check=True, capture_output=True, text=True, cwd=self.package)
+        self.executable = result.executable
+        return self.run_again([])
+
+    def run_again(self, args: list[str]) -> list[str]:
+        done = subprocess.run([self.executable, *args], check=True, capture_output=True, text=True, cwd=self.package)
         return done.stdout.splitlines()
 
 
@@ -110,6 +117,147 @@ void main() {
       "btrc.toml": '[[native.bindings]]\nmodule = "NulList.Raw"\nconventions = "posix"\nheader = ["t.h"]\n'
                    'symbols = ["count", "peak"]\n'})
         self.assertEqual(lines, ["2", "1500", "true"])
+
+
+class Compressed(Text):
+    def test_every_member_of_a_joined_gzip_file_comes_out(self):
+        first, second = gzip.compress(b"first,"), gzip.compress(b"second")
+        damaged = second[:-8] + bytes([second[-8] ^ 1]) + second[-7:]
+        streams = {"one": first, "joined": first + second, "empty": gzip.compress(b"") + second + gzip.compress(b""),
+                   "padded": first + b"\0" * 3 + second + b"\0" * 512, "junk": first + b"junk",
+                   "damaged": first + damaged, "cut": first + second[:-1], "marker": first + second[:1]}
+        calls = "".join(f'\tshow("{name}", "{data.hex()}", null);\n' for name, data in streams.items())
+        calls += "".join(f'\tshow("at most {most}", "{(first + second).hex()}", {most});\n' for most in (12, 11, 6, 5))
+        lines = self.run_program("Joined", f"""
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{{CompressionError, Gzip}};
+
+void show(string name, string hex, i64? most) {{
+	try {{
+		Console.print(f"{{name}}: {{string.fromBytes(Gzip.decompress(Bytes.hexDecode(hex), most))}}");
+	}} catch (CompressionError error) {{
+		Console.print(f"{{name}}: error, {{error.message()}}");
+	}}
+}}
+
+void main() {{
+{calls}}}
+""")
+        large = "error, Deflate output exceeds maximum allowed size"
+        self.assertEqual(lines, [
+            "one: first,", "joined: first,second", "empty: second", "padded: first,second",
+            f"junk: error, byte {len(first)} after the last Gzip member is no padding",
+            "damaged: error, Gzip CRC-32 checksum mismatch", "cut: error, truncated Gzip CRC32/ISIZE trailer",
+            "marker: error, truncated Gzip stream", "at most 12: first,second", *[f"at most {most}: {large}" for most in (11, 6, 5)]])
+
+
+class RegularExpressions(Text):
+    maxDiff = None
+
+    def spans(self, name: str, cases: list[tuple[str, str]], groups: bool = False) -> list[str]:
+        """Every match of each pattern in its text as `start-end`, with those of its groups, or `!` for an error."""
+        with_groups = """
+				for (i64 number = 1; number <= match.groupCount; number += 1) {
+					line = f"{line},{shown(match.groupSpan(number))}";
+				}""" if groups else ""
+        shown = """
+string shown((i64, i64)? span) {
+	if (span == null) {
+		return "none";
+	}
+	var (start, end) = span;
+	return f"{start}-{end}";
+}
+""" if groups else ""
+        self.run_program(name, """
+import Library.Core.Text.Regex;
+""" + shown + """
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at + 1 < args.length; at += 2) {
+		string line = "";
+		try {
+			for match in Regex.compile(args[at]).findAll(args[at + 1]) {
+				line = f"{line} {match.start}-{match.end}";""" + with_groups + """
+			}
+		} catch (FormatError error) {
+			line = "!";
+		}
+		Console.print(line.trim());
+	}
+	return 0;
+}
+""")
+        return self.run_again([part for case in cases for part in case])
+
+    def test_what_a_pattern_means_or_an_error(self):
+        cases = {
+            ("\\bcat\\b", "a cat, bcat cat"): "2-5 12-15", ("\\Bcat", "a cat, bcat"): "8-11", ("\\Aa", "aa"): "0-1",
+            ("a\\z", "aa"): "1-2", ("\\w+", "a_1 é"): "0-3", ("\\s\\S", "a b"): "1-3", ("\\D", "1a"): "1-2",
+            (".", "é😀"): "0-2 2-6", ("[^a]", "aé"): "1-3", ("é+", "ééa"): "0-4", ("[à-ü]+", "xéè"): "1-5",
+            ("", "é"): "0-0 2-2", ("\\x41\\u00e9\\u{1F600}", "Aé😀"): "0-7", ("a|ab", "ab"): "0-2",
+            ("(?:ab)+", "abab"): "0-4", ("a{2,}", "aaa a"): "0-3", ("a{,2}", "a{,2}"): "0-5", ("\\.\\*\\-", ".*-"): "0-3",
+            ("[]a-]+", "-]a"): "0-3", ("[[:alpha:][:digit:]]+", "é1a"): "2-4", ("\\t\\v", "\t\v"): "0-2",
+        }
+        wrong = ["(a)\\1", "\\q", "\\p{L}", "a*?", "a+?", "a{2}?", "a**", "a{2}{3}", "a*+", "*a", "{2}", "a|*", "(?=a)", "(?<n>a)",
+                 "(?i)a", "[z-a]", "[a-\\d]", "[[:nope:]]", "a{3,2}", "a{257}", "\\x4", "\\u{D800}", "\\", "(", ")", "[a", "[\\b]"]
+        found = self.spans("Meaning", [*cases, *((pattern, "a1") for pattern in wrong)])
+        self.assertEqual(dict(zip([*cases, *wrong], found, strict=True)), cases | dict.fromkeys(wrong, "!"))
+
+    def test_the_longest_first_match_and_its_groups_are_those_of_an_exact_search(self):
+        source = random.Random(11)
+        cases = [(self.pattern(source, 4), "".join(source.choice("abé 1-\n") for _ in range(source.randrange(9))))
+                 for _ in range(800)]
+        for (pattern, text), found in zip(cases, self.spans("Exact", cases, groups=True), strict=True):
+            expected = self.exact(pattern, text)
+            if re.search(r"\)[*+{]", pattern):  # Engines differ in which round of a repeated group counts if one is empty.
+                found, expected = (re.sub(r",[^ ]*", "", spans) for spans in (found, expected))
+            self.assertEqual(found, expected, f"{pattern!r} in {text!r}")
+
+    def pattern(self, source: random.Random, depth: int) -> str:
+        kind = source.random()
+        if depth == 0 or kind < 0.35:
+            return source.choice(["a", "b", "é", ".", "[ab]", "[^a]", "[a-cé]", "\\w", "\\W", "\\d", "\\s", "\\b", "\\B", "^", "$", "-"])
+        if kind < 0.6:
+            return "".join(self.pattern(source, depth - 1) for _ in range(source.randrange(1, 5)))
+        opening = source.choice(["(", "(?:"])
+        if kind < 0.8:
+            return opening + "|".join(self.pattern(source, depth - 1) for _ in range(source.randrange(1, 4))) + ")"
+        repeat = source.choice(["*", "+", "?", "{2}", "{0,2}", "{1,3}", "{2,}", "{0}"])
+        return f"{opening}{self.pattern(source, depth - 1)}){repeat}"
+
+    def exact(self, pattern: str, text: str) -> str:
+        """What `spans` should give: Python tries every end for every start, the longest first."""
+        python = pattern.replace("$", "\\Z").replace("\\B", "(?!\\b)")  # Python's `\\B` isn't the opposite of `\\b` in "".
+        left = [re.compile(f"(?:{python})(?=(?s:.{{{count}}})\\Z)", re.ASCII) for count in range(len(text) + 1)]
+        lines, at = [], 0
+        while match := next((found for start in range(at, len(text) + 1) for rest in left[:len(text) - start + 1]
+                             if (found := rest.match(text, start))), None):
+            spans = [[len(text[:end].encode()) for end in span] if span[0] >= 0 else None for span in match.regs]
+            lines.append(",".join(f"{span[0]}-{span[1]}" if span else "none" for span in spans))
+            at = match.end() + (match.end() == match.start())
+        return " ".join(lines)
+
+    def test_groups_and_replacements(self):
+        self.assertEqual(self.run_program("Groups", """
+import Library.Core.Text.Regex;
+
+void main() {
+	Regex pair = Regex.compile("(\\\\w+)=(\\\\d+)?");
+	var match = pair.find("é: size=42, name=");
+	if (match != null) {
+		Console.print(f"{match.text} {match.group(0) || ""} {match.group(1) || ""} {match.group(2) || ""} {match.groupCount}");
+		try {
+			match.group(3);
+		} catch (IndexError error) {
+			Console.print(error.message());
+		}
+	}
+	Console.print(pair.replaceEach("é: size=42, name=.", (found) => f"<{found.group(2) || "none"}>"));
+	Console.print(pair.replaceAll("a=1 b=2", "\\\\1"));
+	Console.print(Regex.compile("").replaceAll("né", "-"));
+	Console.print(Regex.compile("\\\\bb").find("abb", 2) == null);
+}
+"""), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
 
 
 if __name__ == "__main__":

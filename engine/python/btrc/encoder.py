@@ -5,8 +5,6 @@ headers, control masks, lowering instruction templates, section indices, and con
 come from the target's `.btrd` templates as S-expression assembly text.
 """
 
-from __future__ import annotations
-
 import array
 import re
 import sys
@@ -188,8 +186,7 @@ class Lowerer:
         self.proc_calls.setdefault(fn_sym, set())
         scoped_params = [(p[0], self.bind_local(p[1])) for p in params]
         self.start_block(self.fresh("%_e"))
-        for s in stmts:
-            self.stmt(s)
+        self.run(stmts)
         if not self.term:
             self.emit_tpl("unreach" if self.has_retv and "unreach" in self.tpl else "ret_void", {})
         self.blocks[0][1][:0] = self.entry_vars
@@ -221,8 +218,7 @@ class Lowerer:
             return
         h = node[0]
         if h == "seq":
-            for s in node[1:]:
-                self.stmt(s)
+            self.run(node[1:])
         elif h == "alias_sym":
             self.env[node[1]] = self.expr(node[2]) if isinstance(node[2], list) else self.env.get(node[2], node[2])
         elif h == "var_loc":
@@ -269,8 +265,7 @@ class Lowerer:
                 if "loop_head" in self.tpl:
                     self.emit_tpl("loop_head", {"$mrg": l_mrg, "$cnt": l_cnt, "$chk": l_chk})
                     self.start_block(l_chk)
-                for s in pre_s:
-                    self.stmt(s)
+                self.run(pre_s)
                 self.emit_tpl("cbr", {"$cond": self.expr(cond_n), "$t": l_bdy, "$f": l_mrg})
                 self.loops.append((l_mrg, l_cnt))
                 self.block(l_bdy, body_s, l_cnt)
@@ -284,8 +279,7 @@ class Lowerer:
                 self.block(l_bdy, body_s, l_cnt) if "loop_post" in self.tpl else self.body_to(body_s, l_cnt)
                 self.loops.pop()
                 self.start_block(l_cnt)
-                for s in pre_s:
-                    self.stmt(s)
+                self.run(pre_s)
                 self.emit_tpl("cbr", {"$cond": self.expr(cond_n), "$t": l_hdr, "$f": l_mrg})
             self.start_block(l_mrg)
         elif h == "exit_loop" and self.loops:
@@ -297,14 +291,17 @@ class Lowerer:
         elif h in ("res", "ext", "ld", "let_tmp", "op", "op_rel", "pack_seq"):
             self.expr(node)
 
+    def run(self, stmts: list) -> None:
+        for each in stmts:
+            self.stmt(each)
+
     def block(self, label: str, stmts: list, target: str) -> bool:
         self.start_block(label)
         return self.body_to(stmts, target)
 
     def body_to(self, stmts: list, target: str) -> bool:
         old_env = dict(self.env)
-        for s in stmts:
-            self.stmt(s)
+        self.run(stmts)
         self.env = old_env
         ended = self.term
         if not self.term:
@@ -334,8 +331,7 @@ class Lowerer:
             return mut_lval(self, node, True)
         if h == "seq":
             old_env = dict(self.env)
-            for s in node[1:-1]:
-                self.stmt(s)
+            self.run(node[1:-1])
             val = self.expr(node[-1])
             self.env = old_env
             return val

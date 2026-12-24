@@ -8,6 +8,7 @@ import Library.Net.UnixSocket;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -644,7 +645,9 @@ public class UiDriver {
 		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
 		res["display_refresh_hz"] = JSONValue.Number(self.target.displayRefreshHz);
 		res["backing_scale"] = JSONValue.Number(self.target.backingScale);
-		res["process"] = ProcessMetrics.sample().toJSONValue();
+		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
+		process["heap_allocs"] = Measure.json(Measure.allocations());
+		res["process"] = JSONValue.Object(process);
 		UiTelemetry? tel = self.telemetryRef;
 		if (tel != null) {
 			res["attached"] = JSONValue.Bool(true);
@@ -659,26 +662,40 @@ public class UiDriver {
 		return UiDriver.okResponse(JSONValue.Object(res), reqId);
 	}
 
+	/// What goals can ask about a running app. A metric that nobody measured isn't in the map, so a goal that asks
+	/// for it stays pending.
+	public static Map<string, f64> measurements(IUiDriverTarget target, TelemetryStats? stats, IUiWatchdog? watchdog) {
+		Map<string, f64> found = Map<string, f64>();
+		if (stats != null) {
+			i64? frame = stats.timedP99Ns;
+			if (frame != null) {
+				found["frame_p99_ns"] = f64(frame);
+				found["hitch_count"] = f64(stats.hitchCount);
+			}
+			i64? allocs = stats.maxAllocDelta;
+			if (allocs != null) {
+				found["max_frame_allocs"] = f64(allocs);
+			}
+		}
+		i64? resident = Measure.residentBytes();
+		if (resident != null) {
+			found["peak_rss_bytes"] = f64(resident);
+		}
+		found["view_rebuilds"] = f64(target.viewRebuildCount);
+		if (watchdog != null && watchdog.isMeasuring) {
+			found["watchdog_stalls"] = f64(watchdog.stallCount);
+		}
+		return found;
+	}
+
 	private string handleGoals(Map<string, JSONValue> params, JSONValue? reqId) {
 		GoalRegistry? reg = self.goalsRef;
 		if (reg == null) {
 			Map<string, JSONValue> empty = {"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array(Vector<JSONValue>())};
 			return UiDriver.okResponse(JSONValue.Object(empty), reqId);
 		}
-		Map<string, f64> meas = Map<string, f64>();
-		UiTelemetry? tel = self.telemetryRef;
-		if (tel != null) {
-			TelemetryStats st = tel.summarize();
-			meas["frame_p99_ns"] = f64(st.p99Ns);
-			meas["max_frame_allocs"] = f64(st.maxAllocDelta);
-			meas["hitch_count"] = f64(st.hitchCount);
-		}
-		meas["peak_rss_bytes"] = f64(ProcessMetrics.sample().rssBytes);
-		meas["view_rebuilds"] = f64(self.target.viewRebuildCount);
-		IUiWatchdog? wd = self.watchdogRef;
-		if (wd != null) {
-			meas["watchdog_stalls"] = f64(wd.stallCount);
-		}
+		TelemetryStats? stats = self.telemetryRef?.summarize();
+		Map<string, f64> meas = UiDriver.measurements(self.target, stats, self.watchdogRef);
 		JSONValue? rawMeas = params["measurements"];
 		if (rawMeas != null) {
 			Map<string, JSONValue>? mObj = JSON.asObject(rawMeas);

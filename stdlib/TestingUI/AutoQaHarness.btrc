@@ -3,8 +3,8 @@
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Media.Image;
-import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
+import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
@@ -195,26 +195,26 @@ public class AutoQaHarness {
 		}
 
 		watchdog?.beat(1, QaPhase.Layout);
-		ResizeSweepReport resizeRep = UiMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget);
+		ResizeSweepReport resizeRep = UiMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget, watchdog);
 		for rv in resizeRep.violations {
 			violations.push(rv);
 		}
 
 		watchdog?.beat(2, QaPhase.Input);
-		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, telemetry);
+		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, telemetry, watchdog);
 		for mv in monkeyRep.violations {
 			violations.push(mv);
 		}
 
 		TelemetryStats stats = telemetry.summarize();
-		if (budget == null && stats.maxAllocDelta > 0 && resizeRep.stats.maxAllocDelta == 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"headless QA suite incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+		i64 most = stats.maxAllocDelta || 0;
+		if (budget == null && most > 0 && resizeRep.stats.maxAllocDelta == 0) {
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"headless QA suite incurred {most} frame allocations (expected 0)"));
 		}
 		QaCoverageReport? suiteRep = null;
 		if (suite != null) {
 			watchdog?.beat(3, QaPhase.Reconcile);
-			ProcessSnapshot snap = ProcessMetrics.sample();
-			suite.recordFrameSample(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes);
+			suite.recordFrameSample(stats.timedP99Ns || 0, stats.maxAllocDelta, Measure.residentBytes());
 			QaCoverageReport cov = suite.verifyFullCoverage();
 			suiteRep = cov;
 			for sv in cov.violations {
@@ -222,6 +222,10 @@ public class AutoQaHarness {
 			}
 		}
 
+		watchdog?.beat(0, QaPhase.Present);
+		if (watchdog != null && !watchdog.isMeasuring) {
+			violations.push(QaViolation(QaSeverity.Error, "watchdog_not_measuring", "the watchdog has no clock on this target, so it can't tell whether the app stalled"));
+		}
 		i64 stallCount = watchdog.stallCount || 0;
 		if (stallCount > 0) {
 			violations.push(QaViolation(QaSeverity.Error, "watchdog_stall", f"UiWatchdog recorded {stallCount} stall event(s)"));
@@ -229,18 +233,13 @@ public class AutoQaHarness {
 
 		GoalReport? goalRep = null;
 		if (goals != null) {
-			Map<string, f64> meas = Map<string, f64>();
-			meas["frame_p99_ns"] = f64(stats.p99Ns);
-			meas["max_frame_allocs"] = f64(stats.maxAllocDelta);
-			meas["hitch_count"] = f64(stats.hitchCount);
-			meas["peak_rss_bytes"] = f64(ProcessMetrics.sample().rssBytes);
-			meas["view_rebuilds"] = f64(target.viewRebuildCount);
+			Map<string, f64> meas = UiDriver.measurements(target, stats, watchdog);
 			meas["layout_violations"] = f64(layoutRep.violations.length);
 			meas["chrome_ratio"] = layoutRep.chromeRatio;
 			meas["content_ratio"] = layoutRep.contentRatio;
-			meas["watchdog_stalls"] = f64(stallCount);
-			f64 rawCov = suiteRep.edgeCoveragePct || 100.0;
-			meas["edge_coverage_pct"] = Math.isFinite(rawCov) ? Math.clamp(rawCov, 0.0, 100.0) : 100.0;
+			if (suiteRep != null) {
+				meas["edge_coverage_pct"] = suiteRep.edgeCoveragePct;
+			}
 			GoalReport gr = goals.evaluate(meas);
 			goalRep = gr;
 			if (!gr.allPassed) {

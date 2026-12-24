@@ -1,8 +1,6 @@
 """Path-sensitive linear resource obligation checker for `@closes` methods and parameters (`E0141`)."""
 
-from __future__ import annotations
-
-from . import flow_analysis
+from . import effects, flow_analysis
 from .flow_analysis import every
 from .inference import Core
 from .loader import VALUE
@@ -108,21 +106,7 @@ class ClosesFlow:
             self.ensure_closed(after, list(after), body_node.word, " before leaving this function")
 
     def may_throw(self, node: Core) -> bool:
-        if not self.err_eff or self.checker.language.handler is None or node.feature.kind != VALUE:
-            return False
-        if node.feature.callable in ("reference", "bound"):
-            return False
-        if node.feature.callable == "apply":
-            tgt = next(v for p, v in zip(node.feature.parameters, node.values)
-                       if p.takes == "value" and p.kind != node.feature.variadic)
-            while isinstance(tgt, Core) and tgt.feature.cast:
-                tgt = tgt.values[0]
-            return self.err_eff not in self.checker.types[tgt.type].forbids
-        fn = next((v for p, v in zip(node.feature.parameters, node.values)
-                   if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
-                   and ("tag" not in v or node.feature.default_argument)), None)
-        return fn is not None and self.err_eff not in fn.get("forbids", ()) and (
-            "names" not in fn or self.err_eff in fn.get("effects", ()))
+        return self.checker.language.handler is not None and effects.throws(self.checker.types, node)
 
     def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
         if kind == "err":
@@ -176,9 +160,7 @@ class ClosesFlow:
             return None
         if (end := feat.annotation("terminates")) is not None and not end.values and not end.named:
             is_err = bool(self.err_eff and self.err_eff in feat.effects)
-            for p, v in zip(feat.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
-                    self.expr(v, env, False if is_err else "store")
+            self.operands(node, env, False if is_err else "store")
             self.emit_exit("err" if is_err else "ret", env, node.word)
             return None
         if "Variable" in feat.declares and not feat.weak:
@@ -196,18 +178,22 @@ class ClosesFlow:
         if any(p.has("loop") for p in feat.parameters):
             return self.loop_stmt(node, env)
         if feat.condition is not None:
-            cond = node.values[feat.order[feat.condition]]
-            self.expr(cond, env, False)
-            t_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is True), None)
-            e_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is False), None)
-            t_e = self.apply_truth(env, cond, True)
-            e_e = self.apply_truth(env, cond, False)
-            return join_envs([self.stmt(t_p, t_e, []) if isinstance(t_p, Core) else t_e,
-                              self.stmt(e_p, e_e, []) if isinstance(e_p, Core) else e_e], self.opts)
-        for p, v in zip(feat.parameters, node.values):
-            if p.takes == "value" and isinstance(v, Core):
-                self.expr(v, env, False)
+            return join_envs([self.stmt(arm, each, []) if isinstance(arm, Core) else each
+                              for arm, each in self.guarded(node, env)], self.opts)
+        self.operands(node, env)
         return env
+
+    def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
+        for parameter, value in zip(node.feature.parameters, node.values):
+            if parameter.takes == "value" and isinstance(value, Core):
+                self.expr(value, env, consume)
+
+    def guarded(self, node: Core, env: dict[Local, int]) -> list[tuple]:
+        """The two arms of a condition, each with what is known where it runs."""
+        cond = node.values[node.feature.order[node.feature.condition]]
+        self.expr(cond, env, False)
+        return [(next((v for p, v in zip(node.feature.parameters, node.values) if p.guard is truth), None),
+                 self.apply_truth(env, cond, truth)) for truth in (True, False)]
 
     def eval_init(self, init: Core, env: dict[Local, int]) -> int:
         res = self.expr(init, env, "transfer")
@@ -334,14 +320,9 @@ class ClosesFlow:
                 self.emit_exit("err", env, node.word)
             return STORED
         if feat.condition is not None and feat.kind == VALUE:
-            cond = node.values[feat.order[feat.condition]]
-            self.expr(cond, env, False)
-            t_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is True), None)
-            e_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is False), None)
-            t_e, e_e = self.apply_truth(env, cond, True), self.apply_truth(env, cond, False)
-            t_r = self.expr(t_p, t_e, consume) if isinstance(t_p, Core) else ABSENT
-            e_r = self.expr(e_p, e_e, consume) if isinstance(e_p, Core) else ABSENT
-            if (merged := join_envs([t_e, e_e], self.opts)) is not None:
+            arms = self.guarded(node, env)
+            t_r, e_r = (self.expr(arm, each, consume) if isinstance(arm, Core) else ABSENT for arm, each in arms)
+            if (merged := join_envs([each for _, each in arms], self.opts)) is not None:
                 env.clear()
                 env.update(merged)
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
@@ -350,32 +331,20 @@ class ClosesFlow:
         if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
             loc = node.values[0]
             self.check_alive(env, loc, node.word)
-            st = env.get(loc)
-            if consume == "recv_close":
-                return STORED if st is None else st
-            if consume == "close" and st == OPEN:
-                env[loc] = CLOSED
-                return CLOSED
-            if consume == "transfer" and st == OPEN:
-                env[loc] = CLOSED
-                return OPEN
-            if consume == "store" and st == OPEN:
-                env[loc] = STORED
-                return STORED
-            return STORED if st is None else st
+            state = env.get(loc, STORED)
+            if state == OPEN and consume in ("close", "transfer", "store"):
+                env[loc] = STORED if consume == "store" else CLOSED
+                return OPEN if consume == "transfer" else env[loc]
+            return state
         if not feat.parameters and self.info(node.type)[1]:
             return ABSENT
         if any(p.takes == "Field" and p.has("memberOf") for p in feat.parameters):
-            for p, v in zip(feat.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
-                    self.expr(v, env, False)
+            self.operands(node, env)
             return STORED
         fn = next((v for p, v in zip(feat.parameters, node.values)
                    if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
         if feat.callable in ("reference", "bound"):
-            for p, v in zip(feat.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core):
-                    self.expr(v, env, False)
+            self.operands(node, env)
             if fn is not None and (fn.get("closes") or fn.get("closes_params")):
                 raise CheckError(node.word, "E0141", f"'{fn['name']}' uses '{self.tag}' and can't be a function value")
             return STORED
@@ -424,8 +393,6 @@ class ClosesFlow:
                 self.opts[loc] = ci[1]
                 env[loc] = st
             return STORED
-        for p, v in zip(left.feature.parameters, left.values):
-            if p.takes == "value" and isinstance(v, Core):
-                self.expr(v, env, False)
+        self.operands(left, env)
         self.expr(rhs, env, "store")
         return STORED

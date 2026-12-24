@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import docs  # noqa: E402
 from btrc.build import build  # noqa: E402
+from native_macos import live_macos  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
@@ -162,7 +163,7 @@ void main() {
             with self.subTest(case=name):
                 td, res = self._build_ui_prog(src, check_only=True)
                 try:
-                    self.assertIn("E0141", "\n".join(res.diagnostics), res.diagnostics)
+                    self.assertTrue(res.diagnostics and all("E0141" in d for d in res.diagnostics), res.diagnostics)
                 finally:
                     td.cleanup()
 
@@ -858,7 +859,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true:true:true"])
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_macos_live_appkit_backend(self):
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
         lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;

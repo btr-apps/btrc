@@ -2,25 +2,44 @@
 
 Core features and declaration wrappers declare @effect tags and @forbids restrictions. Each
 declaration's check summarizes its own direct effects and callees without reading other bodies;
-`verify()` runs deterministic BFS over module summaries (including concrete generic instances and
-per-parameter default helpers) to catch transitive violations across modules while preserving
-incremental early cutoff.
+effect_graph.py then searches the summaries of the whole program, with its concrete generic instances
+and its per-parameter default helpers, so an edit that changes no summary checks nothing else again.
 """
 
-from __future__ import annotations
-
-from collections import deque
 from collections.abc import Iterable
 
-from . import releases
+from . import layout, releases
 from .flow_analysis import every
 from .inference import Core
-from .symbol_table import CheckError, Local, TypeParameter, Word
+from .loader import VALUE
+from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
     """The first forbidden family covering `effect` (exact match or `family:detail`), or None."""
     return next((family for family in forbids if effect == family or effect.startswith(family + ":")), None)
+
+
+def applied(node: Core) -> Core:
+    """The closure that a node calls, as it was before its type was widened."""
+    closure = next(value for parameter, value in zip(node.feature.parameters, node.values)
+                   if parameter.takes == "value" and parameter.kind != node.feature.variadic)
+    while isinstance(closure, Core) and closure.feature.cast:
+        closure = closure.values[0]
+    return closure
+
+
+def throws(types, node: Core) -> bool:
+    """Whether a node calls a function or a closure that may have the language's error effect."""
+    err = node.feature.language.error_effect
+    if not err or node.feature.kind != VALUE or node.feature.callable in ("reference", "bound"):
+        return False
+    if node.feature.callable == "apply":
+        return err not in types[applied(node).type].forbids
+    function = releases.called(node)
+    if not function or "tag" in function and not node.feature.default_argument:
+        return False
+    return err not in function.get("forbids", ()) and ("names" not in function or err in function.get("effects", ()))
 
 
 def origin(word: Word) -> int:
@@ -113,9 +132,52 @@ def check_override(word: Word, own_forbids: Iterable[str], own_effects: Iterable
                              f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
 
 
+def risky(type: str | None) -> str:
+    return f": the closure has a '{type}', which another thread can change" if type else ""
+
+
+def shares(checker, name: str, seen: tuple[str, ...] = ()) -> bool:
+    """Whether code that is given a value of a type can reach something with it that other threads
+    could change: an object, but for text and one that all it can do with is @send, or a closure
+    that isn't. A type argument, and what such a function takes or returns, can be such a value too."""
+    types, wanted = checker.types, checker.language.box_effects
+    if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
+        return False
+    seen, given = (*seen, name), list(releases.arguments(types[name]))
+    if isinstance(types[name], TypeParameter):
+        return True
+    for each in releases.objects(types, name):
+        if not isinstance(types[each], UserType):
+            if not wanted <= types[each].forbids:
+                return True
+            given += releases.arguments(types[each])
+            continue
+        for type in [types[each], *types.inherited(each)]:
+            members = [(field, info[1], None) for field, info in type.fields.items()]
+            members += [(function["name"], function["access"], function) for all in type.functions.values()
+                        for function in all if function["object"] and not function.get("constructor")]
+            for member, access, function in members:
+                if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name):
+                    continue
+                if function is None or not wanted <= set(function.get("forbids", ())):
+                    if function is None or not function.get("abstract"):  # no one can call it: see unsure()
+                        return True
+                else:
+                    given += type.signature(function)
+    return any(shares(checker, each, seen) for each in given)
+
+
 def summarize(checker, declaration: Core) -> dict:
-    """Checks direct/virtual effect violations locally and returns a compact summary for BFS."""
-    own, err_eff = checker.table.own, checker.language.error_effect
+    """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
+
+    `calls` are what it calls, each as [module, label, n, caught, token, type arguments...]. Some
+    labels are more than a declaration: `Vector.push#` is whichever method a call of `Vector.push`
+    can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
+    `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
+    are those that this declaration alone can describe, `inner` the closures with a restriction, each
+    with the type of what it takes that other threads could change, or an empty string, and `under` pairs of one of
+    those labels and one of the methods or types that it is."""
+    own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
     decl_name = decl_word.text or own["name"]
@@ -131,28 +193,75 @@ def summarize(checker, declaration: Core) -> dict:
                 continue
             raise CheckError(decl_word, "E0136",
                              f"effect '{eff}' conflicts with restriction '{forbid}' on '{decl_name}'")
-    keep_tok = bool(own_forbids)
-    direct: dict[str, int] = {eff: origin(decl_word) for eff in own_effects}
-    calls: dict[tuple, int] = {}
-    if own.get("constructor") and checker.table.owner is not None:
-        calls[(checker.table.module, checker.types[checker.table.owner].word, 0, False)] = origin(decl_word)
-    vcalls: list[list] = []
-    defaults: dict[tuple[str, int, int], dict] = {}
+    nodes: list[list] = []
+    ending: list[tuple] = []
     inners: list[list] = []
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
     op_feats = checker.language.op_feats
     cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
+    ends, results, moved = releases.lasts(checker, declaration)
 
-    def collect(node, into_direct: dict, into_calls: dict, into_vcalls: list,
-                enforced: list[str], caught: bool) -> None:
+    def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:
+        """The key of a call. A type argument that is a type parameter leaves the instance open."""
+        given = [*releases.flat(arguments)]
+        known = all(each in types and not isinstance(types[each], TypeParameter) for each in given)
+        return module, label, n, caught, *(given if known else ())
+
+    def release(name: str) -> tuple:
+        type = types[name]
+        return target(type.module, f"{type.word}#", 0, type.arguments.values()) if isinstance(type, UserType) else (
+            "", f"{checker.language.spell(name)}#", 0, False)
+
+    def callee(core: Core, function: dict, caught: bool = False, mark: str = "") -> tuple:
+        """The key of a function that a node names, or of all the methods that can replace it."""
+        mark = "#" * bool(function.get("virtual") and not function.get("inline") and function["access"] != "private"
+                          and not any(each.has("super") for each in core.feature.parameters)) + mark
+        return target(function["module"], function.get("declared_in", function["name"]) + mark, function["n"],
+                      [core.resolve(each)[1] for each in function.get("generics", ())], caught)
+
+    def dropped(each: Core | str) -> list[tuple]:
+        """The keys of what losing the last reference to an object of a type, or to a call's result, runs."""
+        if isinstance(each, str):
+            return [release(each)]
+        function = releases.called(each)
+        if "tag" in function or "names" in function and releases.written(checker, each, "keep"):
+            return []
+        if (not function or "names" in function or function.get("abstract")
+                or function.get("constructor") and types[each.type].heap):
+            return [release(name) for name in releases.objects(types, each.type)]
+        return [callee(each, function, mark="$")]
+
+    def risk_of(item: Core, given: Iterable[str]) -> str:
+        """The type of the first thing that a closure takes that other threads could change."""
+        return next((checker.language.spell(each) for each in (*releases.taken(item), *given)
+                     if shares(checker, each)), "")
+
+    def summary(node, enforced: list[str], tokens: bool, risk: str | None = None) -> dict:
+        """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
+        `risk` is the type of what a closure takes that other threads could change: without one, it
+        can change only objects that it made, and call only the closures that it made."""
+        direct: dict[str, int] = {}
+        calls: dict[tuple, int] = {}
+        vcalls: list[list] = []
+
         def record(eff: str, word: Word, label: str, is_caught: bool) -> None:
             if is_caught and eff == err_eff:
                 return
-            into_direct.setdefault(eff, origin(word))
+            direct.setdefault(eff, origin(word))
             if (forbid := matching_forbid(enforced, eff)) is not None:
                 raise CheckError(word, "E0136", f"'{label}' has effect '{eff}', forbidden here ({forbid})")
+
+        def unsure(name: str, forbids: Iterable[str], word: Word, is_caught: bool,
+                   checked: Iterable[str] = enforced) -> None:
+            if checked is enforced:
+                vcalls.append([name, list(forbids), is_caught, origin(word) if tokens else 0])
+            for forbid in checked:
+                if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
+                        risk == "" and name.endswith("'") and forbid in box_effs):
+                    raise CheckError(word, "E0136", "call to '{}' can't guarantee avoiding '{}'{}".format(
+                        name.rstrip("'"), forbid, risky(risk if forbid in box_effs else "")))
 
         def walk(item, is_caught: bool) -> None:
             if isinstance(item, list):
@@ -160,46 +269,40 @@ def summarize(checker, declaration: Core) -> dict:
                     walk(each, is_caught)
                 return
             if not isinstance(item, Core) or item.values is None or item.feature.table:
+                if isinstance(item, Core) and not item.feature.declares and any(
+                        p.has("body") for p in item.feature.parameters):
+                    ending.append(target(*item.use[:3], item.use[3:]))  # the code that ends an object of the type
                 return
-            feat = item.feature
+            feat, params = item.feature, item.feature.parameters
             if feat.callable == "statements" and item.closure is not None:
                 if item.closure["captures"]:
                     for eff in cell_effs:
                         record(eff, item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
-                lam_dir, lam_calls, lam_vcalls = {}, {}, []
-                if box_effs:
-                    bad_cap = any(
-                        c.boxed or (checker.language.closure_category in checker.types[c.type].categories
-                                    and not set(box_effs).issubset(checker.types[c.type].forbids))
-                        for c in item.closure["captures"])
-                    if bad_cap:
-                        for eff in box_effs:
-                            lam_dir.setdefault(eff, origin(item.word))
-                            if (forbid := matching_forbid(lam_forbids, eff)) is not None:
-                                raise CheckError(item.word, "E0136",
-                                                 f"'{feat.label}' has effect '{eff}', forbidden here ({forbid})")
-                body = next(v for p, v in zip(feat.parameters, item.values) if p.has("body"))
-                collect(body, lam_dir, lam_calls, lam_vcalls, lam_forbids, False)
-                if lam_forbids and lam_calls:
-                    inners.append([lam_forbids, sorted([[*k, t] for k, t in lam_calls.items()])])
+                taken = risk_of(item, releases.arguments(types[item.type])) if lam_forbids else None
+                made = summary(next(v for p, v in zip(params, item.values) if p.has("body")), lam_forbids,
+                               bool(lam_forbids), taken)
+                if any(c.boxed or (checker.language.closure_category in types[c.type].categories
+                                   and not set(box_effs).issubset(types[c.type].forbids))
+                       for c in item.closure["captures"]):
+                    for eff in box_effs:
+                        if (forbid := matching_forbid(lam_forbids, eff)) is not None:
+                            raise CheckError(item.word, "E0136",
+                                             f"'{feat.label}' has effect '{eff}', forbidden here ({forbid})")
+                if lam_forbids and "calls" in made:
+                    inners.append([lam_forbids, made["calls"], taken])
+                elif made and not lam_forbids:
+                    nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
+                    calls[target(checker.table.module, label, own["n"], own.get("types", ()))] = origin(item.word)
                 return
             if feat.default_value:
-                fn_d = next(v for p, v in zip(feat.parameters, item.values)
-                            if p.has("defaultValue") and isinstance(v, dict))
-                idx_w = next(v for p, v in zip(feat.parameters, item.values)
-                             if p.has("defaultValue") and p.takes == "Number")
-                val_node = next(v for p, v in zip(feat.parameters, item.values) if p.takes == "value")
-                d_dir, d_calls, d_vcalls = {}, {}, []
-                collect(val_node, d_dir, d_calls, d_vcalls, enforced, False)
-                sub = {k: v for k, v in (
-                    ("direct", sorted(d_dir)), ("calls", sorted(list(k) for k in d_calls)),
-                    ("vcalls", [[v[0], v[1], v[3]] for v in d_vcalls])) if v}
-                if sub:
-                    defaults[(fn_d["name"], fn_d["n"], int(idx_w.text))] = sub
+                fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
+                idx_w = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and p.takes == "Number")
+                val_node = next(v for p, v in zip(params, item.values) if p.takes == "value")
+                if sub := summary(val_node, enforced, False):
+                    nodes.append([label := f"{fn_d['name']}@{idx_w.text}", fn_d["n"], sub])
                     if enforced:
-                        edge = (checker.table.module, f"{fn_d['name']}#default#{idx_w.text}", fn_d["n"], False)
-                        into_calls.setdefault(edge, origin(val_node.word))
+                        calls.setdefault((checker.table.module, label, fn_d["n"], False), origin(val_node.word))
                 return
             if feat.handles is not None:
                 eff_name, g_idx, h_idx, c_idx = feat.handles
@@ -211,168 +314,92 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(item.values[c_idx], is_caught)
                 return
             if cell_effs and any(p.has("declares") and isinstance(v, Local) and v.boxed
-                                 for p, v in zip(feat.parameters, item.values)):
+                                 for p, v in zip(params, item.values)):
                 for eff in cell_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
                 for eff in feat.effects:
                     record(eff, item.word, feat.label, is_caught)
-            if weak_effs and feat.assigns and releases.is_weak_expr(checker.types, item.values[feat.assigns[0][0]]):
+            if weak_effs and feat.assigns and releases.is_weak_expr(types, item.values[feat.assigns[0][0]]):
                 for eff in weak_effs:
                     record(eff, item.word, feat.label, is_caught)
+            if (named := layout.static_field(types, item)) is not None and not named[2]:
+                for eff in box_effs:  # any thread can change it
+                    record(eff, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
+                           is_caught)
+            for each in ends.get(id(item), ()):
+                calls.update((key, origin(item.word)) for key in dropped(each) if key not in calls)
             if feat.callable == "apply":
-                target = next(v for p, v in zip(feat.parameters, item.values)
-                              if p.takes == "value" and p.kind != feat.variadic)
-                while isinstance(target, Core) and target.feature.cast:
-                    target = target.values[0]
-                t_forbids = sorted(checker.types[target.type].forbids)
-                into_vcalls.append([feat.label, t_forbids, origin(item.word), is_caught])
-                for forbid in enforced:
-                    if not (is_caught and forbid == err_eff) and forbid not in t_forbids:
-                        raise CheckError(item.word, "E0136",
-                                         f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
+                unsure(f"{feat.label}'", sorted(types[applied(item).type].forbids), item.word, is_caught)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
-                    and item.values[0].type and isinstance(tp := checker.types[item.values[0].type], TypeParameter)
+                    and item.values[0].type and isinstance(tp := types[item.values[0].type], TypeParameter)
                     and tp.reference_counted and not op_cats.isdisjoint(tp.categories)):
-                into_vcalls.append([feat.label, [], origin(item.word), is_caught])
-                for forbid in enforced:
-                    if not (is_caught and forbid == err_eff):
-                        raise CheckError(item.word, "E0136",
-                                         f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
+                unsure(feat.label, (), item.word, is_caught)
             is_raise = feat.annotation("terminates") is not None and err_eff and err_eff in feat.effects
-            if feat.callable in ("reference", "bound") and item.type:
-                ref_forbids = sorted(checker.types[item.type].forbids)
-                val = next((v for p, v in zip(feat.parameters, item.values)
-                            if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
-                if val is not None:
-                    for eff in val.get("effects", ()):
-                        if eff in val.get("forbids", ()):
-                            raise CheckError(item.word, "E0136",
-                                             f"'{val['name']}' has effect '{eff}', so it can't be called directly")
-                if ref_forbids and val is not None and "names" not in val and val.get("module"):
-                    is_virt = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
-                                   and val.get("access") != "private")
-                    if is_virt:
-                        for forbid in ref_forbids:
-                            if forbid not in val.get("forbids", ()):
-                                raise CheckError(item.word, "E0136",
-                                                 f"'{val['name']}' can't guarantee avoiding '{forbid}'")
-                    else:
-                        c_types = tuple(item.resolve(g)[1] for g in val.get("generics", ()))
-                        concrete = c_types and all(
-                            t in checker.types and not isinstance(checker.types[t], TypeParameter) for t in c_types)
-                        edge = (val["module"], val.get("declared_in", val["name"]), val["n"], False,
-                                *(c_types if concrete else ()))
-                        inners.append([ref_forbids, [[*edge, origin(item.word)]]])
-            if feat.callable not in ("reference", "bound"):
-                for param, val in zip(feat.parameters, item.values):
-                    if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
-                            or not isinstance(val, dict)):
-                        continue
-                    fn_forbids = val.get("forbids", ())
-                    is_virtual = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
-                                      and val.get("access") != "private" and not param.has("super")
-                                      and not feat.default_argument)
-                    for eff in val.get("effects", ()):
-                        if eff in fn_forbids:
-                            raise CheckError(item.word, "E0136",
-                                             f"'{val['name']}' has effect '{eff}', so it can't be called directly")
-                        record(eff, item.word, val["name"], is_caught)
-                    if is_virtual:
-                        into_vcalls.append([val["name"], list(fn_forbids), origin(item.word), is_caught])
-                        for forbid in enforced:
-                            if not (is_caught and forbid == err_eff) and forbid not in fn_forbids:
-                                raise CheckError(item.word, "E0136",
-                                                 f"call to '{val['name']}' can't guarantee avoiding '{forbid}'")
-                    elif "names" not in val and val.get("module"):
-                        if feat.default_argument:
-                            idx_s = item.values[1].text
-                            edge = (val["module"], f"{val['name']}#default#{idx_s}", val["n"], is_caught)
-                            into_calls.setdefault(edge, origin(item.word))
-                        elif "tag" not in val:
-                            c_types = tuple(item.resolve(g)[1] for g in val.get("generics", ()))
-                            concrete = c_types and all(
-                                t in checker.types and not isinstance(checker.types[t], TypeParameter) for t in c_types)
-                            target = (val["module"], val.get("declared_in", val["name"]), val["n"], is_caught,
-                                      *(c_types if concrete else ()))
-                            into_calls.setdefault(target, origin(item.word))
-            for param, val in zip(feat.parameters, item.values):
+            for param, val in zip(params, item.values):
+                if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
+                        or not isinstance(val, dict)):
+                    continue
+                fn_forbids = val.get("forbids", ())
+                for eff in val.get("effects", ()):
+                    if eff in fn_forbids:
+                        raise CheckError(item.word, "E0136",
+                                         f"'{val['name']}' has effect '{eff}', so it can't be called directly")
+                open_ = "names" not in val and val.get("module") and "tag" not in val
+                if feat.callable in ("reference", "bound"):
+                    forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
+                    if val.get("abstract") and (missing := next((f for f in forbids if f not in fn_forbids), None)):
+                        raise CheckError(item.word, "E0136", f"'{val['name']}' can't guarantee avoiding '{missing}'")
+                    if open_ and not forbids:
+                        calls.setdefault(callee(item, val, mark="'"), origin(item.word))
+                    if forbids and not val.get("abstract"):
+                        key = callee(item, val)
+                        inners.append([forbids, [[*key[:4], origin(item.word), *key[4:]]],
+                                       risk_of(item, val["parameters"])])
+                    continue
+                for eff in val.get("effects", ()):
+                    record(eff, item.word, val["name"], is_caught)
+                if feat.default_argument and "names" not in val and val.get("module"):
+                    calls.setdefault((val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught),
+                                     origin(item.word))
+                elif val.get("abstract") and not val.get("constructor"):
+                    unsure(val["name"], fn_forbids, item.word, is_caught)
+                elif open_:
+                    key = callee(item, val, is_caught)
+                    calls.setdefault(key, origin(item.word))
+                    if key[1].endswith("#") and risk != "":
+                        unsure(val["name"], fn_forbids, item.word, is_caught, set(enforced) & set(box_effs))
+            for param, val in zip(params, item.values):
                 if isinstance(val, (Core, list)) and param.kind not in effect_kinds:
                     walk(val, is_caught)
 
-        walk(node, caught)
+        if node is declaration:
+            direct.update((eff, origin(decl_word)) for eff in own_effects)
+            if own.get("constructor") and checker.table.owner is not None:
+                calls[(checker.table.module, types[checker.table.owner].word, 0, False)] = origin(decl_word)
+        walk(node, False)
+        return {k: v for k, v in (
+            ("direct", sorted([e, t * tokens] for e, t in direct.items())),
+            ("calls", sorted([[*k[:4], t * tokens, *k[4:]] for k, t in calls.items()],
+                             key=lambda row: (len(row), row))), ("vcalls", vcalls)) if v}
 
-    collect(declaration, direct, calls, vcalls, own_forbids, False)
-    return {k: v for k, v in (
-        ("forbids", own_forbids),
-        ("direct", sorted([e, t] for e, t in direct.items()) if keep_tok else sorted(direct)),
-        ("calls", sorted([[*k, t] for k, t in calls.items()] if keep_tok else [list(k) for k in calls],
-                         key=lambda row: (len(row), row))),
-        ("vcalls", vcalls if keep_tok else [[v[0], v[1], v[3]] for v in vcalls]),
-        ("defaults", sorted([fn_n, n, idx, sub] for (fn_n, n, idx), sub in defaults.items())),
-        ("inner", inners),
-    ) if v}
+    def rows(keys: Iterable[tuple]) -> dict:
+        return {"calls": sorted(([*k[:4], 0, *k[4:]] for k in set(keys)), key=lambda row: (len(row), row))}
 
-
-def verify(modules: list[tuple[str, str, dict]], err_eff: str) -> list[tuple[str, str, int, int, str, str]]:
-    """Deterministic BFS over module effect summaries for transitive `E0136` violations."""
-    nodes: dict[tuple, dict] = {}
-    roots: list[tuple] = []
-    for path, mod, summary in modules:
-        for lbl, n, ctypes, info in summary["items"]:
-            nodes[(mod, lbl, n, *ctypes)] = info
-            for fn_n, fn_i, d_idx, sub in info.get("defaults", ()):
-                nodes[(mod, f"{fn_n}#default#{d_idx}", fn_i)] = sub
-            if info.get("forbids") and not ctypes:
-                roots.append((path, mod, lbl, n, info["forbids"], info.get("calls", ()), True))
-            if not ctypes:
-                for n_forbids, n_calls in info.get("inner", ()):
-                    roots.append((path, mod, lbl, n, n_forbids, n_calls, False))
-    found: list[tuple[str, str, int, int, str, str]] = []
-    for path, mod_name, lbl, n, forbids, start_calls, is_decl in roots:
-        start = (mod_name, lbl, n)
-        for forbid in forbids:
-            queue = deque()
-            visited = {start} if is_decl else set()
-            for call in start_calls:
-                tok, body = call[-1], call[:-1]
-                cm, cl, cn, caught, *ctypes = body
-                if not (caught and forbid == err_eff):
-                    nxt = (cm, cl, cn, *ctypes)
-                    nxt = nxt if (nxt in nodes or not ctypes) else (cm, cl, cn)
-                    if nxt not in visited:
-                        visited.add(nxt)
-                        step = cl.split("#default#")[0]
-                        queue.append((nxt, [lbl] if step == lbl else [lbl, step], tok))
-            hit = None
-            while queue and hit is None:
-                cur, chain, first_tok = queue.popleft()
-                cur_info = nodes.get(cur) or {}
-                cur_tok = bool(cur_info.get("forbids"))
-                who = f"'{lbl}'" if is_decl else f"closure in '{lbl}'"
-                for item in cur_info.get("direct", ()):
-                    eff = item[0] if cur_tok else item
-                    if matching_forbid((forbid,), eff) is not None:
-                        hit = (first_tok or 0,
-                               f"{who} forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
-                        break
-                for v in () if hit else cur_info.get("vcalls", ()):
-                    vname, vforbids, vcaught = (v[0], v[1], v[3]) if cur_tok else (v[0], v[1], v[2])
-                    if not (vcaught and forbid == err_eff) and forbid not in vforbids:
-                        via = " > ".join([*chain, vname])
-                        hit = (first_tok or 0, f"{who} forbids '{forbid}', reached unguaranteed call via {via}")
-                        break
-                for call in () if hit else cur_info.get("calls", ()):
-                    tok, body = (call[-1], call[:-1]) if cur_tok else (None, call)
-                    cm, cl, cn, caught, *ctypes = body
-                    if not (caught and forbid == err_eff):
-                        nxt = (cm, cl, cn, *ctypes)
-                        nxt = nxt if (nxt in nodes or not ctypes) else (cm, cl, cn)
-                        if nxt not in visited:
-                            visited.add(nxt)
-                            step = cl.split("#default#")[0]
-                            at = first_tok if first_tok is not None else tok
-                            queue.append((nxt, chain if step == chain[-1] else [*chain, step], at))
-            if hit is not None:
-                found.append((path, lbl, n, hit[0], "E0136", hit[1]))
-    return found
+    made = summary(declaration, own_forbids, bool(own_forbids))
+    under = {(release(to), release(each)) for to, each in moved}
+    if results:
+        nodes.append([own["name"] + "$", own["n"], rows(key for each in results for key in dropped(each))])
+    if checker.owner is not None and types[checker.owner].heap:  # what a release of one of its objects runs
+        ending += [release(name) for each, _ in releases.owned(types, checker.owner)
+                   for name in releases.objects(types, each)]
+        nodes.append([f"{types[checker.owner].word}#", 0, rows(ending)])
+        under |= {(release(each.name), release(checker.owner)) for each in types.chain(checker.owner)[1:]}
+    elif checker.replaced is not None:
+        inherited, replaced = checker.replaced
+        under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
+                        for each, type in ((replaced, inherited), (own, types[checker.table.owner])))
+                  for mark in ("#", "#$")}
+    return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
+        ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("under", sorted(
+            [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}

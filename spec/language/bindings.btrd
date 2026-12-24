@@ -257,7 +257,9 @@ i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 
 /// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners. The result names
 /// the slot and its turn, and is never an address: C may keep it for good, and once the callback is dropped it names
-/// nothing, also when a later callback has the slot.
+/// nothing, also when a later callback has the slot. A thread that calls a `realtime` callback never releases its
+/// closure: if it is the last to leave a dropped one, the next `@externCbNew` or `@externCbClose` that isn't in realtime
+/// code does. A program that makes and closes no more callbacks keeps that closure until it ends.
 @extern @effect(allocates) @irreducible("@externCbNew(closure, extRefs, realtime)")
 Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
 

@@ -1,0 +1,64 @@
+//! DoubleDouble: a number as the sum of two `f64`, which `Math` calculates with so that its results are
+//! rounded only once.
+
+/// The number `high + low`, where `low` is at most half a unit in the last place of `high`: about 106 bits.
+struct DoubleDouble {
+	f64 high;
+	f64 low;
+
+	@realtime DoubleDouble(f64 high, f64 low = 0.0) {
+		self.high = high;
+		self.low = low;
+	}
+
+	/// `a + b`, exactly.
+	@inline @realtime static DoubleDouble sum(f64 a, f64 b) {
+		f64 high = a + b;
+		f64 ofB = high - a;
+		return DoubleDouble(high, (a - (high - ofB)) + (b - ofB));
+	}
+
+	/// `a * b`, exactly, for factors below `2^996` and a product that is no subnormal number.
+	@inline @realtime static DoubleDouble product(f64 a, f64 b) {
+		// `2^27 + 1` splits a factor into two halves of 26 bits, whose products are exact.
+		f64 scaledA = a * 134217729.0;
+		f64 scaledB = b * 134217729.0;
+		f64 upperA = scaledA - (scaledA - a);
+		f64 upperB = scaledB - (scaledB - b);
+		f64 lowerA = a - upperA;
+		f64 lowerB = b - upperB;
+		f64 high = a * b;
+		return DoubleDouble(high, ((upperA * upperB - high) + upperA * lowerB + lowerA * upperB) + lowerA * lowerB);
+	}
+
+	@inline @realtime DoubleDouble plus(DoubleDouble other) {
+		DoubleDouble highs = DoubleDouble.sum(self.high, other.high);
+		return DoubleDouble.sum(highs.high, highs.low + (self.low + other.low));
+	}
+
+	@inline @realtime DoubleDouble times(DoubleDouble other) {
+		DoubleDouble highs = DoubleDouble.product(self.high, other.high);
+		return DoubleDouble.sum(highs.high, highs.low + (self.high * other.low + self.low * other.high));
+	}
+
+	@inline @realtime DoubleDouble over(DoubleDouble other) {
+		f64 quotient = self.high / other.high;
+		DoubleDouble back = DoubleDouble.product(quotient, other.high);
+		f64 left = ((self.high - back.high) - back.low) + (self.low - quotient * other.low);
+		return DoubleDouble.sum(quotient, left / other.high);
+	}
+
+	@inline @realtime DoubleDouble negated() {
+		return DoubleDouble(-self.high, -self.low);
+	}
+
+	/// The square root of a number that is not negative.
+	@inline @realtime DoubleDouble squareRoot() {
+		if (self.high <= 0.0) {
+			return DoubleDouble(0.0);
+		}
+		f64 root = sqrt(self.high);
+		DoubleDouble back = DoubleDouble.product(root, root);
+		return DoubleDouble.sum(root, (((self.high - back.high) - back.low) + self.low) / (2.0 * root));
+	}
+}

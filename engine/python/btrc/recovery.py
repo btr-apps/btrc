@@ -6,8 +6,6 @@ constructs behave identically to batch builds; only on a syntax error does it re
 declaration with statement/item recovery or skip to the next top-level synchronization token.
 """
 
-from __future__ import annotations
-
 from . import effects, interface as declarations, jobs, lowering, symbol_table
 from .inference import Core
 from .lexer import END, LexError, Tokens, lex, location
@@ -108,29 +106,16 @@ class RecoveringParser(Parser):
                 self.recover_items = False
         return found
 
-    def each_group(self, steps: tuple, separator: str | None, after) -> list:
+    def item(self, steps: tuple, separator: str | None, after, groups: list[list]) -> None:
         if (not self.recover_items or separator is not None or len(steps) != 1
                 or steps[0][0] == LITERAL or steps[0][1][0] != CODE):
-            return super().each_group(steps, separator, after)
-        item_terms = self.terms.get(steps[0][1][1], set())
-        start_lits = self.grammar.prefix[after.start_kind].literals if after.start_kind is not None else None
-        literals = (after.literals if after.literals or after.stop_kind is None
-                    else {**(self.stops[-1] if self.stops else {}), **self.grammar.prefix[after.stop_kind].literals})
-        group, kinds = [], self.tokens.kinds
-        self.stops.append(literals)
+            return super().item(steps, separator, after, groups)
+        here, self.furthest = self.position, None
         try:
-            while (self.word() in start_lits if start_lits is not None
-                   else (not self.ends(literals) and kinds[self.position] != END)):
-                here = self.position
-                self.furthest = None
-                try:
-                    group.append(self.parameter(steps[0][1], after))
-                except ParseError as err:
-                    self.record_error(err)
-                    self.skip_to(literals, item_terms, here)
-        finally:
-            self.stops.pop()
-        return [[MANY, group]]
+            super().item(steps, separator, after, groups)
+        except ParseError as err:
+            self.record_error(err)
+            self.skip_to(self.stops[-1], self.terms.get(steps[0][1][1], set()), here)
 
 
 def parse_recovering(loaded, source: str) -> tuple[dict, Tokens | None]:
@@ -141,37 +126,7 @@ def parse_recovering(loaded, source: str) -> tuple[dict, Tokens | None]:
         return {"declarations": [], "imports": [],
                 "diagnostics": [[*location(source, error.offset), "E0001", str(error)]], "has_forbids": False}, None
     parser = RecoveringParser(tokens, loaded.grammar, source)
-    found = parser.declarations(loaded.top)
-    diagnostics = list(parser.errors)
-    file = jobs.Declarations(loaded, source, tokens, diagnostics)
-    for base, raw, end_tok in found:
-        for whole in lowering.expand_structural(loaded, raw):
-            members: list = []
-            declarations.members(loaded, whole, None, members)
-            own = sorted(jobs.numbers(whole, set())) if members else None
-            tdecl = file.add(None, declarations.renumber(whole, own.index) if members else whole, base, own)
-            tdecl["end"] = end_tok
-            ctor = False
-            for each, stub in members:
-                first = each[3]
-                nums = jobs.numbers(each, set())
-                added = file.add(tdecl, declarations.renumber(each, lambda t: t - first), base + first, None)
-                added["end"] = base + max(nums) + 1 if nums else base + first + 1
-                stub += [added["label"], added["n"]]
-                ctor = ctor or added["declares"].get("constructor")
-            default, declared = loaded.default_constructor, tdecl["declares"]
-            if declared.get("kind") == "TypeName" and declared["constructed"] and not ctor:
-                name, token = declared["name"], declared["token"]
-                tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
-                synth = file.add(tdecl, tree, base + (own[token] if own else token), None, True)
-                synth["implicit"] = True
-                synth["end"] = synth["first"]
-    for each in file.declarations:
-        each["tree"] = jobs.written(each["tree"])
-        each["hash"] = key(each["tree"])
-    return {"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics,
-            "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
-                               for d in file.declarations)}, tokens
+    return jobs.Declarations(loaded, source, tokens, parser.errors).read(parser.declarations(loaded.top)), tokens
 
 
 def offset_of(source: str, line: int, col: int) -> int:

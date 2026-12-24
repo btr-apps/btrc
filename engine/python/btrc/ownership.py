@@ -6,8 +6,6 @@ Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directl
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
 """
 
-from __future__ import annotations
-
 from . import closes, layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
@@ -78,6 +76,16 @@ def check_capture_by_ref(declaration: Core) -> None:
                                  f"can't capture mutable '{c.text}' in a closure; copy it into a variable first")
 
 
+def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
+    """The method that a call of `fn` of a base type or an interface runs for an object of `type`."""
+    if set(fn.get("generics", ())) - set(base.arguments):
+        return None
+    return next((f for f in type.functions.get(fn["name"].rpartition(".")[2], ())
+                 if f.get("accessor", "") == fn.get("accessor", "") and not f.get("constraints")
+                 and not (set(f.get("generics", ())) - set(type.arguments))
+                 and type.signature(f) == base.signature(fn)), None)
+
+
 def elide_box_struct(body, checker) -> None:
     """Eliminates non-escaping value-to-interface boxing coercions before bounds and effect checks."""
     types = checker.types
@@ -92,18 +100,11 @@ def elide_box_struct(body, checker) -> None:
             return i, s, t
         return None
 
-    def match_m(ct: UserType, ifc: UserType, fn: dict) -> dict | None:
-        if set(fn.get("generics", ())) - set(ifc.arguments):
-            return None
-        return next((f for f in ct.functions.get(fn["name"].rpartition(".")[2], ())
-                     if f.get("accessor", "") == fn.get("accessor", "") and not f.get("mutating")
-                     and not f.get("constraints") and not (set(f.get("generics", ())) - set(ct.arguments))
-                     and ct.signature(f) == ifc.signature(fn)), None)
-
     for n in nodes:
         fi, ri = layout.member_call_parts(n)
         if (fi is not None and ri is not None and isinstance(fn := n.values[fi], dict)
-                and (bx := box_of(n.values[ri])) and (c := match_m(bx[1], bx[2], fn))):
+                and (bx := box_of(n.values[ri])) and (c := own_method(bx[1], bx[2], fn))
+                and not c.get("mutating")):
             n.values[ri] = bx[0]
             n.values[fi] = c
             n.types[n.feature.parameters[ri].kind] = bx[1].name
@@ -143,7 +144,8 @@ def elide_box_struct(body, checker) -> None:
     for loc, (decl, vi, inner, ct, ifc) in decls.items():
         if loc in escaped:
             continue
-        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc] if (c := match_m(ct, ifc, fn))]
+        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc]
+               if (c := own_method(ct, ifc, fn)) and not c.get("mutating")]
         if len(rew) != len(uses[loc]):
             continue
         loc.type, decl.values[vi] = ct.name, inner

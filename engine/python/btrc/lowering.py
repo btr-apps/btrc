@@ -20,8 +20,6 @@ written at each place. Any other is evaluated before the body, into a variable o
 by the language's @synthesized(temporary) feature, and the body reads that variable.
 """
 
-from __future__ import annotations
-
 import collections
 
 from . import types

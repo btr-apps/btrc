@@ -5,8 +5,6 @@ Extracts `//!` module overviews, `///` symbol doc comments, and fenced code samp
 bare snippet samples are wrapped using the loaded language's `@entry` feature pattern.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -272,7 +270,11 @@ def run_samples(paths: list[str | Path], store: str | Path, language: str | Path
             if sample["mode"] == "compile-only" or res.executable is None:
                 results.append({**sample, "ok": True, "message": "", "output": []})
                 continue
-            proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30)
+            try:
+                proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30)
+            except subprocess.TimeoutExpired as late:
+                results.append({**sample, "ok": False, "message": f"no end after {late.timeout} s", "output": []})
+                continue
             lines = proc.stdout.splitlines()
             ok = proc.returncode == 0 and (not sample["expected"] or lines == sample["expected"])
             msg = ("" if ok else f"exit={proc.returncode} expected={sample['expected']!r} got={lines!r} {proc.stderr}")

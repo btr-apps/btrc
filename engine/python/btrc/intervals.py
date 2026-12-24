@@ -5,8 +5,6 @@ Used by `bounds.py` to validate `@range` contracts, prove array indices and non-
 and evaluate statically known branch conditions.
 """
 
-from __future__ import annotations
-
 from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
@@ -392,12 +390,8 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         if ct is not None and req_cat not in ct.categories:
             raise CheckError(core.word, code, msg)
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
-    if has_type and types is not None:
-        tn = next(p for p in core.feature.parameters if p.takes == "TypeName")
-        fp = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "Field"), None)
-        ot = types.get(core.types.get(tn.of)) if fp is not None and isinstance(core.values[fp], Word) else None
-        if ot is not None and (sf := ot.static_fields.get(core.values[fp].text)) is not None and not sf[2]:
-            raise CheckError(core.word, code, msg)
+    if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
+        raise CheckError(core.word, code, msg)
     ok_ctor = (allow_ctor and types is not None and bool(core.type)
                and (rt := types.get(core.type)) is not None and not rt.heap and not rt.reference_counted
                and any(p.takes == "Function" and isinstance(v, dict) and v.get("memberwise")

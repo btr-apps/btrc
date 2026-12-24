@@ -3,6 +3,7 @@
 
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
+import Library.Testing.Measure;
 import Library.Testing.UiTelemetry;
 import Library.UI.ControlCatalog;
 import Library.UI.Layouts.Widget;
@@ -138,7 +139,7 @@ public class TelemetryOverlay implements IUiWidget {
 		f64 budgetMs = f64(stats.frameBudgetNs) / NANOS_PER_MS_F64;
 		host.tree.setText(self.p99H, f"P99 {formatTenths(p99Ms)}ms / {formatTenths(budgetMs)}ms");
 		host.tree.setText(self.hitchesH, f"Hitches {stats.hitchCount}");
-		host.tree.setText(self.allocsH, f"Allocs {stats.maxAllocDelta}");
+		host.tree.setText(self.allocsH, f"Allocs {Measure.text(stats.maxAllocDelta)}");
 		if (proc != null) {
 			f64 rssMib = f64(proc.rssBytes) / BYTES_PER_MIB_F64;
 			host.tree.setText(self.rssH, f"RSS {formatTenths(rssMib)}MiB");

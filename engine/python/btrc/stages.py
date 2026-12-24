@@ -28,8 +28,6 @@ in its file. A check is cached under the declaration's tree, its module, and the
 the names it uses, so the cache serves it across packages, branches and clean checkouts.
 """
 
-from __future__ import annotations
-
 import json
 import os
 

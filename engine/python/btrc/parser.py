@@ -27,8 +27,6 @@ Tokens are numbered from the start of the declaration the tree belongs to, so a 
 doesn't change when the code before it does.
 """
 
-from __future__ import annotations
-
 from .lexer import ALONE, CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
 from .loader import LITERAL, ONE, REPEAT, TYPE, VALUE, Language, a, part_parameters
 from .reader import Feature, LanguageError
@@ -394,11 +392,12 @@ class Parser:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
+        passed = self.parameters.get(self.word())
+        if passed is not None and (passed[1] == wanted or (
+                wanted[0] == FUNCTION_NAME and passed[1] == (WORD, NAME))):
+            self.position += 1
+            return [PARAMETER, passed[0], token - self.base]
         if wanted[0] == ARGUMENT:
-            passed = self.parameters.get(self.word())
-            if passed is not None and passed[1] == wanted:
-                self.position += 1
-                return [PARAMETER, passed[0], token - self.base]
             state = self.grammar.prefix["Arguments"]
             starts_named = (bool(state.literals) and self.word() in state.literals) or (
                 self.tokens.kinds[token] == NAME and bool(state.parameters)
@@ -415,10 +414,6 @@ class Parser:
                     self.position, self.taken = here, taken
             return self.node(VALUE, 0)
         if wanted[0] == FUNCTION_NAME:
-            passed = self.parameters.get(self.word())
-            if passed is not None and passed[1] in (wanted, (WORD, NAME)):
-                self.position += 1
-                return [PARAMETER, passed[0], token - self.base]
             state = self.grammar.prefix["Function"]
             if self.word() in state.literals:
                 here, taken = self.position, self.taken
@@ -428,10 +423,6 @@ class Parser:
                 except ParseError:
                     self.position, self.taken = here, taken
             return [LEAF, token - self.base, self.one(NAME)]
-        passed = self.parameters.get(self.word())
-        if passed is not None and passed[1] == wanted:
-            self.position += 1
-            return [PARAMETER, passed[0], token - self.base]
         if passed is not None and passed[1][0] == WORD:
             self.fail(EXPECTED[wanted[1]] if wanted[0] == WORD else "a name", False)
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
@@ -470,15 +461,7 @@ class Parser:
         try:
             while (self.word() in start_lits if start_lits is not None
                    else (not self.ends(literals) and kinds[self.position] != END)):
-                slot = 0
-                for step in steps:
-                    if step[0] == LITERAL:
-                        if self.word() != step[1]:
-                            self.fail(f"'{step[1]}'", False)
-                        self.position, self.taken = self.position + 1, 0
-                    else:
-                        groups[slot].append(self.parameter(step[1], after))
-                        slot += 1
+                self.item(steps, separator, after, groups)
                 if separator is None:
                     continue
                 if self.word() != separator:
@@ -490,3 +473,14 @@ class Parser:
         finally:
             self.stops.pop()
         return [[MANY, group] for group in groups]
+
+    def item(self, steps: tuple, separator: str | None, after: State, groups: list[list]) -> None:
+        """Parses one item of a repeating group, and puts each of its parameters in the list for it."""
+        slots = iter(groups)
+        for step in steps:
+            if step[0] != LITERAL:
+                next(slots).append(self.parameter(step[1], after))
+                continue
+            if self.word() != step[1]:
+                self.fail(f"'{step[1]}'", False)
+            self.position, self.taken = self.position + 1, 0

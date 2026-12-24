@@ -5,8 +5,6 @@ caching position-independent per-declaration type, definition, and scope facts u
 cache keys.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import sys
@@ -257,20 +255,24 @@ class IdeWorkspace:
                 best, best_span = d, e_off - s_off
         return best or fallback, tokens
 
-    def hover(self, path: str | Path, line: int, col: int) -> dict | None:
+    def spot(self, path: str | Path, line: int, col: int, facts: str) -> tuple | None:
+        """The smallest of a declaration's `facts` at a place in a file: the file's path and text, the
+        declaration, the file's tokens, and where the fact starts and ends with the rest of it."""
         real = self.norm(path)
         source = self.prog.read(real)
         off = offset_of(source, line, col)
         decl, tokens = self.enclosing_decl(real, off)
         if decl is None or tokens is None:
             return None
-        facts = self.decl_facts(real, decl)
-        hits = [(sp[0], sp[1], ty, sym, detail) for tok, ty, sym, detail in facts["hovers"]
+        hits = [(sp[0], sp[1], *rest) for tok, *rest in self.decl_facts(real, decl)[facts]
                 if (sp := tok_span(decl, tokens, tok)) is not None and sp[0] <= off <= sp[1]]
-        if not hits:
+        hits.sort(key=lambda h: (not h[0] <= off < h[1], h[1] - h[0], not any(h[3:4])))
+        return (real, source, decl, tokens, hits[0]) if hits else None
+
+    def hover(self, path: str | Path, line: int, col: int) -> dict | None:
+        if (found := self.spot(path, line, col, "hovers")) is None:
             return None
-        hits.sort(key=lambda h: (0 if h[0] <= off < h[1] else 1, h[1] - h[0], 0 if h[3] else 1))
-        s, e, ty, sym, detail = hits[0]
+        real, source, _, _, (s, e, ty, sym, detail) = found
         sl, sc = location(source, s)
         el, ec = location(source, e)
         df = self.definition(real, line, col)
@@ -278,19 +280,9 @@ class IdeWorkspace:
         return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc, "range": [sl, sc, el, ec]}
 
     def definition(self, path: str | Path, line: int, col: int) -> dict | None:
-        real = self.norm(path)
-        source = self.prog.read(real)
-        off = offset_of(source, line, col)
-        decl, tokens = self.enclosing_decl(real, off)
-        if decl is None or tokens is None:
+        if (found := self.spot(path, line, col, "defs")) is None:
             return None
-        facts = self.decl_facts(real, decl)
-        hits = [(sp[0], sp[1], tgt) for tok, tgt in facts["defs"]
-                if (sp := tok_span(decl, tokens, tok)) is not None and sp[0] <= off <= sp[1]]
-        if not hits:
-            return None
-        hits.sort(key=lambda d: (0 if d[0] <= off < d[1] else 1, d[1] - d[0]))
-        target = hits[0][2]
+        real, source, decl, tokens, (_, _, target) = found
         if target[0] == "local":
             dsp = tok_span(decl, tokens, target[1])
             if dsp is None:

@@ -3,7 +3,7 @@
 
 @extends(c)
 @flags("-D_GNU_SOURCE")
-@flags("-llog", "-ldl", "-lm", stage = link)
+@flags("-llog", "-ldl", stage = link)
 @probe("#if !defined(__ANDROID__)\n#error not Android\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target android;
 

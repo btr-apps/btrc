@@ -6,8 +6,6 @@ fast paths (such as unchecked indexing and non-zero division) eliminate throws b
 verification. Delegates the abstract interval/relational domain to `intervals.py`.
 """
 
-from __future__ import annotations
-
 from . import layout, ownership
 from .flow_analysis import ends, every, variable
 from .inference import Core
@@ -70,20 +68,12 @@ def devirtualize_inline(node: Core, fn_idx: int, fn: dict, recv, env: Env, check
     ifc = checker.types.get(rl.type)
     if not isinstance(ct, UserType) or not ct.heap or not isinstance(ifc, UserType):
         return fn
-    if set(fn.get("generics", ())) - set(ifc.arguments):
+    if (cand := ownership.own_method(ct, ifc, fn)) is None or not cand.get("inline"):
         return fn
-    mname = fn["name"].rpartition(".")[2]
-    acc = fn.get("accessor", "")
-    want_sig = ifc.signature(fn)
-    cand = next((f for f in ct.functions.get(mname, ()) if f.get("accessor", "") == acc
-                 and f.get("inline") and not f.get("constraints")
-                 and not (set(f.get("generics", ())) - set(ct.arguments))
-                 and ct.signature(f) == want_sig), None)
-    if cand is not None:
-        node.values[fn_idx] = cand
-        node.generics = {**node.generics, **cand.get("generics", {})}
-        node.types.update(ct.arguments)
-    return cand or fn
+    node.values[fn_idx] = cand
+    node.generics = {**node.generics, **cand.get("generics", {})}
+    node.types.update(ct.arguments)
+    return cand
 
 
 def apply_assigns(node: Core, cur: Env, checker) -> None:

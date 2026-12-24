@@ -262,12 +262,15 @@ class Node {
                           contains="blocks:compute")
 
     def test_private_field_subclass_tracing_realtime_deferred_free_and_resurrection(self):
+        # A @realtime function can't drop what prints when it ends, so main prints what a Node wrote down.
         before = """
+class Log { public static i64 last = 0; }
+
 class Node {
     public i64 id;
     public Node? next = null;
     public Node(i64 id) { self.id = id; }
-    ~Node() { Console.print(self.id); }
+    ~Node() { Log.last = self.id; }
 }
 
 class SecretBase {
@@ -318,6 +321,7 @@ class Revive {
         workspace = self.prints(
             ["sub_ok", "rt_before", "77", "rt_after", "10", "20", "survived:20", "vault_cleared", "5"],
             # Subclass inheriting private strong RC field gets visit__ (not NULL).
+            "{",
             "var sub = SecretSub(1);",
             "var sn = Node(5);",
             "sub.attach(sn);",
@@ -327,7 +331,9 @@ class Revive {
             "{ var rn = Node(77); h.item = rn; }",
             'Console.print("rt_before");',
             "dropInRt(h);",
+            'if (Log.last != 0) { Console.print("freed in dropInRt"); }',
             "Runtime.collectCycles();",
+            "Console.print(Log.last);",
             'Console.print("rt_after");',
             # Partner resurrection during cyclic destructor survives without UAF or double-finalization.
             "var v = Vault();",
@@ -338,6 +344,8 @@ class Revive {
             "v.saved = null;",
             "Runtime.collectCycles();",
             'Console.print("vault_cleared");',
+            "}",
+            "Console.print(Log.last);",  # the end of `sub`, which has Node(5) in its private field
             before=before,
         )
         c_code = workspace.c("Gallery.Program", instances=False)
@@ -345,11 +353,12 @@ class Revive {
 
     def test_cascading_realtime_deferred_roots_and_threshold_256_self_cycle(self):
         before = """
+class Log { public static i64 before = 0; public static i64 last = 0; }
 class Node {
     public i64 id;
     public Node? next = null;
     public Node(i64 id) { self.id = id; }
-    ~Node() { if (self.id >= 900) { Console.print(self.id); } }
+    ~Node() { if (self.id >= 900) { Log.before = Log.last; Log.last = self.id; } }
 }
 class Holder {
     public Node? a = null;
@@ -364,16 +373,36 @@ class Holder {
             "{ var a = Node(901); h.a = a; }",
             "{ var b = Node(902); var r = h.a; if (r != null) { r.next = b; } }",
             "clearInRt(h);",
+            'if (Log.last != 0) { Console.print("freed in clearInRt"); }',
             "Runtime.collectCycles();",
+            "Console.print(Log.before);",
+            "Console.print(Log.last);",
             'Console.print("cascade_ok");',
             # 255 live roots + self-cycle hitting threshold 256 collects self-cycle (never leaks).
             "Vector<Node> keep = Vector<Node>(260);",
             "for (i64 i = 0; i < 255; i += 1) { var n = Node(i); keep.push(n); }",
             "{ var s = Node(999); s.next = s; }",
             "Runtime.collectCycles();",
+            "Console.print(Log.last);",
             'Console.print("thresh_ok");',
             before=before,
         )
+
+    def test_a_realtime_function_cannot_drop_an_object_that_prints_when_it_ends(self):
+        self.reports_code("E0136", "dropInRt(Holder(Node(77)));", before="""
+class Node {
+    public i64 id;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { Console.print(self.id); }
+}
+class Holder {
+    public Node? item = null;
+    public Holder(Node? item) { self.item = item; }
+}
+@realtime void dropInRt(Holder h) {
+    h.item = null;
+}
+""", contains="this can drop the last reference to a 'Node'")
 
 
 if __name__ == "__main__":

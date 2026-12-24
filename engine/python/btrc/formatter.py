@@ -6,8 +6,6 @@ code parameters in the un-lowered parse tree. Keeps every token verbatim and pre
 comments (`//!`, `///`, `//`) and intentional single blank lines.
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

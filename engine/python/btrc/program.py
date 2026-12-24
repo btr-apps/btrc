@@ -16,12 +16,10 @@ the instance's types generates that instance's code. A generic class is the same
 members is a generic function with the class's type parameters before its own.
 """
 
-from __future__ import annotations
-
 import os
 import re
 
-from . import effects, encoder
+from . import effect_graph, encoder
 from .lexer import lex, location
 from .queries import Start
 from .run import BuildError, describe
@@ -158,20 +156,19 @@ class Program(Stages):
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is None:
             return None
-        out_tag = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
-        file = os.path.join(self.output, out_tag, "instances", f"{module}.{self.target.extension}")
-        data = self.encode_output(text)
-        self.write(file, data)
-        self.generated[file] = text
-        return {"label": f"{module} instances", "path": file, "digest": digest(data)}
+        return self.generate(f"{module} instances", text, "instances", module)
 
-    def encode_output(self, text: str) -> bytes:
-        if not self.target.format:
-            return text.encode()
+    def generate(self, label: str, text: str, *path: str) -> dict:
+        """Writes a generated file in the target's output folder."""
+        folder = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
+        file = f"{os.path.join(self.output, folder, *path)}.{self.target.extension}"
         try:
-            return encoder.encode(self.target, text)
+            data = encoder.encode(self.target, text) if self.target.format else text.encode()
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
+        self.write(file, data)
+        self.generated[file] = text
+        return {"label": label, "path": file, "digest": digest(data)}
 
     def resolve_lines(self, path: str, parsed: dict, decls: list[tuple[str, int]], made: list[dict]) -> list[dict]:
         """Resolves declaration-relative `\x00L<tok>\x00` markers into target line directives."""
@@ -328,12 +325,7 @@ class Program(Stages):
             text = yield from self.assembled(module, made, own_keys)
         if text is None:
             return None
-        out_tag = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
-        file = os.path.join(self.output, out_tag, f"{module}.{self.target.extension}")
-        data = self.encode_output(text)
-        self.write(file, data)
-        self.generated[file] = text
-        return {"label": module, "path": file, "digest": digest(data)}
+        return self.generate(module, text, module)
 
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))
@@ -391,9 +383,10 @@ class Program(Stages):
             seen_m = {m for _, m, _ in entries}
 
             def callee_mods(info: dict) -> list[str]:
-                return [c[0] for *_, d in info["items"] for c in (
-                    *d.get("calls", ()), *(e for *_, sub in d.get("defaults", ()) for e in sub.get("calls", ())),
-                    *(e for _, ic in d.get("inner", ()) for e in ic)) if c[0] not in seen_m and c[0] in table["names"]]
+                return [c[0] for *_, d in info["items"] for calls in (
+                    d.get("calls", ()), *(each.get("calls", ()) for *_, each in d.get("nodes", ())),
+                    *(calls for _, calls, _ in d.get("inner", ())), *d.get("under", ())) for c in calls
+                        if c[0] not in seen_m and c[0] in table["names"]]
 
             q_mods = [m for _, _, info in entries for m in callee_mods(info)]
             while q_mods:
@@ -406,7 +399,7 @@ class Program(Stages):
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
-        for p, *rest in effects.verify(entries, self.language.error_effect):
+        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
             by_p.setdefault(p, []).append(tuple(rest))
         return [d for p, parsed in zip(active, parsed_all) if p in by_p for d in self.format_diags(p, parsed, by_p[p])]
 

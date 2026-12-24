@@ -15,8 +15,6 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
-from __future__ import annotations
-
 from .interface import written
 from .lexer import number, unescape
 from .loader import TYPE_NAME, Language, a, split
@@ -429,6 +427,7 @@ class Inference:
         if value.closure is not None:
             self.closures.infer(self, value, type)
             return
+        chosen = value
         if value.choices:
             matches = [c for c in value.choices if c.category in self.types[type].categories]
             if len(matches) != 1:
@@ -437,18 +436,14 @@ class Inference:
             if absent := self.missing_prelude(chosen.feature):
                 raise CheckError(value.word, "E0133", f"'{absent.rpartition('.')[2]}' is needed here, and no prelude "
                                                       f"of this package declares it")
-            try:
-                self.bind(chosen, chosen.feature.result, type, value.word)
-            except CheckError:
-                raise self.unexpected(value, type) from None
-            chosen.type, chosen.pending = type, None
-            value.become(self.commit(chosen))
-            return
         try:
-            self.bind(value, value.feature.result, type, value.word)
+            self.bind(chosen, chosen.feature.result, type, value.word)
         except CheckError:
             raise self.unexpected(value, type) from None
-        value.type, value.pending = type, None
+        chosen.type, chosen.pending = type, None
+        if value.choices:
+            value.become(self.commit(chosen))
+            return
         self.propagate(value)
         if value.feature.body is not None:
             self.expand_deferred(value)
