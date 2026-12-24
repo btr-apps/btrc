@@ -208,7 +208,6 @@ class Containers(Case):
         void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
         """)
 
-    @unittest.expectedFailure  # none of them ever ends: the collector passes the new list by, and doesn't look at the cycle again
     def test_what_a_destructor_adds_to_its_own_cycle_ends_with_it(self):
         self.prints(["3 0", "41 0", "2 0"], *(
             f"{name}(true).join(); for (i64 i = 0; i < 2; i += 1) {{ Runtime.collectCycles(); }} Count.show();"
