@@ -8,8 +8,9 @@ const i64 GPU_BIND_SLOTS = 16;
 const i64 GPU_BIND_TEXTURES = 16;
 const i64 GPU_BIND_SAMPLERS = 32;
 const i64 GPU_BINDING_COUNT = 48;
-// How many sets a search for a free one looks at before it gives up.
-const i64 SETS_LOOKED_AT = 8;
+// How many submissions a set waits for its resources to come back, before it's written for others. A frame can have
+// several submissions, and an equal frame has to find the sets of the one before.
+const i64 SETS_KEPT_FOR = 64;
 // Words of a key for each binding: the resource, and where in it.
 const i64 SET_KEY_WORDS = 2;
 // Marks a set in `nexts` that has no key.
@@ -24,30 +25,32 @@ const i64 SET_WITHOUT_KEY = -2;
 /// numbers from 0.
 ///
 /// The key of a set is what its descriptors name. The ID of a closed resource never comes back, so a set that names one
-/// is never found again. A set is handed out for another key when the GPU has finished with it and nothing used it since
-/// the last search came by.
+/// is never found again. The set whose last use is the longest ago is written for another key, but only when the GPU has
+/// finished with it and `SETS_KEPT_FOR` submissions didn't use it. So there are as many sets as those submissions need,
+/// however long the program runs.
 class GpuSetTable {
 	i64 keyLength;
 	// `keyLength` words for each set.
 	Vector<i64> keys;
-	// The last submission that uses each set, and whether something used it since the last search.
+	// The last submission that uses each set, or 0.
 	Vector<i64> serials;
-	Vector<bool> recent;
 	// Chains of sets whose keys have the same hash: the first set for each hash, and the next one for each set.
 	Vector<i64> heads;
 	Vector<i64> nexts;
-	// How many sets were handed out at least once.
-	i64 filled = 0;
-	// Where the next search begins.
-	i64 hand = 0;
+	// All sets in the order of their last use: the ones before and after each set, or -1, and both ends.
+	Vector<i64> before;
+	Vector<i64> after;
+	i64 oldest = -1;
+	i64 newest = -1;
 
 	GpuSetTable(i64 bindings) {
 		self.keyLength = bindings * SET_KEY_WORDS;
 		self.keys = Vector<i64>();
 		self.serials = Vector<i64>();
-		self.recent = Vector<bool>();
 		self.heads = Vector<i64>();
 		self.nexts = Vector<i64>();
+		self.before = Vector<i64>();
+		self.after = Vector<i64>();
 	}
 
 	/// How many sets there are.
@@ -65,7 +68,7 @@ class GpuSetTable {
 
 	/// The set with `key`, or -1.
 	i64 find(Vector<i64> key) {
-		if (self.filled == 0) {
+		if (self.length == 0) {
 			return -1;
 		}
 		i64 at = self.heads[self.chainOf(key, 0)];
@@ -87,18 +90,46 @@ class GpuSetTable {
 
 	/// Notes that submission `serial` uses a set.
 	@inline void use(i64 at, i64 serial) {
-		self.serials[at] = serial;
-		self.recent[at] = true;
+		if (self.serials[at] != serial) {
+			self.serials[at] = serial;
+			self.renew(at);
+		}
 	}
 
-	/// A set that nothing uses, for the caller to write and then to `keep`. The GPU has finished with submission
-	/// `finished`. Returns -1 if the caller has to add sets first.
-	i64 take(i64 finished) {
-		if (self.filled < self.length) {
-			self.filled += 1;
-			return self.filled - 1;
+	/// Moves a set to the end of the order.
+	private void renew(i64 at) {
+		if (at == self.newest) {
+			return;
 		}
-		return self.release(finished);
+		i64 earlier = self.before[at];
+		i64 later = self.after[at];
+		if (earlier >= 0) {
+			self.after[earlier] = later;
+		} else {
+			self.oldest = later;
+		}
+		self.before[later] = earlier;
+		self.after[self.newest] = at;
+		self.before[at] = self.newest;
+		self.after[at] = -1;
+		self.newest = at;
+	}
+
+	/// A set for submission `serial`, which the caller writes and then has to `keep`. The GPU has finished with
+	/// submission `finished`. Returns -1 if the caller has to add sets first.
+	i64 take(i64 finished, i64 serial) {
+		i64 at = self.oldest;
+		if (at < 0) {
+			return -1;
+		}
+		i64 last = self.serials[at];
+		if (last > 0 && (last > finished || last + SETS_KEPT_FOR > serial)) {
+			return -1;
+		}
+		if (self.nexts[at] != SET_WITHOUT_KEY) {
+			self.unlink(at);
+		}
+		return at;
 	}
 
 	/// Notes that the set was written for `key`. Until then no search finds it, so a write that fails leaves nothing.
@@ -117,45 +148,33 @@ class GpuSetTable {
 
 	private void unlink(i64 at) {
 		i64 chain = self.chainOf(self.keys, at * self.keyLength);
-		i64 after = self.nexts[at];
+		i64 next = self.nexts[at];
 		self.nexts[at] = SET_WITHOUT_KEY;
-		i64 before = self.heads[chain];
-		if (before == at) {
-			self.heads[chain] = after;
+		i64 from = self.heads[chain];
+		if (from == at) {
+			self.heads[chain] = next;
 			return;
 		}
-		while (self.nexts[before] != at) {
-			before = self.nexts[before];
+		while (self.nexts[from] != at) {
+			from = self.nexts[from];
 		}
-		self.nexts[before] = after;
+		self.nexts[from] = next;
 	}
 
-	/// Takes the key from a set that nothing needs, or returns -1 if the next few are all in use.
-	private i64 release(i64 finished) {
-		for (i64 looked = 0; looked < Math.min(SETS_LOOKED_AT, self.length); looked += 1) {
-			i64 at = self.hand;
-			self.hand = at + 1 < self.length ? at + 1 : 0;
-			if (self.serials[at] > finished) {
-				continue;
-			}
-			if (self.recent[at]) {
-				self.recent[at] = false;
-				continue;
-			}
-			if (self.nexts[at] != SET_WITHOUT_KEY) {
-				self.unlink(at);
-			}
-			return at;
-		}
-		return -1;
-	}
-
-	/// Adds the numbers of `count` new sets.
+	/// Adds the numbers of `count` new sets, which are the next ones that `take` returns.
 	void add(i64 count) {
 		for (i64 i = 0; i < count; i += 1) {
+			i64 at = self.length;
 			self.serials.push(0);
-			self.recent.push(false);
 			self.nexts.push(SET_WITHOUT_KEY);
+			self.before.push(-1);
+			self.after.push(self.oldest);
+			if (self.oldest >= 0) {
+				self.before[self.oldest] = at;
+			} else {
+				self.newest = at;
+			}
+			self.oldest = at;
 		}
 		self.keys.resize(self.length * self.keyLength, 0);
 		if (self.heads.length < self.length) {
@@ -171,7 +190,7 @@ class GpuSetTable {
 		}
 		self.heads.clear();
 		self.heads.resize(chains, -1);
-		for (i64 at = 0; at < self.filled; at += 1) {
+		for (i64 at = 0; at < self.length; at += 1) {
 			if (self.nexts[at] != SET_WITHOUT_KEY) {
 				self.link(at);
 			}
@@ -182,11 +201,12 @@ class GpuSetTable {
 	void clear() {
 		self.keys.clear();
 		self.serials.clear();
-		self.recent.clear();
 		self.heads.clear();
 		self.nexts.clear();
-		self.filled = 0;
-		self.hand = 0;
+		self.before.clear();
+		self.after.clear();
+		self.oldest = -1;
+		self.newest = -1;
 	}
 }
 

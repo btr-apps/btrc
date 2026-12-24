@@ -36,14 +36,14 @@ class Model {
 		Vector<i64> key = [a, 0, b, 0];
 		i64 at = self.table.find(key);
 		if (at < 0) {
-			at = self.table.take(self.finished);
+			at = self.table.take(self.finished, serial);
 			if (at < 0) {
 				self.table.add(4);
 				for (i32 i = 0; i < 4; i += 1) {
 					self.written.push(0);
 					self.usedBy.push(0);
 				}
-				at = self.table.take(self.finished);
+				at = self.table.take(self.finished, serial);
 			}
 			// Nobody may write a set that the GPU still reads.
 			self.mistakes += self.usedBy[at] > self.finished ? 1 : 0;
@@ -69,6 +69,8 @@ void main() {
 		for (i64 serial = 1; serial <= 400; serial += 1) {
 			for (i32 i = 0; i < 12; i += 1) {
 				model.bind(random.nextRange(1, 30), random.nextRange(1, 4), serial, random.nextRange(0, 20) == 0);
+				// Resources that a program uses for a while, and then never again.
+				model.bind(serial / 10 + random.nextRange(1, 30), 5, serial, random.nextRange(0, 20) == 0);
 			}
 			model.finished = Math.max(model.finished, serial - random.nextRange(1, 4));
 		}
@@ -90,15 +92,20 @@ void main() {
 	}
 	Console.print(f"equal frames: {first} sets, then {steady.writes - first} more");
 
-	// New resources in every frame take over the sets of the old ones.
+	// New resources in every frame take over the sets of old ones, and leave those alone that every frame uses.
 	Model moving = Model();
+	i64 most = 0;
 	for (i64 serial = 1; serial <= 1000; serial += 1) {
+		for (i64 i = 0; i < 100; i += 1) {
+			moving.bind(1, i, serial, false);
+		}
 		for (i64 i = 0; i < 10; i += 1) {
 			moving.bind(serial * 10 + i, 1, serial, false);
 		}
-		moving.finished = serial - 2;
+		moving.finished = Math.max(serial - 2, 0);
+		most = serial == 500 ? moving.table.length : most;
 	}
-	Console.print(f"new resources: {moving.writes} written, few sets: {moving.table.length < 100}, {moving.mistakes} mistakes");
+	Console.print(f"new resources: {moving.writes} written, {moving.table.length - most} more sets after half of the frames, {moving.mistakes} mistakes");
 }
 """
 
@@ -146,7 +153,7 @@ class GpuCommandTests(unittest.TestCase):
     def test_sets_are_found_again_and_never_written_while_in_use(self):
         self.assertEqual(run_gpu_app("Sets", MODEL_SRC), [
             "equal frames: 100 sets, then 0 more",
-            "new resources: 10000 written, few sets: true, 0 mistakes",
+            "new resources: 10100 written, 0 more sets after half of the frames, 0 mistakes",
         ])
 
     def test_a_stage_tells_a_new_resource_from_a_new_offset(self):

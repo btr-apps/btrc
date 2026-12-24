@@ -321,10 +321,9 @@ void main() {
 				MemoryRange<u8> seq = MemoryRange.allocate<u8>(16);
 				for (i64 i = 0; i < 16; i += 1) { seq[i] = u8(i + 1); }
 				padBuf.writeBytes(0, seq);
-				for pair in [(0, 4), (4, 0)] {
-					var (from, to) = pair;
+				for (i64 from = 0; from <= 4; from += 4) {
 					GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
-					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, to, 12);
+					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, 4 - from, 12);
 					try { dev.queue.submit(ov.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 				}
 				bool ovOk = padBuf.readBytes(0, 16)[4] == 5 && padBuf.readBytes(0, 16)[0] == 1;
@@ -363,9 +362,10 @@ void main() {
 					try {
 					closedCpId = cp.id;
 
-					// NaN / negative / >1.0 clear color must clamp safely without C11 UB.
+					// A clear color that isn't a number is refused, and one outside 0 to 1 is clamped.
 					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
-					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF, -0.5, 2.5, 1.0);
+					try { nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF); guardsOk = false; } catch (InvalidArgumentError e) {}
+					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, -0.5, 2.5, 1.0);
 					nanEnc.endRenderPass();
 					nanEnc.beginRenderPass(r8Tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.0, 0.0, 1.0);
 					nanEnc.endRenderPass();
