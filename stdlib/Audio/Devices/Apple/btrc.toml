@@ -9,8 +9,6 @@ stdlib = ["Library.Core"]
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAppleClock"
 os = ["macos", "ios", "ipados"]
-conventions = "coreaudio"
-conventions-file = "coreaudio.btrd"
 sdk-header = ["mach/mach_time.h", "time.h"]
 symbols = ["mach_timebase_info", "clock_gettime_nsec_np", "CLOCK_MONOTONIC", "CLOCK_UPTIME_RAW"]
 
@@ -49,8 +47,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAudioUnit"
 os = ["macos", "ios", "ipados"]
-conventions = "coreaudio"
-conventions-file = "coreaudio.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreFoundation/CFData.h",
@@ -66,6 +62,14 @@ symbols = [
 	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty", "AudioUnitGetProperty",
 	"AudioUnitRender", "AudioOutputUnitStart", "AudioOutputUnitStop",
 ]
+
+[native.bindings.resources]
+AudioComp = { types = ["AudioComponent"], ownership = "borrowed", nullable = true }
+# The callback comes "from the input I/O proc, in order to notify the host that input is available and may be obtained by
+# calling the AudioUnitRender function" (AudioUnitProperties.h, at `kAudioOutputUnitProperty_SetInputCallback`). So Apple
+# means the unit to be used on that thread for this one call, and `CoreAudioRenderState` makes no other: a second one needs
+# a reason of its own here. The control thread changes or disposes of a unit only after its last slice has returned.
+AudioUnitHandle = { types = ["AudioComponentInstance"], release = "AudioComponentInstanceDispose", closes = true, send = true }
 
 [native.bindings.overrides.CFDataCreate]
 parameters = { arg0 = "nullable", arg1 = "view:AuRenderCallbackStructView" }
@@ -163,8 +167,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAppleMicrophone"
 os = ["macos", "ios", "ipados"]
-conventions = "coreaudio"
-conventions-file = "coreaudio.btrd"
 sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "AVFAudio/AVAudioApplication.h"]
 symbols = [
 	"AVAudioApplication.sharedInstance",
@@ -173,11 +175,12 @@ symbols = [
 	"AVAudioApplicationRecordPermissionDenied",
 ]
 
+[native.bindings.resources]
+AppleRef = { types = ["NSError", "NSString", "NSArray", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawCoreAudioHal"
 os = ["macos"]
-conventions = "coreaudio"
-conventions-file = "coreaudio.btrd"
 sdk-header = [
 	"CoreAudioTypes/CoreAudioBaseTypes.h",
 	"CoreAudio/AudioHardware.h",
@@ -254,14 +257,16 @@ fields = []
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawCoreAudioText"
 os = ["macos"]
-conventions = "coreaudio_text"
-conventions-file = "coreaudio_text.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"CoreAudio/AudioHardware.h",
 	"Foundation/NSString.h",
 ]
 symbols = ["AudioObjectGetPropertyData", "NSString.UTF8String"]
+
+[native.bindings.resources]
+# The caller releases a CFString that is the value of a property.
+HalString = { types = ["CFStringRef", "CFTypeRef", "NSString"], ownership = "unique", release = "CFRelease" }
 
 [native.bindings.overrides.AudioObjectGetPropertyData]
 parameters = { arg3 = "nullable_raw_buffer", arg4 = "inout", arg5 = "view:HalObjectView" }
@@ -288,8 +293,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAppleMobileAudio"
 os = ["ios", "ipados"]
-conventions = "coreaudio"
-conventions-file = "coreaudio.btrd"
 sdk-header = [
 	"CoreFoundation/CFBase.h",
 	"Foundation/NSArray.h",
@@ -329,3 +332,6 @@ symbols = [
 	"AVAudioSession.outputNumberOfChannels",
 	"AVAudioSession.inputNumberOfChannels",
 ]
+
+[native.bindings.resources]
+AppleRef = { types = ["NSError", "NSString", "NSArray", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }

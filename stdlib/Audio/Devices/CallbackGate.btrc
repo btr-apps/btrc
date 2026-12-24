@@ -1,7 +1,7 @@
 //! CallbackGate: tells a control thread when the last callback of a device has ended, for systems whose stop doesn't wait.
 
 import Library.Core.Atomic;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Lets the audio thread through while it is open. The audio thread never waits here.
 class CallbackGate {

@@ -341,8 +341,8 @@ public class MetalDriver implements IGpuBackend {
 	}
 
 	/// The Metal description of `desc`.
-	private static MTLTextureDescriptor describeTexture(GpuTextureDesc desc) {
-		MTLTextureDescriptor out = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(desc.format)), u64(desc.width), u64(desc.height), desc.mipLevels > 1);
+	private static MtlObject describeTexture(GpuTextureDesc desc) {
+		MtlObject out = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(u64(metalPixelFormat(desc.format)), u64(desc.width), u64(desc.height), desc.mipLevels > 1);
 		MTLTextureDescriptor_setMipmapLevelCount(out, u64(desc.mipLevels));
 		bool layered = desc.dimension == GpuTextureDimension.D2Array;
 		if (desc.sampleCount > 1) {

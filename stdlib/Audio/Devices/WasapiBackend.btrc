@@ -359,8 +359,8 @@ class WasapiClient {
 
 	/// Moves every block that is due until the app asks for something, and returns what. Sets `lost` once the device is gone.
 	///
-	/// The first release of an object outside of a realtime function makes the collector look at it, under a lock. So this
-	/// loop borrows the callback from the outside, and reads the fields of objects only in `play` and `record`.
+	/// This loop borrows the callback from the outside, and reads the fields of objects only in `play` and `record`, so a
+	/// block changes no counts.
 	@send i32 runUntilAsked(WasapiOrders orders, DeviceCallback callback, Atomic<bool> lost) {
 		IAudioCaptureClient? source = self.input;
 		IAudioRenderClient? sink = self.output;

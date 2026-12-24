@@ -368,10 +368,11 @@ class VkEncoder {
 	}
 
 	private void setScissor(VkCommandBuffer cb, i32 x, i32 y, i32 width, i32 height) {
-		self.scissor.setOffX(x);
-		self.scissor.setOffY(y);
-		self.scissor.setExtW(u32(width));
-		self.scissor.setExtH(u32(height));
+		PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
+		self.scissor.setOffX(clip.x);
+		self.scissor.setOffY(clip.y);
+		self.scissor.setExtW(u32(clip.width));
+		self.scissor.setExtH(u32(clip.height));
 		vkCmdSetScissor(cb, 0, 1, self.scissor);
 	}
 
@@ -447,7 +448,7 @@ class VkEncoder {
 	}
 
 	/// Binds what changed since the last draw or dispatch and what the pipeline reads.
-	@inline private void prepareBindings(VkSubmitSlot slot, u32 bindPoint) {
+	@inline private void prepareBindings(VkSubmitSlot slot, i32 bindPoint) {
 		if (!self.touched) {
 			return;
 		}
@@ -458,7 +459,7 @@ class VkEncoder {
 	}
 
 	/// Binds the descriptor sets of both stages, where they or their offsets changed.
-	private void bindLayout(VkSubmitSlot slot, u32 bindPoint) {
+	private void bindLayout(VkSubmitSlot slot, i32 bindPoint) {
 		VkLayoutEntry? layout = self.layout;
 		if (layout == null) {
 			return;
@@ -469,7 +470,7 @@ class VkEncoder {
 		self.rebind = false;
 	}
 
-	private void bindStage(VkSubmitSlot slot, u32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
+	private void bindStage(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {
 		if (stage.bindings.isEmpty) {
 			return;
 		}

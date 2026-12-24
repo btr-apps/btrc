@@ -24,7 +24,7 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Sync;
 
 class SlowGpu extends SoftwareGpuBackend {

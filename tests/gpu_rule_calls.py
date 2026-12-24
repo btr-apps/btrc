@@ -143,11 +143,11 @@ void changedLists(GpuDevice dev) {
 const i32 LARGEST = 2147483647;
 
 void wrongRasterState(Canvas c, GpuRenderPipeline pipe) {
-	wrong("viewport far to the left", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-1.0e30, 0.0, 8.0, 8.0)));
-	wrong("viewport wider than a texture", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(0.0, 0.0, 1.0e9, 8.0)));
-	wrong("viewport around the pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(-8.0, -8.0, 24.0, 24.0)));
-	wrong("scissor past the edge", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(1, 0, LARGEST, LARGEST)));
-	wrong("scissor of the whole pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(0, 0, N, N)));
+	wrong("viewport far to the left", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(-1.0e30, 0.0, 8.0, 8.0))));
+	wrong("viewport wider than a texture", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 1.0e9, 8.0))));
+	wrong("viewport around the pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(-8.0, -8.0, 24.0, 24.0))));
+	wrong("scissor past the edge", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(Rect(1.0, 0.0, f64(LARGEST), f64(LARGEST)))));
+	wrong("scissor of the whole pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setScissor(Rect(0.0, 0.0, f64(N), f64(N)))));
 	wrong("draw after the last vertex", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		c.bind(enc);
 		enc.draw(LARGEST, 1, LARGEST);
@@ -199,6 +199,16 @@ void ownBuffers(Canvas c, Kernels k) {
 			enc.draw(6);
 		});
 		Console.print(f"buffers of each stage: {picture(c.color)}");
+		// From 4 pixels left of the texture to the edge between its columns 3 and 4, and from its third row on.
+		drawWith(c, pipe, (GpuCommandEncoder enc) => {
+			enc.setScissor(Rect(-4.0, 1.6, 8.4, 1000.0));
+			enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
+			enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
+			enc.draw(6);
+			enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
+			enc.draw(6);
+		});
+		Console.print(f"scissor over three edges: {picture(c.color)}");
 		wrongStages(c, k, shade);
 	} finally { shade.close(); } } finally { right.close(); } } finally { left.close(); } } finally { pipe.close(); }
 }
@@ -440,6 +450,7 @@ CALLS_EXPECTED = [
     f"push constants of 32 bytes: {'/'.join(['00900c00'] * 8)}",
     "push constants of 16 bytes: InvalidArgumentError",
     f"buffers of each stage: {'/'.join(['00090900'] * 8)}",
+    f"scissor over three edges: {'/'.join(['00000000'] * 2 + ['00090000'] * 6)}",
     "buffer for the other stage: StateError",
     "compute stage in a render pass: InvalidArgumentError",
     "buffer for no stage: InvalidArgumentError",
@@ -447,7 +458,7 @@ CALLS_EXPECTED = [
     "viewport far to the left: InvalidArgumentError",
     "viewport wider than a texture: InvalidArgumentError",
     "viewport around the pass: no error",
-    "scissor past the edge: InvalidArgumentError",
+    "scissor past the edge: no error",
     "scissor of the whole pass: no error",
     "draw after the last vertex: IndexError",
     "copy of 3 bytes: InvalidArgumentError",

@@ -7,11 +7,11 @@ import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
 import Library.Image.Image;
 import Library.Image.PngCodec;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.UI.ImageDiff;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.DriverTools;
 
 /// Default filmstrip column count (`4`).
 public const i64 FILMSTRIP_DEFAULT_COLS = 4;
@@ -338,7 +338,7 @@ public class CujRunner {
 		if (limit < 0) {
 			throw InvalidArgumentError("CUJ wait 'timeoutMs' must be non-negative");
 		}
-		Deadline end = Clock.deadlineAfter(Duration.fromMillis(limit));
+		Deadline end = Deadline.after(Duration.fromMillis(limit));
 		while (!end.isExpired) {
 			var (answer, ok) = CujRunner.lookOnce(client, step);
 			if (ok) {

@@ -196,7 +196,7 @@ void main() {
 	host.root = grid;
 	host.capturedHandle = child;
 	bool capPropOk = host.capturedHandle == child && host.root == grid;
-	host.capturedHandle = null;
+	host.capturedHandle = Handle();
 	host.syncFrame(200.0, 200.0);
 	Rect? solved = host.layout.frame.rectOf(host.tree, child);
 	bool gridCapOk = rejHugeCol && rejHugeRow && rejHugeSpan && rejNegCol && capPropOk && solved != null && Math.isFinite(solved.width);

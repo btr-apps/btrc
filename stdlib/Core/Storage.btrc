@@ -17,11 +17,9 @@ interface IStoragePin {
 /// storage is one allocation. Storage with no room takes none: it is one constant object that all of them share, so
 /// whoever sets `count` or `capacity` checks first that there is room.
 ///
-/// The values are to the storage what fields are to an object: they end with it. Every destructor of a cycle has run by
-/// then, so none of them finds a container whose values have ended.
+/// The values are to the storage what fields are to an object: they end with it.
 ///
-/// A release can end an object, whose destructor can use the container that let it go. An object or a function value
-/// that is made can start the cycle collector, which runs destructors too. A key's `==` is program code as well.
+/// A release can end an object, whose destructor can use the container that let it go. A key's `==` is program code as well.
 /// So every container keeps three rules:
 /// - What it read before such a place it reads again after it.
 /// - It writes its whole new state first and lets the old values go last. `Memory.take` moves a value out of its slot,

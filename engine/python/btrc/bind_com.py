@@ -49,7 +49,8 @@ def _com_param(conv: Convention, surf: Surface, p: dict, what: str, ct: str, mat
                    or (out and (hm.ownership == "rec_alloc" or (mc if stars == 2 else bc and stars == 1))),
                    f"{what} invalid {role} '{hn}'/'{ct}'")
         return {"btrc_type": opt(hn), "raw_type": addr_t.format(elem=hm.raw_type) if out else hm.raw_type,
-                "nullable": nl, "handle": hn, "elem_type": hm.raw_type}
+                "nullable": nl, "handle": hn, "elem_type": hm.raw_type,
+                "ownership": "borrowed" if out and hm.out_retain else ""}
     if role in ("view", "out_view"):
         out = role == "out_view"
         check_bind(vn not in valid_views or stars != 1 + out or mc
