@@ -142,6 +142,39 @@ void main() {
 """)
         self.assertEqual(lines, ["0 true 2 0", "1", "0 1 1 0"])
 
+    def test_products_of_matrices_are_the_sums_of_the_plain_loop(self):
+        """With sizes below, at and above the blocks that `matMul` works in, down to the last bit."""
+        lines = self.program("""
+void compare(i64 rows, i64 inner, i64 columns) {
+	Tensor a = Tensor.randn([rows, inner], 5, 1.0);
+	Tensor b = Tensor.randn([inner, columns], 6, 1.0);
+	Tensor c = a.matMul(b);
+	i64 different = 0;
+	for (i64 i = 0; i < rows; i += 1) {
+		for (i64 j = 0; j < columns; j += 1) {
+			f32 sum = 0.0;
+			for (i64 p = 0; p < inner; p += 1) {
+				sum += a.at2D(i, p) * b.at2D(p, j);
+			}
+			if (Math.f32ToBits(sum) != Math.f32ToBits(c.at2D(i, j))) {
+				different += 1;
+			}
+		}
+	}
+	Console.print(f"{c.dim(0)}x{c.dim(1)}: {different}");
+}
+
+void main() {
+	compare(1, 1, 1);
+	compare(3, 7, 5);
+	compare(2, 64, 512);
+	compare(2, 67, 515);
+	compare(70, 130, 3);
+	compare(1, 2, 1025);
+}
+""")
+        self.assertEqual(lines, ["1x1: 0", "3x5: 0", "2x512: 0", "2x515: 0", "70x3: 0", "1x1025: 0"])
+
 
 if __name__ == "__main__":
     unittest.main()
