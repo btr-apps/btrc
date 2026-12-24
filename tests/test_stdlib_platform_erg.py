@@ -577,11 +577,13 @@ import Library.System.PowerTypes;
 import Library.System.Sync;
 
 class JobHolder {
-	public JobGroup group = JobGroup(2, 4);
+	public JobGroup group;
 	public JobQueue<i64> jobs;
 
 	public JobHolder(Atomic<i64> ran, BlockingQueue<i64> done) {
-		self.jobs = JobQueue<i64>(self.group, 8, (i64 v, RunningJob job) => {
+		JobGroup group = JobGroup(2, 4);
+		self.group = group;
+		self.jobs = JobQueue<i64>(group, 8, (i64 v, RunningJob job) => {
 			ran.add(1, MemoryOrder.SequentiallyConsistent);
 			done.push(v);
 		});
