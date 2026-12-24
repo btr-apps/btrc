@@ -2,7 +2,7 @@
 
 import Library.Core.Math;
 import Library.Core.String;
-import Library.Core.TextWriter;
+import Library.Core.Text.TextWriter;
 
 /// The memory of a text that changes again and again, such as a label that shows a new number on every frame.
 ///

@@ -14,7 +14,7 @@ type TextWriter;
 type IFormattable;
 
 /// Texts that are written into memory that is there already, supplied by the prelude.
-@prelude(Library.Core.TextBuffer.TextBuffer)
+@prelude(Library.Core.Text.TextBuffer.TextBuffer)
 type TextBuffer;
 
 /// A place in a program, supplied by the prelude.
