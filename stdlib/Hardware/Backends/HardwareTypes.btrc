@@ -1,0 +1,53 @@
+//! Portable cross-platform Hardware I/O provider contracts (`IHidProvider`, `IUsbProvider`)
+//! unifying macOS IOKit, Linux hidraw/usbfs, Windows WinHID/WinUSB, Android NDK, iOS/iPadOS
+//! ExternalAccessory/GameController, and WebHID/WebUSB backends.
+
+import Library.Hardware.Hid;
+import Library.Hardware.Usb;
+
+/// Thrown when the current OS or App Sandbox blocks a raw hardware I/O operation.
+public class HardwareUnsupportedError extends StateError {
+	public HardwareUnsupportedError(string text = "hardware operation not supported on this platform") {
+		super(text);
+	}
+}
+
+/// Thrown when a requested HID or USB hardware device is no longer attached or cannot be matched.
+public class HardwareNotFoundError extends StateError {
+	public HardwareNotFoundError(string text = "hardware device not found") {
+		super(text);
+	}
+}
+
+/// Native OS or virtual hardware backend family.
+public enum HardwareBackendKind : u8 { IoKit = 0, LinuxNative = 1, Win32Native = 2, AndroidNdk = 3, AppleMobile = 4, WebApi = 5, Virtual = 6 }
+
+/// Cross-platform OS HID device enumerator and `IHidTransport` factory.
+public interface IHidProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached HID devices visible to the current OS / sandbox.
+	Vector<HidDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IHidTransport` for `info`.
+	IHidTransport openTransport(HidDeviceInfo info);
+
+	/// Opens an owned `@closes` `HidDevice` session for `info`.
+	HidDevice openDevice(HidDeviceInfo info);
+}
+
+/// Cross-platform OS USB device enumerator and `IUsbTransport` factory.
+public interface IUsbProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached USB devices visible to the current OS / sandbox.
+	Vector<UsbDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IUsbTransport` for `info`.
+	IUsbTransport openTransport(UsbDeviceInfo info);
+
+	/// Opens an owned `@closes` `UsbDevice` session for `info`.
+	UsbDevice openDevice(UsbDeviceInfo info);
+}

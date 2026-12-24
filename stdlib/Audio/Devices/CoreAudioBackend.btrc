@@ -1,0 +1,263 @@
+//! Apple CoreAudio (`macos`, `ios`, `ipados`) real-time AudioUnit backend with `@realtime` `AURenderCallback`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioPlatform;
+import Library.Audio.Devices.RawAudioCallback;
+import Library.Audio.Devices.RawAudioUnit;
+import Library.Core.Atomic;
+import Library.Core.Bytes.CodecOps;
+
+const i64 CA_RENDER_CB_STRUCT_BYTES = 16;
+const i64 CA_ASBD_BYTES = 40;
+
+/// Preallocated real-time render state shared with `AuRenderCallback` (zero allocations inside callback).
+class CoreAudioRenderState {
+	public IAudioRenderCallback callback;
+	public MemoryRange<f32> renderL;
+	public MemoryRange<f32> renderR;
+	public i64 maxFrames;
+	public Atomic<i64> callbackCounter;
+	public Atomic<i64> xrunCounter;
+
+	public CoreAudioRenderState(IAudioRenderCallback callback, i64 maxFrames) {
+		self.callback = callback;
+		self.maxFrames = maxFrames;
+		self.renderL = MemoryRange.allocate<f32>(maxFrames);
+		self.renderR = MemoryRange.allocate<f32>(maxFrames);
+		self.callbackCounter = Atomic<i64>(0);
+		self.xrunCounter = Atomic<i64>(0);
+	}
+}
+
+/// Live Apple CoreAudio `AudioUnit` stream (`@closes`, `@realtime` `AURenderCallback`).
+public class CoreAudioStream implements IAudioStream {
+	AudioUnitHandle? unit;
+	AuRenderCallback? renderCb;
+	AuRenderCallbackStruct? cbStruct;
+	CoreAudioRenderState renderState;
+	f64 activeRate;
+	i64 activeFrames;
+	i32 inCh;
+	i32 outCh;
+	bool initialized = false;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	CoreAudioStream(@closes AudioUnitHandle unit, @closes AuRenderCallback cb, AuRenderCallbackStruct cbStruct, CoreAudioRenderState state, f64 sampleRate, i64 bufferFrames, i32 inputChannels, i32 outputChannels) {
+		self.unit = unit;
+		self.renderCb = cb;
+		self.cbStruct = cbStruct;
+		self.renderState = state;
+		self.activeRate = sampleRate;
+		self.activeFrames = bufferFrames;
+		self.inCh = inputChannels;
+		self.outCh = outputChannels;
+	}
+
+	~CoreAudioStream() {
+		self.dispose();
+	}
+
+	@inline @realtime public AudioStreamState state { get => self.curState; }
+	@inline @realtime public f64 sampleRate { get => self.activeRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.activeFrames;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get {
+		i32 v = self.inCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get {
+		i32 v = self.outCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get {
+		i64 v = self.renderState.callbackCounter.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get {
+		i64 v = self.renderState.xrunCounter.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	public void start() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("CoreAudioStream is closed");
+		}
+		if (self.curState == AudioStreamState.Running) {
+			return;
+		}
+		AudioUnitHandle? u = self.unit;
+		if (u == null) {
+			throw StateError("CoreAudioStream has no active AudioUnit");
+		}
+		if (!self.initialized) {
+			AudioUnitInitialize(u);
+			self.initialized = true;
+		}
+		AudioOutputUnitStart(u);
+		self.curState = AudioStreamState.Running;
+	}
+
+	public void stop() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("CoreAudioStream is closed");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			return;
+		}
+		AudioUnitHandle? u = self.unit;
+		if (u != null) {
+			AudioOutputUnitStop(u);
+		}
+		self.curState = AudioStreamState.Stopped;
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState == AudioStreamState.Closed) {
+			return;
+		}
+		AudioUnitHandle? u = self.unit;
+		self.unit = null;
+		if (u != null) {
+			if (self.curState == AudioStreamState.Running) {
+				try {
+					AudioOutputUnitStop(u);
+				} catch (IError ignored) {}
+			}
+			if (self.initialized) {
+				try {
+					AudioUnitUninitialize(u);
+				} catch (IError ignored) {}
+				self.initialized = false;
+			}
+			u.close();
+		}
+		AuRenderCallback? cb = self.renderCb;
+		self.renderCb = null;
+		self.cbStruct = null;
+		if (cb != null) {
+			cb.close();
+		}
+		self.curState = AudioStreamState.Closed;
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}
+
+/// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
+public class CoreAudioBackend implements IAudioDeviceBackend {
+	public CoreAudioBackend() {}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.CoreAudio; }
+	public string name { get => "CoreAudio"; }
+
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		return coreAudioPlatformEnumerateDevices();
+	}
+
+	public AudioDeviceInfo? defaultOutputDevice() {
+		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		for d in devs {
+			if (d.isDefaultOutput) {
+				return d;
+			}
+		}
+		return devs.isEmpty ? null : devs[0];
+	}
+
+	public AudioDeviceInfo? defaultInputDevice() {
+		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		for d in devs {
+			if (d.isDefaultInput) {
+				return d;
+			}
+		}
+		return null;
+	}
+
+	private static MemoryRange<u8> encodeLinearPcmAsbd(f64 sampleRate, i32 channels) {
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(CA_ASBD_BYTES);
+		u64 rateBits = Math.f64ToBits(sampleRate);
+		u32 ch = u32(channels > 0 ? channels : 2);
+		u32 flags = kAudioFormatFlagIsFloat() | kAudioFormatFlagIsNonInterleaved() | kAudioFormatFlagIsPacked();
+		CodecOps.writeU64LE(raw, 0, rateBits);
+		CodecOps.writeU32LE(raw, 8, kAudioFormatLinearPCM());
+		CodecOps.writeU32LE(raw, 12, flags);
+		CodecOps.writeU32LE(raw, 16, u32(4));
+		CodecOps.writeU32LE(raw, 20, u32(1));
+		CodecOps.writeU32LE(raw, 24, u32(4));
+		CodecOps.writeU32LE(raw, 28, ch);
+		CodecOps.writeU32LE(raw, 32, u32(32));
+		CodecOps.writeU32LE(raw, 36, u32(0));
+		return raw;
+	}
+
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		AudioDeviceInfo? def = self.defaultOutputDevice();
+		f64 rate = config.sampleRate > 0.0 ? config.sampleRate : (def != null ? def.nominalSampleRate : 0.0);
+		i64 frames = config.bufferFrames > 0 ? config.bufferFrames : (def != null ? def.preferredBufferFrames : 0);
+		if (rate <= 0.0) {
+			throw StateError("CoreAudioBackend.openStream: no active audio hardware sample rate available");
+		}
+		if (frames <= 0) {
+			throw StateError("CoreAudioBackend.openStream: no active audio hardware buffer frame size available");
+		}
+		i32 outCh = config.outputChannels > 0 ? config.outputChannels : (def != null && def.outputChannels > 0 ? def.outputChannels : 2);
+		i32 inCh = config.inputChannels;
+
+		AudioComponentDesc desc = AudioComponentDesc();
+		desc.setComponentType(kAudioUnitType_Output());
+		desc.setComponentSubType(coreAudioPlatformOutputSubType());
+		desc.setComponentManufacturer(kAudioUnitManufacturer_Apple());
+		desc.setComponentFlags(0);
+		desc.setComponentFlagsMask(0);
+
+		AudioComp? comp = AudioComponentFindNext(null, desc);
+		if (comp == null) {
+			throw StateError("CoreAudioBackend.openStream: AudioComponentFindNext returned null");
+		}
+		AuRenderCallbackStruct cbStruct = AuRenderCallbackStruct();
+		CoreAudioRenderState state = CoreAudioRenderState(callback, frames);
+		AuRenderCallback cb = AuRenderCallback((u64 actionFlags, u64 timeStamp, u32 busNumber, u32 numberFrames, u64 ioData) => {
+			i64 count = i64(numberFrames);
+			if (count > state.maxFrames) {
+				count = state.maxFrames;
+				state.xrunCounter.add(1, MemoryOrder.Relaxed);
+			}
+			if (count > 0) {
+				state.callback.render(state.renderL, state.renderR, count);
+			}
+			state.callbackCounter.add(1, MemoryOrder.Release);
+			return i32(0);
+		});
+		AudioUnitHandle? unitOpt = null;
+		try {
+			unitOpt = AudioComponentInstanceNew(comp);
+		} catch (IError e) {
+			cb.close();
+			throw e;
+		}
+		if (unitOpt == null) {
+			cb.close();
+			throw StateError("CoreAudioBackend.openStream: AudioComponentInstanceNew returned null");
+		}
+		AudioUnitHandle unit = unitOpt;
+		try {
+			cbStruct.setInputProc(cb);
+			MemoryRange<u8> cbBytes = MemoryRange.allocate<u8>(CA_RENDER_CB_STRUCT_BYTES);
+			bcopy(cbStruct, cbBytes);
+			MemoryRange<u8> asbd = CoreAudioBackend.encodeLinearPcmAsbd(rate, outCh);
+			AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat(), kAudioUnitScope_Input(), 0, asbd);
+			AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback(), kAudioUnitScope_Input(), 0, cbBytes);
+		} catch (IError e) {
+			unit.close();
+			cb.close();
+			throw e;
+		}
+		return CoreAudioStream(unit, cb, cbStruct, state, rate, frames, inCh, outCh);
+	}
+}

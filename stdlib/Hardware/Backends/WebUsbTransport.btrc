@@ -1,0 +1,120 @@
+//! Web (`web`) W3C WebUSB transport and provider implementing `IUsbTransport` and `IUsbProvider`.
+
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawWebHardware;
+import Library.Hardware.Usb;
+
+const u8 WEBUSB_ENDPOINT_NUM_MASK = 0x0F;
+
+/// Browser W3C WebUSB `USBDevice` transport implementing `IUsbTransport`.
+public class WebUsbTransport implements IUsbTransport {
+	USBDevice? device;
+	bool closed = false;
+
+	public WebUsbTransport(USBDevice device) {
+		if (!USBDevice_opened(device)) {
+			USBDevice_open(device);
+		}
+		self.device = device;
+	}
+
+	private USBDevice requireDevice() {
+		if (self.closed) {
+			throw StateError("WebUsbTransport is closed");
+		}
+		USBDevice? d = self.device;
+		if (d == null) {
+			throw StateError("WebUsbTransport has no active USBDevice");
+		}
+		return d;
+	}
+
+	public void setConfiguration(u8 configValue) {
+		USBDevice dev = self.requireDevice();
+		USBDevice_selectConfiguration(dev, configValue);
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		USBDevice dev = self.requireDevice();
+		USBDevice_claimInterface(dev, interfaceNumber);
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		USBDevice dev = self.requireDevice();
+		USBDevice_releaseInterface(dev, interfaceNumber);
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		USBDevice dev = self.requireDevice();
+		if (maxLength <= 0) {
+			return null;
+		}
+		u8 epNum = endpointAddress & WEBUSB_ENDPOINT_NUM_MASK;
+		USBInTransferResult? res = USBDevice_transferIn(dev, epNum, u32(maxLength));
+		if (res == null) {
+			return null;
+		}
+		return USBInTransferResult_data(res);
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		USBDevice dev = self.requireDevice();
+		u8 epNum = endpointAddress & WEBUSB_ENDPOINT_NUM_MASK;
+		USBOutTransferResult? res = USBDevice_transferOut(dev, epNum, payload);
+		if (res == null) {
+			return 0;
+		}
+		return i64(USBOutTransferResult_bytesWritten(res));
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			USBDevice? dev = self.device;
+			self.device = null;
+			if (dev != null) {
+				try {
+					USBDevice_close(dev);
+				} catch (IError ignored) {}
+			}
+		}
+	}
+}
+
+/// Browser W3C WebUSB device enumerator and opener (`IUsbProvider`).
+public class WebUsbProvider implements IUsbProvider {
+	public WebUsbProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.WebApi; }
+	public string name { get => "WebUSB"; }
+
+	private static UsbDeviceInfo describeWebUsb(USBDevice dev, i64 index) {
+		u16 bcdUsb = (u16(USBDevice_usbVersionMajor(dev)) << 8) | u16(USBDevice_usbVersionMinor(dev));
+		return UsbDeviceInfo(0, u8((index + 1) & 0xFF), USBDevice_vendorId(dev), USBDevice_productId(dev), bcdUsb, 0, USBDevice_deviceClass(dev), USBDevice_deviceSubclass(dev), USBDevice_deviceProtocol(dev), 64, 1, UsbSpeed.Full, USBDevice_manufacturerName(dev), USBDevice_productName(dev), USBDevice_serialNumber(dev));
+	}
+
+	public Vector<UsbDeviceInfo> enumerateDevices() {
+		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
+		MemoryRange<USBDevice> devs = WebUsbHost_getDevices();
+		for (i64 i = 0; i < devs.length; i += 1) {
+			out.push(WebUsbProvider.describeWebUsb(devs[i], i));
+		}
+		return out;
+	}
+
+	public IUsbTransport openTransport(UsbDeviceInfo info) {
+		MemoryRange<USBDevice> devs = WebUsbHost_getDevices();
+		for (i64 i = 0; i < devs.length; i += 1) {
+			USBDevice dev = devs[i];
+			if (USBDevice_vendorId(dev) == info.vendorId && USBDevice_productId(dev) == info.productId) {
+				return WebUsbTransport(dev);
+			}
+		}
+		throw HardwareNotFoundError(f"WebUsbProvider: USBDevice {info.vendorId}:{info.productId} not found in navigator.usb.getDevices()");
+	}
+
+	public UsbDevice openDevice(UsbDeviceInfo info) {
+		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
+		return UsbDevice.open(info, cfgs, self.openTransport(info));
+	}
+}

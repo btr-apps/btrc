@@ -1,0 +1,11 @@
+//! Package-local Linux hidraw and usbfs (`linux/hidraw.h`, `linux/usbdevice_fs.h`, `sys/ioctl.h`) convention.
+
+@extends(posix) @reader(c)
+convention linux_hw;
+
+@map(pattern = "^(?:const\\s+)?(?:void|uint8_t|unsigned\\s+char|int|unsigned\\s+int)\\s*\\*$",
+	name = "LinuxHwBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle lhw_raw_buf;
+
+@map(kind = "infallible", symbols = "free,close,closedir")
+rule lhw_infallible;

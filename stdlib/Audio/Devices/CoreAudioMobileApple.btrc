@@ -1,0 +1,29 @@
+//! iOS / iPadOS AVAudioSession runtime audio hardware query over `AVFAudio/AVAudioSession.h`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.RawAppleMobileAudio;
+
+/// Returns the iOS/iPadOS AudioUnit output subtype (`kAudioUnitSubType_RemoteIO`).
+u32 coreAudioOutputSubType() {
+	return kAudioUnitSubType_RemoteIO();
+}
+
+/// Queries live iOS/iPadOS `AVAudioSession.sharedInstance` sample rate, I/O buffer duration, and channel counts.
+Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
+	Vector<AudioDeviceInfo> result = Vector<AudioDeviceInfo>();
+	CaRef? session = AVAudioSession_sharedInstance();
+	if (session == null) {
+		return result;
+	}
+	f64 rate = AVAudioSession_sampleRate(session);
+	f64 durSec = AVAudioSession_IOBufferDuration(session);
+	i64 outCh = AVAudioSession_outputNumberOfChannels(session);
+	i64 inCh = AVAudioSession_inputNumberOfChannels(session);
+	i64 frames = 0;
+	if (Math.isFinite(rate) && rate > 0.0 && Math.isFinite(durSec) && durSec > 0.0) {
+		frames = i64(Math.round(rate * durSec));
+	}
+	result.push(AudioDeviceInfo("avaudiosession:default", "AVAudioSession Default", AudioBackendKind.CoreAudio, outCh > 0, inCh > 0, i32(inCh > 0 ? inCh : 0), i32(outCh > 0 ? outCh : 0), rate, frames));
+	return result;
+}

@@ -1,0 +1,291 @@
+//! Linux `usbfs` (`linux/usbdevice_fs.h`, `sys/ioctl.h`, `fcntl.h`, `unistd.h`) USB transport & provider.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawLinuxHw;
+import Library.Hardware.PacketHeaders;
+import Library.Hardware.Usb;
+
+const i64 LINUX_USB_BULK_STRUCT_BYTES = 24;
+const i64 LINUX_USB_PTR_STR_CAP = 32;
+const u32 LINUX_USB_DEFAULT_TIMEOUT_MS = 1000;
+
+u64 parseLinuxHexPtr(string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	u64 acc = 0;
+	i64 i = 0;
+	if (bytes.length >= 2 && bytes[0] == u8(48) && (bytes[1] == u8(120) || bytes[1] == u8(88))) {
+		i = 2;
+	}
+	while (i < bytes.length) {
+		u8 c = bytes[i];
+		u64 digit = 0;
+		if (c >= u8(48) && c <= u8(57)) {
+			digit = u64(c - u8(48));
+		} else if (c >= u8(97) && c <= u8(102)) {
+			digit = u64(c - u8(87));
+		} else if (c >= u8(65) && c <= u8(70)) {
+			digit = u64(c - u8(55));
+		} else {
+			break;
+		}
+		acc = (acc << 4) | digit;
+		i += 1;
+	}
+	return acc;
+}
+
+u64 linuxBufAddress(LinuxHwBuf ptr) {
+	MemoryRange<i8> buf = MemoryRange.allocate<i8>(LINUX_USB_PTR_STR_CAP);
+	i32 n = snprintf(buf, "%p", ptr);
+	if (n <= 0) {
+		return 0;
+	}
+	return parseLinuxHexPtr(string.fromBytes(buf.asBytes(), Math.min(i64(n), buf.length)));
+}
+
+string formatThreeDigits(u8 value) {
+	i64 v = i64(value);
+	if (v < 10) {
+		return f"00{v}";
+	}
+	if (v < 100) {
+		return f"0{v}";
+	}
+	return f"{v}";
+}
+
+/// Live Linux `/dev/bus/usb/BBB/DDD` usbfs transport implementing `IUsbTransport`.
+public class LinuxUsbTransport implements IUsbTransport {
+	i32 fd;
+	bool closed = false;
+
+	public LinuxUsbTransport(string devicePath) {
+		self.fd = open(devicePath, i32(O_RDWR()), 0);
+	}
+
+	private i32 requireFd() {
+		if (self.closed || self.fd < 0) {
+			throw StateError("LinuxUsbTransport is closed");
+		}
+		return self.fd;
+	}
+
+	private void ioctlU32(u64 request, u32 value) {
+		i32 fd = self.requireFd();
+		MemoryRange<u32> scratch = MemoryRange.allocate<u32>(1);
+		scratch[0] = value;
+		LinuxHwBuf? ptr = null;
+		try {
+			LinuxHwBuf p = calloc(1, 4);
+			ptr = p;
+			memcpy(p, scratch.asBytes());
+			ioctl(fd, request, p);
+		} finally {
+			if (ptr != null) {
+				free(ptr);
+			}
+		}
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.ioctlU32(u64(USBDEVFS_SETCONFIGURATION()), u32(configValue));
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.ioctlU32(u64(USBDEVFS_CLAIMINTERFACE()), u32(interfaceNumber));
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.ioctlU32(u64(USBDEVFS_RELEASEINTERFACE()), u32(interfaceNumber));
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		i32 fd = self.requireFd();
+		if (maxLength <= 0) {
+			return null;
+		}
+		LinuxHwBuf? dataBuf = null;
+		LinuxHwBuf? reqBuf = null;
+		try {
+			LinuxHwBuf dp = calloc(maxLength, 1);
+			dataBuf = dp;
+			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(LINUX_USB_BULK_STRUCT_BYTES);
+			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
+			CodecOps.writeU32LE(bulkStruct, 4, u32(maxLength));
+			CodecOps.writeU32LE(bulkStruct, 8, LINUX_USB_DEFAULT_TIMEOUT_MS);
+			CodecOps.writeU64LE(bulkStruct, 16, linuxBufAddress(dp));
+			LinuxHwBuf rp = calloc(LINUX_USB_BULK_STRUCT_BYTES, 1);
+			reqBuf = rp;
+			memcpy(rp, bulkStruct);
+			i32 got = ioctl(fd, u64(USBDEVFS_BULK()), rp);
+			if (got <= 0) {
+				return null;
+			}
+			i64 take = Math.min(i64(got), maxLength);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			bcopy(dp, out);
+			return out;
+		} catch (PlatformError e) {
+			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
+				return null;
+			}
+			throw e;
+		} finally {
+			if (reqBuf != null) {
+				free(reqBuf);
+			}
+			if (dataBuf != null) {
+				free(dataBuf);
+			}
+		}
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		i32 fd = self.requireFd();
+		if (payload.isEmpty) {
+			return 0;
+		}
+		LinuxHwBuf? dataBuf = null;
+		LinuxHwBuf? reqBuf = null;
+		try {
+			LinuxHwBuf dp = calloc(payload.length, 1);
+			dataBuf = dp;
+			memcpy(dp, payload);
+			MemoryRange<u8> bulkStruct = MemoryRange.allocate<u8>(LINUX_USB_BULK_STRUCT_BYTES);
+			CodecOps.writeU32LE(bulkStruct, 0, u32(endpointAddress));
+			CodecOps.writeU32LE(bulkStruct, 4, u32(payload.length));
+			CodecOps.writeU32LE(bulkStruct, 8, LINUX_USB_DEFAULT_TIMEOUT_MS);
+			CodecOps.writeU64LE(bulkStruct, 16, linuxBufAddress(dp));
+			LinuxHwBuf rp = calloc(LINUX_USB_BULK_STRUCT_BYTES, 1);
+			reqBuf = rp;
+			memcpy(rp, bulkStruct);
+			i32 written = ioctl(fd, u64(USBDEVFS_BULK()), rp);
+			return written > 0 ? i64(written) : 0;
+		} finally {
+			if (reqBuf != null) {
+				free(reqBuf);
+			}
+			if (dataBuf != null) {
+				free(dataBuf);
+			}
+		}
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			i32 fd = self.fd;
+			self.fd = -1;
+			if (fd >= 0) {
+				close(fd);
+			}
+		}
+	}
+}
+
+/// Native Linux `/dev/bus/usb` enumerator and opener (`IUsbProvider`).
+public class LinuxUsbProvider implements IUsbProvider {
+	public LinuxUsbProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
+	public string name { get => "Linux usbfs"; }
+
+	private static u8 parseDecimalU8(string text) {
+		MemoryRange<u8> bytes = text.toBytes();
+		i64 acc = 0;
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			u8 c = bytes[i];
+			if (c < u8(48) || c > u8(57)) {
+				return 0;
+			}
+			acc = acc * 10 + i64(c - u8(48));
+		}
+		return u8(acc & 0xFF);
+	}
+
+	private static UsbDeviceInfo? probeUsbNode(u8 busNum, u8 devAddr, string path) {
+		i32 fd = -1;
+		try {
+			fd = open(path, i32(O_RDONLY()), 0);
+			MemoryRange<u8> raw = MemoryRange.allocate<u8>(UsbDeviceDescriptor.byteSize());
+			i64 got = read(fd, raw);
+			if (got < UsbDeviceDescriptor.byteSize()) {
+				return null;
+			}
+			UsbDeviceDescriptor desc = UsbDescriptorParser.parseDeviceDescriptor(raw, 0);
+			return UsbDeviceInfo.fromDescriptor(desc, busNum, devAddr, UsbSpeed.Full, "", path, "");
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			if (fd >= 0) {
+				close(fd);
+			}
+		}
+	}
+
+	public Vector<UsbDeviceInfo> enumerateDevices() {
+		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
+		DirectoryStream? rootDir = null;
+		try {
+			rootDir = opendir("/dev/bus/usb");
+			if (rootDir == null) {
+				return out;
+			}
+			while (true) {
+				LinuxDirent? busEnt = readdir(rootDir);
+				if (busEnt == null) {
+					break;
+				}
+				string busName = busEnt.name();
+				if (busName == "." || busName == "..") {
+					continue;
+				}
+				u8 busNum = LinuxUsbProvider.parseDecimalU8(busName);
+				DirectoryStream? busDir = null;
+				try {
+					busDir = opendir(f"/dev/bus/usb/{busName}");
+					if (busDir == null) {
+						continue;
+					}
+					while (true) {
+						LinuxDirent? devEnt = readdir(busDir);
+						if (devEnt == null) {
+							break;
+						}
+						string devName = devEnt.name();
+						if (devName == "." || devName == "..") {
+							continue;
+						}
+						u8 devAddr = LinuxUsbProvider.parseDecimalU8(devName);
+						UsbDeviceInfo? info = LinuxUsbProvider.probeUsbNode(busNum, devAddr, f"/dev/bus/usb/{busName}/{devName}");
+						if (info != null) {
+							out.push(info);
+						}
+					}
+				} catch (IError ignored) {} finally {
+					if (busDir != null) {
+						busDir.close();
+					}
+				}
+			}
+		} catch (IError ignored) {
+			return out;
+		} finally {
+			if (rootDir != null) {
+				rootDir.close();
+			}
+		}
+		return out;
+	}
+
+	public IUsbTransport openTransport(UsbDeviceInfo info) {
+		string path = f"/dev/bus/usb/{formatThreeDigits(info.busNumber)}/{formatThreeDigits(info.deviceAddress)}";
+		return LinuxUsbTransport(path);
+	}
+
+	public UsbDevice openDevice(UsbDeviceInfo info) {
+		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
+		return UsbDevice.open(info, cfgs, self.openTransport(info));
+	}
+}

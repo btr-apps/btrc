@@ -1,0 +1,4 @@
+//! iOS / iPadOS CoreAudio platform shim delegating to `CoreAudioMobileApple`.
+
+@render("file", body = "//! Generated iOS/iPadOS CoreAudio platform dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.CoreAudioMobileApple;\n\nu32 coreAudioPlatformOutputSubType() {{ return coreAudioOutputSubType(); }}\nVector<AudioDeviceInfo> coreAudioPlatformEnumerateDevices() {{ return coreAudioEnumerateDevices(); }}\n")
+render file;

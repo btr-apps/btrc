@@ -1,0 +1,262 @@
+//! Linux `hidraw` (`linux/hidraw.h`, `sys/ioctl.h`, `fcntl.h`, `unistd.h`) HID transport & provider.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawLinuxHw;
+import Library.Hardware.Hid;
+
+const i64 LINUX_HID_MAX_REPORT_BYTES = 4096;
+const i64 LINUX_HID_NAME_BUF_BYTES = 256;
+const u64 LINUX_IOC_WRITE = 1;
+const u64 LINUX_IOC_READ = 2;
+const u64 LINUX_HIDRAW_IOC_TYPE = 0x48;
+
+u64 linuxIoc(u64 dir, u64 iocType, u64 nr, u64 size) {
+	return (dir << 30) | (size << 16) | (iocType << 8) | nr;
+}
+
+u64 hidIocGRawName(u64 len) {
+	return linuxIoc(LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x04, len);
+}
+
+u64 hidIocSFeature(u64 len) {
+	return linuxIoc(LINUX_IOC_WRITE | LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x06, len);
+}
+
+u64 hidIocGFeature(u64 len) {
+	return linuxIoc(LINUX_IOC_WRITE | LINUX_IOC_READ, LINUX_HIDRAW_IOC_TYPE, 0x07, len);
+}
+
+/// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`.
+public class HidrawTransport implements IHidTransport {
+	i32 fd;
+	bool closed = false;
+
+	public HidrawTransport(string devicePath) {
+		i32 flags = i32(O_RDWR() | O_NONBLOCK());
+		i32 opened = open(devicePath, flags, 0);
+		self.fd = opened;
+	}
+
+	private i32 requireFd() {
+		if (self.closed || self.fd < 0) {
+			throw StateError("HidrawTransport is closed");
+		}
+		return self.fd;
+	}
+
+	public MemoryRange<u8> readDescriptor() {
+		i32 fd = self.requireFd();
+		LinuxHwBuf? sizePtr = null;
+		LinuxHwBuf? descPtr = null;
+		try {
+			LinuxHwBuf sp = calloc(1, 4);
+			sizePtr = sp;
+			ioctl(fd, u64(HIDIOCGRDESCSIZE()), sp);
+			MemoryRange<u32> szBuf = MemoryRange.allocate<u32>(1);
+			bcopy(sp, szBuf.asBytes());
+			u32 descSize = szBuf[0];
+			if (descSize == 0 || i64(descSize) > LINUX_HID_MAX_REPORT_BYTES) {
+				return MemoryRange.allocate<u8>(0);
+			}
+			i64 totalBytes = 4 + LINUX_HID_MAX_REPORT_BYTES;
+			LinuxHwBuf dp = calloc(totalBytes, 1);
+			descPtr = dp;
+			memcpy(dp, szBuf.asBytes());
+			ioctl(fd, u64(HIDIOCGRDESC()), dp);
+			MemoryRange<u8> rawDesc = MemoryRange.allocate<u8>(totalBytes);
+			bcopy(dp, rawDesc);
+			i64 take = Math.min(i64(descSize), LINUX_HID_MAX_REPORT_BYTES);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			out.copyRange(0, rawDesc, 4, take);
+			return out;
+		} finally {
+			if (descPtr != null) {
+				free(descPtr);
+			}
+			if (sizePtr != null) {
+				free(sizePtr);
+			}
+		}
+	}
+
+	public MemoryRange<u8>? readReport() {
+		i32 fd = self.requireFd();
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(LINUX_HID_MAX_REPORT_BYTES);
+		try {
+			i64 n = read(fd, buf);
+			if (n <= 0) {
+				return null;
+			}
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(n);
+			out.copyRange(0, buf, 0, n);
+			return out;
+		} catch (PlatformError e) {
+			if (i64(e.code) == EAGAIN() || i64(e.code) == EWOULDBLOCK()) {
+				return null;
+			}
+			throw e;
+		}
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		i32 fd = self.requireFd();
+		if (report.isEmpty) {
+			throw InvalidArgumentError("HidrawTransport.writeReport: report must not be empty");
+		}
+		return write(fd, report);
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		i32 fd = self.requireFd();
+		i64 total = payload.length + 1;
+		if (total > LINUX_HID_MAX_REPORT_BYTES) {
+			throw InvalidArgumentError("HidrawTransport.sendFeatureReport: payload exceeds HID max report length");
+		}
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
+		framed[0] = reportId;
+		if (!payload.isEmpty) {
+			framed.copyRange(1, payload, 0, payload.length);
+		}
+		LinuxHwBuf? raw = null;
+		try {
+			LinuxHwBuf rp = calloc(total, 1);
+			raw = rp;
+			memcpy(rp, framed);
+			ioctl(fd, hidIocSFeature(u64(total)), rp);
+		} finally {
+			if (raw != null) {
+				free(raw);
+			}
+		}
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		i32 fd = self.requireFd();
+		i64 cap = LINUX_HID_MAX_REPORT_BYTES;
+		MemoryRange<u8> req = MemoryRange.allocate<u8>(cap);
+		req[0] = reportId;
+		LinuxHwBuf? raw = null;
+		try {
+			LinuxHwBuf rp = calloc(cap, 1);
+			raw = rp;
+			memcpy(rp, req);
+			i32 got = ioctl(fd, hidIocGFeature(u64(cap)), rp);
+			if (got <= 0) {
+				return null;
+			}
+			i64 take = Math.min(i64(got), cap);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			bcopy(rp, out);
+			return out;
+		} catch (PlatformError ignored) {
+			return null;
+		} finally {
+			if (raw != null) {
+				free(raw);
+			}
+		}
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			i32 fd = self.fd;
+			self.fd = -1;
+			if (fd >= 0) {
+				close(fd);
+			}
+		}
+	}
+}
+
+/// Native Linux `/dev/hidraw*` enumerator and opener (`IHidProvider`).
+public class HidrawProvider implements IHidProvider {
+	public HidrawProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
+	public string name { get => "Linux hidraw"; }
+
+	private static HidDeviceInfo? probeHidrawPath(string devPath) {
+		i32 fd = -1;
+		LinuxHwBuf? infoPtr = null;
+		LinuxHwBuf? namePtr = null;
+		try {
+			fd = open(devPath, i32(O_RDONLY() | O_NONBLOCK()), 0);
+			LinuxHwBuf ip = calloc(1, 8);
+			infoPtr = ip;
+			ioctl(fd, u64(HIDIOCGRAWINFO()), ip);
+			MemoryRange<u8> rawInfo = MemoryRange.allocate<u8>(8);
+			bcopy(ip, rawInfo);
+			u16 vid = CodecOps.readU16LE(rawInfo, 4);
+			u16 pid = CodecOps.readU16LE(rawInfo, 6);
+			string prod = devPath;
+			LinuxHwBuf np = calloc(LINUX_HID_NAME_BUF_BYTES, 1);
+			namePtr = np;
+			try {
+				ioctl(fd, hidIocGRawName(u64(LINUX_HID_NAME_BUF_BYTES)), np);
+				MemoryRange<u8> nameBytes = MemoryRange.allocate<u8>(LINUX_HID_NAME_BUF_BYTES);
+				bcopy(np, nameBytes);
+				i64 nul = 0;
+				while (nul < LINUX_HID_NAME_BUF_BYTES && nameBytes[nul] != 0) {
+					nul += 1;
+				}
+				if (nul > 0) {
+					prod = string.fromBytes(nameBytes, nul);
+				}
+			} catch (IError ignored) {}
+			return HidDeviceInfo(devPath, vid, pid, 0, 0, "", prod, "", 0);
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			if (namePtr != null) {
+				free(namePtr);
+			}
+			if (infoPtr != null) {
+				free(infoPtr);
+			}
+			if (fd >= 0) {
+				close(fd);
+			}
+		}
+	}
+
+	public Vector<HidDeviceInfo> enumerateDevices() {
+		Vector<HidDeviceInfo> out = Vector<HidDeviceInfo>();
+		DirectoryStream? dir = null;
+		try {
+			dir = opendir("/dev");
+			if (dir == null) {
+				return out;
+			}
+			while (true) {
+				LinuxDirent? ent = readdir(dir);
+				if (ent == null) {
+					break;
+				}
+				string nm = ent.name();
+				if (nm.startsWith("hidraw")) {
+					HidDeviceInfo? info = HidrawProvider.probeHidrawPath(f"/dev/{nm}");
+					if (info != null) {
+						out.push(info);
+					}
+				}
+			}
+		} catch (IError ignored) {
+			return out;
+		} finally {
+			if (dir != null) {
+				dir.close();
+			}
+		}
+		return out;
+	}
+
+	public IHidTransport openTransport(HidDeviceInfo info) {
+		return HidrawTransport(info.path);
+	}
+
+	public HidDevice openDevice(HidDeviceInfo info) {
+		return HidDevice.open(info, self.openTransport(info));
+	}
+}

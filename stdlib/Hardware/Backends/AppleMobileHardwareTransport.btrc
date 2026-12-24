@@ -1,0 +1,185 @@
+//! iOS / iPadOS (`ios`, `ipados`) sandboxed hardware backend over `GameController` and `ExternalAccessory`.
+//!
+//! Enumerates real connected `GCController` gamepads and MFi `EAAccessory` accessories truthfully,
+//! and reports explicit `HardwareUnsupportedError` on raw HID report or raw USB bulk I/O restricted by the
+//! iOS / iPadOS App Sandbox.
+
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawAppleMobileHw;
+import Library.Hardware.Hid;
+import Library.Hardware.Usb;
+
+string mobileStringOrEmpty(AppleMobileRef? obj) {
+	if (obj == null) {
+		return "";
+	}
+	string? text = NSString_UTF8String(obj);
+	return text != null ? text : "";
+}
+
+/// Truthful sandboxed `IHidTransport` on iOS / iPadOS (raw HID reports are disallowed by App Sandbox).
+public class AppleMobileHidTransport implements IHidTransport {
+	HidDeviceInfo devInfo;
+	bool closed = false;
+
+	public AppleMobileHidTransport(HidDeviceInfo info) {
+		self.devInfo = info;
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("AppleMobileHidTransport is closed");
+		}
+	}
+
+	public MemoryRange<u8> readDescriptor() {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox does not expose raw HID report descriptors for '{self.devInfo.path}'; use GameController APIs");
+	}
+
+	public MemoryRange<u8>? readReport() {
+		self.requireOpen();
+		return null;
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw HID output reports ({report.length} bytes)");
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw HID feature report {reportId} ({payload.length} bytes)");
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		self.requireOpen();
+		return null;
+	}
+
+	@noThrow public void closeTransport() {
+		self.closed = true;
+	}
+}
+
+/// iOS / iPadOS `IHidProvider` enumerating live `GCController.controllers`.
+public class AppleMobileHidProvider implements IHidProvider {
+	public AppleMobileHidProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.AppleMobile; }
+	public string name { get => "Apple GameController"; }
+
+	public Vector<HidDeviceInfo> enumerateDevices() {
+		Vector<HidDeviceInfo> out = Vector<HidDeviceInfo>();
+		AppleMobileRef? arr = GCController_controllers();
+		if (arr == null) {
+			return out;
+		}
+		u64 count = NSArray_count(arr);
+		for (u64 i = 0; i < count; i += 1) {
+			AppleMobileRef? ctrl = NSArray_objectAtIndex(arr, i);
+			if (ctrl == null) {
+				continue;
+			}
+			string vendor = mobileStringOrEmpty(GCDevice_vendorName(ctrl));
+			string cat = mobileStringOrEmpty(GCDevice_productCategory(ctrl));
+			string prod = !cat.isEmpty ? cat : "Game Controller";
+			out.push(HidDeviceInfo(f"gccontroller:{i}", 0, 0, 0x0001, 0x0005, vendor, prod, "", 0));
+		}
+		return out;
+	}
+
+	public IHidTransport openTransport(HidDeviceInfo info) {
+		return AppleMobileHidTransport(info);
+	}
+
+	public HidDevice openDevice(HidDeviceInfo info) {
+		return HidDevice.open(info, self.openTransport(info));
+	}
+}
+
+/// Truthful sandboxed `IUsbTransport` on iOS / iPadOS (raw USB bulk I/O requires DriverKit/ExternalAccessory).
+public class AppleMobileUsbTransport implements IUsbTransport {
+	UsbDeviceInfo devInfo;
+	bool closed = false;
+
+	public AppleMobileUsbTransport(UsbDeviceInfo info) {
+		self.devInfo = info;
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("AppleMobileUsbTransport is closed");
+		}
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw USB setConfiguration({configValue})");
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw USB claimInterface({interfaceNumber})");
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.requireOpen();
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw USB bulkTransferIn on endpoint {endpointAddress} (max {maxLength} bytes)");
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"iOS/iPadOS App Sandbox blocks raw USB bulkTransferOut on endpoint {endpointAddress} ({payload.length} bytes)");
+	}
+
+	@noThrow public void closeTransport() {
+		self.closed = true;
+	}
+}
+
+/// iOS / iPadOS `IUsbProvider` enumerating live `EAAccessoryManager.sharedAccessoryManager.connectedAccessories`.
+public class AppleMobileUsbProvider implements IUsbProvider {
+	public AppleMobileUsbProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.AppleMobile; }
+	public string name { get => "Apple ExternalAccessory"; }
+
+	public Vector<UsbDeviceInfo> enumerateDevices() {
+		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
+		AppleMobileRef? mgr = EAAccessoryManager_sharedAccessoryManager();
+		if (mgr == null) {
+			return out;
+		}
+		AppleMobileRef? arr = EAAccessoryManager_connectedAccessories(mgr);
+		if (arr == null) {
+			return out;
+		}
+		u64 count = NSArray_count(arr);
+		for (u64 i = 0; i < count; i += 1) {
+			AppleMobileRef? acc = NSArray_objectAtIndex(arr, i);
+			if (acc == null) {
+				continue;
+			}
+			u64 connId = EAAccessory_connectionID(acc);
+			string mfg = mobileStringOrEmpty(EAAccessory_manufacturer(acc));
+			string name = mobileStringOrEmpty(EAAccessory_name(acc));
+			string serial = mobileStringOrEmpty(EAAccessory_serialNumber(acc));
+			out.push(UsbDeviceInfo(0, u8(connId & 0xFF), 0, 0, 0x0200, 0, 0, 0, 0, 64, 1, UsbSpeed.Full, mfg, name, serial));
+		}
+		return out;
+	}
+
+	public IUsbTransport openTransport(UsbDeviceInfo info) {
+		return AppleMobileUsbTransport(info);
+	}
+
+	public UsbDevice openDevice(UsbDeviceInfo info) {
+		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
+		return UsbDevice.open(info, cfgs, self.openTransport(info));
+	}
+}

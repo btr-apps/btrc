@@ -1,0 +1,38 @@
+//! Package-local Windows WASAPI + MMCSS (`mmdeviceapi.h`, `audioclient.h`, `avrt.h`) binding convention.
+//!
+//! Binds COM interfaces deterministically via `com-calls` (vtable slot 2 `Release`, `IMMDeviceEnumerator`,
+//! `IMMDeviceCollection`, `IMMDevice`, `IAudioClient`, `IAudioRenderClient`, `IAudioCaptureClient`),
+//! `IMMNotificationClient` COM sink, and MMCSS `"Pro Audio"` thread priority.
+
+@extends(windows) @reader(c)
+convention wasapi_audio;
+
+@map(foreign = "REFERENCE_TIME", to = "i64")
+typeMap wa_ref_time;
+
+@map(foreign = "UINT32", to = "u32")
+typeMap wa_uint32;
+
+@map(foreign = "UINT64", to = "u64")
+typeMap wa_uint64;
+
+@map(pattern = "^HANDLE$", name = "AvrtTask", ownership = "unique", release = "AvRevertMmThreadCharacteristics", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
+handle wa_avrt_handle;
+
+@map(pattern = "^(?:const\\s+)?(?:I[A-Z][A-Za-z0-9_]*|LPUNKNOWN|LPVOID|PVOID|LPCGUID|REFCLSID|REFIID|void|DWORD|UINT32|WAVEFORMATEX|GUID)\\s*(?:volatile\\s+)?\\*+$", name = "WasapiPtr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle wa_com_ptr;
+
+@map(pattern = "^(?:LPUNKNOWN|LPVOID|LPCGUID|REFCLSID|REFIID)$", name = "WasapiPtr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle wa_com_typedef_ptr;
+
+@map(kind = "infallible", symbols = "CoUninitialize,CoTaskMemFree,AvRevertMmThreadCharacteristics,free")
+rule wa_infallible;
+
+@map(kind = "link_flags", prefix = "avrt.h", flags = "-lavrt")
+rule wa_link_avrt;
+
+@map(kind = "link_flags", prefix = "mmdeviceapi.h", flags = "-lole32,-luuid")
+rule wa_link_mmdev;
+
+@map(kind = "link_flags", prefix = "audioclient.h", flags = "-lole32,-luuid")
+rule wa_link_audioclient;

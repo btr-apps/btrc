@@ -1,0 +1,4 @@
+//! macOS CoreAudio platform shim delegating to `CoreAudioHalMac`.
+
+@render("file", body = "//! Generated macOS CoreAudio platform dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.CoreAudioHalMac;\n\nu32 coreAudioPlatformOutputSubType() {{ return coreAudioOutputSubType(); }}\nVector<AudioDeviceInfo> coreAudioPlatformEnumerateDevices() {{ return coreAudioEnumerateDevices(); }}\n")
+render file;

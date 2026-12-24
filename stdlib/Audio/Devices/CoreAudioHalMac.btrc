@@ -1,0 +1,253 @@
+//! macOS CoreAudio HAL live device enumeration and hardware rate/buffer queries over `CoreAudio/AudioHardware.h`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.RawCoreAudioHal;
+import Library.Core.Bytes.CodecOps;
+
+const i64 CA_MAX_DEVICE_BYTES = 65536;
+const i64 CA_MAX_NAME_BYTES = 512;
+const i64 CA_MAX_STREAM_CFG_BYTES = 16384;
+const i64 CA_AUDIO_BUFFER_STRIDE = 16;
+
+u32 readHalU32Prop(u32 objId, u32 selector, u32 scope, u32 element, u32 fallback) {
+	AudioPropertyAddress addr = AudioPropertyAddress();
+	addr.setSelector(selector);
+	addr.setScope(scope);
+	addr.setElement(element);
+	if (!AudioObjectHasProperty(objId, addr)) {
+		return fallback;
+	}
+	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
+	MemoryRange<u32> valBuf = MemoryRange.allocate<u32>(1);
+	sizeBuf[0] = u32(4);
+	CaBuf? szPtr = null;
+	CaBuf? outPtr = null;
+	try {
+		CaBuf sp = calloc(1, 4);
+		szPtr = sp;
+		CaBuf op = calloc(1, 4);
+		outPtr = op;
+		memcpy(sp, sizeBuf.asBytes());
+		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
+		bcopy(op, valBuf.asBytes());
+		return valBuf[0];
+	} catch (IError ignored) {
+		return fallback;
+	} finally {
+		if (outPtr != null) {
+			free(outPtr);
+		}
+		if (szPtr != null) {
+			free(szPtr);
+		}
+	}
+}
+
+f64 readHalF64Prop(u32 objId, u32 selector, u32 scope, u32 element, f64 fallback) {
+	AudioPropertyAddress addr = AudioPropertyAddress();
+	addr.setSelector(selector);
+	addr.setScope(scope);
+	addr.setElement(element);
+	if (!AudioObjectHasProperty(objId, addr)) {
+		return fallback;
+	}
+	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
+	MemoryRange<f64> valBuf = MemoryRange.allocate<f64>(1);
+	sizeBuf[0] = u32(8);
+	CaBuf? szPtr = null;
+	CaBuf? outPtr = null;
+	try {
+		CaBuf sp = calloc(1, 4);
+		szPtr = sp;
+		CaBuf op = calloc(1, 8);
+		outPtr = op;
+		memcpy(sp, sizeBuf.asBytes());
+		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
+		bcopy(op, valBuf.asBytes());
+		f64 v = valBuf[0];
+		return (Math.isFinite(v) && v > 0.0) ? v : fallback;
+	} catch (IError ignored) {
+		return fallback;
+	} finally {
+		if (outPtr != null) {
+			free(outPtr);
+		}
+		if (szPtr != null) {
+			free(szPtr);
+		}
+	}
+}
+
+string readHalCStringProp(u32 objId, u32 selector, u32 scope, u32 element, string fallback) {
+	AudioPropertyAddress addr = AudioPropertyAddress();
+	addr.setSelector(selector);
+	addr.setScope(scope);
+	addr.setElement(element);
+	if (!AudioObjectHasProperty(objId, addr)) {
+		return fallback;
+	}
+	u32 byteLen = 0;
+	try {
+		byteLen = AudioObjectGetPropertyDataSize(objId, addr, 0, null);
+	} catch (IError ignored) {
+		return fallback;
+	}
+	if (byteLen == 0) {
+		return fallback;
+	}
+	i64 cap = Math.min(i64(byteLen), CA_MAX_NAME_BYTES);
+	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
+	sizeBuf[0] = u32(cap);
+	CaBuf? szPtr = null;
+	CaBuf? outPtr = null;
+	try {
+		CaBuf sp = calloc(1, 4);
+		szPtr = sp;
+		CaBuf op = calloc(cap, 1);
+		outPtr = op;
+		memcpy(sp, sizeBuf.asBytes());
+		AudioObjectGetPropertyData(objId, addr, 0, null, sp, op);
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(cap);
+		bcopy(op, bytes);
+		i64 nul = 0;
+		while (nul < cap && bytes[nul] != 0) {
+			nul += 1;
+		}
+		if (nul <= 0) {
+			return fallback;
+		}
+		return string.fromBytes(bytes, nul);
+	} catch (IError ignored) {
+		return fallback;
+	} finally {
+		if (outPtr != null) {
+			free(outPtr);
+		}
+		if (szPtr != null) {
+			free(szPtr);
+		}
+	}
+}
+
+i32 readHalChannelCount(u32 deviceId, u32 scope) {
+	AudioPropertyAddress addr = AudioPropertyAddress();
+	addr.setSelector(kAudioDevicePropertyStreamConfiguration());
+	addr.setScope(scope);
+	addr.setElement(kAudioObjectPropertyElementMain());
+	if (!AudioObjectHasProperty(deviceId, addr)) {
+		return 0;
+	}
+	u32 byteLen = 0;
+	try {
+		byteLen = AudioObjectGetPropertyDataSize(deviceId, addr, 0, null);
+	} catch (IError ignored) {
+		return 0;
+	}
+	if (byteLen < 4 || i64(byteLen) > CA_MAX_STREAM_CFG_BYTES) {
+		return 0;
+	}
+	i64 cap = i64(byteLen);
+	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
+	sizeBuf[0] = u32(cap);
+	CaBuf? szPtr = null;
+	CaBuf? outPtr = null;
+	try {
+		CaBuf sp = calloc(1, 4);
+		szPtr = sp;
+		CaBuf op = calloc(cap, 1);
+		outPtr = op;
+		memcpy(sp, sizeBuf.asBytes());
+		AudioObjectGetPropertyData(deviceId, addr, 0, null, sp, op);
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(cap);
+		bcopy(op, raw);
+		u32 numBuffers = CodecOps.readU32LE(raw, 0);
+		i32 totalCh = 0;
+		// On 64-bit Darwin, `AudioBufferList` has 4-byte `mNumberBuffers` + 4-byte pad before `AudioBuffer[0]`.
+		i64 baseOffset = 8;
+		for (u32 b = 0; b < numBuffers; b += 1) {
+			i64 off = baseOffset + i64(b) * CA_AUDIO_BUFFER_STRIDE;
+			if (off + 4 > cap) {
+				break;
+			}
+			totalCh += i32(CodecOps.readU32LE(raw, off));
+		}
+		return totalCh;
+	} catch (IError ignored) {
+		return 0;
+	} finally {
+		if (outPtr != null) {
+			free(outPtr);
+		}
+		if (szPtr != null) {
+			free(szPtr);
+		}
+	}
+}
+
+/// Returns the macOS AudioUnit output subtype (`kAudioUnitSubType_DefaultOutput`).
+u32 coreAudioOutputSubType() {
+	return kAudioUnitSubType_DefaultOutput();
+}
+
+/// Queries all macOS CoreAudio HAL devices with runtime hardware sample rate, buffer frame size, and channels.
+Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
+	Vector<AudioDeviceInfo> result = Vector<AudioDeviceInfo>();
+	u32 sysObj = kAudioObjectSystemObject();
+	u32 scopeGlobal = kAudioObjectPropertyScopeGlobal();
+	u32 elemMain = kAudioObjectPropertyElementMain();
+	u32 defaultOutId = readHalU32Prop(sysObj, kAudioHardwarePropertyDefaultOutputDevice(), scopeGlobal, elemMain, 0);
+	u32 defaultInId = readHalU32Prop(sysObj, kAudioHardwarePropertyDefaultInputDevice(), scopeGlobal, elemMain, 0);
+
+	AudioPropertyAddress addr = AudioPropertyAddress();
+	addr.setSelector(kAudioHardwarePropertyDevices());
+	addr.setScope(scopeGlobal);
+	addr.setElement(elemMain);
+	u32 bytesNeeded = 0;
+	try {
+		bytesNeeded = AudioObjectGetPropertyDataSize(sysObj, addr, 0, null);
+	} catch (IError ignored) {
+		return result;
+	}
+	if (bytesNeeded < 4) {
+		return result;
+	}
+	i64 cap = Math.min(i64(bytesNeeded), CA_MAX_DEVICE_BYTES);
+	i64 count = cap / 4;
+	MemoryRange<u32> sizeBuf = MemoryRange.allocate<u32>(1);
+	sizeBuf[0] = u32(count * 4);
+	CaBuf? szPtr = null;
+	CaBuf? outPtr = null;
+	try {
+		CaBuf sp = calloc(1, 4);
+		szPtr = sp;
+		CaBuf op = calloc(count, 4);
+		outPtr = op;
+		memcpy(sp, sizeBuf.asBytes());
+		AudioObjectGetPropertyData(sysObj, addr, 0, null, sp, op);
+		MemoryRange<u32> ids = MemoryRange.allocate<u32>(count);
+		bcopy(op, ids.asBytes());
+		for (i64 i = 0; i < count; i += 1) {
+			u32 devId = ids[i];
+			if (devId == 0) {
+				continue;
+			}
+			string devName = readHalCStringProp(devId, kAudioDevicePropertyDeviceName(), scopeGlobal, elemMain, f"CoreAudio Device {devId}");
+			f64 nominalRate = readHalF64Prop(devId, kAudioDevicePropertyNominalSampleRate(), scopeGlobal, elemMain, 0.0);
+			u32 bufFrames = readHalU32Prop(devId, kAudioDevicePropertyBufferFrameSize(), scopeGlobal, elemMain, 0);
+			i32 inCh = readHalChannelCount(devId, kAudioDevicePropertyScopeInput());
+			i32 outCh = readHalChannelCount(devId, kAudioDevicePropertyScopeOutput());
+			result.push(AudioDeviceInfo(f"coreaudio:{devId}", devName, AudioBackendKind.CoreAudio, devId == defaultOutId, devId == defaultInId, inCh, outCh, nominalRate, i64(bufFrames)));
+		}
+	} catch (IError ignored) {
+		return result;
+	} finally {
+		if (outPtr != null) {
+			free(outPtr);
+		}
+		if (szPtr != null) {
+			free(szPtr);
+		}
+	}
+	return result;
+}

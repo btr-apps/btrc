@@ -1,0 +1,66 @@
+//! Portable `AudioDeviceHost` factory auto-selecting the native OS audio backend across all 7 targets:
+//! CoreAudio (`macos`, `ios`, `ipados`), PipeWire/ALSA (`linux`), WASAPI (`windows`),
+//! AAudio (`android`), and WebAudio (`web`).
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.PlatformAudio;
+
+/// Cross-platform audio device host delegating to the active target's native `IAudioDeviceBackend`.
+public class AudioDeviceHost {
+	IAudioDeviceBackend activeBackend;
+
+	AudioDeviceHost(IAudioDeviceBackend backend) {
+		self.activeBackend = backend;
+	}
+
+	/// Returns the native OS `AudioBackendKind` compiled for the current target.
+	@inline @realtime public static AudioBackendKind platformBackendKind() {
+		return platformAudioBackendKind();
+	}
+
+	/// Instantiates the current OS's native `IAudioDeviceBackend`.
+	public static IAudioDeviceBackend createDefaultBackend() {
+		return createPlatformAudioBackend();
+	}
+
+	/// Creates an `AudioDeviceHost` bound to the current OS's native audio backend.
+	public static AudioDeviceHost system() {
+		return AudioDeviceHost(createPlatformAudioBackend());
+	}
+
+	/// Creates an `AudioDeviceHost` backed by an explicit `IAudioDeviceBackend` (such as `VirtualAudioDeviceBackend`).
+	public static AudioDeviceHost withBackend(IAudioDeviceBackend backend) {
+		return AudioDeviceHost(backend);
+	}
+
+	/// Active backend wrapped by this host.
+	@inline @realtime public IAudioDeviceBackend backend { get => self.activeBackend; }
+
+	/// Enumerates audio devices on the current OS backend.
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		return self.activeBackend.enumerateDevices();
+	}
+
+	/// Queries the current OS default output device, or `null` if none exists.
+	public AudioDeviceInfo? defaultOutputDevice() {
+		return self.activeBackend.defaultOutputDevice();
+	}
+
+	/// Queries the current OS default input device, or `null` if none exists.
+	public AudioDeviceInfo? defaultInputDevice() {
+		return self.activeBackend.defaultInputDevice();
+	}
+
+	/// Opens an owned `@closes` `AudioDeviceStream` with `config` and `@dsp` `callback`.
+	public AudioDeviceStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		AudioBackendKind kind = self.activeBackend.kind;
+		IAudioStream stream = self.activeBackend.openStream(config, callback);
+		return AudioDeviceStream(stream, kind);
+	}
+
+	/// Convenience helper opening the OS default output device using hardware-queried rate and buffer size.
+	public AudioDeviceStream openDefaultOutput(IAudioRenderCallback callback, f64 sampleRate = 0.0, i64 bufferFrames = 0) {
+		AudioStreamConfig cfg = AudioStreamConfig("", AudioStreamDirection.Output, sampleRate, bufferFrames, 0, 2, true);
+		return self.openStream(cfg, callback);
+	}
+}

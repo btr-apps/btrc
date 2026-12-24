@@ -1,0 +1,7 @@
+//! Marker schema for OS-dispatched audio device backend generation.
+
+@schema(fields = "backend", required = "backend")
+schema audioBackend;
+
+@row("audioBackend", backend = "os")
+row active;

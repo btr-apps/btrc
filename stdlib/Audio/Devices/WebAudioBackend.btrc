@@ -1,0 +1,234 @@
+//! Web (`web`) W3C Web Audio API (`AudioContext` + `AudioWorkletNode`) backend via `@reader(webidl)`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.RawWebAudio;
+import Library.Core.Atomic;
+
+const i64 WEBAUDIO_RENDER_QUANTUM_FRAMES = 128;
+
+string webAudioInlineWorkletModule() {
+	return "data:application/javascript;charset=utf-8,class%20BtrcAudioProcessor%20extends%20AudioWorkletProcessor%7Bconstructor()%7Bsuper()%3Bthis.q%3D%5B%5D%3Bthis.port.onmessage%3D(e)%3D%3E%7Bif(e.data%26%26e.data.length)this.q.push(e.data)%3B%7D%3B%7Dprocess(_i%2Coutputs)%7Bconst%20out%3Doutputs%5B0%5D%3Bif(!out%7C%7C!out.length)return%20true%3Bconst%20blk%3Dthis.q.shift()%3Bconst%20ch%3Dout.length%3Bconst%20n%3Dout%5B0%5D.length%3Bfor(let%20i%3D0%3Bi%3Cn%3Bi%2B%2B)%7Bfor(let%20c%3D0%3Bc%3Cch%3Bc%2B%2B)%7Bout%5Bc%5D%5Bi%5D%3Dblk%3F(blk%5Bi*ch%2Bc%5D%7C%7C0)%3A0%3B%7D%7Dreturn%20true%3B%7D%7DregisterProcessor('btrc-audio-processor'%2CBtrcAudioProcessor)%3B";
+}
+
+/// Live browser W3C Web Audio `AudioContext` + `AudioWorkletNode` stream (`@closes`).
+public class WebAudioStream implements IAudioStream {
+	AudioContext? ctx;
+	AudioWorkletNode? workletNode;
+	MessagePort? port;
+	IAudioRenderCallback cb;
+	f64 activeRate;
+	i64 activeFrames;
+	i32 inCh;
+	i32 outCh;
+	MemoryRange<f32> renderL;
+	MemoryRange<f32> renderR;
+	MemoryRange<f32> interleaved;
+	Atomic<i64> callbacks;
+	Atomic<i64> xruns;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	WebAudioStream(AudioContext ctx, AudioWorkletNode workletNode, MessagePort port, IAudioRenderCallback callback, f64 sampleRate, i64 bufferFrames, i32 inputChannels, i32 outputChannels) {
+		self.ctx = ctx;
+		self.workletNode = workletNode;
+		self.port = port;
+		self.cb = callback;
+		self.activeRate = sampleRate;
+		self.activeFrames = bufferFrames;
+		self.inCh = inputChannels;
+		self.outCh = outputChannels;
+		i32 ch = outputChannels > 0 ? outputChannels : 2;
+		self.renderL = MemoryRange.allocate<f32>(bufferFrames);
+		self.renderR = MemoryRange.allocate<f32>(bufferFrames);
+		self.interleaved = MemoryRange.allocate<f32>(bufferFrames * i64(ch));
+		self.callbacks = Atomic<i64>(0);
+		self.xruns = Atomic<i64>(0);
+	}
+
+	~WebAudioStream() {
+		self.dispose();
+	}
+
+	@inline @realtime public AudioStreamState state { get => self.curState; }
+	@inline @realtime public f64 sampleRate { get => self.activeRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.activeFrames;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get {
+		i32 v = self.inCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get {
+		i32 v = self.outCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get {
+		i64 v = self.callbacks.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get {
+		i64 v = self.xruns.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	public void start() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("WebAudioStream is closed");
+		}
+		if (self.curState == AudioStreamState.Running) {
+			return;
+		}
+		AudioContext? c = self.ctx;
+		if (c == null) {
+			throw StateError("WebAudioStream has no active AudioContext");
+		}
+		AudioContext_resume(c);
+		self.curState = AudioStreamState.Running;
+	}
+
+	/// Pulls one rendered block from the `@dsp` callback and posts interleaved `Float32Array` frames to the `AudioWorkletNode`.
+	public i64 pumpWorkletBlock() {
+		if (self.curState != AudioStreamState.Running) {
+			throw StateError("WebAudioStream must be running to pumpWorkletBlock");
+		}
+		MessagePort? p = self.port;
+		if (p == null) {
+			throw StateError("WebAudioStream MessagePort is closed");
+		}
+		i64 frames = self.activeFrames;
+		i32 ch = self.outCh > 0 ? self.outCh : 2;
+		self.renderL.tryFillRange(0.0, 0, frames);
+		self.renderR.tryFillRange(0.0, 0, frames);
+		self.cb.render(self.renderL, self.renderR, frames);
+		for (i64 i = 0; i < frames; i += 1) {
+			i64 base = i * i64(ch);
+			if (base < self.interleaved.length) {
+				self.interleaved[base] = self.renderL[i];
+			}
+			if (ch >= 2 && base + 1 < self.interleaved.length) {
+				self.interleaved[base + 1] = self.renderR[i];
+			}
+		}
+		MessagePort_postMessage(p, self.interleaved);
+		self.callbacks.add(1, MemoryOrder.Release);
+		return frames;
+	}
+
+	public void stop() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("WebAudioStream is closed");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			return;
+		}
+		AudioContext? c = self.ctx;
+		if (c != null) {
+			AudioContext_suspend(c);
+		}
+		self.curState = AudioStreamState.Stopped;
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState == AudioStreamState.Closed) {
+			return;
+		}
+		AudioWorkletNode? node = self.workletNode;
+		AudioContext? c = self.ctx;
+		self.workletNode = null;
+		self.port = null;
+		self.ctx = null;
+		if (node != null) {
+			try {
+				AudioWorkletNode_disconnect(node);
+			} catch (IError ignored) {}
+		}
+		if (c != null) {
+			try {
+				AudioContext_close(c);
+			} catch (IError ignored) {}
+		}
+		self.curState = AudioStreamState.Closed;
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}
+
+/// W3C Web Audio API (`AudioContext` + `AudioWorkletNode`) browser audio backend.
+public class WebAudioBackend implements IAudioDeviceBackend {
+	public WebAudioBackend() {}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.WebAudio; }
+	public string name { get => "WebAudio"; }
+
+	private static i64 inferHardwareFrames(AudioContext ctx, f64 rate) {
+		f64 baseLat = AudioContext_baseLatency(ctx);
+		if (Math.isFinite(rate) && rate > 0.0 && Math.isFinite(baseLat) && baseLat > 0.0) {
+			i64 est = i64(Math.round(rate * baseLat));
+			if (est >= WEBAUDIO_RENDER_QUANTUM_FRAMES) {
+				return est;
+			}
+		}
+		return WEBAUDIO_RENDER_QUANTUM_FRAMES;
+	}
+
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
+		AudioContext? ctx = WebAudioHost_createContext(0.0, true);
+		if (ctx == null) {
+			return out;
+		}
+		try {
+			f64 rate = AudioContext_sampleRate(ctx);
+			i64 frames = WebAudioBackend.inferHardwareFrames(ctx, rate);
+			AudioDestinationNode? dest = AudioContext_destination(ctx);
+			i32 maxCh = dest != null ? i32(AudioDestinationNode_maxChannelCount(dest)) : 2;
+			out.push(AudioDeviceInfo("webaudio:default", "Web Audio Default Output", AudioBackendKind.WebAudio, true, false, 0, maxCh, rate, frames));
+		} finally {
+			AudioContext_close(ctx);
+		}
+		return out;
+	}
+
+	public AudioDeviceInfo? defaultOutputDevice() {
+		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		return devs.isEmpty ? null : devs[0];
+	}
+
+	public AudioDeviceInfo? defaultInputDevice() {
+		return null;
+	}
+
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		AudioContext? ctxOpt = WebAudioHost_createContext(config.sampleRate, config.lowLatency);
+		if (ctxOpt == null) {
+			throw StateError("WebAudioBackend.openStream: WebAudioHost.createContext returned null");
+		}
+		AudioContext ctx = ctxOpt;
+		f64 rate = AudioContext_sampleRate(ctx);
+		i64 frames = config.bufferFrames > 0 ? config.bufferFrames : WebAudioBackend.inferHardwareFrames(ctx, rate);
+		AudioDestinationNode? dest = AudioContext_destination(ctx);
+		i32 maxCh = dest != null ? i32(AudioDestinationNode_maxChannelCount(dest)) : 2;
+		i32 outCh = config.outputChannels > 0 ? i32(Math.min(i64(config.outputChannels), i64(maxCh > 0 ? maxCh : 2))) : (maxCh > 0 ? maxCh : 2);
+		AudioWorklet? worklet = AudioContext_audioWorklet(ctx);
+		if (worklet != null) {
+			AudioWorklet_addModule(worklet, webAudioInlineWorkletModule());
+		}
+		AudioWorkletNode? nodeOpt = WebAudioHost_createWorkletNode(ctx, "btrc-audio-processor", u32(outCh));
+		if (nodeOpt == null) {
+			AudioContext_close(ctx);
+			throw StateError("WebAudioBackend.openStream: createWorkletNode returned null");
+		}
+		AudioWorkletNode node = nodeOpt;
+		MessagePort? portOpt = AudioWorkletNode_port(node);
+		if (portOpt == null) {
+			AudioContext_close(ctx);
+			throw StateError("WebAudioBackend.openStream: AudioWorkletNode.port returned null");
+		}
+		if (dest != null) {
+			AudioWorkletNode_connect(node, dest);
+		}
+		return WebAudioStream(ctx, node, portOpt, callback, rate, frames, config.inputChannels, outCh);
+	}
+}

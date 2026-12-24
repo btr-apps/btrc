@@ -1,0 +1,4 @@
+//! Web (`web`) OS audio backend dispatch shim (`WebAudioBackend`).
+
+@render("file", body = "//! Generated Web audio backend dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.WebAudioBackend;\n\n@inline @realtime AudioBackendKind platformAudioBackendKind() {{ return AudioBackendKind.WebAudio; }}\nIAudioDeviceBackend createPlatformAudioBackend() {{ return WebAudioBackend(); }}\n")
+render file;

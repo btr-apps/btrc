@@ -1,0 +1,269 @@
+//! Android NDK AAudio (`aaudio/AAudio.h`) low-latency audio backend with `@realtime` `AAudioDataCallback`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.RawAAudio;
+import Library.Core.Atomic;
+
+/// Preallocated real-time render state shared with `AAudioDataCallback` (zero allocations inside callback).
+class AAudioRenderState {
+	public IAudioRenderCallback callback;
+	public MemoryRange<f32> renderL;
+	public MemoryRange<f32> renderR;
+	public i64 maxFrames;
+	public Atomic<bool> active;
+	public Atomic<i64> callbackCounter;
+	public Atomic<i64> xrunCounter;
+
+	public AAudioRenderState(IAudioRenderCallback callback, i64 maxFrames) {
+		self.callback = callback;
+		self.maxFrames = maxFrames;
+		self.renderL = MemoryRange.allocate<f32>(maxFrames);
+		self.renderR = MemoryRange.allocate<f32>(maxFrames);
+		self.active = Atomic<bool>(true);
+		self.callbackCounter = Atomic<i64>(0);
+		self.xrunCounter = Atomic<i64>(0);
+	}
+}
+
+/// Live Android AAudio stream (`@closes`, `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY`, `@realtime` data callback).
+public class AAudioStreamObj implements IAudioStream {
+	AAudioStreamHandle? stream;
+	AAudioDataCallback? dataCb;
+	AAudioRenderState renderState;
+	f64 activeRate;
+	i64 activeFrames;
+	i32 inCh;
+	i32 outCh;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	AAudioStreamObj(@closes AAudioStreamHandle stream, @closes AAudioDataCallback cb, AAudioRenderState state, f64 sampleRate, i64 framesPerBurst, i32 inputChannels, i32 outputChannels) {
+		self.stream = stream;
+		self.dataCb = cb;
+		self.renderState = state;
+		self.activeRate = sampleRate;
+		self.activeFrames = framesPerBurst;
+		self.inCh = inputChannels;
+		self.outCh = outputChannels;
+	}
+
+	~AAudioStreamObj() {
+		self.dispose();
+	}
+
+	@inline @realtime public AudioStreamState state { get => self.curState; }
+	@inline @realtime public f64 sampleRate { get => self.activeRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.activeFrames;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get {
+		i32 v = self.inCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get {
+		i32 v = self.outCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get {
+		i64 v = self.renderState.callbackCounter.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get {
+		i64 v = self.renderState.xrunCounter.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Queries the live OS AAudio xrun count directly from the underlying stream.
+	public i64 hardwareXrunCount() {
+		AAudioStreamHandle? st = self.stream;
+		if (st == null) {
+			return self.xrunCount;
+		}
+		i32 count = AAudioStream_getXRunCount(st);
+		return count > 0 ? i64(count) : 0;
+	}
+
+	public void start() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("AAudioStreamObj is closed");
+		}
+		if (self.curState == AudioStreamState.Running) {
+			return;
+		}
+		AAudioStreamHandle? st = self.stream;
+		if (st == null) {
+			throw StateError("AAudioStreamObj has no active AAudioStream");
+		}
+		self.renderState.active.set(true, MemoryOrder.Release);
+		AAudioStream_requestStart(st);
+		self.curState = AudioStreamState.Running;
+	}
+
+	public void stop() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("AAudioStreamObj is closed");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			return;
+		}
+		self.renderState.active.set(false, MemoryOrder.Release);
+		AAudioStreamHandle? st = self.stream;
+		if (st != null) {
+			AAudioStream_requestStop(st);
+		}
+		self.curState = AudioStreamState.Stopped;
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState == AudioStreamState.Closed) {
+			return;
+		}
+		self.renderState.active.set(false, MemoryOrder.Release);
+		AAudioStreamHandle? st = self.stream;
+		self.stream = null;
+		if (st != null) {
+			if (self.curState == AudioStreamState.Running) {
+				try {
+					AAudioStream_requestStop(st);
+				} catch (IError ignored) {}
+			}
+			st.close();
+		}
+		AAudioDataCallback? cb = self.dataCb;
+		self.dataCb = null;
+		if (cb != null) {
+			cb.close();
+		}
+		self.curState = AudioStreamState.Closed;
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}
+
+/// Native Android NDK AAudio (`aaudio/AAudio.h`) low-latency audio device backend.
+public class AAudioBackend implements IAudioDeviceBackend {
+	public AAudioBackend() {}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.AAudio; }
+	public string name { get => "AAudio"; }
+
+	private static AudioDeviceInfo? probeDirection(i32 dir, bool isDefaultOut, bool isDefaultIn) {
+		AAudioStreamHandle? st = null;
+		try {
+			AAudioBuilder? builder = AAudio_createStreamBuilder();
+			if (builder == null) {
+				return null;
+			}
+			AAudioStreamBuilder_setDirection(builder, dir);
+			AAudioStreamBuilder_setFormat(builder, i32(AAUDIO_FORMAT_PCM_FLOAT()));
+			AAudioStreamBuilder_setPerformanceMode(builder, i32(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY()));
+			st = AAudioStreamBuilder_openStream(builder);
+			if (st == null) {
+				return null;
+			}
+			i32 devId = AAudioStream_getDeviceId(st);
+			i32 rate = AAudioStream_getSampleRate(st);
+			i32 burst = AAudioStream_getFramesPerBurst(st);
+			i32 ch = AAudioStream_getChannelCount(st);
+			string label = dir == i32(AAUDIO_DIRECTION_OUTPUT()) ? "AAudio Default Output" : "AAudio Default Input";
+			return AudioDeviceInfo(f"aaudio:{devId}", label, AudioBackendKind.AAudio, isDefaultOut, isDefaultIn, dir == i32(AAUDIO_DIRECTION_INPUT()) ? ch : 0, dir == i32(AAUDIO_DIRECTION_OUTPUT()) ? ch : 0, f64(rate), i64(burst));
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			if (st != null) {
+				st.close();
+			}
+		}
+	}
+
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
+		AudioDeviceInfo? defOut = AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_OUTPUT()), true, false);
+		if (defOut != null) {
+			out.push(defOut);
+		}
+		AudioDeviceInfo? defIn = AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_INPUT()), false, true);
+		if (defIn != null) {
+			out.push(defIn);
+		}
+		return out;
+	}
+
+	public AudioDeviceInfo? defaultOutputDevice() {
+		return AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_OUTPUT()), true, false);
+	}
+
+	public AudioDeviceInfo? defaultInputDevice() {
+		return AAudioBackend.probeDirection(i32(AAUDIO_DIRECTION_INPUT()), false, true);
+	}
+
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		AAudioBuilder? builderOpt = AAudio_createStreamBuilder();
+		if (builderOpt == null) {
+			throw StateError("AAudioBackend.openStream: AAudio_createStreamBuilder returned null");
+		}
+		AAudioBuilder builder = builderOpt;
+		i32 dir = config.direction == AudioStreamDirection.Input ? i32(AAUDIO_DIRECTION_INPUT()) : i32(AAUDIO_DIRECTION_OUTPUT());
+		AAudioStreamBuilder_setDirection(builder, dir);
+		AAudioStreamBuilder_setFormat(builder, i32(AAUDIO_FORMAT_PCM_FLOAT()));
+		AAudioStreamBuilder_setPerformanceMode(builder, i32(config.lowLatency ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY() : AAUDIO_PERFORMANCE_MODE_NONE()));
+		AAudioStreamBuilder_setSharingMode(builder, i32(config.lowLatency ? AAUDIO_SHARING_MODE_EXCLUSIVE() : AAUDIO_SHARING_MODE_SHARED()));
+		if (config.sampleRate > 0.0) {
+			AAudioStreamBuilder_setSampleRate(builder, i32(Math.round(config.sampleRate)));
+		}
+		i32 reqCh = config.direction == AudioStreamDirection.Input ? config.inputChannels : config.outputChannels;
+		if (reqCh > 0) {
+			AAudioStreamBuilder_setChannelCount(builder, reqCh);
+		}
+		if (config.bufferFrames > 0) {
+			AAudioStreamBuilder_setBufferCapacityInFrames(builder, i32(config.bufferFrames * 2));
+		}
+
+		i64 maxCbFrames = config.bufferFrames > 0 ? Math.max(config.bufferFrames * 4, 4096) : 4096;
+		AAudioRenderState state = AAudioRenderState(callback, maxCbFrames);
+		AAudioDataCallback dataCb = AAudioDataCallback((u64 streamPtr, u64 audioDataPtr, i32 numFrames) => {
+			if (!state.active.get(MemoryOrder.Acquire)) {
+				return i32(1);
+			}
+			i64 count = i64(numFrames);
+			if (count > state.maxFrames) {
+				count = state.maxFrames;
+				state.xrunCounter.add(1, MemoryOrder.Relaxed);
+			}
+			if (count > 0) {
+				state.callback.render(state.renderL, state.renderR, count);
+			}
+			state.callbackCounter.add(1, MemoryOrder.Release);
+			return i32(0);
+		});
+		AAudioStreamHandle? stOpt = null;
+		i32 actualRate = 0;
+		i32 actualBurst = 0;
+		i32 actualCh = 0;
+		try {
+			AAudioStreamBuilder_setDataCallback(dataCb, builder);
+			stOpt = AAudioStreamBuilder_openStream(builder);
+			if (stOpt == null) {
+				throw StateError("AAudioBackend.openStream: AAudioStreamBuilder_openStream returned null");
+			}
+			actualRate = AAudioStream_getSampleRate(stOpt);
+			actualBurst = AAudioStream_getFramesPerBurst(stOpt);
+			actualCh = AAudioStream_getChannelCount(stOpt);
+		} catch (IError e) {
+			if (stOpt != null) {
+				stOpt.close();
+			}
+			dataCb.close();
+			throw e;
+		}
+		if (stOpt == null) {
+			dataCb.close();
+			throw StateError("AAudioBackend.openStream: AAudioStreamBuilder_openStream returned null");
+		}
+		i32 inCh = config.direction == AudioStreamDirection.Input ? actualCh : 0;
+		i32 outCh = config.direction == AudioStreamDirection.Input ? 0 : actualCh;
+		return AAudioStreamObj(stOpt, dataCb, state, f64(actualRate), i64(actualBurst), inCh, outCh);
+	}
+}

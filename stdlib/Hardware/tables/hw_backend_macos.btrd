@@ -1,0 +1,4 @@
+//! macOS hardware backend dispatch shim (`IoKitHidProvider` + `IoKitUsbProvider`).
+
+@render("file", body = "//! Generated macOS hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.HardwareTypes;\nimport Library.Hardware.Backends.IoKitHidTransport;\nimport Library.Hardware.Backends.IoKitUsbTransport;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.IoKit; }}\nIHidProvider createPlatformHidProvider() {{ return IoKitHidProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return IoKitUsbProvider(); }}\n")
+render file;

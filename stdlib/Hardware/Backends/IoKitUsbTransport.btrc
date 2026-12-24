@@ -1,0 +1,190 @@
+//! macOS IOKit USB (`IOKit/IOKitLib.h`) backend implementing `IUsbTransport` and `IUsbProvider`.
+
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawIoKitUsb;
+import Library.Hardware.Usb;
+
+IoKitRef? readUsbRegProp(IoObject entry, string key) {
+	IoKitRef? cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
+	if (cfKey == null) {
+		return null;
+	}
+	return IORegistryEntryCreateCFProperty(entry, cfKey, null, 0);
+}
+
+string readUsbStringProp(IoObject entry, string key) {
+	IoKitRef? prop = readUsbRegProp(entry, key);
+	if (prop == null || CFGetTypeID(prop) != CFStringGetTypeID()) {
+		return "";
+	}
+	string? s = NSString_UTF8String(prop);
+	return s != null ? s : "";
+}
+
+i64 readUsbIntProp(IoObject entry, string key, i64 fallback = 0) {
+	IoKitRef? prop = readUsbRegProp(entry, key);
+	if (prop == null || CFGetTypeID(prop) != CFNumberGetTypeID()) {
+		return fallback;
+	}
+	return NSNumber_integerValue(prop);
+}
+
+UsbSpeed mapIoKitUsbSpeed(i64 rawSpeed) {
+	switch (rawSpeed) {
+		case 0:
+			return UsbSpeed.Low;
+		case 1:
+			return UsbSpeed.Full;
+		case 2:
+			return UsbSpeed.High;
+		case 3:
+			return UsbSpeed.Super;
+		case 4:
+			return UsbSpeed.SuperPlus;
+		default:
+			return UsbSpeed.Full;
+	}
+}
+
+/// Live macOS IOKit USB service transport implementing `IUsbTransport`.
+public class IoKitUsbTransport implements IUsbTransport {
+	IoObject? service;
+	u64 entryId;
+	u8 activeConfig = 0;
+	Map<u8, bool> claimed;
+	bool closed = false;
+
+	public IoKitUsbTransport(IoObject service, u64 entryId) {
+		self.service = service;
+		self.entryId = entryId;
+		self.claimed = Map<u8, bool>();
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("IoKitUsbTransport is closed");
+		}
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.requireOpen();
+		self.activeConfig = configValue;
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.requireOpen();
+		self.claimed[interfaceNumber] = true;
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.requireOpen();
+		self.claimed.remove(interfaceNumber);
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		self.requireOpen();
+		if (maxLength <= 0) {
+			return null;
+		}
+		throw HardwareUnsupportedError(f"IoKitUsbTransport: raw bulk IN transfer on endpoint {endpointAddress} requires exclusive IOUSBHostInterface entitlement (registry entry {self.entryId})");
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		self.requireOpen();
+		throw HardwareUnsupportedError(f"IoKitUsbTransport: raw bulk OUT transfer on endpoint {endpointAddress} ({payload.length} bytes) requires exclusive IOUSBHostInterface entitlement (registry entry {self.entryId})");
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			self.service = null;
+			try {
+				self.claimed.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Native macOS IOKit USB device enumerator and opener (`IUsbProvider`).
+public class IoKitUsbProvider implements IUsbProvider {
+	public IoKitUsbProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.IoKit; }
+	public string name { get => "IOKit USB"; }
+
+	private static UsbDeviceInfo describeUsbEntry(IoObject entry) {
+		i64 loc = readUsbIntProp(entry, "locationID", 0);
+		i64 addr = readUsbIntProp(entry, "USB Address", 0);
+		i64 vid = readUsbIntProp(entry, "idVendor", 0);
+		i64 pid = readUsbIntProp(entry, "idProduct", 0);
+		i64 bcdUsb = readUsbIntProp(entry, "bcdUSB", 0x0200);
+		i64 bcdDev = readUsbIntProp(entry, "bcdDevice", 0);
+		i64 cls = readUsbIntProp(entry, "bDeviceClass", 0);
+		i64 sub = readUsbIntProp(entry, "bDeviceSubClass", 0);
+		i64 proto = readUsbIntProp(entry, "bDeviceProtocol", 0);
+		i64 mp0 = readUsbIntProp(entry, "bMaxPacketSize0", 64);
+		i64 numCfg = readUsbIntProp(entry, "bNumConfigurations", 1);
+		i64 spd = readUsbIntProp(entry, "USBSpeed", 1);
+		string mfg = readUsbStringProp(entry, "USB Vendor Name");
+		string prod = readUsbStringProp(entry, "USB Product Name");
+		string serial = readUsbStringProp(entry, "USB Serial Number");
+		u8 busNum = u8((loc >> 24) & 0xFF);
+		return UsbDeviceInfo(busNum, u8(addr & 0xFF), u16(vid & 0xFFFF), u16(pid & 0xFFFF), u16(bcdUsb & 0xFFFF), u16(bcdDev & 0xFFFF), u8(cls & 0xFF), u8(sub & 0xFF), u8(proto & 0xFF), u8(mp0 & 0xFF), u8(numCfg & 0xFF), mapIoKitUsbSpeed(spd), mfg, prod, serial);
+	}
+
+	public Vector<UsbDeviceInfo> enumerateDevices() {
+		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
+		IoKitRef? matching = IOServiceMatching("IOUSBHostDevice");
+		if (matching == null) {
+			return out;
+		}
+		try {
+			IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
+			if (iter == null) {
+				return out;
+			}
+			i64 guard = 0;
+			while (guard < 4096) {
+				IoObject entry = IOIteratorNext(iter);
+				if (IOObjectGetRetainCount(entry) == 0) {
+					break;
+				}
+				out.push(IoKitUsbProvider.describeUsbEntry(entry));
+				guard += 1;
+			}
+		} catch (IError ignored) {
+			return out;
+		}
+		return out;
+	}
+
+	public IUsbTransport openTransport(UsbDeviceInfo info) {
+		IoKitRef? matching = IOServiceMatching("IOUSBHostDevice");
+		if (matching == null) {
+			throw StateError("IoKitUsbProvider.openTransport: IOServiceMatching returned null");
+		}
+		IoObject? iter = IOServiceGetMatchingServices(kIOMainPortDefault(), matching);
+		if (iter == null) {
+			throw HardwareNotFoundError("IoKitUsbProvider: no USB devices matched");
+		}
+		i64 guard = 0;
+		while (guard < 4096) {
+			IoObject entry = IOIteratorNext(iter);
+			if (IOObjectGetRetainCount(entry) == 0) {
+				break;
+			}
+			UsbDeviceInfo cand = IoKitUsbProvider.describeUsbEntry(entry);
+			if (cand.vendorId == info.vendorId && cand.productId == info.productId && cand.busNumber == info.busNumber && cand.deviceAddress == info.deviceAddress) {
+				u64 eid = IORegistryEntryGetRegistryEntryID(entry);
+				return IoKitUsbTransport(entry, eid);
+			}
+			guard += 1;
+		}
+		throw HardwareNotFoundError(f"IoKitUsbProvider: USB device {info.vendorId}:{info.productId} not found");
+	}
+
+	public UsbDevice openDevice(UsbDeviceInfo info) {
+		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
+		return UsbDevice.open(info, cfgs, self.openTransport(info));
+	}
+}

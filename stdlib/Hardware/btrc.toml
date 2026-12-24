@@ -1,4 +1,4 @@
-# Declarative hardware mapping tables and binary packet codecs for Library.Hardware.
+# Declarative hardware mapping tables, binary packet codecs, and 7-platform native OS Hardware I/O bindings for Library.Hardware.
 
 [[generate]]
 module = "Library.Hardware.GamepadTables"
@@ -24,3 +24,609 @@ template = "tables/bluetooth_tables_emit.btrd"
 module = "Library.Hardware.PacketHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/hw_packets.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["macos"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_macos.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["ios", "ipados"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_apple_mobile.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["linux"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_linux.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["windows"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_windows.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["android"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_android.btrd"
+
+[[generate]]
+module = "Library.Hardware.Backends.PlatformHardware"
+os = ["web"]
+schema = ["tables/hw_backend_marker.btrd"]
+template = "tables/hw_backend_web.btrd"
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
+
+[[platform.modules]]
+os = ["ios", "ipados"]
+modules = ["Backends/AppleMobileHardwareTransport.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUsbTransport.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["Backends/WinHidTransport.btrc", "Backends/WinUsbTransport.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["Backends/AndroidUsbHidTransport.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["Backends/WebHidTransport.btrc", "Backends/WebUsbTransport.btrc"]
+
+# --- macOS IOKit HID & USB (`macos`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawIoKitHid"
+os = ["macos"]
+conventions = "iokit_hw"
+conventions-file = "Backends/iokit_hw.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFNumber.h",
+	"CoreFoundation/CFData.h",
+	"Foundation/NSSet.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSString.h",
+	"Foundation/NSValue.h",
+	"IOKit/hid/IOHIDDeviceTypes.h",
+	"IOKit/hid/IOHIDKeys.h",
+	"IOKit/hid/IOHIDManager.h",
+	"IOKit/hid/IOHIDDevice.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"IOHIDManagerCreate",
+	"IOHIDManagerSetDeviceMatching",
+	"IOHIDManagerOpen",
+	"IOHIDManagerClose",
+	"IOHIDManagerCopyDevices",
+	"IOHIDDeviceOpen",
+	"IOHIDDeviceClose",
+	"IOHIDDeviceGetProperty",
+	"NSSet.allObjects",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSString.UTF8String",
+	"NSNumber.integerValue",
+	"CFGetTypeID",
+	"CFStringGetTypeID",
+	"CFNumberGetTypeID",
+	"CFDataGetTypeID",
+	"CFDataGetLength",
+	"CFDataGetBytePtr",
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides.IOHIDManagerCreate.parameters]
+arg0 = "nullable"
+
+[native.bindings.overrides.IOHIDManagerSetDeviceMatching.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.CFStringCreateWithCString.parameters]
+arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawIoKitUsb"
+os = ["macos"]
+conventions = "iokit_hw"
+conventions-file = "Backends/iokit_hw.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFNumber.h",
+	"Foundation/NSString.h",
+	"Foundation/NSValue.h",
+	"IOKit/IOKitLib.h",
+]
+symbols = [
+	"IOServiceMatching",
+	"IOServiceGetMatchingServices",
+	"IOIteratorNext",
+	"IOObjectGetRetainCount",
+	"IORegistryEntryCreateCFProperty",
+	"IORegistryEntryGetRegistryEntryID",
+	"IOObjectRelease",
+	"kIOMainPortDefault",
+	"NSString.UTF8String",
+	"NSNumber.integerValue",
+	"CFGetTypeID",
+	"CFStringGetTypeID",
+	"CFNumberGetTypeID",
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+]
+
+[native.bindings.overrides.IOServiceGetMatchingServices.parameters]
+arg1 = "consumed"
+arg2 = "out"
+
+[native.bindings.overrides.IORegistryEntryCreateCFProperty.parameters]
+arg2 = "nullable"
+
+[native.bindings.overrides.IORegistryEntryGetRegistryEntryID.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.CFStringCreateWithCString.parameters]
+arg0 = "nullable"
+
+# --- iOS / iPadOS ExternalAccessory & GameController (`ios`, `ipados`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawAppleMobileHw"
+os = ["ios", "ipados"]
+conventions = "apple_mobile_hw"
+conventions-file = "Backends/apple_mobile_hw.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSString.h",
+	"ExternalAccessory/EAAccessoryManager.h",
+	"ExternalAccessory/EAAccessory.h",
+	"GameController/GCDevice.h",
+	"GameController/GCController.h",
+]
+symbols = [
+	"EAAccessoryManager.sharedAccessoryManager",
+	"EAAccessoryManager.connectedAccessories",
+	"EAAccessory.name",
+	"EAAccessory.manufacturer",
+	"EAAccessory.serialNumber",
+	"EAAccessory.connectionID",
+	"GCController.controllers",
+	"GCDevice.vendorName",
+	"GCDevice.productCategory",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSString.UTF8String",
+]
+
+# --- Linux hidraw & usbfs (`linux`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawLinuxHw"
+os = ["linux"]
+conventions = "linux_hw"
+conventions-file = "Backends/linux_hw.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"stdio.h",
+	"errno.h",
+	"fcntl.h",
+	"unistd.h",
+	"dirent.h",
+	"sys/ioctl.h",
+	"linux/hidraw.h",
+	"linux/usbdevice_fs.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"snprintf",
+	"open",
+	"close",
+	"read",
+	"write",
+	"opendir",
+	"readdir",
+	"closedir",
+	"ioctl",
+	"O_RDONLY",
+	"O_RDWR",
+	"O_NONBLOCK",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"HIDIOCGRDESCSIZE",
+	"HIDIOCGRDESC",
+	"HIDIOCGRAWINFO",
+	"USBDEVFS_BULK",
+	"USBDEVFS_SETCONFIGURATION",
+	"USBDEVFS_CLAIMINTERFACE",
+	"USBDEVFS_RELEASEINTERFACE",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides.snprintf]
+variadic = ["void *"]
+status = "none"
+
+[native.bindings.overrides.open]
+variadic = ["mode_t"]
+
+[native.bindings.overrides.ioctl]
+variadic = ["void *"]
+
+[[native.bindings.records]]
+name = "LinuxDirent"
+c-type = "struct dirent"
+alloc = false
+fields = [
+	{ name = "d_name", btrc = "name", kind = "cstr" },
+]
+
+[[native.bindings.records]]
+name = "HidrawDevinfo"
+c-type = "struct hidraw_devinfo"
+fields = [
+	{ name = "bustype", btrc = "busType", type = "u32", read-only = true },
+	{ name = "vendor", btrc = "vendor", type = "i16", read-only = true },
+	{ name = "product", btrc = "product", type = "i16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "HidrawReportDesc"
+c-type = "struct hidraw_report_descriptor"
+fields = [
+	{ name = "size", btrc = "size", type = "u32", c-type = "unsigned int" },
+	{ name = "value", btrc = "value", kind = "bytes", max-len = 4096, read-only = true },
+]
+
+# --- Windows WinHID & WinUSB (`windows`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawWinHid"
+os = ["windows"]
+conventions = "win_hw"
+conventions-file = "Backends/win_hw.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"windows.h",
+	"setupapi.h",
+	"hidsdi.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"CreateFileW",
+	"ReadFile",
+	"WriteFile",
+	"HidD_GetHidGuid",
+	"SetupDiGetClassDevsW",
+	"SetupDiEnumDeviceInterfaces",
+	"SetupDiGetDeviceInterfaceDetailW",
+	"SetupDiDestroyDeviceInfoList",
+	"HidD_GetAttributes",
+	"HidD_GetManufacturerString",
+	"HidD_GetProductString",
+	"HidD_GetSerialNumberString",
+	"HidD_SetFeature",
+	"HidD_GetFeature",
+	"HidD_GetPreparsedData",
+	"HidD_FreePreparsedData",
+	"HidP_GetCaps",
+	"GENERIC_READ",
+	"GENERIC_WRITE",
+	"OPEN_EXISTING",
+	"FILE_ATTRIBUTE_NORMAL",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullWin"
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+
+[native.bindings.overrides.SetupDiGetClassDevsW]
+status = "invalidWin"
+[native.bindings.overrides.SetupDiGetClassDevsW.parameters]
+arg1 = "nullable_wide_text"
+arg2 = "nullable"
+
+[native.bindings.overrides.SetupDiEnumDeviceInterfaces.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.SetupDiGetDeviceInterfaceDetailW.parameters]
+arg2 = "nullable"
+arg4 = "out"
+arg5 = "nullable"
+
+[native.bindings.overrides.HidD_GetPreparsedData.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "SecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "Overlapped"
+c-type = "OVERLAPPED"
+alloc = false
+
+[[native.bindings.records]]
+name = "HidGuid"
+c-type = "GUID"
+
+[[native.bindings.records]]
+name = "SpDeviceInterfaceData"
+c-type = "SP_DEVICE_INTERFACE_DATA"
+fields = [
+	{ name = "cbSize", btrc = "cbSize", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "HiddAttributes"
+c-type = "HIDD_ATTRIBUTES"
+fields = [
+	{ name = "Size", btrc = "size", type = "u32", c-type = "ULONG" },
+	{ name = "VendorID", btrc = "vendorId", type = "u16", read-only = true },
+	{ name = "ProductID", btrc = "productId", type = "u16", read-only = true },
+	{ name = "VersionNumber", btrc = "versionNumber", type = "u16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "HidpCaps"
+c-type = "HIDP_CAPS"
+fields = [
+	{ name = "Usage", btrc = "usage", type = "u16", read-only = true },
+	{ name = "UsagePage", btrc = "usagePage", type = "u16", read-only = true },
+	{ name = "InputReportByteLength", btrc = "inputReportByteLength", type = "u16", read-only = true },
+	{ name = "OutputReportByteLength", btrc = "outputReportByteLength", type = "u16", read-only = true },
+	{ name = "FeatureReportByteLength", btrc = "featureReportByteLength", type = "u16", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawWinUsb"
+os = ["windows"]
+conventions = "win_hw"
+conventions-file = "Backends/win_hw.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"windows.h",
+	"setupapi.h",
+	"winusb.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"CreateFileW",
+	"SetupDiGetClassDevsW",
+	"SetupDiEnumDeviceInterfaces",
+	"SetupDiGetDeviceInterfaceDetailW",
+	"SetupDiDestroyDeviceInfoList",
+	"WinUsb_Initialize",
+	"WinUsb_Free",
+	"WinUsb_GetDescriptor",
+	"WinUsb_GetAssociatedInterface",
+	"WinUsb_ReadPipe",
+	"WinUsb_WritePipe",
+	"GENERIC_READ",
+	"GENERIC_WRITE",
+	"OPEN_EXISTING",
+	"FILE_ATTRIBUTE_NORMAL",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullWin"
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+
+[native.bindings.overrides.SetupDiGetClassDevsW]
+status = "invalidWin"
+[native.bindings.overrides.SetupDiGetClassDevsW.parameters]
+arg1 = "nullable_wide_text"
+arg2 = "nullable"
+
+[native.bindings.overrides.SetupDiEnumDeviceInterfaces.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.SetupDiGetDeviceInterfaceDetailW.parameters]
+arg2 = "nullable"
+arg4 = "out"
+arg5 = "nullable"
+
+[native.bindings.overrides.WinUsb_Initialize.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.WinUsb_GetAssociatedInterface.parameters]
+arg2 = "out"
+
+[native.bindings.overrides.WinUsb_GetDescriptor.parameters]
+arg6 = "out"
+
+[native.bindings.overrides.WinUsb_ReadPipe.parameters]
+arg4 = "out"
+arg5 = "nullable"
+
+[native.bindings.overrides.WinUsb_WritePipe.parameters]
+arg4 = "out"
+arg5 = "nullable"
+
+[[native.bindings.records]]
+name = "SecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings.records]]
+name = "Overlapped"
+c-type = "OVERLAPPED"
+alloc = false
+
+[[native.bindings.records]]
+name = "SpDeviceInterfaceData"
+c-type = "SP_DEVICE_INTERFACE_DATA"
+fields = [
+	{ name = "cbSize", btrc = "cbSize", type = "u32", c-type = "DWORD" },
+]
+
+# --- Android NDK C11 usbfs & hidraw fd bridge (`android`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawAndroidHw"
+os = ["android"]
+conventions = "android_hw"
+conventions-file = "Backends/android_hw.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"stdio.h",
+	"errno.h",
+	"fcntl.h",
+	"unistd.h",
+	"sys/ioctl.h",
+	"linux/hidraw.h",
+	"linux/usbdevice_fs.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"snprintf",
+	"open",
+	"close",
+	"read",
+	"write",
+	"ioctl",
+	"O_RDONLY",
+	"O_RDWR",
+	"O_NONBLOCK",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"HIDIOCGRDESCSIZE",
+	"HIDIOCGRDESC",
+	"USBDEVFS_BULK",
+	"USBDEVFS_SETCONFIGURATION",
+	"USBDEVFS_CLAIMINTERFACE",
+	"USBDEVFS_RELEASEINTERFACE",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides.snprintf]
+variadic = ["void *"]
+status = "none"
+
+[native.bindings.overrides.open]
+variadic = ["mode_t"]
+
+[native.bindings.overrides.ioctl]
+variadic = ["void *"]
+
+[[native.bindings.records]]
+name = "AndroidHidrawReportDesc"
+c-type = "struct hidraw_report_descriptor"
+fields = [
+	{ name = "size", btrc = "size", type = "u32", c-type = "unsigned int" },
+	{ name = "value", btrc = "value", kind = "bytes", max-len = 4096, read-only = true },
+]
+
+# --- WebHID & WebUSB (`web`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawWebHardware"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_hardware.webidl"]
+symbols = [
+	"WebHidHost.getDevices",
+	"HIDDevice.opened",
+	"HIDDevice.vendorId",
+	"HIDDevice.productId",
+	"HIDDevice.productName",
+	"HIDDevice.open",
+	"HIDDevice.close",
+	"HIDDevice.sendReport",
+	"HIDDevice.sendFeatureReport",
+	"HIDDevice.receiveFeatureReport",
+	"HIDDevice.pollInputReport",
+	"WebUsbHost.getDevices",
+	"USBDevice.usbVersionMajor",
+	"USBDevice.usbVersionMinor",
+	"USBDevice.deviceClass",
+	"USBDevice.deviceSubclass",
+	"USBDevice.deviceProtocol",
+	"USBDevice.vendorId",
+	"USBDevice.productId",
+	"USBDevice.manufacturerName",
+	"USBDevice.productName",
+	"USBDevice.serialNumber",
+	"USBDevice.opened",
+	"USBDevice.open",
+	"USBDevice.close",
+	"USBDevice.selectConfiguration",
+	"USBDevice.claimInterface",
+	"USBDevice.releaseInterface",
+	"USBDevice.transferIn",
+	"USBDevice.transferOut",
+	"USBInTransferResult.status",
+	"USBInTransferResult.data",
+	"USBOutTransferResult.status",
+	"USBOutTransferResult.bytesWritten",
+]

@@ -1,0 +1,36 @@
+//! Package-local Windows WinHID & WinUSB (`windows.h`, `hidsdi.h`, `setupapi.h`, `winusb.h`) convention.
+
+@extends(windows) @reader(c)
+convention win_hw;
+
+@map(pattern = "^HDEVINFO$", name = "SetupDevInfo", ownership = "unique", release = "SetupDiDestroyDeviceInfoList", closes = "true", rawType = "Address<u8>", cType = "HDEVINFO")
+handle whw_devinfo;
+
+@map(pattern = "^WINUSB_INTERFACE_HANDLE$", name = "WinUsbHandle", ownership = "unique", release = "WinUsb_Free", closes = "true", rawType = "Address<u8>", cType = "WINUSB_INTERFACE_HANDLE")
+handle whw_winusb;
+
+@map(pattern = "^PHIDP_PREPARSED_DATA$", name = "HidPreparsedData", ownership = "unique", release = "HidD_FreePreparsedData", closes = "false", rawType = "Address<u8>", cType = "PHIDP_PREPARSED_DATA")
+handle whw_preparsed;
+
+@map(pattern = "^(?:const\\s+)?(?:void|PVOID|LPVOID|UCHAR|BYTE|DWORD|ULONG|SP_DEVICE_INTERFACE_DETAIL_DATA_W|SP_DEVINFO_DATA|GUID)\\s*\\*+$",
+	name = "WinHwBuf", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle whw_raw_buf;
+
+@map(pattern = "^(?:PVOID|LPVOID|LPGUID|LPCGUID)$",
+	name = "WinHwBuf", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle whw_raw_typedef;
+
+@map(kind = "buffer_pair", lenNames = "BufferLength,ReportBufferLength,dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,cbBuffer,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
+rule whw_buffer_pair;
+
+@map(kind = "infallible", symbols = "HidD_GetHidGuid,SetupDiDestroyDeviceInfoList,HidD_FreePreparsedData,WinUsb_Free,free")
+rule whw_infallible;
+
+@map(kind = "link_flags", prefix = "hidsdi.h", flags = "-lhid")
+rule whw_link_hid;
+
+@map(kind = "link_flags", prefix = "setupapi.h", flags = "-lsetupapi")
+rule whw_link_setupapi;
+
+@map(kind = "link_flags", prefix = "winusb.h", flags = "-lwinusb")
+rule whw_link_winusb;

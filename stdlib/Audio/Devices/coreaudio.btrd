@@ -1,0 +1,79 @@
+//! Package-local Apple CoreAudio / AudioToolbox / AVFAudio binding convention extending `apple`.
+//!
+//! Unifies CoreAudio HAL scratch buffers (`CaBuf`), CoreFoundation / ObjC bridged objects (`CaRef`),
+//! `AudioComponent`, and `AudioComponentInstance` (`AudioUnit`) with zero hand-written C or ObjC shims.
+
+@extends(apple) @reader(c)
+convention coreaudio;
+
+@syntax("__sized_by_or_null", "__alloc_size", "__alloc_align", "_MALLOC_TYPED", "__SWIFT_UNAVAILABLE_MSG")
+syntax ignored;
+
+@syntax("__unsafe_indexable")
+syntax bare_ignored;
+
+@map(foreign = "Float64", to = "f64")
+typeMap ca_float64;
+
+@map(foreign = "Float32", to = "f32")
+typeMap ca_float32;
+
+@map(foreign = "AudioObjectID", to = "u32")
+typeMap ca_audio_object_id;
+
+@map(foreign = "AudioDeviceID", to = "u32")
+typeMap ca_audio_device_id;
+
+@map(foreign = "AudioObjectPropertySelector", to = "u32")
+typeMap ca_prop_selector;
+
+@map(foreign = "AudioObjectPropertyScope", to = "u32")
+typeMap ca_prop_scope;
+
+@map(foreign = "AudioObjectPropertyElement", to = "u32")
+typeMap ca_prop_element;
+
+@map(foreign = "AudioUnitPropertyID", to = "u32")
+typeMap ca_au_prop_id;
+
+@map(foreign = "AudioUnitScope", to = "u32")
+typeMap ca_au_scope;
+
+@map(foreign = "AudioUnitElement", to = "u32")
+typeMap ca_au_element;
+
+@map(foreign = "AudioFormatID", to = "u32")
+typeMap ca_format_id;
+
+@map(foreign = "AudioFormatFlags", to = "u32")
+typeMap ca_format_flags;
+
+@map(foreign = "NSTimeInterval", to = "f64")
+typeMap ca_ns_time_interval;
+
+@map(pattern = "^AudioComponent$", name = "AudioComp", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "AudioComponent")
+handle ca_audio_component;
+
+@map(pattern = "^(AudioComponentInstance|AudioUnit)$", name = "AudioUnitHandle", ownership = "unique", release = "AudioComponentInstanceDispose", closes = "true", rawType = "Address<u8>", cType = "AudioComponentInstance", unify = "true")
+handle ca_audio_unit;
+
+@map(pattern = "^(CFTypeRef|CFArrayRef|CFStringRef)$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle ca_cf_ref;
+
+@map(pattern = "^(NSArray|NSString|AVAudioSession)\\s*\\*$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle ca_objc_ref;
+
+@map(pattern = "^(ObjectType|id)$", name = "CaRef", ownership = "rc", retain = "CFRetain", release = "CFRelease", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle ca_objc_id;
+
+@map(pattern = "^(?:const\\s+)?(?:void|char|UInt32|uint32_t|unsigned\\s+int|CFArrayCallBacks)\\s*\\*+$", name = "CaBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle ca_raw_buf;
+
+@map(kind = "buffer_pair", lenNames = "inDataSize,len,length,size,count,nbyte,nbytes,n")
+rule ca_buffer_pair;
+
+@map(kind = "infallible", symbols = "AudioComponentFindNext,AudioObjectHasProperty,CFArrayCreate,CFGetTypeID,CFStringGetTypeID,CFRelease")
+rule ca_infallible;
+
+@map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")
+rule ca_fw_avfaudio;

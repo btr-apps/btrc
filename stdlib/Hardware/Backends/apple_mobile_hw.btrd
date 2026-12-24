@@ -1,0 +1,25 @@
+//! Package-local iOS / iPadOS ExternalAccessory & GameController binding convention extending `apple`.
+
+@extends(apple) @reader(c)
+convention apple_mobile_hw;
+
+@map(pattern = "^(CFTypeRef|CFArrayRef|CFStringRef)$",
+	name = "AppleMobileRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	outRetain = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle am_cf_ref;
+
+@map(pattern = "^(NSArray|NSString|EAAccessoryManager|EAAccessory|GCController|GCDevice)\\s*\\*$",
+	name = "AppleMobileRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle am_objc_ref;
+
+@map(pattern = "^(ObjectType|id)$",
+	name = "AppleMobileRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle am_objc_id;
+
+@map(kind = "link_flags", prefix = "ExternalAccessory/", flags = "-framework,ExternalAccessory,-framework,Foundation,-lobjc")
+rule am_fw_ea;
+
+@map(kind = "link_flags", prefix = "GameController/", flags = "-framework,GameController,-framework,Foundation,-lobjc")
+rule am_fw_gc;

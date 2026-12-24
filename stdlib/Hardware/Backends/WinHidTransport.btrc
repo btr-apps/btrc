@@ -1,0 +1,290 @@
+//! Windows HID (`windows.h`, `hidsdi.h`, `setupapi.h`) transport and device enumerator implementing
+//! `IHidTransport` and `IHidProvider`.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawWinHid;
+import Library.Hardware.Hid;
+
+const i64 WIN_HID_MAX_REPORT_BYTES = 4096;
+const i64 WIN_HID_WSTR_BYTES = 512;
+const u32 WIN_FILE_SHARE_RW = 3;
+const u32 WIN_DIGCF_PRESENT_INTERFACE = 0x12;
+
+MemoryRange<u16> winEncodeWide(string text) {
+	MemoryRange<u8> utf8 = text.toBytes();
+	MemoryRange<u16> out = MemoryRange.allocate<u16>(utf8.length + 1);
+	for (i64 i = 0; i < utf8.length; i += 1) {
+		out[i] = u16(utf8[i]);
+	}
+	out[utf8.length] = u16(0);
+	return out;
+}
+
+string winDecodeWideBytes(MemoryRange<u8> raw, i64 byteOffset, i64 maxBytes) {
+	ByteBuffer utf8 = ByteBuffer(64);
+	i64 pos = byteOffset;
+	i64 end = Math.min(raw.length, byteOffset + maxBytes);
+	while (pos + 2 <= end) {
+		u16 code = CodecOps.readU16LE(raw, pos);
+		if (code == 0) {
+			break;
+		}
+		utf8.writeU8(code < 128 ? u8(code) : u8(63));
+		pos += 2;
+	}
+	MemoryRange<u8> b = utf8.toMemoryRange();
+	return string.fromBytes(b, b.length);
+}
+
+/// Live Windows `CreateFileW` + `HidD_*` HID transport implementing `IHidTransport`.
+public class WinHidTransport implements IHidTransport {
+	WinHandle? handle;
+	i64 inputReportLen;
+	i64 featureReportLen;
+	bool closed = false;
+
+	public WinHidTransport(string devicePath) {
+		MemoryRange<u16> widePath = winEncodeWide(devicePath);
+		WinHandle h = CreateFileW(widePath, u32(GENERIC_READ() | GENERIC_WRITE()), WIN_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+		i64 inLen = WIN_HID_MAX_REPORT_BYTES;
+		i64 featLen = WIN_HID_MAX_REPORT_BYTES;
+		try {
+			var (ok, pp) = HidD_GetPreparsedData(h);
+			if (ok && pp != null) {
+				HidpCaps caps = HidpCaps();
+				HidP_GetCaps(pp, caps);
+				if (caps.inputReportByteLength() > 0) {
+					inLen = i64(caps.inputReportByteLength());
+				}
+				if (caps.featureReportByteLength() > 0) {
+					featLen = i64(caps.featureReportByteLength());
+				}
+			}
+		} catch (IError ignored) {}
+		self.handle = h;
+		self.inputReportLen = inLen;
+		self.featureReportLen = featLen;
+	}
+
+	private void requireOpen() {
+		if (self.closed || self.handle == null) {
+			throw StateError("WinHidTransport is closed");
+		}
+	}
+
+	public MemoryRange<u8> readDescriptor() {
+		self.requireOpen();
+		WinHandle? h = self.handle;
+		if (h == null) {
+			throw StateError("WinHidTransport handle is closed");
+		}
+		var (ok, pp) = HidD_GetPreparsedData(h);
+		if (!ok || pp == null) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		HidpCaps caps = HidpCaps();
+		HidP_GetCaps(pp, caps);
+		// Windows HID exposes parsed usage/capability metadata via `HidP_GetCaps` rather than raw report bytes.
+		MemoryRange<u8> summary = MemoryRange.allocate<u8>(10);
+		CodecOps.writeU16LE(summary, 0, caps.usagePage());
+		CodecOps.writeU16LE(summary, 2, caps.usage());
+		CodecOps.writeU16LE(summary, 4, caps.inputReportByteLength());
+		CodecOps.writeU16LE(summary, 6, caps.outputReportByteLength());
+		CodecOps.writeU16LE(summary, 8, caps.featureReportByteLength());
+		return summary;
+	}
+
+	public MemoryRange<u8>? readReport() {
+		self.requireOpen();
+		WinHandle? h = self.handle;
+		if (h == null) {
+			return null;
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(self.inputReportLen);
+		try {
+			u32 got = ReadFile(h, buf, null);
+			if (got == 0) {
+				return null;
+			}
+			i64 take = Math.min(i64(got), buf.length);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
+			out.copyRange(0, buf, 0, take);
+			return out;
+		} catch (PlatformError ignored) {
+			return null;
+		}
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		WinHandle? h = self.handle;
+		if (h == null) {
+			throw StateError("WinHidTransport handle is closed");
+		}
+		if (report.isEmpty) {
+			throw InvalidArgumentError("WinHidTransport.writeReport: report must not be empty");
+		}
+		u32 written = WriteFile(h, report, null);
+		return i64(written);
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		self.requireOpen();
+		WinHandle? h = self.handle;
+		if (h == null) {
+			throw StateError("WinHidTransport handle is closed");
+		}
+		i64 total = payload.length + 1;
+		MemoryRange<u8> framed = MemoryRange.allocate<u8>(total);
+		framed[0] = reportId;
+		if (!payload.isEmpty) {
+			framed.copyRange(1, payload, 0, payload.length);
+		}
+		bool ok = HidD_SetFeature(h, framed);
+		if (!ok) {
+			throw StateError("WinHidTransport.sendFeatureReport: HidD_SetFeature failed");
+		}
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		self.requireOpen();
+		WinHandle? h = self.handle;
+		if (h == null) {
+			return null;
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(self.featureReportLen);
+		buf[0] = reportId;
+		try {
+			bool ok = HidD_GetFeature(h, buf);
+			return ok ? buf : null;
+		} catch (PlatformError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			WinHandle? h = self.handle;
+			self.handle = null;
+			if (h != null) {
+				h.close();
+			}
+		}
+	}
+}
+
+/// Native Windows SetupAPI + HidD HID enumerator and opener (`IHidProvider`).
+public class WinHidProvider implements IHidProvider {
+	public WinHidProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.Win32Native; }
+	public string name { get => "Windows HID"; }
+
+	private static string readHidWideString(WinHandle h, i32 which) {
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(WIN_HID_WSTR_BYTES);
+		try {
+			switch (which) {
+				case 0:
+					HidD_GetManufacturerString(h, buf);
+				case 1:
+					HidD_GetProductString(h, buf);
+				default:
+					HidD_GetSerialNumberString(h, buf);
+			}
+			return winDecodeWideBytes(buf, 0, WIN_HID_WSTR_BYTES);
+		} catch (IError ignored) {
+			return "";
+		}
+	}
+
+	public Vector<HidDeviceInfo> enumerateDevices() {
+		Vector<HidDeviceInfo> out = Vector<HidDeviceInfo>();
+		HidGuid guid = HidGuid();
+		HidD_GetHidGuid(guid);
+		SetupDevInfo? devSet = null;
+		try {
+			devSet = SetupDiGetClassDevsW(guid, null, null, WIN_DIGCF_PRESENT_INTERFACE);
+			if (devSet == null) {
+				return out;
+			}
+			u32 idx = 0;
+			while (idx < 1024) {
+				SpDeviceInterfaceData ifData = SpDeviceInterfaceData();
+				ifData.setCbSize(32);
+				try {
+					SetupDiEnumDeviceInterfaces(devSet, null, guid, idx, ifData);
+				} catch (IError ignored) {
+					break;
+				}
+				idx += 1;
+				u32 reqSize = 0;
+				try {
+					reqSize = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, null, 0, null);
+				} catch (IError ignored) {}
+				if (reqSize <= 4 || reqSize > 4096) {
+					continue;
+				}
+				WinHwBuf? detailBuf = null;
+				WinHandle? h = null;
+				try {
+					WinHwBuf dp = calloc(i64(reqSize), 1);
+					detailBuf = dp;
+					MemoryRange<u32> hdr = MemoryRange.allocate<u32>(1);
+					hdr[0] = u32(8);
+					memcpy(dp, hdr.asBytes());
+					SetupDiGetDeviceInterfaceDetailW(devSet, ifData, dp, reqSize, null);
+					MemoryRange<u8> rawDetail = MemoryRange.allocate<u8>(i64(reqSize));
+					bcopy(dp, rawDetail);
+					string path = winDecodeWideBytes(rawDetail, 4, i64(reqSize) - 4);
+					if (path.isEmpty) {
+						continue;
+					}
+					h = CreateFileW(winEncodeWide(path), 0, WIN_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+					HiddAttributes attrs = HiddAttributes();
+					attrs.setSize(12);
+					HidD_GetAttributes(h, attrs);
+					u16 usagePage = 0;
+					u16 usage = 0;
+					try {
+						var (ok, pp) = HidD_GetPreparsedData(h);
+						if (ok && pp != null) {
+							HidpCaps caps = HidpCaps();
+							HidP_GetCaps(pp, caps);
+							usagePage = caps.usagePage();
+							usage = caps.usage();
+						}
+					} catch (IError ignored) {}
+					string mfg = WinHidProvider.readHidWideString(h, 0);
+					string prod = WinHidProvider.readHidWideString(h, 1);
+					string serial = WinHidProvider.readHidWideString(h, 2);
+					out.push(HidDeviceInfo(path, attrs.vendorId(), attrs.productId(), usagePage, usage, mfg, prod, serial, 0));
+				} catch (IError ignored) {} finally {
+					if (h != null) {
+						h.close();
+					}
+					if (detailBuf != null) {
+						free(detailBuf);
+					}
+				}
+			}
+		} catch (IError ignored) {
+			return out;
+		} finally {
+			if (devSet != null) {
+				devSet.close();
+			}
+		}
+		return out;
+	}
+
+	public IHidTransport openTransport(HidDeviceInfo info) {
+		return WinHidTransport(info.path);
+	}
+
+	public HidDevice openDevice(HidDeviceInfo info) {
+		return HidDevice.open(info, self.openTransport(info));
+	}
+}

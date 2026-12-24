@@ -1,0 +1,4 @@
+//! Linux hardware backend dispatch shim (`HidrawProvider` + `LinuxUsbProvider`).
+
+@render("file", body = "//! Generated Linux hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.HardwareTypes;\nimport Library.Hardware.Backends.HidrawTransport;\nimport Library.Hardware.Backends.LinuxUsbTransport;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.LinuxNative; }}\nIHidProvider createPlatformHidProvider() {{ return HidrawProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return LinuxUsbProvider(); }}\n")
+render file;

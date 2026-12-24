@@ -1,0 +1,114 @@
+//! Web (`web`) W3C WebHID transport and provider implementing `IHidTransport` and `IHidProvider`.
+
+import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.RawWebHardware;
+import Library.Hardware.Hid;
+
+/// Browser W3C WebHID `HIDDevice` transport implementing `IHidTransport`.
+public class WebHidTransport implements IHidTransport {
+	HIDDevice? device;
+	bool closed = false;
+
+	public WebHidTransport(HIDDevice device) {
+		if (!HIDDevice_opened(device)) {
+			HIDDevice_open(device);
+		}
+		self.device = device;
+	}
+
+	private HIDDevice requireDevice() {
+		if (self.closed) {
+			throw StateError("WebHidTransport is closed");
+		}
+		HIDDevice? d = self.device;
+		if (d == null) {
+			throw StateError("WebHidTransport has no active HIDDevice");
+		}
+		return d;
+	}
+
+	public MemoryRange<u8> readDescriptor() {
+		self.requireDevice();
+		// W3C WebHID exposes parsed collections on `HIDDevice.collections` rather than raw report descriptor bytes.
+		return MemoryRange.allocate<u8>(0);
+	}
+
+	public MemoryRange<u8>? readReport() {
+		HIDDevice dev = self.requireDevice();
+		return HIDDevice_pollInputReport(dev);
+	}
+
+	public i64 writeReport(MemoryRange<u8> report) {
+		HIDDevice dev = self.requireDevice();
+		if (report.isEmpty) {
+			throw InvalidArgumentError("WebHidTransport.writeReport: report must not be empty");
+		}
+		u8 reportId = report[0];
+		MemoryRange<u8> payload = report.length > 1 ? report.slice(1, report.length - 1) : MemoryRange.allocate<u8>(0);
+		HIDDevice_sendReport(dev, reportId, payload);
+		return report.length;
+	}
+
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		HIDDevice dev = self.requireDevice();
+		HIDDevice_sendFeatureReport(dev, reportId, payload);
+	}
+
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		HIDDevice dev = self.requireDevice();
+		return HIDDevice_receiveFeatureReport(dev, reportId);
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			HIDDevice? dev = self.device;
+			self.device = null;
+			if (dev != null) {
+				try {
+					HIDDevice_close(dev);
+				} catch (IError ignored) {}
+			}
+		}
+	}
+}
+
+/// Browser W3C WebHID device enumerator and opener (`IHidProvider`).
+public class WebHidProvider implements IHidProvider {
+	public WebHidProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.WebApi; }
+	public string name { get => "WebHID"; }
+
+	private static HidDeviceInfo describeWebHid(HIDDevice dev, i64 index) {
+		u16 vid = HIDDevice_vendorId(dev);
+		u16 pid = HIDDevice_productId(dev);
+		string name = HIDDevice_productName(dev);
+		return HidDeviceInfo(f"webhid:{index}:{vid}:{pid}", vid, pid, 0, 0, "", name, "", 0);
+	}
+
+	public Vector<HidDeviceInfo> enumerateDevices() {
+		Vector<HidDeviceInfo> out = Vector<HidDeviceInfo>();
+		MemoryRange<HIDDevice> devs = WebHidHost_getDevices();
+		for (i64 i = 0; i < devs.length; i += 1) {
+			out.push(WebHidProvider.describeWebHid(devs[i], i));
+		}
+		return out;
+	}
+
+	public IHidTransport openTransport(HidDeviceInfo info) {
+		MemoryRange<HIDDevice> devs = WebHidHost_getDevices();
+		for (i64 i = 0; i < devs.length; i += 1) {
+			HIDDevice dev = devs[i];
+			HidDeviceInfo cand = WebHidProvider.describeWebHid(dev, i);
+			if (cand.path == info.path || (cand.vendorId == info.vendorId && cand.productId == info.productId)) {
+				return WebHidTransport(dev);
+			}
+		}
+		throw HardwareNotFoundError(f"WebHidProvider: HIDDevice '{info.path}' not found in navigator.hid.getDevices()");
+	}
+
+	public HidDevice openDevice(HidDeviceInfo info) {
+		return HidDevice.open(info, self.openTransport(info));
+	}
+}

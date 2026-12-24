@@ -1,0 +1,11 @@
+//! Package-local Android NDK C11 USB/HID fd-bridge convention (`linux/usbdevice_fs.h`, `linux/hidraw.h`, `sys/ioctl.h`).
+
+@extends(posix) @reader(c)
+convention android_hw;
+
+@map(pattern = "^(?:const\\s+)?(?:void|uint8_t|unsigned\\s+char|int|unsigned\\s+int)\\s*\\*$",
+	name = "AndroidHwBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle ahw_raw_buf;
+
+@map(kind = "infallible", symbols = "free,close")
+rule ahw_infallible;

@@ -1,0 +1,4 @@
+//! Android (`android`) OS audio backend dispatch shim (`AAudioBackend`).
+
+@render("file", body = "//! Generated Android audio backend dispatch shim. Do not edit.\n\nimport Library.Audio.Devices.AudioDevice;\nimport Library.Audio.Devices.AAudioBackend;\n\n@inline @realtime AudioBackendKind platformAudioBackendKind() {{ return AudioBackendKind.AAudio; }}\nIAudioDeviceBackend createPlatformAudioBackend() {{ return AAudioBackend(); }}\n")
+render file;

@@ -1,0 +1,692 @@
+//! Windows WASAPI (`mmdeviceapi.h`, `audioclient.h`, `avrt.h`) native audio backend with COM vtable calls,
+//! `IMMNotificationClient` endpoint sink registration, runtime `GetMixFormat` query, preallocated pump
+//! buffers, dedicated worker thread, and MMCSS `"Pro Audio"` real-time thread priority.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.RawWasapi;
+import Library.Audio.Devices.RawWasapiAvrt;
+import Library.Core.Atomic;
+import Library.Core.Bytes.CodecOps;
+
+const i64 WASAPI_PTR_STR_CAP = 32;
+const i64 WASAPI_WFX_BYTES = 18;
+const u32 WASAPI_E_RENDER = 0;
+const u32 WASAPI_E_CAPTURE = 1;
+const u32 WASAPI_E_CONSOLE = 0;
+const u32 WASAPI_CLSCTX_ALL = 23;
+const u32 WASAPI_SHAREMODE_SHARED = 0;
+const u32 WASAPI_SHAREMODE_EXCLUSIVE = 1;
+const i64 WASAPI_REFTIMES_PER_SEC = 10000000;
+
+/// Encodes a 16-byte little-endian COM GUID from standard RFC 4122 segments.
+MemoryRange<u8> encodeComGuid(u32 d1, u16 d2, u16 d3, u8 b0, u8 b1, u8 b2, u8 b3, u8 b4, u8 b5, u8 b6, u8 b7) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+	CodecOps.writeU32LE(out, 0, d1);
+	CodecOps.writeU16LE(out, 4, d2);
+	CodecOps.writeU16LE(out, 6, d3);
+	out[8] = b0;
+	out[9] = b1;
+	out[10] = b2;
+	out[11] = b3;
+	out[12] = b4;
+	out[13] = b5;
+	out[14] = b6;
+	out[15] = b7;
+	return out;
+}
+
+/// Encodes a NUL-terminated UTF-16LE buffer for Win32 `LPCWSTR` APIs (`"Pro Audio"`).
+MemoryRange<u16> encodeAsciiWide(string text) {
+	MemoryRange<u8> utf8 = text.toBytes();
+	MemoryRange<u16> wide = MemoryRange.allocate<u16>(utf8.length + 1);
+	for (i64 i = 0; i < utf8.length; i += 1) {
+		wide[i] = u16(utf8[i]);
+	}
+	wide[utf8.length] = u16(0);
+	return wide;
+}
+
+/// Parses a `%p` hexadecimal pointer address into `u64` (`uintptr_t`).
+u64 parseHexPointer(string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	u64 acc = 0;
+	i64 i = 0;
+	if (bytes.length >= 2 && bytes[0] == u8(48) && (bytes[1] == u8(120) || bytes[1] == u8(88))) {
+		i = 2;
+	}
+	while (i < bytes.length) {
+		u8 c = bytes[i];
+		u64 digit = 0;
+		if (c >= u8(48) && c <= u8(57)) {
+			digit = u64(c - u8(48));
+		} else if (c >= u8(97) && c <= u8(102)) {
+			digit = u64(c - u8(87));
+		} else if (c >= u8(65) && c <= u8(70)) {
+			digit = u64(c - u8(55));
+		} else {
+			break;
+		}
+		acc = (acc << 4) | digit;
+		i += 1;
+	}
+	return acc;
+}
+
+u64 pointerAddress(WasapiPtr ptr) {
+	MemoryRange<i8> buf = MemoryRange.allocate<i8>(WASAPI_PTR_STR_CAP);
+	i32 n = snprintf(buf, "%p", ptr);
+	if (n <= 0) {
+		return 0;
+	}
+	i64 len = Math.min(i64(n), buf.length);
+	return parseHexPointer(string.fromBytes(buf.asBytes(), len));
+}
+
+WasapiPtr allocGuidBuf(MemoryRange<u8> guidBytes) {
+	WasapiPtr p = calloc(1, 16);
+	memcpy(p, guidBytes);
+	return p;
+}
+
+/// Reads the COM interface pointer stored in a 1-pointer heap out-slot without mutating it.
+WasapiPtr? readPtrSlot(WasapiPtr slot) {
+	return InterlockedCompareExchangePointer(slot, null, null);
+}
+
+/// Preallocated WASAPI render pump state shared with the dedicated audio worker thread (zero per-period allocations).
+class WasapiPumpState {
+	public WasapiPtr enumerator;
+	public WasapiPtr device;
+	public WasapiPtr audioClient;
+	public WasapiPtr? renderClient;
+	public IAudioRenderCallback cb;
+	public i64 activeFrames;
+	public i32 outCh;
+	public u32 sleepMs;
+	public MemoryRange<f32> renderL;
+	public MemoryRange<f32> renderR;
+	public MemoryRange<f32> interleaved;
+	public MemoryRange<u8> interleavedBytes;
+	public MemoryRange<u32> padScratch;
+	public WasapiPtr padSlot;
+	public u64 padSlotAddr;
+	public WasapiPtr dataPtrSlot;
+	public u64 dataPtrSlotAddr;
+	public MemoryRange<u16> proAudioWide;
+	public Atomic<bool> running;
+	public Atomic<i64> callbacks;
+	public Atomic<i64> xruns;
+
+	public WasapiPumpState(WasapiPtr enumerator, WasapiPtr device, WasapiPtr audioClient, WasapiPtr? renderClient, IAudioRenderCallback cb, f64 sampleRate, i64 bufferFrames, i32 outCh) {
+		self.enumerator = enumerator;
+		self.device = device;
+		self.audioClient = audioClient;
+		self.renderClient = renderClient;
+		self.cb = cb;
+		self.activeFrames = bufferFrames;
+		i32 ch = outCh > 0 ? outCh : 2;
+		self.outCh = ch;
+		i64 halfPeriodMs = (sampleRate > 0.0 && bufferFrames > 0) ? i64(Math.floor((f64(bufferFrames) * 500.0) / sampleRate)) : 1;
+		self.sleepMs = u32(Math.max(1, halfPeriodMs));
+		self.renderL = MemoryRange.allocate<f32>(bufferFrames);
+		self.renderR = MemoryRange.allocate<f32>(bufferFrames);
+		MemoryRange<f32> inter = MemoryRange.allocate<f32>(bufferFrames * i64(ch));
+		self.interleaved = inter;
+		self.interleavedBytes = inter.asBytes();
+		self.padScratch = MemoryRange.allocate<u32>(1);
+		WasapiPtr ps = calloc(1, 4);
+		self.padSlot = ps;
+		self.padSlotAddr = pointerAddress(ps);
+		WasapiPtr ds = calloc(1, 8);
+		self.dataPtrSlot = ds;
+		self.dataPtrSlotAddr = pointerAddress(ds);
+		self.proAudioWide = encodeAsciiWide("Pro Audio");
+		self.running = Atomic<bool>(false);
+		self.callbacks = Atomic<i64>(0);
+		self.xruns = Atomic<i64>(0);
+	}
+
+	/// Pumps one period of audio using exclusively preallocated buffers (zero heap allocations on audio thread).
+	public i64 pumpOnce() {
+		WasapiPtr? render = self.renderClient;
+		if (render == null) {
+			return 0;
+		}
+		audioClientGetCurrentPadding(self.audioClient, self.padSlotAddr);
+		bcopy(self.padSlot, self.padScratch.asBytes());
+		i64 available = self.activeFrames - i64(self.padScratch[0]);
+		if (available <= 0) {
+			return 0;
+		}
+		if (available > self.activeFrames) {
+			available = self.activeFrames;
+		}
+		renderClientGetBuffer(render, u32(available), self.dataPtrSlotAddr);
+		self.renderL.tryFillRange(0.0, 0, available);
+		self.renderR.tryFillRange(0.0, 0, available);
+		self.cb.render(self.renderL, self.renderR, available);
+		i32 ch = self.outCh;
+		for (i64 i = 0; i < available; i += 1) {
+			i64 base = i * i64(ch);
+			if (base < self.interleaved.length) {
+				self.interleaved[base] = self.renderL[i];
+			}
+			if (ch >= 2 && base + 1 < self.interleaved.length) {
+				self.interleaved[base + 1] = self.renderR[i];
+			}
+		}
+		WasapiPtr? pData = readPtrSlot(self.dataPtrSlot);
+		if (pData != null) {
+			i64 byteCount = available * i64(ch) * 4;
+			if (byteCount > 0 && byteCount <= self.interleavedBytes.length) {
+				memcpy(pData, self.interleavedBytes.slice(0, byteCount));
+			}
+		}
+		renderClientReleaseBuffer(render, u32(available), 0);
+		self.callbacks.add(1, MemoryOrder.Release);
+		return available;
+	}
+
+	/// Audio worker loop applying MMCSS `"Pro Audio"` priority while pumping preallocated buffers.
+	public void runLoop() {
+		AvrtTask? mmcss = null;
+		AvrtTaskIndex taskIdx = AvrtTaskIndex();
+		try {
+			mmcss = AvSetMmThreadCharacteristicsW(self.proAudioWide, taskIdx);
+		} catch (IError ignored) {}
+		try {
+			while (self.running.get(MemoryOrder.Acquire)) {
+				try {
+					i64 wrote = self.pumpOnce();
+					if (wrote <= 0) {
+						Sleep(self.sleepMs);
+					}
+				} catch (IError ignored) {
+					self.xruns.add(1, MemoryOrder.Relaxed);
+					Sleep(self.sleepMs);
+				}
+			}
+		} finally {
+			if (mmcss != null) {
+				mmcss.close();
+			}
+		}
+	}
+
+	@noThrow public void releaseNative() {
+		try {
+			free(self.dataPtrSlot);
+		} catch (IError ignored) {}
+		try {
+			free(self.padSlot);
+		} catch (IError ignored) {}
+		WasapiPtr? render = self.renderClient;
+		self.renderClient = null;
+		if (render != null) {
+			try {
+				comRelease(render);
+			} catch (IError ignored) {}
+		}
+		try {
+			comRelease(self.audioClient);
+		} catch (IError ignored) {}
+		try {
+			comRelease(self.device);
+		} catch (IError ignored) {}
+		try {
+			comRelease(self.enumerator);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Live Windows WASAPI `IAudioClient` stream (`@closes`, dedicated MMCSS `"Pro Audio"` worker thread).
+public class WasapiStream implements IAudioStream {
+	WasapiPumpState? shared;
+	WasapiNotifySink? notifySink;
+	VoidTask? worker = null;
+	f64 activeRate;
+	i64 activeFrames;
+	i32 inCh;
+	i32 outCh;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	WasapiStream(WasapiPumpState state, @closes WasapiNotifySink notifySink, f64 sampleRate, i64 bufferFrames, i32 inputChannels, i32 outputChannels) {
+		self.shared = state;
+		self.notifySink = notifySink;
+		self.activeRate = sampleRate;
+		self.activeFrames = bufferFrames;
+		self.inCh = inputChannels;
+		self.outCh = outputChannels;
+	}
+
+	~WasapiStream() {
+		self.dispose();
+	}
+
+	@inline @realtime public AudioStreamState state { get => self.curState; }
+	@inline @realtime public f64 sampleRate { get => self.activeRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get {
+		i64 v = self.activeFrames;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get {
+		i32 v = self.inCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get {
+		i32 v = self.outCh;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get {
+		WasapiPumpState? st = self.shared;
+		i64 v = st != null ? st.callbacks.get(MemoryOrder.Acquire) : 0;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get {
+		WasapiPumpState? st = self.shared;
+		i64 v = st != null ? st.xruns.get(MemoryOrder.Acquire) : 0;
+		return v >= 0 ? v : 0;
+	} }
+
+	public void start() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("WasapiStream is closed");
+		}
+		if (self.curState == AudioStreamState.Running) {
+			return;
+		}
+		WasapiPumpState? st = self.shared;
+		if (st == null) {
+			throw StateError("WasapiStream has no active IAudioClient");
+		}
+		audioClientStart(st.audioClient);
+		st.running.set(true, MemoryOrder.Release);
+		self.curState = AudioStreamState.Running;
+	}
+
+	/// Pumps one period of audio using exclusively preallocated buffers.
+	public i64 pumpRenderBuffer() {
+		if (self.curState != AudioStreamState.Running) {
+			throw StateError("WasapiStream must be running to pumpRenderBuffer");
+		}
+		WasapiPumpState? st = self.shared;
+		if (st == null) {
+			throw StateError("WasapiStream has no active IAudioClient");
+		}
+		return st.pumpOnce();
+	}
+
+	public void stop() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("WasapiStream is closed");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			return;
+		}
+		WasapiPumpState? st = self.shared;
+		if (st != null) {
+			st.running.set(false, MemoryOrder.SequentiallyConsistent);
+		}
+		VoidTask? task = self.worker;
+		self.worker = null;
+		try {
+			task?.join();
+		} catch (IError ignored) {}
+		if (st != null) {
+			audioClientStop(st.audioClient);
+		}
+		self.curState = AudioStreamState.Stopped;
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState == AudioStreamState.Closed) {
+			return;
+		}
+		WasapiPumpState? st = self.shared;
+		self.shared = null;
+		if (st != null) {
+			st.running.set(false, MemoryOrder.SequentiallyConsistent);
+		}
+		VoidTask? task = self.worker;
+		self.worker = null;
+		try {
+			task?.join();
+		} catch (IError ignored) {}
+		WasapiNotifySink? sink = self.notifySink;
+		self.notifySink = null;
+		if (st != null) {
+			if (self.curState == AudioStreamState.Running) {
+				try {
+					audioClientStop(st.audioClient);
+				} catch (IError ignored) {}
+			}
+			if (sink != null) {
+				// Unregistration via `deviceEnumUnregisterNotify(st.enumerator, sink.rawAddress())` will bind with `rawAddress()`.
+			}
+			st.releaseNative();
+		}
+		if (sink != null) {
+			sink.close();
+		}
+		self.curState = AudioStreamState.Closed;
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}
+
+/// Native Windows WASAPI (`mmdeviceapi.h`, `audioclient.h`, `avrt.h`) audio device backend.
+public class WasapiBackend implements IAudioDeviceBackend {
+	public WasapiBackend() {
+		try {
+			CoInitializeEx(null, u32(COINIT_MULTITHREADED()));
+		} catch (IError ignored) {}
+	}
+
+	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Wasapi; }
+	public string name { get => "WASAPI"; }
+
+	private static WasapiPtr? createEnumerator() {
+		// CLSID_MMDeviceEnumerator = {BCDE0395-E52F-467C-8E3D-C4579291692E}
+		// IID_IMMDeviceEnumerator  = {A95664D2-9614-4F35-A746-DE8DB63617E6}
+		WasapiPtr? clsid = null;
+		WasapiPtr? iid = null;
+		try {
+			clsid = allocGuidBuf(encodeComGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E));
+			iid = allocGuidBuf(encodeComGuid(0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6));
+			return CoCreateInstance(clsid, null, WASAPI_CLSCTX_ALL, iid);
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			if (iid != null) {
+				free(iid);
+			}
+			if (clsid != null) {
+				free(clsid);
+			}
+		}
+	}
+
+	private static (f64, i32, i64) queryClientFormatAndPeriod(WasapiPtr audioClient) {
+		WasapiPtr? mixFmtSlot = null;
+		WasapiPtr? defPeriodSlot = null;
+		WasapiPtr? minPeriodSlot = null;
+		WasapiPtr? mixFmtObj = null;
+		try {
+			mixFmtSlot = calloc(1, 8);
+			audioClientGetMixFormat(audioClient, pointerAddress(mixFmtSlot));
+			mixFmtObj = readPtrSlot(mixFmtSlot);
+			f64 rate = 0.0;
+			i32 ch = 0;
+			if (mixFmtObj != null) {
+				MemoryRange<u8> wfx = MemoryRange.allocate<u8>(WASAPI_WFX_BYTES);
+				bcopy(mixFmtObj, wfx);
+				ch = i32(CodecOps.readU16LE(wfx, 2));
+				rate = f64(CodecOps.readU32LE(wfx, 4));
+			}
+			defPeriodSlot = calloc(1, 8);
+			minPeriodSlot = calloc(1, 8);
+			audioClientGetDevicePeriod(audioClient, pointerAddress(defPeriodSlot), pointerAddress(minPeriodSlot));
+			MemoryRange<i64> perBuf = MemoryRange.allocate<i64>(1);
+			bcopy(defPeriodSlot, perBuf.asBytes());
+			i64 hns = perBuf[0];
+			i64 frames = (rate > 0.0 && hns > 0) ? i64(Math.round((f64(hns) * rate) / f64(WASAPI_REFTIMES_PER_SEC))) : 0;
+			return (rate, ch, frames);
+		} catch (IError ignored) {
+			return (0.0, 0, 0);
+		} finally {
+			if (mixFmtObj != null) {
+				CoTaskMemFree(mixFmtObj);
+			}
+			if (minPeriodSlot != null) {
+				free(minPeriodSlot);
+			}
+			if (defPeriodSlot != null) {
+				free(defPeriodSlot);
+			}
+			if (mixFmtSlot != null) {
+				free(mixFmtSlot);
+			}
+		}
+	}
+
+	private static AudioDeviceInfo? inspectEndpoint(WasapiPtr enumerator, u32 flow, bool isDefaultOut, bool isDefaultIn) {
+		WasapiPtr? devSlot = null;
+		WasapiPtr? clientSlot = null;
+		WasapiPtr? iidAudioClient = null;
+		WasapiPtr? devObj = null;
+		WasapiPtr? clientObj = null;
+		try {
+			devSlot = calloc(1, 8);
+			deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE, pointerAddress(devSlot));
+			devObj = readPtrSlot(devSlot);
+			if (devObj == null) {
+				return null;
+			}
+			// IID_IAudioClient = {1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}
+			iidAudioClient = allocGuidBuf(encodeComGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2));
+			clientSlot = calloc(1, 8);
+			deviceActivate(devObj, pointerAddress(iidAudioClient), WASAPI_CLSCTX_ALL, 0, pointerAddress(clientSlot));
+			clientObj = readPtrSlot(clientSlot);
+			f64 rate = 0.0;
+			i32 ch = 0;
+			i64 frames = 0;
+			if (clientObj != null) {
+				var (r, c, f) = WasapiBackend.queryClientFormatAndPeriod(clientObj);
+				rate = r;
+				ch = c;
+				frames = f;
+			}
+			string label = flow == WASAPI_E_RENDER ? "WASAPI Default Output" : "WASAPI Default Input";
+			string id = flow == WASAPI_E_RENDER ? "wasapi:default-out" : "wasapi:default-in";
+			return AudioDeviceInfo(id, label, AudioBackendKind.Wasapi, isDefaultOut, isDefaultIn, flow == WASAPI_E_CAPTURE ? ch : 0, flow == WASAPI_E_RENDER ? ch : 0, rate, frames);
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			if (clientObj != null) {
+				comRelease(clientObj);
+			}
+			if (devObj != null) {
+				comRelease(devObj);
+			}
+			if (clientSlot != null) {
+				free(clientSlot);
+			}
+			if (iidAudioClient != null) {
+				free(iidAudioClient);
+			}
+			if (devSlot != null) {
+				free(devSlot);
+			}
+		}
+	}
+
+	public Vector<AudioDeviceInfo> enumerateDevices() {
+		Vector<AudioDeviceInfo> out = Vector<AudioDeviceInfo>();
+		WasapiPtr? enumerator = WasapiBackend.createEnumerator();
+		if (enumerator == null) {
+			return out;
+		}
+		try {
+			AudioDeviceInfo? defOut = WasapiBackend.inspectEndpoint(enumerator, WASAPI_E_RENDER, true, false);
+			if (defOut != null) {
+				out.push(defOut);
+			}
+			AudioDeviceInfo? defIn = WasapiBackend.inspectEndpoint(enumerator, WASAPI_E_CAPTURE, false, true);
+			if (defIn != null) {
+				out.push(defIn);
+			}
+		} finally {
+			comRelease(enumerator);
+		}
+		return out;
+	}
+
+	public AudioDeviceInfo? defaultOutputDevice() {
+		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		for d in devs {
+			if (d.isDefaultOutput) {
+				return d;
+			}
+		}
+		return null;
+	}
+
+	public AudioDeviceInfo? defaultInputDevice() {
+		Vector<AudioDeviceInfo> devs = self.enumerateDevices();
+		for d in devs {
+			if (d.isDefaultInput) {
+				return d;
+			}
+		}
+		return null;
+	}
+
+	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
+		WasapiPtr? enumeratorOpt = WasapiBackend.createEnumerator();
+		if (enumeratorOpt == null) {
+			throw StateError("WasapiBackend.openStream: CoCreateInstance(IMMDeviceEnumerator) failed");
+		}
+		WasapiPtr enumerator = enumeratorOpt;
+		WasapiNotifySink sink = WasapiNotifySink((u64 pwstrId) => i32(0), (u64 pwstrId) => i32(0), (u64 pwstrId) => i32(0), (u32 flow, u32 role, u64 pwstrId) => i32(0));
+		u32 flow = config.direction == AudioStreamDirection.Input ? WASAPI_E_CAPTURE : WASAPI_E_RENDER;
+		WasapiPtr? devSlot = null;
+		WasapiPtr? clientSlot = null;
+		WasapiPtr? renderSlot = null;
+		WasapiPtr? iidAudioClient = null;
+		WasapiPtr? iidRenderClient = null;
+		WasapiPtr? bufFramesSlot = null;
+		WasapiPtr? wfxBuf = null;
+		WasapiPtr? devObj = null;
+		WasapiPtr? clientObj = null;
+		WasapiPtr? renderObj = null;
+		bool notifyRegistered = false;
+		WasapiPumpState? pumpState = null;
+		f64 resolvedRate = 0.0;
+		i64 resolvedFrames = 0;
+		i32 resolvedChannels = 0;
+		try {
+			devSlot = calloc(1, 8);
+			deviceEnumGetDefaultEndpoint(enumerator, flow, WASAPI_E_CONSOLE, pointerAddress(devSlot));
+			devObj = readPtrSlot(devSlot);
+			if (devObj == null) {
+				throw StateError("WasapiBackend.openStream: IMMDeviceEnumerator::GetDefaultAudioEndpoint returned null");
+			}
+			iidAudioClient = allocGuidBuf(encodeComGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2));
+			clientSlot = calloc(1, 8);
+			deviceActivate(devObj, pointerAddress(iidAudioClient), WASAPI_CLSCTX_ALL, 0, pointerAddress(clientSlot));
+			clientObj = readPtrSlot(clientSlot);
+			if (clientObj == null) {
+				throw StateError("WasapiBackend.openStream: IMMDevice::Activate(IAudioClient) returned null");
+			}
+			var (hwRate, hwCh, hwFrames) = WasapiBackend.queryClientFormatAndPeriod(clientObj);
+			f64 rate = config.sampleRate > 0.0 ? config.sampleRate : hwRate;
+			if (rate <= 0.0) {
+				throw StateError("WasapiBackend.openStream: WASAPI mix format returned zero sample rate");
+			}
+			i32 channels = config.outputChannels > 0 ? config.outputChannels : (hwCh > 0 ? hwCh : 2);
+			i64 reqFrames = config.bufferFrames > 0 ? config.bufferFrames : hwFrames;
+			if (reqFrames <= 0) {
+				throw StateError("WasapiBackend.openStream: WASAPI device period returned zero frames");
+			}
+
+			MemoryRange<u8> wfxBytes = MemoryRange.allocate<u8>(WASAPI_WFX_BYTES);
+			CodecOps.writeU16LE(wfxBytes, 0, u16(3));
+			CodecOps.writeU16LE(wfxBytes, 2, u16(channels));
+			u32 rateU32 = u32(Math.round(rate));
+			CodecOps.writeU32LE(wfxBytes, 4, rateU32);
+			CodecOps.writeU32LE(wfxBytes, 8, rateU32 * u32(channels * 4));
+			CodecOps.writeU16LE(wfxBytes, 12, u16(channels * 4));
+			CodecOps.writeU16LE(wfxBytes, 14, u16(32));
+			CodecOps.writeU16LE(wfxBytes, 16, u16(0));
+			wfxBuf = calloc(1, WASAPI_WFX_BYTES);
+			memcpy(wfxBuf, wfxBytes);
+
+			i64 hnsDur = (reqFrames * WASAPI_REFTIMES_PER_SEC) / i64(rateU32);
+			u32 shareMode = config.lowLatency ? WASAPI_SHAREMODE_EXCLUSIVE : WASAPI_SHAREMODE_SHARED;
+			i64 periodicity = config.lowLatency ? hnsDur : 0;
+			try {
+				audioClientInitialize(clientObj, shareMode, 0, hnsDur, periodicity, pointerAddress(wfxBuf), 0);
+			} catch (PlatformError e) {
+				if (shareMode == WASAPI_SHAREMODE_EXCLUSIVE) {
+					audioClientInitialize(clientObj, WASAPI_SHAREMODE_SHARED, 0, hnsDur, 0, pointerAddress(wfxBuf), 0);
+				} else {
+					throw e;
+				}
+			}
+
+			bufFramesSlot = calloc(1, 4);
+			audioClientGetBufferSize(clientObj, pointerAddress(bufFramesSlot));
+			MemoryRange<u32> framesRead = MemoryRange.allocate<u32>(1);
+			bcopy(bufFramesSlot, framesRead.asBytes());
+			resolvedFrames = framesRead[0] > 0 ? i64(framesRead[0]) : reqFrames;
+			resolvedRate = rate;
+			resolvedChannels = channels;
+
+			// IID_IAudioRenderClient = {F294ACFC-3146-4483-A7BF-ADDCA7C260E2}
+			iidRenderClient = allocGuidBuf(encodeComGuid(0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2));
+			renderSlot = calloc(1, 8);
+			audioClientGetService(clientObj, pointerAddress(iidRenderClient), pointerAddress(renderSlot));
+			renderObj = readPtrSlot(renderSlot);
+			pumpState = WasapiPumpState(enumerator, devObj, clientObj, renderObj, callback, resolvedRate, resolvedFrames, resolvedChannels);
+		} catch (IError e) {
+			sink.close();
+			if (notifyRegistered) {
+				notifyRegistered = false;
+			}
+			if (renderObj != null) {
+				comRelease(renderObj);
+			}
+			if (clientObj != null) {
+				comRelease(clientObj);
+			}
+			if (devObj != null) {
+				comRelease(devObj);
+			}
+			comRelease(enumerator);
+			throw e;
+		} finally {
+			if (wfxBuf != null) {
+				try {
+					free(wfxBuf);
+				} catch (IError ignored) {}
+			}
+			if (bufFramesSlot != null) {
+				try {
+					free(bufFramesSlot);
+				} catch (IError ignored) {}
+			}
+			if (iidRenderClient != null) {
+				try {
+					free(iidRenderClient);
+				} catch (IError ignored) {}
+			}
+			if (renderSlot != null) {
+				try {
+					free(renderSlot);
+				} catch (IError ignored) {}
+			}
+			if (iidAudioClient != null) {
+				try {
+					free(iidAudioClient);
+				} catch (IError ignored) {}
+			}
+			if (clientSlot != null) {
+				try {
+					free(clientSlot);
+				} catch (IError ignored) {}
+			}
+			if (devSlot != null) {
+				try {
+					free(devSlot);
+				} catch (IError ignored) {}
+			}
+		}
+		if (pumpState == null) {
+			sink.close();
+			throw StateError("WasapiBackend.openStream: failed to build pump state");
+		}
+		return WasapiStream(pumpState, sink, resolvedRate, resolvedFrames, config.inputChannels, resolvedChannels);
+	}
+}

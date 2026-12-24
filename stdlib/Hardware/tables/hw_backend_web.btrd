@@ -1,0 +1,4 @@
+//! Web hardware backend dispatch shim (`WebHidProvider` + `WebUsbProvider`).
+
+@render("file", body = "//! Generated Web hardware backend dispatch shim. Do not edit.\n\nimport Library.Hardware.Backends.HardwareTypes;\nimport Library.Hardware.Backends.WebHidTransport;\nimport Library.Hardware.Backends.WebUsbTransport;\n\n@inline @realtime HardwareBackendKind platformHardwareBackendKind() {{ return HardwareBackendKind.WebApi; }}\nIHidProvider createPlatformHidProvider() {{ return WebHidProvider(); }}\nIUsbProvider createPlatformUsbProvider() {{ return WebUsbProvider(); }}\n")
+render file;

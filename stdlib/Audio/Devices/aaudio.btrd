@@ -1,0 +1,43 @@
+//! Package-local Android NDK AAudio (`aaudio/AAudio.h`, `-laaudio`) binding convention extending `posix`.
+
+@extends(posix) @reader(c)
+convention aaudio;
+
+@map(foreign = "aaudio_result_t", to = "i32")
+typeMap aa_result;
+
+@map(foreign = "aaudio_direction_t", to = "i32")
+typeMap aa_direction;
+
+@map(foreign = "aaudio_format_t", to = "i32")
+typeMap aa_format;
+
+@map(foreign = "aaudio_sharing_mode_t", to = "i32")
+typeMap aa_sharing_mode;
+
+@map(foreign = "aaudio_performance_mode_t", to = "i32")
+typeMap aa_perf_mode;
+
+@map(foreign = "aaudio_data_callback_result_t", to = "i32")
+typeMap aa_cb_result;
+
+@map(foreign = "aaudio_stream_state_t", to = "i32")
+typeMap aa_stream_state;
+
+@map(pattern = "^(?:AAudioStreamBuilder|AAudioStreamBuilderStruct)\\s*\\*$", name = "AAudioBuilder", ownership = "unique", release = "AAudioStreamBuilder_delete", closes = "false", rawType = "Address<u8>", cType = "struct AAudioStreamBuilderStruct *", unify = "true")
+handle aa_builder;
+
+@map(pattern = "^(?:AAudioStream|AAudioStreamStruct)\\s*\\*$", name = "AAudioStreamHandle", ownership = "unique", release = "AAudioStream_close", closes = "true", rawType = "Address<u8>", cType = "struct AAudioStreamStruct *", unify = "true")
+handle aa_stream;
+
+@map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "AAudioBuf", ownership = "borrowed", rawType = "Address<u8>", cType = "void *", recTag = "*", unify = "true")
+handle aa_raw_buf;
+
+@map(kind = "status", types = "aaudio_result_t", check = "negative", consumes = "true")
+rule aa_status_negative;
+
+@map(kind = "infallible", symbols = "AAudioStream_getSampleRate,AAudioStream_getChannelCount,AAudioStream_getFramesPerBurst,AAudioStream_getXRunCount,AAudioStream_getDeviceId,AAudioStream_getState")
+rule aa_infallible;
+
+@map(kind = "link_flags", prefix = "aaudio/", flags = "-laaudio")
+rule aa_link_lib;

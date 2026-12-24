@@ -1,4 +1,4 @@
-# Declarative schema-driven table and binary codec generation for Library.Audio.
+# Declarative schema-driven tables, binary codecs, and 7-platform native OS Audio I/O bindings for Library.Audio.
 
 [[generate]]
 module = "Library.Audio.Formats"
@@ -14,3 +14,827 @@ template = "tables/midi_messages_emit.btrd"
 module = "Library.Audio.ContainerHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/audio_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.CoreAudioConstants"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/coreaudio_constants.btrd"]
+template = "tables/coreaudio_constants_emit.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.CoreAudioPlatform"
+os = ["macos"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/coreaudio_platform_mac.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.CoreAudioPlatform"
+os = ["ios", "ipados"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/coreaudio_platform_mobile.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.PlatformAudio"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/audio_backend_apple.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.PlatformAudio"
+os = ["linux"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/audio_backend_linux.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.PlatformAudio"
+os = ["windows"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/audio_backend_windows.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.PlatformAudio"
+os = ["android"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/audio_backend_android.btrd"
+
+[[generate]]
+module = "Library.Audio.Devices.PlatformAudio"
+os = ["web"]
+schema = ["tables/audio_backend_marker.btrd"]
+template = "tables/audio_backend_web.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["Devices/CoreAudioBackend.btrc"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["Devices/CoreAudioHalMac.btrc"]
+
+[[platform.modules]]
+os = ["ios", "ipados"]
+modules = ["Devices/CoreAudioMobileApple.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["Devices/AlsaBackend.btrc", "Devices/PipeWireBackend.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["Devices/WasapiBackend.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["Devices/AAudioBackend.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["Devices/WebAudioBackend.btrc"]
+
+# --- Apple CoreAudio / AudioToolbox (`macos`, `ios`, `ipados`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAudioCallback"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio_cb"
+conventions-file = "Devices/coreaudio_cb.btrd"
+sdk-header = [
+	"strings.h",
+	"AudioToolbox/AudioUnitProperties.h",
+]
+symbols = [
+	"bcopy",
+]
+
+[[native.bindings.callbacks]]
+name = "AuRenderCallback"
+c-result = "OSStatus"
+result = "i32"
+closed-value = "0"
+realtime = true
+params = [
+	{ name = "inRefCon", c-type = "void *", role = "context" },
+	{ name = "ioActionFlags", c-type = "uintptr_t", type = "u64" },
+	{ name = "inTimeStamp", c-type = "uintptr_t", type = "u64" },
+	{ name = "inBusNumber", c-type = "UInt32", type = "u32" },
+	{ name = "inNumberFrames", c-type = "UInt32", type = "u32" },
+	{ name = "ioData", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.records]]
+name = "AuRenderCallbackStruct"
+c-type = "AURenderCallbackStruct"
+fields = [
+	{ name = "inputProc", btrc = "setInputProc", kind = "callback", callback = "AuRenderCallback", ctx-field = "inputProcRefCon", fn-c-type = "AURenderCallback" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAudioUnit"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "Devices/coreaudio.btrd"
+sdk-header = [
+	"CoreAudioTypes/CoreAudioBaseTypes.h",
+	"AudioToolbox/AudioComponent.h",
+	"AudioToolbox/AUComponent.h",
+	"AudioToolbox/AudioOutputUnit.h",
+	"AudioToolbox/AudioUnitProperties.h",
+]
+symbols = [
+	"AudioComponentFindNext",
+	"AudioComponentInstanceNew",
+	"AudioComponentInstanceDispose",
+	"AudioUnitInitialize",
+	"AudioUnitUninitialize",
+	"AudioUnitSetProperty",
+	"AudioOutputUnitStart",
+	"AudioOutputUnitStop",
+]
+
+[native.bindings.overrides.AudioComponentInstanceNew.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "AudioComponentDesc"
+c-type = "AudioComponentDescription"
+fields = [
+	{ name = "componentType", btrc = "componentType", type = "u32", c-type = "OSType" },
+	{ name = "componentSubType", btrc = "componentSubType", type = "u32", c-type = "OSType" },
+	{ name = "componentManufacturer", btrc = "componentManufacturer", type = "u32", c-type = "OSType" },
+	{ name = "componentFlags", btrc = "componentFlags", type = "u32", c-type = "UInt32" },
+	{ name = "componentFlagsMask", btrc = "componentFlagsMask", type = "u32", c-type = "UInt32" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawCoreAudioHal"
+os = ["macos"]
+conventions = "coreaudio"
+conventions-file = "Devices/coreaudio.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"CoreAudio/AudioHardware.h",
+	"CoreAudio/AudioHardwareBase.h",
+	"CoreAudio/AudioHardwareDeprecated.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"AudioObjectHasProperty",
+	"AudioObjectGetPropertyDataSize",
+	"AudioObjectGetPropertyData",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides.AudioObjectGetPropertyDataSize.parameters]
+arg3 = "nullable"
+arg4 = "out"
+
+[native.bindings.overrides.AudioObjectGetPropertyData.parameters]
+arg3 = "nullable"
+arg4 = "borrowed"
+arg5 = "borrowed"
+
+[[native.bindings.records]]
+name = "AudioPropertyAddress"
+c-type = "AudioObjectPropertyAddress"
+fields = [
+	{ name = "mSelector", btrc = "selector", type = "u32", c-type = "AudioObjectPropertySelector" },
+	{ name = "mScope", btrc = "scope", type = "u32", c-type = "AudioObjectPropertyScope" },
+	{ name = "mElement", btrc = "element", type = "u32", c-type = "AudioObjectPropertyElement" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAppleMobileAudio"
+os = ["ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "Devices/coreaudio.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"AVFAudio/AVAudioSession.h",
+]
+symbols = [
+	"AVAudioSession.sharedInstance",
+	"AVAudioSession.sampleRate",
+	"AVAudioSession.IOBufferDuration",
+	"AVAudioSession.outputNumberOfChannels",
+	"AVAudioSession.inputNumberOfChannels",
+]
+
+# --- Linux ALSA & PipeWire (`linux`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAlsa"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "Devices/linux_audio.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"alsa/asoundlib.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"snd_card_next",
+	"snd_ctl_open",
+	"snd_ctl_close",
+	"snd_ctl_card_info_malloc",
+	"snd_ctl_card_info_free",
+	"snd_ctl_card_info",
+	"snd_ctl_card_info_get_name",
+	"snd_pcm_open",
+	"snd_pcm_close",
+	"snd_pcm_hw_params_malloc",
+	"snd_pcm_hw_params_free",
+	"snd_pcm_hw_params_any",
+	"snd_pcm_hw_params_set_access",
+	"snd_pcm_hw_params_set_format",
+	"snd_pcm_hw_params_set_channels_near",
+	"snd_pcm_hw_params_set_rate_near",
+	"snd_pcm_hw_params_set_period_size_near",
+	"snd_pcm_hw_params_get_rate",
+	"snd_pcm_hw_params_get_rate_max",
+	"snd_pcm_hw_params_get_period_size",
+	"snd_pcm_hw_params_get_period_size_min",
+	"snd_pcm_hw_params_get_channels",
+	"snd_pcm_hw_params_get_channels_max",
+	"snd_pcm_hw_params",
+	"snd_pcm_prepare",
+	"snd_pcm_start",
+	"snd_pcm_drop",
+	"snd_pcm_recover",
+	"snd_pcm_writei",
+	"snd_pcm_readi",
+	"SND_PCM_STREAM_PLAYBACK",
+	"SND_PCM_STREAM_CAPTURE",
+	"SND_PCM_NONBLOCK",
+	"SND_PCM_ACCESS_RW_INTERLEAVED",
+	"SND_PCM_FORMAT_FLOAT_LE",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides.snd_card_next]
+status = "none"
+[native.bindings.overrides.snd_card_next.parameters]
+arg0 = "borrowed"
+
+[native.bindings.overrides.snd_ctl_open]
+status = "negative"
+[native.bindings.overrides.snd_ctl_open.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.snd_ctl_card_info_malloc]
+status = "negative"
+[native.bindings.overrides.snd_ctl_card_info_malloc.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.snd_ctl_card_info]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_open]
+status = "negative"
+[native.bindings.overrides.snd_pcm_open.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.snd_pcm_hw_params_malloc]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_malloc.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.snd_pcm_hw_params_any]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_hw_params_set_access]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_hw_params_set_format]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_hw_params_set_channels_near]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_set_channels_near.parameters]
+arg2 = "borrowed"
+
+[native.bindings.overrides.snd_pcm_hw_params_set_rate_near]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_set_rate_near.parameters]
+arg2 = "borrowed"
+arg3 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_set_period_size_near]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_set_period_size_near.parameters]
+arg2 = "borrowed"
+arg3 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_rate]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_rate.parameters]
+arg1 = "out"
+arg2 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_rate_max]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_rate_max.parameters]
+arg1 = "out"
+arg2 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_period_size]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_period_size.parameters]
+arg1 = "out"
+arg2 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_period_size_min]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_period_size_min.parameters]
+arg1 = "out"
+arg2 = "nullable"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_channels]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_channels.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.snd_pcm_hw_params_get_channels_max]
+status = "negative"
+[native.bindings.overrides.snd_pcm_hw_params_get_channels_max.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.snd_pcm_hw_params]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_prepare]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_start]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_drop]
+status = "negative"
+
+[native.bindings.overrides.snd_pcm_recover]
+status = "none"
+
+[native.bindings.overrides.snd_pcm_writei]
+status = "none"
+[native.bindings.overrides.snd_pcm_writei.parameters]
+arg1 = "borrowed"
+
+[native.bindings.overrides.snd_pcm_readi]
+status = "none"
+[native.bindings.overrides.snd_pcm_readi.parameters]
+arg1 = "borrowed"
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawPipeWire"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "Devices/linux_audio.btrd"
+sdk-header = [
+	"pipewire/pipewire.h",
+]
+symbols = [
+	"pw_init",
+	"pw_thread_loop_new",
+	"pw_thread_loop_destroy",
+	"pw_thread_loop_start",
+	"pw_thread_loop_stop",
+	"pw_thread_loop_lock",
+	"pw_thread_loop_unlock",
+	"pw_thread_loop_get_loop",
+	"pw_properties_new_string",
+	"pw_stream_new_simple",
+	"pw_stream_destroy",
+	"pw_stream_set_active",
+	"pw_stream_get_time_n",
+	"pw_stream_dequeue_buffer",
+	"pw_stream_queue_buffer",
+	"PW_VERSION_STREAM_EVENTS",
+	"PW_ID_ANY",
+]
+
+[native.bindings.overrides.pw_init.parameters]
+arg0 = "nullable"
+arg1 = "nullable"
+
+[native.bindings.overrides.pw_thread_loop_start]
+status = "negative"
+
+[native.bindings.overrides.pw_stream_new_simple.parameters]
+arg2 = "nullable"
+arg4 = "nullable"
+
+[native.bindings.overrides.pw_stream_set_active]
+status = "negative"
+
+[native.bindings.overrides.pw_stream_get_time_n]
+status = "negative"
+
+[native.bindings.overrides.pw_stream_queue_buffer]
+status = "negative"
+
+[[native.bindings.callbacks]]
+name = "PwProcessCallback"
+c-result = "void"
+result = "void"
+realtime = true
+params = [
+	{ name = "data", c-type = "void *", role = "context" },
+]
+
+[[native.bindings.callbacks]]
+name = "PwInvokeCallback"
+c-result = "int"
+result = "i32"
+closed-value = "0"
+realtime = true
+params = [
+	{ name = "loop", c-type = "uintptr_t", type = "u64" },
+	{ name = "async", c-type = "bool", type = "bool" },
+	{ name = "seq", c-type = "uint32_t", type = "u32" },
+	{ name = "data", c-type = "uintptr_t", type = "u64" },
+	{ name = "size", c-type = "size_t", type = "i64" },
+	{ name = "user_data", c-type = "void *", role = "context" },
+]
+
+[[native.bindings.records]]
+name = "PwStreamEvents"
+c-type = "struct pw_stream_events"
+fields = [
+	{ name = "version", btrc = "version", type = "u32", c-type = "uint32_t" },
+	{ name = "process", btrc = "setProcess", kind = "callback", callback = "PwProcessCallback", fn-c-type = "void (*)(void *)" },
+]
+
+[[native.bindings.records]]
+name = "PwTime"
+c-type = "struct pw_time"
+fields = [
+	{ name = "rate.num", btrc = "rateNum", type = "u32", read-only = true },
+	{ name = "rate.denom", btrc = "rateDenom", type = "u32", read-only = true },
+	{ name = "size", btrc = "size", type = "u64", read-only = true },
+]
+
+# --- Windows WASAPI + MMCSS (`windows`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawWasapiAvrt"
+os = ["windows"]
+conventions = "wasapi_audio"
+conventions-file = "Devices/wasapi_audio.btrd"
+sdk-header = [
+	"windows.h",
+	"avrt.h",
+]
+symbols = [
+	"AvSetMmThreadCharacteristicsW",
+	"AvRevertMmThreadCharacteristics",
+]
+
+[native.bindings.overrides.AvSetMmThreadCharacteristicsW]
+status = "nullWin"
+[native.bindings.overrides.AvSetMmThreadCharacteristicsW.parameters]
+arg0 = "wide_text"
+arg1 = "borrowed"
+
+[[native.bindings.records]]
+name = "AvrtTaskIndex"
+c-type = "DWORD"
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawWasapi"
+os = ["windows"]
+conventions = "wasapi_audio"
+conventions-file = "Devices/wasapi_audio.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"stdio.h",
+	"windows.h",
+	"objbase.h",
+	"mmdeviceapi.h",
+	"audioclient.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"snprintf",
+	"Sleep",
+	"InterlockedCompareExchangePointer",
+	"CoInitializeEx",
+	"CoUninitialize",
+	"CoCreateInstance",
+	"CoTaskMemFree",
+	"COINIT_MULTITHREADED",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullWin"
+
+[native.bindings.overrides.snprintf]
+variadic = ["void *"]
+status = "none"
+
+[native.bindings.overrides.InterlockedCompareExchangePointer.parameters]
+arg0 = "borrowed"
+arg1 = "nullable"
+arg2 = "nullable"
+
+[native.bindings.overrides.CoInitializeEx.parameters]
+arg0 = "nullable"
+
+[native.bindings.overrides.CoCreateInstance.parameters]
+arg1 = "nullable"
+arg4 = "out"
+
+[[native.bindings.com-sinks]]
+name = "WasapiNotifySink"
+iids = ["7991EEC9-7E89-4D85-8390-6C703CEC60C0"]
+methods = [
+	{ name = "onDeviceStateChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onDeviceAdded", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onDeviceRemoved", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onDefaultDeviceChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "flow", c-type = "UINT32", type = "u32" }, { name = "role", c-type = "UINT32", type = "u32" }, { name = "pwstrDefaultDeviceId", c-type = "uintptr_t", type = "u64" }] },
+]
+
+[[native.bindings.com-calls]]
+name = "comRelease"
+handle = "WasapiPtr"
+slot = 2
+c-result = "ULONG"
+result = "u32"
+
+[[native.bindings.com-calls]]
+name = "deviceEnumGetDefaultEndpoint"
+handle = "WasapiPtr"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "dataFlow", c-type = "UINT32", type = "u32" },
+	{ name = "role", c-type = "UINT32", type = "u32" },
+	{ name = "ppEndpoint", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumRegisterNotify"
+handle = "WasapiPtr"
+slot = 6
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "pClient", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceEnumUnregisterNotify"
+handle = "WasapiPtr"
+slot = 7
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "pClient", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "deviceActivate"
+handle = "WasapiPtr"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "iid", c-type = "uintptr_t", type = "u64" },
+	{ name = "dwClsCtx", c-type = "DWORD", type = "u32" },
+	{ name = "pActivationParams", c-type = "uintptr_t", type = "u64" },
+	{ name = "ppInterface", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientInitialize"
+handle = "WasapiPtr"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "shareMode", c-type = "UINT32", type = "u32" },
+	{ name = "streamFlags", c-type = "DWORD", type = "u32" },
+	{ name = "hnsBufferDuration", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "hnsPeriodicity", c-type = "REFERENCE_TIME", type = "i64" },
+	{ name = "pFormat", c-type = "uintptr_t", type = "u64" },
+	{ name = "audioSessionGuid", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetBufferSize"
+handle = "WasapiPtr"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "pNumBufferFrames", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetCurrentPadding"
+handle = "WasapiPtr"
+slot = 6
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "pNumPaddingFrames", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetMixFormat"
+handle = "WasapiPtr"
+slot = 8
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "ppDeviceFormat", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientGetDevicePeriod"
+handle = "WasapiPtr"
+slot = 9
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "phnsDefaultDevicePeriod", c-type = "uintptr_t", type = "u64" },
+	{ name = "phnsMinimumDevicePeriod", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "audioClientStart"
+handle = "WasapiPtr"
+slot = 10
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
+name = "audioClientStop"
+handle = "WasapiPtr"
+slot = 11
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+
+[[native.bindings.com-calls]]
+name = "audioClientGetService"
+handle = "WasapiPtr"
+slot = 14
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "riid", c-type = "uintptr_t", type = "u64" },
+	{ name = "ppv", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "renderClientGetBuffer"
+handle = "WasapiPtr"
+slot = 3
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "numFramesRequested", c-type = "UINT32", type = "u32" },
+	{ name = "ppData", c-type = "uintptr_t", type = "u64" },
+]
+
+[[native.bindings.com-calls]]
+name = "renderClientReleaseBuffer"
+handle = "WasapiPtr"
+slot = 4
+c-result = "HRESULT"
+result = "i32"
+status = "negative"
+params = [
+	{ name = "numFramesWritten", c-type = "UINT32", type = "u32" },
+	{ name = "dwFlags", c-type = "DWORD", type = "u32" },
+]
+
+# --- Android NDK AAudio (`android`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawAAudio"
+os = ["android"]
+conventions = "aaudio"
+conventions-file = "Devices/aaudio.btrd"
+sdk-header = [
+	"aaudio/AAudio.h",
+]
+symbols = [
+	"AAudio_createStreamBuilder",
+	"AAudioStreamBuilder_delete",
+	"AAudioStreamBuilder_setDirection",
+	"AAudioStreamBuilder_setSharingMode",
+	"AAudioStreamBuilder_setSampleRate",
+	"AAudioStreamBuilder_setChannelCount",
+	"AAudioStreamBuilder_setFormat",
+	"AAudioStreamBuilder_setBufferCapacityInFrames",
+	"AAudioStreamBuilder_setPerformanceMode",
+	"AAudioStreamBuilder_openStream",
+	"AAudioStream_close",
+	"AAudioStream_requestStart",
+	"AAudioStream_requestStop",
+	"AAudioStream_getSampleRate",
+	"AAudioStream_getChannelCount",
+	"AAudioStream_getFramesPerBurst",
+	"AAudioStream_getXRunCount",
+	"AAudioStream_getDeviceId",
+	"AAudioStream_write",
+	"AAudioStream_read",
+	"AAUDIO_DIRECTION_OUTPUT",
+	"AAUDIO_DIRECTION_INPUT",
+	"AAUDIO_FORMAT_PCM_FLOAT",
+	"AAUDIO_PERFORMANCE_MODE_LOW_LATENCY",
+	"AAUDIO_PERFORMANCE_MODE_NONE",
+	"AAUDIO_SHARING_MODE_EXCLUSIVE",
+	"AAUDIO_SHARING_MODE_SHARED",
+]
+
+[native.bindings.overrides.AAudio_createStreamBuilder.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.AAudioStreamBuilder_openStream.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.AAudioStream_write]
+status = "none"
+[native.bindings.overrides.AAudioStream_write.parameters]
+arg1 = "borrowed"
+
+[native.bindings.overrides.AAudioStream_read]
+status = "none"
+[native.bindings.overrides.AAudioStream_read.parameters]
+arg1 = "borrowed"
+
+[[native.bindings.callbacks]]
+name = "AAudioDataCallback"
+c-result = "aaudio_data_callback_result_t"
+result = "i32"
+closed-value = "1"
+realtime = true
+params = [
+	{ name = "stream", c-type = "uintptr_t", type = "u64" },
+	{ name = "userData", c-type = "void *", role = "context" },
+	{ name = "audioData", c-type = "uintptr_t", type = "u64" },
+	{ name = "numFrames", c-type = "int32_t", type = "i32" },
+]
+calls = [
+	{ symbol = "AAudioStreamBuilder_setDataCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_dataCallback" },
+]
+
+# --- Web Audio API (`web`) ---
+
+[[native.bindings]]
+module = "Library.Audio.Devices.RawWebAudio"
+os = ["web"]
+conventions = "web"
+idl = ["tables/webaudio.webidl"]
+symbols = [
+	"WebAudioHost.createContext",
+	"WebAudioHost.createWorkletNode",
+	"AudioDestinationNode.maxChannelCount",
+	"MessagePort.postMessage",
+	"AudioWorklet.addModule",
+	"AudioWorkletNode.port",
+	"AudioWorkletNode.connect",
+	"AudioWorkletNode.disconnect",
+	"AudioContext.sampleRate",
+	"AudioContext.baseLatency",
+	"AudioContext.outputLatency",
+	"AudioContext.destination",
+	"AudioContext.audioWorklet",
+	"AudioContext.state",
+	"AudioContext.resume",
+	"AudioContext.suspend",
+	"AudioContext.close",
+]
