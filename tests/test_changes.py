@@ -40,43 +40,6 @@ class Item {
 class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
 """
 
-# Calls `read` with the cycle collector about to start: after 0, 1, 2 ... more releases. What it finds has a
-# destructor that empties the list and gives the holder a shorter one.
-COLLECTOR = """
-import Library.Core.Memory.Runtime;
-class Lost {
-    Lost? me = null;
-    Holder holder;
-    public Lost(Holder holder) { self.holder = holder; }
-    public void lose() { self.me = self; }
-    ~Lost() {
-        Vector<i32> old = self.holder.list;
-        try { old[3] = 9; old.clear(); } catch (IError e) { }
-        self.holder.list = self.holder.less;
-        self.holder.made = 1;
-    }
-}
-void main() {
-    Vector<Plain> old = [];
-    for (i64 i = 0; i < 300; i += 1) { old.push(Plain()); }
-    i64 inside = 0;
-    i64 wrong = 0;
-    for (i64 count = 200; count < 300; count += 1) {
-        Lost(Holder()).lose();
-        Runtime.collectCycles();
-        Holder h = Holder();
-        Lost(h).lose();
-        for (i64 i = 0; i < count; i += 1) { Plain one = old[i]; }
-        if (h.made != 0) { continue; }
-        i32 found = 0;
-        try { found = read(h, old); } catch (IndexError e) { found = 4; }
-        if (h.made != 0) { inside += 1; }
-        if (found != 4) { wrong += 1; }
-    }
-    Console.print(f"wrong {wrong} inside {inside > 0}");
-}
-"""
-
 # A C library that keeps a function value and calls it later.
 HEADER = """#include <stdint.h>
 typedef int32_t (*math_cb_t)(void *ctx, int32_t x);
@@ -115,19 +78,14 @@ class Changes(Case):
         self.caught(f"{before}\ni32 read(Holder h) {{\n    if (h.list.length < 4) {{ return -1; }}\n    {code}\n"
                     "    return h.list[3];\n}\n")
 
-    def collected(self, *codes: str, before: str = "", within: bool = False) -> None:
-        """The same with the collector started at each place where it can. That is where a reference ends or where
-        an object is made, so it isn't inside every statement."""
-        inside = []
-        for code in codes:
-            with self.subTest(code=code):
-                read = (f"{before}\ni32 read(Holder h, Vector<Plain> old) {{\n"
-                        "    if (h.list.length < 4) { return 4; }\n"
-                        f"    {code}\n    return h.list[3];\n}}\n")
-                found = self.whole(HOLDER + read + COLLECTOR)
-                self.assertIn(found, (["wrong 0 inside true"], ["wrong 0 inside false"]))
-                inside.append("true" in found[0])
-        self.assertTrue(any(inside) or not within)
+    def stays(self, *codes: str, before: str = "") -> None:
+        """The list is the old one after each statement: where an object is made, or one ends that has no destructor, no other
+        code runs."""
+        reads = "".join(f"i32 read{n}(Holder h, Vector<Plain> old) {{\n    if (h.list.length < 4) {{ return -1; }}\n"
+                        f"    {code}\n    return h.list[3];\n}}\n" for n, code in enumerate(codes))
+        self.prints(["4 0"] * len(codes), "Vector<Plain> old = [Plain(), Plain()];",
+                    *(f'{{ Holder h = Holder(); i32 found = read{n}(h, old); Console.print(f"{{found}} {{h.made}}"); }}'
+                      for n in range(len(codes))), before=HOLDER + before + reads, corpus="Gallery")
 
     def whole(self, code: str, **files: str) -> list[str]:
         with tempfile.TemporaryDirectory() as folder:
@@ -144,32 +102,30 @@ class Changes(Case):
         return done.stdout.splitlines()
 
 
-class Collector(Changes):
+class Made(Changes):
     def test_where_an_object_is_made(self):
-        self.collected("Plain one = Plain();", "Vector<i64> some = [1, 2];",
-                       "MemoryRange<u8> r = MemoryRange.allocate<u8>(2);",
-                       "make();", before="void make() { Plain one = Plain(); }", within=True)
+        self.stays("Plain one = Plain();", "Vector<i64> some = [1, 2];", "MemoryRange<u8> r = MemoryRange.allocate<u8>(2);",
+                   "make();", before="void make() { Plain one = Plain(); }\n")
 
     def test_where_a_function_value_or_a_cell_is_made(self):
-        self.collected("Function<i64()> f = () => h.made;", "i64 k = 1; Function<void()> f = () => { k += 1; };",
-                       "Function<i32()> f = h.shorten;")
+        self.stays("Function<i64()> f = () => h.made;", "i64 k = 1; Function<void()> f = () => { k += 1; };",
+                   "Function<i32()> f = h.shorten;")
 
     def test_a_function_value_that_keeps_an_object(self):
-        """Before a read, before a write, and in a loop. No call is in the text at any of these places. A write
-        that gets through although the list became shorter is wrong too."""
-        loop, wrote = "for (i64 i = 3; i < {0}.length; i += 1)", "if (h.made != 0) {{ return 0; }}"
+        """Before a read, before a write, and in a loop. A write that gets through although the list became shorter is wrong
+        too."""
+        loop, codes = "for (i64 i = 3; i < {0}.length; i += 1)", []
         for list in ("h.list", "v"):
-            start = "Plain q = old[299]; Vector<i32> v = h.list; if ({0}.length < 4) {{ return 4; }}"
+            start = "Plain q = old[1]; Vector<i32> v = h.list; if ({0}.length < 4) {{ return -1; }}"
             for keeps in ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.me;"):
-                self.collected(*(each.format(list) for each in (
-                    f"{start} {keeps} return {{0}}[3];", f"{start} {keeps} {{0}}[3] = 4; {wrote}",
-                    f"{start} {loop} {{{{ {keeps} return {{0}}[i]; }}}}",
-                    f"{start} {loop} {{{{ {keeps} {{0}}[i] = 4; {wrote} }}}}")))
+                codes += [each.format(list) for each in (
+                    f"{start} {keeps} if (h.made == 0) {{{{ return {{0}}[3]; }}}}", f"{start} {keeps} {{0}}[3] = 4;",
+                    f"{start} {loop} {{{{ {keeps} return {{0}}[i]; }}}}", f"{start} {loop} {{{{ {keeps} {{0}}[i] = 4; }}}}")]
+        self.stays(*codes)
 
     def test_where_a_reference_ends(self):
-        self.collected("if (h.made == 0) { Plain one = old[299]; }", "i64 n = old[299].n;",
-                       "old[299].next = old[298]; old[299].next = null;",
-                       "{ Vector<i32> same = h.less; }", "string s = f\"{old[1].n}\";")
+        self.stays("if (h.made == 0) { Plain one = old[1]; }", "i64 n = old[1].n;",
+                   "old[1].next = old[0]; old[1].next = null;", "{ Vector<i32> same = h.less; }", "string s = f\"{old[1].n}\";")
 
 
 class Destructors(Changes):
@@ -347,10 +303,9 @@ i64 count(IIterable<i32> items) { return items.length; }
         some = "enum Some { One, Two(Holder held) }"
         self.between("switch (Some.Two(h)) { case Some.Two(got): { Function<i32()> f = () => got.shorten(); f(); } "
                      "case Some.One: { return -2; } }", some)
-        self.collected("i32 n = 0; switch (Some.Two(h)) { case Some.Two(got): { "
-                       "Function<void()> f = () => { got = Holder(); }; n = h.list[3]; } "
-                       "case Some.One: { return 4; } }",
-                       before=some)
+        self.stays("i32 n = 0; switch (Some.Two(h)) { case Some.Two(got): { "
+                   "Function<void()> f = () => { got = Holder(); }; n = h.list[3]; } "
+                   "case Some.One: { return -1; } }", before=some + "\n")
 
     def test_a_struct_whose_method_has_the_object(self):
         self.between("Way(h).go();", before="struct Way { Holder h; public void go() { self.h.shorten(); } }")
@@ -429,9 +384,9 @@ i64 other(i64 a = seven(), i64 b = WIDE) { return a + b; }
 """)
 
     def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
-        """Only `named` and those after it name a function that does."""
+        """What they make and end has no destructor, so the list stays."""
         names = "list", "text", "closure", "shared", "named", "calls", "inside", "Maker.value"
-        self.collected(*(f"i64 n = {each}(1);" for each in names), "Twice two = Twice(1);", within=True, before="""
+        self.stays(*(f"i64 n = {each}(1);" for each in names), "Twice two = Twice(1);", before="""
 struct Twice { public i64 n; public Twice(i64 a) { Vector<i64> v = [a, a]; self.n = v[1]; } }
 i64 list(i64 a) { return [a, 1][0]; }
 i64 text(i64 a) { return f"{a}".length; }

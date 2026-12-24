@@ -201,18 +201,18 @@ PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old))
      "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
 ]
 PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
-# `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
+# `cut` empties the list, and so does the destructor of what `leave` made, where `work` or `calm` lets go of it.
 CUT = """
-class Ring {
-    public Ring? me = null;
+class Last {
+    public static Last? one = null;
     public Vector<Leaf> v;
-    public Ring(Vector<Leaf> v) { self.v = v; }
-    public ~Ring() { try { cut(self.v); } catch (IError e) { } }
+    public Last(Vector<Leaf> v) { self.v = v; }
+    public ~Last() { try { cut(self.v); } catch (IError e) { } }
 }
-void leave(Vector<Leaf> v) { Ring ring = Ring(v); ring.me = ring; }
+void leave(Vector<Leaf> v) { Last.one = Last(v); }
 i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
-i64 work() { return Runtime.collectCycles() * 0; }
-@noThrow i64 calm() { return Runtime.collectCycles() * 0; }
+i64 work() { Last.one = null; return 0; }
+@noThrow i64 calm() { Last.one = null; return 0; }
 i64 first(i64 a, i64 b) { return a; }
 Key key(i64 n) { return Key(n); }
 """
