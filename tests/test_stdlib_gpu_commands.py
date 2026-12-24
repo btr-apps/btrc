@@ -33,7 +33,7 @@ class Model {
 
 	/// Binds resources `a` and `b` in submission `serial`, as a backend does.
 	void bind(i64 a, i64 b, i64 serial, bool fails) {
-		Vector<i64> key = [a, 0, b, 0];
+		Vector<u64> key = [u64(a), 0, u64(b), 0];
 		i64 at = self.table.find(key);
 		if (at < 0) {
 			at = self.table.take(self.finished, serial);
@@ -112,7 +112,7 @@ void main() {
 BINDS_SRC = SETS_SRC + """
 void main() {
 	GpuStageBinds binds = GpuStageBinds();
-	Vector<i64> key = Vector<i64>();
+	Vector<u64> key = Vector<u64>();
 	Vector<i64> bindings = [0, 1, GPU_BIND_TEXTURES + 1];
 	binds.bindBuffer(0, 7, 256);
 	binds.bindBuffer(1, 8, 0);

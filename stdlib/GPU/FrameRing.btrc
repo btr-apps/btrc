@@ -3,10 +3,11 @@
 //! A program acquires a frame, draws it, and presents it or gives it back. The ring knows which frames the program
 //! has, tells the resource table when their textures can be used, and times them with a `FrameStream`.
 
+import Library.Core.Collections.Handle;
+import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
 import Library.GPU.FrameStream;
-import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -43,7 +44,7 @@ class FrameRing {
 		self.height = desc.height;
 		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, desc.format, desc.framebufferOnly ? GPU_TEXTURE_USAGE_RENDER_TARGET : usage);
 		for (i32 i = 0; i < desc.bufferCount; i += 1) {
-			GpuTextureId id = resources.addTexture(texture);
+			Handle<GpuTexture> id = resources.addTexture(texture);
 			resources.setAcquired(id, false);
 			self.frames.push(SwapchainFrame(i, id, desc.width, desc.height, desc.format));
 			self.slots.push(null);
