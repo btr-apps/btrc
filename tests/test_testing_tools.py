@@ -113,7 +113,7 @@ public string politely(string name) {
         self.assertIn("no test ran", output)
 
     def test_a_program_that_does_not_end_is_stopped(self):
-        text = "import Library.System.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
+        text = "import Library.Core.Time.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
         package, errors = self.package("Endless", {"Program.btrc": text}), io.StringIO()
         with mock.patch.object(cli, "TEST_SECONDS", 1), redirect_stderr(errors):
             self.assertEqual(cli.main(["test", str(package), "--store", str(self.store)]), 1)
@@ -222,7 +222,7 @@ void main() {
 }
 """), ["false true true not measured", "true false false timed", "false true true timed", "false false false not measured"])
 
-    SUITE = """import Library.System.Clock;
+    SUITE = """import Library.Core.Time.Clock;
 import Library.Testing.QaSuite;
 
 class App {
@@ -305,7 +305,7 @@ void main() {
 """), ["0 100", "1000", "true"])
 
     def test_a_stall_is_as_long_as_the_app_was_stuck(self):
-        self.assertEqual(self.lines("""import Library.System.Clock;
+        self.assertEqual(self.lines("""import Library.Core.Time.Clock;
 import Library.Testing.UiWatchdog;
 
 void main() {
@@ -815,7 +815,7 @@ class Player(Programs):
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
@@ -826,7 +826,7 @@ void main() {
 		session.tree.setEnabled(stop, false);
 		ControlHost host = session.host;
 		bool playing = false;
-		Deadline loaded = Clock.deadlineAfter(Duration.fromMillis(300));
+		Deadline loaded = Deadline.after(Duration.fromMillis(300));
 		host.onClick(play, (Handle<View> clicked) => {
 			playing = !playing;
 			host.tree.setTitle(clicked, playing ? "Pause" : "Play");

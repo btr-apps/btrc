@@ -32,7 +32,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PlatformAudio;
 import Library.Core.WeakRef;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// How long a host waits before it tries again to bring back a stream while no device changed, in nanoseconds. Each time
 /// that fails doubles the pause.

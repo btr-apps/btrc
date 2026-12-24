@@ -1,0 +1,89 @@
+//! TlsBlocks: reading and writing what handshake messages are made of (RFC 8446, 3): big-endian numbers, and blocks with their length in front.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireTable;
+
+/// Reads a handshake message or a part of one. One that ends too early is a `FormatError`, which the peer hears of as `decode_error`.
+class TlsReader extends ByteReader {
+	TlsReader(MemoryRange<u8> bytes) {
+		super(bytes, "truncated TLS handshake message");
+	}
+
+	/// The error for a message that isn't put together as it has to be.
+	static TlsError malformed(string what) {
+		return TlsError(f"malformed TLS handshake message: {what}", TlsAlertDescription.DecodeError);
+	}
+
+	/// The content of a block whose length has `prefix` bytes, 1 to 3, and is at least `least`.
+	MemoryRange<u8> readBlock(i64 prefix, i64 least = 0) {
+		i64 length = 0;
+		for (i64 i = 0; i < prefix; i += 1) {
+			length = (length << 8) | i64(self.readU8());
+		}
+		if (length < least) {
+			throw TlsReader.malformed(f"a block of {length} bytes where at least {least} belong");
+		}
+		return self.readBytes(length);
+	}
+
+	/// The 16-bit numbers of a block with at least one of them.
+	Vector<u16> readNumbers(i64 prefix) {
+		MemoryRange<u8> block = self.readBlock(prefix, 2);
+		if ((block.length & 1) != 0) {
+			throw TlsReader.malformed("half a number at the end of a list");
+		}
+		TlsReader reader = TlsReader(block);
+		Vector<u16> numbers = Vector<u16>(block.length >> 1);
+		while (!reader.isEOF) {
+			numbers.push(reader.readU16BE());
+		}
+		return numbers;
+	}
+
+	/// Refuses anything after the part that was read last.
+	void expectEnd() {
+		if (!self.isEOF) {
+			throw TlsReader.malformed("bytes after its end");
+		}
+	}
+}
+
+/// Writes a handshake message.
+class TlsWriter extends ByteWriter {
+	TlsWriter() {
+		super(512);
+	}
+
+	/// Writes what `content` writes, and in front of it the length of that in `prefix` bytes, 1 to 3.
+	void writeBlock(i64 prefix, Function<void()> content) {
+		i64 start = self.length;
+		for (i64 i = 0; i < prefix; i += 1) {
+			self.writeU8(0);
+		}
+		content();
+		i64 length = self.length - start - prefix;
+		if (length >= 1 << (8 * prefix)) {
+			throw TlsError(f"{length} bytes don't fit a TLS length of {prefix} bytes", TlsAlertDescription.InternalError);
+		}
+		for (i64 i = 0; i < prefix; i += 1) {
+			self[start + i] = u8((length >> (8 * (prefix - 1 - i))) & 0xff);
+		}
+	}
+
+	/// Writes `bytes` with their length in front.
+	void writeBytesBlock(i64 prefix, MemoryRange<u8> bytes) {
+		self.writeBlock(prefix, () => self.writeBytes(bytes));
+	}
+
+	/// Writes a whole message of the type `kind`.
+	void writeMessage(TlsHandshakeType kind, Function<void()> content) {
+		self.writeU8(u8(kind));
+		self.writeBlock(3, content);
+	}
+
+	void writeExtension(TlsExtensionType kind, Function<void()> content) {
+		self.writeU16BE(u16(kind));
+		self.writeBlock(2, content);
+	}
+}

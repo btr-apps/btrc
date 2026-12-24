@@ -284,7 +284,7 @@ class Pools(Programs):
             Clock.sleepMillis(300);
             ProcessSnapshot after = ProcessMetrics.sample();
             Console.print(after.cpuNanos - before.cpuNanos < 20000000);""",
-                    before="import Library.System.Clock;\nimport Library.System.ProcessMetrics;\n")
+                    before="import Library.Core.Time.Clock;\nimport Library.System.ProcessMetrics;\n")
 
     def test_the_thread_sanitizer_finds_nothing(self):
         # The collector has one lock for all objects that can be in a cycle, and threads spin on it. With so many threads

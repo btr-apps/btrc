@@ -27,7 +27,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.Game.Scene;
 import Library.Geometry.{Bounds, Camera3D, Frustum, Rect};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Uniform slot that holds the `SceneCamera` for vertex and pixel shaders. Slot 0 is the entity's own resource.
 public const i32 SCENE_CAMERA_SLOT = 1;

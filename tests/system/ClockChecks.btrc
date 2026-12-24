@@ -1,13 +1,13 @@
 //! The clocks, which audio and frame code reads all the time.
 
 import Library.Core.Time.{Duration, Timer};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import SystemChecks.Checks;
 
 public void checkClocks(Checks check) {
-	Stopwatch watch = Clock.stopwatch();
-	Deadline deadline = Clock.deadlineAfter(Duration.fromSeconds(60));
-	BudgetTimer budget = Clock.budgetTimer(Duration.fromSeconds(60));
+	Stopwatch watch = Stopwatch.startNew();
+	Deadline deadline = Deadline.after(Duration.fromSeconds(60));
+	BudgetTimer budget = BudgetTimer(Duration.fromSeconds(60));
 	i64 last = Clock.monotonicNanos();
 	bool inOrder = true;
 	i64 sum = 0;

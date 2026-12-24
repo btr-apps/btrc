@@ -70,8 +70,9 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     return vals, pos, deps, batches, None
 
 
-def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False):
-    """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
+def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = False, said: list | None = None):
+    """Builds `pkg` as the command line's options say, and prints what is wrong with it, unless that is what it `said`
+    the last time."""
     if vals["--as"]:
         base = {"language": str(Path(vals["--language"]).resolve()), "identity": "library"}
         target = jobs.target_of({**base, "target": vals["--target"]}, lazy=True)
@@ -80,7 +81,7 @@ def built(pkg: str | Path, vals: dict, profile: str = "", check_only: bool = Fal
             raise BuildError("E0004", f"--as takes {kinds} for {target.name}, not '{vals['--as']}'")
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                 vals["--target"], vals["--as"] or profile or vals["--profile"], check_only=check_only)
-    for d in res.diagnostics:
+    for d in res.diagnostics if res.diagnostics != said else ():
         print(d, file=sys.stderr)
     return res
 
@@ -184,17 +185,13 @@ def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
 
 
 def cmd_watch(pkg: str, vals: dict) -> int:
-    root = Path(pkg).resolve()
-    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "watch"})
-    suffix = f".{loaded.name}"
-    last: dict[str, tuple[int, int]] | None = None
-    cycles, limit = 0, vals["--max-cycles"]
+    """Builds again and again. That takes a few milliseconds while no file that the last build read has changed."""
+    cycles, limit, said = 0, vals["--max-cycles"], None
     while True:
-        snap = live.snapshot_sources(root, suffix)
-        if snap != last:
-            last = snap
-            res = built(root, vals)
-            if not res.diagnostics and "--run" in vals["_flags"] and res.executable:
+        res = built(pkg, vals, said=said)
+        if not cycles or res.diagnostics != said or any(step.ran for step in res.steps):
+            said = res.diagnostics
+            if not said and "--run" in vals["_flags"] and res.executable:
                 subprocess.run([res.executable], timeout=60)
         cycles += 1
         if limit and cycles >= limit:
