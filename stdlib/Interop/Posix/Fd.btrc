@@ -18,9 +18,7 @@ public class FileDescriptor {
 
 	@noThrow private void closeInternal() {
 		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
-			try {
-				close(self.fd);
-			} catch (IError e) {}
+			close(self.fd);
 		}
 	}
 
@@ -49,11 +47,19 @@ public class FileDescriptor {
 		return write(self.raw(), data);
 	}
 
-	/// Writes every byte in `data`, looping on short writes.
+	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
 	public void writeAll(MemoryRange<u8> data) {
 		i64 offset = 0;
 		while (offset < data.length) {
-			i64 wrote = write(self.raw(), data.slice(offset, data.length - offset));
+			i64 wrote = 0;
+			try {
+				wrote = write(self.raw(), data.slice(offset, data.length - offset));
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				throw e;
+			}
 			if (wrote <= 0) {
 				throw PlatformError("writeAll", 0);
 			}

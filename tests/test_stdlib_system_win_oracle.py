@@ -1,6 +1,6 @@
 """Real MinGW-w64 header verification and live host unit tests for Windows formatting/path logic.
 
-Verifies that ALL 6 Windows binding modules (`Interop.Windows.Raw`, `Library.System.RawWinFs`,
+Verifies that ALL 7 Windows binding modules (`Interop.Windows.Raw`, `Library.System.RawWinFs`, `Library.System.RawWinMapping`,
 `RawWinProc`, `RawWinAttr`, `RawWinFind`, `RawWinPseudo`) bind with zero diagnostics and compile
 under strict ISO C11 (`clang --target=x86_64-pc-windows-gnu -std=c11 -pedantic-errors -fsyntax-only`)
 against REAL MinGW-w64 headers, AND executes live host unit tests for `WinProcessFormat` and
@@ -152,11 +152,12 @@ void main() {
                 self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
                 self.assertTrue(r_app.outputs)
 
-                # Confirm all 6 Windows binding modules were emitted against real MinGW-w64 headers.
+                # Confirm all 7 Windows binding modules were emitted against real MinGW-w64 headers.
                 emitted_names = {Path(p).name for p in r_app.outputs}
                 for mod in (
                     "Interop.Windows.Raw.c",
                     "Library.System.RawWinFs.c",
+                    "Library.System.RawWinMapping.c",
                     "Library.System.RawWinProc.c",
                     "Library.System.RawWinAttr.c",
                     "Library.System.RawWinFind.c",

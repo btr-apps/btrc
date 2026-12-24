@@ -1,6 +1,7 @@
 //! WebAssembly filesystem provider honestly reporting unsupported synchronous host filesystem calls.
 
 import Library.System.Error;
+import Library.System.File;
 
 /// Placeholder `@closes` handle on WebAssembly where synchronous OS file handles are unavailable.
 class WebFileHandle {
@@ -28,10 +29,6 @@ class WebFileHandle {
 		throw SystemError(SystemErrorKind.Unsupported, 0, "File.create", path, "host filesystem is not supported on WebAssembly");
 	}
 
-	static WebFileHandle createExclusive(string path, u32 mode) {
-		throw SystemError(SystemErrorKind.Unsupported, 0, "File.createExclusive", path, "host filesystem is not supported on WebAssembly");
-	}
-
 	@inline @realtime bool isClosed { get => self.closedFlag; }
 
 	i64 read(MemoryRange<u8> buffer) {
@@ -54,8 +51,12 @@ class WebFileHandle {
 		throw SystemError(SystemErrorKind.Unsupported, 0, "File.truncate", "", "host filesystem is not supported on WebAssembly");
 	}
 
-	(i64, bool, bool, bool, u32, i64, u32) fileInfoTuple() {
+	FileInfo fileInfo() {
 		throw SystemError(SystemErrorKind.Unsupported, 0, "File.fileInfo", "", "host filesystem is not supported on WebAssembly");
+	}
+
+	FileId fileId() {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "File.fileId", "", "host filesystem is not supported on WebAssembly");
 	}
 
 	@closes @noThrow void close() {
@@ -67,11 +68,11 @@ bool webFileExists(string path) {
 	return false;
 }
 
-(i64, bool, bool, bool, u32, i64, u32) webFileInfo(string path) {
+FileInfo webFileInfo(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "File.info", path, "host filesystem is not supported on WebAssembly");
 }
 
-(i64, bool, bool, bool, u32, i64, u32) webFileLinkInfo(string path) {
+FileInfo webFileLinkInfo(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "File.linkInfo", path, "host filesystem is not supported on WebAssembly");
 }
 
@@ -95,7 +96,10 @@ string webFileReadLink(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "File.readLink", path, "host filesystem is not supported on WebAssembly");
 }
 
-/// Fills the process-ID part of a temporary file name; creating that file then throws `Unsupported`.
-@inline @realtime i32 webFileCurrentPid() {
-	return 0;
+FileId webFileId(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "File.id", path, "host filesystem is not supported on WebAssembly");
+}
+
+void webReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "File.replace", path, "host filesystem is not supported on WebAssembly");
 }

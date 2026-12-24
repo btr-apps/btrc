@@ -235,12 +235,14 @@ void main() {{
 	bool secretModeOk = (secretInfo.mode & 0o777) == 0o600 && secretInfo.uid == Process.uid() && File.readText("{secret_path}") == "PrivateKey = secret\\n";
 	Console.print(secretModeOk);
 
-	// 2. atomicWrite default (mode = null) honors process umask rather than forcing 0o644
+	// 2. Without a mode, atomicWrite keeps the mode of the file it replaces, and a new file follows the umask
 	File.writeText("{secret_path}.ref", "ref");
 	FileInfo refInfo = File.info("{secret_path}.ref");
-	File.atomicWriteText("{secret_path}", "PublicConfig = ok\\n");
-	FileInfo pubInfo = File.info("{secret_path}");
-	Console.print((pubInfo.mode & 0o777) == (refInfo.mode & 0o777) && File.readText("{secret_path}") == "PublicConfig = ok\\n");
+	File.atomicWriteText("{secret_path}", "PrivateKey = other\\n");
+	File.atomicWriteText("{secret_path}.new", "PublicConfig = ok\\n");
+	FileInfo pubInfo = File.info("{secret_path}.new");
+	Console.print((pubInfo.mode & 0o777) == (refInfo.mode & 0o777) && File.readText("{secret_path}.new") == "PublicConfig = ok\\n"
+		&& (File.info("{secret_path}").mode & 0o777) == 0o600 && File.readText("{secret_path}") == "PrivateKey = other\\n");
 
 	// 3. openReadWrite opens non-truncating O_RDWR for in-place overwrite/wipe
 	File.writeText("{rw_path}", "0123456789ABCDEF");

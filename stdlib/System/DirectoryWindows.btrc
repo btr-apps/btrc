@@ -4,6 +4,7 @@ import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
 import Library.System.FileWindows;
+import Library.System.Path;
 import Library.System.RawWinFind;
 import Library.System.RawWinFs;
 import Library.System.WinProcessFormat;
@@ -11,8 +12,29 @@ import Library.System.WinProcessFormat;
 const i64 WIN_CWD_INITIAL_CAP = 512;
 const i64 WIN_CWD_MAX_CAP = 32768;
 
-/// Lists entry names inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
+/// A name in a folder. A link to a folder counts as a folder here.
+struct WinEntry {
+	string name;
+	bool isFolder;
+
+	WinEntry(string name, bool isFolder) {
+		self.name = name;
+		self.isFolder = isFolder;
+	}
+}
+
+/// The names inside `path`.
 Vector<string> winListDirectory(string path) {
+	Vector<WinEntry> entries = winListEntries(path);
+	Vector<string> names = Vector<string>(entries.length);
+	for entry in entries {
+		names.push(entry.name);
+	}
+	return names;
+}
+
+/// Lists what is inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
+Vector<WinEntry> winListEntries(string path) {
 	if (path.isEmpty || stringContainsNul(path)) {
 		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.list", path, "directory path must be non-empty and must not contain NUL bytes");
 	}
@@ -23,11 +45,11 @@ Vector<string> winListDirectory(string path) {
 	try {
 		WinFindHandle h = FindFirstFileW(utf8ToWideNullTerminated(pattern), data);
 		try {
-			Vector<string> names = Vector<string>();
+			Vector<WinEntry> entries = [];
 			while (true) {
 				string entryName = wideToUtf8(data.fileName());
 				if (!entryName.isEmpty && entryName != "." && entryName != "..") {
-					names.push(entryName);
+					entries.push(WinEntry(entryName, (data.fileAttributes() & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0));
 				}
 				try {
 					FindNextFileW(h, data);
@@ -38,7 +60,7 @@ Vector<string> winListDirectory(string path) {
 					throw SystemError.fromPlatformError(e, path);
 				}
 			}
-			return names;
+			return entries;
 		} finally {
 			h.close();
 		}
@@ -46,9 +68,8 @@ Vector<string> winListDirectory(string path) {
 		if (e.code == i32(ERROR_FILE_NOT_FOUND())) {
 			// Empty root volumes (e.g. `D:\`) have no `.` or `..` entries, so `FindFirstFileW` reports `ERROR_FILE_NOT_FOUND`.
 			try {
-				var (_, _, isDir, _, _, _, _) = winFileInfo(path);
-				if (isDir) {
-					return Vector<string>();
+				if (winFileInfo(path).isDirectory) {
+					return [];
 				}
 			} catch (IError ignored) {}
 		}
@@ -105,6 +126,17 @@ void winSetCurrentDirectory(string path) {
 	}
 	try {
 		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// The bytes this user can still write to the volume of `path`, by `GetDiskFreeSpaceExW`, which takes folders only.
+i64 winFreeBytes(string path) {
+	string folder = winFileInfo(path).isDirectory ? path : Path.parent(path);
+	try {
+		var (free, _, _) = GetDiskFreeSpaceExW(utf8ToWideNullTerminated(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
+		return i64(free.quadPart);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}

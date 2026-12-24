@@ -41,6 +41,10 @@ symbols = [
 [native.bindings.overrides.open]
 variadic = ["mode_t"]
 
+# Nothing can be done about an error here: the descriptor is gone either way. `fsync` before it reports what matters.
+[native.bindings.overrides.close]
+status = "none"
+
 [native.bindings.overrides.getenv]
 result = "text"
 status = "none"

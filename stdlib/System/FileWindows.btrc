@@ -3,6 +3,7 @@
 import Interop.Windows.WideString;
 import Interop.Windows.Win32;
 import Library.System.Error;
+import Library.System.File;
 import Library.System.Path;
 import Library.System.RawWinAttr;
 import Library.System.RawWinFs;
@@ -13,6 +14,8 @@ const u64 WIN_FILE_100NS_PER_SEC = 10000000;
 const i64 WIN_FILE_IO_MAX_CHUNK = 0x7FFFFFFF;
 const i64 WIN_FINAL_PATH_INITIAL_CAP = 512;
 const i64 WIN_FINAL_PATH_MAX_CAP = 32768;
+/// The bit of a reparse tag that says that the file stands for another one, as links and junctions do.
+const u32 WIN_TAG_NAMES_ANOTHER_FILE = 0x20000000;
 const i32 SEEK_ORIGIN_START = 0;
 const i32 SEEK_ORIGIN_CURRENT = 1;
 const i32 SEEK_ORIGIN_END = 2;
@@ -23,12 +26,10 @@ const i32 SEEK_ORIGIN_END = 2;
 	}
 }
 
-@inline i64 winFiletimeToUnixSec(u32 low, u32 high) {
+/// The 100 ns steps from 1970 to a `FILETIME`, or 0 for a time before that.
+@inline u64 winTicksSince1970(u32 low, u32 high) {
 	u64 ticks = (u64(high) << 32) | u64(low);
-	if (ticks <= WIN_FILE_EPOCH_DIFF_100NS) {
-		return 0;
-	}
-	return i64((ticks - WIN_FILE_EPOCH_DIFF_100NS) / WIN_FILE_100NS_PER_SEC);
+	return ticks <= WIN_FILE_EPOCH_DIFF_100NS ? 0 : ticks - WIN_FILE_EPOCH_DIFF_100NS;
 }
 
 @inline bool winPathHasExecExtension(string path) {
@@ -36,8 +37,7 @@ const i32 SEEK_ORIGIN_END = 2;
 	return lower.endsWith(".exe") || lower.endsWith(".com") || lower.endsWith(".bat") || lower.endsWith(".cmd");
 }
 
-@inline (i64, bool, bool, bool, u32, i64, u32) winInfoTupleFromAttrs(u32 attrs, u32 sizeLow, u32 sizeHigh, u32 writeLow, u32 writeHigh, string path) {
-	bool isLink = (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0;
+FileInfo winInfoFromAttrs(u32 attrs, bool isLink, u32 sizeLow, u32 sizeHigh, u32 writeLow, u32 writeHigh, string path) {
 	bool rawDir = (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0;
 	bool isDir = rawDir && !isLink;
 	bool isFile = !rawDir && !isLink;
@@ -53,8 +53,8 @@ const i32 SEEK_ORIGIN_END = 2;
 		mode = readOnly ? 0o100444 : 0o100644;
 	}
 	i64 size = (i64(sizeHigh) << 32) | i64(sizeLow);
-	i64 mtime = winFiletimeToUnixSec(writeLow, writeHigh);
-	return (size, isFile, isDir, isLink, mode, mtime, 0);
+	u64 ticks = winTicksSince1970(writeLow, writeHigh);
+	return FileInfo(size, isFile, isDir, isLink, mode, i64(ticks / WIN_FILE_100NS_PER_SEC), 0, u32(ticks % WIN_FILE_100NS_PER_SEC) * 100);
 }
 
 @inline u32 winDefaultShareMode() {
@@ -64,7 +64,7 @@ const i32 SEEK_ORIGIN_END = 2;
 /// Owned, deterministically closed Win32 file handle (`@closes`).
 class WinFileHandle {
 	private WinHandle? inner;
-	private string filePath;
+	string filePath;
 	private bool closedFlag = false;
 
 	WinFileHandle(@closes WinHandle handle, string path) {
@@ -106,8 +106,9 @@ class WinFileHandle {
 		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_ALWAYS()));
 	}
 
-	static WinFileHandle createExclusive(string path, u32 mode) {
-		return WinFileHandle.openWin(path, u32(GENERIC_READ() | GENERIC_WRITE()), u32(CREATE_NEW()));
+	/// Creates a file that wasn't there before, for this handle alone until it's closed.
+	static WinFileHandle createNew(string path) {
+		return WinFileHandle(CreateFileW(utf8ToWideNullTerminated(path), u32(GENERIC_WRITE()), 0, null, u32(CREATE_NEW()), u32(FILE_ATTRIBUTE_NORMAL()), null), path);
 	}
 
 	@inline @realtime bool isClosed { get => self.closedFlag; }
@@ -221,10 +222,10 @@ class WinFileHandle {
 		}
 	}
 
-	(i64, bool, bool, bool, u32, i64, u32) fileInfoTuple() {
+	private WinByHandleFileInfo byHandle() {
 		WinHandle? h = self.inner;
 		if (self.closedFlag || h == null) {
-			throw StateError("cannot fileInfo on closed File");
+			throw StateError("cannot ask about a closed File");
 		}
 		WinByHandleFileInfo info = WinByHandleFileInfo();
 		try {
@@ -232,8 +233,15 @@ class WinFileHandle {
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
-		u32 targetAttrs = info.fileAttributes() & ~u32(FILE_ATTRIBUTE_REPARSE_POINT());
-		return winInfoTupleFromAttrs(targetAttrs, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), self.filePath);
+		return info;
+	}
+
+	FileInfo fileInfo() {
+		return winInfoByHandle(self.byHandle(), self.filePath);
+	}
+
+	FileId fileId() {
+		return winIdByHandle(self.byHandle());
 	}
 
 	@noThrow private void closeInternal() {
@@ -264,52 +272,106 @@ bool winFileExists(string path) {
 	}
 }
 
-/// Returns file metadata for `path`, following symlinks and junctions (`stat` semantics).
-(i64, bool, bool, bool, u32, i64, u32) winFileInfo(string path) {
-	winRequireValidPath(path, "File.info");
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
-	WinFileAttrData attr = WinFileAttrData();
+/// The metadata of an open file. The handle followed every link, so this isn't one.
+FileInfo winInfoByHandle(WinByHandleFileInfo info, string path) {
+	return winInfoFromAttrs(info.fileAttributes(), false, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), path);
+}
+
+FileId winIdByHandle(WinByHandleFileInfo info) {
+	return FileId(u64(info.volume()), (u64(info.indexHigh()) << 32) | u64(info.indexLow()));
+}
+
+/// Opens a file or folder to ask about it. Without `followLink` that is the link itself.
+WinHandle winOpenToAsk(string path, bool followLink) {
+	u32 flags = u32(FILE_FLAG_BACKUP_SEMANTICS()) | (followLink ? 0 : u32(FILE_FLAG_OPEN_REPARSE_POINT()));
+	return CreateFileW(utf8ToWideNullTerminated(path), u32(FILE_READ_ATTRIBUTES()), winDefaultShareMode(), null, u32(OPEN_EXISTING()), flags, null);
+}
+
+WinByHandleFileInfo winAskFollowing(string path) {
+	WinByHandleFileInfo info = WinByHandleFileInfo();
 	try {
-		GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
-		u32 attrs = attr.fileAttributes();
-		if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) == 0) {
-			return winInfoTupleFromAttrs(attrs, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
-		}
-		// Follow reparse points via `CreateFileW` without `FILE_FLAG_OPEN_REPARSE_POINT` (fails with `NotFound` on dangling links).
-		WinHandle h = CreateFileW(wide, 0, winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+		WinHandle h = winOpenToAsk(path, true);
 		try {
-			WinByHandleFileInfo info = WinByHandleFileInfo();
 			GetFileInformationByHandle(h, info);
-			u32 targetAttrs = info.fileAttributes() & ~u32(FILE_ATTRIBUTE_REPARSE_POINT());
-			return winInfoTupleFromAttrs(targetAttrs, info.sizeLow(), info.sizeHigh(), info.writeLow(), info.writeHigh(), path);
 		} finally {
 			h.close();
 		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
+	return info;
 }
 
-/// Returns link metadata for `path` via `GetFileAttributesExW` without following reparse points (`lstat` semantics).
-(i64, bool, bool, bool, u32, i64, u32) winFileLinkInfo(string path) {
-	winRequireValidPath(path, "File.linkInfo");
+/// The attributes of an open file or folder, and whether it is a symbolic link or a junction. Other reparse points, such as
+/// a file that is still in the cloud, are files and folders like any other.
+(u32, bool) winKindByHandle(WinHandle h) {
+	WinTagInfo info = WinTagInfo();
+	GetFileInformationByHandleEx(h, i32(FileAttributeTagInfo()), info.asView(), u32(WinTagInfo.byteSize()));
+	u32 attrs = info.attributes();
+	return (attrs, (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 && (info.reparseTag() & WIN_TAG_NAMES_ANOTHER_FILE) != 0);
+}
+
+/// Returns file metadata for `path`, following symlinks and junctions (`stat` semantics).
+FileInfo winFileInfo(string path) {
+	winRequireValidPath(path, "File.info");
 	WinFileAttrData attr = WinFileAttrData();
 	try {
 		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-	return winInfoTupleFromAttrs(attr.fileAttributes(), attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
+	u32 attrs = attr.fileAttributes();
+	if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
+		return winInfoByHandle(winAskFollowing(path), path);
+	}
+	return winInfoFromAttrs(attrs, false, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
 
-/// Deletes a file at `path` via `DeleteFileW`.
-void winFileRemove(string path) {
-	winRequireValidPath(path, "File.remove");
+FileId winFileId(string path) {
+	winRequireValidPath(path, "File.id");
+	return winIdByHandle(winAskFollowing(path));
+}
+
+/// Returns metadata for `path` without following a link at its end (`lstat` semantics).
+FileInfo winFileLinkInfo(string path) {
+	winRequireValidPath(path, "File.linkInfo");
+	WinFileAttrData attr = WinFileAttrData();
+	bool isLink = false;
 	try {
-		removeFile(path);
+		GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
+		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
+			WinHandle h = winOpenToAsk(path, false);
+			try {
+				var (_, link) = winKindByHandle(h);
+				isLink = link;
+			} finally {
+				h.close();
+			}
+		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
+	return winInfoFromAttrs(attr.fileAttributes(), isLink, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
+}
+
+/// Deletes the file or link at `path`. A link to a folder counts as a folder here, and removing that leaves what it links to.
+void winFileRemove(string path) {
+	winRequireValidPath(path, "File.remove");
+	try {
+		if (winFileLinkInfo(path).isSymlink && (winAttributes(path) & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
+			removeDirectory(path);
+		} else {
+			removeFile(path);
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+u32 winAttributes(string path) {
+	WinFileAttrData attr = WinFileAttrData();
+	GetFileAttributesExW(utf8ToWideNullTerminated(path), i32(GetFileExInfoStandard()), attr);
+	return attr.fileAttributes();
 }
 
 /// Atomically renames or replaces `from` -> `to` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
@@ -326,11 +388,9 @@ void winFileRename(string from, string to) {
 /// Updates Windows read-only attribute from POSIX-style write bits `(mode & 0o222)`.
 void winFileSetPermissions(string path, u32 mode) {
 	winRequireValidPath(path, "File.setPermissions");
-	WinFileAttrData attr = WinFileAttrData();
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
 	try {
-		GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
-		u32 cur = attr.fileAttributes();
+		u32 cur = winAttributes(path);
 		u32 next = (mode & 0o222) == 0 ? (cur | u32(FILE_ATTRIBUTE_READONLY())) : (cur & ~u32(FILE_ATTRIBUTE_READONLY()));
 		if (next == 0) {
 			next = u32(FILE_ATTRIBUTE_NORMAL());
@@ -354,8 +414,7 @@ void winFileSymlink(string target, string linkPath) {
 		}
 	}
 	try {
-		var (_, _, isDir, _, _, _, _) = winFileInfo(probeTarget);
-		if (isDir) {
+		if (winFileInfo(probeTarget).isDirectory) {
 			flags |= u32(SYMBOLIC_LINK_FLAG_DIRECTORY());
 		}
 	} catch (SystemError ignored) {}
@@ -367,50 +426,41 @@ void winFileSymlink(string target, string linkPath) {
 	}
 }
 
+/// The path of an open file or folder with every link resolved, as `\\?\C:\...`.
+string winFinalPath(WinHandle h, string path) {
+	i64 cap = WIN_FINAL_PATH_INITIAL_CAP;
+	while (cap <= WIN_FINAL_PATH_MAX_CAP) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
+		if (written == 0) {
+			throw SystemError.fromWin32("GetFinalPathNameByHandleW", i32(GetLastError()), path);
+		}
+		if (i64(written) < cap) {
+			return wideToUtf8(buf.slice(0, i64(written)));
+		}
+		cap = Math.max(i64(written) + 1, cap * 2);
+	}
+	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+}
+
 /// Resolves the final target path of a Windows symlink or junction using `GetFinalPathNameByHandleW`.
 string winFileReadLink(string path) {
 	winRequireValidPath(path, "File.readLink");
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	if (!winFileLinkInfo(path).isSymlink) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
+	}
 	try {
-		WinFileAttrData attr = WinFileAttrData();
-		GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
-		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_REPARSE_POINT())) == 0) {
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
-		}
-		// `FILE_FLAG_BACKUP_SEMANTICS` allows opening directory symlinks/junctions while omitting
-		// `FILE_FLAG_OPEN_REPARSE_POINT` so `CreateFileW` traverses the link to its target.
-		WinHandle h = CreateFileW(wide, 0, winDefaultShareMode(), null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
+		WinHandle h = winOpenToAsk(path, true);
 		try {
-			i64 cap = WIN_FINAL_PATH_INITIAL_CAP;
-			while (cap <= WIN_FINAL_PATH_MAX_CAP) {
-				MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
-				u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
-				if (written == 0) {
-					throw SystemError.fromWin32("GetFinalPathNameByHandleW", i32(GetLastError()), path);
-				}
-				if (i64(written) < cap) {
-					string resolved = wideToUtf8(buf.slice(0, i64(written)));
-					if (resolved.startsWith("\\\\?\\UNC\\")) {
-						return f"\\\\{resolved.slice(8, resolved.length)}";
-					}
-					if (resolved.startsWith("\\\\?\\")) {
-						return resolved.slice(4, resolved.length);
-					}
-					return resolved;
-				}
-				i64 nextCap = i64(written) + 1;
-				cap = nextCap > cap ? nextCap : cap * 2;
+			string resolved = winFinalPath(h, path);
+			if (resolved.startsWith("\\\\?\\UNC\\")) {
+				return f"\\\\{resolved.slice(8, resolved.length)}";
 			}
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+			return resolved.startsWith("\\\\?\\") ? resolved.slice(4, resolved.length) : resolved;
 		} finally {
 			h.close();
 		}
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
-}
-
-/// Returns the current Win32 process ID as `i32`.
-i32 winFileCurrentPid() {
-	return i32(processId());
 }

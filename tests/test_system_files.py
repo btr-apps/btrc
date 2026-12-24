@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from btrc import build
@@ -38,6 +39,21 @@ void run(string command, string a, string b) {
 		File.atomicWriteText(a, b);
 	} else if (command == "atomicWrite600") {
 		File.atomicWriteText(a, b, 0o600);
+	} else if (command == "info") {
+		FileInfo info = File.info(a);
+		FileId id = File.id(a);
+		Console.print(f"{info.size} {info.modifiedSec} {info.modifiedNsec} {id.volume} {id.file}");
+	} else if (command == "sameFile") {
+		File open = File.openRead(a);
+		try {
+			Console.print(open.fileId() == File.id(b));
+		} finally {
+			open.close();
+		}
+	} else if (command == "freeBytes") {
+		Console.print(Directory.freeBytes(a));
+	} else if (command == "tempDir") {
+		Console.print(Directory.tempDir());
 	} else if (command == "join") {
 		Console.print(Path.join(a, b));
 	} else if (command == "names") {
@@ -52,6 +68,8 @@ string kindName(SystemErrorKind kind) {
 	switch (kind) {
 		case SystemErrorKind.NotFound:
 			return "NotFound";
+		case SystemErrorKind.PermissionDenied:
+			return "PermissionDenied";
 		case SystemErrorKind.IsDirectory:
 			return "IsDirectory";
 		case SystemErrorKind.InvalidPath:
@@ -155,7 +173,6 @@ class TestSystemFiles(unittest.TestCase):
         self.assertFalse((self.dir / "d").exists())
         self.assertEqual(keep.read_text(), "outside")
 
-    @unittest.expectedFailure  # with a `/` at the end, the link's folder is emptied
     def test_remove_all_of_a_link_removes_the_link(self):
         keep = self.write("keep/file", "outside")
         for given in ("link", "link/"):
@@ -164,15 +181,12 @@ class TestSystemFiles(unittest.TestCase):
             self.assertFalse((self.dir / "link").is_symlink(), given)
             self.assertEqual(keep.read_text(), "outside", given)
 
-    @unittest.expectedFailure  # empties the folder that `.` or `..` names, then fails to remove it
     def test_remove_all_refuses_a_path_that_names_no_entry(self):
         keep = self.write("a/b/file", "outside")
         for given in ("a/b/.", "a/b/..", "a/b/../"):
-            self.assertEqual(self.run_tool("removeAll", self.dir / given if given[-1] == "." else f"{self.dir}/{given}"),
-                             "error InvalidPath", given)
+            self.assertEqual(self.run_tool("removeAll", f"{self.dir}/{given}"), "error InvalidPath", given)
             self.assertEqual(keep.read_text(), "outside", given)
 
-    @unittest.expectedFailure  # follows the link that took the folder's place, and deletes what is behind it
     def test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link(self):
         names = [f"f{number}" for number in range(200)]
         for name in names:
@@ -202,7 +216,6 @@ class TestSystemFiles(unittest.TestCase):
                 else:
                     shutil.rmtree(left, ignore_errors=True)
 
-    @unittest.expectedFailure  # fails, because the path of the innermost folder is too long
     def test_remove_all_of_a_deep_tree(self):
         here = os.open(self.dir, os.O_RDONLY)
         for _ in range(600):  # deeper than the longest path, and than the open files a process may have
@@ -217,9 +230,21 @@ class TestSystemFiles(unittest.TestCase):
     def test_remove_all_of_a_missing_path_says_so(self):
         self.assertEqual(self.run_tool("removeAll", self.dir / "missing"), "error NotFound")
 
+    @unittest.skipIf(os.geteuid() == 0, "root may do everything")
+    def test_remove_all_says_what_it_may_not_remove(self):
+        kept = self.write("d/locked/file")
+        (self.dir / "d/closed").mkdir()
+        (self.dir / "d/closed").chmod(0)  # empty, so nobody has to look into it
+        kept.parent.chmod(0o500)
+        self.addCleanup(lambda: kept.parent.exists() and kept.parent.chmod(0o700))
+        self.assertEqual(self.run_tool("removeAll", self.dir / "d"), "error PermissionDenied")
+        self.assertTrue(kept.exists())
+        kept.parent.chmod(0o700)
+        self.assertEqual(self.run_tool("removeAll", self.dir / "d"), "")
+        self.assertFalse((self.dir / "d").exists())
+
     # copy
 
-    @unittest.expectedFailure  # the file is empty afterwards
     def test_copy_onto_itself_keeps_the_file(self):
         path = self.write("a", "hello")
         (self.dir / "link").symlink_to("a")
@@ -230,7 +255,6 @@ class TestSystemFiles(unittest.TestCase):
         self.assertTrue((self.dir / "link").is_symlink())
         self.assertEqual(path.stat().st_nlink, 2)
 
-    @unittest.expectedFailure  # the copy of a 0755 file is 0644
     def test_copy_keeps_the_mode(self):
         for mode in (0o755, 0o600, 0o444):
             source, copy = self.write(f"from{mode}", "text", mode), self.dir / f"to{mode}"
@@ -242,13 +266,22 @@ class TestSystemFiles(unittest.TestCase):
         self.assertEqual(self.run_tool("copy", source, secret), "3")
         self.assertEqual((secret.read_text(), self.mode(secret)), ("new", 0o600))
 
-    @unittest.expectedFailure  # the old content is gone, though nothing was copied
     def test_a_copy_that_fails_keeps_the_old_file(self):
         (self.dir / "folder").mkdir()
         old = self.write("old", "important")
         self.assertEqual(self.run_tool("copy", self.dir / "folder", old), "error IsDirectory")
         self.assertEqual(old.read_text(), "important")
+        self.assertEqual(self.run_tool("copy", self.dir / "missing", old), "error NotFound")
+        self.assertEqual(old.read_text(), "important")
         self.assertEqual(sorted(os.listdir(self.dir)), ["folder", "old"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root may do everything")
+    def test_a_file_that_may_not_be_written_is_not_replaced(self):
+        source, old = self.write("a", "new"), self.write("old", "important", 0o444)
+        self.assertEqual(self.run_tool("copy", source, old), "error PermissionDenied")
+        self.assertEqual(self.run_tool("atomicWrite", old, "new"), "error PermissionDenied")
+        self.assertEqual((old.read_text(), self.mode(old)), ("important", 0o444))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["a", "old"])
 
     def test_copy_writes_through_a_link(self):
         source, target = self.write("a", "new"), self.write("sub/target", "old")
@@ -264,7 +297,6 @@ class TestSystemFiles(unittest.TestCase):
 
     # atomicWrite
 
-    @unittest.expectedFailure  # a 0600 file becomes 0644, so others can read the secret
     def test_atomic_write_keeps_the_mode(self):
         for mode in (0o600, 0o640, 0o755):
             path = self.write(f"file{mode}", "old", mode)
@@ -280,7 +312,6 @@ class TestSystemFiles(unittest.TestCase):
         self.run_tool("atomicWrite600", secret, "text")
         self.assertEqual((self.mode(secret), self.mode(plain)), (0o600, 0o666))
 
-    @unittest.expectedFailure  # the link becomes a file, and the file it named keeps the old text
     def test_atomic_write_writes_through_links(self):
         target = self.write("sub/target", "old", 0o600)
         (self.dir / "sub/inner").symlink_to("target")
@@ -292,7 +323,6 @@ class TestSystemFiles(unittest.TestCase):
             self.assertEqual((target.read_text(), self.mode(target)), (f"new{number}", 0o600))
         self.assertTrue((self.dir / "sub/inner").is_symlink())
 
-    @unittest.expectedFailure  # the links become files
     def test_atomic_write_through_a_link_to_nothing_and_a_loop(self):
         (self.dir / "sub").mkdir()
         (self.dir / "dangling").symlink_to("sub/new")
@@ -303,7 +333,6 @@ class TestSystemFiles(unittest.TestCase):
         self.assertRegex(self.run_tool("atomicWrite", self.dir / "loop", "text"), "^error ")
         self.assertTrue((self.dir / "loop").is_symlink())
 
-    @unittest.expectedFailure  # the temporary file's name is longer than a name may be
     def test_atomic_write_to_the_longest_name(self):
         path = self.dir / ("n" * 255)
         self.assertEqual(self.run_tool("atomicWrite", path, "text"), "")
@@ -314,16 +343,47 @@ class TestSystemFiles(unittest.TestCase):
         self.assertEqual(self.run_tool("atomicWrite", self.dir / "folder", "text"), "error IsDirectory")
         self.assertEqual(os.listdir(self.dir), ["folder"])
         self.assertEqual(self.run_tool("atomicWrite", self.dir / "missing/file", "text"), "error NotFound")
+        self.assertEqual(self.run_tool("atomicWrite", f"{self.dir}/new/", "text"), "error IsDirectory")
+        self.assertEqual(os.listdir(self.dir), ["folder"])
 
     # createAll
 
-    @unittest.expectedFailure  # makes `new` beside the link, not in the folder that `link/..` names
     def test_create_all_reads_the_path_as_the_system_does(self):
         (self.dir / "far/inner").mkdir(parents=True)
         (self.dir / "link").symlink_to("far/inner")
         self.assertEqual(self.run_tool("createAll", f"{self.dir}/link/../new/a\\b"), "")
         self.assertTrue((self.dir / "far/new/a\\b").is_dir())
         self.assertFalse((self.dir / "new").exists())
+
+    def test_the_temporary_folder_is_read_as_the_system_reads_it(self):
+        with unittest.mock.patch.dict(os.environ, TMPDIR="link/..//"):
+            self.assertEqual(self.run_tool("tempDir", ""), "link/..")
+
+    # Facts about files
+
+    def test_info_has_nanoseconds_and_the_identity(self):
+        path = self.write("a", "hello")
+        os.utime(path, ns=(0, 1_700_000_000_123_456_789))
+        facts = path.stat()
+        self.assertEqual(self.run_tool("info", path), f"5 1700000000 {facts.st_mtime_ns % 10**9} {facts.st_dev} {facts.st_ino}")
+        self.assertGreater(facts.st_mtime_ns % 10**9, 0)
+
+    def test_names_of_one_file_have_one_identity(self):
+        path, other = self.write("a"), self.write("b")
+        os.link(path, self.dir / "hard")
+        (self.dir / "link").symlink_to("hard")
+        self.assertEqual(self.run_tool("sameFile", path, self.dir / "link"), "true")
+        self.assertEqual(self.run_tool("sameFile", path, other), "false")
+
+    def test_free_bytes(self):
+        def free():
+            volume = os.statvfs(self.dir)
+            return volume.f_bavail * volume.f_frsize
+
+        before, told, after = free(), int(self.run_tool("freeBytes", self.dir)), free()
+        slack = 2**30  # others write to the disk meanwhile
+        self.assertTrue(min(before, after) - slack <= told <= max(before, after) + slack, (before, told, after))
+        self.assertEqual(self.run_tool("freeBytes", self.dir / "missing"), "error NotFound")
 
 
 if __name__ == "__main__":

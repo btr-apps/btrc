@@ -5,7 +5,7 @@ import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
 import Library.System.Error;
 import Library.System.RawAppleKqueue;
-import Library.System.RawApplePipe;
+import Library.System.RawAppleFcntl;
 import Library.System.RawPosix;
 
 /// Creates a `(readFd, writeFd)` pipe pair for child stdin on Apple platforms.

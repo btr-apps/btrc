@@ -1,0 +1,239 @@
+//! Removing folders and replacing files on Windows through open handles, so that a name or a link that changes meanwhile can't lead anywhere else.
+
+import Interop.Windows.WideString;
+import Interop.Windows.Win32;
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.ErrorTable;
+import Library.System.File;
+import Library.System.FileWindows;
+import Library.System.DirectoryWindows;
+import Library.System.Path;
+import Library.System.RawWinFs;
+
+const i64 WIN_MAX_TEMP_NAMES = 64;
+const i32 WIN_MAX_LINKS = 40;
+
+/// A folder that is being emptied, and what is left to remove in it. While it's open nobody can rename or remove it, so its path
+/// keeps leading to the same folder.
+class WinFolder {
+	private WinHandle handle;
+	string path;
+	FileId id;
+	Vector<WinEntry> left = [];
+
+	WinFolder(@closes WinHandle handle, string path) {
+		self.handle = handle;
+		self.path = path;
+		WinByHandleFileInfo info = WinByHandleFileInfo();
+		GetFileInformationByHandle(handle, info);
+		self.id = winIdByHandle(info);
+	}
+
+	/// Opens the folder at `path`, or returns `null` if that is a file or a link.
+	static WinFolder? open(string path) {
+		u32 access = u32(FILE_LIST_DIRECTORY() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE());
+		WinFolder folder = WinFolder(winOpenEntry(path, access, u32(FILE_SHARE_READ() | FILE_SHARE_WRITE())), path);
+		var (attrs, isLink) = winKindByHandle(folder.handle);
+		if (isLink || (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) == 0) {
+			return null;
+		}
+		// The full path (`\\\\?\\C:\\...`) takes names as they are, dots and spaces at the end included, and may be of any length.
+		folder.path = winFinalPath(folder.handle, path);
+		folder.left = winListEntries(folder.path);
+		return folder;
+	}
+
+	/// Removes the folder, which has to be empty by now.
+	void remove() {
+		self.handle.close();
+		winRemoveEntry(self.path, self.id);
+	}
+}
+
+/// Opens what `path` names. A link at its end is not followed.
+WinHandle winOpenEntry(string path, u32 access, u32 share) {
+	return CreateFileW(utf8ToWideNullTerminated(path), access, share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS() | FILE_FLAG_OPEN_REPARSE_POINT()), null);
+}
+
+/// Removes the file, link or empty folder at `path`, if it's still there and, given an `id`, still the same one. A file that is
+/// marked read-only is removed too, as on other systems. Windows before 10 and some file systems know only the older call, which
+/// leaves such a file and reports an error.
+void winRemoveEntry(string path, FileId? id = null) {
+	try {
+		WinHandle handle = winOpenEntry(path, u32(DELETE() | FILE_READ_ATTRIBUTES() | SYNCHRONIZE()), winDefaultShareMode());
+		try {
+			WinByHandleFileInfo info = WinByHandleFileInfo();
+			GetFileInformationByHandle(handle, info);
+			if (id != null && winIdByHandle(info) != id) {
+				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, "something else took the folder's place while it was being removed");
+			}
+			WinDisposition disposition = WinDisposition();
+			disposition.setFlags(u32(FILE_DISPOSITION_FLAG_DELETE() | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS() | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE()));
+			try {
+				SetFileInformationByHandle(handle, i32(FileDispositionInfoEx()), disposition.asView(), u32(WinDisposition.byteSize()));
+			} catch (PlatformError newer) {
+				disposition.setFlags(1);
+				SetFileInformationByHandle(handle, i32(FileDispositionInfo()), disposition.asView(), u32(WinDisposition.byteSize()));
+			}
+		} finally {
+			handle.close();
+		}
+	} catch (PlatformError e) {
+		if (!winIsMissing(e)) {
+			throw e;
+		}
+	}
+}
+
+bool winIsMissing(PlatformError e) {
+	return SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.NotFound;
+}
+
+/// Removes the file, link or folder at `path`, and everything in the folder.
+void winRemoveTree(string path) {
+	winRequireValidPath(path, "Directory.removeAll");
+	string root = Path.fileName(path);
+	// Windows drops dots and spaces at the end of a name, so a name of nothing else means the folder it's in.
+	if (Path.isRootOnly(root) || root.replace(".", "").trim().isEmpty) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
+	}
+	try {
+		winAttributes(path);
+		Vector<WinFolder> open = [];
+		winEnterOrRemove(path, open);
+		while (!open.isEmpty) {
+			WinFolder last = open[open.length - 1];
+			WinEntry? entry = last.left.pop();
+			if (entry == null) {
+				open.pop();
+				last.remove();
+			} else if (entry.isFolder) {
+				winEnterOrRemove(f"{last.path}\\{entry.name}", open);
+			} else {
+				winRemoveEntry(f"{last.path}\\{entry.name}");
+			}
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Adds the folder at `path` to `open`, or removes `path` if it's a file or a link. It may be gone already.
+void winEnterOrRemove(string path, Vector<WinFolder> open) {
+	try {
+		WinFolder? folder = WinFolder.open(path);
+		if (folder != null) {
+			open.push(folder);
+			return;
+		}
+	} catch (PlatformError e) {
+		if (!winIsMissing(e)) {
+			throw e;
+		}
+	}
+	winRemoveEntry(path);
+}
+
+/// The path that `path` leads to when every link is followed, the last one too. Nothing has to exist there.
+string winFollowLinks(string path) {
+	string at = path;
+	for (i32 links = 0; links < WIN_MAX_LINKS; links += 1) {
+		try {
+			if (!winFileLinkInfo(at).isSymlink) {
+				return at;
+			}
+		} catch (SystemError e) {
+			if (e.kind == SystemErrorKind.NotFound) {
+				return at;
+			}
+			throw e;
+		}
+		at = Path.join(Path.parent(at), winFileReadLink(at));
+	}
+	throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "too many links, or a link that leads to itself");
+}
+
+WinFileHandle winCreateTempFile(string stem) {
+	for (i64 attempt = 0; attempt < WIN_MAX_TEMP_NAMES; attempt += 1) {
+		try {
+			return WinFileHandle.createNew(f"{stem}-{attempt}.tmp");
+		} catch (PlatformError e) {
+			if (e.code != i32(ERROR_FILE_EXISTS())) {
+				throw e;
+			}
+		}
+	}
+	throw PlatformError("CreateFileW", i32(ERROR_FILE_EXISTS()));
+}
+
+/// Writes the chunks that `next` returns, until it returns `null`, to a new file beside `path`, and then puts that in the
+/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new.
+///
+/// A file that is already there keeps its access list, attributes and creation time (`ReplaceFileW`). `mode` or `newMode`
+/// without a right to write makes the new file read-only. A replaced or `durable` file is on the disk before it takes its place.
+void winReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next) {
+	winRequireValidPath(path, "File.replace");
+	string target = winFollowLinks(path);
+	bool isNew = !winFileExists(target);
+	if (Path.hasTrailingSeparator(path) || (!isNew && winFileInfo(target).isDirectory)) {
+		throw SystemError(SystemErrorKind.IsDirectory, 0, "File.replace", path);
+	}
+	string temp = "";
+	try {
+		WinFileHandle file = winCreateTempFile(Path.join(Path.parent(target), f".btrc-{processId()}-{Clock.monotonicNanos()}"));
+		temp = file.filePath;
+		try {
+			MemoryRange<u8>? chunk = next();
+			while (chunk != null) {
+				i64 done = 0;
+				while (done < chunk.length) {
+					done += file.write(chunk.slice(done, chunk.length - done));
+				}
+				chunk = next();
+			}
+			if (durable || !isNew) {
+				file.sync();
+			}
+		} finally {
+			file.close();
+		}
+		if (!isNew) {
+			winReplaceExisting(target, temp);
+		}
+		u32? bits = isNew && mode == null ? newMode : mode;
+		if (bits != null) {
+			winFileSetPermissions(isNew ? temp : target, bits);
+		}
+		if (isNew) {
+			winFileRename(temp, target);
+		}
+		temp = "";
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	} finally {
+		// Without the old file, the new one is all there is.
+		if (!temp.isEmpty && (isNew || winFileExists(target))) {
+			try {
+				winFileRemove(temp);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Puts `temp` in the place of `target`. `ReplaceFileW` has a step in which `target` is gone. If it stops there, `temp` is the
+/// only copy left, so it's moved into place, or stays and the error names it.
+void winReplaceExisting(string target, string temp) {
+	try {
+		ReplaceFileW(utf8ToWideNullTerminated(target), utf8ToWideNullTerminated(temp), null, 0, null, null);
+	} catch (PlatformError e) {
+		if (winFileExists(target)) {
+			throw e;
+		}
+		try {
+			winFileRename(temp, target);
+		} catch (SystemError failed) {
+			throw SystemError(failed.kind, failed.osCode, "File.replace", target, f"the old file is gone, and the new content is in '{temp}'");
+		}
+	}
+}

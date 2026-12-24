@@ -4,6 +4,8 @@ import Interop.Posix.Fd;
 import Interop.Posix.Raw;
 import Library.System.Error;
 import Library.System.File;
+import Library.System.FilePosix;
+import Library.System.RawFileStat;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
@@ -28,25 +30,19 @@ class PosixMappedFile {
 	static PosixMappedFile openReadOnly(string path) {
 		i32 rawFd = -1;
 		try {
-			rawFd = open(path, i32(O_RDONLY()), 0);
+			rawFd = open(path, i32(O_RDONLY() | O_CLOEXEC()), 0);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
 		FileDescriptor fd = FileDescriptor(rawFd);
 		try {
+			FileStat st = FileStat();
 			try {
-				fcntl(fd.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileInfo info = FileInfo(0, false, false, false, 0, 0);
-			try {
-				StatBuf st = StatBuf();
 				fstat(fd.raw(), st);
-				u32 m = st.mode();
-				u32 kind = m & u32(S_IFMT());
-				info = FileInfo(st.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, st.modifiedSec(), st.uid());
 			} catch (PlatformError e) {
 				throw SystemError.fromPlatformError(e, path);
 			}
+			FileInfo info = posixInfo(st);
 			if (info.isDirectory) {
 				throw SystemError(SystemErrorKind.IsDirectory, i32(EISDIR()), "MappedFile.openReadOnly", path, "cannot memory-map a directory");
 			}

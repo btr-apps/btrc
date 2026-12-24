@@ -60,43 +60,30 @@ public class Directory {
 		platformCreateDirectory(path, mode);
 	}
 
-	/// Creates `path` and any missing parent directories.
+	/// Creates `path` and any missing parent directories. A folder that is already there stays as it is.
 	public static void createAll(string path, u32 mode = 0o755) {
-		string norm = Path.normalize(path);
-		if (norm.isEmpty || norm == "." || Path.isRootOnly(norm)) {
+		if (path.isEmpty || Directory.isDirectory(path)) {
 			return;
 		}
-		if (File.exists(norm)) {
-			var info = File.info(norm);
-			if (info.isDirectory) {
-				return;
-			}
-			throw SystemError(SystemErrorKind.AlreadyExists, 0, "createAll", norm, "path exists and is not a directory");
-		}
-		try {
-			var linfo = File.linkInfo(norm);
-			if (linfo.isSymlink) {
-				throw SystemError(SystemErrorKind.AlreadyExists, 0, "createAll", norm, "path is a dangling symlink");
-			}
-		} catch (SystemError e) {
-			if (e.kind != SystemErrorKind.NotFound) {
-				throw e;
-			}
-		}
-		string parent = Path.parent(norm);
-		if (parent != norm && parent != "." && !Path.isRootOnly(parent)) {
+		string parent = Path.parent(path);
+		if (parent != path) {
 			Directory.createAll(parent, mode);
 		}
 		try {
-			Directory.create(norm, mode);
+			Directory.create(path, mode);
 		} catch (SystemError e) {
-			if (e.kind == SystemErrorKind.AlreadyExists && File.exists(norm)) {
-				var check = File.info(norm);
-				if (check.isDirectory) {
-					return;
-				}
+			// Someone else can have made it meanwhile, and `new/..` is there as soon as `new` is.
+			if (!Directory.isDirectory(path)) {
+				throw e;
 			}
-			throw e;
+		}
+	}
+
+	static bool isDirectory(string path) {
+		try {
+			return File.info(path).isDirectory;
+		} catch (SystemError ignored) {
+			return false;
 		}
 	}
 
@@ -105,38 +92,11 @@ public class Directory {
 		platformRemoveDirectory(path);
 	}
 
-	static void removeSymlinkOrFile(string path, bool isSymlink) {
-		if (isSymlink && currentTargetOs() == TargetOs.Windows) {
-			try {
-				File.remove(path);
-				return;
-			} catch (SystemError e) {
-				if (e.kind == SystemErrorKind.PermissionDenied || e.kind == SystemErrorKind.IsDirectory) {
-					Directory.remove(path);
-					return;
-				}
-				throw e;
-			}
-		}
-		File.remove(path);
-	}
-
-	/// Recursively removes `path` and all contents without following symbolic links.
+	/// Removes the file, link or folder at `path`, and everything in the folder. Links are removed and never followed, also
+	/// when something else puts one in the place of a folder meanwhile. `path` must end with a name: `.`, `..` and a root
+	/// throw `InvalidPath`.
 	public static void removeAll(string path) {
-		var info = File.linkInfo(path);
-		if (info.isSymlink || !info.isDirectory) {
-			Directory.removeSymlinkOrFile(path, info.isSymlink);
-			return;
-		}
-		Vector<DirEntry> items = Directory.list(path);
-		for entry in items {
-			if (entry.isDirectory && !entry.isSymlink) {
-				Directory.removeAll(entry.path);
-			} else {
-				Directory.removeSymlinkOrFile(entry.path, entry.isSymlink);
-			}
-		}
-		Directory.remove(path);
+		platformRemoveTree(path);
 	}
 
 	static void walkInto(string dir, Vector<DirEntry> acc) {
@@ -166,19 +126,18 @@ public class Directory {
 		platformSetCurrentDirectory(path);
 	}
 
-	/// Returns the system temporary directory path.
+	/// The bytes that this user can still write to the volume that `path` is on.
+	public static i64 freeBytes(string path) {
+		return platformFreeBytes(path);
+	}
+
+	/// Returns the system temporary directory path, without a separator at the end.
 	public static string tempDir() {
-		string? t = Env.get("TMPDIR");
-		if (t != null && !t.isEmpty) {
-			return Path.normalize(t);
-		}
-		string? t2 = Env.get("TEMP");
-		if (t2 != null && !t2.isEmpty) {
-			return Path.normalize(t2);
-		}
-		string? t3 = Env.get("TMP");
-		if (t3 != null && !t3.isEmpty) {
-			return Path.normalize(t3);
+		for name in ["TMPDIR", "TEMP", "TMP"] {
+			string? given = Env.get(name);
+			if (given != null && !given.isEmpty) {
+				return Path.trimTrailingSeps(given, hostPathStyle());
+			}
 		}
 		return currentTargetOs() == TargetOs.Windows ? "C:\\Windows\\Temp" : "/tmp";
 	}

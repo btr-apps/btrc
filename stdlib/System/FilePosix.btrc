@@ -2,19 +2,21 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
 import Interop.Posix.Raw;
 import Library.System.Error;
+import Library.System.File;
+import Library.System.FileSync;
+import Library.System.RawFileStat;
 import Library.System.RawPosix;
 
 const i32 POSIX_SEEK_START = 0;
 const i32 POSIX_SEEK_CURRENT = 1;
 const i32 POSIX_SEEK_END = 2;
 
-@inline (i64, bool, bool, bool, u32, i64, u32) posixTupleFromStatBuf(StatBuf buf) {
-	u32 m = buf.mode();
-	u32 kind = m & u32(S_IFMT());
-	return (buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec(), buf.uid());
+@inline FileInfo posixInfo(FileStat info) {
+	u32 mode = info.mode();
+	u32 kind = mode & u32(S_IFMT());
+	return FileInfo(info.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec(), info.uid(), info.modifiedNsec());
 }
 
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
@@ -33,12 +35,7 @@ class PosixFileHandle {
 
 	private static PosixFileHandle openChecked(string path, i32 flags, u32 mode) {
 		try {
-			i32 raw = open(path, flags, mode);
-			try {
-				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(raw);
-			return PosixFileHandle(fd, path);
+			return PosixFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
@@ -62,10 +59,6 @@ class PosixFileHandle {
 
 	static PosixFileHandle create(string path, u32 mode) {
 		return PosixFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
-	}
-
-	static PosixFileHandle createExclusive(string path, u32 mode) {
-		return PosixFileHandle.openChecked(path, i32(O_RDWR() | O_CREAT() | O_EXCL()), mode);
 	}
 
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
@@ -124,7 +117,7 @@ class PosixFileHandle {
 
 	void sync() {
 		try {
-			self.fd.sync();
+			syncDescriptor(self.fd.raw());
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
@@ -138,14 +131,23 @@ class PosixFileHandle {
 		}
 	}
 
-	(i64, bool, bool, bool, u32, i64, u32) fileInfoTuple() {
+	private FileStat stat() {
+		FileStat info = FileStat();
 		try {
-			StatBuf buf = StatBuf();
-			fstat(self.fd.raw(), buf);
-			return posixTupleFromStatBuf(buf);
+			fstat(self.fd.raw(), info);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, self.filePath);
 		}
+		return info;
+	}
+
+	FileInfo fileInfo() {
+		return posixInfo(self.stat());
+	}
+
+	FileId fileId() {
+		FileStat info = self.stat();
+		return FileId(info.device(), info.file());
 	}
 
 	@closes @noThrow void close() {
@@ -153,34 +155,42 @@ class PosixFileHandle {
 	}
 }
 
+FileStat posixStat(string path) {
+	FileStat info = FileStat();
+	try {
+		stat(path, info);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+	return info;
+}
+
 bool posixFileExists(string path) {
 	try {
-		StatBuf buf = StatBuf();
-		stat(path, buf);
+		posixStat(path);
 		return true;
-	} catch (PlatformError ignored) {
+	} catch (SystemError ignored) {
 		return false;
 	}
 }
 
-(i64, bool, bool, bool, u32, i64, u32) posixFileInfo(string path) {
-	try {
-		StatBuf buf = StatBuf();
-		stat(path, buf);
-		return posixTupleFromStatBuf(buf);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
-	}
+FileInfo posixFileInfo(string path) {
+	return posixInfo(posixStat(path));
 }
 
-(i64, bool, bool, bool, u32, i64, u32) posixFileLinkInfo(string path) {
+FileId posixFileId(string path) {
+	FileStat info = posixStat(path);
+	return FileId(info.device(), info.file());
+}
+
+FileInfo posixFileLinkInfo(string path) {
+	FileStat info = FileStat();
 	try {
-		StatBuf buf = StatBuf();
-		lstat(path, buf);
-		return posixTupleFromStatBuf(buf);
+		lstat(path, info);
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
+	return posixInfo(info);
 }
 
 void posixFileRemove(string path) {
@@ -224,8 +234,4 @@ string posixFileReadLink(string path) {
 		}
 		throw SystemError.fromPlatformError(e, path);
 	}
-}
-
-i32 posixFileCurrentPid() {
-	return processId();
 }

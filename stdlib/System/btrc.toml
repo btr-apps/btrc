@@ -1,340 +1,70 @@
 # Declarative table packs, OS-dispatched backends, platform module filters, and native bindings for Library.System.
 
-[[generate]]
-module = "Library.System.ErrorTable"
-schema = ["tables/platform_errors.btrd"]
-template = "tables/emit_errors.btrd"
-
-[[generate]]
-module = "Library.System.SignalTable"
-schema = ["tables/signals.btrd"]
-template = "tables/emit_signals.btrd"
-
-[[generate]]
-module = "Library.System.TerminalTable"
-schema = ["tables/terminal_vt.btrd"]
-template = "tables/emit_terminal_vt.btrd"
-
-[[generate]]
-module = "Library.System.PlatformTable"
-schema = ["tables/platform_dispatch.btrd"]
-template = "tables/emit_platform.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_macos.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["ios"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_ios.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_ipados.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["linux"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_linux.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_windows.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_android.btrd"
-
-[[generate]]
-module = "Library.System.CurrentTarget"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/target_web.btrd"
-
-[[generate]]
-module = "Library.System.PosixHostTables"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/platform_errors.btrd", "tables/signals.btrd"]
-template = "tables/emit_posix_host.btrd"
-
-[[generate]]
-module = "Library.System.PosixHostTables"
-os = ["windows", "web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/emit_posix_host_nonposix.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_macos.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_ios.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["linux"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_linux.btrd"
-
-[[generate]]
-module = "Library.System.ProcessOsHooks"
-os = ["android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_os_android.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_apple.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_linux.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_windows.btrd"
-
-[[generate]]
-module = "Library.System.HostEnvBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_web.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_apple.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_linux.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_windows.btrd"
-
-[[generate]]
-module = "Library.System.MetricsBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_web.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_apple.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_linux.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_windows.btrd"
-
-[[generate]]
-module = "Library.System.ExecPathBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_web.btrd"
-
-[[generate]]
-module = "Library.System.ClockBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/clock_posix.btrd"
-
-[[generate]]
-module = "Library.System.ClockBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/clock_windows.btrd"
-
-[[generate]]
-module = "Library.System.ClockBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/clock_web.btrd"
-
-[[generate]]
-module = "Library.System.SyncBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/sync_posix.btrd"
-
-[[generate]]
-module = "Library.System.SyncBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/sync_windows.btrd"
-
-[[generate]]
-module = "Library.System.SyncBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/sync_web.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["macos"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_mac.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["ios", "ipados"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_apple_mobile.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_linux.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_windows.btrd"
-
-[[generate]]
-module = "Library.System.PowerBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/power_web.btrd"
-
-[[generate]]
-module = "Library.System.MappedFileBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_posix.btrd"
-
-[[generate]]
-module = "Library.System.MappedFileBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_windows.btrd"
-
-[[generate]]
-module = "Library.System.MappedFileBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_web.btrd"
-
-[[generate]]
-module = "Library.System.FileBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/file_posix.btrd"
-
-[[generate]]
-module = "Library.System.FileBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/file_windows.btrd"
-
-[[generate]]
-module = "Library.System.FileBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/file_web.btrd"
-
-[[generate]]
-module = "Library.System.DirectoryBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/directory_posix.btrd"
-
-[[generate]]
-module = "Library.System.DirectoryBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/directory_windows.btrd"
-
-[[generate]]
-module = "Library.System.DirectoryBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/directory_web.btrd"
-
-[[generate]]
-module = "Library.System.ProcessBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_posix.btrd"
-
-[[generate]]
-module = "Library.System.ProcessBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_windows.btrd"
-
-[[generate]]
-module = "Library.System.ProcessBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/process_web.btrd"
-
-[[generate]]
-module = "Library.System.TerminalBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/terminal_posix.btrd"
-
-[[generate]]
-module = "Library.System.TerminalBackend"
-os = ["windows"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/terminal_windows.btrd"
-
-[[generate]]
-module = "Library.System.TerminalBackend"
-os = ["web"]
-schema = ["tables/system_backend.btrd"]
-template = "tables/terminal_web.btrd"
-
-[[generate]]
-module = "Library.System.SymbolHeaders"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
+generate = [
+	{ module = "Library.System.ErrorTable", schema = ["tables/platform_errors.btrd"], template = "tables/emit_errors.btrd" },
+	{ module = "Library.System.SignalTable", schema = ["tables/signals.btrd"], template = "tables/emit_signals.btrd" },
+	{ module = "Library.System.TerminalTable", schema = ["tables/terminal_vt.btrd"], template = "tables/emit_terminal_vt.btrd" },
+	{ module = "Library.System.PlatformTable", schema = ["tables/platform_dispatch.btrd"], template = "tables/emit_platform.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/target_macos.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["ios"], schema = ["tables/system_backend.btrd"], template = "tables/target_ios.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["ipados"], schema = ["tables/system_backend.btrd"], template = "tables/target_ipados.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["linux"], schema = ["tables/system_backend.btrd"], template = "tables/target_linux.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/target_windows.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["android"], schema = ["tables/system_backend.btrd"], template = "tables/target_android.btrd" },
+	{ module = "Library.System.CurrentTarget", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/target_web.btrd" },
+	{ module = "Library.System.PosixHostTables", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/platform_errors.btrd", "tables/signals.btrd"], template = "tables/emit_posix_host.btrd" },
+	{ module = "Library.System.PosixHostTables", os = ["windows", "web"], schema = ["tables/system_backend.btrd"], template = "tables/emit_posix_host_nonposix.btrd" },
+	{ module = "Library.System.ProcessOsHooks", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_macos.btrd" },
+	{ module = "Library.System.ProcessOsHooks", os = ["ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_ios.btrd" },
+	{ module = "Library.System.ProcessOsHooks", os = ["linux"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_linux.btrd" },
+	{ module = "Library.System.ProcessOsHooks", os = ["android"], schema = ["tables/system_backend.btrd"], template = "tables/process_os_android.btrd" },
+	{ module = "Library.System.HostEnvBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_apple.btrd" },
+	{ module = "Library.System.HostEnvBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_linux.btrd" },
+	{ module = "Library.System.HostEnvBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_windows.btrd" },
+	{ module = "Library.System.HostEnvBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/host_env_web.btrd" },
+	{ module = "Library.System.MetricsBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_apple.btrd" },
+	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_linux.btrd" },
+	{ module = "Library.System.MetricsBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_windows.btrd" },
+	{ module = "Library.System.MetricsBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/metrics_web.btrd" },
+	{ module = "Library.System.ExecPathBackend", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_apple.btrd" },
+	{ module = "Library.System.ExecPathBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_linux.btrd" },
+	{ module = "Library.System.ExecPathBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_windows.btrd" },
+	{ module = "Library.System.ExecPathBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/exec_path_web.btrd" },
+	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/clock_posix.btrd" },
+	{ module = "Library.System.ClockBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/clock_windows.btrd" },
+	{ module = "Library.System.ClockBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/clock_web.btrd" },
+	{ module = "Library.System.SyncBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/sync_posix.btrd" },
+	{ module = "Library.System.SyncBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/sync_windows.btrd" },
+	{ module = "Library.System.SyncBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/sync_web.btrd" },
+	{ module = "Library.System.PowerBackend", os = ["macos"], schema = ["tables/system_backend.btrd"], template = "tables/power_mac.btrd" },
+	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/power_apple_mobile.btrd" },
+	{ module = "Library.System.PowerBackend", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/power_linux.btrd" },
+	{ module = "Library.System.PowerBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/power_windows.btrd" },
+	{ module = "Library.System.PowerBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/power_web.btrd" },
+	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_posix.btrd" },
+	{ module = "Library.System.MappedFileBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_windows.btrd" },
+	{ module = "Library.System.MappedFileBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/mapped_file_web.btrd" },
+	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/file_posix.btrd" },
+	{ module = "Library.System.FileSync", os = ["macos", "ios", "ipados"], schema = ["tables/system_backend.btrd"], template = "tables/file_sync_apple.btrd" },
+	{ module = "Library.System.FileSync", os = ["linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/file_sync_linux.btrd" },
+	{ module = "Library.System.FileBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/file_windows.btrd" },
+	{ module = "Library.System.FileBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/file_web.btrd" },
+	{ module = "Library.System.DirectoryBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/directory_posix.btrd" },
+	{ module = "Library.System.DirectoryBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/directory_windows.btrd" },
+	{ module = "Library.System.DirectoryBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/directory_web.btrd" },
+	{ module = "Library.System.ProcessBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/process_posix.btrd" },
+	{ module = "Library.System.ProcessBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/process_windows.btrd" },
+	{ module = "Library.System.ProcessBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/process_web.btrd" },
+	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_posix.btrd" },
+	{ module = "Library.System.TerminalBackend", os = ["windows"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_windows.btrd" },
+	{ module = "Library.System.TerminalBackend", os = ["web"], schema = ["tables/system_backend.btrd"], template = "tables/terminal_web.btrd" },
+	{ module = "Library.System.SymbolHeaders", schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"], template = "@Library.Core:tables/binary_codec_emit.btrd" },
+]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
-	"ClockPosix.btrc", "SyncPosix.btrc", "FilePosix.btrc", "DirectoryPosix.btrc",
+	"ClockPosix.btrc", "SyncPosix.btrc", "FilePosix.btrc", "DirectoryPosix.btrc", "FolderPosix.btrc",
 	"ProcessPosix.btrc", "PosixMetrics.btrc", "MappedFilePosix.btrc", "TerminalPosix.btrc",
 ]
 
@@ -359,7 +89,7 @@ os = ["windows"]
 modules = [
 	"ClockWindows.btrc", "SyncWindows.btrc", "PowerWindows.btrc", "HostEnvWindows.btrc",
 	"MetricsWindows.btrc", "ProcessExecWindows.btrc", "MappedFileWindows.btrc",
-	"FileWindows.btrc", "DirectoryWindows.btrc", "ProcessWindows.btrc", "TerminalWindows.btrc",
+	"FileWindows.btrc", "FolderWindows.btrc", "DirectoryWindows.btrc", "ProcessWindows.btrc", "TerminalWindows.btrc",
 ]
 
 [[platform.modules]]
@@ -418,7 +148,7 @@ symbols = [
 	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
 	"posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
 	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
-	"F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "_SC_PAGESIZE",
+	"F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
 	"EPERM", "ENOENT", "ESRCH", "EIO", "EBADF", "EAGAIN", "EWOULDBLOCK", "ENOMEM", "EACCES", "EBUSY",
 	"EEXIST", "EXDEV", "ENOTDIR", "EISDIR", "EINVAL", "EMFILE", "ENOSPC", "EROFS", "EPIPE", "EDEADLK",
 	"ENAMETOOLONG", "ENOTEMPTY", "ELOOP", "EADDRINUSE", "EADDRNOTAVAIL", "ENETUNREACH", "ECONNRESET",
@@ -462,11 +192,94 @@ name = "SpawnAttr"
 c-type = "posix_spawnattr_t"
 
 [[native.bindings]]
-module = "Library.System.RawApplePipe"
+module = "Library.System.RawAppleFcntl"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["fcntl.h"]
-symbols = ["F_SETNOSIGPIPE"]
+symbols = ["F_SETNOSIGPIPE", "F_FULLFSYNC"]
+
+# Calls that look a name up in an open folder instead of following a whole path again.
+[[native.bindings]]
+module = "Library.System.RawFolder"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "dirent.h", "sys/stat.h"]
+symbols = [
+	"openat", "unlinkat", "readlinkat", "renameat", "fdopendir", "readdir", "fchmod", "fchown",
+	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR",
+]
+
+[native.bindings.overrides.openat]
+variadic = ["mode_t"]
+[native.bindings.overrides.fdopendir]
+status = "nullErrno"
+[native.bindings.overrides.readdir]
+status = "none"
+
+[[native.bindings.records]]
+name = "FolderEntry"
+c-type = "struct dirent"
+alloc = false
+fields = [{ name = "d_name", btrc = "name", kind = "cstr" }]
+
+# File metadata. Only the names of the fields differ between the systems.
+[[native.bindings]]
+module = "Library.System.RawFileStat"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64", read-only = true },
+	{ name = "st_mode", btrc = "mode", type = "u32", read-only = true },
+	{ name = "st_uid", btrc = "uid", type = "u32", read-only = true },
+	{ name = "st_gid", btrc = "gid", type = "u32", read-only = true },
+	{ name = "st_dev", btrc = "device", type = "u64", read-only = true },
+	{ name = "st_ino", btrc = "file", type = "u64", read-only = true },
+	{ name = "st_mtimespec.tv_sec", btrc = "modifiedSec", type = "i64", read-only = true },
+	{ name = "st_mtimespec.tv_nsec", btrc = "modifiedNsec", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64", read-only = true },
+	{ name = "f_bsize", btrc = "blockSize", type = "u64", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.System.RawFileStat"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/stat.h", "sys/vfs.h"]
+symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+
+[[native.bindings.records]]
+name = "FileStat"
+c-type = "struct stat"
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64", read-only = true },
+	{ name = "st_mode", btrc = "mode", type = "u32", read-only = true },
+	{ name = "st_uid", btrc = "uid", type = "u32", read-only = true },
+	{ name = "st_gid", btrc = "gid", type = "u32", read-only = true },
+	{ name = "st_dev", btrc = "device", type = "u64", read-only = true },
+	{ name = "st_ino", btrc = "file", type = "u64", read-only = true },
+	{ name = "st_mtim.tv_sec", btrc = "modifiedSec", type = "i64", read-only = true },
+	{ name = "st_mtim.tv_nsec", btrc = "modifiedNsec", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "VolumeStat"
+c-type = "struct statfs"
+fields = [
+	{ name = "f_bavail", btrc = "freeBlocks", type = "u64", read-only = true },
+	{ name = "f_frsize", btrc = "blockSize", type = "u64", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.System.RawAppleKqueue"
@@ -611,7 +424,11 @@ symbols = [
 	"CreateFileW", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
 	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
-	"CreateFileMappingW", "MapViewOfFile", "GetSystemPowerStatus",
+	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "GetDiskFreeSpaceExW", "ReplaceFileW",
+	"SetFileInformationByHandle", "FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
+	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS", "FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
+	"DELETE", "FILE_LIST_DIRECTORY", "FILE_FLAG_OPEN_REPARSE_POINT", "ERROR_ACCESS_DENIED", "ERROR_FILE_EXISTS",
+	"GetSystemPowerStatus",
 	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
 	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
 	"GetLastError", "SetLastError",
@@ -621,7 +438,7 @@ symbols = [
 	"FILE_ATTRIBUTE_NORMAL", "FILE_ATTRIBUTE_READONLY", "FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_REPARSE_POINT",
 	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
 	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
-	"PAGE_READONLY", "FILE_MAP_READ", "SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
+	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
 	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE",
 ]
 
@@ -644,6 +461,21 @@ arg2 = "out"
 [native.bindings.overrides.MoveFileExW.parameters]
 arg0 = "wide_text"
 arg1 = "wide_text"
+[native.bindings.overrides.ReplaceFileW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+arg2 = "nullable_wide_text"
+arg4 = "nullable_raw_buffer"
+arg5 = "nullable_raw_buffer"
+[native.bindings.overrides.GetFileInformationByHandleEx.parameters]
+arg2 = "view:WinTagInfoView"
+[native.bindings.overrides.SetFileInformationByHandle.parameters]
+arg2 = "view:WinDispositionView"
+[native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
+arg0 = "wide_text"
+arg1 = "out"
+arg2 = "out"
+arg3 = "out"
 [native.bindings.overrides.SetFileAttributesW.parameters]
 arg0 = "wide_text"
 [native.bindings.overrides.CreateSymbolicLinkW.parameters]
@@ -653,13 +485,6 @@ arg1 = "wide_text"
 arg1 = "buffer:arg0"
 [native.bindings.overrides.SetCurrentDirectoryW.parameters]
 arg0 = "wide_text"
-[native.bindings.overrides.CreateFileMappingW]
-status = "nullWin"
-[native.bindings.overrides.CreateFileMappingW.parameters]
-arg1 = "nullable"
-arg5 = "nullable_wide_text"
-[native.bindings.overrides.MapViewOfFile]
-status = "nullWin"
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
 [native.bindings.overrides.GetSystemTimePreciseAsFileTime.parameters]
@@ -724,7 +549,32 @@ fields = [
 	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", read-only = true },
 	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", read-only = true },
 	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", read-only = true },
+	{ name = "dwVolumeSerialNumber", btrc = "volume", type = "u32", read-only = true },
+	{ name = "nFileIndexHigh", btrc = "indexHigh", type = "u32", read-only = true },
+	{ name = "nFileIndexLow", btrc = "indexLow", type = "u32", read-only = true },
 ]
+
+[[native.bindings.records]]
+name = "WinUnsignedLarge"
+c-type = "ULARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "quadPart", type = "u64", c-type = "ULONGLONG" }]
+
+[[native.bindings.records]]
+name = "WinTagInfo"
+c-type = "FILE_ATTRIBUTE_TAG_INFO"
+view = true
+fields = [
+	{ name = "FileAttributes", btrc = "attributes", type = "u32", c-type = "DWORD" },
+	{ name = "ReparseTag", btrc = "reparseTag", type = "u32", c-type = "DWORD" },
+]
+
+# FILE_DISPOSITION_INFO_EX is one DWORD of flags. FILE_DISPOSITION_INFO, for older systems, is one byte that says whether to delete.
+[[native.bindings.records]]
+name = "WinDisposition"
+c-type = "FILE_DISPOSITION_INFO_EX"
+view = true
+fields = [{ name = "Flags", btrc = "flags", type = "u32", c-type = "DWORD" }]
 
 [[native.bindings.records]]
 name = "WinSecurityAttributes"
@@ -868,6 +718,46 @@ fields = [
 	{ name = "dwProcessId", btrc = "processId", type = "u32", read-only = true },
 	{ name = "dwThreadId", btrc = "threadId", type = "u32", read-only = true },
 ]
+
+[[native.bindings]]
+module = "Library.System.RawWinMapping"
+os = ["windows"]
+conventions = "win_map"
+conventions-file = "win_map.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"CreateFileW", "GetFileInformationByHandle", "CreateFileMappingW", "MapViewOfFile",
+	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING",
+	"FILE_ATTRIBUTE_DIRECTORY", "FILE_FLAG_BACKUP_SEMANTICS", "PAGE_READONLY", "FILE_MAP_READ",
+]
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.CreateFileMappingW]
+status = "nullWin"
+[native.bindings.overrides.CreateFileMappingW.parameters]
+arg1 = "nullable"
+arg5 = "nullable_wide_text"
+[native.bindings.overrides.MapViewOfFile]
+status = "nullWin"
+
+[[native.bindings.records]]
+name = "WinByHandleFileInfo"
+c-type = "BY_HANDLE_FILE_INFORMATION"
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", read-only = true },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinSecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
 
 [[native.bindings]]
 module = "Library.System.RawWinAttr"

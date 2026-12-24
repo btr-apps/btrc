@@ -3,6 +3,7 @@
 import Interop.Posix.FileSystem;
 import Interop.Posix.Process;
 import Library.System.Error;
+import Library.System.RawFileStat;
 
 Vector<string> posixListDirectory(string path) {
 	try {
@@ -42,6 +43,16 @@ void posixSetCurrentDirectory(string path) {
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, path);
 	}
+}
+
+i64 posixFreeBytes(string path) {
+	VolumeStat info = VolumeStat();
+	try {
+		statfs(path, info);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+	return Math.satMul(i64(info.freeBlocks()), i64(info.blockSize()));
 }
 
 i32 posixDirCurrentPid() {

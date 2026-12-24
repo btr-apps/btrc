@@ -44,6 +44,7 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "typedef DWORD *LPDWORD; typedef LONG *PLONG; typedef UCHAR *PUCHAR;\n"
         "typedef struct { void *Ptr; } SRWLOCK; typedef struct { void *Ptr; } CONDITION_VARIABLE;\n"
         "typedef struct { LONGLONG QuadPart; } LARGE_INTEGER; typedef LARGE_INTEGER *PLARGE_INTEGER;\n"
+        "typedef struct { ULONGLONG QuadPart; } ULARGE_INTEGER; typedef ULARGE_INTEGER *PULARGE_INTEGER;\n"
         "typedef struct { DWORD dwLowDateTime; DWORD dwHighDateTime; } FILETIME;\n"
         "typedef FILETIME *LPFILETIME;\n"
         "typedef struct { DWORD dwPageSize; DWORD dwNumberOfProcessors; } SYSTEM_INFO;\n"
@@ -56,6 +57,14 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "typedef struct { DWORD dwFileAttributes; FILETIME ftCreationTime; FILETIME ftLastAccessTime; FILETIME ftLastWriteTime; DWORD dwVolumeSerialNumber; DWORD nFileSizeHigh; DWORD nFileSizeLow; DWORD nNumberOfLinks; DWORD nFileIndexHigh; DWORD nFileIndexLow; } BY_HANDLE_FILE_INFORMATION;\n"
         "typedef BY_HANDLE_FILE_INFORMATION *LPBY_HANDLE_FILE_INFORMATION;\n"
         "typedef struct { DWORD dwFileAttributes; FILETIME ftCreationTime; FILETIME ftLastAccessTime; FILETIME ftLastWriteTime; DWORD nFileSizeHigh; DWORD nFileSizeLow; } WIN32_FILE_ATTRIBUTE_DATA;\n"
+        "typedef enum _FILE_INFO_BY_HANDLE_CLASS { FileDispositionInfo = 4, FileAttributeTagInfo = 9, FileDispositionInfoEx = 21 } FILE_INFO_BY_HANDLE_CLASS;\n"
+        "typedef struct { DWORD FileAttributes; DWORD ReparseTag; } FILE_ATTRIBUTE_TAG_INFO;\n"
+        "typedef struct { DWORD Flags; } FILE_DISPOSITION_INFO_EX;\n"
+        "#define FILE_DISPOSITION_FLAG_DELETE 1U\n#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 2U\n#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 16U\n"
+        "BOOL GetFileInformationByHandleEx(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation, DWORD dwBufferSize);\n"
+        "BOOL SetFileInformationByHandle(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID lpFileInformation, DWORD dwBufferSize);\n"
+        "BOOL ReplaceFileW(LPCWSTR lpReplacedFileName, LPCWSTR lpReplacementFileName, LPCWSTR lpBackupFileName, DWORD dwReplaceFlags, LPVOID lpExclude, LPVOID lpReserved);\n"
+        "BOOL GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFreeBytesAvailableToCaller, PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes);\n"
         "typedef enum _GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard = 0, GetFileExMaxInfoLevel = 1 } GET_FILEEX_INFO_LEVELS;\n"
         "typedef struct { DWORD dwFileAttributes; FILETIME ftCreationTime; FILETIME ftLastAccessTime; FILETIME ftLastWriteTime; DWORD nFileSizeHigh; DWORD nFileSizeLow; DWORD dwReserved0; DWORD dwReserved1; WCHAR cFileName[260]; WCHAR cAlternateFileName[14]; } WIN32_FIND_DATAW;\n"
         "typedef WIN32_FIND_DATAW *LPWIN32_FIND_DATAW;\n"
@@ -70,6 +79,7 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "#define FILE_APPEND_DATA 4U\n#define FILE_READ_ATTRIBUTES 128U\n#define SYNCHRONIZE 1048576U\n"
         "#define FILE_ATTRIBUTE_READONLY 1U\n#define FILE_ATTRIBUTE_DIRECTORY 16U\n"
         "#define FILE_ATTRIBUTE_NORMAL 128U\n#define FILE_ATTRIBUTE_REPARSE_POINT 1024U\n"
+        "#define DELETE 65536U\n#define FILE_LIST_DIRECTORY 1U\n#define FILE_FLAG_OPEN_REPARSE_POINT 2097152U\n"
         "#define FILE_FLAG_BACKUP_SEMANTICS 33554432U\n#define FILE_FLAG_OVERLAPPED 1073741824U\n#define FILE_FLAG_FIRST_PIPE_INSTANCE 524288U\n"
         "typedef enum _JOBOBJECTINFOCLASS { JobObjectBasicLimitInformation = 2, JobObjectExtendedLimitInformation = 9 } JOBOBJECTINFOCLASS;\n"
         "typedef struct { LARGE_INTEGER PerProcessUserTimeLimit; LARGE_INTEGER PerJobUserTimeLimit; DWORD LimitFlags; SIZE_T MinimumWorkingSetSize; SIZE_T MaximumWorkingSetSize; DWORD ActiveProcessLimit; ULONG_PTR Affinity; DWORD PriorityClass; DWORD SchedulingClass; } JOBOBJECT_BASIC_LIMIT_INFORMATION;\n"
@@ -234,13 +244,27 @@ LINUX_SYSTEM_SDK_HEADERS: dict[str, str] = {
         + LINUX_STUB_HEADERS["usr/include/unistd.h"]
         .replace("typedef int64_t off_t; typedef int64_t ssize_t; ", "")
         .replace("typedef int32_t pid_t; ", "")
-        + "#define _SC_PAGESIZE 30\n"
+        + "#define _SC_PAGESIZE 30\nint unlinkat(int dir, const char *path, int flags); int fchown(int fd, uid_t owner, gid_t group);\n"
+        + "ssize_t readlinkat(int dir, const char *path, char *buf, size_t bufsize);\n"
+    ),
+    "usr/include/dirent.h": LINUX_STUB_HEADERS["usr/include/dirent.h"] + "DIR *fdopendir(int fd);\n",
+    "usr/include/sys/stat.h": (
+        "#include <stdint.h>\ntypedef uint32_t mode_t;\n"
+        + LINUX_STUB_HEADERS["usr/include/sys/stat.h"].replace(
+            "int64_t st_mtime; }", "int64_t st_mtime; uint64_t st_dev; uint64_t st_ino; struct { int64_t tv_sec; long tv_nsec; } st_mtim; }")
+        + "int fstatat(int dir, const char *path, struct stat *buf, int flags); int fchmod(int fd, mode_t mode);\n"
+    ),
+    "usr/include/sys/vfs.h": (
+        "#include <stdint.h>\nstruct statfs { uint64_t f_bavail; int64_t f_bsize; int64_t f_frsize; };\n"
+        "int statfs(const char *path, struct statfs *buf);\n"
     ),
     "usr/include/stdlib.h": LINUX_STUB_HEADERS["usr/include/stdlib.h"] + "double strtod(const char *s, char **endptr);\n",
     "usr/include/malloc.h": "#include <stddef.h>\nvoid *_aligned_malloc(size_t size, size_t alignment);\nvoid _aligned_free(void *memblock);\n",
     "usr/include/fcntl.h": (
         LINUX_STUB_HEADERS["usr/include/fcntl.h"]
-        + "#define O_EXCL 128\n#define O_NONBLOCK 2048\n"
+        + "#include <stdint.h>\n#define O_EXCL 128\n#define O_NONBLOCK 2048\n"
+        + "#define O_DIRECTORY 65536\n#define O_NOFOLLOW 131072\n#define O_CLOEXEC 524288\n"
+        + "#define AT_SYMLINK_NOFOLLOW 256\n#define AT_REMOVEDIR 512\nint openat(int dir, const char *path, int oflag, ...);\n"
         + "#define F_SETFD 2\n#define F_GETFL 3\n#define F_SETFL 4\n"
         + "#define FD_CLOEXEC 1\n#define F_DUPFD_CLOEXEC 1030\n"
         + "int fcntl(int fd, int cmd, ...);\n"
@@ -285,6 +309,7 @@ LINUX_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "#include <stdint.h>\n#ifndef __BTRC_OFF_T\n#define __BTRC_OFF_T\ntypedef int64_t off_t;\n#endif\n"
         + LINUX_STUB_HEADERS["usr/include/stdio.h"]
         + "int rename(const char *oldpath, const char *newpath);\n"
+        + "int renameat(int olddir, const char *oldpath, int newdir, const char *newpath);\n"
         + "FILE *fmemopen(void *buf, size_t size, const char *mode);\n"
         + "int fseeko(FILE *stream, off_t offset, int whence);\n"
         + "size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream);\n"

@@ -26,3 +26,11 @@ void webSetCurrentDirectory(string path) {
 @inline @realtime i32 webDirCurrentPid() {
 	return 0;
 }
+
+void webRemoveTree(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.removeAll", path, "host filesystem is not supported on WebAssembly");
+}
+
+i64 webFreeBytes(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.freeBytes", path, "host filesystem is not supported on WebAssembly");
+}

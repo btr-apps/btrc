@@ -2,7 +2,7 @@
 
 import Interop.Windows.WideString;
 import Library.System.Error;
-import Library.System.RawWinFs;
+import Library.System.RawWinMapping;
 import Library.System.WinProcessFormat;
 
 /// Windows memory-mapped read-only file backing (`@closes`), safely handling 0-byte files.
