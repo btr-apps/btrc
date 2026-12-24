@@ -263,14 +263,13 @@ class Containers(Case):
         class Outer { public Inner a = Inner(1); }
         """)
 
-    @unittest.expectedFailure  # the object is freed, though the list has it
     def test_an_object_whose_constructor_throws_lasts_as_long_as_something_has_it(self):
         make = 'try { Late late = Late(register); Console.print(late.n); } catch (StateError e) { Console.print("caught"); }'
-        self.prints(["caught", "1", "ab 5", "1 1", "null", "caught", "1 0"], "Register register = Register();",
+        self.prints(["caught", "1", "ab 5", "1 1", "null", "0 -1", "caught", "1 0"], "Register register = Register();",
                     make, "Console.print(register.all.length);",
                     'Console.print(f"{register.all[0].name} {register.all[0].n}");', "register.last = register.all[0];",
                     "Count.show();", "register.all.clear();", 'Console.print(register.last == null ? "null" : "kept");',
-                    "register.full = true;", make, "Count.show();", before=COUNTED + """
+                    "Count.show();", "register.full = true;", make, "Count.show();", before=COUNTED + """
         class Register { public Vector<Late> all = []; @weak public Late? last = null; public bool full = false; }
         class Late {
             public string name = "a" + "b";
