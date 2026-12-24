@@ -1,24 +1,23 @@
-//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file
-//! and its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`,
-//! `spec/targets/c/vectors.btrd`, and `spec/targets/c/bindings.btrd` are the only files with C in
-//! them: the rest of the language and the compiler's Python have none.
+//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file and its companion files
+//! `spec/targets/c/runtime.btrd`, `spec/targets/c/structs.btrd`, `spec/targets/c/vectors.btrd`, and
+//! `spec/targets/c/bindings.btrd` are the only files with C in them: the rest of the language and the compiler's
+//! Python have none.
 //!
 //! spec/schema.btrd explains every annotation used here, and how a template is read.
 
-/// C11. Integer math is done in an unsigned type, where C defines overflow, so it wraps. Two things
-/// that C leaves to the compiler are relied on, and every C compiler does them the same way: a
-/// number too large for a signed type wraps around when it is converted to it, and a negative
-/// number keeps its sign when it is shifted right. `-ffp-contract=off` keeps the compiler from
-/// merging a multiplication and an addition into one rounding, so floating-point math gives the
-/// same result on every machine.
+/// C11. Integer math is done in an unsigned type, where C defines overflow, so it wraps. Two things that C leaves to
+/// the compiler are relied on, and every C compiler does them the same way: a number too large for a signed type
+/// wraps around when it is converted to it, and a negative number keeps its sign when it is shifted right.
+/// `-ffp-contract=off` keeps the compiler from merging a multiplication and an addition into one rounding, so
+/// floating-point math gives the same result on every machine.
 ///
-/// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
-/// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
-/// a variable compared with itself, a function that always calls itself.
+/// A warning is an error only where the C is wrong or undefined, which a mistake in a template can cause and no
+/// program can. What a C compiler finds suspicious in a valid program is no error: a variable compared with itself, a
+/// function that always calls itself.
 ///
-/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a
-/// thread that runs out of stack stops at the page after it. The compilers for Apple's systems and for
-/// Windows always do that, and ignore the option.
+/// `-fstack-clash-protection` has a function with a large frame touch each of its pages in turn, so that a thread
+/// that runs out of stack stops at the page after it. The compilers for Apple's systems and for Windows always do
+/// that, and ignore the option.
 @flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE", "-Werror=return-type",
 	"-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow",
 	"-Werror=shift-count-negative", "-Werror=strict-prototypes", "-ffp-contract=off", "-fstack-clash-protection")
@@ -28,6 +27,15 @@
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
 @flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
+@flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", profile = static)
+@flags("-O2", "-fPIC", profile = shared)
+@flags("-shared", stage = link, profile = shared)
+@flags("qcs", stage = archive, profile = static)
+@flags("lib{name}.a", stage = name, profile = static)
+@flags("lib{name}.so", stage = name, profile = shared)
+@flags("-l{name}", stage = system)
+@flags("-O2", "-fPIC", stage = source)
+@flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
@@ -220,11 +228,6 @@ helper abstract;
 
 // Declarations.
 
-@emit("")
-irreducible import;
-@emit("")
-irreducible importSeveral;
-
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
@@ -280,14 +283,11 @@ irreducible ensuresDeclaration;
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 irreducible ensuresMember;
 
-// The program's own `main` defines the thread-local error/realtime state, process args, and cycle collector.
+// The program's own `main` defines the thread-local error/realtime state, process args, and the memory's state.
 @emit("{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
-
-@emit("")
-irreducible typeParameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",
@@ -345,7 +345,7 @@ irreducible constant;
 // it after the parent's constructor. `embedded`, `finalizes` and `drops` are what a class that
 // extends this one writes for it, and `id` is what tells the class from every other type.
 
-@emit("{members.statics:\n}\n\nvoid {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t(void)object;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__) {{\n\t{name} *object = visited__;\n\t(void)object;\n\t(void)cb__;\n\t(void)ctx__;\n\t{members.visit:\n}\n\t{parent.visits:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = {visit} }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\treturn {helper.make}(sizeof({name}), _Alignof({name}), NULL);\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\treturn ({name} *){helper.retain}(object);\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+@emit("{members.statics:\n}\n\nvoid {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t(void)object;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__) {{\n\t{name} *object = visited__;\n\t(void)object;\n\t(void)cb__;\n\t(void)ctx__;\n\t{members.visit:\n}\n\t{parent.visits:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = {visit} }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\treturn {helper.alloc}(sizeof({name}), _Alignof({name}), NULL);\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\treturn ({name} *){helper.retain}(object);\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
 	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__visit__(void *visited__, {helper.visitFn} cb__, void *ctx__);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);\n{members.staticDecls:\n}",
@@ -665,12 +665,14 @@ irreducible switchInteger;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
 @when(O, discrete)
-@emit("case {O}__{variant}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseVariant;
-@emit("case {tag}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseVariant;
-@emit("case {value}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible caseValue;
+@emit("case {O}__{variant}:")
+irreducible labelVariant;
+@emit("case {tag}:")
+irreducible labelVariant;
+@emit("case {value}:")
+irreducible labelValue;
+@emit("{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+irreducible caseLabels;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible caseDefault;
 @emit("default: {helper.abstract}();")
@@ -853,13 +855,13 @@ irreducible captureCell;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static void {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible blockLambda;
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static {R} {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
-	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
+	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapExpr = "{env}__new__({captureArgs:, })")
 @include("stddef.h")
@@ -884,12 +886,12 @@ irreducible staticMethodValue;
 irreducible staticMethodValue;
 @when(O, referenceCounted) @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @when(O, referenceCounted)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.make}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @emit("{field}({object})", entry = "{field}__direct__({object})",

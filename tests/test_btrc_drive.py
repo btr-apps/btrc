@@ -232,7 +232,7 @@ void main() {
 
 		// Layers: a stage with a button, and over it a panel with a label -> zero false overlap!
 		View layerStage = UI.column([]);
-		View hudPanel = UI.surface(UI.text("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
+		View hudPanel = UI.surface(UI.label("Live 120Hz").id("hud_lbl"), MaterialKind.Hud).size(220, 36).align(LayoutAlign.End);
 		UI.layers([layerStage, hudPanel]).grow().mount(ses.host, win);
 		Handle<View> stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
 		ses.tree.setTitle(stageBtn, "Stage");
@@ -421,8 +421,9 @@ void main() {
 			TestDir td = TestDir.create("aqa_");
 			try {
 				ViewTree tree = ses.tree;
-				Handle<View> btn = Expect.notNull(tree.findByTag("go"));
-				Handle<View> stage = Expect.notNull(tree.findByTag("stage"));
+				Handle<View> btn = tree.findByTag("go");
+				Handle<View> stage = tree.findByTag("stage");
+				Expect.isTrue(!btn.isNone && !stage.isNone);
 
 				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); }, () => tree.titleOf(btn) == "Stop" ? "running" : "idle")
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
@@ -484,7 +485,7 @@ void main() {
 				drawer.applyReport(ses.host, gr, goals.milestones);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
-				Expect.equalText(tree.textOf(Expect.notNull(tree.findByTag(scopedTag("goals_a", "ms_0")))), "Renamed Core");
+				Expect.equalText(tree.textOf(tree.findByTag(scopedTag("goals_a", "ms_0"))), "Renamed Core");
 				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
 				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
 				drawer.setOpen(ses.host, false);
@@ -536,7 +537,7 @@ import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;

@@ -1,5 +1,5 @@
-"""Objects that other threads can reach, and what realtime code lets go of last: that waits for ordinary code of the thread
-that the object belongs to, which is the one of `main` if others could reach it."""
+"""Objects that other threads can reach, and what realtime code lets go of last. That waits until the realtime code is over
+or, if other threads could reach the object, until `main`'s thread ends an object that has a destructor, or a call from C."""
 
 import unittest
 
@@ -119,48 +119,45 @@ void fill(Box box, Ended ended) {
 
 # `f` drops the last reference to a Part, which had one owner after `make` and two after `share`.
 DROP = """
-class Count { public i64 gone = 0; }
+class Count { public i64 gone = 0; public i64 inside = 0; public bool found = false; }
 class Part { Count count; public Part(Count count) { self.count = count; } ~Part() { self.count.gone += 1; } }
 class Holder { public Part? held = null; @weak public Part? weak = null; }
 void make(Holder a, Count count) { a.held = Part(count); }
 void share(Holder a, Count count) { Part part = Part(count); a.held = part; }
 @realtime void f(Holder a) { a.held = null; }
+@realtime void look(Holder a, Count count) { f(a); count.inside = count.gone; count.found = a.weak != null; }
 """
 
 
 class RealtimeCode(Case):
-    def test_it_frees_nothing(self):
-        self.prints(["0", "1"], "Count count = Count();", "Holder a = Holder();", "make(a, count);", "f(a);",
-                    "Console.print(count.gone);", "Count next = Count();", "Console.print(count.gone);",
-                    before=DROP, corpus="Gallery")
+    def test_it_ends_nothing(self):
+        self.prints(["0", "1"], "Count count = Count();", "Holder a = Holder();", "make(a, count);", "look(a, count);",
+                    "Console.print(count.inside);", "Console.print(count.gone);", before=DROP, corpus="Gallery")
 
-    def test_what_it_drops_is_freed_beside_another_thread(self):
+    def test_what_it_drops_ends_beside_another_thread(self):
         self.prints(["0"], "Count count = Count();", "Holder a = Holder();", "Atomic<bool> stop = Atomic<bool>(false);",
                     "var other = spawn(() => { while (!stop.get()) { i64 cores = Thread.cpuCount(); } });",
-                    "for (i64 n = 0; n < 1000; n += 1) { share(a, count); f(a); }", "Count next = Count();",
+                    "for (i64 n = 0; n < 1000; n += 1) { share(a, count); f(a); }",
                     "i64 left = 1000 - count.gone;", "stop.set(true);", "other.join();", "Console.print(left);",
                     before=DROP, corpus="Gallery")
 
     def test_a_weak_reference_to_what_it_drops(self):
-        # The object waits, so a weak reference still finds it. What is made of that keeps the object.
-        self.prints(["true 0", "true 0", "false 1", "2"],
-                    "Count count = Count();", "Holder a = Holder();", "make(a, count);", "a.weak = a.held;", "f(a);",
-                    "{", "\tPart? again = a.weak;", '\tConsole.print(f"{again != null} {count.gone}");',
-                    "\tCount next = Count();", '\tConsole.print(f"{a.weak != null} {count.gone}");', "}",
-                    '{ bool alive = a.weak != null; Console.print(f"{alive} {count.gone}"); }',
-                    "make(a, count);", "a.weak = a.held;", "f(a);", "Count last = Count();", "Console.print(count.gone);",
-                    before=DROP, corpus="Gallery")
+        # The object waits to end, and a weak reference no longer finds it.
+        self.prints(["true", "false 0 1"], "Count count = Count();", "Holder a = Holder();", "make(a, count);",
+                    "a.weak = a.held;", "Console.print(a.weak != null);", "look(a, count);",
+                    'Console.print(f"{count.found} {count.inside} {count.gone}");', before=DROP, corpus="Gallery")
 
 
 class SharedObjects(Case):
     def test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main(self):
         # The parts are stored before the thread starts, and after it started. In both cases none has ended when the
-        # thread has, and all of them have after `main` made its next object.
+        # thread has, and all of them have after `main` ended an object of its own that has a destructor.
         for before, after in (("fill(box, ended);", ""), ("", "fill(box, ended);")):
             with self.subTest(before=before):
                 self.prints(["0", "131071"], "Ended ended = Ended();", "Box box = Box();", before,
                             "VoidTask other = spawn(() => box.work());", after, "box.go.set(true);", "other.join();",
-                            "Console.print(ended.parts);", "Ended next = Ended();", "Console.print(ended.parts);",
+                            "Console.print(ended.parts);", "{ Part own = Part(Ended(), 0); }",
+                            "Console.print(ended.parts);",
                             before=PARTS, corpus="Gallery")
 
 

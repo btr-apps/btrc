@@ -443,39 +443,38 @@ import Library.UI.View.View;
 void main() {
 	// 1. Animator: spring interrupt preserving velocity, arbitrary 240Hz/360Hz/VRR dt, cubic bezier, Reduce Motion snap.
 	Animator anim = Animator(16);
-	i64 spSlot = anim.animateSpring(10, 1, 0.0, 100.0, SpringSpec.snappy());
+	i64 spSlot = anim.animateSpring(Handle(10), 1, 0.0, 100.0, Spring.snappy());
 	for (i64 i = 0; i < 12; i += 1) {
 		stepRealtime(anim, spSlot, 1.0 / 240.0);
 	}
 	f64 vMid = anim.velocityOf(spSlot);
 	f64 xMid = anim.valueOf(spSlot);
 	// Retarget mid-flight: velocity must be preserved smoothly (no discontinuity).
-	i64 spSlot2 = anim.animateSpring(10, 1, 0.0, 20.0, SpringSpec.snappy());
+	i64 spSlot2 = anim.animateSpring(Handle(10), 1, 0.0, 20.0, Spring.snappy());
 	bool interruptOk = spSlot2 == spSlot && vMid > 50.0 && Math.absFloat(anim.velocityOf(spSlot) - vMid) < 1e-6 && Math.absFloat(anim.valueOf(spSlot) - xMid) < 1e-6;
 	// Advance with mixed VRR dt until settled and reclaimed.
 	for (i64 i = 0; i < 400; i += 1) {
 		f64 dt = (i % 3 == 0) ? (1.0 / 360.0) : ((i % 3 == 1) ? (1.0 / 144.0) : (1.0 / 90.0));
 		anim.tick(dt);
 	}
-	bool settledOk = anim.activeCount == 0 && anim.reclaimedCount >= 1;
-	i64 bzSlot = anim.animateBezier(20, 2, 0.0, 50.0, BezierSpec.easeInOut(0.2));
+	bool settledOk = anim.activeCount == 0 && anim.endedCount >= 1;
+	i64 bzSlot = anim.animateEasing(Handle(20), 2, 0.0, 50.0, Easing.easeInOut(0.2));
 	anim.tick(0.1);
 	f64 bzMid = anim.valueOf(bzSlot);
 	anim.tick(0.15);
 	bool bezierOk = bzMid > 15.0 && bzMid < 35.0 && anim.activeCount == 0;
 	// Strongly overdamped spring (zeta = 50) rationalizes roots without cancellation or NaN.
-	i64 odSlot = anim.animateSpring(25, 2, 0.0, 100.0, SpringSpec(100.0, 1000.0, 1.0));
+	i64 odSlot = anim.animateSpring(Handle(25), 2, 0.0, 100.0, Spring(100.0, 1000.0, 1.0));
 	for (i64 i = 0; i < 60; i += 1) { anim.tick(0.05); }
 	f64 odVal = anim.valueOf(odSlot);
 	bool overdampOk = Math.isFinite(odVal) && odVal > 20.0 && odVal <= 100.01;
 	anim.reduceMotion = true;
-	i64 rmSlot = anim.animateSpring(30, 3, 0.0, 1.0, SpringSpec.gentle());
-	i64 rmSlot2 = anim.animateBezier(31, 3, 0.0, 2.0, BezierSpec.linear(0.2));
-	MemoryRange<SpringSpec> spBuf = MemoryRange.allocate<SpringSpec>(1);
-	spBuf[0] = SpringSpec.snappy();
-	MemoryRange<BezierSpec> bzBuf = MemoryRange.allocate<BezierSpec>(1);
-	bzBuf[0] = BezierSpec.easeInOut(0.2);
-	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].durationSeconds == 0.2;
+	i64 rmSlot = anim.animateSpring(Handle(30), 3, 0.0, 1.0, Spring.gentle());
+	i64 rmSlot2 = anim.animateEasing(Handle(31), 3, 0.0, 2.0, Easing.linear(0.2));
+	MemoryRange<Spring> spBuf = MemoryRange.allocate<Spring>(1);
+	spBuf[0] = Spring.snappy();
+	Vector<Easing> bzBuf = [Easing.easeInOut(0.2)];
+	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
 	UiSession ses = UiSession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
@@ -608,7 +607,7 @@ void main() {
 		UiInspectNode? winSnap = ses.inspectNode(win);
 		UiInspectNode? btnSnap = ses.inspectNode(btn);
 		UiInspectNode? hidSnap = ses.inspectNode(hiddenChild);
-		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle == null && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
+		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.fgRgba != 0 && btnSnap.bgRgba != 0 && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
 	} finally { ses.close(); }
 }
@@ -724,7 +723,7 @@ void main() {
 	kb.applyDragDelta(host, -18.0, true, false);
 	f64 kFine = kb.value;
 	kb.resetToDefault(host);
-	bool knobOk = kFine > k0 && Math.absFloat(kb.value - 1000.0) < 1e-3 && ls.sliderHandle != 0;
+	bool knobOk = kFine > k0 && Math.absFloat(kb.value - 1000.0) < 1e-3 && !ls.sliderHandle.isNone;
 	insp.addSwitch(host, "Bypass", false, "app.gain", "b");
 	insp.addPicker(host, "Mode", "Fast", 0);
 	insp.addTextField(host, "Name", "Track 1", "Enter name");
@@ -932,7 +931,7 @@ void main() {
 	UiBackendKind bk = selectUiBackend("linux", false, true, false);
 	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
-		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.text("List"), PaneRole.Sidebar), UI.pane(UI.text("Stage"))])).mount(ses.host);
+		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
 		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");

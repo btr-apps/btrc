@@ -55,9 +55,9 @@ void main() {
 	try {
 		State<bool> listOpen = State(true);
 		State<bool> factsOpen = State(true);
-		View list = UI.text("List").id("list");
-		View stage = UI.text("Stage");
-		View facts = UI.text("Facts");
+		View list = UI.label("List").id("list");
+		View stage = UI.label("Stage");
+		View facts = UI.label("Facts");
 		Pane side = UI.pane(list, PaneRole.Sidebar, open = listOpen);
 		View split = UI.split([side, UI.pane(stage, min = 300.0), UI.pane(facts, PaneRole.Inspector, size = 280.0, open = factsOpen)]);
 		UI.window("Panes", 1000, 400).body(split).mount(session.host);
@@ -89,9 +89,9 @@ void main() {
 		session.close();
 	}
 	refused("no pane", () => { UI.split([]); });
-	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.text("a"), PaneRole.Sidebar)]); });
-	refused("two directions", () => { UI.split([UI.pane(UI.text("a"))], Axis.Both); });
-	refused("size below min", () => { UI.pane(UI.text("a"), size = 10.0, min = 20.0); });
+	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.label("a"), PaneRole.Sidebar)]); });
+	refused("two directions", () => { UI.split([UI.pane(UI.label("a"))], Axis.Both); });
+	refused("size below min", () => { UI.pane(UI.label("a"), size = 10.0, min = 20.0); });
 }
 """
 
@@ -101,8 +101,8 @@ void main() {
 	try {
 		State<bool> shown = State(true);
 		State<string> name = State("one");
-		View stage = UI.text("Stage");
-		View panel = UI.surface(UI.label(() => name.value)).size(220, 36).align(LayoutAlign.End).visible(() => shown.value);
+		View stage = UI.label("Stage");
+		View panel = UI.surface(UI.label(name.value)).size(220, 36).align(LayoutAlign.End).visible(shown.value);
 		Window window = UI.window("Layers", 800, 500).body(UI.layers([stage, panel]));
 		window.mount(session.host);
 		session.sync();
@@ -125,8 +125,8 @@ SCROLLING = HEAD + """
 void main() {
 	UiSession session = UiSession.headless(400, 300, 120.0);
 	try {
-		View first = UI.text("First").height(500);
-		View second = UI.text("Second").height(400);
+		View first = UI.label("First").height(500);
+		View second = UI.label("Second").height(400);
 		View list = UI.scroll(UI.column([first, second], gap = 0.0));
 		State<PanZoom> camera = State(PanZoom(10.0, 20.0, 2.0));
 		View plan = UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); });
@@ -152,7 +152,7 @@ void main() {
 	} finally {
 		session.close();
 	}
-	refused("no size", () => { UI.zoomable(UI.text("a"), Size(), State(PanZoom())); });
+	refused("no size", () => { UI.zoomable(UI.label("a"), Size(), State(PanZoom())); });
 }
 """
 
@@ -203,7 +203,7 @@ void main() {
 		RgbaFrame one = RgbaFrame.allocate(16, 12);
 		RgbaFrame two = RgbaFrame.allocate(8, 8);
 		State<f64> line = State(0.5);
-		View photo = UI.image(() => second.value ? two : one);
+		View photo = UI.image(second.value ? two : one);
 		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
 		UI.window("Pictures", 400, 200).body(UI.layers([photo, over])).mount(session.host);
 		session.sync();
@@ -232,7 +232,7 @@ void main() {
 		View size = UI.slider(tile, min = 80.0, max = 400.0).labeled("Size");
 		View asGrid = UI.toggle(grid).labeled("Show as a long word");
 		View title = UI.textField(name, "Name").labeled("Name");
-		View shown = UI.label(() => f"{name.value} {i64(tile.value)}").enabled(() => grid.value);
+		View shown = UI.label(f"{name.value} {i64(tile.value)}").enabled(grid.value);
 		UI.window("Controls", 400, 300).body(UI.form([size, UI.section("More", [asGrid, title]), shown])).mount(session.host);
 		session.sync();
 		Rect? first = session.host.layout.frame.rectOf(session.tree, size.handle);
@@ -280,7 +280,7 @@ void main() {
 		View toggle = UI.toggle(muted);
 		View field = UI.textField(title);
 		View button = UI.button(reset);
-		View percent = UI.label(() => volume.text);
+		View percent = UI.label(volume.text);
 		UI.window("Sound", 400, 300).body(UI.form([slider, UI.slider(cutoff), picker, toggle, field, button, percent])).mount(host);
 		session.sync();
 		Function<void(string)> state = (what) => {

@@ -358,7 +358,7 @@ void main() {
 		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
 		bool disDown = ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 5000000));
-		bool disGateOk = !disDown && ses.host.capturedHandle == null && !ses.gestures.isActive;
+		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
@@ -952,7 +952,7 @@ void main() {
 	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
-		UI.split([UI.pane(UI.image(() => RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
+		UI.split([UI.pane(UI.image(RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
 		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
 		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);

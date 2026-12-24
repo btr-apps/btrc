@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from . import captures, constant_rules, effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import ends, every, marked, within
+from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
@@ -160,29 +160,38 @@ def check_exhaustive(checker: Checker, body) -> None:
         scrut_type = checker.types[scrut.type]
         variants = (scrut_type.shape or {}).get("variants")
         seen_vars, seen_vals, wildcard = set(), set(), None
-        for arm in marked(node, "matches", "code"):
+        arms = marked(node, "matches", "code")
+        for arm, following in zip(arms, [*arms[1:], None]):
+            if following is not None and not steps(arm):
+                leave = next(each.label for each in checker.language.features if (exits := each.annotation("exits"))
+                             and "loop" not in exits.words())
+                raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into the "
+                                 f"next one: list its value with the next one's, or write '{leave}'")
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
-            elif variants is not None:
-                vparam = marked(arm, "memberOf")
-                if vparam is None:
-                    raise CheckError(arm.word, "E0135", f"expected a variant of '{scrut_type.word}'")
-                vname = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
-                if vname in seen_vars:
-                    raise CheckError(arm.word, "E0135", f"duplicate '{scrut_type.word}.{vname}'")
-                seen_vars.add(vname)
-            else:
-                val = marked(arm, "matches")
-                cval = const_int(checker, val) if isinstance(val, Core) else None
-                if cval is None:
-                    where = val.word if isinstance(val, Core) else arm.word
-                    raise CheckError(where, "E0135", "branch value must be an integer constant")
-                if cval in seen_vals:
-                    raise CheckError(arm.word, "E0135", f"duplicate value {cval}")
-                seen_vals.add(cval)
+                continue
+            for label in [label for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
+                          and parameter.takes == "code" for label in (value if isinstance(value, list) else [value])] or [arm]:
+                if variants is not None:
+                    vparam = marked(label, "memberOf")
+                    if vparam is None:
+                        raise CheckError(label.word, "E0135", f"expected a variant of '{scrut_type.word}'")
+                    name = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
+                    if name in seen_vars:
+                        raise CheckError(label.word, "E0135", f"duplicate '{scrut_type.word}.{name}'")
+                    seen_vars.add(name)
+                else:
+                    val = marked(label, "matches")
+                    cval = const_int(checker, val) if isinstance(val, Core) else None
+                    if cval is None:
+                        where = val.word if isinstance(val, Core) else label.word
+                        raise CheckError(where, "E0135", "branch value must be an integer constant")
+                    if cval in seen_vals:
+                        raise CheckError(label.word, "E0135", f"duplicate value {cval}")
+                    seen_vals.add(cval)
         if variants is not None:
             missing = [name for name in variants if name not in seen_vars]
             if missing and wildcard is None:

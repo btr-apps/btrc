@@ -908,12 +908,12 @@ class BindCallbackTests(unittest.TestCase):
         self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
         self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
         # 2. Record handle-pattern allowing UnixSockAddr to satisfy const struct sockaddr *
-        from btrc import bind_cb
+        from btrc import bind_cb, manifest
         posix_c = convs["posix"]
-        entry = {"records": [{"name": "UnixSockAddr", "c-type": "struct sockaddr_un",
-                              "handle-pattern": r"^(?:const\s+)?sockaddr\s*\*$",
-                              "handle-c-type": "const struct sockaddr *"}]}
-        self.assertIsNone(bind_cb.validate_entry(entry))
+        entry = {"module": "App.Raw", "conventions": "posix", "records": [{
+            "name": "UnixSockAddr", "c-type": "struct sockaddr_un", "handle-pattern": r"^(?:const\s+)?sockaddr\s*\*$",
+            "handle-c-type": "const struct sockaddr *"}]}
+        self.assertEqual(manifest.errors("", {"native": {"bindings": [entry]}}, lang, LANGUAGE), [])
         aug, _ = bind_cb.prepare_convention(posix_c, entry, surf)
         r2 = bind_c.CReader(aug, type_ranges=tr)
         r2.read_text(c_hdr, "un.h")

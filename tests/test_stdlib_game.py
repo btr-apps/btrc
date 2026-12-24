@@ -36,6 +36,7 @@ def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
     deps = (
         "Library.Core",
         "Library.System",
+        "Library.Geometry",
         "Library.GPU",
         "Library.Hardware",
         "Library.Game",
@@ -61,21 +62,22 @@ def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 class TestStdlibGame(unittest.TestCase):
     def test_game_tables_and_completeness(self):
-        lines = _run_game_prog("""import Library.Game.GameTables;
+        lines = _run_game_prog("""import Library.Game.Collider;
+import Library.Geometry.Camera3D;
 
 void main() {
 	bool shapesOk = colliderShapeCount() == 6
-		&& colliderShapeDimensions(ColliderShape.Aabb2D) == 2
+		&& colliderShapeDimensions(ColliderShape.Bounds2D) == 2
 		&& colliderShapeDimensions(ColliderShape.Sphere) == 3
 		&& colliderShapeIsConvex(ColliderShape.Capsule3D)
 		&& !colliderShapeIsConvex(ColliderShape.TileGrid)
-		&& colliderShapeName(ColliderShape.Aabb3D) == "AABB 3D";
+		&& colliderShapeName(ColliderShape.Bounds3D) == "AABB 3D";
 
 	bool presetsOk = cameraPresetCount() == 5
-		&& !cameraPresetIsOrtho(CameraPreset.PerspectiveStandard)
-		&& cameraPresetFovDegrees(CameraPreset.PerspectiveWide) == f32(90.0)
-		&& cameraPresetIsOrtho(CameraPreset.Orthographic2D)
-		&& cameraPresetOrthoSize(CameraPreset.OrthographicIsometric) == f32(12.0)
+		&& !CameraLens.of(CameraPreset.PerspectiveStandard).isOrthographic
+		&& CameraLens.of(CameraPreset.PerspectiveWide).fovDegrees == f32(90.0)
+		&& CameraLens.of(CameraPreset.Orthographic2D).isOrthographic
+		&& CameraLens.of(CameraPreset.OrthographicIsometric).orthoSize == f32(12.0)
 		&& cameraPresetName(CameraPreset.PerspectiveTelephoto) == "Perspective Telephoto";
 
 	Console.print(shapesOk);
@@ -85,7 +87,8 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
         # A program that gives each preset something of its own is told about the preset it forgot.
-        td, res = _build_game_prog("""import Library.Game.GameTables;
+        td, res = _build_game_prog("""import Library.Game.Collider;
+import Library.Geometry.Camera3D;
 
 string lensOf(CameraPreset preset) {
 	switch (preset) {
@@ -179,7 +182,7 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Game.Math3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Game.SpatialHash2D;
 
 @realtime Quaternion rtComposeQuat(f32x3 axis, f32 angle) {
@@ -194,15 +197,15 @@ void main() {
 	MemoryRange<Quaternion> qBuf = MemoryRange.allocate<Quaternion>(2);
 	qBuf[0] = qy;
 	qBuf[1] = rtComposeQuat(f32x3(0.0, 1.0, 0.0), halfPi);
-	f32x3 rotX = qBuf[0].rotateVec3(f32x3(1.0, 0.0, 0.0));
+	f32x3 rotX = qBuf[0].rotate(f32x3(1.0, 0.0, 0.0));
 	f32x4x4 mRot = qy.toMat4();
 	f32x4 rotMat = mRot * f32x4(1.0, 0.0, 0.0, 1.0);
 	Quaternion qyEuler = Quaternion.fromEuler(0.0, halfPi, 0.0);
-	f32x3 rotEuler = qyEuler.rotateVec3(f32x3(1.0, 0.0, 0.0));
+	f32x3 rotEuler = qyEuler.rotate(f32x3(1.0, 0.0, 0.0));
 	Quaternion qBack = (qy * qy.conjugate());
-	f32x3 backV = qBack.rotateVec3(f32x3(3.0, -2.0, 5.0));
+	f32x3 backV = qBack.rotate(f32x3(3.0, -2.0, 5.0));
 	Quaternion qMid = Quaternion.slerp(Quaternion.identity(), qy, 0.5);
-	f32x3 midV = qMid.rotateVec3(f32x3(1.0, 0.0, 0.0));
+	f32x3 midV = qMid.rotate(f32x3(1.0, 0.0, 0.0));
 	f32 s45 = f32(Math.sqrt2() * 0.5);
 	Quaternion qZeroAxis = Quaternion.fromAxisAngle(f32x3(0.0, 0.0, 0.0), 1.2);
 	Quaternion qNan = Quaternion(f32(Math.nan()), 0.0, 0.0, 1.0);
@@ -244,31 +247,31 @@ void main() {
 		&& Math.absFloat(f64(ptBack.x - 0.5)) < 1e-4 && Math.absFloat(f64(ptBack.y - 1.0)) < 1e-4 && Math.absFloat(f64(ptBack.z)) < 1e-4;
 
 	// 3. Collision primitives & Ray3D.
-	Aabb2D b2a = Aabb2D(f32x2(0.0, 0.0), f32x2(4.0, 4.0));
-	Aabb2D b2b = Aabb2D(f32x2(3.0, 3.0), f32x2(6.0, 6.0));
+	Bounds2D b2a = Bounds2D(f32x2(0.0, 0.0), f32x2(4.0, 4.0));
+	Bounds2D b2b = Bounds2D(f32x2(3.0, 3.0), f32x2(6.0, 6.0));
 	Circle c2 = Circle(f32x2(5.0, 2.0), 1.5);
-	Aabb3D b3 = Aabb3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
+	Bounds3D b3 = Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
 	Sphere s3 = Sphere(f32x3(0.0, 0.0, 0.0), 2.0);
 	Ray3D rHit = Ray3D(f32x3(0.0, 0.0, 5.0), f32x3(0.0, 0.0, -1.0));
-	f32? boxHit = rHit.intersectAabb(b3);
+	f32? boxHit = rHit.intersectBounds(b3);
 	f32? sphHit = rHit.intersectSphere(s3);
 	Ray3D rParMiss = Ray3D(f32x3(5.0, 0.0, 0.0), f32x3(0.0, 1.0, 0.0));
 	Ray3D rInside = Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 0.0, 0.0));
 	bool primErrs = true;
 	try { Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, 0.0)); primErrs = false; } catch (InvalidArgumentError e) {}
-	try { Aabb3D(f32x3(f32(Math.nan()), 0.0, 0.0), f32x3(1.0, 1.0, 1.0)); primErrs = false; } catch (InvalidArgumentError e) {}
+	try { Bounds3D(f32x3(f32(Math.nan()), 0.0, 0.0), f32x3(1.0, 1.0, 1.0)); primErrs = false; } catch (InvalidArgumentError e) {}
 	try { Sphere(f32x3(0.0, 0.0, 0.0), -1.0); primErrs = false; } catch (InvalidArgumentError e) {}
 	bool colOk = primErrs && b2a.intersects(b2b) && b2a.intersectsCircle(c2) && b3.intersectsSphere(s3)
 		&& boxHit != null && Math.absFloat(f64(boxHit - 4.0)) < 1e-4
 		&& sphHit != null && Math.absFloat(f64(sphHit - 3.0)) < 1e-4
-		&& rParMiss.intersectAabb(b3) == null
-		&& rInside.intersectAabb(b3) == f32(0.0) && rInside.intersectSphere(s3) == f32(0.0);
+		&& rParMiss.intersectBounds(b3) == null
+		&& rInside.intersectBounds(b3) == f32(0.0) && rInside.intersectSphere(s3) == f32(0.0);
 
 	// 4. SpatialHash2D broad phase.
 	SpatialHash2D grid = SpatialHash2D(10.0, 64, 64, 512);
-	grid.insert(101, Aabb2D(f32x2(-15.0, -5.0), f32x2(15.0, 5.0)));
-	grid.insert(202, Aabb2D(f32x2(100.0, 100.0), f32x2(110.0, 110.0)));
-	grid.insert(303, Aabb2D(f32x2(-2.0, -2.0), f32x2(2.0, 2.0)));
+	grid.insert(101, Bounds2D(f32x2(-15.0, -5.0), f32x2(15.0, 5.0)));
+	grid.insert(202, Bounds2D(f32x2(100.0, 100.0), f32x2(110.0, 110.0)));
+	grid.insert(303, Bounds2D(f32x2(-2.0, -2.0), f32x2(2.0, 2.0)));
 	MemoryRange<i64> out = MemoryRange.allocate<i64>(16);
 	i64 nNear = grid.queryInto(-4.0, -4.0, 4.0, 4.0, out);
 	bool found101 = false; bool found303 = false; bool found202 = false;
@@ -290,17 +293,18 @@ void main() {
     def test_camera2d_and_camera3d_projection_and_frustum(self):
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
-import Library.Game.Camera;
-import Library.Game.GameTables;
-import Library.Game.Math3D;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Game.Collider;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 
 void main() {
 	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip, throwing setter validation.
 	Camera2D c2 = Camera2D(800.0, 600.0, 2.0);
-	c2.setWorldBounds(f32x2(0.0, 0.0), f32x2(1000.0, 1000.0));
+	c2.worldBounds = Bounds2D(f32x2(0.0, 0.0), f32x2(1000.0, 1000.0));
 	c2.position = f32x2(-50.0, 1200.0);
 	bool clampOk = Math.absFloat(f64(c2.position.x - 200.0)) < 1e-3 && Math.absFloat(f64(c2.position.y - 850.0)) < 1e-3;
-	c2.clearWorldBounds();
+	c2.worldBounds = null;
 	c2.position = f32x2(120.0, -45.0);
 	c2.rotation = 0.6;
 	f32x2 sampleWorld = f32x2(240.0, 80.0);
@@ -335,14 +339,14 @@ void main() {
 	bool guardOk = cam.project(f32x3(0.0, 2.0, 15.0), 1280.0, 720.0) == null
 		&& cam.project(f32x3(f32(Math.nan()), 0.0, 0.0), 1280.0, 720.0) == null;
 
-	Aabb3D inView = Aabb3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
-	Aabb3D behindEye = Aabb3D(f32x3(-1.0, -1.0, 12.0), f32x3(1.0, 1.0, 14.0));
-	Aabb3D farRight = Aabb3D(f32x3(100.0, -1.0, -1.0), f32x3(102.0, 1.0, 1.0));
-	Aabb3D beyondFar = Aabb3D(f32x3(-1.0, -1.0, -1500.0), f32x3(1.0, 1.0, -1400.0));
-	bool frustumOk = cam.aabbVisible(inView) && !cam.aabbVisible(behindEye)
-		&& !cam.aabbVisible(farRight) && !cam.aabbVisible(beyondFar)
-		&& cam.sphereVisible(Sphere(f32x3(0.0, 0.0, 0.0), 1.0))
-		&& !cam.sphereVisible(Sphere(f32x3(0.0, 0.0, 20.0), 1.0));
+	Bounds3D inView = Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
+	Bounds3D behindEye = Bounds3D(f32x3(-1.0, -1.0, 12.0), f32x3(1.0, 1.0, 14.0));
+	Bounds3D farRight = Bounds3D(f32x3(100.0, -1.0, -1.0), f32x3(102.0, 1.0, 1.0));
+	Bounds3D beyondFar = Bounds3D(f32x3(-1.0, -1.0, -1500.0), f32x3(1.0, 1.0, -1400.0));
+	bool frustumOk = cam.frustum.intersects(inView) && !cam.frustum.intersects(behindEye)
+		&& !cam.frustum.intersects(farRight) && !cam.frustum.intersects(beyondFar)
+		&& cam.frustum.intersectsSphere(Sphere(f32x3(0.0, 0.0, 0.0), 1.0))
+		&& !cam.frustum.intersectsSphere(Sphere(f32x3(0.0, 0.0, 20.0), 1.0));
 
 	f32x4x4 idCheck = cam.viewProjectionMatrix * cam.inverseViewProjectionMatrix;
 	bool matInvOk = Math.absFloat(f64(idCheck[0].x - 1.0)) < 1e-4 && Math.absFloat(f64(idCheck[3].w - 1.0)) < 1e-4
@@ -380,8 +384,10 @@ void main() {
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Game.ComponentStore;
-import Library.Game.GameTables;
-import Library.Game.Math3D;
+import Library.Game.Collider;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 
 class Health {
@@ -390,7 +396,7 @@ class Health {
 	public Health(i32 hp, i32 maxHp) { self.hp = hp; self.maxHp = maxHp; }
 }
 
-@realtime bool realtimeStoreProbe(Scene scene, ComponentStore<Health> store, EntityId liveId, EntityId deadId) {
+@realtime bool realtimeStoreProbe(Scene scene, ComponentStore<Health> store, Handle<Entity> liveId, Handle<Entity> deadId) {
 	Health? viaIndex = store[liveId];
 	Health? viaLive = store.getLive(scene, liveId);
 	Health? deadLive = store.getLive(scene, deadId);
@@ -405,30 +411,30 @@ void main() {
 	const u32 FLAG_DAMAGEABLE = u32(1) << 6;
 
 	Scene scene = Scene();
-	EntityId root = scene.spawn("Root", LAYER_WORLD);
-	EntityId child = scene.spawn("Hero", LAYER_HERO, root);
-	EntityId ephemeral = scene.spawn("Temp", LAYER_FOE);
+	Handle<Entity> root = scene.spawn("Root", LAYER_WORLD);
+	Handle<Entity> child = scene.spawn("Hero", LAYER_HERO, root);
+	Handle<Entity> ephemeral = scene.spawn("Temp", LAYER_FOE);
 
 	// Generational ABA safety + O(1) @realtime ComponentStore<Health> (has, get, [], getLive, clear, ABA slot reuse).
 	ComponentStore<Health> healths = ComponentStore<Health>();
 	healths.set(scene, child, Health(85, 100));
 	healths.set(scene, ephemeral, Health(20, 20));
-	u32 oldGen = ephemeral.generation;
+	i64 oldGen = ephemeral.generation;
 	i64 oldSlot = ephemeral.slot;
 	bool destroyed = scene.destroy(ephemeral);
 	bool deadHiddenByGetLive = healths.getLive(scene, ephemeral) == null;
 	i64 pruned = healths.pruneDead(scene);
-	EntityId reused = scene.spawn("Reused", LAYER_FOE);
+	Handle<Entity> reused = scene.spawn("Reused", LAYER_FOE);
 	bool staleErr = false;
 	try { scene.setPosition(ephemeral, f32x3(1.0, 2.0, 3.0)); } catch (StateError e) { staleErr = true; }
 	bool staleStoreErr = false;
 	try { healths.set(scene, ephemeral, Health(1, 1)); } catch (StateError e) { staleStoreErr = true; }
 	bool rtStoreOk = realtimeStoreProbe(scene, healths, child, ephemeral);
 	// Verify ABA slot reuse before pruneDead evicts dead occupant cleanly without leaking dense rows.
-	EntityId transient = scene.spawn("Transient", LAYER_FOE);
+	Handle<Entity> transient = scene.spawn("Transient", LAYER_FOE);
 	healths.set(scene, transient, Health(5, 5));
 	scene.destroy(transient);
-	EntityId replacement = scene.spawn("Replacement", LAYER_FOE);
+	Handle<Entity> replacement = scene.spawn("Replacement", LAYER_FOE);
 	healths.set(scene, replacement, Health(77, 77));
 	Health? repHp = healths[replacement];
 	bool abaEvictOk = healths.length == 2 && !healths.has(transient) && repHp != null && repHp.hp == 77;
@@ -464,9 +470,9 @@ void main() {
 
 	// User bitmasks, ColliderComponent mask interaction, user component flags, velocity integration.
 	scene.setVelocity(child, f32x3(2.0, 0.0, -4.0));
-	scene.setBounds(child, Aabb3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0)));
-	ColliderComponent heroCol = ColliderComponent(ColliderShape.Aabb3D, LAYER_HERO, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_WORLD | LAYER_FOE);
-	ColliderComponent foeCol = ColliderComponent(ColliderShape.Aabb3D, LAYER_FOE, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_HERO);
+	scene.setBounds(child, Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0)));
+	ColliderComponent heroCol = ColliderComponent(ColliderShape.Bounds3D, LAYER_HERO, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_WORLD | LAYER_FOE);
+	ColliderComponent foeCol = ColliderComponent(ColliderShape.Bounds3D, LAYER_FOE, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_HERO);
 	scene.setCollider(child, heroCol);
 	scene.addUserFlags(child, FLAG_DAMAGEABLE);
 	scene.integrateVelocities(0.5);
@@ -477,10 +483,9 @@ void main() {
 	i64? childRow = scene.denseIndexOf(child);
 	bool boundsOk = false;
 	if (childRow != null) {
-		(f32x3, f32x3)? wb = scene.worldBoundsAt(childRow);
+		Bounds3D? wb = scene.worldBoundsAt(childRow);
 		if (wb != null) {
-			var (bMin, bMax) = wb;
-			boundsOk = Math.absFloat(f64(bMin.x - 5.0)) < 1e-4 && Math.absFloat(f64(bMax.x - 7.0)) < 1e-4;
+			boundsOk = Math.absFloat(f64(wb.min.x - 5.0)) < 1e-4 && Math.absFloat(f64(wb.max.x - 7.0)) < 1e-4;
 		}
 	}
 	bool simOk = heroCol.canCollideWith(foeCol) && nVelUser == 1 && nHeroes == 1 && boundsOk
@@ -496,8 +501,8 @@ void main() {
     def test_tilemap_chunks_user_masks_frustum_culling_and_sweep(self):
         lines = _run_game_prog("""import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Game.Camera;
-import Library.Game.Math3D;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Game.Tilemap;
 
 void main() {
@@ -537,25 +542,25 @@ void main() {
 	bool cullOk = visCount == 2 && !sawFar;
 
 	// Solid wall & floor sweep + opt-in oneWayMask vs default isotropic sweep.
-	Aabb2D body = Aabb2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
+	Bounds2D body = Bounds2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
 	var (dxHit, hx, hy) = map.sweepAabb(body, f32x2(10.0, 0.0));
 	bool wallOk = hx && !hy && Math.absFloat(f64(dxHit.x - 4.0)) < 1e-3;
 
-	Aabb2D aboveFloor = Aabb2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
+	Bounds2D aboveFloor = Bounds2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
 	var (dyFloor, fhx, fhy) = map.sweepAabb(aboveFloor, f32x2(0.0, -10.0));
 	bool floorOk = !fhx && fhy && Math.absFloat(f64(dyFloor.y + 4.0)) < 1e-3;
 
-	Aabb2D belowPlatform = Aabb2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
+	Bounds2D belowPlatform = Bounds2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
 	var (upDelta, _, upHitY) = map.sweepAabb(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
-	Aabb2D abovePlatform = Aabb2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
+	Bounds2D abovePlatform = Bounds2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
 	var (downDelta, _, downHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 	var (isoDelta, _, isoHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
 	bool oneWayOk = !upHitY && Math.absFloat(f64(upDelta.y - 25.0)) < 1e-3
 		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
 		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
 
-	bool hugeOverlapOk = map.overlapsSolid(Aabb2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)))
-		&& map.overlapsMask(Aabb2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
+	bool hugeOverlapOk = map.overlapsSolid(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)))
+		&& map.overlapsMask(Bounds2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
 
 	Console.print(chunkOk && animOk && cullOk);
 	Console.print(wallOk && floorOk && oneWayOk && hugeOverlapOk);
@@ -654,15 +659,16 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
-import Library.Core.Collections.Handle;
 import Library.GPU.PipelineState;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
-import Library.Game.Camera;
-import Library.Game.GameTables;
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Game.Collider;
+import Library.Geometry.Camera3D;
 import Library.Game.InputMap;
 import Library.Game.Loop;
-import Library.Game.Math3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;
 import Library.Game.Tilemap;
@@ -695,19 +701,19 @@ void main() {
 					GpuRenderPipeline pipe = dev.createRenderPipeline(pDesc);
 					try {
 					Scene scene = Scene();
-					EntityId e1 = scene.spawn("BoxA");
+					Handle<Entity> e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
-					scene.setBounds(e1, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+					scene.setBounds(e1, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
 					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
 
-					EntityId e2 = scene.spawn("BoxB");
+					Handle<Entity> e2 = scene.spawn("BoxB");
 					scene.setPosition(e2, f32x3(1.0, 0.0, 0.0));
-					scene.setBounds(e2, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+					scene.setBounds(e2, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
 					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
 
-					EntityId e3 = scene.spawn("BehindCam");
+					Handle<Entity> e3 = scene.spawn("BehindCam");
 					scene.setPosition(e3, f32x3(0.0, 0.0, 25.0));
-					scene.setBounds(e3, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+					scene.setBounds(e3, Bounds3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
 					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 2));
 
 					Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
@@ -767,22 +773,22 @@ void main() {
 					f32 nanF = f32(Math.nan());
 					Frustum nanFr = Frustum(fr.left, f32x4(nanF, nanF, nanF, nanF), fr.bottom, fr.top, fr.near, fr.far);
 					Sphere sph0 = Sphere(f32x3(0.0, 0.0, 0.0), 1.0);
-					bool frustumOk = Frustum.testAabbMinMax(fr, f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0))
-						&& fr.containsPoint(f32x3(0.0, 0.0, 0.0)) && !fr.containsPoint(f32x3(0.0, 0.0, 100.0))
-						&& !nanFr.sphereVisible(sph0) && !nanFr.containsPoint(f32x3(0.0, 0.0, 0.0))
+					bool frustumOk = fr.intersects(Bounds3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0)))
+						&& fr.contains(f32x3(0.0, 0.0, 0.0)) && !fr.contains(f32x3(0.0, 0.0, 100.0))
+						&& !nanFr.intersectsSphere(sph0) && !nanFr.contains(f32x3(0.0, 0.0, 0.0))
 						&& sph0.packed.w == f32(1.0);
-					bool fmt3dOk = f"{Aabb2D(f32x2(0.0, 0.0), f32x2(2.0, 4.0))}".startsWith("Aabb2D(")
+					bool fmt3dOk = f"{Bounds2D(f32x2(0.0, 0.0), f32x2(2.0, 4.0))}".startsWith("Bounds2D(")
 						&& f"{Circle(f32x2(1.0, 2.0), 3.0)}".startsWith("Circle(")
-						&& f"{Aabb3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 2.0, 3.0))}".startsWith("Aabb3D(")
+						&& f"{Bounds3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 2.0, 3.0))}".startsWith("Bounds3D(")
 						&& f"{sph0}".startsWith("Sphere(")
 						&& f"{Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, -1.0))}".startsWith("Ray3D(")
 						&& f"{fr}".startsWith("Frustum(");
 					Camera2D c2Bounds = Camera2D();
-					c2Bounds.setWorldBounds(f32x2(-10.0, -10.0), f32x2(10.0, 10.0));
-					c2Bounds.clearWorldBounds();
+					c2Bounds.worldBounds = Bounds2D(f32x2(-10.0, -10.0), f32x2(10.0, 10.0));
+					c2Bounds.worldBounds = null;
 					bool cam2ResetOk = c2Bounds == Camera2D();
 					Scene maskScene = Scene();
-					EntityId maskEnt = maskScene.spawn("maskTest");
+					Handle<Entity> maskEnt = maskScene.spawn("maskTest");
 					i64? maskRowOpt = maskScene.denseIndexOf(maskEnt);
 					i64 maskRow = maskRowOpt != null ? maskRowOpt : -1;
 					bool maskEmptyOk = maskRow == 0 && maskScene.renderableAt(maskRow) == null && maskScene.colliderAt(maskRow) == null;
@@ -846,13 +852,13 @@ void main() {
 					rtLoop.paused = false;
 					rtLoop.fixedHz = 60.0;
 					rtLoop.resetClock();
-					MemoryRange<EntityId> eidBuf = MemoryRange.allocate<EntityId>(1);
+					MemoryRange<Handle<Entity>> eidBuf = MemoryRange.allocate<Handle<Entity>>(1);
 					eidBuf[0] = e1;
 					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
 					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
-					Map<EntityId, i64> eidMap = Map<EntityId, i64>();
+					Map<Handle<Entity>, i64> eidMap = Map<Handle<Entity>, i64>();
 					eidMap[e1] = 77;
-					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}" == f"{e1.table}:{e1.slot}:{e1.generation}" && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();
@@ -886,7 +892,7 @@ void main() {
             ),
             (
                 "SceneRenderer.buildCommandBuffer in @realtime",
-                "import Library.GPU.Device;\nimport Library.Game.Camera;\nimport Library.Game.Scene;\n"
+                "import Library.GPU.Device;\nimport Library.Geometry.{Camera2D, Camera3D, Frustum};\nimport Library.Game.Scene;\n"
                 "import Library.Game.SceneRenderer;\n"
                 "@realtime void bad(SceneRenderer r, Scene s, Camera3D c, GpuDevice d, GpuTexture t) {\n"
                 "\tr.buildCommandBuffer(s, c, d, t);\n}\nvoid main() {}\n",

@@ -9,10 +9,13 @@ stdlib = ["Library.Core"]
 [[native.bindings]]
 module = "Library.Audio.Devices.Windows.RawWasapiAvrt"
 os = ["windows"]
-conventions = "wasapi_avrt"
-conventions-file = "wasapi_avrt.btrd"
 sdk-header = ["windows.h", "avrt.h"]
 symbols = ["AvSetMmThreadCharacteristicsW", "AvRevertMmThreadCharacteristics"]
+infallible = ["AvRevertMmThreadCharacteristics"]
+
+[native.bindings.resources]
+# Its destructor ends the task: only the thread that began the task can, so nothing hands the object to another one.
+AvrtTask = { types = ["HANDLE"], release = "AvRevertMmThreadCharacteristics" }
 
 [native.bindings.overrides.AvSetMmThreadCharacteristicsW]
 status = "nullWin"
@@ -21,8 +24,6 @@ parameters = { arg0 = "wide_text", arg1 = "raw_buffer" }
 [[native.bindings]]
 module = "Library.Audio.Devices.Windows.RawWasapi"
 os = ["windows"]
-conventions = "wasapi_audio"
-conventions-file = "wasapi_audio.btrd"
 sdk-header = ["windows.h", "wtypesbase.h", "wtypes.h", "objbase.h", "propidl.h", "mmreg.h", "mmdeviceapi.h", "audiosessiontypes.h", "audioclient.h", "audiopolicy.h", "combaseapi.h"]
 symbols = [
 	"CreateEventW", "SetEvent", "WaitForSingleObject", "WAIT_OBJECT_0", "INFINITE", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoGetMalloc", "PropVariantClear",
@@ -34,6 +35,25 @@ symbols = [
 	"CoIncrementMTAUsage", "CoDecrementMTAUsage", "AUDCLNT_STREAMOPTIONS_NONE", "AUDCLNT_STREAMOPTIONS_RAW",
 	"AudioCategory_Media", "AudioCategory_Movie", "AudioCategory_GameEffects", "AudioCategory_Communications", "AudioCategory_Alerts",
 ]
+
+[native.bindings.resources]
+# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"), and `CloseHandle` is
+# called after the worker that waits on the events was joined.
+WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = true, send = true }
+# Keeps the multithreaded apartment there without a thread in it.
+ComMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = true }
+# "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
+# Therefore, there is no need to marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). The worker of a
+# WASAPI stream joins that apartment, and makes, uses and releases these objects there.
+IUnknown = { send = true }
+IMMDevice = { send = true }
+IMMDeviceEnumerator = { send = true }
+IMalloc = { send = true }
+IAudioClient = { send = true }
+IAudioClock = { send = true }
+IAudioRenderClient = { send = true }
+IAudioCaptureClient = { send = true }
+IAudioSessionControl = { send = true }
 
 [native.bindings.overrides]
 CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }

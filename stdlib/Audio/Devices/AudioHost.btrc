@@ -32,7 +32,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PlatformAudio;
 import Library.Core.WeakRef;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// How long a host waits before it tries again to bring back a stream while no device changed, in nanoseconds. Each time
 /// that fails doubles the pause.
@@ -41,14 +41,14 @@ const i64 LONGEST_RETRY_PAUSE = 8000000000;
 
 /// Lists devices and opens streams.
 public class AudioDeviceHost {
-	IAudioDeviceBackend activeBackend;
+	public const IAudioDeviceBackend backend;
 	i64? seenVersion = null;
 	Vector<WeakRef<AudioStream>> streams = [];
 	i64 retryPause = 0;
 	i64 retryTime = 0;
 
 	AudioDeviceHost(IAudioDeviceBackend backend) {
-		self.activeBackend = backend;
+		self.backend = backend;
 	}
 
 	/// The devices of this system. `records` says that the app also uses inputs: iOS lists them only for such an app.
@@ -62,11 +62,9 @@ public class AudioDeviceHost {
 		return AudioDeviceHost(backend);
 	}
 
-	@inline @realtime public IAudioDeviceBackend backend { get => self.activeBackend; }
-
 	/// Every device there is now.
 	public Vector<AudioDevice> devices() {
-		return self.activeBackend.devices();
+		return self.backend.devices();
 	}
 
 	/// The device that plays when an app doesn't choose one, or `null` when there is none.
@@ -86,9 +84,9 @@ public class AudioDeviceHost {
 	/// also when the user chooses another one, and falls silent when that device goes: the stream is `Failed`.
 	public AudioStream open(AudioStreamConfig config, IAudioCallback callback) {
 		if (self.seenVersion == null) {
-			self.seenVersion = self.activeBackend.deviceVersion();
+			self.seenVersion = self.backend.deviceVersion();
 		}
-		AudioStream stream = AudioStream(self.activeBackend, config, callback, self.devices());
+		AudioStream stream = AudioStream(self.backend, config, callback, self.devices());
 		try {
 			self.streams.push(WeakRef<AudioStream>(stream));
 		} catch (IError e) {
@@ -106,7 +104,7 @@ public class AudioDeviceHost {
 	/// device goes on when the device is back. Moving takes as long as opening the device. A stream keeps its rate and its
 	/// longest block; `AudioStream.conversions` says what is converted on the new device.
 	public bool update() {
-		i64 version = self.activeBackend.deviceVersion();
+		i64 version = self.backend.deviceVersion();
 		i64? seen = self.seenVersion;
 		bool isNew = seen != null && seen != version;
 		bool changed = isNew;

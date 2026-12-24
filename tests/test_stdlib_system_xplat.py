@@ -48,7 +48,7 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
 import Library.System.AppDirs;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -237,7 +237,7 @@ void main() {
             (app / "Main.btrc").write_text("""import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
 import Library.System.AppDirs;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;

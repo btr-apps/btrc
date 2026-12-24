@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Crypto.Errors;
 import Library.Net.{Socket, SocketDeadline, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// The TCP connection below a TLS stream, which a test can also use behind the back of that stream.
 class Line {

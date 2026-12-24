@@ -1,4 +1,4 @@
-//! Shared C-like GPU shader base target inherited via `@extends(gpu_clike)` by Metal, WGSL, and CUDA.
+//! Shared C-like GPU shader base target inherited via `@extends(gpu_clike)` by Metal and WGSL.
 
 @partial
 @separator("_q")
@@ -159,7 +159,7 @@ irreducible or;
 irreducible conditional;
 @emit("{left} = {value}") irreducible assign;
 
-// Native vector, matrix, swizzle, and buffer defaults (shared by Metal and WGSL; overridden by CUDA structs).
+// Native vector, matrix, swizzle, and buffer defaults (shared by Metal and WGSL).
 
 @emit("{Vec2<T>}({a}, {b})") irreducible vec2Of;
 @emit("{Vec3<T>}({a}, {b}, {c})") irreducible vec3Of;
