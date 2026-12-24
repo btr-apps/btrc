@@ -608,6 +608,19 @@ class ErrorNumbers(Interop):
             "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
             '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
 
+    def test_minus_one_is_an_error_for_the_types_of_posix_and_of_glibc(self):
+        types = ("pid_t", "off_t", "ssize_t", "__pid_t", "__off_t", "__off64_t", "__ssize_t")
+        header = "#include <errno.h>\n#include <sys/types.h>\n#ifndef __GLIBC__\n" + "".join(
+            f"typedef {each} __{each};\n" for each in types[:3]) + "typedef off_t __off64_t;\n#endif\n" + "".join(
+            f"static inline {each} get{i}(int no) {{\n    if (no) errno = no;\n    return no ? -1 : {i};\n}}\n"
+            for i, each in enumerate(types))
+        self.prints(
+            ["21 21"], f"symbols = {[f'get{i}' for i in range(len(types))]}\n", header,
+            "void main() {\n\ti64 good = 0;\n\ti64 bad = 0;\n" + "".join(
+                f"\tgood += i64(get{i}(0));\n\ttry {{\n\t\tget{i}(3);\n\t}} catch (PlatformError e) {{\n"
+                "\t\tbad += i64(e.code);\n\t}\n" for i in range(len(types)))
+            + '\tConsole.print(f"{good} {bad}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
+
     def test_an_address_of_minus_one_is_an_error(self):
         self.prints(
             ["3 12"],
