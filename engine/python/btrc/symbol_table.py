@@ -410,6 +410,8 @@ class SymbolTable:
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
+            if accessor and word.text in each.fields:  # it answers for a property, and is read itself
+                break
             found = ((each.fields.get(word.text) or each.static_fields.get(word.text)) if field
                      else each.functions.get(word.text))
             if not field and found is not None:
