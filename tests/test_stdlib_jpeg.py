@@ -882,13 +882,13 @@ void main() {{
         sos_ac_eob = seg(0xDA, bytes([1, 1, 0x00, 1, 63, 0x00]))
         # 1. Repeated DC refine idempotency: DC=1<<1=2, refine |= 1 -> 3, duplicate refine |= 1 -> still 3 (pixel 134, not 136)
         dc_idem = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80" + sos_dc_ref + b"\x80" + sos_ac_eob + b"\x00\xFF\xD9"
-        # 2. Corrupt AC refinement ZRL (0xF0) overflowing band Ss=1..Se=5 -> must throw FormatError
+        # 2. Corrupt AC refinement ZRL (0xF0) overflowing band Ss=1..Se=5 -> the image must have a problem
         sos_dc0 = seg(0xDA, bytes([1, 1, 0x00, 0, 0, 0x00]))
         sos_ac_ref5 = seg(0xDA, bytes([1, 1, 0x00, 1, 5, 0x10]))
         bad_zrl = hdr + sos_dc0 + b"\x00" + sos_ac_ref5 + b"\x80\xFF\xD9"
         # 3. finishScan() skipping trailing stuffed 0xFF 0x00 after DC refine scan before next SOS -> pixel 134
         stuffed_ok = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
-        # 4. finishScan() rejecting invalid 0xFF 0xFF 0x00 after DC refine scan -> FormatError
+        # 4. finishScan() rejecting invalid 0xFF 0xFF 0x00 after DC refine scan -> the image has a problem
         stuffed_bad = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
 
         def lit(b: bytes) -> str:
@@ -910,25 +910,15 @@ void main() {{
 	var (r1, g1, b1, a1) = imgIdem.getPixelRGBA8(0, 0);
 	Console.print(r1 == 134 && g1 == 134 && b1 == 134 && a1 == 255);
 
-	bool zrlRejected = false;
-	try {{
-		JpegCodec.decode(toRange([{lit(bad_zrl)}]));
-	}} catch (FormatError e) {{
-		zrlRejected = true;
-	}}
-	Console.print(zrlRejected);
+	ImageBuffer zrl = JpegCodec.decode(toRange([{lit(bad_zrl)}]));
+	Console.print(zrl.problem != null && zrl.completeRows == 0);
 
 	ImageBuffer imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
 	var (r2, g2, b2, a2) = imgStuff.getPixelRGBA8(0, 0);
 	Console.print(r2 == 134 && g2 == 134 && b2 == 134 && a2 == 255);
 
-	bool badStuffRejected = false;
-	try {{
-		JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
-	}} catch (FormatError e) {{
-		badStuffRejected = true;
-	}}
-	Console.print(badStuffRejected);
+	ImageBuffer badStuff = JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
+	Console.print(badStuff.problem != null && badStuff.completeRows == 0);
 }}
 """)
         self.assertEqual(lines, ["true", "true", "true", "true"])

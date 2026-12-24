@@ -14,6 +14,9 @@ const i64 JPEG_BAND_ROWS = 8;
 /// millisecond, and waking other threads would gain nothing.
 const i64 JPEG_MIN_SHARED_PIXELS = 65536;
 
+/// Stands for a row of MCUs when an error isn't one of the file.
+const i64 BAND_BROKEN = -1;
+
 /// What one thread needs to work on a band. Only the thread that set `inUse` can use the rest.
 class JpegBandTools {
 	JpegPixels pixels;
@@ -47,14 +50,19 @@ class JpegBands {
 	/// How many bands are ready, and how many of them were taken.
 	Atomic<i64> ready = Atomic<i64>(0);
 	Atomic<i64> taken = Atomic<i64>(0);
-	/// Whether each band is done, how many are before the first that isn't, and the error of the lowest band that had one.
-	/// `lock` guards them.
+	/// The row of MCUs after the last one of each band, or of what could be read of it. It is there before the band is ready.
+	MemoryRange<i64> ends = MemoryRange.allocate<i64>(0);
+	/// Whether each band is done, and how many are before the first that isn't. `lock` guards them and the next two.
 	Vector<bool> isDone = Vector<bool>();
 	i64 doneCount = 0;
+	/// The first row of MCUs that could not be read, and why, or `BAND_BROKEN` if something else went wrong.
+	i64 stopRow = I64_MAX;
 	IError? error = null;
-	i64 errorBand = I64_MAX;
 	Mutex lock = Mutex();
 	CondVar changed = CondVar();
+	/// Once the image was drawn: how many of its lines are complete, and what was wrong with the data if not all are.
+	i64 lines = 0;
+	string? problem = null;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
 	JpegBands(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
@@ -76,8 +84,10 @@ class JpegBands {
 	/// Makes what `threads` threads need. Each band reads its own coefficients from `scan`, unless that is `null`.
 	private void prepare(i64 threads, JpegScan? scan) {
 		self.count = JpegFrame.unitsFor(self.frame.mcuRows, self.rows);
+		self.ends = MemoryRange.allocate<i64>(self.count);
 		for (i64 i = 0; i < self.count; i += 1) {
 			self.isDone.push(false);
+			self.ends[i] = Math.min((i + 1) * self.rows, self.frame.mcuRows);
 		}
 		for (i64 i = 0; i < Math.min(threads, self.count); i += 1) {
 			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
@@ -85,14 +95,15 @@ class JpegBands {
 		}
 	}
 
-	/// Draws an image whose coefficients are all there.
-	void draw(JpegBlocks all, WorkScheduler? workers, WorkPriority priority) {
-		i64 helpers = self.helpers(workers);
-		if (workers == null || helpers == 0) {
+	/// Draws an image from the coefficients of all of its rows. Those from the row of MCUs `complete` on lack detail.
+	void draw(JpegBlocks all, i64 complete, WorkScheduler? workers, WorkPriority priority) {
+		self.stopRow = complete;
+		if (workers == null || self.helpers(workers) == 0) {
 			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
 			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
 				pixels.add(all, row);
 			}
+			self.conclude(pixels);
 			return;
 		}
 		self.blocks.push(all);
@@ -100,17 +111,22 @@ class JpegBands {
 		self.runAll(workers, priority);
 	}
 
-	/// Reads and draws an image that has all of its coefficients in the one scan `scan`.
+	/// Reads and draws an image that has all of its coefficients in the one scan `scan`. If its data is damaged, the image ends
+	/// before that place.
 	void decode(JpegScan scan, WorkScheduler? workers, WorkPriority priority) {
 		if (workers == null || self.helpers(workers) == 0) {
 			JpegBlocks blocks = JpegBlocks(self.frame, 1);
 			JpegPixels pixels = JpegPixels(self.frame, self.colors, self.inks, self.dim, self.out);
-			for (i64 row = 0; row < self.frame.mcuRows; row += 1) {
+			while (scan.nextRow < self.frame.mcuRows) {
+				i64 row = scan.nextRow;
 				blocks.clearFor(row);
 				scan.readInto(blocks);
-				scan.readRow(row);
+				if (!self.readRow(scan, row)) {
+					break;
+				}
 				pixels.add(blocks, row);
 			}
+			self.conclude(pixels);
 			return;
 		}
 		if (scan.findRestarts(JPEG_BAND_ROWS)) {
@@ -125,23 +141,37 @@ class JpegBands {
 			self.blocks.push(JpegBlocks(self.frame, self.rows + 1));
 		}
 		try {
-			for (i64 band = 0; band < self.count; band += 1) {
+			bool isWhole = true;
+			for (i64 band = 0; band < self.count && isWhole; band += 1) {
 				self.waitFor(band - self.blocks.length + 1);
 				JpegBlocks room = self.blocks[band % self.blocks.length];
 				i64 from = band * self.rows;
 				room.goOn(self.frame, from, band == 0 ? null : self.blocks[(band - 1) % self.blocks.length]);
 				scan.readInto(room);
-				for (i64 row = from; row < Math.min(from + self.rows, self.frame.mcuRows); row += 1) {
-					scan.readRow(row);
+				while (isWhole && scan.nextRow < self.ends[band]) {
+					isWhole = self.readRow(scan, scan.nextRow);
 				}
+				self.ends[band] = scan.nextRow;
 				self.ready.set(band + 1, MemoryOrder.Release);
 				self.askForHelp(workers, priority);
 			}
+			self.waitFor(self.ready.get(MemoryOrder.Acquire));
+			self.conclude(self.tools[0].pixels);
 		} finally {
 			self.waitFor(self.ready.get(MemoryOrder.Acquire));
 			self.release();
 		}
-		self.throwError();
+	}
+
+	/// Reads a row of MCUs on the caller's thread. Returns false if the data is damaged there.
+	private bool readRow(JpegScan scan, i64 row) {
+		try {
+			scan.readRow(row);
+			return true;
+		} catch (FormatError error) {
+			self.stopAt(row, error);
+			return false;
+		}
 	}
 
 	private void askForHelp(WorkScheduler workers, WorkPriority priority) {
@@ -157,9 +187,12 @@ class JpegBands {
 		for (i64 band = 1; band < self.count; band += 1) {
 			self.askForHelp(workers, priority);
 		}
-		self.waitFor(self.count);
-		self.release();
-		self.throwError();
+		try {
+			self.waitFor(self.count);
+			self.conclude(self.tools[0].pixels);
+		} finally {
+			self.release();
+		}
 	}
 
 	/// Lets go of the image and all room. Jobs that the scheduler hasn't come to yet still have this object, and do nothing.
@@ -169,11 +202,19 @@ class JpegBands {
 		self.out = MemoryRange.allocate<u8>(0);
 	}
 
-	private void throwError() {
+	/// Says how much of the image is there after all bands are done, and makes the rest empty if the data was damaged: other
+	/// threads may have drawn what follows. Throws an error that isn't one of the file.
+	private void conclude(JpegPixels pixels) {
 		IError? error = self.error;
-		if (error != null) {
+		if (error != null && self.stopRow == BAND_BROKEN) {
 			throw error;
 		}
+		self.lines = pixels.linesBefore(self.stopRow);
+		if (error == null) {
+			return;
+		}
+		self.problem = error.message();
+		self.out.sliceFrom(self.lines * pixels.width * 4).fill(0);
 	}
 
 	/// Waits until the first `count` bands are done. As long as a band is ready that no other thread has taken, this one does its
@@ -208,14 +249,26 @@ class JpegBands {
 			}
 			band = self.taken.get(MemoryOrder.Acquire);
 		}
-		IError? error = null;
 		try {
 			self.run(band);
-		} catch (IError caught) {
-			error = caught;
+		} catch (IError error) {
+			self.stopAt(BAND_BROKEN, error);
 		}
-		self.finish(band, error);
+		self.finish(band);
 		return true;
+	}
+
+	/// Notes why the row of MCUs `row` can't be read. The first of these rows counts.
+	@send private void stopAt(i64 row, IError error) {
+		self.lock.lock();
+		try {
+			if (row < self.stopRow) {
+				self.stopRow = row;
+				self.error = error;
+			}
+		} finally {
+			self.lock.unlock();
+		}
 	}
 
 	/// There are as many as there can be threads, so one is always free soon.
@@ -229,14 +282,19 @@ class JpegBands {
 
 	@send private void run(i64 band) {
 		i64 from = band * self.rows;
-		i64 end = Math.min(from + self.rows, self.frame.mcuRows);
+		i64 end = self.ends[band];
 		JpegBandTools tools = self.takeTools();
 		try {
 			JpegScan? scan = tools.scan;
 			JpegBlocks? own = tools.blocks;
 			JpegBlocks blocks = own == null ? self.blocks[band % self.blocks.length] : own;
 			if (scan != null) {
-				scan.readBand(blocks, from, end);
+				try {
+					scan.readBand(blocks, from, end);
+				} catch (FormatError error) {
+					end = scan.nextRow;
+					self.stopAt(end, error);
+				}
 			}
 			for (i64 row = from; row < end; row += 1) {
 				tools.pixels.add(blocks, row);
@@ -246,13 +304,9 @@ class JpegBands {
 		}
 	}
 
-	@send private void finish(i64 band, IError? error) {
+	@send private void finish(i64 band) {
 		self.lock.lock();
 		try {
-			if (error != null && band < self.errorBand) {
-				self.error = error;
-				self.errorBand = band;
-			}
 			self.isDone[band] = true;
 			while (self.doneCount < self.count && self.isDone[self.doneCount]) {
 				self.doneCount += 1;

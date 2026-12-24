@@ -238,7 +238,6 @@ void main() {
         self.assertEqual(len(lines), len(files))
         return dict(zip(files, lines))
 
-    @unittest.expectedFailure  # Each of them throws, and there is no picture.
     def test_jpegs(self):
         width, height = 48, 96
         light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(width)] for y in range(height)]
@@ -266,7 +265,7 @@ void main() {
             "start.jpg": (gray, gray[:gray.index(b"\xff\xda") + 14]),
             "end.jpg": (gray, gray[:-2]),
             "fine.jpg": (fine, cut(fine, 11 + 5)),
-            "fine-start.jpg": (fine, cut(fine, 4)),
+            "fine-start.jpg": (fine, cut(fine, 4, 1)),
             "fine-end.jpg": (fine, fine[:-2]),
             "fine-header.jpg": (fine, fine[:scans[1]] + b"\xff\xda\0\3\1" + fine[scans[1] + 5:]),
             "soft.jpg": (soft, soft[:second + 60]),

@@ -69,18 +69,15 @@ class JpegTransform {
 		return out;
 	}
 
-	/// Transforms the 64 coefficients from `at` on into the samples from `to` on, in rows that are `stride` apart.
-	@send void inverse(MemoryRange<i16> coeffs, i64 at, MemoryRange<u8> out, i64 to, i64 stride) {
+	/// Transforms the 64 coefficients from `at` on into the samples from `to` on, in rows that are `stride` apart. If it `isFlat`,
+	/// all but the first are 0.
+	@send void inverse(MemoryRange<i16> coeffs, i64 at, bool isFlat, MemoryRange<u8> out, i64 to, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || to < 0 || to > out.length - (height - 1) * stride - width) {
 			throw IndexError(at, coeffs.length);
 		}
-		i32 rest = 0;
-		for (i64 i = 1; i < JPEG_BLOCK_SIZE; i += 1) {
-			rest |= i32(coeffs[at + i]);
-		}
-		if (rest == 0) {
+		if (isFlat) {
 			u8 flat = jpegClamp(((i32(coeffs[at]) * self.quant[0] + 4) >> 3) + JPEG_SAMPLE_CENTER);
 			for (i64 y = 0; y < height; y += 1) {
 				for (i64 x = 0; x < width; x += 1) {

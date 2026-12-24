@@ -68,20 +68,33 @@ class JpegFrame {
 class JpegBlocks {
 	/// Those of each component.
 	Vector<MemoryRange<i16>> coeffs = Vector<MemoryRange<i16>>();
+	/// Which of them aren't 0, for each block of each component: bit `n` stands for the one at place `n` in zigzag order. The
+	/// first one isn't in there.
+	Vector<MemoryRange<u64>> used = Vector<MemoryRange<u64>>();
 	/// The first of the rows.
 	i64 firstRow = 0;
 
 	/// Room for `rows` rows.
 	JpegBlocks(JpegFrame frame, i64 rows) {
 		for component in frame.components {
-			self.coeffs.push(MemoryRange.allocate<i16>(component.blocksPerRow * component.vSamp * rows * JPEG_BLOCK_SIZE));
+			i64 count = component.blocksPerRow * component.vSamp * rows;
+			self.coeffs.push(MemoryRange.allocate<i16>(count * JPEG_BLOCK_SIZE));
+			self.used.push(MemoryRange.allocate<u64>(count));
 		}
+	}
+
+	/// How many bytes the coefficients of a whole image take.
+	static i64 bytesFor(JpegFrame frame) {
+		return frame.blockCount * (JPEG_BLOCK_SIZE * 2 + 8);
 	}
 
 	/// Makes the room that of the rows from `row` on, without coefficients.
 	@send void clearFor(i64 row) {
 		self.firstRow = row;
 		for part in self.coeffs {
+			part.fill(0);
+		}
+		for part in self.used {
 			part.fill(0);
 		}
 	}
@@ -95,11 +108,43 @@ class JpegBlocks {
 		}
 		i64 place = row - 1 - before.firstRow;
 		for component in frame.components {
-			i64 size = component.blocksPerRow * component.vSamp * JPEG_BLOCK_SIZE;
+			i64 count = component.blocksPerRow * component.vSamp;
+			i64 size = count * JPEG_BLOCK_SIZE;
 			MemoryRange<i16> part = self.coeffs[component.index];
 			part.copyRange(0, before.coeffs[component.index], place * size, size);
 			part.slice(size, part.length - size).fill(0);
+			MemoryRange<u64> used = self.used[component.index];
+			used.copyRange(0, before.used[component.index], place * count, count);
+			used.slice(count, used.length - count).fill(0);
 		}
 		self.firstRow = row - 1;
+	}
+}
+
+/// Which coefficients of an image all of its scans so far have given, and how exactly.
+class JpegProgress {
+	JpegFrame frame;
+	/// For each coefficient of each component in zigzag order, how many of its low bits are missing.
+	MemoryRange<u8> missing;
+
+	JpegProgress(JpegFrame frame) {
+		self.frame = frame;
+		self.missing = MemoryRange.allocate<u8>(frame.components.length * JPEG_BLOCK_SIZE);
+		self.missing.fill(255);
+	}
+
+	/// Notes what a scan of `component` gives: the coefficients `first` to `last` up to the `shift` lowest bits.
+	void add(JpegComponent component, i64 first, i64 last, u8 shift) {
+		self.missing.fillRange(shift, component.index * JPEG_BLOCK_SIZE + first, last - first + 1);
+	}
+
+	/// Whether nothing is missing of the first `count` coefficients of `component`.
+	bool isComplete(JpegComponent component, i64 count) {
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.missing[component.index * JPEG_BLOCK_SIZE + i] != 0) {
+				return false;
+			}
+		}
+		return true;
 	}
 }

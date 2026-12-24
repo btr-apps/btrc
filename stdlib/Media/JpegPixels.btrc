@@ -98,10 +98,11 @@ class JpegPlane {
 	@send void transformRow(JpegBlocks blocks, i64 row, i64 y) {
 		JpegComponent component = self.component;
 		MemoryRange<i16> coeffs = blocks.coeffs[component.index];
+		MemoryRange<u64> used = blocks.used[component.index];
 		i64 first = ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
 		i64 to = (1 + y * self.transform.height) * self.stride;
 		for (i64 x = 0; x < component.blocksPerRow; x += 1) {
-			self.transform.inverse(coeffs, (first + x) * JPEG_BLOCK_SIZE, self.samples, to + x * self.transform.width, self.stride);
+			self.transform.inverse(coeffs, (first + x) * JPEG_BLOCK_SIZE, used[first + x] == 0, self.samples, to + x * self.transform.width, self.stride);
 		}
 	}
 
@@ -231,6 +232,11 @@ class JpegPixels {
 		return JpegPlane.sideOfBlock(frame.maxH, component.hSamp, dim) == 1 && JpegPlane.sideOfBlock(frame.maxV, component.vSamp, dim) == 1;
 	}
 
+	/// How many lines of pixels are complete once the rows of MCUs before `row` were added.
+	@send i64 linesBefore(i64 row) {
+		return row >= self.mcuRows ? self.height : Math.max(row * self.mcuHeight - (self.isLineBehind ? 1 : 0), 0);
+	}
+
 	/// Adds the row of MCUs `row`, whose coefficients are in `blocks`, and writes the lines of pixels that it completes. If
 	/// `isLineBehind`, these are the last line of the row before and all but its own last one. The row before must be in
 	/// `blocks` too then, unless it was the last one added.
@@ -245,8 +251,8 @@ class JpegPixels {
 			plane.add(blocks, row);
 		}
 		self.nextRow = row + 1;
-		i64 end = row == self.mcuRows - 1 ? self.height : ((row + 1) * self.mcuHeight - behind);
-		for (i64 y = Math.max(row * self.mcuHeight - behind, 0); y < end; y += 1) {
+		i64 end = self.linesBefore(row + 1);
+		for (i64 y = self.linesBefore(row); y < end; y += 1) {
 			for plane in self.planes {
 				plane.prepare(y, row);
 			}

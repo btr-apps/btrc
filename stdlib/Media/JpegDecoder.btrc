@@ -37,6 +37,9 @@ class JpegDecoder {
 	string? iccDamage = null;
 	/// Why the profile of a CMYK image isn't used, or `null` if it is or there is none.
 	string? inkProblem = null;
+	/// What is wrong with the data after the first scan, or `null` if nothing is, and how many rows of MCUs are complete.
+	string? damage = null;
+	i64 completeRows = I64_MAX;
 	bool isJfif = false;
 	i32 adobeTransform = -1;
 	bool isProgressive = false;
@@ -47,6 +50,8 @@ class JpegDecoder {
 	JpegScanHeader header = JpegScanHeader();
 	/// How many blocks the scans have gone over so far.
 	i64 visitedBlocks = 0;
+	/// The scan of several that is being read.
+	JpegScan? openScan = null;
 
 	JpegDecoder(MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
@@ -186,7 +191,7 @@ class JpegDecoder {
 				self.isLossless = marker == JPEG_SOF3;
 				self.parseFrame(segStart, segLen);
 			} else if ((marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
-				throw FormatError("JPEG: unsupported SOF marker (only SOF0 to SOF3 are supported)");
+				throw FormatError(marker < JPEG_SOF9 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
 			} else if (marker == JPEG_SOS) {
 				self.parseScan(segStart, segLen);
 				return true;
@@ -484,14 +489,17 @@ class JpegDecoder {
 		}
 		JpegScan scan = JpegScan(frame, self.header, self.isProgressive, JpegBitReader(self.bytes, self.pos));
 		self.visitedBlocks += scan.blockCount;
-		i64 most = Math.max(frame.blockCount * JPEG_MAX_VISITS, JPEG_MIN_VISITED_BLOCKS);
-		if (self.visitedBlocks > most) {
-			throw FormatError(f"JPEG: its scans go over more than {most} blocks of the image");
+		if (self.visitedBlocks > JpegDecoder.mostVisits(frame)) {
+			throw FormatError(f"JPEG: its scans go over more than {JpegDecoder.mostVisits(frame)} blocks of the image");
 		}
 		return scan;
 	}
 
-	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
+	private static i64 mostVisits(JpegFrame frame) {
+		return Math.max(frame.blockCount * JPEG_MAX_VISITS, JPEG_MIN_VISITED_BLOCKS);
+	}
+
+	/// Decodes the image, with at most `maxBytes` bytes for it and the coefficients of several scans, at the smallest of its full size, a half, a quarter and an eighth that is
 	/// at least `minWidth` x `minHeight` pixels. The threads of `workers` help if there are any.
 	ImageBuffer decode(i64 minWidth, i64 minHeight, i64 maxBytes, WorkScheduler? workers, WorkPriority priority) {
 		JpegFrame frame = self.requireImage();
@@ -499,50 +507,98 @@ class JpegDecoder {
 		while (dim < JPEG_BLOCK_DIM && (jpegReducedSize(frame.width, dim) < minWidth || jpegReducedSize(frame.height, dim) < minHeight)) {
 			dim *= 2;
 		}
-		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes);
-		InkTable? inks = self.inks(frame);
-		if (!self.isProgressive && self.header.parts.length == frame.components.length) {
-			JpegScan scan = self.startScan(frame);
-			JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes).decode(scan, workers, priority);
-		} else {
-			JpegBlocks blocks = self.collect(frame, dim, maxBytes);
-			JpegBands(frame, self.storedColors(frame), inks, dim, image.bytes).draw(blocks, workers, priority);
+		bool isOneScan = !self.isProgressive && self.header.parts.length == frame.components.length;
+		i64 forBlocks = isOneScan ? 0 : JpegBlocks.bytesFor(frame);
+		if (forBlocks > 0 && forBlocks >= maxBytes) {
+			throw OutOfMemory(forBlocks);
 		}
-		string? inkProblem = self.inkProblem;
-		if (inkProblem != null) {
-			image.damaged(inkProblem, image.height);
+		ImageBuffer image = ImageBuffer.allocateRGBA8(jpegReducedSize(frame.width, dim), jpegReducedSize(frame.height, dim), ColorSpace.SRGB, maxBytes - forBlocks);
+		JpegBands bands = JpegBands(frame, self.storedColors(frame), self.inks(frame), dim, image.bytes);
+		if (isOneScan) {
+			bands.decode(self.startScan(frame), workers, priority);
+			if (bands.lines == 0) {
+				throw FormatError(bands.problem || "");
+			}
+		} else {
+			JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
+			self.collect(frame, dim, blocks);
+			bands.draw(blocks, self.completeRows, workers, priority);
+		}
+		string? problem = bands.problem || self.damage || self.inkProblem;
+		if (problem != null) {
+			image.damaged(problem, bands.lines);
 		}
 		ColorProfile? colors = self.colors(frame);
 		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 
-	/// Collects the coefficients of an image from all of its scans.
-	private JpegBlocks collect(JpegFrame frame, i64 dim, i64 maxBytes) {
-		i64 bytes = frame.blockCount * JPEG_BLOCK_SIZE * 2;
-		if (bytes / 4 > maxBytes) {
-			throw OutOfMemory(bytes);
-		}
-		JpegBlocks blocks = JpegBlocks(frame, frame.mcuRows);
-		bool more = true;
-		while (more) {
-			// An eighth of the size needs none of the detail in a scan of later coefficients.
-			if (self.isProgressive && self.header.first > 0 && self.header.parts.length == 1 && JpegPixels.needsOnlyFirst(frame, dim, self.header.parts[0].component)) {
-				self.skipScan();
-			} else {
-				JpegScan scan = self.startScan(frame);
-				scan.readInto(blocks);
-				for (i64 row = 0; row < scan.rows; row += 1) {
-					scan.readRow(row);
-				}
-				self.pos = scan.reader.end();
+	/// Collects the coefficients of an image from all of its scans. What is wrong after the first one goes into `damage`.
+	private void collect(JpegFrame frame, i64 dim, JpegBlocks blocks) {
+		JpegProgress progress = JpegProgress(frame);
+		self.readScan(frame, dim, blocks, progress);
+		try {
+			while (self.goOn()) {
+				self.readScan(frame, dim, blocks, progress);
 			}
-			if (self.pos >= self.bytes.length) {
-				throw FormatError("JPEG: the file ends without an end marker (EOI)");
+			return;
+		} catch (FormatError error) {
+			if (self.visitedBlocks > JpegDecoder.mostVisits(frame)) {
+				throw error;
 			}
-			more = self.nextScan();
+			self.damage = error.message();
 		}
-		return blocks;
+		JpegScan? open = self.openScan;
+		self.completeRows = open == null ? frame.mcuRows : open.mcuRowsRead;
+		if (open != null) {
+			self.note(open, progress);
+		}
+		for component in frame.components {
+			if (component.quant == null) {
+				// No scan gave it any coefficients, so this is only there to stand in the place of its table.
+				component.quant = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+			}
+			if (!progress.isComplete(component, JpegPixels.needsOnlyFirst(frame, dim, component) ? 1 : JPEG_BLOCK_SIZE)) {
+				self.completeRows = 0;
+			}
+		}
+		if (self.completeRows == frame.mcuRows) {
+			// Only what follows the image is damaged or missing.
+			self.damage = null;
+		}
+	}
+
+	/// Goes on to the next scan. Returns false at the end of the image.
+	private bool goOn() {
+		if (self.pos >= self.bytes.length) {
+			throw FormatError("JPEG: the file ends without an end marker (EOI)");
+		}
+		return self.nextScan();
+	}
+
+	/// Reads the current scan into `blocks`.
+	private void readScan(JpegFrame frame, i64 dim, JpegBlocks blocks, JpegProgress progress) {
+		// An eighth of the size needs none of the detail in a scan of later coefficients.
+		if (self.isProgressive && self.header.first > 0 && self.header.parts.length == 1 && JpegPixels.needsOnlyFirst(frame, dim, self.header.parts[0].component)) {
+			self.skipScan();
+			return;
+		}
+		JpegScan scan = self.startScan(frame);
+		self.openScan = scan;
+		scan.readInto(blocks);
+		while (scan.nextRow < scan.rows) {
+			scan.readRow(scan.nextRow);
+		}
+		self.pos = scan.reader.end();
+		self.note(scan, progress);
+		self.openScan = null;
+	}
+
+	/// Notes what a scan gives to the coefficients.
+	private void note(JpegScan scan, JpegProgress progress) {
+		for part in scan.parts {
+			progress.add(part.component, scan.header.first, scan.header.last, u8(scan.shift));
+		}
 	}
 
 	/// Goes past the data of the current scan without decoding it.

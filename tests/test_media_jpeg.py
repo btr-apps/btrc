@@ -33,7 +33,8 @@ void main() {
 					sum.updateByte(image.bytes[at]);
 				}
 			}
-			Console.print(f"{image.width} x {image.height}, {sum.finish()}");
+			string? problem = image.problem;
+			Console.print(problem == null ? f"{image.width} x {image.height}, {sum.finish()}" : problem);
 		} catch (FormatError error) {
 			Console.print(error.message());
 		}
@@ -64,25 +65,27 @@ void main() {
         only = file[:at] + segment(0xDA, bytes([1, 1, 0, 0, 63, 0])) + bytes(6) + b"\xff\xd9"
         self.assertEqual(self.decode({"one": only}), {"one": "JPEG: there is no scan for component 2 of 3"})
 
-    @unittest.expectedFailure  # Only the picture counts, so 64 x 64 pixels are decoded with 16384 bytes for any file.
     def test_the_coefficients_count_against_the_limit(self):
         flat = [[128] * 64 for _ in range(64)]
         self.path("one.jpg", dct_jpeg([flat], [(1, 1)]))
         self.path("many.jpg", dct_jpeg([flat], [(1, 1)], progressive=True))
         lines = self.run_media("""
-void main() {
-	for (name, most) in [("one", 16384), ("many", 16384), ("many", 32768)] {
-		try {
-			Console.print(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).byteLength);
-		} catch (OutOfMemory error) {
-			Console.print("too large");
-		}
+void decode(string name, i64 most) {
+	try {
+		Console.print(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).byteLength);
+	} catch (OutOfMemory error) {
+		Console.print("too large");
 	}
+}
+
+void main() {
+	decode("one", 16384);
+	decode("many", 16384);
+	decode("many", 32768);
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["16384", "too large", "16384"])
 
-    @unittest.expectedFailure  # Both say "unsupported SOF marker (only SOF0 to SOF3 are supported)".
     def test_an_error_names_the_kind_of_jpeg(self):
         whole = dct_jpeg([[[128] * 8 for _ in range(8)]], [(1, 1)])
         got = self.decode({name: whole.replace(b"\xff\xc0", bytes([0xFF, marker])) for name, marker in {
@@ -90,7 +93,7 @@ void main() {
         self.assertEqual(got, {**dict.fromkeys(["arithmetic", "progressive", "differences"], "JPEG: arithmetic coding isn't supported"),
                                "layers": "JPEG: hierarchical images aren't supported"})
 
-    def test_damaged_files_are_errors(self):
+    def test_damaged_files_say_so(self):
         whole = base64.b64decode(FILES[3][4])
         frame = whole.index(b"\xff\xc0")
         files = {
@@ -131,7 +134,8 @@ string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
 		ImageBuffer image = workers == null ? JpegCodec.decodeScaled(file, least, 1) : JpegCodec.decodeWith(workers, file, least, 1);
 		u64 sum = 0;
 		for (i64 at = 0; at < image.bytes.length; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
-		return f"{image.width} x {image.height}, {sum}";
+		string? problem = image.problem;
+		return f"{image.width} x {image.height}, {sum}{problem == null ? "" : f", {problem}"}";
 	} catch (FormatError error) {
 		return error.message();
 	}
@@ -150,7 +154,7 @@ void compare(WorkScheduler four, WorkScheduler one) {
 		Vector<i64> sizes = [1000, 60, 1];
 		for least in sizes {
 			string alone = decode(file, least, null);
-			errors += alone.startsWith("JPEG: ") ? 1 : 0;
+			errors += alone.contains("JPEG: ") ? 1 : 0;
 			for (i64 again = 0; again < 5; again += 1) {
 				string together = decode(file, least, again % 2 == 0 ? four : one);
 				if (alone == together) { same += 1; } else { Console.print(f"{name} {least}: {together}, not {alone}"); }
