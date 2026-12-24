@@ -49,6 +49,7 @@ class Core:
         self.others: list[tuple] = []  # the overloads that fit too, for a context that expects the type of one
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
+        self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""

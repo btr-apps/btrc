@@ -390,7 +390,16 @@ irreducible tryStatement;
 @include("stdatomic.h", "stddef.h")
 helper dropPartial;
 
+// Whether an object has one reference, is this thread's own and has no weak reference: its count is then 1 and the rest 0.
+@emit("btrc__is_unique__",
+	helpers = "static inline bool btrc__is_unique__(const void *asked__) {{\n\tconst {helper.object} *object = asked__;\n\treturn atomic_load_explicit(&object->references__, memory_order_relaxed) == INT64_C(1) << 32;\n}}")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+helper isUnique;
+
 // Ownership irreducible templates.
+@emit("{helper.isUnique}({target})")
+irreducible isUnique;
+
 @emit("{member.weak}", start = "{member.weakStart}", last = "{member.weakLast}", visit = "{member.weakVisit}")
 irreducible weakMember;
 

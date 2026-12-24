@@ -275,7 +275,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (const and not consts and len(found["errors"]) == before, f"'{feature.label}' is for a field"),
         (lazy and len(found["errors"]) == before and (found.get("kind") != "Function" or not reads(
             language, found["parameters"][-1])),
-         f"'{feature.label}' is for a parameter that is a function without parameters and with a result"),
+         f"'{feature.label}' is for a parameter that is a function with a result"),
         (feature.bounds in ("min", "range") and len(found["errors"]) == before and not consts and not (
             (not by_itself(language, node) and len(found["parameters"]) > before_params)
             or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
@@ -301,11 +301,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
 
 
 def reads(language: Language, type: str) -> bool:
-    """Whether a type is a function that takes nothing and returns a value, or an optional one."""
+    """Whether a type is a function that returns a value, or an optional one."""
     head, given = split(qualifiers(type)[1])
     if head in language.flattens:
         return reads(language, given[0])
-    return head == split(language.block_lambda.result)[0] and len(given) == 1 and given[0] != language.void_type
+    return head == split(language.block_lambda.result)[0] and given[0] != language.void_type
 
 
 def variant_interface(language: Language, parameters: list[tuple], found: dict) -> None:

@@ -911,7 +911,7 @@ class LanguageFiles(Case):
                      '\n@irreducible("bad items, ...")\ni64 bad(i64 items, @count(items) i64 n);\n')
         # @place is a number or a text, never a value.
         self.refused(f"language/btrc.btrd:{ADDED + 1}: @place goes on `Number` or `String`, not on `value`",
-                     '\n@irreducible("bad")\ni64 bad(@place i64 line);\n')
+                     '\n@irreducible("bad")\ni64 bad(@place(line) i64 line);\n')
         # @prelude on a type names Module.Type and takes no other annotations.
         for expected, added in (
                 ("@prelude on a type names its full type, as Module.Type", "\n@prelude\ntype Thing;\n"),

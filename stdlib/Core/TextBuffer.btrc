@@ -1,0 +1,76 @@
+//! TextBuffer: writes a text that changes again and again into memory that is there already.
+
+import Library.Core.Math;
+import Library.Core.String;
+import Library.Core.TextWriter;
+
+/// The memory of a text that changes again and again, such as a label that shows a new number on every frame.
+///
+/// It has the last two texts. Whoever shows the text has the last one, and has let go of the one before, so the next text
+/// is written into that one's memory. If somebody still has it, or if the new text is longer, there is new memory. So a
+/// string that somebody has never changes, here as everywhere.
+///
+/// ```btrc
+/// void main() {
+/// 	TextBuffer buffer = TextBuffer();
+/// 	i64 frame = 1;
+/// 	string first = buffer.write(f"frame {frame}");
+/// 	frame = 2;
+/// 	Console.print(buffer.write(f"frame {frame}")); // => frame 2
+/// 	Console.print(first); // => frame 1
+/// }
+/// ```
+///
+/// A function that is given a buffer writes its first f-string there. Any other text, and any other f-string that it puts
+/// together, has memory of its own.
+public class TextBuffer {
+	string last = "";
+	i64 lastRoom = 0;
+	string before = "";
+	i64 beforeRoom = 0;
+	/// How many f-strings are being written, one inside the other, and whether the first one is finished.
+	i64 writing = 0;
+	bool written = false;
+
+	/// A buffer without memory. It takes some with the first text.
+	public TextBuffer() {}
+
+	/// The text that `text` gives, written into the buffer's memory if it is an f-string.
+	public string write(@lazy Function<string(TextBuffer)> text) {
+		self.writing = 0; // an error can have ended the one before
+		self.written = false;
+		return text(self);
+	}
+
+	/// Where an f-string is written to, with room for `spare` bytes more than the text needs if it needs new memory.
+	TextWriter start(i64 spare) {
+		self.writing += 1;
+		TextWriter writer = TextWriter(spare);
+		if (self.writing == 1 && !self.written && self.beforeRoom > 0) {
+			if (@isUnique(self.before)) {
+				self.before.bytes = -self.beforeRoom;
+				writer.text = self.before;
+			}
+			self.before = "";
+			self.beforeRoom = 0;
+		}
+		return writer;
+	}
+
+	/// The text of a writer that `start` gave.
+	string finish(TextWriter given) {
+		self.writing -= 1;
+		TextWriter writer = given;
+		i64 room = writer.room;
+		if (self.writing > 0 || self.written || room == 0) {
+			return writer.finish();
+		}
+		self.written = true;
+		self.before = self.last;
+		self.beforeRoom = self.lastRoom;
+		self.last = writer.text;
+		self.last.bytes = writer.count;
+		self.lastRoom = room;
+		return self.last;
+	}
+}
