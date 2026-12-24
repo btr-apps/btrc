@@ -1,5 +1,6 @@
 //! FlatIntMap: preallocated open-addressing linear-probing `i64 -> i64` map with `@realtime` lookup and backward-shift deletion.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
@@ -7,8 +8,6 @@ import Library.Core.Storage;
 
 const i64 FLAT_INT_MAP_MIN_CAPACITY = 8;
 const i64 FLAT_INT_MAP_MAX_CAPACITY = i64(1) << 58;
-const u64 SPLITMIX64_MIX1 = 0xBF58476D1CE4E5B9;
-const u64 SPLITMIX64_MIX2 = 0x94D049BB133111EB;
 
 /// Preallocated flat open-addressing `i64 -> i64` hash map with zero per-entry allocations.
 ///
@@ -48,16 +47,9 @@ public class FlatIntMap {
 		return c >= 1 ? c : 1;
 	} }
 
-	@inline @realtime private static u64 mixKey(i64 key) {
-		u64 x = u64(key);
-		x = (x ^ (x >> 30)) * SPLITMIX64_MIX1;
-		x = (x ^ (x >> 27)) * SPLITMIX64_MIX2;
-		return x ^ (x >> 31);
-	}
-
 	@inline @realtime private i64 probeIndex(i64 key) {
 		u64 mask = u64(self.cap - 1);
-		i64 idx = i64(FlatIntMap.mixKey(key) & mask);
+		i64 idx = i64(Hash.mix(u64(key)) & mask);
 		for (i64 step = 0; step < self.cap; step += 1) {
 			if (Memory.read(self.states.start, idx) == 0) {
 				return -1;
@@ -109,7 +101,7 @@ public class FlatIntMap {
 			self.grow();
 		}
 		u64 mask = u64(self.cap - 1);
-		i64 idx = i64(FlatIntMap.mixKey(key) & mask);
+		i64 idx = i64(Hash.mix(u64(key)) & mask);
 		while (Memory.read(self.states.start, idx) != 0) {
 			idx = i64((u64(idx) + 1) & mask);
 		}
@@ -135,7 +127,7 @@ public class FlatIntMap {
 		i64 cur = i64((u64(hole) + 1) & mask);
 		while (Memory.read(self.states.start, cur) != 0) {
 			i64 curKey = Memory.read(self.keys.start, cur);
-			u64 home = FlatIntMap.mixKey(curKey) & mask;
+			u64 home = Hash.mix(u64(curKey)) & mask;
 			u64 distToHole = (u64(hole) - home) & mask;
 			u64 distToCur = (u64(cur) - home) & mask;
 			if (distToHole < distToCur) {
@@ -182,7 +174,7 @@ public class FlatIntMap {
 			}
 			i64 k = Memory.read(self.keys.start, i);
 			i64 v = Memory.read(self.vals.start, i);
-			i64 dst = i64(FlatIntMap.mixKey(k) & mask);
+			i64 dst = i64(Hash.mix(u64(k)) & mask);
 			while (Memory.read(nextStates.start, dst) != 0) {
 				dst = i64((u64(dst) + 1) & mask);
 			}

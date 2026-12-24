@@ -25,7 +25,10 @@ class Control(TypeWriter):
     def fresh_name(self, base: str) -> str:
         count = self.counts[base] = self.counts.get(base, 0) + 1
         reserved = base in self.target.identifiers or self.target.reserves(base)
-        return base if count == 1 and not reserved else f"{base}{self.target.separator}{count}"
+        separator = self.target.separator
+        if f"{base}{separator}{{n}}" in self.target.identifiers:  # a word that the templates number: failed__{n}
+            separator += "0n"
+        return base if count == 1 and not reserved else f"{base}{separator}{count}"
 
     def raw_local(self, local: Local) -> str:
         """A variable's target identifier (or captured env access), without dereferencing a box."""

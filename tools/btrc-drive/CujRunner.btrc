@@ -11,7 +11,7 @@ import Library.System.Clock;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.UI.ImageDiff;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.DriverTools;
 
 /// Default filmstrip column count (`4`).
 public const i64 FILMSTRIP_DEFAULT_COLS = 4;

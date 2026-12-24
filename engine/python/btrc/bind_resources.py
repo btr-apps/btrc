@@ -7,52 +7,25 @@ import re
 from . import bind_rules as br
 from .bind_handles import spec_ok
 from .bind_rec import is_id
-from .bind_report import OV_VALUES, check_bind
+from .bind_report import check_bind
 from .bind_valrec import rec_tag_aliases
 from .conventions import Convention, RawTypeRef, RawUnit, Surface
 
 RECORD_KINDS = frozenset({"aggregate", "union_agg", "ptr_union"})
-RESOURCE_KEYS = {"types": list, "prefixes": list, "ownership": str, "retain": str, "release": str, "closes": bool,
-                 "nullable": bool, "send": bool, "memory": str}
 OWNERSHIP = {"unique": "unique", "counted": "rc", "borrowed": "borrowed"}
 
 
-def wrong_tables(entry: dict) -> str | None:
-    """What is wrong in `resources`, `errors` and `infallible`, the tables of an entry that speak of C types."""
-    for table in ("resources", "errors"):
-        if not isinstance(entry.get(table, {}), dict):
-            return f"binding field '{table}' must be a table"
-    for ctype, check in entry.get("errors", {}).items():
-        if check not in OV_VALUES["status"]:
-            return f"errors of '{ctype}' has unknown value '{check}'"
-    if not isinstance(names := entry.get("infallible", []), list) or not all(isinstance(each, str) for each in names):
-        return "binding field 'infallible' must be a list of strings"
-    for name, spec in entry.get("resources", {}).items():
-        if not is_id(name) or not isinstance(spec, dict):
-            return f"resource '{name}' must be a table with the name of a class"
-        for key, value in spec.items():
-            if key not in RESOURCE_KEYS:
-                return f"resource '{name}' has unknown field '{key}'"
-            if type(value) is not RESOURCE_KEYS[key] or type(value) is list and not all(
-                    isinstance(each, str) and each.strip(" *") for each in value):
-                return f"resource '{name}' has an invalid '{key}'"
-        retain, release, said = spec.get("retain"), spec.get("release"), spec.get("ownership")
-        if said not in (None, *OWNERSHIP) or spec.get("memory") not in (None, "readOnly", "readWrite"):
-            return f"resource '{name}' has unknown ownership or memory"
-        if retain and not release or said and said != _said(spec):
-            return (f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has "
-                    "'retain' and 'release', and a \"borrowed\" one has neither")
-    return None
-
-
 def _said(spec: dict) -> str:
-    return "counted" if spec.get("retain") else "unique" if spec.get("release") else spec.get("ownership", "")
+    """Who ends an object, by the functions that the table names; "" where it leaves that to the convention."""
+    return "counted" if spec.get("retain") else "unique" if spec.get("release") else (
+        "borrowed" if spec.get("ownership") == "borrowed" else "")
 
 
 def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tuple[str, str]], str]:
     """How C writes an object of the type `written`, each with its `struct` or `union`, and the type of a number that
     is one. The name of a record, a class or `void` stands for a pointer to one."""
     words, stars = written.replace("*", " ").split(), written.count("*")
+    check_bind(not words, f"'{written}' isn't a type of C")
     name, keywords = " ".join(words), conv.syntax_union("struct_kw", "union_kw")
     if words[0] in keywords:
         return [(f"{words[-1]} {'*' * (stars or 1)}", words[0])], ""
@@ -83,6 +56,10 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
     exact, wide, ends = [], [], ("Ref", " *")
     yes = {True: surf.part("wrapper", "trueBool"), False: surf.part("wrapper", "zeroBool")}
     for name, spec in entry.get("resources", {}).items():
+        check_bind(not is_id(name), f"resource '{name}' isn't the name of a class")
+        check_bind(spec.get("retain") and not spec.get("release") or spec.get("ownership", _said(spec)) != _said(spec),
+                   f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has "
+                   "'retain' and 'release', and a \"borrowed\" one has neither")
         prefixes = spec.get("prefixes", [])
         found = [_spellings(each, conv, unit) for each in spec.get("types", [] if prefixes else [name])]
         spelled, numbers = [each for part, _ in found for each in part], {number for _, number in found}

@@ -185,10 +185,10 @@ public class SoftwareVertexOutput {
 		self.bits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 	}
 
-	@get @inline @realtime public f32x4 position() {
+	@get @inline @realtime @send public f32x4 position() {
 		return self.pos;
 	}
-	@set @inline @realtime public void position(f32x4 p) {
+	@set @inline @realtime @send public void position(f32x4 p) {
 		self.pos = p;
 	}
 
@@ -309,7 +309,7 @@ public class SoftwareFragmentInput {
 		}
 	}
 
-	@inline public f32x4 outColor { get => self.outColorAt(0); }
+	@inline @send public f32x4 outColor { get => self.outColorAt(0); }
 
 	/// A varying at this pixel. One that the vertex shader didn't set is 0.
 	@inline @send public f32x4 varying(i32 location) {
@@ -342,7 +342,7 @@ public class SoftwareFragmentInput {
 		return asSigned(self.varyingU32(location));
 	}
 
-	@inline @realtime public void discard() {
+	@inline @realtime @send public void discard() {
 		self.discarded = true;
 	}
 

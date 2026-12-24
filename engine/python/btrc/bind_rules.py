@@ -10,12 +10,11 @@ import re
 
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import (  # noqa: F401
-    OV_VALUES,
-    PARAM_OV_VALUES,
+    STATUS,
+    check_bind,
     compute_emitted_result,
     consumes_result,
     has_multi_closes,
-    validate_override,
 )
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
@@ -234,6 +233,7 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
+        check_bind(st not in STATUS, f"override for '{fn.name}' has unknown status '{st}'")
         res_ts = {fn.result.base, fn.result.raw}
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
                      and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")

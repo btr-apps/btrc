@@ -431,10 +431,11 @@ class D3d12Encoder {
 	}
 
 	private void setScissor(ID3D12GraphicsCommandList cl, i32 x, i32 y, i32 width, i32 height) {
-		self.scissor.setLeft(x);
-		self.scissor.setTop(y);
-		self.scissor.setRight(x + width);
-		self.scissor.setBottom(y + height);
+		PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
+		self.scissor.setLeft(clip.x);
+		self.scissor.setTop(clip.y);
+		self.scissor.setRight(clip.x + clip.width);
+		self.scissor.setBottom(clip.y + clip.height);
 		D3D12CmdList_rsSetScissorRects(cl, 1, self.scissor);
 	}
 

@@ -71,7 +71,7 @@ helper gpuShaders;
 helper freeObj;
 
 @emit("btrc__try_alloc__",
-	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+	helpers = "static inline void *btrc__try_alloc__(size_t size__, size_t align__, const {helper.slot} *cls__) {{\n\tsize_t use_align__ = align__ > _Alignof(max_align_t) ? align__ : _Alignof(max_align_t);\n\tsize_t alloc_size__ = size__ > 0 ? size__ : use_align__;\n\t{helper.object} *obj__ = _aligned_malloc(alloc_size__, use_align__);\n\tif (obj__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\t{helper.allocations} += 1;\n\tmemset(obj__, 0, alloc_size__);\n\tatomic_init(&obj__->references__, {helper.one});\n\tobj__->class__ = cls__;\n\treturn obj__;\n}}")
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 

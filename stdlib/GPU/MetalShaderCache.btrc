@@ -2,7 +2,7 @@
 //! `MTLCompileOptions`, `.metallib` binary loading, and `MTLFunctionConstantValues` specialization.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Bytes.Hash;
 import Library.GPU.MetalBlit;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
@@ -76,7 +76,7 @@ class MetalShaderCache {
 		if (binaryBytes.isEmpty) {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
 		}
-		u64 key = Fnv1a64.hashBytes(binaryBytes);
+		u64 key = Hash.ofBytes(binaryBytes);
 		MtlObject? cached = self.binaryLibs[key];
 		if (cached != null) {
 			return cached;
