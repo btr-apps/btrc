@@ -9,51 +9,38 @@ import Library.System.RawWinPseudo;
 const u64 WIN32_EPOCH_DIFF_100NS = 116444736000000000;
 const i64 WIN32_NANOS_PER_100NS = 100;
 
-/// Overflow-safe conversion of QPC `ticks` at `freq` ticks/sec into nanoseconds.
-@inline i64 qpcTicksToNanos(i64 ticks, i64 freq) {
-	if (ticks <= 0 || freq <= 0) {
+/// `ticks` of a counter with `perSecond` ticks in a second, in nanoseconds. Dividing whole numbers could throw, which audio and frame
+/// code can't have, so floating-point numbers divide, and the seconds are then set right with whole numbers.
+@inline @realtime i64 qpcTicksToNanos(i64 ticks, i64 perSecond) {
+	if (ticks <= 0 || perSecond <= 0) {
 		return 0;
 	}
-	i64 secs = ticks / freq;
-	i64 rem = ticks % freq;
-	i64 secNs = Math.satMul(secs, NANOS_PER_SECOND);
-	i64 remNs = 0;
-	if (rem <= I64_MAX / NANOS_PER_SECOND) {
-		remNs = (rem * NANOS_PER_SECOND) / freq;
-	} else {
-		remNs = i64((f64(rem) * f64(NANOS_PER_SECOND)) / f64(freq));
+	i64 seconds = i64(f64(ticks) / f64(perSecond));
+	i64 rest = ticks - seconds * perSecond;
+	if (rest < 0) {
+		seconds -= 1;
+		rest += perSecond;
 	}
-	return Math.satAdd(secNs, remNs);
+	return Math.satAdd(Math.satMul(seconds, NANOS_PER_SECOND), i64(f64(rest) * f64(NANOS_PER_SECOND) / f64(perSecond)));
 }
 
 /// Converts a Win32 `FILETIME` (`100ns` ticks since 1601-01-01) into Unix epoch nanoseconds.
-@inline i64 filetimeToUnixNanos(u32 low, u32 high) {
+@inline @realtime i64 filetimeToUnixNanos(u32 low, u32 high) {
 	u64 ticks = (u64(high) << 32) | u64(low);
 	if (ticks <= WIN32_EPOCH_DIFF_100NS) {
 		return 0;
 	}
 	u64 unix100 = ticks - WIN32_EPOCH_DIFF_100NS;
-	u64 max100 = u64(I64_MAX / WIN32_NANOS_PER_100NS);
-	if (unix100 >= max100) {
-		return I64_MAX;
-	}
-	return i64(unix100) * WIN32_NANOS_PER_100NS;
+	return unix100 > u64(I64_MAX) ? I64_MAX : Math.satMul(i64(unix100), WIN32_NANOS_PER_100NS);
 }
 
 /// Monotonic clock reading in nanoseconds backed by by-value `QueryPerformanceCounter` / `QueryPerformanceFrequency` (zero heap allocations).
-i64 platformMonotonicNanos() {
-	try {
-		// On Windows Vista+, QueryPerformanceFrequency is a user-mode KUSER_SHARED_DATA read (0 syscalls, 0 allocations).
-		i64 freq = performanceFrequency();
-		i64 ticks = performanceCounter();
-		return qpcTicksToNanos(ticks, freq);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+@realtime i64 platformMonotonicNanos() {
+	return qpcTicksToNanos(performanceCounter(), performanceFrequency());
 }
 
 /// Real-time wall clock in nanoseconds since the Unix epoch backed by by-value `GetSystemTimePreciseAsFileTime` (zero heap allocations).
-i64 platformRealtimeNanos() {
+@realtime i64 platformRealtimeNanos() {
 	WinFileTime ft = GetSystemTimePreciseAsFileTime();
 	return filetimeToUnixNanos(ft.low, ft.high);
 }

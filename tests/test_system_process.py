@@ -25,7 +25,8 @@ from pathlib import Path
 from btrc import build
 from tests import real_headers
 
-TOOL = r"""import Library.System.Clock;
+TOOL = r"""import Library.Core.Time.{Duration, Timer};
+import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.Error;
@@ -102,12 +103,18 @@ void run(string command, string a, string b) {
 			longest = Math.max(longest, one.join());
 		}
 		Console.print(longest < 3500000000 ? "fast" : f"{longest} ns");
+	} else if (command == "clock") {
+		Console.print(Clock.monotonicNanos());
 	} else if (command == "allocations") {
+		Stopwatch watch = Clock.stopwatch();
+		Deadline deadline = Clock.deadlineAfter(Duration.fromSeconds(60));
+		BudgetTimer budget = Clock.budgetTimer(Duration.fromSeconds(60));
 		i64 start = Runtime.allocationCount();
 		i64 sum = 0;
 		for (i32 i = 0; i < 100; i += 1) {
-			sum += Clock.monotonicNanos() & 1;
-			sum += Clock.realtimeNanos() & 1;
+			sum += (Clock.monotonicNanos() + Clock.monotonicMillis() + Clock.realtimeNanos() + Clock.unixMillis() + Clock.unixSeconds()) & 1;
+			sum += (watch.elapsed().totalNanos + watch.lap().totalNanos + deadline.remaining().totalNanos + budget.remaining().totalNanos) & 1;
+			sum += deadline.isExpired || budget.isExpired ? 1 : 0;
 		}
 		i64 clocks = Runtime.allocationCount() - start;
 		File file = File.openRead(a);
@@ -467,6 +474,21 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_programs_are_found_without_the_variable_path(self):
         self.assertRegex(self.run_tool("which", "sh", "/", env={}), r"^/\S*/sh 3$")
+
+    def test_the_clock_stands_still_while_the_machine_sleeps(self):
+        clock = time.CLOCK_UPTIME_RAW if sys.platform == "darwin" else time.CLOCK_MONOTONIC
+        before = time.clock_gettime_ns(clock)
+        shown = int(self.run_tool("clock", ""))
+        self.assertTrue(before <= shown <= time.clock_gettime_ns(clock), (before, shown))
+
+    def test_a_long_sleep_is_one_call(self):
+        if not shutil.which("strace"):
+            real_headers.not_tested(f"{self.id()}: it needs strace, which counts the calls")
+            self.skipTest("no strace")
+        calls = self.dir / "calls"
+        subprocess.run(["strace", "-qq", "-o", calls, "-e", "trace=nanosleep,clock_nanosleep", self.tool, "sleep", "2200000000"],
+                       check=True, capture_output=True, timeout=60)
+        self.assertEqual(calls.read_text().count("nanosleep("), 1, calls.read_text())
 
     def test_a_signal_does_not_shorten_a_sleep(self):
         child = self.start("sleep", 500_000_000)

@@ -52,11 +52,16 @@ arg0 = "out"
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
 
-[native.bindings.overrides.QueryPerformanceCounter.parameters]
-arg0 = "out"
+# Since Windows XP neither of the two can fail.
+[native.bindings.overrides.QueryPerformanceCounter]
+status = "none"
+realtime = true
+parameters = { arg0 = "out" }
 
-[native.bindings.overrides.QueryPerformanceFrequency.parameters]
-arg0 = "out"
+[native.bindings.overrides.QueryPerformanceFrequency]
+status = "none"
+realtime = true
+parameters = { arg0 = "out" }
 
 [[native.bindings.records]]
 name = "SrwLock"

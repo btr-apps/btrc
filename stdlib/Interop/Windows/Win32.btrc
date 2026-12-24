@@ -64,13 +64,15 @@ public u32 waitSingleObject(WinHandle handle, u32 timeoutMs) {
 }
 
 /// Returns the current high-resolution performance counter ticks (zero heap allocation).
-public i64 performanceCounter() {
-	return QueryPerformanceCounter().quadPart;
+@realtime public i64 performanceCounter() {
+	var (_, count) = QueryPerformanceCounter();
+	return count.quadPart;
 }
 
 /// Returns the high-resolution performance counter frequency in ticks per second (zero heap allocation).
-public i64 performanceFrequency() {
-	return QueryPerformanceFrequency().quadPart;
+@realtime public i64 performanceFrequency() {
+	var (_, perSecond) = QueryPerformanceFrequency();
+	return perSecond.quadPart;
 }
 
 /// Suspends the calling thread for `millis` milliseconds.

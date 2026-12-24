@@ -6,7 +6,7 @@ import Library.System.Error;
 const f64 WEB_NANOS_PER_MILLI = 1000000.0;
 const f64 WEB_MAX_SAFE_MILLIS = 9223372036854.0;
 
-@inline i64 millisToNanosClamped(f64 ms) {
+@inline @realtime i64 millisToNanosClamped(f64 ms) {
 	if (!(ms > 0.0)) {
 		return 0;
 	}
@@ -17,12 +17,12 @@ const f64 WEB_MAX_SAFE_MILLIS = 9223372036854.0;
 }
 
 /// High-resolution monotonic clock reading in nanoseconds backed by `Performance.now()`.
-i64 platformMonotonicNanos() {
+@realtime i64 platformMonotonicNanos() {
 	return millisToNanosClamped(performanceNowMillis());
 }
 
 /// Wall-clock timestamp in nanoseconds since the Unix epoch backed by `Date.now()` / `Performance.timeOrigin`.
-i64 platformRealtimeNanos() {
+@realtime i64 platformRealtimeNanos() {
 	f64 nowMs = dateNowMillis();
 	if (nowMs > 0.0) {
 		return millisToNanosClamped(nowMs);

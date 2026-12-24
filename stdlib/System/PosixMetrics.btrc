@@ -1,7 +1,6 @@
 //! What this process has used, as every POSIX system tells it.
 
-import Interop.Posix.Raw;
-import Library.Core.Time.Duration;
+import Interop.Posix.Process;
 import Library.System.RawPosixMetrics;
 
 /// The most resident memory so far, in the unit of the system: bytes on Apple systems, KiB on Linux and Android.
@@ -10,6 +9,5 @@ i64 posixPeakMemory() {
 }
 
 i64 posixCpuNanos() {
-	Timespec time = clock_gettime(i32(CLOCK_PROCESS_CPUTIME_ID()));
-	return Math.satAdd(Math.satMul(time.sec, NANOS_PER_SECOND), time.nsec);
+	return clockNanos(i32(CLOCK_PROCESS_CPUTIME_ID()));
 }

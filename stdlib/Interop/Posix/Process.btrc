@@ -1,12 +1,10 @@
 //! Safe POSIX process, environment, and monotonic/wall clock helpers.
 
 import Interop.Posix.Raw;
+import Interop.Posix.UptimeClock;
 import Library.Core.Time.Duration;
 
 const i64 HOST_NAME_BUF_BYTES = 256;
-
-/// The most microseconds that every system's `usleep` takes.
-const i64 LONGEST_USLEEP = 999999;
 
 /// Process ID of the current process.
 public i32 processId() {
@@ -79,16 +77,20 @@ public void sendSignal(i32 targetPid, i32 signal) {
 	kill(targetPid, signal);
 }
 
-/// Monotonic clock timestamp in nanoseconds.
-public i64 monotonicNanos() {
-	Timespec now = clock_gettime(i32(CLOCK_MONOTONIC()));
-	return now.sec * NANOS_PER_SECOND + now.nsec;
+/// Nanoseconds on `clock`, which is one of the system's numbers for its clocks.
+@realtime public i64 clockNanos(i32 clock) {
+	var (_, now) = clock_gettime(clock);
+	return Math.satAdd(Math.satMul(now.sec, NANOS_PER_SECOND), now.nsec);
+}
+
+/// Nanoseconds on a clock that nobody can set, and that stands still while the machine sleeps.
+@realtime public i64 monotonicNanos() {
+	return clockNanos(uptimeClock());
 }
 
 /// Wall-clock timestamp in nanoseconds since the Unix epoch.
-public i64 wallNanos() {
-	Timespec now = clock_gettime(i32(CLOCK_REALTIME()));
-	return now.sec * NANOS_PER_SECOND + now.nsec;
+@realtime public i64 wallNanos() {
+	return clockNanos(i32(CLOCK_REALTIME()));
 }
 
 /// Suspends the calling thread for at least `nanos` nanoseconds. A signal that interrupts it doesn't end the wait.
@@ -97,7 +99,7 @@ public void sleepNanos(i64 nanos) {
 	i64 left = nanos;
 	while (left > 0) {
 		try {
-			usleep(u32(Math.min((left - 1) / NANOS_PER_MICRO + 1, LONGEST_USLEEP)));
+			nanosleep(Timespec(left / NANOS_PER_SECOND, left % NANOS_PER_SECOND));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw e;

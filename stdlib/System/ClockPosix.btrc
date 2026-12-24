@@ -4,21 +4,13 @@ import Interop.Posix.Process;
 import Library.System.Error;
 
 /// Monotonic clock reading in nanoseconds.
-i64 platformMonotonicNanos() {
-	try {
-		return monotonicNanos();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+@realtime i64 platformMonotonicNanos() {
+	return monotonicNanos();
 }
 
 /// Real-time wall clock in nanoseconds since the Unix epoch.
-i64 platformRealtimeNanos() {
-	try {
-		return wallNanos();
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
+@realtime i64 platformRealtimeNanos() {
+	return wallNanos();
 }
 
 /// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.

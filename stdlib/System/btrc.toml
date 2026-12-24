@@ -462,8 +462,9 @@ arg1 = "buffer:arg0"
 arg0 = "wide_text"
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
-[native.bindings.overrides.GetSystemTimePreciseAsFileTime.parameters]
-arg0 = "out"
+[native.bindings.overrides.GetSystemTimePreciseAsFileTime]
+realtime = true
+parameters = { arg0 = "out" }
 [native.bindings.overrides.GetEnvironmentVariableW.parameters]
 arg0 = "wide_text"
 [native.bindings.overrides.SetEnvironmentVariableW.parameters]
