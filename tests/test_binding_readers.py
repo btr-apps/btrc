@@ -344,7 +344,7 @@ class BindingReaderTests(unittest.TestCase):
         # 8. Round-15: partial-fail plain enum purge, multi-decl parse abort, pointee const typedefs, ObjC anon colon.
         mr5 = bind_c.CReader(self.convs["posix"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr5.read_text(
-            "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(int) > 0 ? 2 : 3) };\n"
+            "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(struct unknown) > 0 ? 2 : 3) };\n"
             "enum AfterPF { AFTER_X = (~PF_A) >> 16 };\n"
             "typedef long double LD, LD2;\nLD2 get_ld(void);\n"
             "typedef _BitInt(128) BI1, BI2;\nBI2 get_bi(void);\n"

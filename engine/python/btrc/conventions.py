@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, BindingError, collect_link_flags, finalize_report  # noqa: F401
+from .bind_report import C_ABI_RE, OV_VALUES, BindingError, collect_link_flags, finalize_report  # noqa: F401
 from .reader import Bare, Declaration, LanguageError, read
 
 
@@ -293,8 +293,6 @@ FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 MEMORY_KINDS = frozenset({"", "readOnly", "readWrite"})
-STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
-                           "wsa", "nullWin", "invalidWin"})
 
 
 def _valid_link_flags(raw: str) -> bool:
@@ -382,7 +380,7 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `words` or `word`")
                 if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
-                if rk == "status" and ((entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(
+                if rk == "status" and ((entry.get("check") or "errno") not in OV_VALUES["status"] - {"none"} or any(
                         k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
                 if rk == "enum_scalar" and (not entry.get("foreign") or not BTRC_TYPE_RE.match(entry.get("to", ""))):

@@ -17,6 +17,17 @@ EVAL_TOKEN = re.compile(
 INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
 DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
 MAX_TOKENS, MAX_NESTING = 4096, 63  # of one constant expression; C11 5.2.4.1 asks for 63 levels of parentheses
+COMPARE = {"==": lambda l, r: l == r, "!=": lambda l, r: l != r, "<": lambda l, r: l < r, ">": lambda l, r: l > r,
+           "<=": lambda l, r: l <= r, ">=": lambda l, r: l >= r}
+LOGIC = {"||": lambda l, r: bool(l or r), "&&": lambda l, r: bool(l and r), **COMPARE}
+DIVIDE = {"/": lambda l, r: abs(l) // abs(r) * (1 if (l < 0) == (r < 0) else -1),  # C drops the fraction
+          "%": lambda l, r: abs(l) % abs(r) * (-1 if l < 0 else 1)}
+OPERATORS = {**LOGIC, **DIVIDE, "|": lambda l, r: l | r, "^": lambda l, r: l ^ r, "&": lambda l, r: l & r,
+             "<<": lambda l, r: l << r, ">>": lambda l, r: l >> r, "+": lambda l, r: l + r, "-": lambda l, r: l - r,
+             "*": lambda l, r: l * r}
+RANKS = {op: rank for rank, ops in enumerate((
+    ("||",), ("&&",), ("|",), ("^",), ("&",), ("==", "!="), ("<", ">", "<=", ">="), ("<<", ">>"), ("+", "-"),
+    ("*", "/", "%"))) for op in ops}
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -200,8 +211,8 @@ def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False
         return None
     lo, hi = rng
     if lo == 0 and hi > 0:
-        return val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
-    return (val, 2 if hi > 0x7FFFFFFF else 0) if lo <= val <= hi else None
+        return None if val is None else val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
+    return (val, 2 if hi > 0x7FFFFFFF else 0) if val is None or lo <= val <= hi else None
 
 
 def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
@@ -318,7 +329,9 @@ def _uac(lk: int, rk: int) -> int:
                                     else (-2 if (-2 in (lk, rk) or 1 in (lk, rk)) else -1))
 
 
-def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:
+def _wrap_int(val: int | None, k: int, strict: bool = False) -> tuple[int | None, int] | None:
+    if val is None:
+        return None, k
     if k == 0:
         return (val, 0) if -0x80000000 <= val <= 0x7FFFFFFF else None
     if k == 1:
@@ -339,40 +352,53 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                    cast_ranges: dict[str, tuple[int, int]] | None = None,
                    drop_quals: frozenset[str] = frozenset(),
                    int_macros: frozenset[str] = frozenset(),
-                   size_ops: frozenset[str] = frozenset(), sized: list | None = None) -> tuple[int, int] | None:
+                   size_ops: frozenset[str] = frozenset()) -> tuple[int | None, int] | None:
     """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`.
 
-    Only the C compiler knows the size of a record or a pointer. With `sized` such a size counts as 1 and goes on
-    that list, so the kind that comes back is right and the value isn't.
+    Only the C compiler knows the size of a record or a pointer. What depends on one has a kind, and None for `val`.
     """
     toks = EVAL_TOKEN.findall(expr) if isinstance(expr, str) else expr
     if not toks or len(toks) > MAX_TOKENS:
         return None
     ul_rng = cast_ranges.get("__ul__") if cast_ranges else None
     ul_w = (-1 if not ul_rng else (64 if ul_rng[1] == 0xFFFFFFFFFFFFFFFF else (32 if ul_rng[1] == 0xFFFFFFFF else -1)))
-    pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
+    pos = 0
 
-    def parse_level(lvl: int, depth: int) -> tuple[int, int] | None:
+    def choice(depth: int) -> tuple[int, int] | None:
         nonlocal pos
-        if lvl == len(prec):
-            return atom(depth)
-        lv = parse_level(lvl + 1, depth)
-        while lv is not None and pos < len(toks) and toks[pos] in prec[lvl]:
+        test = binary(0, depth)
+        if test is None or toks[pos:pos + 1] != ["?"] or depth > MAX_NESTING:
+            return test
+        pos += 1
+        yes = choice(depth + 1)
+        if yes is None or toks[pos:pos + 1] != [":"]:
+            return None
+        pos += 1
+        no = choice(depth + 1)
+        if no is None:
+            return None
+        return _wrap_int(None if test[0] is None else (yes if test[0] else no)[0], _uac(yes[1], no[1]))
+
+    def binary(rank: int, depth: int) -> tuple[int, int] | None:
+        nonlocal pos
+        lv = atom(depth)
+        while lv is not None and pos < len(toks) and (own := RANKS.get(toks[pos], -1)) >= rank:
             op, pos = toks[pos], pos + 1
-            rv = parse_level(lvl + 1, depth)
-            if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
+            rv = binary(own + 1, depth)
+            if rv is None:
                 return None
-            if op in ("<<", ">>"):
-                k = lv[1]
-                if ((k in (0, 1, -1, -2) and rv[0] >= 32) or (k in (2, 3) and rv[0] >= 64)
-                        or (op == "<<" and k in (0, 2, -1) and lv[0] < 0)):
+            k = lv[1] if op in ("<<", ">>") else _uac(lv[1], rv[1])
+            if None in (lv[0], rv[0]):
+                lv = None, 0 if op in LOGIC else k
+                continue
+            if op in ("<<", ">>") and (not 0 <= rv[0] < (64 if k in (2, 3) else 32)
+                                       or (op == "<<" and k in (0, 2, -1) and lv[0] < 0)):
+                return None
+            if op in COMPARE or op in DIVIDE:  # what these give depends on the type that both operands take
+                lv, rv = _wrap_int(lv[0], k), _wrap_int(rv[0], k)
+                if lv is None or rv is None or (op in DIVIDE and rv[0] == 0):
                     return None
-            else:
-                k = _uac(lv[1], rv[1])
-            l, r = lv[0], rv[0]
-            raw = {"|": l | r, "^": l ^ r, "&": l & r, "<<": l << r if op == "<<" else 0,
-                   ">>": l >> r if op == ">>" else 0, "+": l + r, "-": l - r, "*": l * r}[op]
-            lv = _wrap_int(raw, k)
+            lv = _wrap_int(int(OPERATORS[op](lv[0], rv[0])), 0 if op in LOGIC else k)
         return lv
 
     def scalar(words: list[str]) -> tuple[int, int] | None:
@@ -383,7 +409,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
         if pos >= len(toks) or depth > MAX_NESTING:
             return None
         t = toks[pos]
-        if t in ("-", "+", "~"):
+        if t in ("-", "+", "~", "!"):
             pos += 1
             if (t == "-" and pos < len(toks) and "u" not in toks[pos].lower()
                     and toks[pos].rstrip("lL") == "9223372036854775808"):
@@ -391,7 +417,11 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                 return -0x8000000000000000, 2
             if (v := atom(depth + 1)) is None:
                 return None
+            if v[0] is None or t == "!":
+                return None if v[0] is None else int(v[0] == 0), 0 if t == "!" else v[1]
             return v if t == "+" else _wrap_int(-v[0] if t == "-" else ~v[0], v[1], True)
+        if t in int_macros and toks[pos + 1:pos + 2] == ["("]:
+            pos, t = pos + 1, "("
         if t == "(":
             end = _skip_parens(toks, pos)
             inner = toks[pos + 1:end - 1]
@@ -402,26 +432,15 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
                     return None
                 return convert_c_const(v[0], rng)
             pos += 1
-            v = parse_level(0, depth + 1)
-            if v is None or pos >= len(toks) or toks[pos] != ")":
-                return None
-            pos += 1
-            return v
-        if t in int_macros and pos + 1 < len(toks) and toks[pos + 1] == "(":
-            pos += 2
-            v = parse_level(0, depth + 1)
+            v = choice(depth + 1)
             if v is None or pos >= len(toks) or toks[pos] != ")":
                 return None
             pos += 1
             return v
         if t in size_ops and toks[pos + 1:pos + 2] == ["("]:
             start, pos = pos + 2, _skip_parens(toks, pos + 1)
-            if (rng := scalar(toks[start:pos - 1])) is not None:
-                return (rng[1] - rng[0]).bit_length() // 8, 3
-            if sized is None:
-                return None
-            sized.append(start)
-            return 1, 3
+            rng = scalar(toks[start:pos - 1])
+            return None if rng is None else (rng[1] - rng[0]).bit_length() // 8, 3
         pos += 1
         if (lit := _parse_int_lit(t, ul_w)) is not None:
             return lit
@@ -430,7 +449,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
             return kv if isinstance(kv, tuple) else (kv, 2 if (kv < -0x80000000 or kv > 0x7FFFFFFF) else 0)
         return None
 
-    res = parse_level(0, 0)
+    res = choice(0)
     return res if res is not None and pos == len(toks) else None
 
 
