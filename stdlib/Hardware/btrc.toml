@@ -522,62 +522,32 @@ module = "Library.Hardware.Backends.RawWinHid"
 os = ["windows"]
 conventions = "win_hw"
 conventions-file = "Backends/win_hw.btrd"
-sdk-header = ["stdlib.h", "windows.h", "setupapi.h", "hidsdi.h"]
+sdk-header = ["windows.h", "setupapi.h", "hidsdi.h"]
 symbols = [
-	"calloc",
-	"free",
-	"CreateFileW",
-	"ReadFile",
-	"WriteFile",
-	"SetupDiGetClassDevsW",
-	"SetupDiEnumDeviceInterfaces",
-	"SetupDiGetDeviceInterfaceDetailW",
-	"SetupDiDestroyDeviceInfoList",
-	"HidD_GetHidGuid",
-	"HidD_GetAttributes",
-	"HidD_GetManufacturerString",
-	"HidD_GetProductString",
-	"HidD_GetSerialNumberString",
-	"HidD_SetFeature",
-	"HidD_GetFeature",
-	"HidD_GetPreparsedData",
-	"HidD_FreePreparsedData",
-	"HidP_GetCaps",
-	"GENERIC_READ",
-	"GENERIC_WRITE",
-	"OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL",
+	"LocalAlloc", "LocalFree", "CreateFileW", "CreateEventW", "ResetEvent", "WaitForSingleObject",
+	"GetOverlappedResult", "CancelIoEx", "GetLastError", "ReadFile", "WriteFile",
+	"SetupDiGetClassDevsW", "SetupDiEnumDeviceInterfaces", "SetupDiGetDeviceInterfaceDetailW",
+	"SetupDiDestroyDeviceInfoList", "HidD_GetHidGuid", "HidD_GetAttributes",
+	"HidD_GetManufacturerString", "HidD_GetProductString", "HidD_GetSerialNumberString",
+	"HidD_SetFeature", "HidD_GetFeature", "HidD_GetPreparsedData", "HidD_FreePreparsedData",
+	"HidP_GetCaps", "GENERIC_READ", "GENERIC_WRITE", "OPEN_EXISTING",
+	"FILE_ATTRIBUTE_NORMAL", "FILE_FLAG_OVERLAPPED", "ERROR_IO_PENDING", "WAIT_TIMEOUT", "INFINITE", "LPTR",
 ]
 
-[native.bindings.overrides.calloc]
-result = "view:ForeignWriteView"
-
-[native.bindings.overrides.free]
-parameters = { arg0 = "view:ForeignWriteView" }
-
-[native.bindings.overrides.CreateFileW]
-status = "invalidWin"
-parameters = { arg0 = "wide_text", arg3 = "nullable", arg6 = "nullable" }
-
-[native.bindings.overrides.ReadFile]
-parameters = { arg3 = "out", arg4 = "nullable" }
-
-[native.bindings.overrides.WriteFile]
-parameters = { arg3 = "out", arg4 = "nullable" }
-
-[native.bindings.overrides.SetupDiGetClassDevsW]
-status = "invalidWin"
-parameters = { arg1 = "nullable_wide_text", arg2 = "nullable" }
-
-[native.bindings.overrides.SetupDiEnumDeviceInterfaces]
-parameters = { arg1 = "nullable" }
-
-[native.bindings.overrides.SetupDiGetDeviceInterfaceDetailW]
-status = "none"
-parameters = { arg2 = "view:ForeignWriteView", arg4 = "out", arg5 = "nullable" }
-
-[native.bindings.overrides.HidD_GetPreparsedData]
-parameters = { arg1 = "out" }
+[native.bindings.overrides]
+LocalAlloc = { status = "nullWin" }
+CreateFileW = { status = "invalidWin", parameters = { arg0 = "wide_text", arg3 = "nullable", arg6 = "nullable" } }
+CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
+ResetEvent = { status = "none" }
+WaitForSingleObject = { status = "none" }
+GetOverlappedResult = { status = "none", parameters = { arg2 = "out" } }
+CancelIoEx = { status = "none", parameters = { arg1 = "nullable" } }
+ReadFile = { status = "none", parameters = { arg3 = "out", arg4 = "nullable" } }
+WriteFile = { status = "none", parameters = { arg3 = "out", arg4 = "nullable" } }
+SetupDiGetClassDevsW = { status = "invalidWin", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable" } }
+SetupDiEnumDeviceInterfaces = { parameters = { arg1 = "nullable" } }
+SetupDiGetDeviceInterfaceDetailW = { status = "none", parameters = { arg2 = "nullable", arg4 = "out", arg5 = "nullable" } }
+HidD_GetPreparsedData = { parameters = { arg1 = "out" } }
 
 [[native.bindings.records]]
 name = "SecurityAttributes"
@@ -587,7 +557,7 @@ alloc = false
 [[native.bindings.records]]
 name = "Overlapped"
 c-type = "OVERLAPPED"
-fields = [{ name = "hEvent", btrc = "nullView", kind = "view", view = "ForeignWriteView", read-only = true }]
+fields = [{ name = "hEvent", btrc = "event", kind = "handle", handle = "WinHandle", c-type = "HANDLE" }]
 
 [[native.bindings.records]]
 name = "SpDevInfoData"
@@ -598,6 +568,7 @@ alloc = false
 name = "SpDeviceInterfaceDetail"
 c-type = "SP_DEVICE_INTERFACE_DETAIL_DATA_W"
 alloc = false
+handle-pattern = "^$__never_match_detail$"
 
 [[native.bindings.records]]
 name = "HidGuid"
@@ -636,62 +607,26 @@ module = "Library.Hardware.Backends.RawWinUsb"
 os = ["windows"]
 conventions = "win_hw"
 conventions-file = "Backends/win_hw.btrd"
-sdk-header = ["stdlib.h", "windows.h", "setupapi.h", "winusb.h"]
+sdk-header = ["windows.h", "setupapi.h", "winusb.h"]
 symbols = [
-	"calloc",
-	"free",
-	"CreateFileW",
-	"SetupDiGetClassDevsW",
-	"SetupDiEnumDeviceInterfaces",
-	"SetupDiGetDeviceInterfaceDetailW",
-	"SetupDiDestroyDeviceInfoList",
-	"WinUsb_Initialize",
-	"WinUsb_Free",
-	"WinUsb_GetDescriptor",
-	"WinUsb_GetAssociatedInterface",
-	"WinUsb_ReadPipe",
-	"WinUsb_WritePipe",
-	"GENERIC_READ",
-	"GENERIC_WRITE",
-	"OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL",
+	"LocalAlloc", "LocalFree", "CreateFileW", "SetupDiGetClassDevsW", "SetupDiEnumDeviceInterfaces",
+	"SetupDiGetDeviceInterfaceDetailW", "SetupDiDestroyDeviceInfoList", "WinUsb_Initialize",
+	"WinUsb_Free", "WinUsb_GetDescriptor", "WinUsb_GetAssociatedInterface",
+	"WinUsb_QueryInterfaceSettings", "WinUsb_QueryPipe", "WinUsb_ReadPipe", "WinUsb_WritePipe",
+	"GENERIC_READ", "GENERIC_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL", "FILE_FLAG_OVERLAPPED", "LPTR",
 ]
 
-[native.bindings.overrides.calloc]
-result = "view:ForeignWriteView"
-
-[native.bindings.overrides.free]
-parameters = { arg0 = "view:ForeignWriteView" }
-
-[native.bindings.overrides.CreateFileW]
-status = "invalidWin"
-parameters = { arg0 = "wide_text", arg3 = "nullable", arg6 = "nullable" }
-
-[native.bindings.overrides.SetupDiGetClassDevsW]
-status = "invalidWin"
-parameters = { arg1 = "nullable_wide_text", arg2 = "nullable" }
-
-[native.bindings.overrides.SetupDiEnumDeviceInterfaces]
-parameters = { arg1 = "nullable" }
-
-[native.bindings.overrides.SetupDiGetDeviceInterfaceDetailW]
-status = "none"
-parameters = { arg2 = "view:ForeignWriteView", arg4 = "out", arg5 = "nullable" }
-
-[native.bindings.overrides.WinUsb_Initialize]
-parameters = { arg1 = "out" }
-
-[native.bindings.overrides.WinUsb_GetAssociatedInterface]
-parameters = { arg2 = "out" }
-
-[native.bindings.overrides.WinUsb_GetDescriptor]
-parameters = { arg6 = "out" }
-
-[native.bindings.overrides.WinUsb_ReadPipe]
-parameters = { arg4 = "out", arg5 = "nullable" }
-
-[native.bindings.overrides.WinUsb_WritePipe]
-parameters = { arg4 = "out", arg5 = "nullable" }
+[native.bindings.overrides]
+LocalAlloc = { status = "nullWin" }
+CreateFileW = { status = "invalidWin", parameters = { arg0 = "wide_text", arg3 = "nullable", arg6 = "nullable" } }
+SetupDiGetClassDevsW = { status = "invalidWin", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable" } }
+SetupDiEnumDeviceInterfaces = { parameters = { arg1 = "nullable" } }
+SetupDiGetDeviceInterfaceDetailW = { status = "none", parameters = { arg2 = "nullable", arg4 = "out", arg5 = "nullable" } }
+WinUsb_Initialize = { parameters = { arg1 = "out" } }
+WinUsb_GetAssociatedInterface = { parameters = { arg2 = "out" } }
+WinUsb_GetDescriptor = { parameters = { arg6 = "out" } }
+WinUsb_ReadPipe = { parameters = { arg4 = "out", arg5 = "nullable" } }
+WinUsb_WritePipe = { parameters = { arg4 = "out", arg5 = "nullable" } }
 
 [[native.bindings.records]]
 name = "SecurityAttributes"
@@ -701,7 +636,7 @@ alloc = false
 [[native.bindings.records]]
 name = "Overlapped"
 c-type = "OVERLAPPED"
-fields = [{ name = "hEvent", btrc = "nullView", kind = "view", view = "ForeignWriteView", read-only = true }]
+alloc = false
 
 [[native.bindings.records]]
 name = "SpDevInfoData"
@@ -712,6 +647,7 @@ alloc = false
 name = "SpDeviceInterfaceDetail"
 c-type = "SP_DEVICE_INTERFACE_DETAIL_DATA_W"
 alloc = false
+handle-pattern = "^$__never_match_detail$"
 
 [[native.bindings.records]]
 name = "WinGuid"
@@ -729,6 +665,19 @@ fields = [
 name = "SpDeviceInterfaceData"
 c-type = "SP_DEVICE_INTERFACE_DATA"
 fields = [{ name = "cbSize", btrc = "cbSize", type = "u32", c-type = "DWORD" }]
+
+[[native.bindings.records]]
+name = "UsbInterfaceDesc"
+c-type = "USB_INTERFACE_DESCRIPTOR"
+fields = [
+	{ name = "bInterfaceNumber", btrc = "interfaceNumber", type = "u8", read-only = true },
+	{ name = "bNumEndpoints", btrc = "numEndpoints", type = "u8", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinUsbPipeInfo"
+c-type = "WINUSB_PIPE_INFORMATION"
+fields = [{ name = "PipeId", btrc = "pipeId", type = "u8", read-only = true }]
 
 # --- Android NDK C11 usbfs & hidraw fd bridge (`android`) ---
 
