@@ -398,7 +398,9 @@ def named_handle(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> HandleSpec
 
 
 def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> tuple[str, str, str, str, str]:
-    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts."""
+    """Validates and classifies a result that is a view, a `copy` or, as a `str_array`, a copy of a list of texts.
+
+    A function can also give the address of the variable with such a list, as `_NSGetEnviron` does."""
     vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
     if rref.pointers != 1 + texts or rref.array_len is not None or (
             cls._buf_elem(rref) not in cls.byte_types if not vn or texts

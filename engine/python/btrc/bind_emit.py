@@ -299,7 +299,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     if fn.ret_role == "copy":
         return fn.ret_type, [wp("wrapCopy").format(length=fn.length, op=fn.name)], "res_out"
     if fn.ret_role == "str_array":
-        return fn.ret_type, [wp("wrapStrArray")], "res_out"
+        listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
+        return fn.ret_type, [wp("wrapStrArray").format(list=listed)], "res_out"
     if fn.ret_role == "text":
         k = (("wrapOptJniText" if fn.ret_nullable else "wrapJniText") if fn.kind == "jvm_fn"
              else ("wrapOptText" if fn.ret_nullable else "wrapText"))

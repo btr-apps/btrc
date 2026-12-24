@@ -632,10 +632,11 @@ class ErrorNumbers(Interop):
     def test_a_list_of_text_that_ends_with_null(self):
         override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
         self.prints(
-            ["3: one, zwölf, ", "0"],
-            'symbols = ["names", "names_of"]\n' + override.format("names") + override.format("names_of"),
+            ["3: one, zwölf, ", "0", "2: zwölf, "],
+            'symbols = ["names", "names_of", "place"]\n' + "".join(map(override.format, ("names", "names_of", "place"))),
             "#include <stddef.h>\nstatic char *all[] = { \"one\", \"zwölf\", \"\", NULL };\nextern char **names;\n"
-            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n",
+            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n"
+            "static char **after = all + 1;\nstatic inline char ***place(void) { return &after; }\n",
             'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
             '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
 
