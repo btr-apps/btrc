@@ -68,7 +68,6 @@ class TestStdlibUiNative(unittest.TestCase):
         lines = self._run_prog("""
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
@@ -231,7 +230,8 @@ import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -466,7 +466,8 @@ void main() {
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
@@ -920,7 +921,6 @@ void main() { AppKitBackend b = AppKitBackend(); }
 import Library.Core.Commands.Commands;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.PixelSurface;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;

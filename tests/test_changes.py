@@ -377,6 +377,17 @@ class Bits { public static i64 low(i64 a) { return a & 7; } }
 }
 """)
 
+    def test_the_default_value_of_a_parameter(self):
+        """The caller works it out, so the function itself still runs no other code."""
+        self.prints(["255", "26", "4"], "Console.print(pack());", "Console.print(other() + other(1));",
+                    'Console.print(count() + count("a"));', before="""
+const i64 WIDE = 9;
+i64 seven() { return 7; }
+i64 pack(i64 a = 255) { return a; }
+i64 other(i64 a = seven(), i64 b = WIDE) { return a + b; }
+@noThrow i64 count(string text = "abc") { return text.length; }
+""")
+
     def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
         """Only `named` and those after it name a function that does."""
         names = "list", "text", "closure", "shared", "named", "calls", "inside", "Maker.value"

@@ -1,11 +1,11 @@
 //! BLAKE2s: RFC 7693 constant-time cryptographic digest supporting 1..32 byte output and optional keying.
 
 import Library.Core.Bytes.{Bits, CodecOps, Hex};
-import Library.Crypto.BLAKE2bTable;
+import Library.Crypto.BLAKE2b;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.SHA256Table;
+import Library.Crypto.SHA256;
 
 const i64 BLAKE2S_BLOCK_BYTES = 64;
 const i64 BLAKE2S_MAX_DIGEST_BYTES = 32;
@@ -69,8 +69,8 @@ public class BLAKE2s implements IDigest {
 		ConstantTime.wipeRangeWithFence(self.v, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.m, self.wipeFence);
 		MemoryRange<u32> h = self.h;
-		for (i64 i = 0; i < h.length; i += 1) {
-			u32 iv = sha256Iv(i);
+		for (i64 i = 0; i < h.length && i < SHA256_START.length; i += 1) {
+			u32 iv = SHA256_START[i];
 			h[i] = i == 0 ? (iv ^ BLAKE2S_PARAM_BASE ^ (u32(self.keyLen) << 8) ^ u32(self.outLen)) : iv;
 		}
 		ConstantTime.wipeRangeWithFence(self.block, self.wipeFence);
@@ -124,7 +124,7 @@ public class BLAKE2s implements IDigest {
 		}
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
 			v[i] = self.h[i];
-			v[i + BLAKE2S_STATE_WORDS] = sha256Iv(i);
+			v[i + BLAKE2S_STATE_WORDS] = SHA256_START[i];
 		}
 		v[12] ^= self.tLo;
 		v[13] ^= self.tHi;
@@ -132,14 +132,14 @@ public class BLAKE2s implements IDigest {
 			v[14] = ~v[14];
 		}
 		for (i64 r = 0; r < BLAKE2S_ROUNDS; r += 1) {
-			self.mix(0, 4, 8, 12, m[blake2bSigma(r, 0)], m[blake2bSigma(r, 1)]);
-			self.mix(1, 5, 9, 13, m[blake2bSigma(r, 2)], m[blake2bSigma(r, 3)]);
-			self.mix(2, 6, 10, 14, m[blake2bSigma(r, 4)], m[blake2bSigma(r, 5)]);
-			self.mix(3, 7, 11, 15, m[blake2bSigma(r, 6)], m[blake2bSigma(r, 7)]);
-			self.mix(0, 5, 10, 15, m[blake2bSigma(r, 8)], m[blake2bSigma(r, 9)]);
-			self.mix(1, 6, 11, 12, m[blake2bSigma(r, 10)], m[blake2bSigma(r, 11)]);
-			self.mix(2, 7, 8, 13, m[blake2bSigma(r, 12)], m[blake2bSigma(r, 13)]);
-			self.mix(3, 4, 9, 14, m[blake2bSigma(r, 14)], m[blake2bSigma(r, 15)]);
+			self.mix(0, 4, 8, 12, m[BLAKE2_SIGMA[r][0]], m[BLAKE2_SIGMA[r][1]]);
+			self.mix(1, 5, 9, 13, m[BLAKE2_SIGMA[r][2]], m[BLAKE2_SIGMA[r][3]]);
+			self.mix(2, 6, 10, 14, m[BLAKE2_SIGMA[r][4]], m[BLAKE2_SIGMA[r][5]]);
+			self.mix(3, 7, 11, 15, m[BLAKE2_SIGMA[r][6]], m[BLAKE2_SIGMA[r][7]]);
+			self.mix(0, 5, 10, 15, m[BLAKE2_SIGMA[r][8]], m[BLAKE2_SIGMA[r][9]]);
+			self.mix(1, 6, 11, 12, m[BLAKE2_SIGMA[r][10]], m[BLAKE2_SIGMA[r][11]]);
+			self.mix(2, 7, 8, 13, m[BLAKE2_SIGMA[r][12]], m[BLAKE2_SIGMA[r][13]]);
+			self.mix(3, 4, 9, 14, m[BLAKE2_SIGMA[r][14]], m[BLAKE2_SIGMA[r][15]]);
 		}
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
 			self.h[i] ^= v[i] ^ v[i + BLAKE2S_STATE_WORDS];

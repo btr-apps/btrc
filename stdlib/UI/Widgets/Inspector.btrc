@@ -4,11 +4,11 @@
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Widgets.Knob;
 
 /// Domain-agnostic scrollable inspector sheet wiring typed controls to `CommandDispatcher`.

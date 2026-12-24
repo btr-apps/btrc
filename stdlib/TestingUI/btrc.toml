@@ -1,4 +1,4 @@
 # UI visual testing, layout auditing, seeded monkey fuzzing, live in-process JSON-RPC/MCP driver, and dev overlays.
 [package]
 name = "Library.Testing.UI"
-stdlib = ["Library.Core", "Library.System", "Library.Net", "Library.Media", "Library.Crypto", "Library.UI", "Library.Testing"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Net", "Library.Image", "Library.Crypto", "Library.UI", "Library.Testing"]

@@ -416,14 +416,14 @@ void main() {
     def test_hardware_media_system_packed_layouts_and_realtime_codecs(self):
         lines = self._run([
             "Library.Core",
-            "Library.Media",
+            "Library.Image",
             "Library.Hardware",
             "Library.System",
             "Library.Scripting",
         ], r"""
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
-import Library.Media.{Exif, ExifTables, RawPipeline};
+import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
 import Library.System.{CLI, Env, File, Power, PowerTypes, ProcessMetrics};
 
@@ -470,7 +470,7 @@ u64 hashViaInterface(IHashable h) {
 }
 
 void main() {
-	// 1. Exact packed struct sizes across Hardware, Media, System, and Scripting.
+	// 1. Exact packed struct sizes across Hardware, Image, System, and Scripting.
 	bool sizesOk = @sizeOf<BleAddress>() == 8
 		&& @sizeOf<BleUuid>() == 16
 		&& @sizeOf<ExifEntry>() == 24

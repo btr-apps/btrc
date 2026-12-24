@@ -71,7 +71,7 @@ public struct ZipEntry {
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.
 public class ZipReader {
-	MemoryRange<u8> data;
+	private MemoryRange<u8> data;
 	Vector<ZipEntry> list;
 	Map<string, i64> byName;
 

@@ -1,13 +1,12 @@
 //! GpuSdfBackend: zero-alloc packed-color deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`).
 //!
-//! Renders to lightweight `RgbaFrame` (zero `Library.Media` dependency), scales SDF anti-aliasing
+//! Renders to lightweight `RgbaFrame` (zero `Library.Image` dependency), scales SDF anti-aliasing
 //! feather width by `1.0 / backingScale`, resolves theme-aware Light/Dark/HighContrast `MaterialKind`
 //! tints via packed `u32` `themeColorRgba` / `materialTintRgba`, and draws in Z-sorted order.
 
 import Library.UI.Backends.RoundedBox;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
