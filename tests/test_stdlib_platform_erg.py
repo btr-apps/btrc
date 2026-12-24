@@ -43,13 +43,14 @@ class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _run(self, deps: list[str], code: str, cwd: Path | None = None) -> list[str]:
+    def _run(self, deps: list[str], code: str, cwd: Path | None = None, no_rings: bool = False) -> list[str]:
+        """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"PlatTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, self._store, jobs=4)
+        res = build(pkg, self._store, jobs=4, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         proc = subprocess.run(
@@ -564,13 +565,12 @@ void main() {{
                         self.assertEqual(r.diagnostics, [], r.diagnostics)
 
     def test_job_queue_drop_blocking_queue_dual_path_and_power_state(self):
-        """Regression: a JobQueue in a field ends with its owner and leaves 0 ARC cycles,
+        """Regression: a JobQueue in a field ends with its owner and leaves nothing,
         BlockingQueue Mutex+CondVar works under backpressure, dual-separator Path handles Windows/UNC,
         and live macOS PowerState.current() returns valid structured telemetry."""
         lines = self._run(
             ["Library.Core", "Library.System"],
             """import Library.Core.Concurrency.{Atomic, JobQueue, Task};
-import Library.Core.Memory.Runtime;
 import Library.System.Path;
 import Library.System.Power;
 import Library.System.PowerTypes;
@@ -589,7 +589,7 @@ class JobHolder {
 }
 
 void main() {
-	// 1. A JobQueue in a field that nobody closes ends with its owner, with 0 ARC cycles.
+	// 1. A JobQueue in a field that nobody closes ends with its owner.
 	Atomic<i64> ran = Atomic<i64>(0);
 	BlockingQueue<i64> done = BlockingQueue<i64>(4);
 	JobHolder? holder = JobHolder(ran, done);
@@ -603,8 +603,7 @@ void main() {
 		done.close();
 	}
 	holder = null;
-	i64 cycles = Runtime.collectCycles();
-	Console.print(ran.get(MemoryOrder.Acquire) == 4 && cycles == 0);
+	Console.print(ran.get(MemoryOrder.Acquire) == 4);
 
 	// 2. Bounded BlockingQueue built on @send Mutex + CondVar: multi-threaded producer/consumer + backpressure.
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
@@ -698,7 +697,7 @@ void main() {
 	}
 	Console.print(powerOk);
 }
-""",
+""", no_rings=True,
         )
         self.assertEqual(lines, ["true", "true", "true", "true"])
 

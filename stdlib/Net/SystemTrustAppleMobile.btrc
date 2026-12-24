@@ -1,15 +1,15 @@
 //! SystemTrustAppleMobile: iOS and iPadOS judge a chain themselves and don't tell a program which roots they trust or distrust.
 
 import Library.Net.NetOsAppleCommon;
-import Library.Net.TlsKeySchedule;
+import Library.Net.TLSKeySchedule;
 
 /// None: the system doesn't list its roots.
-Vector<MemoryRange<u8>> osSystemAnchorDers() {
+Vector<MemoryRange<u8>> osSystemAnchorDERs() {
 	return Vector<MemoryRange<u8>>();
 }
 
 /// None: the system doesn't list what it distrusts, and applies that itself.
-Vector<MemoryRange<u8>> osDistrustedDers() {
+Vector<MemoryRange<u8>> osDistrustedDERs() {
 	return Vector<MemoryRange<u8>>();
 }
 

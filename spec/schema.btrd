@@ -29,7 +29,8 @@
 //! A feature is one construct of the language: its syntax and its meaning. Its pattern is the
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
-//! separated by that symbol. A keyword or symbol follows `...` to end it, except an unseparated
+//! separated by that symbol. Where a closing bracket ends them, that symbol can also come after the
+//! last, as in `[1, 2,]`. A keyword or symbol follows `...` to end it, except an unseparated
 //! trailing `parameter ...` on an auxiliary clause node (such as `Case` or `Catch`), which ends
 //! when the next token no longer starts a clause of that node (such as the next clause's leading
 //! keyword or the enclosing construct's closing symbol). Every other word or symbol in the pattern is a keyword or a symbol of
@@ -517,10 +518,11 @@ annotation constant;
 @on(Number) @takes(1)
 annotation count;
 
-/// A parameter that no program writes: where the feature stands in the program. A `Number` is the number of the line,
-/// and a `String` the name of the module. A default value that is such a feature stands where the call is that leaves the
-/// argument out, so a function can say where it was called.
-@on(Number, String)
+/// A parameter that no program writes: where the feature stands in the program. `line` is the number of the line, for a
+/// `Number`. `module` and `function` are names, each for a `String`: in a lambda, that of the function that has the lambda,
+/// with its type's name before it, as `Shelf.fill`. A default value that is such a feature stands where the call is that
+/// leaves the argument out, so a function can say where it was called.
+@on(Number, String) @takes(1) @words(module, function, line)
 annotation place;
 
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
@@ -550,8 +552,8 @@ annotation retains;
 @on(value)
 annotation self;
 
-/// This parameter is a variable of a matching type declared in an enclosing reducible feature's body. No
-/// program writes it, so the pattern doesn't name it.
+/// This parameter is a variable of a matching type that is declared in an enclosing reducible feature's body, or that is
+/// a parameter of the lambda that the feature is in. No program writes it, so the pattern doesn't name it.
 @on(value)
 annotation context;
 
@@ -665,6 +667,11 @@ annotation without;
 @on(feature) @takes(0, 1) @words(receiver)
 annotation exclusive;
 
+/// Marks the effect of a function that waits for other threads. In the package of the language's tasks, such a function has
+/// let every thread end that can run a closure it was given, when it returns.
+@on(feature)
+annotation waits;
+
 /// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
 /// category for that member (such as `@when(T : integer) member`).
 @on(feature)
@@ -720,11 +727,11 @@ annotation immutable;
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed
 /// category (or the `grant` category when specified) iff all of its instance fields (including
 /// private fields, or type arguments for a generic type) satisfy that category. With `minFields = N`,
-/// the type must also declare at least N instance fields. With `member = name`, the type gets the member that this
+/// the type must also declare at least N instance fields. With `makes = name`, the type gets the member that this
 /// @reducible feature makes from the type and the names of its fields, and the category with it, if it neither declares
 /// the operator of that category nor has the category for another reason. On a feature around the declaration of a type,
 /// or on one that declares a field, the type must gain it: `fields` says in an error what its fields can be.
-@on(feature, type) @takes(1, any) @named(minFields, grant, member, fields)
+@on(feature, type) @takes(1, any) @named(minFields, grant, makes, fields)
 annotation derives;
 
 /// Marks a declaration wrapper that specifies an explicit power-of-two byte alignment (`@align(N)`)

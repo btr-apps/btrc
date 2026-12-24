@@ -2,8 +2,7 @@
 //! prediction subframes, Rice residuals and the three stereo forms, for 4 to 32 bits per sample.
 //! `FlacCodec.decode` reads a file with it.
 
-import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bits, BitStream};
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -49,90 +48,10 @@ struct FlacChecksums {
 	}
 }
 
-/// Reads fields of up to 57 bits, the most significant bit first.
-class FlacBits {
-	private MemoryRange<u8> data;
-	private i64 position = 0;
-	private i64 end;
-
-	public FlacBits(MemoryRange<u8> data, i64 byteOffset) {
-		self.data = data;
-		self.position = byteOffset * 8;
-		self.end = data.length * 8;
-	}
-
-	/// The byte that holds the next bit.
-	@inline public i64 byteOffset { get => self.position >> 3; }
-
-	/// The next 57 bits or more at the top of a word, with zeros after the end of the data.
-	@inline private u64 ahead() {
-		i64 at = self.position >> 3;
-		u64 word = 0;
-		if (self.data.length - at >= 8) {
-			word = Bytes.readU64BE(self.data, at);
-		} else {
-			for (i64 i = at; i < self.data.length; i += 1) {
-				word |= u64(self.data[i]) << u64(56 - (i - at) * 8);
-			}
-		}
-		return word << u64(self.position & 7);
-	}
-
-	@inline private void advance(i64 count) {
-		self.position += count;
-		if (self.position > self.end) {
-			throw FormatError("FLAC file ends inside a frame");
-		}
-	}
-
-	/// The next `count` bits, 1 to 57, as an unsigned number.
-	@inline public i64 read(i64 count) {
-		u64 value = self.ahead() >> u64(64 - count);
-		self.advance(count);
-		return i64(value);
-	}
-
-	/// The next `count` bits, 1 to 57, as a two's complement number.
-	@inline public i64 readSigned(i64 count) {
-		i64 value = self.read(count);
-		return (value ^ (1 << (count - 1))) - (1 << (count - 1));
-	}
-
-	/// The number of zeros before the next one, which is read too.
-	public i64 readUnary() {
-		i64 zeros = 0;
-		while (true) {
-			i64 run = Bits.clz64(self.ahead());
-			if (run < 57) {
-				self.advance(run + 1);
-				return zeros + run;
-			}
-			self.advance(57);
-			zeros += 57;
-		}
-		return zeros;
-	}
-
-	/// One Rice code: a quotient of zeros, then `parameter` bits, folded so that small numbers of either sign are short.
-	@inline public i64 readRice(i64 parameter) {
-		i64 quotient = self.readUnary();
-		if (quotient > (0xFFFFFFFF >> parameter)) {
-			throw FormatError("FLAC residual needs more than 32 bits");
-		}
-		i64 folded = parameter == 0 ? quotient : (quotient << parameter) | self.read(parameter);
-		return (folded >> 1) ^ -(folded & 1);
-	}
-
-	/// Skips to the next whole byte.
-	public void alignToByte() {
-		self.position = (self.position + 7) & ~7;
-	}
-}
-
 /// Decodes one frame after another. The blocks it decodes into are allocated once, for the stream's largest block.
 class FlacFrameDecoder {
 	private MemoryRange<u8> data;
-	private FlacBits bits;
+	private BitReader bits;
 	private FlacChecksums checksums = FlacChecksums();
 	private i64 sampleRate;
 	private i64 sampleBits;
@@ -142,7 +61,7 @@ class FlacFrameDecoder {
 
 	public FlacFrameDecoder(MemoryRange<u8> data, i64 offset, i64 sampleRate, i64 channels, i64 sampleBits, i64 maxBlock) {
 		self.data = data;
-		self.bits = FlacBits(data, offset);
+		self.bits = BitReader(data, offset, "FLAC file ends inside a frame");
 		self.sampleRate = sampleRate;
 		self.sampleBits = sampleBits;
 		self.maxBlock = maxBlock;
@@ -152,22 +71,37 @@ class FlacFrameDecoder {
 		}
 	}
 
+	/// The next `count` bits as a number.
+	@inline private i64 read(i64 count) {
+		return i64(self.bits.readBitsMSB(count));
+	}
+
+	/// One Rice code: a quotient of zeros, then `parameter` bits, folded so that small numbers of either sign are short.
+	@inline private i64 readRice(i64 parameter) {
+		i64 quotient = self.bits.readZerosMSB();
+		if (quotient > (0xFFFFFFFF >> parameter)) {
+			throw FormatError("FLAC residual needs more than 32 bits");
+		}
+		i64 folded = (quotient << parameter) | self.read(parameter);
+		return (folded >> 1) ^ -(folded & 1);
+	}
+
 	/// Whether every byte of the stream was read.
-	public bool atEnd { get => self.bits.byteOffset >= self.data.length; }
+	public bool atEnd { get => self.bits.bytePosition >= self.data.length; }
 
 	/// Decodes the next frame and returns its length in samples per channel. `copyTo` gives the samples.
 	public i64 decodeFrame() {
-		i64 start = self.bits.byteOffset;
-		if (self.bits.read(14) != i64(FLAC_SYNC) || self.bits.read(1) != 0) {
+		i64 start = self.bits.bytePosition;
+		if (self.read(14) != i64(FLAC_SYNC) || self.read(1) != 0) {
 			throw FormatError("FLAC frame doesn't start with a sync code");
 		}
 		// Whether the coded number counts frames or samples. Frames follow each other here, so it isn't needed.
-		self.bits.read(1);
-		i64 blockCode = self.bits.read(4);
-		i64 rateCode = self.bits.read(4);
-		i64 channelCode = self.bits.read(4);
-		i64 sizeCode = self.bits.read(3);
-		if (self.bits.read(1) != 0) {
+		self.read(1);
+		i64 blockCode = self.read(4);
+		i64 rateCode = self.read(4);
+		i64 channelCode = self.read(4);
+		i64 sizeCode = self.read(3);
+		if (self.read(1) != 0) {
 			throw FormatError("FLAC frame header has its reserved bit set");
 		}
 		self.skipCodedNumber();
@@ -181,8 +115,8 @@ class FlacFrameDecoder {
 		if (self.sampleBitsOf(sizeCode) != self.sampleBits) {
 			throw FormatError("FLAC frame changes the bits per sample");
 		}
-		i64 headerEnd = self.bits.byteOffset;
-		if (self.bits.read(8) != i64(self.checksums.ofHeader(self.data, start, headerEnd))) {
+		i64 headerEnd = self.bits.bytePosition;
+		if (self.read(8) != i64(self.checksums.ofHeader(self.data, start, headerEnd))) {
 			throw FormatError("FLAC frame header CRC-8 mismatch");
 		}
 		// 8: left and difference, 9: difference and right, 10: middle and difference. The difference has one bit more.
@@ -195,8 +129,8 @@ class FlacFrameDecoder {
 			self.decodeSubframe(self.blocks[channel], count, difference ? self.sampleBits + 1 : self.sampleBits);
 		}
 		self.bits.alignToByte();
-		i64 end = self.bits.byteOffset;
-		if (self.bits.read(16) != i64(self.checksums.ofFrame(self.data, start, end))) {
+		i64 end = self.bits.bytePosition;
+		if (self.read(16) != i64(self.checksums.ofFrame(self.data, start, end))) {
 			throw FormatError("FLAC frame footer CRC-16 mismatch");
 		}
 		if (channelCode >= 8) {
@@ -220,13 +154,13 @@ class FlacFrameDecoder {
 
 	/// The frame or sample number, coded like UTF-8 in one to seven bytes.
 	private void skipCodedNumber() {
-		i64 first = self.bits.read(8);
+		i64 first = self.read(8);
 		i64 ones = Bits.clz64(~(u64(first) << 56));
 		if (ones == 1 || ones > 7) {
 			throw FormatError("FLAC frame number is malformed");
 		}
 		for (i64 i = 1; i < ones; i += 1) {
-			if ((self.bits.read(8) & 0xC0) != 0x80) {
+			if ((self.read(8) & 0xC0) != 0x80) {
 				throw FormatError("FLAC frame number is malformed");
 			}
 		}
@@ -243,7 +177,7 @@ class FlacFrameDecoder {
 			return 144 << code;
 		}
 		if (code <= 7) {
-			return self.bits.read(code == 6 ? 8 : 16) + 1;
+			return self.read(code == 6 ? 8 : 16) + 1;
 		}
 		return 1 << code;
 	}
@@ -275,11 +209,11 @@ class FlacFrameDecoder {
 			case 11:
 				return 96000;
 			case 12:
-				return self.bits.read(8) * 1000;
+				return self.read(8) * 1000;
 			case 13:
-				return self.bits.read(16);
+				return self.read(16);
 			case 14:
-				return self.bits.read(16) * 10;
+				return self.read(16) * 10;
 			default:
 				throw FormatError("FLAC sample rate code 15 is not allowed");
 		}
@@ -307,18 +241,18 @@ class FlacFrameDecoder {
 	}
 
 	private void decodeSubframe(MemoryRange<i64> out, i64 count, i64 fullWidth) {
-		if (self.bits.read(1) != 0) {
+		if (self.read(1) != 0) {
 			throw FormatError("FLAC subframe header starts with a one");
 		}
-		i64 kind = self.bits.read(6);
+		i64 kind = self.read(6);
 		// Low bits that are zero in every sample are left out of the subframe.
-		i64 zeroBits = self.bits.read(1) == 0 ? 0 : self.bits.readUnary() + 1;
+		i64 zeroBits = self.read(1) == 0 ? 0 : self.bits.readZerosMSB() + 1;
 		i64 width = fullWidth - zeroBits;
 		if (width < 1) {
 			throw FormatError("FLAC subframe leaves out every bit");
 		}
 		if (kind == 0) {
-			out.fillRange(self.bits.readSigned(width), 0, count);
+			out.fillRange(self.bits.readSignedBitsMSB(width), 0, count);
 		} else if (kind == 1) {
 			self.readSamples(out, count, width);
 		} else if (kind >= 8 && kind <= 12) {
@@ -340,7 +274,7 @@ class FlacFrameDecoder {
 			throw FormatError("FLAC predictor is longer than its block");
 		}
 		for (i64 i = 0; i < count; i += 1) {
-			out[i] = self.bits.readSigned(width);
+			out[i] = self.bits.readSignedBitsMSB(width);
 		}
 	}
 
@@ -360,16 +294,16 @@ class FlacFrameDecoder {
 
 	private void decodeLinear(MemoryRange<i64> out, i64 count, i64 width, i64 order) {
 		self.readSamples(out, order, width);
-		i64 precision = self.bits.read(4) + 1;
+		i64 precision = self.read(4) + 1;
 		if (precision == 16) {
 			throw FormatError("FLAC predictor precision code 15 is not allowed");
 		}
-		i64 shift = self.bits.readSigned(5);
+		i64 shift = self.bits.readSignedBitsMSB(5);
 		if (shift < 0) {
 			throw FormatError("FLAC predictor has a negative shift");
 		}
 		for (i64 i = 0; i < order; i += 1) {
-			self.coefficients[i] = self.bits.readSigned(precision);
+			self.coefficients[i] = self.bits.readSignedBitsMSB(precision);
 		}
 		self.readResidual(out, count, order);
 		self.predict(out, count, width, order, shift);
@@ -377,29 +311,29 @@ class FlacFrameDecoder {
 
 	/// Reads what the prediction leaves over into `out[order]` and up. Each partition has its own Rice parameter.
 	private void readResidual(MemoryRange<i64> out, i64 count, i64 order) {
-		i64 method = self.bits.read(2);
+		i64 method = self.read(2);
 		if (method > 1) {
 			throw FormatError("FLAC residual coding method is reserved");
 		}
 		i64 parameterBits = 4 + method;
 		i64 escape = (1 << parameterBits) - 1;
-		i64 partitionOrder = self.bits.read(4);
+		i64 partitionOrder = self.read(4);
 		i64 perPartition = count >> partitionOrder;
 		if ((perPartition << partitionOrder) != count || perPartition < order) {
 			throw FormatError("FLAC residual partitions don't fit the block");
 		}
 		i64 at = order;
 		for (i64 stop = perPartition; stop <= count; stop += perPartition) {
-			i64 parameter = self.bits.read(parameterBits);
+			i64 parameter = self.read(parameterBits);
 			if (parameter < escape) {
 				while (at < stop) {
-					out[at] = self.bits.readRice(parameter);
+					out[at] = self.readRice(parameter);
 					at += 1;
 				}
 			} else {
-				i64 width = self.bits.read(5);
+				i64 width = self.read(5);
 				while (at < stop) {
-					out[at] = width == 0 ? 0 : self.bits.readSigned(width);
+					out[at] = width == 0 ? 0 : self.bits.readSignedBitsMSB(width);
 					at += 1;
 				}
 			}

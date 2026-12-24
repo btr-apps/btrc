@@ -233,8 +233,8 @@ class Threads(Programs):
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
                                 before="import Gallery.Fixed;\n",
-                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
-        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+                                Fixed="public class Fixed { public i64 n = 0; @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 n = 0; public i64 size() { self.n += 1; return 3; } }")
         self.assertIn("another thread can use 'three' too", str(workspace.build().diagnostics))
 
     def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
@@ -312,35 +312,32 @@ class Threads(Programs):
                 self.assertRegex(message, "another thread can use '\\w+' too, so leave that to an Atomic, or to @send code")
 
     def test_a_job_can_read_a_picture_and_hand_it_over(self):
-        """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
+        """What an app does with the pictures of a folder: a job for each file, and a mutex around what is ready."""
         workspace = self.program(("Console.print(pictures());",), """
-        import Library.Image.{ColorTables, Image, JpegCodec, PixelTables};
-        import Library.System.{File, Sync, WorkScheduler};
+        import Library.Core.Concurrency.{JobQueue, Mutex};
+        import Library.Image.{Image, JpegCodec, PixelFormat};
+        import Library.System.File;
         void write(string path, i32 width) {
             MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
-            ImageBuffer made = ImageBuffer(width, 8, PixelFormat.RGBA8, ColorSpace.SRGB, bytes, MemoryRange.allocate<f32>(0));
-            File.writeBytes(path, JpegCodec.encode(made));
+            File.writeBytes(path, JpegCodec.encode(Image(i64(width), 8, PixelFormat.RGBA8, bytes)));
         }
         i64 pictures() {
             Atomic<i64> done = Atomic<i64>(0);
-            BlockingQueue<ImageBuffer> ready = BlockingQueue<ImageBuffer>();
-            WorkScheduler jobs = WorkScheduler(2);
+            Mutex<Vector<Image>> ready = Mutex<Vector<Image>>([]);
+            JobQueue<string> jobs = JobQueue<string>(JobGroup(2), 8, (string path, RunningJob job) => {
+                Image picture = JpegCodec.decode(File.readBytes(path));
+                ready.lock().value.push(picture);
+                done.add(1);
+            });
+            for (i32 k = 1; k < 4; k += 1) {
+                string path = f"{k}.jpg";
+                write(path, 16 * k);
+                jobs.add(path);
+            }
+            while (done.get() < 3) { runNextJob(); }
             i64 width = 0;
-            try {
-                for (i32 k = 1; k < 4; k += 1) {
-                    string path = f"{k}.jpg";
-                    write(path, 16 * k);
-                    jobs.submit(WorkPriority.Visible, () => {
-                        ImageBuffer picture = JpegCodec.decode(File.readBytes(path));
-                        done.add(1);
-                        ready.push(picture);
-                    });
-                }
-                for (i64 k = 0; k < 3; k += 1) {
-                    ImageBuffer? picture = ready.pop();
-                    if (picture != null) { width += i64(picture.width); }
-                }
-            } finally { jobs.close(); }
+            MutexGuard<Vector<Image>> all = ready.lock();
+            for each in all.value { width += each.width; }
             return width + done.get();
         }
         """, "Gallery", {})
@@ -391,7 +388,7 @@ class Threads(Programs):
                 typedef void (*ping_t)(void *ctx, int32_t x);
                 static inline void ping_later(ping_t fn, void *ctx) { fn(ctx, 3); }
                 """)
-                workspace.write("btrc.toml", f"""
+                workspace.write("btrc.toml", manifest("Gallery", "Library.Core", native=True) + f"""
                 [[native.bindings]]
                 module = "Gallery.Raw"
                 conventions = "c"
@@ -405,7 +402,7 @@ class Threads(Programs):
                 calls = [{{ name = "pingLater", symbol = "ping_later", fn = "fn", ctx = "ctx", fn-c-type = "ping_t" }}]
                 """)
                 for made, given in (("Counter", "counter.n += x;"), ("Atomic<i64>", "i64 old = counter.add(x);")):
-                    workspace.write("Program.btrc", COUNTER + f"""import Gallery.Raw;
+                    workspace.write("Program.btrc", "import Gallery.Raw;\nimport Library.Core.Concurrency.Atomic;\n" + COUNTER + f"""
                     void main() {{
                         {made} counter = {made}({"0" if "<" in made else ""});
                         Ping ping = Ping((i32 x) => {{ {given} }});
@@ -458,7 +455,7 @@ class Threads(Programs):
         self.prints(["32"], *run, before=maker.replace("KEEP", ""))
         for keep in ("self.all.push(1);", "self.items.push(item); item.bump();", "item.next(self.items[0]);", "own = self.all; own.push(1);"):
             with self.subTest(keep):
-                before = maker.replace("KEEP", keep).replace("public void bump", "public void next(Item item) { }\n public void bump")
+                before = maker.replace("KEEP", keep).replace("public void bump", "public Item? last = null; public void next(Item item) { self.last = item; }\n public void bump")
                 self.assertIn("sharedMut", self.reports_code("E0136", *run, before=before))
 
 
@@ -471,13 +468,13 @@ class Threads(Programs):
 
     def test_code_can_change_what_a_thread_used_once_its_task_is_joined(self):
         self.prints(["2", "3", "6", "10", "28", "28", "35", "35", "36"], "Vector<i64> v = [1, 2];", "Task<i64> t = spawn(() => sum(v));",
-                    "Console.print(v.length);", "Console.print(t.join());", "v.push(3);", "{ Task<i64> u = spawn(() => sum(v)); }",
+                    "Console.print(v.length);", "Console.print(t.join());", "v.push(3);", "{ Task<i64> u = spawn(() => sum(v)); u.join(); }",
                     "Console.print(sum(v));", "v.push(4);", "Console.print(spawn(() => sum(v)).join());", "v.push(5);",
-                    "spawn(() => sum(v));", "v.push(6);", "v.push(7);", "Task<i64>? w = null;",
+                    "v.push(6);", "v.push(7);", "Task<i64>? w = null;",
                     "try { w = spawn(() => sum(v)); } finally { if (w != null) { Console.print(w.join()); } }",
                     "Task<i64> x = spawn(() => sum(v));", "if (v.length > 2) { Console.print(x.join()); } else { x.join(); }",
                     "v.push(7);", "parallel for each in v { i64 n = sum(v) + each; }",
-                    "for (i64 i = 0; i < 3; i += 1) { Task<i64> y = spawn(() => sum(v)); if (i == 1) { break; } Console.print(y.join()); }",
+                    "for (i64 i = 0; i < 3; i += 1) { Task<i64> y = spawn(() => sum(v)); if (i == 1) { y.join(); break; } Console.print(y.join()); }",
                     "Task<i64> a = spawn(() => sum(v));", "Task<i64> b = spawn(() => sum(v));", "Vector<i64> own = [1];", "own.push(2);",
                     "Console.print(a.join() * 0 + b.join());", "a = spawn(() => sum(v));", "try { a.join(); } catch (IError e) { v.push(0); }",
                     "v.push(1);", "Console.print(sum(v));", before=self.SUM)
@@ -485,7 +482,7 @@ class Threads(Programs):
     def test_code_cant_change_what_a_thread_uses(self):
         task = "Task<i64> t = spawn(() => sum(v)); "
         for code, uses in (
-                (task + "v.push(1); t.join();", "'v' until 't' is joined or ends"), (task + "v[0] = 3;", "'v' until 't' is joined or ends"),
+                (task + "v.push(1); t.join();", "'v' until 't' is joined"), (task + "v[0] = 3;", "'v' until 't' is joined"),
                 (task + "Vector<i64> w = v; w.push(1); t.join();", "'v' until 't'"), (task + "Task<i64> u = t; t.join(); v.push(1);", "'v' until 'u'"),
                 (task + "if (v.length > 1 && t.join() > 2) { } v.push(1);", "'v' until 't'"),
                 (task + "try { sum(v); t.join(); } catch (IError e) { v.push(3); }", "'v' until 't'"),
@@ -499,10 +496,60 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(f"another thread uses {uses}", self.reports_code("E0136", "Vector<i64> v = [1];", code, before=self.SUM))
 
+    def test_a_task_that_nothing_joins_goes_on(self):
+        """`wrong` functions drop a task that uses what other code can change, or change it themselves."""
+        before = self.SUM + """
+        void check(i64 n) { if (n > 3) { throw StateError("no"); } }
+        void show(Vector<i64> v) { spawn(() => sum(v)).join(); }
+        void all(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); try { check(n); } finally { t.join(); } }
+        void early(i64 n) { Vector<i64> v = [1]; Task<i64> t = spawn(() => sum(v)); if (n > 2) { return; } check(n); t.join(); v.push(2); }
+        """
+        self.prints(["ok"], "show([1]);", "all([1], 2);", "early(3);", "Vector<i64> v = [1];", "v.push(2);",
+                    "{ Task<i64> t = spawn(() => sum(v)); }", 'Console.print("ok");', before=before)
+        ended, used = "another thread still uses 'v' when this function has ended", "another thread uses 'v', and no variable has its task"
+        for code, text in (
+                ("void wrong(Vector<i64> v) { spawn(() => sum(v)); }", ended),
+                ("void wrong(Vector<i64> v) { Task<i64> t = spawn(() => sum(v)); }", ended),
+                ("void wrong(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); check(n); t.join(); }", ended),
+                ("void wrong(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); if (n > 2) { return; } t.join(); }", ended),
+                ("void wrong(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => sum(v))]; for t in all { t.join(); } }",
+                 f"{ended}, and other code could change it then: start the threads with 'parallel for', which waits for them"),
+                ("void wrong() { Vector<i64> v = [1]; spawn(() => sum(v)); v.push(2); }", used),
+                ("void wrong() { Vector<i64> v = [1]; { Task<i64> t = spawn(() => sum(v)); } v.push(2); }", used),
+                ("void wrong() { Vector<i64> v = [1]; Task<i64> t = spawn(() => sum(v)); t = spawn(() => 1); t.join(); v.push(2); }", used),
+                ("void wrong() { Vector<i64> v = [1]; for (i64 i = 0; i < 3; i += 1) { v.push(2); spawn(() => sum(v)); } }", used),
+                ("void wrong() { Vector<i64> v = [1]; for (i64 i = 0; i < 3; i += 1) { Task<i64> t = spawn(() => sum(v)); "
+                 "if (i == 1) { continue; } t.join(); } v.push(2); }", used),
+                ("void wrong(i64 n) { Vector<i64> v = [1]; try { Task<i64> t = spawn(() => sum(v)); check(n); t.join(); } "
+                 "catch (IError e) { v.push(2); } }", used)):
+            with self.subTest(code):
+                self.assertIn(text, self.reports_code("E0136", "", before=before + code))
+
+    def test_the_program_says_what_a_dropped_task_did(self):
+        result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.detached();",
+                               "i64 started = Clock.monotonicNanos();", "shelf.slow();",
+                               "Console.print(Clock.monotonicNanos() - started < 1000000000);", "Clock.sleepMillis(300);"), """
+        import Library.Core.Time.Clock;
+        class Shelf {
+            public Shelf() {}
+            i64 fail(i64 millis) { Clock.sleepMillis(millis); if (millis >= 0) { throw StateError(f"after {millis}"); } return 1; }
+            public void late() { spawn(() => Shelf().fail(100)); }
+            public void before() { Task<i64> t = spawn(() => Shelf().fail(0)); t.waitFor(5000000000); }
+            public void heard() { Task<i64> t = spawn(() => Shelf().fail(1)); try { t.join(); } catch (IError e) { Console.print(e.message()); } }
+            public void detached() { Task<i64> t = spawn(() => Shelf().fail(2)); t.detach(); spawn(() => { Clock.sleepMillis(30000); }).detach(); }
+            public void slow() { for (i64 i = 0; i < 20; i += 1) { spawn(() => { Clock.sleepMillis(30000); }); } }
+        }
+        """, "Gallery", {}).build()
+        self.assertEqual([], result.diagnostics)
+        done = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
+        self.assertEqual((0, ["after 1", "true"]), (done.returncode, done.stdout.splitlines()))
+        self.assertEqual(["unhandled error in a task that 'Shelf.before' started: after 0", "unhandled error in a task that 'Shelf.late' started: after 100",
+                          "the program ended while tasks that nothing had joined still ran: 20, started in Shelf.slow"], done.stderr.splitlines())
+
     def test_two_objects_that_code_is_given_can_be_the_same(self):
         for change in ("w.push(2);", "b.items = w;", "b.items.push(1);"):
             with self.subTest(change):
-                self.assertIn("another thread uses 'v', which this could change too, until 't' is joined or ends", self.reports_code(
+                self.assertIn("another thread uses 'v', which this could change too, until 't' is joined", self.reports_code(
                     "E0136", "", before=self.SUM + f"void both(Vector<i64> v, Vector<i64> w, Box b) {{ Task<i64> t = spawn(() => sum(v)); "
                                                    f"{change} t.join(); }}"))
         self.prints(["3"], "Vector<i64> v = [1, 2];", "both(v, v);", before=self.SUM + """
@@ -540,7 +587,7 @@ class Threads(Programs):
         }
         """
         self.prints(["3", "5"], "Settings settings = Settings();", "settings.add(1);",
-                    "{ Stream stream = Stream(); stream.start(settings, Holder()); }", "Console.print(settings.gain);",
+                    "Stream stream = Stream();", "stream.start(settings, Holder());", "stream.tasks[0].join();", "Console.print(settings.gain);",
                     "VoidTask task = spawn(() => settings.add(5));", "settings.read();", "task.join();", "settings.reset();",
                     "spawn(() => settings.add(5)).join();", "Console.print(settings.gain);",
                     before=before.replace("CODE", "settings.add(settings.gain + 1);"))
@@ -570,7 +617,7 @@ class Threads(Programs):
         void start(Jobs jobs, @send Function<void()> work) { jobs.keep(spawn(() => work())); }
         void later(Jobs jobs, Queue queue) { start(jobs, queue.job || () => { sum([1]); }); }
         """
-        self.prints(["1", "2"], "Queue queue = Queue(2);", "Console.print(queue.run());", "{ Jobs jobs = Jobs(); later(jobs, queue); }",
+        self.prints(["1", "2"], "Queue queue = Queue(2);", "Console.print(queue.run());", "Jobs jobs = Jobs();", "later(jobs, queue);", "jobs.all[0].join();",
                     "Console.print(queue.pool.n.get());", before=before)
         made = "Jobs jobs = Jobs(); Vector<i64> v = [1]; Queue queue = Queue(1); "
         for code, uses in (

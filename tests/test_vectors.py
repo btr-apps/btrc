@@ -274,7 +274,7 @@ class Vectors(Case):
         )
         # Module const forbids @effect(...) intrinsics, and @inline rejects non-callable @gpu entries.
         self.reports(
-            "Program.btrc:1:17: error E0118: the value of a module's constant is made of numbers, operators and other constants",
+            "Program.btrc:1:17: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants",
             "",
             before="const f32x4 P = Gpu.pixelPosition();\n\n",
         )

@@ -3,60 +3,48 @@
 /// A service of a Bluetooth Low Energy device.
 public enum BleGattService : u8 { GenericAccess = 0, BatteryService = 1, HidService = 2, MidiOverBle = 3 }
 
-/// A service as the Bluetooth SIG numbers it, or 0 for one with a UUID of its own, which is then in `uuid128`.
-struct BleServiceFacts {
+/// A service as the Bluetooth SIG numbers it. One with a UUID of its own has 0 for `uuid16`.
+struct BleServiceRow {
+	BleGattService service;
 	string name;
-	u16 uuid16 = 0;
+	u16 uuid16;
 	string uuid128;
 }
 
-@noThrow BleServiceFacts bleServiceFacts(BleGattService service) {
-	switch (service) {
-		case BleGattService.GenericAccess:
-			return BleServiceFacts("Generic Access", 0x1800, "00001800-0000-1000-8000-00805f9b34fb");
-		case BleGattService.BatteryService:
-			return BleServiceFacts("Battery Service", 0x180F, "0000180f-0000-1000-8000-00805f9b34fb");
-		case BleGattService.HidService:
-			return BleServiceFacts("Human Interface Device", 0x1812, "00001812-0000-1000-8000-00805f9b34fb");
-		case BleGattService.MidiOverBle:
-			return BleServiceFacts("MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700");
-	}
-}
+/// The row of a service has the service's number.
+const BleServiceRow[4] BLE_SERVICES = [
+	BleServiceRow(BleGattService.GenericAccess, "Generic Access", 0x1800, "00001800-0000-1000-8000-00805f9b34fb"),
+	BleServiceRow(BleGattService.BatteryService, "Battery Service", 0x180F, "0000180f-0000-1000-8000-00805f9b34fb"),
+	BleServiceRow(BleGattService.HidService, "Human Interface Device", 0x1812, "00001812-0000-1000-8000-00805f9b34fb"),
+	BleServiceRow(BleGattService.MidiOverBle, "MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700"),
+];
 
 /// The UUID of `service` as text, `"0000180f-0000-1000-8000-00805f9b34fb"`.
-@noThrow public string bleGattUuid128(BleGattService service) {
-	return bleServiceFacts(service).uuid128;
+public string bleGattUuid128(BleGattService service) {
+	return BLE_SERVICES[i64(service)].uuid128;
 }
 
 /// The 16 bits that the Bluetooth SIG gave `service`, or 0 for a service with a UUID of its own.
-@noThrow public u16 bleGattUuid16(BleGattService service) {
-	return bleServiceFacts(service).uuid16;
+public u16 bleGattUuid16(BleGattService service) {
+	return BLE_SERVICES[i64(service)].uuid16;
 }
 
 /// The service with the 16 bits `uuid`, or `null` for one that `BleGattService` doesn't have.
-@inline @realtime public BleGattService? bleGattServiceFromUuid16(u16 uuid) {
-	switch (uuid) {
-		case 0x1800:
-			return BleGattService.GenericAccess;
-		case 0x180F:
-			return BleGattService.BatteryService;
-		case 0x1812:
-			return BleGattService.HidService;
-		default:
-			return null;
+@realtime public BleGattService? bleGattServiceFromUuid16(u16 uuid) {
+	for row in BLE_SERVICES {
+		if (uuid != 0 && row.uuid16 == uuid) {
+			return row.service;
+		}
 	}
+	return null;
 }
 
 /// The name of the service whose UUID is `uuid`, in lower case with hyphens, or an empty string.
 @noThrow public string bleGattServiceNameFromUuid128(string uuid) {
-	if (uuid == bleGattUuid128(BleGattService.GenericAccess)) {
-		return bleServiceFacts(BleGattService.GenericAccess).name;
+	for row in BLE_SERVICES {
+		if (row.uuid128 == uuid) {
+			return row.name;
+		}
 	}
-	if (uuid == bleGattUuid128(BleGattService.BatteryService)) {
-		return bleServiceFacts(BleGattService.BatteryService).name;
-	}
-	if (uuid == bleGattUuid128(BleGattService.HidService)) {
-		return bleServiceFacts(BleGattService.HidService).name;
-	}
-	return uuid == bleGattUuid128(BleGattService.MidiOverBle) ? bleServiceFacts(BleGattService.MidiOverBle).name : "";
+	return "";
 }

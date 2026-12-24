@@ -11,7 +11,7 @@ BlockingKind blockIo();
 @irreducible("gpuWait") @contextual("gpuWait") @effect(blocks)
 BlockingKind blockGpuWait();
 
-@irreducible("threadWait") @contextual("threadWait") @effect(blocks)
+@irreducible("threadWait") @contextual("threadWait") @effect(blocks) @waits
 BlockingKind blockThreadWait();
 
 @irreducible("compute") @contextual("compute") @effect(blocks)

@@ -85,10 +85,13 @@ def described(text: str) -> dict:
     return tomllib.loads(text)
 
 
-def errors(text: str, data: dict, language, folder: str | Path, lock: bool = False) -> list[tuple[int, str]]:
-    """The line and the reason of each part of a btrc.toml, or of a btrc.lock, that isn't as `folder` describes it."""
+def errors(text: str, data: dict, language, folder: str | Path, lock: bool = False,
+           fetched: bool = False) -> list[tuple[int, str]]:
+    """The line and the reason of each part of a btrc.toml, or of a btrc.lock, that isn't as `folder` describes it.
+    `fetched` is a package that came from a repository."""
     takes = {**described(Path(folder, "manifest.toml").read_text())}
-    kinds, locked = {**takes.pop("kinds")}, takes.pop("lock")
+    kinds, locked, instead = {**takes.pop("kinds")}, takes.pop("lock"), takes.pop("fetched")
+    kinds |= instead if fetched else {}
     host = conventions.load_surface(language).templates["host"][1]
     kinds |= {name: (part.replace(",", "|"), "") for name, part in host.items()}
     return [(line_of(text, at), why) for at, why in wrong(data, locked if lock else takes, kinds)]
@@ -102,8 +105,9 @@ def manifest(run, root: str):
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         return {"data": {}, "diagnostics": [[run.display(path), error.lineno, error.colno, "E0144", error.msg]]}
+    fetched = root.startswith(os.path.join(run.store.root, "packages", ""))
     found = [[run.display(path), line, 1, "E0144", why]
-             for line, why in errors(text, data, run.language, run.inputs.language)]
+             for line, why in errors(text, data, run.language, run.inputs.language, fetched=fetched)]
     return {"data": {} if found else data, "diagnostics": found}
 
 

@@ -337,7 +337,7 @@ void writeBufferSet<T : gpuElement>(WriteBuffer<T> buffer, u32 index, T value);
 
 /// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, shared mutable state, or GPU-only intrinsics,
 /// and every loop ends.
-/// It includes what `@send` promises, so any thread can call a `@dsp` function.
+/// Another thread can call it, but one at a time. With `@send` beside it, several can.
 @irreducible("@dsp")
 @forbids(throws, allocates, arena, blocks, unboundedLoop, sharedMut, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly,
 	gpuEntry)

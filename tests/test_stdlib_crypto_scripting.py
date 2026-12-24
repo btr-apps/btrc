@@ -148,7 +148,7 @@ void main() {
 	bool digestOk = d512.digestSize == 64 && d512.blockSize == 128 && Hex.encode(d512Out) == Hex.encode(hashWith(HashAlgorithm.SHA512, "abc".toBytes()));
 	Console.print(hashDigestSize(HashAlgorithm.SHA256));
 	Console.print(hashBlockSize(HashAlgorithm.SHA512));
-	Console.print(digestOk ? namedCurveOid(NamedCurve.Ed25519) : "bad");
+	Console.print(digestOk ? namedCurveOID(NamedCurve.Ed25519) : "bad");
 }
 """)
         v448 = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
@@ -217,9 +217,9 @@ void main() {
 	Console.print(Base64.encode("foobar".toBytes()));
 	Console.print(string.fromBytes(Base64.decode("Zm9vYmFy"), 6));
 	MemoryRange<u8> urlBytes = Hex.decode("fbfffe");
-	string uEnc = Base64.encodeUrl(urlBytes);
+	string uEnc = Base64.encodeURL(urlBytes);
 	Console.print(uEnc);
-	Console.print(Hex.encode(Base64.decodeUrl(uEnc)));
+	Console.print(Hex.encode(Base64.decodeURL(uEnc)));
 	bool badB64 = false;
 	try {
 		Base64.decode("Zg==");
@@ -499,13 +499,13 @@ void main() {{
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
 	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
 	RSAPublicKey rsaPub = rsaPriv.publicKey();
-	MemoryRange<u8> pkcsSig = RSA.signPkcs1v15(rsaPriv, "hello rsa".toBytes());
+	MemoryRange<u8> pkcsSig = RSA.signPKCS1v15(rsaPriv, "hello rsa".toBytes());
 	Console.print(Hex.encode(pkcsSig));
-	Console.print(RSA.verifyPkcs1v15(rsaPub, "hello rsa".toBytes(), pkcsSig));
-	Console.print(RSA.verifyPkcs1v15(rsaPub, "wrong msg".toBytes(), pkcsSig));
-	MemoryRange<u8> pssSig = RSA.signPss(rsaPriv, "hello pss".toBytes());
-	Console.print(RSA.verifyPss(rsaPub, "hello pss".toBytes(), pssSig));
-	Console.print(RSA.verifyPss(rsaPub, "bad pss".toBytes(), pssSig));
+	Console.print(RSA.verifyPKCS1v15(rsaPub, "hello rsa".toBytes(), pkcsSig));
+	Console.print(RSA.verifyPKCS1v15(rsaPub, "wrong msg".toBytes(), pkcsSig));
+	MemoryRange<u8> pssSig = RSA.signPSS(rsaPriv, "hello pss".toBytes());
+	Console.print(RSA.verifyPSS(rsaPub, "hello pss".toBytes(), pssSig));
+	Console.print(RSA.verifyPSS(rsaPub, "bad pss".toBytes(), pssSig));
 
 	// 5. SystemRandom entropy uniqueness + Ed25519 Keys + SecureChannel (@closes)
 	MemoryRange<u8> r1 = SystemRandom.bytes(32);
@@ -639,14 +639,14 @@ void main() {{
 	for (i64 i = 0; i < 19; i += 1) {{ em1[77 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em1[96 + i] = dig[i]; }}
 	em1[77] = em1[77] ^ 1;
-	bool bBadDi = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(128));
+	bool bBadDi = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(128));
 	// 3b. Fewer than 8 0xFF padding bytes
 	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(128);
 	em2[1] = 0x01;
 	for (i64 i = 2; i < 9; i += 1) {{ em2[i] = 0xff; }}
 	for (i64 i = 0; i < 19; i += 1) {{ em2[77 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em2[96 + i] = dig[i]; }}
-	bool bShortPs = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(128));
+	bool bShortPs = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(128));
 	// 3c. Trailing extra byte after DigestInfo
 	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(128);
 	em3[1] = 0x01;
@@ -654,21 +654,21 @@ void main() {{
 	for (i64 i = 0; i < 19; i += 1) {{ em3[76 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em3[95 + i] = dig[i]; }}
 	em3[127] = 0x42;
-	bool bTrail = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(128));
+	bool bTrail = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(128));
 	// 3d. Signature integer s >= n
-	bool bSGeN = !RSA.verifyPkcs1v15(pub, msg, pub.n.toBigEndian(128));
+	bool bSGeN = !RSA.verifyPKCS1v15(pub, msg, pub.n.toBigEndian(128));
 	// 3e. PSS negative tests: bad 0xBC trailer, non-zero top masked bit, wrong saltLen
-	MemoryRange<u8> pssGood = RSA.signPss(priv, msg);
+	MemoryRange<u8> pssGood = RSA.signPSS(priv, msg);
 	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(128);
 	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(128);
 	pssBadBc.copyFrom(pssEm);
 	pssBadBc[127] = 0xbd;
-	bool pBadBc = !RSA.verifyPss(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(128));
+	bool pBadBc = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(128));
 	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(128);
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
-	bool pTopBit = !RSA.verifyPss(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(128));
-	bool pWrongSalt = !RSA.verifyPss(pub, msg, pssGood, 16);
+	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(128));
+	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 
 	// 4. Ed25519 non-canonical -0 (x == 0, sign == 1) rejection
