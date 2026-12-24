@@ -17,6 +17,7 @@ SIZE = 64
 
 IMPORTS = """import Library.Core.Math;
 import Library.Core.MemoryRange;
+import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.Device;
@@ -221,7 +222,11 @@ class Stage {
 /// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
 void onStage(Function<void(Stage)> body) {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	onDevice(sw, sw, body);
+}
+
+void onDevice(IGpuBackend backend, SoftwareGpuBackend sw, Function<void(Stage)> body) {
+	GpuDevice dev = GpuDevice.create(backend, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
@@ -271,6 +276,51 @@ Camera3D farView() {
 bool showsNear(Stage stage, Camera3D near) { return stage.redAt(near, f32x3(0.0, 0.0, 0.0)) && !stage.redAt(near, f32x3(0.0, -2.0, 0.0)); }
 
 bool showsFar(Stage stage, Camera3D far) { return stage.redAt(far, f32x3(100.0, 0.0, 0.0)) && !stage.redAt(far, f32x3(100.0, 2.0, 0.0)); }
+"""
+
+LATE_DEVICE = """
+import Library.GPU.RenderPassDesc;
+
+/// A software device that has finished only the work up to the ticket `done`.
+class LateBackend implements IGpuBackend {
+	public SoftwareGpuBackend software = SoftwareGpuBackend();
+	public i64 done = 0;
+
+	public LateBackend() {}
+
+	public i64 pollCompletedFence() { return self.done; }
+	public void waitForFence(i64 ticket) {}
+	public void waitUntilIdle() {}
+	@realtime public GpuBackendKind kind { get => self.software.kind; }
+	@realtime public bool isClosed { get => self.software.isClosed; }
+	@realtime public i64 executedDraws { get => self.software.executedDraws; }
+	@realtime public i64 executedDispatches { get => self.software.executedDispatches; }
+	@realtime public i64 executedCopies { get => self.software.executedCopies; }
+	@realtime public i64 executedBarriers { get => self.software.executedBarriers; }
+	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) { return self.software.createBuffer(byteLength, alignedByteLength, usage, label); }
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) { self.software.writeBufferBytes(bufferId, dstOffset, src); }
+	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) { self.software.readBufferInto(bufferId, srcOffset, dst, dstOffset, byteCount); }
+	@noThrow public void destroyBuffer(i64 bufferId) { self.software.destroyBuffer(bufferId); }
+	public GpuResourceState? bufferState(i64 bufferId) { return self.software.bufferState(bufferId); }
+	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) { return self.software.createTexture(width, height, arrayLayers, mipLevels, format, usage, rowPitchAlignment, maxMemoryBytes, label); }
+	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) { return self.software.createTextureWithDesc(desc, rowPitchAlignment, maxMemoryBytes); }
+	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) { return self.software.textureMipRowPitch(textureId, mipLevel); }
+	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) { return self.software.textureMipByteSize(textureId, mipLevel); }
+	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) { return self.software.readTextureMipBytes(textureId, mipLevel, layer); }
+	@noThrow public void destroyTexture(i64 textureId) { self.software.destroyTexture(textureId); }
+	public GpuResourceState? textureState(i64 textureId) { return self.software.textureState(textureId); }
+	public i64 createSampler(SamplerDesc desc) { return self.software.createSampler(desc); }
+	@noThrow public void destroySampler(i64 samplerId) { self.software.destroySampler(samplerId); }
+	public i64 createRenderPipeline(RenderPipelineDesc desc) { return self.software.createRenderPipeline(desc); }
+	@noThrow public void destroyRenderPipeline(i64 pipelineId) { self.software.destroyRenderPipeline(pipelineId); }
+	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
+	public i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
+	@noThrow public void destroyComputePipeline(i64 pipelineId) { self.software.destroyComputePipeline(pipelineId); }
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) { return self.software.createSwapchain(desc, nativeSurfaceHandle); }
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0) { self.software.submitCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket); }
+	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) { self.software.submitAndPresent(cmdBuf, swapchain, frame, maxBindGroups, maxVertexBuffers, fenceTicket, nowNs); }
+	@noThrow public void closeBackend() { self.software.closeBackend(); }
+}
 """
 
 
@@ -386,13 +436,12 @@ void check(Stage stage) {
 	}
 	Console.print(f"finished frames share buffers: {stage.renderer.instanceBufferCount}");
 
-	// Tickets that the device never completes stand for frames that the GPU is still drawing.
+	// Views that nobody has submitted yet keep their buffers, as those do that the GPU is still drawing.
 	for (i64 i = 0; i < 3; i += 1) {
 		scene.setPosition(moving, f32x3(f32(i) * 0.1, 3.0, 0.0));
 		stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
-		stage.dev.queue.fence.nextTicket();
 	}
-	Console.print(f"three frames in flight: {stage.renderer.instanceBufferCount}");
+	Console.print(f"three views waiting: {stage.renderer.instanceBufferCount}");
 	Console.print(f"last one drawn in place: {stage.redAt(cam, f32x3(0.9, 3.0, 0.0))}");
 }
 
@@ -401,12 +450,10 @@ void main() { onStage(check); }
         self.assertEqual(lines, [
             "camera moved 10 times: uploads 1, commands 11, draws 1, visible 40",
             "finished frames share buffers: 1",
-            "three frames in flight: 3",
+            "three views waiting: 3",
             "last one drawn in place: true",
         ])
 
-    # A buffer counts as submitted once the queue has taken anything at all: the second build records over the first.
-    @unittest.expectedFailure
     def test_a_view_waits_for_its_own_submission_not_for_any(self):
         lines = _run_game_prog(SCENE + TWO_VIEWS + """
 void check(Stage stage) {
@@ -442,8 +489,41 @@ void main() { onStage(check); }
             "returned twice, submitted twice: true true",
         ])
 
-    # The seventeenth build closes the first one's instance buffer: "unknown or closed buffer" when it is submitted.
-    @unittest.expectedFailure
+    def test_a_command_buffer_submitted_twice_waits_for_the_gpu_to_finish_it_twice(self):
+        lines = _run_game_prog(SCENE + LATE_DEVICE + """
+void check(LateBackend late, Stage stage) {
+	Scene scene = Scene();
+	place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Vector<Camera3D> views = Vector<Camera3D>();
+	for (i64 i = 0; i < 4; i += 1) {
+		Camera3D view = front();
+		view.lookAt(f32x3(0.0, f32(i), 8.0), f32x3(0.0, f32(i), 0.0));
+		views.push(view);
+	}
+	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target);
+	GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, views[0], stage.dev, stage.target);
+	i64 one = stage.dev.queue.submit(first);
+	i64 two = stage.dev.queue.submit(second);
+	Console.print(f"an unchanged view is one command buffer {first === second}, with the tickets {one} and {two}");
+
+	GpuCommandBuffer drawing = stage.renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target);
+	late.done = one;
+	GpuCommandBuffer half = stage.renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target);
+	late.done = two;
+	GpuCommandBuffer over = stage.renderer.buildCommandBuffer(scene, views[3], stage.dev, stage.target);
+	Console.print(f"recorded again: none done {drawing === first}, one done {half === first}, both done {over === first}");
+}
+
+void main() {
+	LateBackend late = LateBackend();
+	onDevice(late, late.software, (stage) => { check(late, stage); });
+}
+""")
+        self.assertEqual(lines, [
+            "an unchanged view is one command buffer true, with the tickets 1 and 2",
+            "recorded again: none done false, one done false, both done true",
+        ])
+
     def test_any_number_of_views_can_wait_up_to_a_limit_that_says_so(self):
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
@@ -479,7 +559,7 @@ void check(Stage stage) {
 			waiting += 1;
 		}
 	} catch (StateError e) {
-		Console.print(f"{waiting == SCENE_MAX_WAITING_VIEWS} {e.message}");
+		Console.print(f"{waiting == SCENE_MAX_WAITING_VIEWS} {e.message()}");
 	}
 	stage.renderer.discardAll();
 	stage.draw(scene, cam);
@@ -499,8 +579,6 @@ void main() { onStage(check); }
             "a discarded one is recorded again: true",
         ])
 
-    # Building for a second device closes the first device's buffers before they are submitted.
-    @unittest.expectedFailure
     def test_a_view_for_one_device_waits_while_another_device_builds(self):
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
@@ -523,7 +601,7 @@ void main() { onStage(check); }
 """)
         self.assertEqual(lines, ["true"])
 
-    # A change in how many entities are visible allocates a new view of the matrices.
+    # 8: the encoder's method names, one string for each command. A literal allocates nothing after fix-compiler's 743ed96.
     @unittest.expectedFailure
     def test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move(self):
         lines = _run_game_prog(SCENE + """
@@ -564,8 +642,6 @@ void main() { onStage(check); }
 """)
         self.assertEqual(lines, ["submitted: 0, uploads 48", "discarded: 0"])
 
-    # `renderFrame` finds no free slot and drops the frame that it built, whose buffers are never used again.
-    @unittest.expectedFailure
     def test_frames_that_find_no_slot_hold_no_buffers(self):
         lines = _run_game_prog(SCENE + """
 void check(Stage stage) {
