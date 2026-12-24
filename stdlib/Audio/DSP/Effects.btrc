@@ -568,7 +568,8 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 
 	/// Nonlinear transfer curve applied to input samples, from the next block on (`@dsp`).
 	@dsp public WaveshaperCurve curve { get {
-		switch (self.curveKind.get()) {
+		u8 kind = self.curveKind.get();
+		switch (kind) {
 			case 1:
 				return WaveshaperCurve.HardClip;
 			case 2:
