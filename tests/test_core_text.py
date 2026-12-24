@@ -7,6 +7,7 @@ From the repository root:
 import base64
 import gzip
 import io
+import os
 import random
 import re
 import struct
@@ -672,6 +673,55 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true true"] * 4)
+
+
+class SystemText(Text):
+    def test_a_name_keeps_the_bytes_that_the_system_gave(self):
+        self.run_program("SystemNames", """
+import Library.Core.Bytes.Bytes;
+import Library.System.{Directory, Env, File};
+
+i32 main(Vector<string> args) {
+	if (args.length < 2) {
+		return 0;
+	}
+	Console.print(Bytes.hexEncode((Env.get("NAME_OF_BYTES") || "").toBytes()));
+	for entry in Directory.list(args[1]) {
+		string content = entry.isSymlink ? File.readLink(entry.path) : File.readText(entry.path);
+		Console.print(f"{Bytes.hexEncode(entry.name.toBytes())} {Bytes.hexEncode(content.toBytes())}");
+		File.remove(entry.path);
+	}
+	return 0;
+}
+""", {"package.btrd": "package SystemNames;\ndependency Library.Core;\ndependency Library.System;\n"})
+        broken = b"a\xffb"
+        folder = bytes(self.package) + b"/names"
+        os.mkdir(folder)
+        os.symlink(broken, folder + b"/link")
+        names = {b"link": broken, "é".encode(): b"1"}
+        if sys.platform != "darwin":  # Its file systems take UTF-8 only.
+            names[broken] = b"2"
+        for name, content in names.items():
+            if name != b"link":
+                Path(os.fsdecode(folder + b"/" + name)).write_bytes(content)
+        done = subprocess.run([self.executable, os.fsdecode(folder)], check=True, capture_output=True, text=True, env=os.environ | {"NAME_OF_BYTES": os.fsdecode(broken)})
+        self.assertEqual(done.stdout.splitlines(), [broken.hex(), *(f"{name.hex()} {names[name].hex()}" for name in sorted(names))])
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_a_script_error_shows_the_whole_character(self):
+        lines = self.run_program("ScriptCharacter", """
+import Library.Scripting.Engine;
+
+void main() {
+	try {
+		ScriptEngine().eval("1 + é");
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+}
+""", {"package.btrd": "package ScriptCharacter;\ndependency Library.Core;\ndependency Library.Scripting;\n"})
+        self.assertEqual(len(lines), 1)
+        self.assertIn("unexpected character 'é'", lines[0])
 
 
 if __name__ == "__main__":

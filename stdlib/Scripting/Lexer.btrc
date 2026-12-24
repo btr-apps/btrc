@@ -1,6 +1,7 @@
 //! Lexer: source-location-tracking tokenizer driven by `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Text.UTF8;
 import Library.Scripting.Error;
 import Library.Scripting.TokenTable;
 
@@ -331,7 +332,8 @@ class ScriptLexer {
 						throw ScriptCompileError("expected '||'", sl, sc);
 					}
 				default:
-					throw ScriptCompileError(f"unexpected character '{string.fromByte(ch)}'", sl, sc);
+					var (_, size) = UTF8.decodeNextString(self.source, self.pos - 1);
+					throw ScriptCompileError(f"unexpected character '{self.source.slice(self.pos - 1, self.pos - 1 + size)}'", sl, sc);
 			}
 		}
 		return tokens;

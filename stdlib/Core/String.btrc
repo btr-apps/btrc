@@ -120,6 +120,26 @@ public class string implements IFormattable, IHashable {
 		return text;
 	}
 
+	/// Keeps `bytes` as they are, for a name that the system gives and wants back unchanged: of a file, a folder or an
+	/// environment variable. For any other bytes use `fromBytes`, or `UTF8.decodeLossy` if they may be broken.
+	///
+	/// Such a name needn't be UTF-8, so it can hold parts that are no character. It can be compared, joined, sliced and
+	/// given back to the system, and printing sends the bytes as they are. JSON, TOML and UTF-16 get U+FFFD for each
+	/// broken part, so a name read back from them may be another one. To show the name, use
+	/// `UTF8.decodeLossy(name.toBytes())`.
+	@ui public static string fromSystemBytes(MemoryRange<u8> bytes, i64? length = null) {
+		i64 n = length || bytes.length;
+		if (n < 0 || n > bytes.length) {
+			throw IndexError(n, bytes.length);
+		}
+		if (n == 0) {
+			return "";
+		}
+		string text = string.withRoom(n);
+		Memory.move(text.start, bytes.rangeAddr, n);
+		return text;
+	}
+
 	/// Builds a single-byte string from `byte`.
 	public static string fromByte(u8 byte) {
 		string text = string.withRoom(1);
