@@ -34,7 +34,7 @@ helper dxilMath;
 
 /// The functions of DXIL: `(extern name attributes result parameters...)` declares one, `(dx name opcode ...)` calls it
 /// for its value, and `(do name opcode ...)` for what it does.
-@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern unaryBits.i32 1 %t_i32 %t_i32)\n(extern binary.i32 1 %t_i32 %t_i32 %t_i32)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
+@emit("", helpers = "(macro extern ($n $a $r *p) (def %ft.$n ty types (rec 21 0 $r %t_i32 *p)) (def %dx.$n val globals (rec 8 %ft.$n 0 1 0 $a 0 0 0 0 0) (put names (rec 1 val:%dx.$n ascii:dx.op.$n))))\n(macro dx ($n $c *a) (op 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(macro do ($n $c *a) (eff 34 0 32768 %ft.$n %dx.$n (i $c) *a))\n(extern unary.f32 1 %t_f32 %t_f32)\n(extern unary.f16 1 %t_f16 %t_f16)\n(extern unaryBits.i32 1 %t_i32 %t_i32)\n(extern binary.i32 1 %t_i32 %t_i32 %t_i32)\n(extern unary.i32 1 %t_i32 %t_i32)\n(extern tertiary.f32 1 %t_f32 %t_f32 %t_f32 %t_f32)\n(extern tertiary.f16 1 %t_f16 %t_f16 %t_f16 %t_f16)\n(extern threadId.i32 1 %t_i32 %t_i32)\n(extern threadIdInGroup.i32 1 %t_i32 %t_i32)\n(extern groupId.i32 1 %t_i32 %t_i32)\n(extern barrier 4 %void %t_i32)\n(extern discard 3 %void %t_i1)\n(lazy %thread (parts (dx threadId.i32 93 (i 0)) (dx threadId.i32 93 (i 1)) (dx threadId.i32 93 (i 2))))\n(lazy %inGroup (parts (dx threadIdInGroup.i32 95 (i 0)) (dx threadIdInGroup.i32 95 (i 1)) (dx threadIdInGroup.i32 95 (i 2))))\n(lazy %group (parts (dx groupId.i32 94 (i 0)) (dx groupId.i32 94 (i 1)) (dx groupId.i32 94 (i 2))))")
 helper dxilFunctions;
 
 /// Loads and stores of up to four neighbours in a byte address buffer.
@@ -56,8 +56,14 @@ helper dxilMetadata;
 
 /// Resources: `(srv slot)`, `(uav slot)` and `(cbv slot space bytes)` declare one and make its handle. Each list numbers
 /// its own from 0, for the metadata and for `PSV0`.
-@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$kind (undef %p_$kind)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro uav ($slot) (property 16) (resource uav 1 (count uav.md) $slot 0 7 (mi 11) (no) (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
+@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $what $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$what (undef %p_$what)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro uav ($slot) (property 16) (resource uav uav 1 (count uav.md) $slot 0 7 (mi 11) (no) (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
 helper dxilResources;
+
+/// Textures: `(texture slot shape type)` and `(sampler slot)` declare one in the register of its slot. `fetched` reads a
+/// texel at whole numbers, and `sampled` and `leveled` filter it, with the third coordinate and its offset for those that
+/// have one. A layer counts as a coordinate.
+@emit("", helpers = "(pointer texture class.Texture)\n(pointer sampler struct.SamplerState)\n(macro texture ($slot $shape $type) (mem texture %t_void (resource srv texture 0 (count srv.md) $slot 0 3 (mi $shape) (mi 0) (node %md.texel.$type (mi 0) (mi $type)))))\n(macro sampler ($slot) (mem sampler %t_void (resource sampler sampler 3 (count sampler.md) $slot 0 1 (mi 0) 0)))\n(extern textureLoad.i32 2 %t_ret.i32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern textureLoad.f32 2 %t_ret.f32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern sample.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(extern sampleLevel.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(def %t_dimensions ty types (rec 19 ascii:dx.types.Dimensions) (rec 20 0 %t_i32 %t_i32 %t_i32 %t_i32))\n(extern getDimensions 2 %t_dimensions %t_handle %t_i32)\n(macro four ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2) (op 26 $r 3)))\n(macro fetched ($n $t $level $at ($z (undef %t_i32))) (four (dx textureLoad.$n 66 $t $level (part $at 0) (part $at 1) $z (undef %t_i32) (undef %t_i32) (undef %t_i32))))\n(macro sampled ($t $s $at ($z (undef %t_f32)) ($by (undef %t_i32))) (four (dx sample.f32 60 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by (undef %t_f32))))\n(macro leveled ($t $s $level $at ($z (undef %t_f32)) ($by (undef %t_i32))) (four (dx sampleLevel.f32 62 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by $level)))\n(macro fetched.3 ($n $t $level $at) (fetched $n $t $level $at (part $at 2)))\n(macro sampled.3 ($t $s $at) (sampled $t $s $at (part $at 2) (i 0)))\n(macro leveled.3 ($t $s $level $at) (leveled $t $s $level $at (part $at 2) (i 0)))\n(macro measured ($t $level) (dx getDimensions 72 $t $level))\n(macro two ($r) (parts (op 26 $r 0) (op 26 $r 1)))\n(macro three ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2)))")
+helper dxilTextures;
 
 /// A row of a signature, in `ISG1` or `OSG1`, in `PSV0` and in the metadata. `result` declares what a stage gives,
 /// and `reads` that an input lane can change each lane of it, which `PSV0` and `dx.viewIdState` both say.
@@ -70,16 +76,16 @@ helper dxilInputs;
 
 /// The bitcode module: attributes (1 reads nothing, 2 only reads, 3 writes, 4 can't be duplicated), types, functions,
 /// constants, metadata, names and the one function that is not external.
-@emit("", helpers = "(def %ft.main ty types (rec 21 0 %void))\n(def %p_main ty types (rec 8 %ft.main 0))\n(macro module ($stage $entry *props) (bits (subblock 8 3 (rec 1 1) (subblock 10 3 (rec 3 1 4294967295 0 18 0 20) (rec 3 2 4294967295 0 18 0 21) (rec 3 3 4294967295 0 18) (rec 3 4 4294967295 0 12 0 18)) (subblock 9 3 (rec 2 1) (rec 2 2) (rec 2 3) (rec 2 4)) (subblock 17 4 (rec 1 count:ty) (each types)) (rec 2 ascii:dxil-ms-dx) (rec 3 ascii:e-m:e-p:32:32-i1:8-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64) (each globals) (subblock 11 4 (each constants)) (subblock 15 4 (each meta) (named dx.version (node %md.version (mi 1) (mi (flags minor)))) (named dx.valver (node %md.validator (mi 1) (mi 5))) (named dx.shaderModel (node %md.model (ms $stage) (mi 6) (mi (flags minor)))) (given resources ((named dx.resources (list resources (some srv) (some uav) (some cbv) 0))) ()) (given signature ((named dx.viewIdState (node %md.state (mv %t_state %state)))) ()) (named dx.entryPoints (node %md.entry (mv %p_main (def %main val globals (rec 8 %ft.main 0 0 0 0 0 0 0 0 0) (put names (rec 1 val:%main ascii:$entry)))) (ms $entry) (given signature ((list signature (some ISG1) (some OSG1) 0)) (0)) (given resources (%md.resources) (0)) (given props ((list props (given flags ((mi 0) (mv %t_m64 (int %t_m64 (flags flags)))) ()) *props)) (0))))) (subblock 14 4 (each names)) (subblock 12 4 (rec 1 count:blk) (each body)))))\n(def %t_m64 ty types (rec 7 64))\n(def %t_state ty types (rec 11 (flags words) %t_i32))\n(def %state val constants (rec 1 %t_state) (rec 22 (flags inputs) (flags lanes) (each state)))\n(macro list ($n *m) (node %md.$n *m))\n(macro some ($n) (given $n.md ((list $n (each $n.md))) (0)))")
+@emit("", helpers = "(def %ft.main ty types (rec 21 0 %void))\n(def %p_main ty types (rec 8 %ft.main 0))\n(macro module ($stage $entry *props) (bits (subblock 8 3 (rec 1 1) (subblock 10 3 (rec 3 1 4294967295 0 18 0 20) (rec 3 2 4294967295 0 18 0 21) (rec 3 3 4294967295 0 18) (rec 3 4 4294967295 0 12 0 18)) (subblock 9 3 (rec 2 1) (rec 2 2) (rec 2 3) (rec 2 4)) (subblock 17 4 (rec 1 count:ty) (each types)) (rec 2 ascii:dxil-ms-dx) (rec 3 ascii:e-m:e-p:32:32-i1:8-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64) (each globals) (subblock 11 4 (each constants)) (subblock 15 4 (each meta) (named dx.version (node %md.version (mi 1) (mi (flags minor)))) (named dx.valver (node %md.validator (mi 1) (mi 5))) (named dx.shaderModel (node %md.model (ms $stage) (mi 6) (mi (flags minor)))) (given resources ((named dx.resources (list resources (some srv) (some uav) (some cbv) (some sampler)))) ()) (given signature ((named dx.viewIdState (node %md.state (mv %t_state %state)))) ()) (named dx.entryPoints (node %md.entry (mv %p_main (def %main val globals (rec 8 %ft.main 0 0 0 0 0 0 0 0 0) (put names (rec 1 val:%main ascii:$entry)))) (ms $entry) (given signature ((list signature (some ISG1) (some OSG1) 0)) (0)) (given resources (%md.resources) (0)) (given props ((list props (given flags ((mi 0) (mv %t_m64 (int %t_m64 (flags flags)))) ()) *props)) (0))))) (subblock 14 4 (each names)) (subblock 12 4 (rec 1 count:blk) (each body)))))\n(def %t_m64 ty types (rec 7 64))\n(def %t_state ty types (rec 11 (flags words) %t_i32))\n(def %state val constants (rec 1 %t_state) (rec 22 (flags inputs) (flags lanes) (each state)))\n(macro list ($n *m) (node %md.$n *m))\n(macro some ($n) (given $n.md ((list $n (each $n.md))) (0)))")
 helper dxilModule;
 
 /// The container: its parts, their offsets and the digest over all that follows it. `reach` is 1 when a vertex shader
 /// writes a position.
-@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro container ($stage $entry $kind $model $reach *props) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) 5 (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each srv.psv) (each uav.psv) 4 0 (given signature (1 0 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (mark file.end))")
+@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro container ($stage $entry $kind $model $reach *props) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) 5 (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv sampler.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each sampler.psv) (each srv.psv) (each uav.psv) 4 0 (given signature (1 0 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (mark file.end))")
 helper dxilContainer;
 
 /// All of the above, which an entry point needs.
-@emit("{helper.dxilValues}{helper.dxilMath}{helper.dxilFunctions}{helper.dxilBuffers}{helper.dxilRows}{helper.dxilBytes}{helper.dxilMetadata}{helper.dxilResources}{helper.dxilSignature}{helper.dxilInputs}{helper.dxilModule}{helper.dxilContainer}")
+@emit("{helper.dxilValues}{helper.dxilMath}{helper.dxilFunctions}{helper.dxilBuffers}{helper.dxilRows}{helper.dxilBytes}{helper.dxilMetadata}{helper.dxilResources}{helper.dxilTextures}{helper.dxilSignature}{helper.dxilInputs}{helper.dxilModule}{helper.dxilContainer}")
 helper dxil;
 
 // Scalar types (`f64` and `bf16` have none, and report E0143). `fit` wraps a result that is computed in more bits.
@@ -146,6 +152,10 @@ type Mat4;
 @emit("%t_{name}") type ReadBuffer;
 @emit("%t_{name}") type ReadWriteBuffer;
 @emit("%t_{name}") type WriteBuffer;
+@emit("%t_{name}") type Texture2D;
+@emit("%t_{name}") type Texture2DArray;
+@emit("%t_{name}") type Texture3D;
+@emit("%t_sampler") type Sampler;
 
 // Declarations and entry points.
 
@@ -205,6 +215,10 @@ irreducible structDeclaration;
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (srv {n})))") irreducible gpuReadBufferParam;
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (uav {n})))") irreducible gpuRwBufferParam;
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (uav {n})))") irreducible gpuWriteBufferParam;
+@emit("", resource = "(lazy %v_{name} (texture {n} 2 {E.sign}))") irreducible gpuTexture2DParam;
+@emit("", resource = "(lazy %v_{name} (texture {n} 7 {E.sign}))") irreducible gpuTexture2DArrayParam;
+@emit("", resource = "(lazy %v_{name} (texture {n} 4 {E.sign}))") irreducible gpuTexture3DParam;
+@emit("", resource = "(lazy %v_{name} (sampler {n}))") irreducible gpuSamplerParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {T} (at (mem cb {T} (cbv {n} 0 {T.stride})))) %v))") irreducible gpuValueParam;
 
 @emit("(fn %fn_{name} ({parameters: }) (%v_{self} {O})\n\t(st %v_{self} (zero {O}))\n\t{initStart}\n\t{body:\n}){parameters.defaults+:\n}",
@@ -347,13 +361,13 @@ irreducible and;
 @emit("",
 	hoisted = "(variable %c_{n} %t_i1 (int %t_i1 1)) (sel {a} () ({b.before:\n} (st %c_{n} {b})))", hoistRef = "%c_{n}")
 irreducible or;
-@when(T, gpuBuffer) @partial irreducible conditional;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible conditional;
 @emit("",
 	hoisted = "(variable %c_{n} {T}) (sel {condition} ({then.before:\n} (st %c_{n} {then})) ({otherwise.before:\n} (st %c_{n} {otherwise})))",
 	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
 	hoistRef = "%c_{n}", hoistEmpty = "")
 irreducible conditional;
-@when(T, gpuBuffer) @partial irreducible assign;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible assign;
 @emit("(st {left} {value})") irreducible assign;
 
 // Vectors, matrices, buffers, and what a stage reads.
@@ -400,6 +414,33 @@ irreducible conditional;
 @emit("(dx unary.{T.over} 24 {x})") irreducible sqrtScalar;
 @emit("(cast {value} %t_i32)") irreducible float32Bits;
 @emit("(cast {bits} %t_f32)") irreducible fromFloat32Bits;
+@emit("(dx tertiary.{T.over} 46 {a} {b} {c})") irreducible fusedMultiplyAdd;
+@emit("(int %t_i1 0)") irreducible regroupsSums;
+@emit("(dx unary.f32 6 {x})") irreducible absF32;
+@emit("(dx unary.f32 27 {x})") irreducible floorF32;
+@emit("(dx unary.f32 28 {x})") irreducible ceilF32;
+@emit("(dx unary.f32 29 {x})") irreducible truncF32;
+@emit("(dx unary.f32 26 {x})") irreducible roundF32;
+@emit("(dx unaryBits.i32 31 {x})") irreducible countOnesU32;
+@emit("(dx binary.i32 40 (dx unaryBits.i32 33 {x}) (i 32))") irreducible countLeadingU32;
+@emit("(dx binary.i32 40 (dx unaryBits.i32 32 {x}) (i 32))") irreducible countTrailingU32;
+@emit("(dx unary.i32 30 {x})") irreducible reverseU32;
+
+// Textures, whose shapes are 2, 7 and 4. `size` gives the layers of an array where a `Texture3D` has its depth.
+
+@emit("(fetched {T.over} {texture} {level} {at})") irreducible load2D;
+@emit("(fetched {T.over} {texture} {level} {at} {layer})") irreducible load2DArray;
+@emit("(fetched.3 {T.over} {texture} {level} {at})") irreducible load3D;
+@emit("(sampled {texture} {sampler} {at})") irreducible sample2D;
+@emit("(sampled {texture} {sampler} {at} (op 3 {layer} %t_f32 5))") irreducible sample2DArray;
+@emit("(sampled.3 {texture} {sampler} {at})") irreducible sample3D;
+@emit("(leveled {texture} {sampler} {level} {at})") irreducible sampleLevel2D;
+@emit("(leveled {texture} {sampler} {level} {at} (op 3 {layer} %t_f32 5))") irreducible sampleLevel2DArray;
+@emit("(leveled.3 {texture} {sampler} {level} {at})") irreducible sampleLevel3D;
+@emit("(two (measured {texture} {level}))") irreducible size2D;
+@emit("(two (measured {texture} {level}))") irreducible size2DArray;
+@emit("(three (measured {texture} {level}))") irreducible size3D;
+@emit("(op 26 (measured {texture} (i 0)) 2)") irreducible layers2DArray;
 @emit("(mulvec3 {a} {b})") irreducible mat3MulVec;
 @emit("(mulvec4 {a} {b})") irreducible mat4MulVec;
 @emit("(mulmat3 {a} {b})") irreducible mat3MulMat;

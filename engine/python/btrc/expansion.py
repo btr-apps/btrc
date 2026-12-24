@@ -241,7 +241,7 @@ class Expansion(Lowerer):
 
     def instruction(self, op: int, operands: tuple) -> str:
         out = self.fresh()
-        self.emit_fn(op, operands, out)
+        self.emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], out)
         return out
 
     def call(self, name: str, *args):
