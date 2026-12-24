@@ -1,0 +1,311 @@
+"""What `Library.Game` draws, read back as pixels from the software GPU device.
+
+A camera's matrix, `project` and frustum have to agree with the clip range that every GPU here uses (depth 0 to w),
+and the renderer has to give the shaders the camera and each entity's transform. Counters can't show either.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_game_pixels
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from test_stdlib_game import _run_game_prog
+
+SIZE = 64
+
+IMPORTS = """import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareRaster;
+import Library.Game.Camera;
+import Library.Game.GameTables;
+import Library.Game.Math3D;
+import Library.Game.Scene;
+import Library.Game.SceneRenderer;
+
+const i32 SIZE = 64;
+
+/// Red pixels of `t`: how many, and their center in pixels.
+struct Red {
+	public i64 count = 0;
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+}
+
+Red redOf(GpuTexture t) {
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	i64 pitch = t.mipRowPitch(0);
+	Red r = Red();
+	for (i64 y = 0; y < i64(t.height); y += 1) {
+		for (i64 x = 0; x < i64(t.width); x += 1) {
+			if (px[y * pitch + x * 4] > 127) {
+				r.count += 1;
+				r.x += f64(x) + 0.5;
+				r.y += f64(y) + 0.5;
+			}
+		}
+	}
+	if (r.count > 0) {
+		r.x /= f64(r.count);
+		r.y /= f64(r.count);
+	}
+	return r;
+}
+
+bool isRed(GpuTexture t, f32x3? at) {
+	if (at == null || at.x < 0.0 || at.y < 0.0 || at.x >= f32(t.width) || at.y >= f32(t.height)) {
+		return false;
+	}
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	return px[i64(at.y) * t.mipRowPitch(0) + i64(at.x) * 4] > 127;
+}
+
+/// Corner `id` (0 to 5) of a square from -1 to 1, as two triangles.
+f32x2 corner(i32 id) {
+	return f32x2((id == 1 || id == 2 || id == 4) ? f32(1.0) : f32(-1.0), (id == 2 || id == 4 || id == 5) ? f32(1.0) : f32(-1.0));
+}
+
+/// Draws one red square through `matrix`: `center` plus or minus `half` in x and y.
+Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
+	SoftwareGpuBackend sw = SoftwareGpuBackend();
+	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	try {
+		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x2 c = corner(inp.vertexId) * half;
+			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
+		});
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc("p", ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), "v", "p"));
+		try {
+			GpuTexture rt = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GpuCommandEncoder enc = dev.createCommandEncoder("square");
+				enc.beginRenderPass(rt.id);
+				enc.setRenderPipeline(pipe.id);
+				enc.draw(6);
+				enc.endRenderPass();
+				dev.queue.submit(enc.finish());
+				return redOf(rt);
+			} finally { rt.close(); }
+		} finally { pipe.close(); }
+	} finally { dev.close(); }
+}
+"""
+
+
+class CameraPixels(unittest.TestCase):
+    # Today: the matrices map depth to -w..w, and every GPU here clips to 0..w, so the near half of an orthographic
+    # view and everything just past a perspective near plane is cut away, while project() and the frustum say visible.
+    @unittest.expectedFailure
+    def test_a_camera3d_draws_exactly_the_depths_it_calls_visible(self):
+        lines = _run_game_prog(IMPORTS + """
+void check(string name, Camera3D cam, f32 near, f32 far) {
+	cam.lookAt(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, -1.0));
+	Vector<f32> depths = [near * f32(0.5), near * f32(1.01), near * f32(1.5), near * f32(4.0), far * f32(0.25), far * f32(0.49), far * f32(0.99), far * f32(1.01)];
+	Vector<bool> expected = [false, true, true, true, true, true, true, false];
+	bool ok = true;
+	for (i64 i = 0; i < depths.length; i += 1) {
+		f32 d = depths[i];
+		f32x3 at = f32x3(0.0, 0.0, -d);
+		bool drawn = drawSquare(cam.viewProjectionMatrix, at, cam.isOrthographic ? f32(2.0) : d * f32(0.2)).count > 0;
+		f32x3? seen = cam.project(at, 64.0, 64.0);
+		bool contained = cam.frustum.containsPoint(at);
+		if (drawn != expected[i] || (seen != null) != expected[i] || contained != expected[i]) {
+			ok = false;
+			Console.print(f"{name} depth {d}: drawn={drawn} project={seen != null} frustum={contained}");
+		}
+		if (seen != null) {
+			f32x3? back = cam.unproject(seen, 64.0, 64.0);
+			if (seen.z < 0.0 || seen.z > 1.0 || back == null || Math.absFloat(f64(back.z + d)) > f64(d) * 0.01) {
+				ok = false;
+				Console.print(f"{name} depth {d}: depth01={seen.z} does not come back");
+			}
+		}
+	}
+	Console.print(f"{name} {ok}");
+}
+
+void main() {
+	Camera3D iso = Camera3D.fromPreset(CameraPreset.OrthographicIsometric, 1.0);
+	check("isometric", iso, iso.nearPlane, iso.farPlane);
+	check("perspective", Camera3D(60.0, 1.0, 0.5, 100.0), 0.5, 100.0);
+	Camera3D switched = Camera3D(60.0, 1.0, 0.1, 10.0);
+	switched.setOrthographic(5.0, 1.0, 2.0, 50.0);
+	check("switched", switched, 2.0, 50.0);
+}
+""")
+        self.assertEqual(lines, ["isometric true", "perspective true", "switched true"])
+
+    # Today: the matrix puts +y up and worldToScreen puts +y down, so a click lands on the mirror image.
+    @unittest.expectedFailure
+    def test_a_camera2d_draws_where_world_to_screen_says(self):
+        lines = _run_game_prog(IMPORTS + """
+void check(string name, Camera2D cam, f32x2 at, bool above) {
+	Red red = drawSquare(cam.viewProjectionMatrix, f32x3(at.x, at.y, 0.5), 2.0);
+	f32x2 picked = cam.worldToScreen(at);
+	f32x2 back = cam.screenToWorld(picked);
+	bool drawnThere = red.count > 0 && Math.absFloat(red.x - f64(picked.x)) < 1.0 && Math.absFloat(red.y - f64(picked.y)) < 1.0;
+	bool roundTrip = Math.absFloat(f64(back.x - at.x)) < 1e-3 && Math.absFloat(f64(back.y - at.y)) < 1e-3;
+	Console.print(f"{name} {drawnThere} {roundTrip} {(picked.y < f32(32.0)) == above}");
+}
+
+void main() {
+	Camera2D plain = Camera2D(64.0, 64.0, 1.0);
+	check("plain", plain, f32x2(12.0, 20.0), true);
+	Camera2D moved = Camera2D(64.0, 64.0, 2.0);
+	moved.position = f32x2(100.0, -40.0);
+	check("moved", moved, f32x2(106.0, -48.0), false);
+	Camera2D turned = Camera2D(64.0, 64.0, 1.5);
+	turned.position = f32x2(5.0, 5.0);
+	turned.rotation = 0.6;
+	check("turned", turned, f32x2(7.0, 17.0), true);
+}
+""")
+        self.assertEqual(lines, ["plain true true true", "moved true true true", "turned true true true"])
+
+
+SCENE = IMPORTS + """
+/// A target to draw scenes on, and the pipeline that `place` gives every square.
+class Stage {
+	public GpuDevice dev;
+	public GpuRenderPipeline pipe;
+	public GpuTexture target;
+	public SceneRenderer renderer = SceneRenderer();
+
+	public Stage(GpuDevice dev, GpuRenderPipeline pipe, GpuTexture target) {
+		self.dev = dev;
+		self.pipe = pipe;
+		self.target = target;
+	}
+
+	public GpuCommandBuffer draw(Scene scene, Camera3D cam) {
+		GpuCommandBuffer cmd = self.renderer.buildCommandBuffer(scene, cam, self.dev, self.target);
+		self.dev.queue.submit(cmd);
+		return cmd;
+	}
+
+	public bool redAt(Camera3D cam, f32x3 world) {
+		return isRed(self.target, cam.project(world, f32(SIZE), f32(SIZE)));
+	}
+}
+
+/// Runs `body` with a software device whose vertex shader places a square with the entity's matrix and the camera's.
+void onStage(Function<void(Stage)> body) {
+	SoftwareGpuBackend sw = SoftwareGpuBackend();
+	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	try {
+		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));
+			f32x4x4 camera = f32x4x4(inp.readBufferF32x4(1, 0), inp.readBufferF32x4(1, 16), inp.readBufferF32x4(1, 32), inp.readBufferF32x4(1, 48));
+			f32x2 c = corner(inp.vertexId) * f32(0.5);
+			out.position = camera * (world * f32x4(c.x, c.y, 0.0, 1.0));
+		});
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(1, 64, VertexStepMode.PerInstance)];
+		Vector<VertexAttributeDesc> attributes = [VertexAttributeDesc(0, 1, 0, VertexFormat.Float4), VertexAttributeDesc(1, 1, 16, VertexFormat.Float4), VertexAttributeDesc(2, 1, 32, VertexFormat.Float4), VertexAttributeDesc(3, 1, 48, VertexFormat.Float4)];
+		GpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc("p", ShaderModule.fromSoftware("v", GpuShaderStage.Vertex), ShaderModule.fromSoftware("p", GpuShaderStage.Pixel), "v", "p", layouts, attributes));
+		try {
+			GpuTexture target = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				body(Stage(dev, pipe, target));
+			} finally { target.close(); }
+		} finally { pipe.close(); }
+	} finally { dev.close(); }
+}
+
+EntityId place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
+	EntityId e = scene.spawn("square");
+	scene.setPosition(e, at);
+	scene.setBounds(e, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
+	scene.setRenderable(e, Renderable(stage.pipe.id, vertices, 0, 0, 0, 0, sortKey));
+	return e;
+}
+
+Camera3D front() {
+	Camera3D cam = Camera3D(60.0, 1.0);
+	cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
+	return cam;
+}
+"""
+
+
+class ScenePixels(unittest.TestCase):
+    # Today: the renderer sends neither the camera nor a transform, so entities that share a mesh land on each other.
+    @unittest.expectedFailure
+    def test_each_entity_is_drawn_at_its_own_transform_through_the_camera(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Camera3D cam = front();
+	EntityId left = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	EntityId middle = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	EntityId right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
+
+	GpuCommandBuffer cmd = stage.draw(scene, cam);
+	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.drawCount}");
+
+	scene.setVisible(middle, false);
+	stage.draw(scene, cam);
+	Console.print(f"middle hidden: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))}");
+
+	scene.setPosition(left, f32x3(-2.0, 2.0, 0.0));
+	stage.draw(scene, cam);
+	Console.print(f"left moved: {stage.redAt(cam, f32x3(-2.0, 2.0, 0.0))} old place {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} right {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))}");
+
+	cam.lookAt(f32x3(3.0, 1.0, 6.0), f32x3(0.0, 1.0, 0.0));
+	stage.draw(scene, cam);
+	Console.print(f"camera moved: {stage.redAt(cam, f32x3(-2.0, 2.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(0.0, 1.0, 0.0))}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [
+            "three apart: true true true gap false draws 1",
+            "middle hidden: true false true",
+            "left moved: true old place false right true",
+            "camera moved: true true gap false",
+        ])
+
+    # Today: as above, and a second mesh also starts from nobody's transform.
+    @unittest.expectedFailure
+    def test_scale_rotation_parents_and_a_second_mesh_reach_the_pixels(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Camera3D cam = front();
+	EntityId bar = place(scene, stage, f32x3(-2.0, 0.0, 0.0));
+	scene.setScale(bar, f32x3(3.0, 0.4, 1.0));
+	scene.setRotation(bar, Quaternion.fromAxisAngle(f32x3(0.0, 0.0, 1.0), 1.5707964));
+	EntityId parent = scene.spawn("parent");
+	scene.setPosition(parent, f32x3(2.0, 1.0, 0.0));
+	EntityId child = place(scene, stage, f32x3(0.0, 1.0, 0.0));
+	scene.setParent(child, parent);
+	place(scene, stage, f32x3(2.0, -2.0, 0.0), 3, 5);
+
+	GpuCommandBuffer cmd = stage.draw(scene, cam);
+	Console.print(f"bar stands up: {stage.redAt(cam, f32x3(-2.0, 1.3, 0.0))} {stage.redAt(cam, f32x3(-2.0, -1.3, 0.0))} not across {stage.redAt(cam, f32x3(-1.0, 0.0, 0.0))}");
+	Console.print(f"child follows: {stage.redAt(cam, f32x3(2.0, 2.0, 0.0))} not at its own place {stage.redAt(cam, f32x3(0.0, 1.0, 0.0))}");
+	Console.print(f"triangle: {stage.redAt(cam, f32x3(2.3, -2.3, 0.0))} its missing half {stage.redAt(cam, f32x3(1.7, -1.7, 0.0))} draws {cmd.drawCount}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [
+            "bar stands up: true true not across false",
+            "child follows: true not at its own place false",
+            "triangle: true its missing half false draws 2",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
