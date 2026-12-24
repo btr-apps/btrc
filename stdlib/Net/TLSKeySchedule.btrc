@@ -89,17 +89,13 @@ public class TLSAlertError extends TLSError {
 			return TLSAlertDescription.CloseNotify;
 		case X509VerifyStatus.EmptyChain:
 			return TLSAlertDescription.CertificateRequired;
-		case X509VerifyStatus.Expired:
-			return TLSAlertDescription.CertificateExpired;
-		case X509VerifyStatus.NotYetValid:
+		case X509VerifyStatus.Expired, X509VerifyStatus.NotYetValid:
 			return TLSAlertDescription.CertificateExpired;
 		case X509VerifyStatus.Revoked:
 			return TLSAlertDescription.CertificateRevoked;
 		case X509VerifyStatus.UntrustedRoot:
 			return TLSAlertDescription.UnknownCA;
-		case X509VerifyStatus.UnsupportedAlgorithm:
-			return TLSAlertDescription.UnsupportedCertificate;
-		case X509VerifyStatus.CriticalExtensionUnsupported:
+		case X509VerifyStatus.UnsupportedAlgorithm, X509VerifyStatus.CriticalExtensionUnsupported:
 			return TLSAlertDescription.UnsupportedCertificate;
 		default:
 			return TLSAlertDescription.BadCertificate;
@@ -185,17 +181,11 @@ public interface ICertificateVerifier {
 			return X509SignatureAlgorithm.EcdsaSha256;
 		case TLSSignatureScheme.EcdsaSecp384r1Sha384:
 			return X509SignatureAlgorithm.EcdsaSha384;
-		case TLSSignatureScheme.RsaPssRsaeSha256:
+		case TLSSignatureScheme.RsaPssRsaeSha256, TLSSignatureScheme.RsaPssPssSha256:
 			return X509SignatureAlgorithm.RsaPssSha256;
-		case TLSSignatureScheme.RsaPssRsaeSha384:
+		case TLSSignatureScheme.RsaPssRsaeSha384, TLSSignatureScheme.RsaPssPssSha384:
 			return X509SignatureAlgorithm.RsaPssSha384;
-		case TLSSignatureScheme.RsaPssRsaeSha512:
-			return X509SignatureAlgorithm.RsaPssSha512;
-		case TLSSignatureScheme.RsaPssPssSha256:
-			return X509SignatureAlgorithm.RsaPssSha256;
-		case TLSSignatureScheme.RsaPssPssSha384:
-			return X509SignatureAlgorithm.RsaPssSha384;
-		case TLSSignatureScheme.RsaPssPssSha512:
+		case TLSSignatureScheme.RsaPssRsaeSha512, TLSSignatureScheme.RsaPssPssSha512:
 			return X509SignatureAlgorithm.RsaPssSha512;
 		case TLSSignatureScheme.Ed25519:
 			return X509SignatureAlgorithm.Ed25519;

@@ -211,13 +211,9 @@ D3d12Guid iidIDXGIFactory5() {
 	switch (topo) {
 		case GpuTopology.PointList:
 			return 1;
-		case GpuTopology.LineList:
+		case GpuTopology.LineList, GpuTopology.LineStrip:
 			return 2;
-		case GpuTopology.LineStrip:
-			return 2;
-		case GpuTopology.TriangleList:
-			return 3;
-		case GpuTopology.TriangleStrip:
+		case GpuTopology.TriangleList, GpuTopology.TriangleStrip:
 			return 3;
 	}
 }
@@ -227,14 +223,10 @@ D3d12Guid iidIDXGIFactory5() {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE1D;
-		case GpuTextureDimension.D2:
-			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		case GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array, GpuTextureDimension.Cube:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		case GpuTextureDimension.D3:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-		case GpuTextureDimension.Cube:
-			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 	}
 }
 

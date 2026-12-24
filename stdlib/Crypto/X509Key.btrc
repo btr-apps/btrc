@@ -39,9 +39,7 @@ NistCurve? curveOf(X509PublicKeyKind kind) {
 			return NistCurve.p256();
 		case X509PublicKeyKind.P384:
 			return NistCurve.p384();
-		case X509PublicKeyKind.RSA:
-			return null;
-		case X509PublicKeyKind.Ed25519:
+		case X509PublicKeyKind.RSA, X509PublicKeyKind.Ed25519:
 			return null;
 	}
 }
@@ -161,9 +159,7 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 			return (X509SignatureAlgorithm.RsaPssSha384, saltLen);
 		case HashAlgorithm.SHA512:
 			return (X509SignatureAlgorithm.RsaPssSha512, saltLen);
-		case HashAlgorithm.BLAKE2b256:
-			throw FormatError("unsupported RSASSA-PSS hash");
-		case HashAlgorithm.BLAKE2b512:
+		case HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512:
 			throw FormatError("unsupported RSASSA-PSS hash");
 	}
 }

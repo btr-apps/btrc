@@ -359,13 +359,9 @@ public struct BleAdvPacket {
 					throw FormatError("BLE Flags AD structure requires at least 1 byte");
 				}
 				self.flags = data[0];
-			case BleAdType.IncompleteUuids16:
+			case BleAdType.IncompleteUuids16, BleAdType.CompleteUuids16:
 				self.readUuids16(data);
-			case BleAdType.CompleteUuids16:
-				self.readUuids16(data);
-			case BleAdType.ShortLocalName:
-				self.localName = UTF8.decodeLossy(data);
-			case BleAdType.CompleteLocalName:
+			case BleAdType.ShortLocalName, BleAdType.CompleteLocalName:
 				self.localName = UTF8.decodeLossy(data);
 			case BleAdType.TxPowerLevel:
 				if (data.length != 1) {

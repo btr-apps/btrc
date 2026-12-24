@@ -44,47 +44,19 @@ class BrotliDictionary {
 
 	private static i64 bitsOf(i64 length) {
 		switch (length) {
-			case 4:
+			case 4, 5, 8, 9, 10, 11, 12:
 				return 10;
-			case 5:
-				return 10;
-			case 6:
+			case 6, 7:
 				return 11;
-			case 7:
-				return 11;
-			case 8:
-				return 10;
-			case 9:
-				return 10;
-			case 10:
-				return 10;
-			case 11:
-				return 10;
-			case 12:
-				return 10;
-			case 13:
+			case 13, 14:
 				return 9;
-			case 14:
-				return 9;
-			case 15:
+			case 15, 18:
 				return 8;
-			case 16:
+			case 16, 17, 19, 20:
 				return 7;
-			case 17:
-				return 7;
-			case 18:
-				return 8;
-			case 19:
-				return 7;
-			case 20:
-				return 7;
-			case 21:
+			case 21, 22:
 				return 6;
-			case 22:
-				return 6;
-			case 23:
-				return 5;
-			case 24:
+			case 23, 24:
 				return 5;
 			default:
 				return 0;

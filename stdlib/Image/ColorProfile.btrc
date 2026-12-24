@@ -286,20 +286,14 @@ public class ColorProfile {
 		}
 		TransferFunction curve = TransferFunction.Linear;
 		switch (transfer) {
-			case 1:
+			case 1, 6, 14, 15:
 				curve = TransferFunction.Rec2020;
 			case 4:
 				curve = TransferFunction.power(2.2);
-			case 6:
-				curve = TransferFunction.Rec2020;
 			case 8:
 				curve = TransferFunction.Linear;
 			case 13:
 				curve = TransferFunction.SRGB;
-			case 14:
-				curve = TransferFunction.Rec2020;
-			case 15:
-				curve = TransferFunction.Rec2020;
 			case 16:
 				curve = TransferFunction.PQ;
 			case 18:

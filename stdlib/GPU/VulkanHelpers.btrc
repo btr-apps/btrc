@@ -321,14 +321,10 @@ struct VkUse {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return 0;
-		case GpuTextureDimension.D2:
-			return 1;
-		case GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array, GpuTextureDimension.Cube:
 			return 1;
 		case GpuTextureDimension.D3:
 			return 2;
-		case GpuTextureDimension.Cube:
-			return 1;
 	}
 }
 

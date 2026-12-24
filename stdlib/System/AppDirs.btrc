@@ -66,15 +66,9 @@ public class ApplicationDirectories {
 		ApplicationDirectories.validateAppName(appName);
 		TargetOS os = targetOS || currentTargetOS();
 		switch (os) {
-			case TargetOS.MacOS:
+			case TargetOS.MacOS, TargetOS.IOS, TargetOS.IPadOS:
 				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOS.IOS:
-				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOS.IPadOS:
-				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOS.Linux:
-				return ApplicationDirectories.resolveXdg(xdgVar, xdgSuffix, appName, env);
-			case TargetOS.Android:
+			case TargetOS.Linux, TargetOS.Android:
 				return ApplicationDirectories.resolveXdg(xdgVar, xdgSuffix, appName, env);
 			case TargetOS.Windows:
 				return ApplicationDirectories.resolveWindows(winVar, winSuffix, appName, env);

@@ -42,9 +42,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	switch (suite) {
 		case TLSCipherSuite.Aes128GcmSha256:
 			return 16;
-		case TLSCipherSuite.Aes256GcmSha384:
-			return 32;
-		case TLSCipherSuite.ChaCha20Poly1305Sha256:
+		case TLSCipherSuite.Aes256GcmSha384, TLSCipherSuite.ChaCha20Poly1305Sha256:
 			return 32;
 	}
 }
@@ -52,12 +50,10 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 /// How long the suite's hash is, and with it each secret.
 @inline @realtime @range(min = 1) i64 tlsCipherHashBytes(TLSCipherSuite suite) {
 	switch (suite) {
-		case TLSCipherSuite.Aes128GcmSha256:
+		case TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.ChaCha20Poly1305Sha256:
 			return 32;
 		case TLSCipherSuite.Aes256GcmSha384:
 			return 48;
-		case TLSCipherSuite.ChaCha20Poly1305Sha256:
-			return 32;
 	}
 }
 
@@ -156,16 +152,12 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 /// Whether a handshake may be signed with it. RSA with PKCS #1 v1.5 is for certificates only (RFC 8446, 4.2.3).
 @inline @realtime bool tlsSchemeAllowedInCertVerify(TLSSignatureScheme scheme) {
 	switch (scheme) {
-		case TLSSignatureScheme.RsaPkcs1Sha256:
+		case TLSSignatureScheme.RsaPkcs1Sha256, TLSSignatureScheme.RsaPkcs1Sha384, TLSSignatureScheme.RsaPkcs1Sha512:
 			return false;
 		case TLSSignatureScheme.EcdsaSecp256r1Sha256:
 			return true;
-		case TLSSignatureScheme.RsaPkcs1Sha384:
-			return false;
 		case TLSSignatureScheme.EcdsaSecp384r1Sha384:
 			return true;
-		case TLSSignatureScheme.RsaPkcs1Sha512:
-			return false;
 		case TLSSignatureScheme.RsaPssRsaeSha256:
 			return true;
 		case TLSSignatureScheme.RsaPssRsaeSha384:
@@ -256,11 +248,11 @@ const u8 ANY_MESSAGE = 0xFF;
 			return CH | EE;
 		case TLSExtensionType.MaxFragmentLength:
 			return CH | EE;
-		case TLSExtensionType.StatusRequest:
+		case TLSExtensionType.StatusRequest, TLSExtensionType.SignedCertificateTimestamp:
 			return CH | CT | CR;
 		case TLSExtensionType.SupportedGroups:
 			return CH | EE;
-		case TLSExtensionType.SignatureAlgorithms:
+		case TLSExtensionType.SignatureAlgorithms, TLSExtensionType.CertificateAuthorities, TLSExtensionType.SignatureAlgorithmsCert:
 			return CH | CR;
 		case TLSExtensionType.UseSrtp:
 			return CH | EE;
@@ -268,34 +260,22 @@ const u8 ANY_MESSAGE = 0xFF;
 			return CH | EE;
 		case TLSExtensionType.ALPN:
 			return CH | EE;
-		case TLSExtensionType.SignedCertificateTimestamp:
-			return CH | CT | CR;
 		case TLSExtensionType.ClientCertificateType:
 			return CH | EE;
 		case TLSExtensionType.ServerCertificateType:
 			return CH | EE;
-		case TLSExtensionType.Padding:
+		case TLSExtensionType.Padding, TLSExtensionType.PSKKeyExchangeModes, TLSExtensionType.PostHandshakeAuth:
 			return CH;
 		case TLSExtensionType.PreSharedKey:
 			return CH | SH;
 		case TLSExtensionType.EarlyData:
 			return CH | EE | NST;
-		case TLSExtensionType.SupportedVersions:
+		case TLSExtensionType.SupportedVersions, TLSExtensionType.KeyShare:
 			return CH | SH | HRR;
 		case TLSExtensionType.Cookie:
 			return CH | HRR;
-		case TLSExtensionType.PSKKeyExchangeModes:
-			return CH;
-		case TLSExtensionType.CertificateAuthorities:
-			return CH | CR;
 		case TLSExtensionType.OIDFilters:
 			return CR;
-		case TLSExtensionType.PostHandshakeAuth:
-			return CH;
-		case TLSExtensionType.SignatureAlgorithmsCert:
-			return CH | CR;
-		case TLSExtensionType.KeyShare:
-			return CH | SH | HRR;
 	}
 }
 
