@@ -258,6 +258,22 @@ Camera3D front() {
 """
 
 
+TWO_VIEWS = """
+Camera3D nearView() { return front(); }
+
+/// Looks at the entity at x = 100 from 2 above, where the near view has its entity in the middle.
+Camera3D farView() {
+	Camera3D cam = Camera3D(60.0, 1.0);
+	cam.lookAt(f32x3(100.0, 2.0, 8.0), f32x3(100.0, 2.0, 0.0));
+	return cam;
+}
+
+bool showsNear(Stage stage, Camera3D near) { return stage.redAt(near, f32x3(0.0, 0.0, 0.0)) && !stage.redAt(near, f32x3(0.0, -2.0, 0.0)); }
+
+bool showsFar(Stage stage, Camera3D far) { return stage.redAt(far, f32x3(100.0, 0.0, 0.0)) && !stage.redAt(far, f32x3(100.0, 2.0, 0.0)); }
+"""
+
+
 class ScenePixels(unittest.TestCase):
     def test_each_entity_is_drawn_at_its_own_transform_through_the_camera(self):
         lines = _run_game_prog(SCENE + """
@@ -388,6 +404,190 @@ void main() { onStage(check); }
             "three frames in flight: 3",
             "last one drawn in place: true",
         ])
+
+    # A buffer counts as submitted once the queue has taken anything at all: the second build records over the first.
+    @unittest.expectedFailure
+    def test_a_view_waits_for_its_own_submission_not_for_any(self):
+        lines = _run_game_prog(SCENE + TWO_VIEWS + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	place(scene, stage, f32x3(100.0, 0.0, 0.0));
+	Camera3D near = nearView();
+	Camera3D far = farView();
+	GpuCommandBuffer other = stage.dev.createCommandEncoder("unrelated").finish();
+
+	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
+	stage.dev.queue.submit(other);
+	GpuCommandBuffer second = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	stage.dev.queue.submit(first);
+	Console.print(f"something else submitted: {first !== second} {showsNear(stage, near)}");
+	stage.dev.queue.submit(second);
+	Console.print(f"then the second view: {showsFar(stage, far)}");
+
+	// The same view again is the same command buffer, which has been submitted before.
+	GpuCommandBuffer again = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	GpuCommandBuffer twice = stage.renderer.buildCommandBuffer(scene, far, stage.dev, stage.target);
+	stage.dev.queue.submit(again);
+	stage.renderer.buildCommandBuffer(scene, near, stage.dev, stage.target);
+	stage.dev.queue.submit(twice);
+	Console.print(f"returned twice, submitted twice: {second === again && again === twice} {showsFar(stage, far)}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [
+            "something else submitted: true true",
+            "then the second view: true",
+            "returned twice, submitted twice: true true",
+        ])
+
+    # The seventeenth build closes the first one's instance buffer: "unknown or closed buffer" when it is submitted.
+    @unittest.expectedFailure
+    def test_any_number_of_views_can_wait_up_to_a_limit_that_says_so(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	Vector<Camera3D> views = Vector<Camera3D>();
+	for (i64 i = 0; i < 40; i += 1) {
+		f32 x = f32(i) * f32(100.0);
+		place(scene, stage, f32x3(x, 0.0, 0.0));
+		Camera3D view = Camera3D(60.0, 1.0);
+		view.lookAt(f32x3(x, f32(i % 3), 8.0), f32x3(x, f32(i % 3), 0.0));
+		views.push(view);
+	}
+	Vector<GpuCommandBuffer> built = Vector<GpuCommandBuffer>();
+	for view in views {
+		built.push(stage.renderer.buildCommandBuffer(scene, view, stage.dev, stage.target));
+	}
+	i64 right = 0;
+	for (i64 i = 0; i < views.length; i += 1) {
+		stage.dev.queue.submit(built[i]);
+		f32 x = f32(i) * f32(100.0);
+		if (stage.redAt(views[i], f32x3(x, 0.0, 0.0)) && !stage.redAt(views[i], f32x3(x, 2.0, 0.0))) {
+			right += 1;
+		}
+	}
+	Console.print(f"views {views.length} right {right}");
+
+	Camera3D cam = views[0];
+	i64 waiting = 0;
+	try {
+		while (true) {
+			cam.lookAt(f32x3(0.0, 0.0, f32(8.0) + f32(waiting) * f32(0.01)), f32x3(0.0, 0.0, 0.0));
+			stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+			waiting += 1;
+		}
+	} catch (StateError e) {
+		Console.print(f"{waiting == SCENE_MAX_WAITING_VIEWS} {e.message}");
+	}
+	stage.renderer.discardAll();
+	stage.draw(scene, cam);
+	Console.print(f"after discardAll: {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))}");
+
+	GpuCommandBuffer unused = stage.renderer.buildCommandBuffer(scene, views[1], stage.dev, stage.target);
+	stage.renderer.discard(unused);
+	Console.print(f"a discarded one is recorded again: {unused === stage.renderer.buildCommandBuffer(scene, views[2], stage.dev, stage.target)}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, [
+            "views 40 right 40",
+            "true SceneRenderer: 256 views wait to be submitted; submit each command buffer that buildCommandBuffer returns, or give it to discard",
+            "after discardAll: true",
+            "a discarded one is recorded again: true",
+        ])
+
+    # Building for a second device closes the first device's buffers before they are submitted.
+    @unittest.expectedFailure
+    def test_a_view_for_one_device_waits_while_another_device_builds(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Camera3D cam = front();
+	GpuCommandBuffer first = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+	GpuDevice other = GpuDevice.createSoftware();
+	try {
+		GpuTexture target = other.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+		try {
+			stage.renderer.buildCommandBuffer(scene, cam, other, target);
+		} finally { target.close(); }
+	} finally { other.close(); }
+	stage.dev.queue.submit(first);
+	Console.print(f"{stage.redAt(cam, f32x3(0.0, 0.0, 0.0))}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["true"])
+
+    # A change in how many entities are visible allocates a new view of the matrices.
+    @unittest.expectedFailure
+    def test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move(self):
+        lines = _run_game_prog(SCENE + """
+import Library.Core.Runtime;
+
+i64 allocations(Stage stage, Scene scene, Camera3D cam, EntityId moving, i64 frames, bool submits) {
+	i64 most = 0;
+	for (i64 i = 0; i < frames; i += 1) {
+		// The camera turns, so that entities come and go, and one entity moves.
+		cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(f32(i % 24) * f32(0.4) - f32(4.0), 0.0, 0.0));
+		scene.setPosition(moving, f32x3(f32(i % 7), 3.0, 0.0));
+		i64 before = Runtime.allocationCount();
+		GpuCommandBuffer cmd = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		most = Math.max(most, Runtime.allocationCount() - before);
+		if (submits) {
+			stage.dev.queue.submit(cmd);
+		} else {
+			stage.renderer.discard(cmd);
+		}
+	}
+	return most;
+}
+
+void check(Stage stage) {
+	Scene scene = Scene();
+	for (i64 i = 0; i < 400; i += 1) {
+		place(scene, stage, f32x3(f32(i % 40) - f32(20.0), f32(i / 40) - f32(5.0), 0.0));
+	}
+	EntityId moving = place(scene, stage, f32x3(0.0, 3.0, 0.0));
+	Camera3D cam = front();
+	allocations(stage, scene, cam, moving, 24, true);
+	i64 uploads = stage.renderer.instanceUploadCount;
+	Console.print(f"submitted: {allocations(stage, scene, cam, moving, 48, true)}, uploads {stage.renderer.instanceUploadCount - uploads}");
+	Console.print(f"discarded: {allocations(stage, scene, cam, moving, 48, false)}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["submitted: 0, uploads 48", "discarded: 0"])
+
+    # `renderFrame` finds no free slot and drops the frame that it built, whose buffers are never used again.
+    @unittest.expectedFailure
+    def test_frames_that_find_no_slot_hold_no_buffers(self):
+        lines = _run_game_prog(SCENE + """
+void check(Stage stage) {
+	Scene scene = Scene();
+	EntityId moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+	Camera3D cam = front();
+	FrameStream stream = FrameStream(60, 3);
+	while (stream.acquireNextFrame(0, 1000000) != null) {
+	}
+	i64 dropped = 0;
+	for (i64 i = 0; i < 300; i += 1) {
+		scene.setPosition(moving, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
+		if (stage.renderer.renderFrame(scene, cam, stage.dev, stage.target, stream, 2000000 + i) == null) {
+			dropped += 1;
+		}
+	}
+	Console.print(f"dropped {dropped}, instance buffers {stage.renderer.instanceBufferCount}");
+}
+
+void main() { onStage(check); }
+""")
+        self.assertEqual(lines, ["dropped 300, instance buffers 1"])
 
 
 if __name__ == "__main__":
