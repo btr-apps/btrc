@@ -1,10 +1,5 @@
-# Constant tables, the random numbers of each system and their bindings, for Library.Crypto.
+# The random numbers of each system and their bindings, for Library.Crypto.
 # SECURITY: Never place AES S-box, AES T-tables, or GHASH lookup tables here.
-
-[[generate]]
-module = "Library.Crypto.NistPoints"
-schema = ["tables/nist_points.btrd"]
-template = "tables/nist_points_emit.btrd"
 
 [[native.bindings]]
 module = "Library.Crypto.RawRandomApple"
