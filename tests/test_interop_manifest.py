@@ -702,8 +702,8 @@ class Tables(Interop):
                  'symbols = []\n[[native.bindings.records]]\nc-type = "Point"\nname = "a point"\n'),
                 (8, "'native.bindings.records.by-value' has to be true or false",
                  'symbols = []\n[[native.bindings.records]]\nby-value = 1\nname = "Point"\nc-type = "Point"\n'),
-                (8, "'native.bindings.com-calls.slot' has to be a whole number",
-                 'symbols = []\n[[native.bindings.com-calls]]\nslot = -1\nname = "a"\nhandle = "b"\n'),
+                (8, "'native.bindings.records.fields.max-len' has to be a whole number",
+                 'symbols = []\n[[native.bindings.records]]\nfields = [{ name = "a", max-len = -1 }]\nname = "B"\nc-type = "B"\n'),
                 (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
                  'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
             with self.subTest(message=message):

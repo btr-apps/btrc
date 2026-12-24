@@ -271,26 +271,3 @@ length = "{text}"
 "owner!" = "{name}"
 "lookup!" = "{name}"
 "functions!" = ["{name}"]
-
-[[native.bindings.com-calls]]
-"name!" = "{name}"
-"handle!" = "{name}"
-"slot!" = 0
-c-result = "{text}"
-result = "{text}"
-result-handle = "{name}"
-result-view = "{name}"
-nullable = false
-realtime = false
-status = "{text}"
-length = "{text}"
-
-[[native.bindings.com-calls.params]]
-name = "{name}"
-role = "value|buffer|cstr|wstr|handle|view|out_handle|out_scalar|out_view"
-c-type = "{text}"
-type = "{text}"
-handle = "{name}"
-view = "{name}"
-elem = "{text}"
-nullable = false

@@ -16,7 +16,7 @@ type MemoryRange<T>;
 @native @is(foreignFn)
 type ForeignFn;
 
-/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, `@externWasm`, or `@externComCall` declaration.
+/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, or `@externWasm` declaration.
 node ExternParam;
 
 /// One foreign-to-btrc parameter of an `@externCbTrampoline` declaration.
@@ -479,11 +479,6 @@ Declaration externMethodFn<R>(String object, String table, String functions, Str
 @extern @irreducible("@externMethodFound(object, table, functions, method, of)")
 bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
 
-/// Declares a pure-C11 COM vtable method call dispatching slot `slotIndex` on `selfObj->lpVtbl`.
-@extern @forbids(throws) @irreducible("@externComCall(slotIndex, cResult) result name(selfObj[[, parameters, ...]]);")
-Declaration externComCall<R>(Number<i64> slotIndex, String cResult, Type<R> result, @declares Function<R> name,
-	ExternParam selfObj, ExternParam parameters);
-
 /// Allocates a zero-initialized C record of type `cType`.
 @extern @effect(allocates) @irreducible("@externRecordAlloc(cType)")
 Address<u8> externRecordAlloc(String cType);
@@ -564,7 +559,6 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	methodBridge = "@externMethodFn(\"{object}\", \"{table}\", \"{functions}\", \"{method}\", \"{first}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	comBridge = "@externComCall({sig}, \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",

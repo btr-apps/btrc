@@ -1,4 +1,4 @@
-"""`[[native.bindings.com-calls]]`, and the C functions that take a declared callback."""
+"""The methods of C objects by their names in the headers, and the C functions that take a declared callback."""
 
 from __future__ import annotations
 
@@ -8,162 +8,12 @@ from dataclasses import replace
 from . import bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_c_decl import parse_variadic_types
 from .bind_const import c_number
-from .bind_emit import emit_extern, emit_func
 from .bind_eval import parse_const_int
-from .bind_memory import resolve_lengths
 from .bind_report import check_bind
 from .bind_valrec import type_map_for
-from .conventions import (BoundFunc, BoundParam, Convention, HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit,
-                          Surface)
+from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
-COM_PARAM_KEYS = frozenset({"name", "role", "c-type", "type", "handle", "view", "elem", "nullable"})
-COM_FORBID = frozenset({"target", "target_raw", "raw_res", "err_code", "res_out", "e_prep"})
-COM_RT_FORBID = frozenset({"cstr", "wstr", "out_handle"})
 CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "values", "nullable"})
-
-
-def _com_param(conv: Convention, surf: Surface, p: dict, what: str, ct: str, mat_h, valid_views: dict[str, str],
-               valrec_map: dict[str, str], scalar_types: frozenset[str]) -> dict:
-    """The `BoundParam` fields of a method's parameter with C type `ct`."""
-    mp, c_tok, nl = lambda k: surf.part("module", k), conv.first_token("const_tok"), bool(p.get("nullable"))
-    raw_ptr, raw_void, addr_t = mp("rawPtr"), mp("rawVoid"), mp("addrType")
-    opt = lambda t: mp("optType").format(inner=t) if nl else t
-    role, bt, vn, hn = p.get("role", "value"), p.get("type", ""), p.get("view", ""), p.get("handle", "")
-    stars, bc, mc, _ = brep.c_ptr_info(ct, c_tok)
-    is_valrec = lambda: conv.type_maps.get(brep.c_base_type(ct, c_tok), {}).get("to") == bt
-    if role == "value" and bt in valrec_map:
-        check_bind(nl or stars > 1 or (stars == 1 and not bc) or not is_valrec(),
-                   f"{what} value record type '{ct}' mismatches '{valrec_map[bt]}' or is nullable")
-        return {"role": "scalar", "btrc_type": bt, "raw_type": bt, "c_type": valrec_map[bt],
-                "check": "const_ptr" if stars else ""}
-    if role == "value":
-        bt = bt or conv.type_maps.get(ct, {}).get("to", "")
-        check_bind(stars > 0 or raw_void in (ct, bt) or nl or bt not in scalar_types,
-                   f"{what} invalid scalar '{ct}'/'{bt}'")
-        return {"role": "scalar", "btrc_type": bt, "raw_type": bt}
-    if role in ("handle", "out_handle"):
-        out = role == "out_handle"
-        hm = mat_h(hn)
-        exp_s = 0 if hm is None else (hm.c_type.count("*") or 1 - out) + out if hm.is_ptr else int(out)
-        check_bind(hm is None or (stars != exp_s and (out or not hm.is_ptr or ct != hm.c_type))
-                   or (out and (hm.ownership == "rec_alloc" or (mc if stars == 2 else bc and stars == 1))),
-                   f"{what} invalid {role} '{hn}'/'{ct}'")
-        return {"btrc_type": opt(hn), "raw_type": addr_t.format(elem=hm.raw_type) if out else hm.raw_type,
-                "nullable": nl, "handle": hn, "elem_type": hm.raw_type,
-                "ownership": "borrowed" if out and hm.out_retain else ""}
-    if role in ("view", "out_view"):
-        out = role == "out_view"
-        check_bind(vn not in valid_views or stars != 1 + out or mc
-                   or (bc if out else not bc) and valid_views[vn] == ("rw" if out else "ro"),
-                   f"{what} {'invalid' if out else 'incompatible'} {role} '{vn}'/'{ct}'")
-        return {"btrc_type": vn, "raw_type": addr_t.format(elem=raw_ptr) if out else raw_ptr, "handle": vn,
-                "elem_type": raw_ptr}
-    if role in ("buffer", "cstr", "wstr"):
-        el = p.get("elem", mp("rawByte")) if role == "buffer" else mp("rawU16")
-        check_bind(el not in scalar_types or el == raw_void or stars != 1 or (role == "cstr" and not bc),
-                   f"{what} invalid {role} '{el}'/'{ct}'")
-        text = role == "cstr"
-        return {"role": {"buffer": "raw_buffer", "cstr": "text", "wstr": "wide_text"}[role], "nullable": nl,
-                "btrc_type": opt(mp("textType") if text else mp("rangeType").format(elem=el)),
-                "raw_type": raw_ptr if text else addr_t.format(elem=el), "elem_type": el}
-    check_bind(role != "out_scalar", f"{what} unknown role '{role}'")
-    inner = brep.strip_one_ptr(ct)
-    rec = bt in valrec_map
-    check_bind(rec and not is_valrec(), f"{what} out_scalar '{ct}' mismatches '{valrec_map.get(bt)}'")
-    check_bind(stars != 1 or bc or not rec and (bt not in scalar_types or raw_void in (bt, inner)),
-               f"{what} invalid out_scalar '{bt}'/'{ct}'")
-    return {"btrc_type": bt, "raw_type": addr_t.format(elem=bt), "elem_type": bt,
-            "c_type": valrec_map[bt] if rec else inner, "check": "out_valrec" if rec else ""}
-
-
-def _com_func(surf: Surface, conv: Convention, spec: dict, scalar_types: frozenset[str], reserved: frozenset[str],
-              handle_meta: dict[str, HandleSpec], valid_views: dict[str, str], used_views: set[str],
-              signed_types: frozenset[str], int_types: frozenset[str], used_top: set[str], mat_h) -> BoundFunc:
-    """The function of one `[[native.bindings.com-calls]]`, a method at `slot` of a handle."""
-    mp = lambda k: surf.part("module", k)
-    raw_void, raw_ptr, c_vp = mp("rawVoid"), mp("rawPtr"), surf.part("cb", "cVoidPtr")
-    valrec_map = {tm["to"]: tm["foreign"] for tm in conv.type_maps.values() if tm.get("valueRecord")}
-    name, handle = spec["name"], spec["handle"]
-    rt, res_null = bool(spec.get("realtime", False)), bool(spec.get("nullable", False))
-    check_bind(any(n in reserved or n in used_top for n in (name, f"raw_{name}")),
-               f"com-call '{name}' collides with reserved or existing symbol")
-    used_top.update((name, f"raw_{name}"))
-    thm = mat_h(handle)
-    check_bind(thm is None or not thm.is_ptr,
-               f"com-call '{name}' references unknown or non-pointer handle '{handle}'")
-    rh, rv, res_s = spec.get("result-handle", ""), spec.get("result-view", ""), spec.get("result", "")
-    check_bind(sum(bool(x) for x in (res_s, rh, rv)) > 1, f"com-call '{name}' specifies conflicting result kinds")
-    given_c, what = spec.get("c-result", ""), f"com-call '{name}' result"
-    if rh:
-        hm = mat_h(rh)
-        check_bind(rt or hm is None or hm.ownership == "rec_alloc", f"{what} has invalid handle '{rh}'")
-        c_res = brec.norm_c_abi(given_c or hm.c_type or c_vp, what)
-        raw_res, ret_role, ret_type = hm.raw_type, "handle", mp("optType").format(inner=rh) if res_null else rh
-    elif rv:
-        check_bind(rv not in valid_views, f"{what} has unknown view '{rv}'")
-        used_views.add(rv)
-        c_res = brec.norm_c_abi(given_c or c_vp, what)
-        stars, bc, _, _ = brep.c_ptr_info(c_res, conv.first_token("const_tok"))
-        check_bind(stars != 1 or (valid_views[rv] == "rw" and bc), f"{what} view '{rv}' incompatible with '{c_res}'")
-        raw_res, ret_role, ret_type = raw_ptr, "view", rv
-    elif res_s in valrec_map:
-        c_res = brec.norm_c_abi(given_c or valrec_map[res_s], what)
-        check_bind("*" in c_res, f"{what} pointer C type '{c_res}' invalid for value record")
-        raw_res, ret_role, ret_type = res_s, "scalar", res_s
-    else:
-        c_res, raw_res = brec.resolve_scalar_result(given_c, res_s, conv, scalar_types, raw_void, what)
-        ret_role, ret_type = "unit" if raw_res == raw_void else "scalar", raw_res
-    st, status = spec.get("status", ""), {}
-    if st and st != "none":
-        check_bind(rt or st not in set(surf.part("wrapper", "statusKinds").split(",")) or br.check_status_compat(
-            st, "c_fn", ret_role, raw_res, raw_ptr, signed_types, int_types),
-            f"com-call '{name}' status '{st}' incompatible")
-        status = {"check": st, "ok": "0", "fail": "-1",
-                  "consumes": "t" if st in ("negative", "nonZero", "winBool") else "f"}
-    raw_in = spec.get("params", [])
-    check_bind(not isinstance(raw_in, list), f"com-call '{name}' params must be a list of tables")
-    params, taken = [BoundParam("target", "handle", handle, raw_ptr, c_vp, c_vp, "manifest", handle=handle,
-                                orig_idx=0)], set(reserved) | COM_FORBID
-    for idx, p in enumerate(raw_in):
-        check_bind(not isinstance(p, dict) or bool(set(p) - COM_PARAM_KEYS), f"com-call '{name}' invalid param entry")
-        pn, role = p.get("name", f"arg{idx}"), p.get("role", "value")
-        check_bind(not brec.is_id(pn) or pn in taken or any(f"{pn}_{s}" in taken for s in br.SYNTH_SUFFIXES),
-                   f"com-call '{name}' invalid or colliding param '{pn}'")
-        taken.update((pn, *(f"{pn}_{s}" for s in br.SYNTH_SUFFIXES)))
-        check_bind("nullable" in p and type(p["nullable"]) is not bool, f"com-call '{name}.{pn}' bad nullable")
-        check_bind(rt and role in COM_RT_FORBID, f"realtime com-call '{name}' forbids role '{role}'")
-        ct = brec.norm_c_abi(p.get("c-type", "") or (valrec_map.get(p.get("type", ""), "") if role == "value" else ""),
-                             f"com-call '{name}.{pn}' type")
-        got = _com_param(conv, surf, p, f"com-call '{name}.{pn}'", ct, mat_h, valid_views, valrec_map, scalar_types)
-        if role in ("view", "out_view"):
-            used_views.add(p["view"])
-        params.append(BoundParam(**{"name": pn, "role": role, "c_type": ct, "raw_c": ct, "tier": "manifest",
-                                    "orig_idx": idx + 1, **got}))
-    outs = [p for p in params if p.role in ("out_scalar", "out_handle", "out_view")]
-    check_bind(brep.has_multi_closes(ret_role, rh, status, outs, handle_meta),
-               f"multi-value com-call '{name}' contains '@closes' handle")
-    result = brep.compute_emitted_result(ret_role, ret_type, status, outs, surf)
-    return BoundFunc(name, "", "com_fn", handle, False, str(spec["slot"]), raw_res, c_res, ret_role, ret_type,
-                     res_null, "owned", rh or rv, "manifest", status, params, safe_name=name, emitted_result=result,
-                     realtime=rt, length=spec.get("length", ""))
-
-
-def emit_com_calls(surf: Surface, conv: Convention, specs: list[dict], scalar_types: frozenset[str],
-                   reserved: frozenset[str], handle_meta: dict[str, HandleSpec], valid_views: dict[str, str],
-                   used_views: set[str], signed_types: frozenset[str], int_types: frozenset[str],
-                   float_types: frozenset[str], used_top: set[str], unit: RawUnit,
-                   mat_h) -> tuple[list[str], list[dict]]:
-    """Emits the bridge and the safe function of each `[[native.bindings.com-calls]]`."""
-    fns = [_com_func(surf, conv, spec, scalar_types, reserved, handle_meta, valid_views, used_views, signed_types,
-                     int_types, used_top, mat_h) for spec in specs]
-    resolve_lengths(surf, conv, fns, handle_meta, int_types)
-    records = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("valueRecord"))
-    return [text for fn in fns for text in (emit_extern(surf, conv, fn, unit),
-                                            emit_func(surf, fn, handle_meta, float_types, {}, records))], [{
-        "name": fn.name, "handle": fn.owner, "slot": fn.jni_sig, "c_result": fn.c_result, "result": fn.emitted_result,
-        "status": fn.status.get("check", ""), "realtime": fn.realtime, "length": fn.length,
-        "params": [{"name": p.name, "role": p.role, "c_type": p.raw_c, "type": p.btrc_type} for p in fn.params[1:]],
-    } for fn in fns]
 
 
 def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
@@ -219,7 +69,10 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
             continue
         found = _fields_of(cls, table).get(method)
         if found is not None and (fn := br.function_of(found, cls.unit)) and fn.params:
-            return replace(fn, name=name, params=[replace(fn.params[0], type=own), *fn.params[1:]], method=dict(zip(
+            _, *params = fn.params
+            if params and params[0].name in cls.conv.syntax_set("result_address"):
+                fn, params = replace(fn, result=replace(fn.result, raw=fn.result.base, pointers=0)), params[1:]
+            return replace(fn, name=name, params=[replace(fn.params[0], type=own), *params], method=dict(zip(
                 ("object", "table", "first", "functions", "method"),
                 (*where, br.format_c_abi(table.base, table.c_tag, ""), method))))
     return None
