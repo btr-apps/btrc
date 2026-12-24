@@ -338,8 +338,8 @@ ReadBuffer<E> readOnlyBuffer<E : gpuElement>(ReadWriteBuffer<E> buffer);
 WriteBuffer<E> writeOnlyBuffer<E : gpuElement>(ReadWriteBuffer<E> buffer);
 
 // How `Library.Core.Gpu.GpuArguments` makes and reads them. Parameters count from 0.
-@native @irreducible("@gpuBuffer<element>(id, offset)")
-ReadWriteBuffer<E> gpuBufferOf<E : gpuElement>(Type<E> element, u64 id, u64 offset);
+@native @irreducible("@gpuBuffer<type>(id, offset)")
+T gpuBufferOf<T : gpuBuffer>(Type<T> type, u64 id, u64 offset);
 @native @irreducible("@gpuTexture<type>(id)")
 T gpuTextureOf<T : gpuTexture>(Type<T> type, u64 id);
 @native @irreducible("@gpuName(call)")

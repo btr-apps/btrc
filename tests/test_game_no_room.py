@@ -17,6 +17,7 @@ from pathlib import Path
 
 from btrc.build import build
 from test_game_pixels import SCENE
+from manifests import manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,8 +67,7 @@ class NoRoom(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            declared = "".join(f"dependency Library.{name};\n" for name in ("Core", *packages.split()))
-            (program / "package.btrd").write_text(f"package Failing;\n{declared}")
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
             (program / "Main.btrc").write_text(code)
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
             self.assertEqual(result.diagnostics, [])

@@ -3,7 +3,6 @@
 import Library.Net.Http;
 import Library.Net.HttpFraming;
 import Library.Net.Url;
-import Library.System.Error;
 
 /// A web page has no sockets, only `fetch`, whose answer arrives after the code that asked has returned to the browser. `HttpClient.send`
 /// returns the answer itself, so there it is an error. `HttpClient.sendOverTransport` works as everywhere, over any `ITransport`.
@@ -11,6 +10,6 @@ class PlatformHttpTransportSession {
 	PlatformHttpTransportSession() {}
 
 	HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
-		throw SystemError(SystemErrorKind.Unsupported, 0, "HttpClient.send", url.toString(), "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
+		throw PlatformError("HttpClient.send", path = url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
 	}
 }

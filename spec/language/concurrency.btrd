@@ -1,12 +1,12 @@
 //! Concurrency: constrained generic members (`@when`), thread-safe closure restriction (`@send`),
 //! atomic and thread native primitives, `spawn(...)`, and `parallel for`.
 
-/// Atomic storage cell for a scalar value. Only a `@native` package can name it. A static field can be one, so that every
+/// Atomic storage cell for a scalar value. Only a package with `native = true` can name it. A static field can be one, so that every
 /// thread counts with the same number.
 @is(address, staticInit) @native
 type AtomicCell<T : scalar>;
 
-/// The first value of a cell, before another thread can reach it (`@native` only).
+/// The first value of a cell, before another thread can reach it (only with `native = true`).
 @native @irreducible("@cell(value)")
 AtomicCell<T> cell<T : scalar>(T value);
 

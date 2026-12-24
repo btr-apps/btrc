@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -38,14 +39,7 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
     rel_crypto = os.path.relpath((STDLIB / "Crypto").resolve(), pkg)
     rel_audio = os.path.relpath((STDLIB / "Audio").resolve(), pkg)
     rel_hw = os.path.relpath((STDLIB / "Hardware").resolve(), pkg)
-    (pkg / "package.btrd").write_text(
-        f"package {name};\n"
-        f'@path("{rel_core}") dependency Library.Core;\n'
-        f'@path("{rel_crypto}") dependency Library.Crypto;\n'
-        f'@path("{rel_audio}") dependency Library.Audio;\n'
-        f'@path("{rel_audio}/Devices") dependency Library.Audio.Devices;\n'
-        f'@path("{rel_hw}") dependency Library.Hardware;\n'
-    )
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.Crypto": rel_crypto, "Library.Audio": rel_audio, "Library.Audio.Devices": f"{rel_audio}/Devices", "Library.Hardware": rel_hw}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 

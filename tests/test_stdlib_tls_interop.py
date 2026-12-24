@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class TestStdlibTls13Interop(unittest.TestCase):
@@ -50,7 +51,7 @@ class TestStdlibTls13Interop(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TlsInterop_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:

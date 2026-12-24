@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _find_openssl3() -> str | None:
@@ -296,7 +297,7 @@ class TestStdlibX509AndCrypto(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"X509Test_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -685,12 +686,11 @@ void main() {
 
         ts_code = """
 import Library.Net.TrustStore;
-import Library.System.Error;
 void main() {
 	try {
 		TrustStore s = TrustStore.system();
 		Console.print(f"LOADED:{s.length}");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print("FAIL_CLOSED");
 	}
 }

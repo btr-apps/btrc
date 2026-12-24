@@ -18,6 +18,7 @@ from btrc import build, loader, templates  # noqa: E402
 from btrc.build import build as build_pkg, executable_on_path  # noqa: E402
 from tests.test_interop import _unwrapped_clang  # noqa: E402
 from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -28,8 +29,7 @@ LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNetDns", "Library.Net.Ra
 def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
     pkg = tmp / name
     pkg.mkdir(parents=True, exist_ok=True)
-    dep_lines = "".join(f"dependency {d};\n" for d in deps)
-    (pkg / "package.btrd").write_text(f"package {name};\n{dep_lines}")
+    (pkg / "btrc.toml").write_text(manifest(name, *deps))
     (pkg / "Main.btrc").write_text(main_code)
     return pkg
 
@@ -52,7 +52,6 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Core.Compression.Gzip;
 import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Transport, Url};
-import Library.System.Error;
 
 void main() {
 	// 1. Value struct IHashable IPv4Addr & IPv6Addr work on target="web"
@@ -88,8 +87,8 @@ void main() {
 	string refusal = "";
 	try {
 		hc.get("https://btr.dev/api/v1?x=1");
-	} catch (SystemError e) {
-		refusal = f"{e.kind == SystemErrorKind.Unsupported} {e.message()}";
+	} catch (PlatformError e) {
+		refusal = f"{e.kind == ErrorKind.Unsupported} {e.message()}";
 	}
 	Console.print(f"{ipHashOk}:{transportOk}:{refusal}");
 }
@@ -297,7 +296,6 @@ void main() {
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
 import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Transport, Udp};
-import Library.System.Error;
 
 void main() {
 	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDns` / `HostResolverPosix`, no NSHost).
@@ -328,8 +326,8 @@ void main() {
 	try {
 		TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 10000);
 		s.close();
-	} catch (SystemError e) {
-		refusedOk = e.kind == SystemErrorKind.ConnectionRefused;
+	} catch (PlatformError e) {
+		refusedOk = e.kind == ErrorKind.ConnectionRefused;
 	}
 
 	// 3. Live IPv6 UDP loopback using single-syscall inout socklen_t & SockAddrIn6.byteSize().

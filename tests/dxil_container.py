@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
 
 from btrc import bitstream
 
 PARTS = ["SFI0", "ISG1", "OSG1", "PSV0", "DXIL"]
 STAGES = {0: "ps", 1: "vs", 5: "cs"}
+KINDS = {5: 1, 4: 2, 9: 3, 3: 4, 2: 5, 8: 6}  # a scalar's code in the metadata, and in a signature
 NO_VALUE = (10, 11, 44)  # the instructions that make no value: return, branch and store
 
 
@@ -62,6 +64,7 @@ def pipeline_state(part: bytes, inputs: list[Element], outputs: list[Element]) -
     assert words(part[at:at + 12]) == [1, 0, 16]
     for i, each in enumerate([*inputs, *outputs]):
         row = part[at + 12 + 16 * i:at + 28 + 16 * i]
+        assert row[:8] == bytes(8) and each.name.startswith("SV_") and row[14:] == bytes(2), "a value that the system names"
         assert row[8:10] == bytes([1, each.register]) and row[10] == 0x40 | each.lanes.bit_count() and row[12] == each.kind
     at += 12 + 16 * len([*inputs, *outputs])
     reach = words(part[at:])
@@ -108,6 +111,37 @@ def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]]]:
     return blocks, records
 
 
+def metadata(records: list[tuple[int, int, list[int]]], constant) -> dict[str, list]:
+    """The named metadata: a node is a list, a string is text, and a value is what `constant` gives for its number."""
+    every = [(code, operands) for where, code, operands in records if where == 15 and code in (1, 2, 3)]
+
+    def read(i: int):
+        code, operands = every[i]
+        if code == 3:
+            return [read(each - 1) if each else None for each in operands]
+        return bytes(operands).decode() if code == 1 else constant(operands[1])
+
+    names = [bytes(operands).decode() for where, code, operands in records if where == 15 and code == 4]
+    return dict(zip(names, [[read(i) for i in operands] for where, code, operands in records if where == 15 and code == 10], strict=True))
+
+
+def needed(types: list[tuple[int, list[int]]], records: list[tuple[int, int, list[int]]], functions: dict, stage: str,
+           buffers: list[list], writes: int) -> tuple[int, int]:
+    """The flags that the validator works out for a module's entry point, and those of the container's first part."""
+    def inside(ty: int) -> set[tuple[int, ...]]:
+        code, operands = types[ty]
+        within = {18: operands[1:], 21: operands[1:], 11: operands[1:], 8: operands[:1]}.get(code, [])
+        return {(code, *operands)} if not within else {each for part in within for each in inside(part)}
+
+    used = [operands[0] for operands in functions.values()]  # the types of what the shader calls, converts to and keeps
+    used += [operands[1] if code == 3 else operands[0] for where, code, operands in records if where == 12 and code in (3, 19)]
+    scalars = {each for ty in used for each in inside(ty)}
+    long, short = (7, 64) in scalars, bool({(7, 16), (10,)} & scalars)
+    many, early = writes > 8, stage == "vs" and writes > 0
+    return (0x10 * any(each[6] == 11 for each in buffers) | 0x100000 * long | 0x800020 * short | 0x8000 * many | 0x10000 * early,
+            0x8000 * long | 0x40000 * short | 8 * many | 4 * early)
+
+
 def module(records: list[tuple[int, int, list[int]]]) -> dict:
     """What the validator wants of a module: scalars only, one function of type `void ()`, which calls every function
     that is declared, and the named metadata. Gives the entry point's name, what it calls, the constants that it adds and
@@ -118,21 +152,25 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
     types = [(code, operands) for where, code, operands in records if where == 17 and code not in (1, 19)]
     assert of(17, 1) == [[len(types)]], "the number of types"
     assert 12 not in {code for code, _ in types}, "DXIL has no vectors"
-    functions = of(8, 8)
-    [entry] = [i for i, operands in enumerate(functions) if not operands[2]]
+    values = [(code, operands) for where, code, operands in records if where == 8 and code in (7, 8)]
+    functions = {i: operands for i, (code, operands) in enumerate(values) if code == 8}
+    [entry] = [i for i, operands in functions.items() if not operands[2]]
+    for code, (ty, *more) in values:  # a table of constants: its type is an array, it never changes, and nothing outside sees it
+        assert code == 8 or types[ty][0] == 11 and more[0] == 3 and more[1] and more[2] == 3
     code, (_, result, *takes) = types[functions[entry][0]]
     assert code == 21 and types[result][0] == 2 and not takes, "an entry point is a void ()"
     names = {operands[0]: bytes(operands[1:]).decode() for operands in of(14, 1)}
-    assert set(names) == set(range(len(functions))), "every function has a name"
+    assert set(names) == set(functions), "every function has a name"
     constants = [operands[0] >> 1 if code == 4 else None for where, code, operands in records if where == 11 and code != 1]
-    known = dict(enumerate(constants, len(functions)))
-    here, called, added, multiplied, offsets, stored = len(functions) + len(constants), set(), set(), set(), {}, set()
-    for where, code, operands in records:
-        if where != 12 or code == 1:
-            continue
+    known = dict(enumerate(constants, len(values)))
+    here, called, added, multiplied, offsets, stored = len(values) + len(constants), set(), set(), set(), {}, set()
+    exact = set()  # the numbers of the calls that compute with fractions
+    for n, (code, operands) in enumerate([(code, operands) for where, code, operands in records if where == 12 and code != 1]):
         if code == 34:
             callee = here - operands[3]
             called.add(names[callee])
+            if re.match(r"dx\.op\.(unary|tertiary)\.f", names[callee]):
+                exact.add(n)
             if "ufferStore" in names[callee]:
                 _, _, where_to, _, *_, mask = [here - each for each in operands[4:13]]
                 stored.add((offsets.get(where_to, 0), known[mask]))
@@ -143,15 +181,32 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
                 offsets[here] = 0 if operands[2] else known.get(here - operands[1], 0)
             here += code not in NO_VALUE
     assert called == set(names.values()) - {names[entry]}, "every declared function is called"
+    kinds = [(number, bytes(name).decode()) for number, *name in of(15, 6)]
+    assert {n for n, kind, _ in of(16, 11) if kinds == [(kind, "dx.precise")]} == exact, "such a call has the mark `dx.precise`"
     named = [bytes(operands).decode() for operands in of(15, 4)]
     assert named[:3] == ["dx.version", "dx.valver", "dx.shaderModel"] and named[-1] == "dx.entryPoints"
     assert set(named[3:-1]) <= {"dx.resources", "dx.viewIdState"}
-    state = of(11, 22)  # the one array: how many lanes come in and go out, and which of these each of those can change
-    assert len(state) == [code for code, _ in types].count(11) == named.count("dx.viewIdState")
+    state = of(11, 22)  # an array of numbers: how many lanes come in and go out, and which of these each of those can change
+    assert len(state) == named.count("dx.viewIdState")
+    assert all(types[of_type][0] in (3, 7, 10) for code, operands in types if code == 11 for of_type in operands[1:]), "an array has scalars"
     strings = [bytes(operands).decode() for operands in of(15, 1)]
-    assert names[entry] in strings, "the metadata names the entry point"
+    told = metadata(records, lambda i: known.get(i, i))
+    [[main, name, rows, lists, properties]] = told["dx.entryPoints"]
+    [[stage, *model]] = told["dx.shaderModel"]
+    assert (main, name) == (entry, names[entry]), "the metadata names the entry point"
+    assert told.get("dx.resources", [None]) == [lists], "the entry point has the module's resources"
+    views, writes, constant_buffers, samplers = [each or [] for each in lists or [None] * 4]
+    for each in (views, writes, constant_buffers, samplers):
+        assert [row[0] for row in each] == list(range(len(each))) and all(row[5] == 1 for row in each), "one register for each"
+    has = dict(zip((properties or [])[::2], (properties or [])[1::2]))
+    flags, features = needed(types, records, functions, stage, [*views, *writes], len(writes))
+    assert has.pop(0, 0) == flags, f"the module's flags are {has}, and it needs {flags:#x}"
+    assert has == ({4: [64, 1, 1]} if stage == "cs" else {}), "the threads of a group"
+    resources = [*((2, *row[3:5]) for row in constant_buffers), *((1, *row[3:5]) for row in samplers),
+                 *((4 if row[6] == 11 else 3, *row[3:5]) for row in views), *((7, *row[3:5]) for row in writes)]
     return {"entry": names[entry], "calls": called, "strings": strings, "added": added, "multiplied": multiplied, "stored": stored,
-            "state": state[0] if state else []}
+            "state": state[0] if state else [], "model": (stage, *model), "features": features, "rows": rows or [None] * 3,
+            "resources": [(*each, each[2]) for each in resources]}
 
 
 def verify_dxil(data: bytes) -> dict:
@@ -182,6 +237,11 @@ def verify_dxil(data: bytes) -> dict:
     if inputs or outputs:
         lanes_in = 4 * len(inputs[:-1]) + sum(each.lanes.bit_count() for each in inputs[-1:])
         assert made["state"] == [lanes_in, outputs[0].lanes.bit_count(), *reach[:lanes_in]] and not any(reach[lanes_in:])
-    assert model == stage == next(each for each in made["strings"] if each in STAGES.values())
+    assert (model, 6, minor) == made.pop("model") and model == stage, "one stage and one model"
+    assert made.pop("features") == features, "the features that the module needs"
+    assert made.pop("resources") == resources, "the module's resources, in the order of the pipeline's part"
+    for listed, elements, table in zip(made.pop("rows"), (inputs, outputs), ("ISG1", "OSG1")):
+        said = [(row[1], KINDS[row[2]], row[8], row[7]) for row in listed or []]
+        assert said == [(each.name, each.kind, each.register, each.lanes.bit_count()) for each in elements], f"{table} and the module"
     return {"blocks": blocks, "records": records, "bc": dxil[24:], "stage": program, "inputs": inputs,
             "outputs": outputs, "resources": resources, "features": features, "minor": minor, **made}

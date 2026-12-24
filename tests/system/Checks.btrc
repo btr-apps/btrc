@@ -1,6 +1,5 @@
 //! Counts what holds and what doesn't, and prints each check that fails.
 
-import Library.System.Error;
 
 public class Checks {
 	i32 passed = 0;
@@ -15,12 +14,12 @@ public class Checks {
 		}
 	}
 
-	/// `work` throws a `SystemError` of the kind `want`.
-	public void kind(SystemErrorKind want, string what, Function<void()> work) {
+	/// `work` throws a `PlatformError` of the kind `want`.
+	public void kind(ErrorKind want, string what, Function<void()> work) {
 		try {
 			work();
 			self.that(false, f"{what}: no error");
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			self.that(e.kind == want, f"{what}: {e.message()}");
 		}
 	}

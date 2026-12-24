@@ -27,7 +27,7 @@ from .run import stamp_of
 
 def snapshot_sources(root: Path, suffix: str) -> dict[str, list | None]:
     """Each source file and package file under `root`, excluding `build/`, with what changes when it is written."""
-    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "package.btrd"))}
+    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "btrc.toml"))}
 
 
 def interfaces(graph: dict) -> dict[tuple, object]:
