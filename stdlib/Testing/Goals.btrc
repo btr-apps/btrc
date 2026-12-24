@@ -213,7 +213,7 @@ public class GoalSpec {
 }
 
 /// Immutable evaluation result for one `GoalSpec`.
-public class GoalEvaluation {
+public struct GoalEvaluation {
 	private GoalSpec specVal;
 	private GoalStatus statusVal;
 	private f64? observedVal;
