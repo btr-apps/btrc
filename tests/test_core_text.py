@@ -469,27 +469,23 @@ i32 main(Vector<string> args) {
         self.assertEqual([part for part in found if isinstance(part, str)], [])
         return b"".join(part for part in found if isinstance(part, bytes))
 
-    @unittest.expectedFailure  # "multi-block-type", "multi-tree", "unsupported distance ring code" and "out of bounds".
     def test_streams_of_another_encoder(self):
         found = self.decompress([base64.b64decode(text) for _, _, text in self.WRITTEN_ELSEWHERE])
         self.assertEqual([part if isinstance(part, str) else (len(part), zlib.crc32(part)) for part in found],
                          [(length, check) for length, check, _ in self.WRITTEN_ELSEWHERE])
 
-    @unittest.expectedFailure  # There is no dictionary.
     def test_every_word_of_the_dictionary(self):
         words = [(length, length, number) for length, bits in self.NUMBER_BITS.items() for number in range(1 << bits)]
         # The size and the CRC-32 that appendix A of RFC 7932 gives.
         found = self.words(words)
         self.assertEqual((len(found), zlib.crc32(found)), (122784, 0x5136cb04))
 
-    @unittest.expectedFailure  # There is no dictionary.
     def test_every_transform_of_a_word(self):
         words = [(length + added, length, number | transform << self.NUMBER_BITS[length]) for transform, added in enumerate(self.ADDED)
                  for length in range(10, 15) for number in range(transform % 32, 1 << self.NUMBER_BITS[length], 32)]
         # The CRC-32 of what brotli 1.2.0 makes of these streams.
         self.assertEqual(zlib.crc32(self.words(words)), 0x4d42e503)
 
-    @unittest.expectedFailure  # The first one is accepted.
     def test_damaged_streams(self):
         whole = base64.b64decode(self.WRITTEN_ELSEWHERE[0][2])
         found = self.decompress([whole + b"\0", whole[:-1], b"\x11", b""])

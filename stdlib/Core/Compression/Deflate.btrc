@@ -6,93 +6,31 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.DeflateTables;
+import Library.Core.Compression.PrefixCode;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
-class HuffmanDecoder {
-	public Vector<i64> counts;
-	public Vector<i64> symbols;
-
-	public HuffmanDecoder(Vector<i64> lengths, i64 numSyms) {
-		Vector<i64> cnt = Vector<i64>(16);
-		cnt.resize(16, 0);
-		for (i64 i = 0; i < numSyms; i += 1) {
-			i64 len = lengths[i];
-			if (len < 0 || len > 15) {
-				throw CompressionError("invalid Huffman code length");
-			}
-			if (len > 0) {
-				cnt[len] += 1;
-			}
-		}
-		// Check for oversubscribed tree.
-		i64 left = 1;
-		for (i64 len = 1; len <= 15; len += 1) {
-			left = (left << 1) - cnt[len];
-			if (left < 0) {
-				throw CompressionError("oversubscribed Huffman code tree");
-			}
-		}
-		Vector<i64> offsets = Vector<i64>(16);
-		offsets.resize(16, 0);
-		i64 total = 0;
-		for (i64 len = 1; len <= 15; len += 1) {
-			offsets[len] = total;
-			total += cnt[len];
-		}
-		Vector<i64> syms = Vector<i64>(total);
-		syms.resize(total, 0);
-		for (i64 sym = 0; sym < numSyms; sym += 1) {
-			i64 len = lengths[sym];
-			if (len > 0) {
-				i64 pos = offsets[len];
-				syms[pos] = sym;
-				offsets[len] = pos + 1;
-			}
-		}
-		self.counts = cnt;
-		self.symbols = syms;
-	}
-
-	/// Decodes one canonical Huffman symbol from `reader` (LSB-first bitstream, MSB-first codes).
-	public i64 decode(BitReader reader) {
-		i64 code = 0;
-		i64 first = 0;
-		i64 index = 0;
-		for (i64 len = 1; len <= 15; len += 1) {
-			code = (code << 1) | i64(reader.readBitsLSB(1));
-			i64 count = self.counts[len];
-			if (code - count < first) {
-				return self.symbols[index + (code - first)];
-			}
-			index += count;
-			first = (first + count) << 1;
-		}
-		throw CompressionError("invalid Huffman code in Deflate stream");
-	}
-}
-
 /// Pure-btrc RFC 1951 raw Deflate compressor and decompressor.
 public class Deflate {
-	private static HuffmanDecoder fixedLitTree() {
+	private static PrefixCode fixedLitTree() {
 		Vector<i64> lens = Vector<i64>(288);
 		for (i64 i = 0; i < 288; i += 1) {
 			lens.push(deflateFixedLitBits(i));
 		}
-		return HuffmanDecoder(lens, 288);
+		return PrefixCode(lens);
 	}
 
-	private static HuffmanDecoder fixedDistTree() {
+	private static PrefixCode fixedDistTree() {
 		Vector<i64> lens = Vector<i64>(32);
 		for (i64 i = 0; i < 32; i += 1) {
 			lens.push(5);
 		}
-		return HuffmanDecoder(lens, 32);
+		return PrefixCode(lens);
 	}
 
-	private static (HuffmanDecoder, HuffmanDecoder) readDynamicTrees(BitReader br) {
+	private static (PrefixCode, PrefixCode) readDynamicTrees(BitReader br) {
 		i64 hlit = i64(br.readBitsLSB(5)) + 257;
 		i64 hdist = i64(br.readBitsLSB(5)) + 1;
 		i64 hclen = i64(br.readBitsLSB(4)) + 4;
@@ -104,7 +42,7 @@ public class Deflate {
 		for (i64 i = 0; i < hclen; i += 1) {
 			clLens[deflateCodeLenOrder(i)] = i64(br.readBitsLSB(3));
 		}
-		HuffmanDecoder clTree = HuffmanDecoder(clLens, 19);
+		PrefixCode clTree = PrefixCode(clLens);
 		i64 total = hlit + hdist;
 		Vector<i64> lengths = Vector<i64>(total);
 		while (lengths.length < total) {
@@ -148,10 +86,10 @@ public class Deflate {
 		}
 		Vector<i64> litLens = lengths.slice(0, hlit);
 		Vector<i64> distLens = lengths.slice(hlit, total);
-		return (HuffmanDecoder(litLens, hlit), HuffmanDecoder(distLens, hdist));
+		return (PrefixCode(litLens), PrefixCode(distLens));
 	}
 
-	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out, i64? maxOutputBytes) {
+	private static void decodeHuffmanBlock(BitReader br, PrefixCode litTree, PrefixCode distTree, ByteBuffer out, i64? maxOutputBytes) {
 		while (true) {
 			i64 sym = litTree.decode(br);
 			if (sym < 256) {
@@ -178,10 +116,7 @@ public class Deflate {
 				if (maxOutputBytes != null && length > maxOutputBytes - out.length) {
 					throw CompressionError("Deflate output exceeds maximum allowed size");
 				}
-				for (i64 i = 0; i < length; i += 1) {
-					u8 b = out[out.length - dist];
-					out.writeU8(b);
-				}
+				out.copyBack(dist, length);
 			}
 		}
 	}
