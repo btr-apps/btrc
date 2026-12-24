@@ -11,15 +11,6 @@ from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surf
 BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "unbindable", "callable_sig"})
 
 
-def hm_dict(name: str, own: str, raw_t: str, c_t: str, rel: str = "", closes: bool = False,
-            ret: str = "", nl: bool = False, out_ret: bool = False, is_ptr: bool = True,
-            abi_t: str = "", sig: tuple[str, str, str] = ("", "", "")) -> dict:
-    """Compact handle metadata dict shared across records, handle-arrays, COM calls, and callbacks."""
-    return {"name": name, "ownership": own, "raw_type": raw_t, "c_type": c_t, "retain": ret,
-            "release": rel, "closes": closes, "nullable": nl, "out_retain": out_ret,
-            "is_ptr": is_ptr, "abi_type": abi_t, "sig": sig}
-
-
 def _harr_c_type(ha: dict, handles: list[dict]) -> str:
     if ha.get("c-type"):
         return brec.norm_c_abi(ha["c-type"], "handle-array c-type")
@@ -71,12 +62,10 @@ def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_ha
 
 
 def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface,
-                      conv: Convention | None = None) -> dict[str, dict]:
+                      conv: Convention | None = None) -> dict[str, HandleSpec]:
     """Builds handle metadata from classified handles plus declared records, handle-arrays, and sinks."""
     raw_ptr, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
-    meta = {h.name: hm_dict(h.name, h.ownership, h.raw_type, h.c_type, h.release, h.closes,
-                            h.retain, h.nullable, h.out_retain, h.raw_type == raw_ptr, h.abi_type, h.sig)
-            for h in mod.handles.values()}
+    meta = dict(mod.handles)
     can_set = lambda nm: nm not in mod.handles or mod.handles[nm].is_synthetic
     for rec in entry.get("records", ()):
         if rec.get("by-value"):
@@ -84,21 +73,20 @@ def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface,
         ct, rel = brec.norm_c_abi(rec["c-type"], "record type"), rec.get("release", "")
         own = "unique" if rel else ("rec_alloc" if bool(rec.get("alloc", not rel)) else "borrowed")
         if can_set(rec["name"]):
-            meta[rec["name"]] = hm_dict(rec["name"], own, raw_ptr, f"{ct} *", rel, bool(rec.get("closes")),
-                                        sig=("", "", rec["name"]))
+            meta[rec["name"]] = HandleSpec(rec["name"], own, raw_ptr, f"{ct} *", "", rel, bool(rec.get("closes")))
         if rec.get("array") and can_set(an := f"{rec['name']}Array"):
             ahc = brec.norm_c_abi(rec.get("array-handle-c-type", f"{ct} *"), "array-handle-c-type")
-            meta[an] = hm_dict(an, "rec_alloc", raw_ptr, ahc, sig=("", "", an))
+            meta[an] = HandleSpec(an, "rec_alloc", raw_ptr, ahc)
     conv_h = conv.handles if conv is not None else []
     for ha in entry.get("handle-arrays", ()):
         if can_set(ha["name"]):
             ct = _harr_c_type(ha, conv_h)
             hc = brec.norm_c_abi(ha.get("handle-c-type", _harr_ptr_c(ct) if ct else c_vp), "handle-c-type")
-            meta[ha["name"]] = hm_dict(ha["name"], "rec_alloc", raw_ptr, hc, sig=("", "", ha["name"]))
+            meta[ha["name"]] = HandleSpec(ha["name"], "rec_alloc", raw_ptr, hc)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         if can_set(it["name"]):
             hc = brec.norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type")
-            meta[it["name"]] = hm_dict(it["name"], "rec_alloc", raw_ptr, hc, closes=True, sig=("", "", it["name"]))
+            meta[it["name"]] = HandleSpec(it["name"], "rec_alloc", raw_ptr, hc, closes=True)
     return meta
 
 
@@ -113,13 +101,13 @@ def make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUni
     closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
     return HandleSpec(hname, spec["ownership"], raw_t, c_type, spec.get("retain", ""), spec.get("release", ""),
                       closes, spec.get("nullable", "").startswith("t"), spec.get("outRetain", "").startswith("t"),
-                      "cType" in spec, spec.get("abiType", ""), mem, sig,
-                      spec.get("_synthetic", "").startswith("t"), spec.get("send", "").startswith("t"))
+                      "cType" in spec, spec.get("abiType", ""), mem, sig, spec.get("_synthetic", "").startswith("t"),
+                      spec.get("send", "").startswith("t"), raw_t == raw_ptr)
 
 
 def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Convention, mod: ClassifiedModule,
-                   surf: Surface, handle_meta: dict[str, dict], unit: RawUnit,
-                   used_top: set[str], reserved: frozenset[str], sig: tuple[str, str, str]) -> dict:
+                   surf: Surface, handle_meta: dict[str, HandleSpec], unit: RawUnit,
+                   used_top: set[str], reserved: frozenset[str], sig: tuple[str, str, str]) -> HandleSpec:
     check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
     h = make_handle_spec(hname, spec, c_type, unit, surf, sig, mod.used_views)
     if conv.reader == "c" and (unit.objc_paths or unit.c_included_paths):
@@ -127,10 +115,8 @@ def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Conventi
         check_bind(herr is not None, herr or "")
     mod.handles[hname] = h
     used_top.add(hname)
-    hm = hm_dict(h.name, h.ownership, h.raw_type, h.c_type, h.release, h.closes,
-                 h.retain, h.nullable, h.out_retain, h.raw_type == surf.part("module", "rawPtr"), h.abi_type, sig)
-    handle_meta[hname] = hm
-    return hm
+    handle_meta[hname] = h
+    return h
 
 
 def _spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
@@ -191,8 +177,8 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
 
 
 def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule, surf: Surface,
-                            handle_meta: dict[str, dict], unit: RawUnit, used_top: set[str],
-                            reserved: frozenset[str]) -> dict | None:
+                            handle_meta: dict[str, HandleSpec], unit: RawUnit, used_top: set[str],
+                            reserved: frozenset[str]) -> HandleSpec | None:
     """Materializes a convention-declared handle referenced by records, COM, callbacks, or handle-arrays."""
     if hname in handle_meta:
         return handle_meta[hname]
@@ -214,33 +200,8 @@ def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
     return h
 
 
-def has_pattern_handle(conv: Convention, raw: str) -> bool:
-    """True when `raw` matches any non-catchAll convention handle pattern."""
-    return any(not spec.get("catchAll", "").startswith("t") and bool(re.match(spec["pattern"], raw))
-               for spec in conv.handles)
-
-
-def match_conv_handle_c(ct: str, raw: str, c_tag: str, conv: Convention, mod: ClassifiedModule, surf: Surface,
-                        handle_meta: dict[str, dict], unit: RawUnit, used_top: set[str],
-                        reserved: frozenset[str]) -> dict | None:
-    """Matches a C parameter type directly against `conv.handles` patterns with collision checks."""
-    c_tok = conv.first_token("const_tok")
-    for spec in conv.handles:
-        if not (re.match(spec["pattern"], raw) and _spec_ok(spec, raw, c_tag, conv, unit, surf)):
-            continue
-        hname = spec.get("name") or br.pascal_handle(raw, spec.get("strip", ""))
-        sig = _sig_for(spec, hname, raw, c_tag, c_tok)
-        if hname in handle_meta:
-            ex_sig = handle_meta[hname].get("sig", ())
-            check_bind(bool(ex_sig) and ex_sig != sig, f"handle '{hname}' collides for '{raw}'")
-            return handle_meta[hname]
-        c_type = spec.get("cType", br.format_c_abi(raw, c_tag, c_tok))
-        return _register_spec(hname, spec, c_type, conv, mod, surf, handle_meta, unit, used_top, reserved, sig)
-    return None
-
-
 def emit_handle_array(surf: Surface, conv: Convention, ha: dict, mod: ClassifiedModule, unit: RawUnit,
-                      handle_meta: dict[str, dict], used_top: set[str], reserved: frozenset[str],
+                      handle_meta: dict[str, HandleSpec], used_top: set[str], reserved: frozenset[str],
                       float_types: frozenset[str]) -> tuple[list[str], dict]:
     """Emits a safe typed native handle array class (`[[native.bindings.handle-arrays]]`)."""
     cp, raw_void = lambda k: surf.part("cb", k), surf.part("module", "rawVoid")
@@ -250,18 +211,18 @@ def emit_handle_array(surf: Surface, conv: Convention, ha: dict, mod: Classified
     hm = materialize_conv_handle(hname, conv, mod, surf, handle_meta, unit, used_top, reserved)
     check_bind(hm is None, f"handle-array '{name}' references unknown handle '{hname}'")
     used_top.add(name)
-    ct = brec.norm_c_abi(ha.get("c-type", "") or hm["c_type"], "handle-array c-type")
-    check_bind(not ct or ct == raw_void or (not hm["is_ptr"] and "*" in ct),
+    ct = brec.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")
+    check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
-    zero = brep.zero_literal(surf, hm["raw_type"], float_types)
-    if hm["ownership"] == "borrowed" or (hm["ownership"] == "rc" and hm["retain"]):
-        nc = cp("recNullPtr" if hm["is_ptr"] else "recNullScalar")
-        ret = cp("recHandleRetain").format(retain_fn=brep.hlp_name(hm["retain"])) if (
-            hm["ownership"] == "rc" and hm["retain"]) else ""
-        at_body = cp("harrAtRaw").format(raw_type=hm["raw_type"], c_type=ct, null_cond=nc, retain=ret, handle=hname)
+    zero = brep.zero_literal(surf, hm.raw_type, float_types)
+    if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
+        nc = cp("recNullPtr" if hm.is_ptr else "recNullScalar")
+        ret = cp("recHandleRetain").format(retain_fn=brep.hlp_name(hm.retain)) if (
+            hm.ownership == "rc" and hm.retain) else ""
+        at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
     else:
         at_body = cp("harrAtPin")
-    cls = cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm["raw_type"],
+    cls = cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type,
                                  zero=zero, at_body=at_body)
     return [cls], {"name": name, "handle": hname, "c_type": ct,
                    **({"handle_pattern": ha["handle-pattern"]} if ha.get("handle-pattern") else {}),

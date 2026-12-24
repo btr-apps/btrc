@@ -14,7 +14,8 @@ from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_sc
 from .bind_report import check_bind, dispatch_params, takes_context
 from .bind_rules import format_c_abi, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
-from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawFunc, RawUnit, Surface
+from .conventions import (C_ABI_RE, BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawUnit,
+                          Surface)
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
@@ -228,7 +229,7 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit,
 
 def _emit_callback(surf: Surface, conv: Convention, cb: dict, unit: RawUnit,
                    reserved: frozenset[str], scalar_types: frozenset[str], type_ranges: dict[str, tuple[int, int]],
-                   used_top: set[str], valid_views: dict[str, str], handle_meta: dict[str, dict],
+                   used_top: set[str], valid_views: dict[str, str], handle_meta: dict[str, HandleSpec],
                    used_views: set[str], mat_h=None) -> tuple[list[str], dict]:
     cp, wp = lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k)
     raw_void = surf.part("module", "rawVoid")
@@ -278,7 +279,7 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, unit: RawUnit,
 def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, unit: RawUnit,
                      reserved: frozenset[str], scalar_types: frozenset[str],
                      type_ranges: dict[str, tuple[int, int]], used_top: set[str], valid_views: dict[str, str],
-                     handle_meta: dict[str, dict], used_views: set[str], mat_h) -> tuple[list[str], dict]:
+                     handle_meta: dict[str, HandleSpec], used_views: set[str], mat_h) -> tuple[list[str], dict]:
     cp, raw_void, raw_ptr = lambda k: surf.part("cb", k), surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
     name, is_objc = spec["name"], kind == "objc"
     check_bind(name in reserved or name in used_top, f"{kind} '{name}' collides with reserved or existing symbol")

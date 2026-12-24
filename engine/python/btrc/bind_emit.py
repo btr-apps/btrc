@@ -65,14 +65,14 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
     return slots
 
 
-def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -> str:
+def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -> str:
     ap, ptr = surf.part("module", "abiParam"), surf.part("module", "rawPtr")
     raw_params = []
     if fn.kind == "objc_msg":
         o_id, o_sel = conv.first_token("objc_id"), conv.first_token("objc_sel")
         raw_params.append(ap.format(c_type=_check_c_abi(o_id) if o_id else ptr, raw_type=ptr, name="recv_obj"))
         raw_params.append(ap.format(c_type=_check_c_abi(o_sel) if o_sel else ptr, raw_type=ptr, name="cmd_sel"))
-    is_c = fn.kind in ("c_fn", "objc_msg")
+    is_c = fn.kind in ("c_fn", "objc_msg", "com_fn")
     chk_abi = _check_c_abi if is_c else (lambda v: _check_lit(v, "abi"))
     ordered = (_abi_order(fn, unit) if is_c
                else [(p.orig_idx, p, p.c_type, "", False) for p in fn.params])
@@ -90,7 +90,7 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
             tpl = surf.part("module", "abiInoutParam") if is_inout else ap
             raw_params.append(tpl.format(c_type=chk_abi(c_type), raw_type=len_t, name=f"{item}_len"))
     jni_tpl = "jniCtorBridge" if fn.name == "<init>" else ("jniClsBridge" if fn.is_static else "jniInstBridge")
-    bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": jni_tpl, "idl_fn": "wasmBridge"}
+    bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": jni_tpl, "com_fn": "comBridge"}
     sym_s = _check_c_sym(fn.name) if fn.kind == "c_fn" else _check_lit(fn.name, "symbol")
     return surf.part("module", bridges.get(fn.kind, "wasmBridge")).format(
         owner=_check_lit(fn.owner, "owner"), symbol=sym_s, sig=_check_lit(fn.jni_sig, "sig"),
@@ -99,7 +99,7 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     )
 
 
-def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], float_types: frozenset[str],
+def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], float_types: frozenset[str],
                type_ranges: dict[str, tuple[int, int]] | None = None,
                valrec_types: frozenset[str] = frozenset()) -> str:
     wp = lambda k: surf.part("wrapper", k)
@@ -286,7 +286,7 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local)
-        if fn.kind == "jvm_fn" and not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr"):
+        if fn.kind in ("jvm_fn", "com_fn") and not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr"):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
         return fn.ret_type, pl, pe
     if fn.ret_role == "view":
@@ -413,7 +413,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     for fn in mod.functions:
         if fn.safe_name not in emitted_raw:
             emitted_raw.add(fn.safe_name)
-            blocks.append(_emit_extern(surf, conv, fn, unit))
+            blocks.append(emit_extern(surf, conv, fn, unit))
     rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
     used_views = set(mod.used_views) | {rv for h in mod.handles.values() if h.memory in ("readOnly", "readWrite")} | {
         wv for h in mod.handles.values() if h.memory == "readWrite"}
@@ -426,5 +426,5 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
     blocks.extend(_emit_const(surf, mod.reader, c, mod.handles) for c in mod.consts)
     valrec_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("valueRecord"))
-    blocks.extend(_emit_func(surf, fn, mod.handles, float_types, type_ranges, valrec_types) for fn in mod.functions)
+    blocks.extend(emit_func(surf, fn, mod.handles, float_types, type_ranges, valrec_types) for fn in mod.functions)
     return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from . import bind_handles as bhand, bind_rec as brec, bind_report as brep, bind_rules as br
+from . import bind_emit as bemit, bind_handles as bhand, bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_report import check_bind
-from .conventions import BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
 COM_PARAM_KEYS = frozenset({"name", "role", "c-type", "type", "handle", "view", "elem", "nullable"})
 COM_FORBID = frozenset({"target", "target_raw", "raw_res", "err_code", "res_out", "e_prep"})
@@ -12,273 +12,136 @@ COM_RT_FORBID = frozenset({"cstr", "wstr", "out_handle"})
 CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "nullable"})
 
 
-def _opt(surf: Surface, inner: str, is_null: bool) -> str:
-    return surf.part("module", "optType").format(inner=inner) if is_null else inner
+def _com_param(conv: Convention, surf: Surface, p: dict, what: str, ct: str, mat_h, valid_views: dict[str, str],
+               valrec_map: dict[str, str], scalar_types: frozenset[str]) -> dict:
+    """The `BoundParam` fields of a method's parameter with C type `ct`."""
+    mp, c_tok, nl = lambda k: surf.part("module", k), conv.first_token("const_tok"), bool(p.get("nullable"))
+    raw_ptr, raw_void, addr_t = mp("rawPtr"), mp("rawVoid"), mp("addrType")
+    opt = lambda t: mp("optType").format(inner=t) if nl else t
+    role, bt, vn, hn = p.get("role", "value"), p.get("type", ""), p.get("view", ""), p.get("handle", "")
+    stars, bc, mc, _ = brep.c_ptr_info(ct, c_tok)
+    is_valrec = lambda: conv.type_maps.get(brep.c_base_type(ct, c_tok), {}).get("to") == bt
+    if role == "value" and bt in valrec_map:
+        check_bind(nl or stars > 1 or (stars == 1 and not bc) or not is_valrec(),
+                   f"{what} value record type '{ct}' mismatches '{valrec_map[bt]}' or is nullable")
+        return {"role": "scalar", "btrc_type": bt, "raw_type": bt, "c_type": valrec_map[bt],
+                "check": "const_ptr" if stars else ""}
+    if role == "value":
+        bt = bt or conv.type_maps.get(ct, {}).get("to", "")
+        check_bind(stars > 0 or raw_void in (ct, bt) or nl or bt not in scalar_types,
+                   f"{what} invalid scalar '{ct}'/'{bt}'")
+        return {"role": "scalar", "btrc_type": bt, "raw_type": bt}
+    if role in ("handle", "out_handle"):
+        out = role == "out_handle"
+        hm = mat_h(hn)
+        exp_s = 0 if hm is None else (hm.c_type.count("*") or 1 - out) + out if hm.is_ptr else int(out)
+        check_bind(hm is None or (stars != exp_s and (out or not hm.is_ptr or ct != hm.c_type))
+                   or (out and (hm.ownership == "rec_alloc" or (mc if stars == 2 else bc and stars == 1))),
+                   f"{what} invalid {role} '{hn}'/'{ct}'")
+        return {"btrc_type": opt(hn), "raw_type": addr_t.format(elem=hm.raw_type) if out else hm.raw_type,
+                "nullable": nl, "handle": hn, "elem_type": hm.raw_type}
+    if role in ("view", "out_view"):
+        out = role == "out_view"
+        check_bind(vn not in valid_views or stars != 1 + out or mc
+                   or (bc if out else not bc) and valid_views[vn] == ("rw" if out else "ro"),
+                   f"{what} {'invalid' if out else 'incompatible'} {role} '{vn}'/'{ct}'")
+        return {"btrc_type": vn, "raw_type": addr_t.format(elem=raw_ptr) if out else raw_ptr, "handle": vn,
+                "elem_type": raw_ptr}
+    if role in ("buffer", "cstr", "wstr"):
+        el = p.get("elem", mp("rawByte")) if role == "buffer" else mp("rawU16")
+        check_bind(el not in scalar_types or el == raw_void or stars != 1 or (role == "cstr" and not bc),
+                   f"{what} invalid {role} '{el}'/'{ct}'")
+        text = role == "cstr"
+        return {"role": {"buffer": "raw_buffer", "cstr": "text", "wstr": "wide_text"}[role], "nullable": nl,
+                "btrc_type": opt(mp("textType") if text else mp("rangeType").format(elem=el)),
+                "raw_type": raw_ptr if text else addr_t.format(elem=el), "elem_type": el}
+    check_bind(role != "out_scalar", f"{what} unknown role '{role}'")
+    inner = brep.strip_one_ptr(ct)
+    rec = bt in valrec_map
+    check_bind(rec and not is_valrec(), f"{what} out_scalar '{ct}' mismatches '{valrec_map.get(bt)}'")
+    check_bind(stars != 1 or bc or not rec and (bt not in scalar_types or raw_void in (bt, inner)),
+               f"{what} invalid out_scalar '{bt}'/'{ct}'")
+    return {"btrc_type": bt, "raw_type": addr_t.format(elem=bt), "elem_type": bt,
+            "c_type": valrec_map[bt] if rec else inner, "check": "out_valrec" if rec else ""}
 
 
 def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: frozenset[str],
-                  reserved: frozenset[str], handle_meta: dict[str, dict], valid_views: dict[str, str],
+                  reserved: frozenset[str], handle_meta: dict[str, HandleSpec], valid_views: dict[str, str],
                   used_views: set[str], signed_types: frozenset[str], int_types: frozenset[str],
                   float_types: frozenset[str], used_top: set[str],
                   mod: ClassifiedModule, unit: RawUnit) -> tuple[list[str], dict]:
-    """Emits a safe `@externComCall` vtable bridge and wrapper for one `[[native.bindings.com-calls]]`."""
-    cp, wp, mp = (lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k), lambda k: surf.part("module", k))
-    raw_void, raw_ptr, raw_u16, raw_byte = mp("rawVoid"), mp("rawPtr"), mp("rawU16"), mp("rawByte")
-    ap, addr_t, rng_t = mp("abiParam"), mp("addrType"), mp("rangeType")
+    """Emits the bridge and safe function of one `[[native.bindings.com-calls]]`, a method at `slot` of a handle."""
+    mp = lambda k: surf.part("module", k)
+    raw_void, raw_ptr, c_vp = mp("rawVoid"), mp("rawPtr"), surf.part("cb", "cVoidPtr")
     valrec_map = {tm["to"]: tm["foreign"] for tm in conv.type_maps.values() if tm.get("valueRecord")}
-    valrec_types = frozenset(valrec_map)
-    c_tok = conv.first_token("const_tok")
-    names_valrec = lambda ct, bt: conv.type_maps.get(brep.c_base_type(ct, c_tok), {}).get("to") == bt
     mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
-    name, handle, slot = spec["name"], spec["handle"], spec["slot"]
+    name, handle = spec["name"], spec["handle"]
     rt, res_null = bool(spec.get("realtime", False)), bool(spec.get("nullable", False))
-    check_bind(name in reserved or name in used_top, f"com-call '{name}' collides with reserved or existing symbol")
+    check_bind(any(n in reserved or n in used_top for n in (name, f"raw_{name}")),
+               f"com-call '{name}' collides with reserved or existing symbol")
+    used_top.update((name, f"raw_{name}"))
     thm = mat_h(handle)
-    check_bind(thm is None or not thm["is_ptr"],
+    check_bind(thm is None or not thm.is_ptr,
                f"com-call '{name}' references unknown or non-pointer handle '{handle}'")
-    used_top.add(name)
     rh, rv, res_s = spec.get("result-handle", ""), spec.get("result-view", ""), spec.get("result", "")
     check_bind(sum(bool(x) for x in (res_s, rh, rv)) > 1, f"com-call '{name}' specifies conflicting result kinds")
+    given_c, what = spec.get("c-result", ""), f"com-call '{name}' result"
     if rh:
-        hm_r = mat_h(rh)
-        check_bind(rt or hm_r is None or hm_r["ownership"] == "rec_alloc",
-                   f"com-call '{name}' has invalid result-handle '{rh}'")
-        c_res = brec.norm_c_abi(spec.get("c-result", "") or hm_r["c_type"] or cp("cVoidPtr"), "com result")
-        raw_res, ret_role, ret_h, ret_type = hm_r["raw_type"], "handle", rh, _opt(surf, rh, res_null)
+        hm = mat_h(rh)
+        check_bind(rt or hm is None or hm.ownership == "rec_alloc", f"{what} has invalid handle '{rh}'")
+        c_res = brec.norm_c_abi(given_c or hm.c_type or c_vp, what)
+        raw_res, ret_role, ret_type = hm.raw_type, "handle", mp("optType").format(inner=rh) if res_null else rh
     elif rv:
-        check_bind(rv not in valid_views, f"com-call '{name}' references unknown result-view '{rv}'")
+        check_bind(rv not in valid_views, f"{what} has unknown view '{rv}'")
         used_views.add(rv)
-        c_res = brec.norm_c_abi(spec.get("c-result", "") or cp("cVoidPtr"), "com result")
-        r_stars, r_bc, _, _ = brep.c_ptr_info(c_res, conv.first_token("const_tok"))
-        check_bind(r_stars != 1 or (valid_views[rv] == "rw" and r_bc),
-                   f"com-call '{name}' result-view '{rv}' incompatible with '{c_res}'")
-        raw_res, ret_role, ret_h, ret_type = raw_ptr, "view", rv, rv
+        c_res = brec.norm_c_abi(given_c or c_vp, what)
+        stars, bc, _, _ = brep.c_ptr_info(c_res, conv.first_token("const_tok"))
+        check_bind(stars != 1 or (valid_views[rv] == "rw" and bc), f"{what} view '{rv}' incompatible with '{c_res}'")
+        raw_res, ret_role, ret_type = raw_ptr, "view", rv
     elif res_s in valrec_map:
-        c_res = brec.norm_c_abi(spec.get("c-result", "") or valrec_map[res_s], "com result")
-        check_bind("*" in c_res, f"com-call '{name}' pointer C type '{c_res}' invalid for value record")
-        raw_res, ret_role, ret_h, ret_type = res_s, "scalar", "", res_s
+        c_res = brec.norm_c_abi(given_c or valrec_map[res_s], what)
+        check_bind("*" in c_res, f"{what} pointer C type '{c_res}' invalid for value record")
+        raw_res, ret_role, ret_type = res_s, "scalar", res_s
     else:
-        c_res, raw_res = brec.resolve_scalar_result(spec.get("c-result", ""), res_s, conv,
-                                                    scalar_types, raw_void, f"com-call '{name}' result")
-        ret_role, ret_h, ret_type = ("unit" if raw_res == raw_void else "scalar"), "", raw_res
+        c_res, raw_res = brec.resolve_scalar_result(given_c, res_s, conv, scalar_types, raw_void, what)
+        ret_role, ret_type = "unit" if raw_res == raw_void else "scalar", raw_res
     st, status = spec.get("status", ""), {}
     if st and st != "none":
-        check_bind(rt or st not in set(wp("statusKinds").split(",")) or br.check_status_compat(
+        check_bind(rt or st not in set(surf.part("wrapper", "statusKinds").split(",")) or br.check_status_compat(
             st, "c_fn", ret_role, raw_res, raw_ptr, signed_types, int_types),
             f"com-call '{name}' status '{st}' incompatible")
         status = {"check": st, "ok": "0", "fail": "-1",
                   "consumes": "t" if st in ("negative", "nonZero", "winBool") else "f"}
     raw_in = spec.get("params", [])
     check_bind(not isinstance(raw_in, list), f"com-call '{name}' params must be a list of tables")
-    raw_ps = [ap.format(c_type=cp("cVoidPtr"), raw_type=raw_ptr, name="target_raw")]
-    safe_ps, args = [wp("param").format(type=handle, name="target")], ["target_raw"]
-    decls, preps, outs, rep_ps, rt_h_guards, taken = [], [], [], [], [], set(reserved) | COM_FORBID
+    params, taken = [BoundParam("target", "handle", handle, raw_ptr, c_vp, c_vp, "manifest", handle=handle,
+                                orig_idx=0)], set(reserved) | COM_FORBID
     for idx, p in enumerate(raw_in):
         check_bind(not isinstance(p, dict) or bool(set(p) - COM_PARAM_KEYS), f"com-call '{name}' invalid param entry")
-        pn = p.get("name", f"arg{idx}")
+        pn, role = p.get("name", f"arg{idx}"), p.get("role", "value")
         check_bind(not brec.is_id(pn) or pn in taken or any(f"{pn}_{s}" in taken for s in br.SYNTH_SUFFIXES),
                    f"com-call '{name}' invalid or colliding param '{pn}'")
         taken.update((pn, *(f"{pn}_{s}" for s in br.SYNTH_SUFFIXES)))
-        role = p.get("role", "value")
         check_bind("nullable" in p and type(p["nullable"]) is not bool, f"com-call '{name}.{pn}' bad nullable")
-        nl = bool(p.get("nullable", False))
         check_bind(rt and role in COM_RT_FORBID, f"realtime com-call '{name}' forbids role '{role}'")
-        if role == "value":
-            bt = p.get("type", "")
-            ct_in = p.get("c-type", "") or (valrec_map[bt] if bt in valrec_map else "")
-            ct = brec.norm_c_abi(ct_in, f"com-call '{name}.{pn}' type")
-            bt = bt or conv.type_maps.get(ct, {}).get("to", "")
-            if bt in valrec_map:
-                check_bind(nl, f"com-call '{name}.{pn}' value record cannot be nullable")
-                stars, bc, _, _ = brep.c_ptr_info(ct, c_tok)
-                check_bind(stars > 1 or (stars == 1 and not bc) or not names_valrec(ct, bt),
-                           f"com-call '{name}.{pn}' value record type '{ct}' mismatches '{valrec_map[bt]}'")
-                tpl = mp("abiPtrParam") if stars == 1 else ap
-                raw_ps.append(tpl.format(c_type=valrec_map[bt], raw_type=bt, name=pn))
-            else:
-                check_bind("*" in ct or ct == raw_void or nl or bt not in scalar_types or bt == raw_void,
-                           f"com-call '{name}.{pn}' invalid scalar '{ct}'/'{bt}'")
-                raw_ps.append(ap.format(c_type=ct, raw_type=bt, name=pn))
-            safe_ps.append(wp("param").format(type=bt, name=pn))
-            args.append(pn)
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, "type": bt})
-            continue
-        ct = brec.norm_c_abi(p.get("c-type", ""), f"com-call '{name}.{pn}' type")
-        stars, bc, mc, _ = brep.c_ptr_info(ct, c_tok)
-        if role == "handle":
-            hm = mat_h(hn := p.get("handle", ""))
-            exp_s = (hm["c_type"].count("*") or 1) if hm is not None else 1
-            check_bind(hm is None or (hm["is_ptr"] and stars != exp_s and ct != hm["c_type"])
-                       or (not hm["is_ptr"] and stars != 0),
-                       f"com-call '{name}.{pn}' invalid handle '{hn}'/'{ct}'")
-            raw_ps.append(ap.format(c_type=ct, raw_type=hm["raw_type"], name=pn))
-            safe_ps.append(wp("param").format(type=_opt(surf, hn, nl), name=pn))
-            decls.append(wp("handleDecl").format(raw_type=hm["raw_type"], name=pn,
-                                                 zero=brep.zero_literal(surf, hm["raw_type"], float_types)))
-            k = ("optHandleValRt" if nl else "handleValRt") if rt else ("optHandleVal" if nl else "handleVal")
-            preps.append(wp(k).format(name=pn))
-            if rt and not nl and hm["is_ptr"]:
-                rt_h_guards.append(pn)
-            args.append(f"{pn}_raw")
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, "handle": hn, "nullable": nl})
-        elif role == "view":
-            check_bind((vn := p.get("view", "")) not in valid_views or stars != 1
-                       or (valid_views[vn] == "ro" and not bc),
-                       f"com-call '{name}.{pn}' incompatible view '{vn}'/'{ct}'")
-            used_views.add(vn)
-            raw_ps.append(ap.format(c_type=ct, raw_type=raw_ptr, name=pn))
-            safe_ps.append(wp("param").format(type=vn, name=pn))
-            args.append(wp("viewArg").format(name=pn))
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, "view": vn})
-        elif role == "buffer":
-            check_bind((el := p.get("elem", raw_byte)) not in scalar_types or el == raw_void or stars != 1,
-                       f"com-call '{name}.{pn}' invalid buffer elem '{el}'/'{ct}'")
-            raw_ps.append(ap.format(c_type=ct, raw_type=addr_t.format(elem=el), name=pn))
-            safe_ps.append(wp("param").format(type=_opt(surf, rng_t.format(elem=el), nl), name=pn))
-            if nl:
-                decls.append(wp("optBufDecl").format(elem=el, name=pn))
-                preps.append(wp("optBufFill").format(name=pn))
-                args.append(f"{pn}_raw")
-            else:
-                args.append(wp("rangeArg").format(name=pn))
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, "elem": el, "nullable": nl})
-        elif role in ("cstr", "wstr"):
-            is_c = role == "cstr"
-            check_bind(stars != 1 or (is_c and not bc), f"com-call '{name}.{pn}' invalid {role} c-type '{ct}'")
-            raw_ps.append(ap.format(c_type=ct, raw_type=raw_ptr if is_c else addr_t.format(elem=raw_u16), name=pn))
-            safe_ps.append(wp("param").format(type=_opt(surf, mp("textType") if is_c else rng_t.format(elem=raw_u16),
-                                                        nl), name=pn))
-            if nl:
-                decls.append(wp("strDecl" if is_c else "optWideDecl").format(name=pn))
-                preps.append(wp("optStrFill" if is_c else "optWideFill").format(name=pn, op=name))
-                args.append(wp("optStrArg" if is_c else "optWideArg").format(name=pn))
-            else:
-                preps.append(wp("strPrep" if is_c else "wideCheck").format(name=pn, op=name))
-                args.append(wp("strArg" if is_c else "rangeArg").format(name=pn))
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, "nullable": nl})
-        elif role in ("out_handle", "out_view", "out_scalar"):
-            chk_o, tpl_o, abi_ct = "", ap, ct
-            if role == "out_handle":
-                hm = mat_h(hn := p.get("handle", ""))
-                exp_s = ((hm["c_type"].count("*") + 1) if hm["is_ptr"] else 1) if hm is not None else 0
-                check_bind(hm is None or hm["ownership"] == "rec_alloc" or stars != exp_s
-                           or (stars == 2 and mc) or (stars == 1 and bc),
-                           f"com-call '{name}.{pn}' invalid out_handle '{hn}'/'{ct}'")
-                rt_el, bt_o, h_ref, r_x = hm["raw_type"], _opt(surf, hn, nl), hn, {"handle": hn, "nullable": nl}
-            elif role == "out_view":
-                check_bind((vn := p.get("view", "")) not in valid_views or stars != 2 or mc
-                           or (valid_views[vn] == "rw" and bc),
-                           f"com-call '{name}.{pn}' invalid out_view '{vn}'/'{ct}'")
-                used_views.add(vn)
-                rt_el, bt_o, h_ref, r_x = raw_ptr, vn, vn, {"view": vn}
-            else:
-                bt = p.get("type", "")
-                check_bind(stars != 1 or bc, f"com-call '{name}.{pn}' invalid out_scalar c-type '{ct}'")
-                if bt in valrec_map:
-                    check_bind(not names_valrec(ct, bt),
-                               f"com-call '{name}.{pn}' out_scalar '{ct}' mismatches '{valrec_map[bt]}'")
-                    rt_el, bt_o, h_ref, r_x = bt, bt, "", {"type": bt}
-                    chk_o, tpl_o, abi_ct = "out_valrec", mp("abiOutStructParam"), valrec_map[bt]
-                else:
-                    inner_c = brep.strip_one_ptr(ct)
-                    check_bind(bt not in scalar_types or bt == raw_void or not inner_c
-                               or "*" in inner_c or inner_c == raw_void,
-                               f"com-call '{name}.{pn}' invalid out_scalar '{bt}'/'{ct}'")
-                    rt_el, bt_o, h_ref, r_x = bt, bt, "", {"type": bt}
-                    tpl_o, abi_ct = mp("abiInoutParam"), inner_c
-            raw_ps.append(tpl_o.format(c_type=abi_ct, raw_type=addr_t.format(elem=rt_el), name=pn))
-            z_o = (cp("valRecZeroStruct").format(type=rt_el) if chk_o == "out_valrec"
-                   else brep.zero_literal(surf, rt_el, float_types))
-            decls.append(wp("outInit").format(raw_type=rt_el, name=pn, zero=z_o))
-            args.append(wp("outArg").format(name=pn))
-            outs.append(BoundParam(pn, role, bt_o, addr_t.format(elem=rt_el), ct, ct, "manifest",
-                                   nl if role == "out_handle" else False, handle=h_ref, elem_type=rt_el, check=chk_o))
-            rep_ps.append({"name": pn, "role": role, "c_type": ct, **r_x})
-        else:
-            raise BindingError("E0144", f"com-call '{name}.{pn}' unknown role '{role}'")
-    has_prim = ret_role != "unit" and not brep.consumes_result(status, bool(outs))
-    check_bind(((1 if has_prim else 0) + len(outs)) > 1 and (
-        (has_prim and ret_role == "handle" and handle_meta[ret_h]["closes"])
-        or any(o.role == "out_handle" and handle_meta[o.handle]["closes"] for o in outs)),
-        f"multi-value com-call '{name}' contains '@closes' handle")
-    raw_name = f"raw_com_{name}"
-    bridge = cp("comCallBridge").format(slot=slot, c_result=c_res, raw_result=raw_res, raw_name=raw_name,
-                                        raw_params=", ".join(raw_ps))
-    zr = brep.rt_zero_return(surf, ret_role, ret_type, ret_h, outs, float_types, valrec_types) if rt else ""
-    body = ([wp("handleDecl").format(raw_type=raw_ptr, name="target", zero=wp("zeroPtr")),
-             wp("handleValRt").format(name="target"),
-             wp("rtNullGuard").format(name="target", ret_zero=zr)] if rt
-            else [cp("handlePrep").format(raw_type=raw_ptr, name="target").rstrip("\n")])
-    body.extend((*decls, *preps, *(wp("rtNullGuard").format(name=g, ret_zero=zr) for g in rt_h_guards)))
-    body.append(wp("callVoid").format(raw_name=raw_name, args=", ".join(args)) if raw_res == raw_void
-                else wp("callAssign").format(raw_result=raw_res, raw_name=raw_name, args=", ".join(args)))
-    pre_wrapped, pre_closes = set(), []
-    for o in outs:
-        if o.role == "out_handle":
-            hm = handle_meta[o.handle]
-            if hm["is_ptr"] and hm["release"] and not hm["out_retain"]:
-                body.append(brep.wrap_opt_handle(surf, o.handle, True, hm["retain"],
-                                                 f"{o.name}_out", f"{o.name}_wrap", False))
-                pre_wrapped.add(o.name)
-                if hm["closes"]:
-                    pre_closes.append(f"{o.name}_wrap")
-    if status:
-        sb = wp(f"status_{status['check']}").format(fail_val="-1", ok_val="0", op=name)
-        body.append(wp("guardBlock").format(
-            body="\n".join("\t" + ln for ln in sb.splitlines()),
-            closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else sb)
-    r_types, r_exprs, h_pre, g_pre = [], [], [], []
-    has_throw_after = any(o.role == "out_handle" and not o.nullable for o in outs)
-    if has_prim:
-        r_types.append(ret_type)
-        if ret_role == "view":
-            r_exprs.append(wp("wrapHandle").format(type=ret_h, expr="raw_res"))
-        elif ret_role == "handle":
-            hm = handle_meta[ret_h]
-            if res_null or (hm["is_ptr"] and st not in ("nullWin", "nullErrno", "invalidWin")):
-                h_pre.append(brep.wrap_opt_handle(surf, ret_h, hm["is_ptr"], hm["retain"], "raw_res", "res_out", False))
-                if not res_null:
-                    g_pre.append(wp("outHandleGuard").format(out="res_out", op=name))
-                r_exprs.append("res_out")
-            elif has_throw_after:
-                h_pre.append(wp("wrapHandleLocal").format(type=ret_h, out="res_out", expr="raw_res"))
-                r_exprs.append("res_out")
-            else:
-                r_exprs.append(wp("wrapHandle").format(type=ret_h, expr="raw_res"))
-        else:
-            r_exprs.append("raw_res")
-    for o in outs:
-        if o.role == "out_view":
-            r_types.append(o.handle)
-            r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
-        elif o.role == "out_handle":
-            r_types.append(o.btrc_type)
-            hm, ov_n = handle_meta[o.handle], f"{o.name}_wrap"
-            if o.name in pre_wrapped or o.nullable or hm["is_ptr"]:
-                if o.name not in pre_wrapped:
-                    h_pre.append(brep.wrap_opt_handle(surf, o.handle, hm["is_ptr"], hm["retain"],
-                                                      f"{o.name}_out", ov_n, bool(hm["out_retain"] and hm["retain"])))
-                if not o.nullable:
-                    g_pre.append(wp("outHandleGuard").format(out=ov_n, op=name))
-                r_exprs.append(ov_n)
-            else:
-                if hm["out_retain"] and hm["retain"]:
-                    h_pre.append(wp("retainStmt").format(retain_fn=brep.hlp_name(hm["retain"]), expr=f"{o.name}_out"))
-                r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
-        else:
-            r_types.append(o.btrc_type)
-            r_exprs.append(f"{o.name}_out")
-    body.extend((*h_pre, *g_pre))
-    pt = mp("pairType")
-    emit_ret = raw_void if not r_types else (r_types[0] if len(r_types) == 1 else pt.format(elems=", ".join(r_types)))
-    if r_types:
-        body.append(wp("retStmt").format(expr=r_exprs[0] if len(r_exprs) == 1 else pt.format(elems=", ".join(r_exprs))))
-    wrap = cp("comCallWrap").format(attrs=wp("attrRealtime") if rt else "", ret_type=emit_ret, name=name,
-                                    params=", ".join(safe_ps), body="\n".join(body) + "\n")
-    return [bridge, wrap], {"name": name, "handle": handle, "slot": slot, "c_result": c_res, "result": emit_ret,
-                            "status": st, "params": rep_ps, **({"result_handle": rh} if rh else {}),
-                            **({"result_view": rv} if rv else {}), **({"nullable": True} if res_null else {}),
-                            **({"realtime": True} if rt else {})}
+        ct = brec.norm_c_abi(p.get("c-type", "") or (valrec_map.get(p.get("type", ""), "") if role == "value" else ""),
+                             f"com-call '{name}.{pn}' type")
+        got = _com_param(conv, surf, p, f"com-call '{name}.{pn}'", ct, mat_h, valid_views, valrec_map, scalar_types)
+        if role in ("view", "out_view"):
+            used_views.add(p["view"])
+        params.append(BoundParam(**{"name": pn, "role": role, "c_type": ct, "raw_c": ct, "tier": "manifest",
+                                    "orig_idx": idx + 1, **got}))
+    outs = [p for p in params if p.role in ("out_scalar", "out_handle", "out_view")]
+    check_bind(brep.has_multi_closes(ret_role, rh, status, outs, handle_meta),
+               f"multi-value com-call '{name}' contains '@closes' handle")
+    result = brep.compute_emitted_result(ret_role, ret_type, status, outs, surf)
+    fn = BoundFunc(name, "", "com_fn", handle, False, str(spec["slot"]), raw_res, c_res, ret_role, ret_type, res_null,
+                   "owned", rh or rv, "manifest", status, params, safe_name=name, emitted_result=result, realtime=rt)
+    return [bemit.emit_extern(surf, conv, fn, unit),
+            bemit.emit_func(surf, fn, handle_meta, float_types, {}, frozenset(valrec_map))], {
+        "name": name, "handle": handle, "slot": spec["slot"], "c_result": c_res, "result": result, "status": st,
+        "params": [{"name": p.name, "role": p.role, "c_type": p.raw_c, "type": p.btrc_type} for p in params[1:]],
+        **({"realtime": True} if rt else {})}
 
 
 def classify_call(cls, cb: dict, call: dict) -> BoundFunc:

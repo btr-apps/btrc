@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .bind_report import c_ptr_info, check_bind, hlp_name, zero_literal
-from .conventions import C_ABI_RE, BindingError, Convention, RawUnit, Surface
+from .conventions import C_ABI_RE, BindingError, Convention, HandleSpec, RawUnit, Surface
 
 C_FIELD_RE = re.compile(
     r"\A[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*)*\Z")
@@ -82,7 +82,7 @@ def resolve_scalar_result(c_raw: str, b_raw: str, conv: Convention, scalar_types
 def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: bool,
                    scalar_types: frozenset[str], reserved: frozenset[str],
                    forbid_names: frozenset[str] = frozenset(), valid_views: dict[str, str] = (),
-                   handle_meta: dict[str, dict] = (), used_views: set[str] | None = None,
+                   handle_meta: dict[str, HandleSpec] = (), used_views: set[str] | None = None,
                    realtime: bool = False, allow_vh: bool = False, mat_h=None) -> list[dict]:
     """Validates and normalizes parameter tables for callbacks, delegates, and COM sinks."""
     check_bind(not isinstance(raw_ps, list), "parameter list must be an array of tables")
@@ -113,15 +113,15 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             hn, ct = p.get("handle", ""), norm_c_abi(p.get("c-type", ""), "type")
             hm = mat_h(hn) if mat_h is not None else handle_meta.get(hn)
             stars, _, _, _ = c_ptr_info(ct, c_tok)
-            exp_s = (hm["c_type"].count("*") or 1) if hm is not None else 1
-            bad_ptr = hm is not None and ((hm["is_ptr"] and stars != exp_s and ct != hm["c_type"])
-                                          or (not hm["is_ptr"] and stars != 0))
-            lent = hm is not None and (bool(hm["retain"]) if hm["ownership"] == "rc"
-                                       else hm["ownership"] == "borrowed" and not hm["release"])
+            exp_s = (hm.c_type.count("*") or 1) if hm is not None else 1
+            bad_ptr = hm is not None and ((hm.is_ptr and stars != exp_s and ct != hm.c_type)
+                                          or (not hm.is_ptr and stars != 0))
+            lent = hm is not None and (bool(hm.retain) if hm.ownership == "rc"
+                                       else hm.ownership == "borrowed" and not hm.release)
             check_bind(realtime or not lent or bad_ptr,
                        f"callback param '{pname}' needs a non-realtime borrowed or reference-counted handle")
-            out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm["raw_type"],
-                        "is_ptr": hm["is_ptr"], "retain": hm["retain"] if hm["ownership"] == "rc" else ""})
+            out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm.raw_type,
+                        "is_ptr": hm.is_ptr, "retain": hm.retain if hm.ownership == "rc" else ""})
         elif role == "value":
             ct = norm_c_abi(p.get("c-type", ""), "type")
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")
@@ -157,7 +157,7 @@ def _len_parts(cp, ct: str, lf: str, lct: str, setter: str, conv: Convention,
 
 def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                 emitted_hlp: dict[tuple[str, str], str], unit: RawUnit, scalar_types: frozenset[str],
-                reserved: frozenset[str], handle_meta: dict[str, dict] = (),
+                reserved: frozenset[str], handle_meta: dict[str, HandleSpec] = (),
                 valid_views: dict[str, str] = (), used_views: set[str] | None = None,
                 float_types: frozenset[str] = frozenset(),
                 type_ranges: dict[str, tuple[int, int]] | None = None,
@@ -286,18 +286,18 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             hn = f.get("handle", "")
             hm = mat_h(hn) if mat_h is not None else handle_meta.get(hn)
             check_bind(hm is None, f"record '{owner}' references unknown handle '{hn}'")
-            fct = norm_c_abi(f.get("c-type", "") or hm["c_type"], "field type")
-            own, z_e = hm["ownership"], zero_literal(surf, hm["raw_type"], float_types)
-            nc = cp("recNullPtr" if hm["is_ptr"] else "recNullScalar")
+            fct = norm_c_abi(f.get("c-type", "") or hm.c_type, "field type")
+            own, z_e = hm.ownership, zero_literal(surf, hm.raw_type, float_types)
+            nc = cp("recNullPtr" if hm.is_ptr else "recNullScalar")
             if take:
-                check_bind(own != "unique" or not hm["is_ptr"],
+                check_bind(own != "unique" or not hm.is_ptr,
                            f"record '{owner}' take = true requires unique pointer handle")
                 tn = _chk_m(f"take{_pascal(btrc)}", reserved, used_m, owner)
-                zc = z_e if hm["is_ptr"] else cp("castExpr").format(type=hm["raw_type"], expr=z_e)
-                methods.append(cp("recTakeHandle").format(handle=hn, taker=tn, raw_type=hm["raw_type"], c_type=ct,
+                zc = z_e if hm.is_ptr else cp("castExpr").format(type=hm.raw_type, expr=z_e)
+                methods.append(cp("recTakeHandle").format(handle=hn, taker=tn, raw_type=hm.raw_type, c_type=ct,
                                                           field=fname, field_c=fct, null_cond=nc, zero=zc))
             else:
-                check_bind((own == "unique" and not wo) or (own == "rc" and not wo and not hm["retain"]),
+                check_bind((own == "unique" and not wo) or (own == "rc" and not wo and not hm.retain),
                            f"record '{owner}' sound ownership check failed for '{hn}'")
                 pid = _pin_id(fname, used_pins, name) if (own == "rec_alloc" or not ro) else ""
                 if pid:
@@ -307,13 +307,13 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                     if own == "rec_alloc":
                         methods.append(cp("recGetPin").format(type=hn, btrc=btrc, field=pid))
                     else:
-                        rs = cp("recHandleRetain").format(retain_fn=hlp_name(hm["retain"])) if (
-                            own == "rc" and hm["retain"]) else ""
-                        methods.append(cp("recGetHandle").format(handle=hn, btrc=btrc, raw_type=hm["raw_type"],
+                        rs = cp("recHandleRetain").format(retain_fn=hlp_name(hm.retain)) if (
+                            own == "rc" and hm.retain) else ""
+                        methods.append(cp("recGetHandle").format(handle=hn, btrc=btrc, raw_type=hm.raw_type,
                                                                  c_type=ct, field=fname, null_cond=nc, retain=rs))
                 if not ro:
                     sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                    methods.append(cp("recSetHandle").format(setter=sn, handle=hn, raw_type=hm["raw_type"], zero=z_e,
+                    methods.append(cp("recSetHandle").format(setter=sn, handle=hn, raw_type=hm.raw_type, zero=z_e,
                                                              pin_id=pid, c_type=ct, field=fname, field_c=fct))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "handle": hn, "c_type": fct,
                                "read_only": ro, "write_only": wo, "take": take})

@@ -32,6 +32,7 @@ class HandleSpec:
     sig: tuple[str, str, str] = ("", "", "")
     is_synthetic: bool = False
     send: bool = False
+    is_ptr: bool = True
 
 
 @dataclass
@@ -62,7 +63,7 @@ class BoundFunc:
     kind: str
     owner: str
     is_static: bool
-    jni_sig: str
+    jni_sig: str  # or a COM method's slot
     raw_result: str
     c_result: str
     ret_role: str
