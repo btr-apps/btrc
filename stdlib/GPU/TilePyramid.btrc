@@ -94,40 +94,31 @@ public struct TileKey implements IHashable {
 
 /// A tile that is in a slot, in the finest stage that has arrived.
 public struct TileEntry {
-	i64 slotIdx;
-	i64 vpGen;
-	i64 bytesLen;
-	MemoryRange<u8> pixelBuf;
-	TileKey tileKey;
-	u32 slotGen;
-	TileLodState tileLod;
+	public TileKey key;
+	public TileLodState lod;
+	/// The layer of the `TileStore` that has the tile's pixels in mip level `mipLevel`. Without a store, the number of the
+	/// slot, which no other tile of the cache has.
+	public i64 slotIndex;
+	/// Counts how often the slot got another tile.
+	public u32 slotGeneration;
+	/// The number of the view in which the tile was looked up.
+	public i64 viewportGeneration;
+	public i64 byteSize;
+	/// The tile's pixels, or an empty range if a `TileStore` has them on the GPU.
+	public MemoryRange<u8> pixels;
 
 	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, i64 byteSize, MemoryRange<u8> pixels) {
-		self.tileKey = key;
-		self.tileLod = lod;
-		self.slotIdx = slotIndex;
-		self.slotGen = slotGeneration;
-		self.vpGen = viewportGeneration;
-		self.bytesLen = byteSize;
-		self.pixelBuf = pixels;
+		self.key = key;
+		self.lod = lod;
+		self.slotIndex = slotIndex;
+		self.slotGeneration = slotGeneration;
+		self.viewportGeneration = viewportGeneration;
+		self.byteSize = byteSize;
+		self.pixels = pixels;
 	}
 
-	@inline @realtime public TileKey key { get => self.tileKey; }
-	@inline @realtime public TileLodState lod { get => self.tileLod; }
-	@inline @realtime @range(min = 0) public i64 slotIndex { get {
-		i64 v = self.slotIdx;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime public u32 slotGeneration { get => self.slotGen; }
-	@inline @realtime public i64 viewportGeneration { get => self.vpGen; }
-	@inline @realtime @range(min = 0) public i64 byteSize { get {
-		i64 v = self.bytesLen;
-		return v >= 0 ? v : 0;
-	} }
-	/// The tile's pixels, or an empty range if a `TileStore` has them on the GPU.
-	@inline @realtime public MemoryRange<u8> pixels { get => self.pixelBuf; }
-	/// The mip level of layer `slotIndex` in the `TileStore` that holds the finest pixels of this tile.
-	@inline @realtime public i32 mipLevel { get => tileMipLevel(self.tileLod); }
+	/// The mip level of the `TileStore` that has this stage.
+	@inline @realtime public i32 mipLevel { get => tileMipLevel(self.lod); }
 }
 
 /// A part of a picture to draw: a tile, or the piece of a coarser one that is shown until the tile is there.
@@ -276,7 +267,8 @@ public class TilePyramidCache {
 		}
 		self.slots.touch(place);
 		TileSlot slot = self.slots.slots[place];
-		return TileEntry(key, self.slots.stageAt(place), place % self.slots.perStage, u32(slot.generation & 0xFFFFFFFF), self.slots.view, slot.bytes, self.slots.pixels[place]);
+		i64 number = self.store == null ? place : place % self.slots.perStage;
+		return TileEntry(key, self.slots.stageAt(place), number, u32(slot.generation & 0xFFFFFFFF), self.slots.view, slot.bytes, self.slots.pixels[place]);
 	}
 
 	/// The same as `tile`: `cache[key]`.
