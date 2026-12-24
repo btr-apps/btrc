@@ -230,15 +230,25 @@ public class GpuBuffer {
 	@inline @realtime public string label { get => self.nameLabel; }
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	/// Copies `src` bytes asynchronously into shared GPU memory at `dstOffset`; callers must fence-synchronize buffers still read by in-flight submissions.
-	public void writeBytes(i64 dstOffset, MemoryRange<u8> src) {
+	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, into this buffer at `dstOffset`. It doesn't wait
+	/// for the GPU, so the caller makes sure that no submission in flight uses those bytes.
+	public void writeBytes(i64 dstOffset, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
 		if (self.isClosed) {
 			throw StateError("cannot write to closed GpuBuffer");
 		}
-		if (dstOffset < 0 || dstOffset > self.byteLen || src.length > self.byteLen - dstOffset) {
+		if (srcOffset < 0 || srcOffset > src.length) {
+			throw IndexError(srcOffset, src.length);
+		}
+		i64 len = byteCount || (src.length - srcOffset);
+		if (len < 0 || len > src.length - srcOffset) {
+			throw IndexError(srcOffset, src.length);
+		}
+		if (dstOffset < 0 || dstOffset > self.byteLen || len > self.byteLen - dstOffset) {
 			throw IndexError(dstOffset, self.byteLen);
 		}
-		self.ownerBackend.writeBufferBytes(self.resId, dstOffset, src);
+		if (len > 0) {
+			self.ownerBackend.writeBufferBytes(self.resId, dstOffset, src, srcOffset, len);
+		}
 	}
 
 	public void readInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {

@@ -242,29 +242,26 @@ public class D3d12GpuBackend implements IGpuBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.ensureOpen();
 		D3d12BufferEntry? be = self.buffers[bufferId];
 		if (be == null) {
 			throw StateError("D3D12 writeBufferBytes references unknown or closed buffer");
 		}
-		if (dstOffset < 0 || dstOffset > be.byteLength || src.length > be.byteLength - dstOffset) {
+		if (dstOffset < 0 || dstOffset > be.byteLength || byteCount > be.byteLength - dstOffset) {
 			throw IndexError(dstOffset, be.byteLength);
-		}
-		if (src.isEmpty) {
-			return;
 		}
 		ForeignWriteView? mv = be.mapped;
 		if (mv != null) {
-			mv.writeBytesAt(dstOffset, src);
+			mv.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 			return;
 		}
 		// `DEFAULT`-heap UAV storage buffer: stage through a transient `UPLOAD` buffer and copy on GPU.
-		i64 stageId = self.createBuffer(src.length, src.length, GPU_BUFFER_USAGE_COPY_SRC | GPU_BUFFER_USAGE_MAP_WRITE, "d3d12-uav-upload");
+		i64 stageId = self.createBuffer(byteCount, byteCount, GPU_BUFFER_USAGE_COPY_SRC | GPU_BUFFER_USAGE_MAP_WRITE, "d3d12-uav-upload");
 		try {
-			self.writeBufferBytes(stageId, 0, src);
+			self.writeBufferBytes(stageId, 0, src, srcOffset, byteCount);
 			GpuCommandEncoder enc = GpuCommandEncoder("d3d12-uav-upload");
-			enc.copyBufferToBuffer(stageId, 0, bufferId, dstOffset, src.length);
+			enc.copyBufferToBuffer(stageId, 0, bufferId, dstOffset, byteCount);
 			self.submitCommandBuffer(enc.finish(), 16, 8, 0);
 			self.waitUntilIdle();
 		} finally {

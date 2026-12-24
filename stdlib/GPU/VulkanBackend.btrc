@@ -93,15 +93,13 @@ public class VulkanGpuBackend implements IGpuBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.ensureOpen();
 		VkBufferEntry buf = self.table.buffer(bufferId, "writeBufferBytes");
-		if (dstOffset < 0 || dstOffset > buf.byteLength || src.length > buf.byteLength - dstOffset) {
+		if (dstOffset < 0 || dstOffset > buf.byteLength || byteCount > buf.byteLength - dstOffset) {
 			throw IndexError(dstOffset, buf.byteLength);
 		}
-		if (!src.isEmpty) {
-			buf.mapped.writeBytesAt(dstOffset, src);
-		}
+		buf.mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
 	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -185,7 +183,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 			out.fill(0);
 			// Row padding is not part of the copy, so it reads as zero.
-			self.writeBufferBytes(staging, 0, out);
+			self.writeBufferBytes(staging, 0, out, 0, out.length);
 			GpuCommandEncoder enc = GpuCommandEncoder("vk-readback");
 			enc.copyTextureToBufferLayer(textureId, mipLevel, layer, 0, 0, textureMipExtent(tex.width, mipLevel), textureMipExtent(tex.height, mipLevel), staging, 0, mip.rowPitch);
 			self.submitInternal(enc.finish());

@@ -243,18 +243,16 @@ public class CudaGpuBackend implements IGpuBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.ensureOpen();
 		CudaBufferEntry? be = self.buffers[bufferId];
 		if (be == null) {
 			throw StateError("CUDA writeBufferBytes references unknown or closed buffer");
 		}
-		if (dstOffset < 0 || dstOffset > be.byteLength || src.length > be.byteLength - dstOffset) {
+		if (dstOffset < 0 || dstOffset > be.byteLength || byteCount > be.byteLength - dstOffset) {
 			throw IndexError(dstOffset, be.byteLength);
 		}
-		if (!src.isEmpty) {
-			cuMemcpyHtoD_v2(be.devicePtr + u64(dstOffset), src);
-		}
+		cuMemcpyHtoD_v2(be.devicePtr + u64(dstOffset), src.subrange(srcOffset, byteCount));
 	}
 
 	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {

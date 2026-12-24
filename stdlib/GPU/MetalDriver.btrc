@@ -194,15 +194,6 @@ public class MetalDriver implements IGpuBackend {
 		}
 	}
 
-	private void writeMtlBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src) {
-		writeMetalBufferBytes(dstBuf, bufByteLength, dstOffset, src);
-	}
-
-	private void readMtlBufferBytes(MtlObject srcBuf, i64 bufByteLength, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-		self.queueTracker.waitIdle();
-		readMetalBufferBytes(srcBuf, bufByteLength, srcOffset, dst, dstOffset, byteCount);
-	}
-
 	/// Compiles Metal Shading Language source into a cached `MTLLibrary` and registers it on this backend.
 	public void loadLibrary(string mslSource) {
 		MtlObject dev = self.requireDevice("compile Metal library");
@@ -272,7 +263,7 @@ public class MetalDriver implements IGpuBackend {
 		MetalCommandBatch batch = self.reusableBatch || MetalCommandBatch(queue);
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			batch.resetForBatch();
+			batch.resetForBatch(self.queueTracker);
 			try {
 				MtlObject enc = batch.computeEncoder();
 				MTLComputeCommandEncoder_setComputePipelineState(enc, entry.pso);
@@ -280,6 +271,7 @@ public class MetalDriver implements IGpuBackend {
 					i64 rid = bufferIds[slot];
 					MetalBufferEntry? buf = self.buffers[rid];
 					if (buf != null) {
+						batch.use(buf);
 						MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buf.buffer, 0, u64(slot));
 					} else if (allowMixedBuffers) {
 						MetalTextureEntry? tex = self.textures[rid];
@@ -358,7 +350,7 @@ public class MetalDriver implements IGpuBackend {
 		}
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		if (self.closedFlag) {
 			throw StateError("cannot write to closed GpuBuffer");
 		}
@@ -366,10 +358,10 @@ public class MetalDriver implements IGpuBackend {
 		if (entry == null) {
 			throw StateError("GpuBuffer is closed or has no backing memory");
 		}
-		if (dstOffset < 0 || dstOffset > entry.byteLength || src.length > entry.byteLength - dstOffset) {
+		if (dstOffset < 0 || dstOffset > entry.byteLength || byteCount > entry.byteLength - dstOffset) {
 			throw IndexError(dstOffset, entry.byteLength);
 		}
-		self.writeMtlBufferBytes(entry.buffer, entry.byteLength, dstOffset, src);
+		writeMetalBufferBytes(entry.buffer, entry.byteLength, dstOffset, src, srcOffset, byteCount);
 	}
 
 	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -392,7 +384,8 @@ public class MetalDriver implements IGpuBackend {
 		if (srcOffset < 0 || srcOffset > entry.byteLength || byteCount > entry.byteLength - srcOffset) {
 			throw IndexError(srcOffset, entry.byteLength);
 		}
-		self.readMtlBufferBytes(entry.buffer, entry.byteLength, srcOffset, dst, dstOffset, byteCount);
+		self.queueTracker.waitForCommit(entry.lastCommit);
+		readMetalBufferBytes(entry.buffer, entry.byteLength, srcOffset, dst, dstOffset, byteCount);
 	}
 
 	@noThrow public void destroyBuffer(i64 bufferId) {
@@ -729,7 +722,7 @@ public class MetalDriver implements IGpuBackend {
 		MetalCommandBatch batch = self.reusableBatch || MetalCommandBatch(queue);
 		PoolRef? pool = self.poolHelper.pushPool();
 		try {
-			batch.resetForBatch();
+			batch.resetForBatch(self.queueTracker);
 			try {
 				var (extraCmds, barriers) = encodeMetalCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, batch, dev, queue, self.queueTracker, bridge, self.renderState, self.bindSlots, self.buffers, self.textures, self.samplers, self.renderPipelines, self.computePipelines);
 				self.cmdBuffersCount += extraCmds;

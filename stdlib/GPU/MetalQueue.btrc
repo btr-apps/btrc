@@ -35,6 +35,8 @@ class MetalBufferEntry {
 	MtlObject buffer;
 	i64 byteLength;
 	GpuResourceState state;
+	// Number of the last committed command buffer that uses this one.
+	i64 lastCommit = 0;
 
 	MetalBufferEntry(MtlObject buffer, i64 byteLength, GpuResourceState state = GpuResourceState.Undefined) {
 		self.buffer = buffer;
@@ -267,7 +269,12 @@ class MetalQueueTracker {
 
 	/// Blocks until all in-flight GPU command buffers complete.
 	void waitIdle() {
-		while (self.count > 0) {
+		self.waitForCommit(self.committedTotal);
+	}
+
+	/// Blocks until the command buffer that was committed as number `number` has completed.
+	void waitForCommit(i64 number) {
+		while (self.count > 0 && self.committedTotal - self.count < number) {
 			MtlObject? cb = self.cmdBufs[self.head];
 			if (cb != null) {
 				u64 st = MTLCommandBuffer_status(cb);
@@ -312,6 +319,8 @@ class MetalQueueTracker {
 /// supporting asynchronous submission via `MetalQueueTracker` and deterministic `endEncoding` on unwind.
 class MetalCommandBatch {
 	MtlObject queue;
+	// Number that the command buffer being encoded will be committed as.
+	i64 commitNumber = 0;
 	MtlObject? cmdBuf = null;
 	MtlObject? renderEnc = null;
 	MtlObject? computeEnc = null;
@@ -417,6 +426,11 @@ class MetalCommandBatch {
 		return enc;
 	}
 
+	/// Notes that the command buffer being encoded uses `buf`, so a read of it waits for no later one.
+	@inline @realtime void use(MetalBufferEntry buf) {
+		buf.lastCommit = self.commitNumber;
+	}
+
 	@inline @realtime void recordPendingDraw() {
 		self.pendingDraws += 1;
 	}
@@ -430,8 +444,10 @@ class MetalCommandBatch {
 		self.committedCopies += 1;
 	}
 
-	@noThrow void resetForBatch() {
+	/// Starts a batch that `tracker` will commit next.
+	@noThrow void resetForBatch(MetalQueueTracker tracker) {
 		self.abort();
+		self.commitNumber = tracker.committedTotal + 1;
 		self.committedCount = 0;
 		self.committedDraws = 0;
 		self.committedDispatches = 0;

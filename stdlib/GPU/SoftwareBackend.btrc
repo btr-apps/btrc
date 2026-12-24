@@ -333,7 +333,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		if (self.closedFlag) {
 			throw StateError("cannot write to closed GpuBuffer");
 		}
@@ -342,10 +342,10 @@ public class SoftwareGpuBackend implements IGpuBackend {
 			throw StateError("GpuBuffer is closed or has no backing memory");
 		}
 		MemoryRange<u8> buf = entry.bytes;
-		if (dstOffset < 0 || dstOffset > buf.length || src.length > buf.length - dstOffset) {
+		if (dstOffset < 0 || dstOffset > buf.length || byteCount > buf.length - dstOffset) {
 			throw IndexError(dstOffset, buf.length);
 		}
-		buf.copyRange(dstOffset, src, 0, src.length);
+		buf.copyRange(dstOffset, src, srcOffset, byteCount);
 	}
 
 	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {

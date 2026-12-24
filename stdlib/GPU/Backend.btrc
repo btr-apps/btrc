@@ -76,8 +76,9 @@ public interface IGpuBackend {
 	/// Allocates a linear GPU buffer of `byteLength` (backing `alignedByteLength`) and returns its positive ID.
 	i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
 
-	/// Copies `src` bytes asynchronously into shared buffer memory at `dstOffset`; callers must fence-synchronize buffers still read by in-flight submissions.
-	void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src);
+	/// Copies `src[srcOffset .. srcOffset + byteCount)` into buffer `bufferId` at `dstOffset` without waiting: the
+	/// caller makes sure that the GPU isn't using those bytes.
+	void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
 
 	/// Copies `byteCount` bytes from buffer `bufferId` starting at `srcOffset` into `dst[dstOffset .. dstOffset + byteCount)`.
 	void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);

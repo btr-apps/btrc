@@ -86,6 +86,7 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 			if (bid != 0) {
 				MetalBufferEntry? buf = buffers[bid];
 				if (buf != null) {
+					batch.use(buf);
 					MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buf.buffer, u64(slots.bufOffsets[slot]), u64(slot));
 					batch.everBoundBufMask |= bit;
 				}
@@ -192,6 +193,7 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 					MetalBufferEntry? buf = buffers[rid];
 					if (buf != null) {
 						if (rState.isActive) {
+							batch.use(buf);
 							rState.bindBuffer(gi, buf, 0);
 						} else if (gi >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
 							overflowBufSlot = true;
@@ -239,6 +241,7 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 						throw IndexError(off, buf.byteLength);
 					}
 					if (rState.isActive) {
+						batch.use(buf);
 						rState.bindBuffer(sl, buf, off);
 					} else if (sl >= i32(MTL_ENC_MAX_BUFFER_SLOTS)) {
 						overflowBufSlot = true;
@@ -303,6 +306,7 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 					if (off < 0 || off >= vb.byteLength) {
 						throw IndexError(off, vb.byteLength);
 					}
+					batch.use(vb);
 					rState.setVertexBuffer(sl, vb, off);
 				case GpuCommand.SetIndexBuffer(bid, off, i32Flag):
 					MetalBufferEntry? ib = buffers[bid];
@@ -312,6 +316,7 @@ void execMetalComputeDispatch(MetalInvocationBridge bridge, MetalBindSlots slots
 					if (off < 0 || off >= ib.byteLength) {
 						throw IndexError(off, ib.byteLength);
 					}
+					batch.use(ib);
 					rState.setIndexBuffer(ib, off, i32Flag);
 				case GpuCommand.SetViewport(vx, vy, vw, vh, mn, mx):
 					rState.setViewport(bridge, vx, vy, vw, vh, mn, mx);

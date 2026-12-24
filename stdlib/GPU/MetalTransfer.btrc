@@ -24,15 +24,12 @@ void readMetalBufferBytes(MtlObject srcBuf, i64 bufByteLength, i64 srcOffset, Me
 	MTLBuffer_contents(srcBuf).asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
 }
 
-/// Writes `src` bytes directly into shared `MTLBuffer` at `dstOffset` (0 allocs, 0 temp buffers, 0 GPU blits).
-void writeMetalBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src) {
-	if (src.isEmpty) {
-		return;
-	}
-	if (dstOffset < 0 || dstOffset > bufByteLength || src.length > bufByteLength - dstOffset) {
+/// Writes `byteCount` bytes of `src` directly into shared `MTLBuffer` at `dstOffset` (0 allocs, 0 temp buffers, 0 GPU blits).
+void writeMetalBufferBytes(MtlObject dstBuf, i64 bufByteLength, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	if (dstOffset < 0 || dstOffset > bufByteLength || byteCount > bufByteLength - dstOffset) {
 		throw IndexError(dstOffset, bufByteLength);
 	}
-	MTLBuffer_contents(dstBuf).writeBytesAt(dstOffset, src);
+	MTLBuffer_contents(dstBuf).asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 }
 
 /// Executes buffer-to-buffer copy on GPU blit (aligned distinct buffers) or synchronized direct CPU copy.
@@ -54,6 +51,8 @@ void execMetalCopyBufToBuf(MetalQueueTracker tracker, Map<i64, MetalBufferEntry>
 	bool aligned = (srcOff & MTL_BLIT_ALIGN_MASK) == 0 && (dstOff & MTL_BLIT_ALIGN_MASK) == 0 && (count & MTL_BLIT_ALIGN_MASK) == 0;
 	if (srcId != dstId && aligned) {
 		MtlObject blit = batch.blitEncoder();
+		batch.use(src);
+		batch.use(dst);
 		MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(blit, src.buffer, u64(srcOff), dst.buffer, u64(dstOff), u64(count));
 		batch.recordPendingCopy();
 		return;
@@ -62,7 +61,7 @@ void execMetalCopyBufToBuf(MetalQueueTracker tracker, Map<i64, MetalBufferEntry>
 	batch.flushSync("MTLCommandBuffer.syncForCpuCopy");
 	MemoryRange<u8> tmp = MemoryRange.allocate<u8>(count);
 	readMetalBufferBytes(src.buffer, src.byteLength, srcOff, tmp, 0, count);
-	writeMetalBufferBytes(dst.buffer, dst.byteLength, dstOff, tmp);
+	writeMetalBufferBytes(dst.buffer, dst.byteLength, dstOff, tmp, 0, count);
 	batch.recordCompletedCopy();
 }
 
@@ -117,6 +116,7 @@ i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObjec
 	bool directAligned = is1d ? ((bufOff & alignMask) == 0) : ((bufOff & alignMask) == 0 && (bufRowPitch & alignMask) == 0);
 	i64 mtlRowPitch = is1d ? 0 : bufRowPitch;
 	if (directAligned) {
+		batch.use(buf);
 		if (bufToTex) {
 			bridge.encodeBlitBufferToTexture(batch.blitEncoder(), buf.buffer, bufOff, mtlRowPitch, 0, width, height, mtlTex, slice, mipLevel, texX, texY, originZ, MTL_BLIT_OPTION_NONE);
 		} else {
@@ -148,7 +148,7 @@ i64 execMetalCopyTexRegion(MetalInvocationBridge bridge, MtlObject dev, MtlObjec
 	MemoryRange<u8> staged = MemoryRange.allocate<u8>(stageBytes);
 	MTLBuffer_contents(stageBuf).copyBytesAt(0, staged);
 	for (i32 row = 0; row < height; row += 1) {
-		writeMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged.slice(i64(row) * stagePitch, copyRowBytes));
+		writeMetalBufferBytes(buf.buffer, buf.byteLength, bufOff + i64(row) * bufRowPitch, staged, i64(row) * stagePitch, copyRowBytes);
 	}
 	batch.recordCompletedCopy();
 	return 1;

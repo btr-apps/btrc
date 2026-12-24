@@ -317,8 +317,8 @@ MemoryRange<u8> filled(i64 length, u8 first) {
 }
 
 void buffers(GpuDevice dev) {
-\tUploadRing up = UploadRing(4096, 1024, 2, 8, dev);
-\tReadbackRing back = ReadbackRing(2, 64, dev);
+\tUploadRing up = UploadRing.forDevice(dev, 4096, 1024, 2, 8);
+\tReadbackRing back = ReadbackRing.forDevice(dev, 2, 64);
 \tMemoryRange<u8> got = MemoryRange.allocate<u8>(64);
 \tGpuBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("buffers");
@@ -341,7 +341,7 @@ void buffers(GpuDevice dev) {
 void tiles(GpuDevice dev) {
 \tWorkScheduler sched = WorkScheduler(1, 4); try {
 \tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, 2560, 2); try {
-\tTilePyramidCache cache = TilePyramidCache(4, 65536, 65536, sched, 0, store); try {
+\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
@@ -425,15 +425,11 @@ class GpuXplatTests(unittest.TestCase):
     def test_a_frame_that_the_gpu_finishes_late_is_late(self):
         self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])
 
-    # Today the upload ring and the tile cache are CPU memory, and a readback request reads at once.
-    @unittest.expectedFailure
     def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
         target = None if native else "web"
         self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC, target), GPU_MEMORY_LINES * (2 if native else 1))
 
-    # Today a read of any Metal buffer waits for everything that was submitted.
-    @unittest.expectedFailure
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_reading_a_finished_buffer_does_not_wait_for_later_work(self):
         self.assertEqual(run_gpu_app("MetalReadApp", METAL_READ_SRC), ["64 bytes, still running: true", "still running: false"])
