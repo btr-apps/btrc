@@ -1,11 +1,10 @@
 //! HostLookup: one question to the system's resolver, which a caller can stop waiting for.
 
 import Library.Core.Bytes.CodecOps;
-import Library.Net.IpAddr;
 import Library.Net.HostResolver;
+import Library.Net.IpAddr;
 import Library.Net.Socket;
 import Library.System.Clock;
-import Library.System.Error;
 
 const i64 HOST_IPV4_OFFSET = 4;
 const i64 HOST_IPV6_OFFSET = 8;
@@ -85,7 +84,7 @@ HostAddresses lookUpHost(string host, i64? deadlineNs) {
 	while (!lookup.isDone) {
 		i64 left = deadlineNs - Clock.monotonicNanos();
 		if (left <= 0) {
-			throw SystemError(SystemErrorKind.TimedOut, 0, "getaddrinfo", host, "looking up the name timed out");
+			throw PlatformError("getaddrinfo", path = host, kind = ErrorKind.TimedOut, detail = "looking up the name timed out");
 		}
 		Clock.sleepNanos(Math.min(pause, left));
 		pause = Math.min(pause * 2, LONGEST_PAUSE_NANOS);

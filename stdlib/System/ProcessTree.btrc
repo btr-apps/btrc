@@ -4,7 +4,6 @@ import Library.Core.Time.Duration;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.ProcessFacts;
 import Library.System.ProcessTable;
 import Library.System.RawPosix;

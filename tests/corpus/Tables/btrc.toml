@@ -1,8 +1,0 @@
-[package]
-name = "Tables"
-stdlib = ["Library.Core"]
-
-[[generate]]
-module = "Tables.Colors"
-schema = ["tables/colors.btrd"]
-template = "tables/emit.btrd"

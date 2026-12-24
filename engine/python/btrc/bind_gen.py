@@ -25,7 +25,7 @@ from .conventions import ENTRY_KEYS, BindingError
 from .scheduler import Job
 from .store import digest, key
 
-LISTS = ("generate", "native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
+LISTS = ("native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
 TABLES = ("package", "dependencies")  # those that it has once
 ONE_PER_ENTRY = {"module", "os", "conventions", "conventions-file", "on"}
 
