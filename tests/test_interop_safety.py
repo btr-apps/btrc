@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,13 @@ BOX = (
     "static inline Box *box_open(int32_t value) {\n"
     "    Box *box = malloc(sizeof *box);\n    if (box) box->value = value;\n    return box;\n}\n"
     'static inline void box_close(Box *box) { printf("close %d\\n", (int)box->value); fflush(stdout); }\n')
+
+
+ONE = "static inline int one(void) { return 1; }\n"
+IN_ORDER = (
+    'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
+    '\tstring.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 
 class Interop(unittest.TestCase):
@@ -624,6 +632,16 @@ class Constants(Interop):
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 
 
+class Output(Interop):
+    # Today the error text comes first: standard output waits in a buffer until the program ends.
+    @unittest.expectedFailure
+    def test_an_error_text_comes_after_what_was_printed_before(self):
+        result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
+        self.assertEqual([], result.diagnostics)
+        ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(PRINTED, ran.stdout.decode())
+
+
 @unittest.skipUnless(shutil.which("wine") and shutil.which("zig") and sys.platform == "linux",
                      "needs Wine and zig, as a C compiler for Windows")
 class OnWindows(Interop):
@@ -639,17 +657,28 @@ class OnWindows(Interop):
                      "WINEDLLOVERRIDES": "mscoree,mshtml=", "LC_ALL": "C.UTF-8", "TERM": "xterm"}
         self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
         with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
-            result = self.package('symbols = ["one"]\n', "static inline int one(void) { return 1; }\n", (
-                "void main() {\n\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+            result = self.package('symbols = ["one"]\n', ONE, (
+                IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
                 "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
                 target="windows")
         self.assertEqual([], result.diagnostics)
         self.program = str(result.executable)
+        subprocess.run(["wine", "cmd", "/c", "exit"], capture_output=True, env=self.wine, timeout=300)  # sets Wine up
 
     def test_arguments_are_utf8(self):
         given = ["é", "日", "😀", "two words", "", "a\"b"]
         ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
-        self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines())
+        self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines()[4:])
+
+    # Today each line ends with \r\n, and the error text comes first.
+    @unittest.expectedFailure
+    def test_a_pipe_and_a_file_get_the_bytes_in_order(self):
+        program = Path(self.program)
+        piped = subprocess.run(["wine", program], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual(PRINTED.replace("fehler ü\n", ""), piped.stdout.decode())
+        subprocess.run(["wine", "cmd", "/c", f"{program.name} > both.txt 2>&1"], capture_output=True, env=self.wine,
+                       timeout=300, cwd=program.parent)
+        self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
 
     def test_a_console_shows_text_in_any_code_page(self):
         import pty
@@ -657,7 +686,7 @@ class OnWindows(Interop):
         shown, (reader, writer) = b"", pty.openpty()
         long = "日" * 1000
         with subprocess.Popen(["wine", "cmd", "/c", f"chcp 437 && {Path(self.program).name} é日 {long}"], stdin=writer,
-                              stdout=writer, stderr=subprocess.DEVNULL, env=self.wine, start_new_session=True,
+                              stdout=writer, stderr=writer, env=self.wine, start_new_session=True,
                               cwd=Path(self.program).parent) as ran:
             os.close(writer)
             try:
@@ -667,9 +696,10 @@ class OnWindows(Interop):
                 pass
             os.close(reader)
         self.assertEqual(0, ran.returncode)
-        self.assertIn("5 é日", shown.decode())
-        self.assertNotIn("\ufffd", shown.decode())
-        self.assertGreaterEqual(shown.decode().count("日"), 1001)  # Wine draws a line again where it wraps
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.decode().replace("\x1b[1C", " "))  # Wine skips over a space
+        self.assertRegex(text, r"(?s)zwei é.*3.*fehler ü.*true.*5 é日")
+        self.assertNotIn("\ufffd", text)
+        self.assertGreaterEqual(text.count("日"), 1001)  # Wine draws a line again where it wraps
 
 
 if __name__ == "__main__":
