@@ -706,11 +706,11 @@ void main() {
 """, UI), ["true passes 0", "false goals_failed 1", "false goals_failed 1", "false monkey_did_nothing"])
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
-import Library.Image.Color;
+        self.assertEqual(self.lines(WINDOW + """import Library.Core.Reactive.{Selection, StateList};
+import Library.Geometry.Rect;
 import Library.UI.Inspection;
-import Library.UI.ThemeCatalog;
-import Library.UI.Widgets.ListView;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.UI;
 
 UiInspectNode? shown(UiSession session, string text) {
 	for node in session.inspectTree() {
@@ -724,45 +724,47 @@ UiInspectNode? shown(UiSession session, string text) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		Handle<View> root = window(session, 640.0, 400.0);
-		ListView<string> list = ListView<string>(session.host, root, "songs", 40.0, 2, (i64 _index, string song) => song);
 		Vector<string> songs = Vector<string>();
 		for (i64 i = 0; i < 100000; i += 1) {
 			songs.push(f"Song {i}");
 		}
-		list.setItems(session.host, songs, 640.0, 400.0);
-		list.onSelect((i64 index, string song) => { Console.print(f"picked {index} {song}"); });
+		StateList<string> list = StateList<string>(songs);
+		Selection selection = Selection();
+		View view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0), selection);
+		UI.window("Songs", 640, 400).body(view).mount(session.host);
 		session.sync();
 		Console.print(f"{shown(session, "Song 0") != null} {shown(session, "Song 5000") != null}");
-		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 200000.0)));
+		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 200000.0)));
 		UiInspectNode? song = shown(session, "Song 5002");
-		Console.print(f"{shown(session, "Song 0") != null} {song != null} {list.view.visibleFirst}");
+		Console.print(f"{shown(session, "Song 0") != null} {song != null} {shown(session, "Song 4998") != null} {shown(session, "Song 4997") != null}");
 		if (song != null) {
 			Rect at = song.frame;
 			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
 			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
 			session.sync();
-			Color accent = themeColor(ThemeMode.Dark, Ink.Accent);
+			string? first = list.first(selection);
+			Console.print(f"picked {selection.length} {first || "none"}");
+			UiInspectNode? before = shown(session, "Song 5001");
 			UiInspectNode? picked = shown(session, "Song 5002");
 			UiInspectNode? other = shown(session, "Song 5003");
-			Console.print(f"{picked != null && picked.background == accent} {other != null && other.background == accent}");
+			if (picked != null && other != null && before != null) {
+				Console.print(f"{picked.background != other.background} {before.background == other.background}");
+			}
 		}
-		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, -400.0));
-		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 400.0));
-		Console.print(f"{list.selectedIndex} {list.totalRowSlotCount < 20} {session.viewRebuildCount}");
+		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, -400.0));
+		session.dispatchEvent(UiSyntheticEvent.Scroll(view.handle, 0.0, 400.0));
+		Console.print(f"{selection.has<string>(list.keyAt(5002))} {session.tree.childCountOf(view.handle) < 20} {session.viewRebuildCount}");
 	} finally {
 		session.close();
 	}
 }
-""", UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
+""", UI), ["true false", "true", "false true true false", "picked 1 Song 5002", "true true", "true true 0"])
 
-    def test_every_virtualized_view_follows_the_scroll(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
-import Library.UI.Widgets.GridView;
-import Library.UI.Widgets.ListView;
-import Library.UI.Widgets.LogView;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
+    def test_every_view_of_items_follows_the_scroll(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Core.Reactive.{Outline, Selection, StateList, StateRing};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.UI;
 
 bool shows(UiSession session, string text) {
 	for node in session.inspectTree() {
@@ -774,9 +776,9 @@ bool shows(UiSession session, string text) {
 }
 
 /// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
-void follow(string name, UiSession session, string tag, bool sideways, string first, string far) {
+void follow(string name, UiSession session, Handle<View> root, View made, bool sideways, string first, string far) {
+	Handle<View> view = made.id(name).mount(session.host, root);
 	session.sync();
-	Handle<View> view = session.tree.findByTag(tag);
 	string seen = f"{shows(session, first)} {shows(session, far)}";
 	f64 x = sideways ? 100000.0 : 0.0;
 	f64 y = sideways ? 0.0 : 100000.0;
@@ -784,42 +786,34 @@ void follow(string name, UiSession session, string tag, bool sideways, string fi
 	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
 	session.dispatchEvent(UiSyntheticEvent.Scroll(view, -x, -y));
 	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
+	made.unmount(session.host);
 }
 
 void main() {
 	Vector<string> songs = Vector<string>();
-	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	StateRing<string> lines = StateRing<string>(4000);
 	for (i64 i = 0; i < 20000; i += 1) {
 		songs.push(f"Song {i}");
-		nodes.push(TreeNodeItem<i64>(i, -1, f"Song {i}", i));
+		if (i < 4000) {
+			lines.add(songs[i]);
+		}
 	}
+	StateList<string> list = StateList<string>(songs);
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		ControlHost host = session.host;
 		Handle<View> root = window(session, 640.0, 400.0);
-		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
-		list.setItems(host, songs, 640.0, 400.0);
-		follow("list", session, "list.root", false, "Song 0", "Song 2502");
-		list.unmount(host);
-		GridView<i64> grid = GridView<i64>(host, root, "grid", 4, 150.0, 92.0, 8.0, 2, (i64 index) => f"Song {index}");
-		grid.setItemCount(host, 20000, 640.0, 400.0);
-		follow("grid", session, "grid.root", false, "Song 0", "Song 4004");
-		grid.unmount(host);
-		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
-		strip.setItems(host, songs, 640.0);
-		follow("strip", session, "strip.root", true, "Song 0", "Song 1002");
-		strip.unmount(host);
-		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
-		tree.setNodes(host, nodes, 640.0, 400.0);
-		follow("tree", session, "tree.root", false, "Song 0", "Song 2502");
-		tree.unmount(host);
-		LogView log = LogView(host, root, "log", 8192, 40.0);
-		log.setFollowTail(host, false);
-		for (i64 i = 0; i < 4000; i += 1) {
-			log.append(host, LogLevel.Info, songs[i]);
+		Function<View(Item<string>)> cell = (song) => UI.label(song.value);
+		follow("list", session, root, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		// Four columns of 154 points, so 100000 points are 617 lines.
+		follow("grid", session, root, UI.items<string>(list, cell, ItemLayout.Grid(150.0), gap = 8.0), false, "Song 0", "Song 2472");
+		follow("strip", session, root, UI.items<string>(list, cell, ItemLayout.Strip(100.0)), true, "Song 0", "Song 1002");
+		Vector<i64> numbers = [];
+		for (i64 i = 0; i < 20000; i += 1) {
+			numbers.push(i);
 		}
-		follow("log", session, "log.vp", false, "Song 0", "Song 2502");
-		log.unmount(host);
+		Outline<i64> tree = StateList<i64>(numbers).outline((number) => number, (_number) => -1, Selection());
+		follow("tree", session, root, UI.items<i64>(tree, (node) => UI.branch<i64>(tree, node, UI.label(songs[node.value])), ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		follow("log", session, root, UI.items<string>(lines, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
 		Console.print(session.viewRebuildCount);
 	} finally {
 		session.close();

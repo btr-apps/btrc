@@ -16,7 +16,7 @@ const BleServiceRow[4] BLE_SERVICES = [
 	BleServiceRow(BleGattService.GenericAccess, "Generic Access", 0x1800, "00001800-0000-1000-8000-00805f9b34fb"),
 	BleServiceRow(BleGattService.BatteryService, "Battery Service", 0x180F, "0000180f-0000-1000-8000-00805f9b34fb"),
 	BleServiceRow(BleGattService.HidService, "Human Interface Device", 0x1812, "00001812-0000-1000-8000-00805f9b34fb"),
-	BleServiceRow(BleGattService.MidiOverBle, "MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700")
+	BleServiceRow(BleGattService.MidiOverBle, "MIDI over BLE", 0, "03b80e5a-ede8-4b33-a751-6ce34ec4c700"),
 ];
 
 /// The UUID of `service` as text, `"0000180f-0000-1000-8000-00805f9b34fb"`.
