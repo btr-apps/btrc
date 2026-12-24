@@ -1,0 +1,120 @@
+//! Records: a file of the Unicode Character Database, as lines that each say something of a range of code points.
+
+import Library.Core.Bytes.Ascii;
+import Library.Crypto.SHA256;
+
+/// How many code points there are.
+public const i32 CODE_POINTS = 0x110000;
+
+/// One line: the code points from `first` to `last`, and what the file says of them. The first field is the range itself.
+public class Record {
+	public string place;
+	public i32 first = 0;
+	public i32 last = 0;
+	public Vector<string> fields = [];
+
+	public Record(string place, string text) {
+		self.place = place;
+		for each in text.split(";") {
+			self.fields.push(each.trim());
+		}
+		Vector<string> ends = self.fields[0].split("..");
+		self.first = codePoint(place, ends[0]);
+		self.last = codePoint(place, ends[ends.length - 1]);
+		if (ends.length > 2 || self.last < self.first) {
+			throw self.wrong(f"'{self.fields[0]}' isn't a range of code points");
+		}
+	}
+
+	/// A field of this line, which has to be there.
+	public string field(i64 at) {
+		if (at >= self.fields.length) {
+			throw self.wrong(f"{at + 1} fields are needed, and there are {self.fields.length}");
+		}
+		return self.fields[at];
+	}
+
+	/// The code points that a field has, with spaces between them.
+	public Vector<i32> codePoints(i64 at) {
+		Vector<i32> found = [];
+		for each in self.field(at).split(" ") {
+			if (each.length > 0) {
+				found.push(codePoint(self.place, each));
+			}
+		}
+		return found;
+	}
+
+	public FormatError wrong(string what) {
+		return FormatError(f"{self.place}: {what}");
+	}
+}
+
+/// A whole file. `missing` has its `@missing` lines, which say what code points have that no other line names.
+public class UnicodeFile {
+	public string name;
+	public string checksum;
+	/// The version in the file's head, such as `17.0.0`. UnicodeData.txt has none.
+	public string? version = null;
+	public Vector<Record> records = [];
+	public Vector<Record> missing = [];
+
+	public UnicodeFile(string name, string text) {
+		self.name = name;
+		self.checksum = SHA256.hashStringHex(text);
+		i64 number = 0;
+		for line in text.split("\n") {
+			number += 1;
+			string place = f"{name}:{number}";
+			if (line.startsWith("# @missing:")) {
+				self.missing.push(Record(place, line.slice(11, line.length)));
+				continue;
+			}
+			if (self.version == null) {
+				self.version = versionIn(line);
+			}
+			i64 comment = line.indexOf("#");
+			string said = (comment < 0 ? line : line.slice(0, comment)).trim();
+			if (said.length > 0) {
+				self.records.push(Record(place, said));
+			}
+		}
+		if (self.records.length == 0) {
+			throw FormatError(f"{name} says nothing of any code point");
+		}
+	}
+}
+
+/// The version that a line of a file's head has: `# PropList-17.0.0.txt`, or `# Used with Emoji Version 17.0 and`.
+string? versionIn(string line) {
+	if (!line.startsWith("#")) {
+		return null;
+	}
+	i64 end = line.indexOf(".txt");
+	i64 start = line.lastIndexOf("-") + 1;
+	if (end < 0) {
+		start = line.indexOf("Emoji Version ") + 14;
+		end = start < 14 ? 0 : line.indexOf(" ", start);
+	}
+	if (start <= 0 || start >= end) {
+		return null;
+	}
+	string version = line.slice(start, end);
+	return Ascii.isDigit(version.byteAt(0)) ? version : null;
+}
+
+i32 codePoint(string place, string text) {
+	i32 value = 0;
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 letter = text.byteAt(i);
+		i32 digit = Ascii.isDigit(letter) ? i32(letter) - 48 : letter >= 'A' && letter <= 'F' ? i32(letter) - 55 : -1;
+		if (digit < 0 || value >= CODE_POINTS) {
+			throw FormatError(f"{place}: '{text}' isn't a code point");
+		}
+		value = value * 16 + digit;
+	}
+	if (text.length == 0 || value >= CODE_POINTS) {
+		throw FormatError(f"{place}: '{text}' isn't a code point");
+	}
+	return value;
+}
