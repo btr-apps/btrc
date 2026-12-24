@@ -244,3 +244,7 @@ irreducible structEqual;
 @emit("((int64_t)_Alignof({T}))")
 @include("stdint.h")
 irreducible alignOf;
+
+@emit("((int64_t)offsetof({S}, {field}))")
+@include("stddef.h", "stdint.h")
+irreducible offsetOf;

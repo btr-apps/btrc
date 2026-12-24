@@ -347,6 +347,31 @@ void main() {}
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
 
+class Offsets(Programs):
+    def test_offset_of_a_field(self):
+        self.prints("""struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }
+struct Pair<A, B> { public A left; public B right; }
+
+i64 right<A, B>(A a, B b) { return @offsetOf<Pair<A, B>>(right); }
+
+void main() {
+	Console.print(f"{@offsetOf<Cell>(kind)} {@offsetOf<Cell>(w)} {@offsetOf<Cell>(tag)} {@offsetOf<Cell>(pair)}");
+	Console.print(f"{@offsetOf<Pair<u8, i32>>(right)} {right(u8(1), i64(2))}");
+}
+""", ["0 4 16 24", "4 8"])
+        self.reports("""struct Cell { public u8 kind; }
+class Track { public i32 plays = 0; }
+void name() { i64 made = @offsetOf<Cell>(tag); }
+void object() { i64 made = @offsetOf<Track>(plays); }
+void number() { i64 made = @offsetOf<i32>(plays); }
+void any<T>(T value) { i64 made = @offsetOf<T>(plays); }
+void main() {}
+""", ["Main.btrc:3:42: E0101: 'Cell' has no member 'tag'",
+      "Main.btrc:4:38: E0103: expected a struct, found Track",
+      "Main.btrc:5:38: E0103: expected a struct, found i32",
+      "Main.btrc:6:45: E0103: expected a struct, found T"])
+
+
 BODY = """struct Body {
 	public f32 x;
 	public i32 hits = 0;

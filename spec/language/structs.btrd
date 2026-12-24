@@ -1,5 +1,5 @@
 //! Value types (`struct` and fixed arrays), `@mut` mutating methods, `@align(N)` alignment, static
-//! constants and static fields, interface boxing coercions, and `@alignOf<T>()`.
+//! constants and static fields, interface boxing coercions, `@alignOf<T>()` and `@offsetOf<T>(field)`.
 
 /// A value struct: stored inline by value with deterministic field order, zero heap allocation for
 /// plain structs, and automatic per-field reference counting when any field is reference counted.
@@ -58,6 +58,10 @@ bool structEqual<T : plainStruct>(T a, T b);
 /// Byte alignment requirement of type `T` on the active target.
 @irreducible("@alignOf<type>()")
 i64 alignOf<T>(Type<T> type);
+
+/// How many bytes a field of a struct is from its start on the active target: `@offsetOf<Cell>(tag)`.
+@irreducible("@offsetOf<type>(field)")
+i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 
 // Fixed arrays.
 
