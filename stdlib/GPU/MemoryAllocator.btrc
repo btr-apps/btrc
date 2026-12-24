@@ -1,0 +1,718 @@
+//! MemoryAllocator: places buffers and textures in large blocks of device memory.
+//!
+//! A driver takes long to give out memory, and Vulkan gives a whole program only about 4,096 pieces of it. So a backend
+//! takes a few large blocks and asks `GpuMemoryAllocator` where in them each resource goes. The allocator knows sizes
+//! and offsets and no device, so it is the same for Vulkan and Direct3D 12.
+//!
+//! It is a two-level segregated fit: free pieces are in lists by size, sixteen sizes for each power of two, with one
+//! bit for each list that has a piece. Placing and freeing take the same few steps however much there is, and all of
+//! its own memory is taken at the start.
+//!
+//! In Vulkan, a kind of memory is a memory type, and a block is mapped once, for as long as it is open:
+//!
+//!     class VkBlocks implements IGpuBlockSource {
+//!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
+//!             VkDeviceMemory? made = tryAllocateVkMemory(self.device, u32(kind), bytes);   // null if that heap is full
+//!             self.memory[i64(block)] = made;
+//!             return made != null;
+//!         }
+//!         @noThrow public void closeBlock(i32 block) { ... vkFreeMemory(self.device, self.memory[i64(block)], null); ... }
+//!     }
+//!
+//!     // When the device is opened. A type of memory that the device doesn't have gets 0.
+//!     blockBytes.push(GpuMemoryAllocator.blockBytesFor(heapOfType.size()));
+//!     memory = GpuMemoryAllocator(blocks, blockBytes, limits.bufferImageGranularity(), limits.maxMemoryAllocationCount() / 2);
+//!
+//!     // For each image. `VkMemoryDedicatedRequirements` says whether the driver wants it to have a block of its own.
+//!     GpuPlacement? at = memory.allocate(kind, req.size(), req.alignment(), GpuMemoryTiling.Optimal, wants.prefersDedicatedAllocation());
+//!     if (at == null) { ... try the next memory type, or report that the device has no memory left ... }
+//!     else if (at.isAlone) { ... vkAllocateMemory with VkMemoryDedicatedAllocateInfo, or memory.free(at) if that fails ... }
+//!     else { vkBindImageMemory(device, image, blocks.memory[i64(at.block)], at.offset); }
+//!
+//! In Direct3D 12, a kind is a heap type. On heap tier 1 a heap holds only buffers, only textures, or only render
+//! targets and depth textures, so there a kind is the heap type times three plus which of those it is:
+//!
+//!     // openBlock: ID3D12Device::CreateHeap, with an alignment of 4 MB if multisampled textures go there.
+//!     memory = GpuMemoryAllocator(heaps, blockBytes);                       // no granularity: every resource starts on 64 KB
+//!     i32 kind = tier1 ? heapType * 3 + (isBuffer ? 0 : (isTarget ? 2 : 1)) : heapType;
+//!
+//!     // For each resource, with the size and alignment of GetResourceAllocationInfo:
+//!     GpuPlacement? at = memory.allocate(kind, info.sizeInBytes(), info.alignment());
+//!     if (at != null && at.isAlone) { ... CreateCommittedResource ... }
+//!     else if (at != null) { ... CreatePlacedResource(heaps.heap[i64(at.block)], at.offset, desc, state, clearValue) ... }
+//!
+//! There, a render target or depth texture in a shared heap must be cleared, discarded or copied to before anything else.
+//!
+//! `free` lets the place be used again at once. So a backend calls it after the last submission that used the
+//! resource, where it destroys the resource.
+
+import Library.Core.Bytes.Bits;
+
+/// The largest block, 64 TB: size classes end there.
+const i64 MAX_BLOCK_BYTES = i64(1) << 46;
+/// The smallest preferred size of a block. A Direct3D 12 heap is a multiple of this.
+const i64 MIN_BLOCK_BYTES = 65536;
+/// The largest preferred size of a block.
+const i64 PREFERRED_BLOCK_BYTES = 268435456;
+/// The first block of a kind has this part of the preferred size, and each later one as much as all before it.
+const i64 FIRST_BLOCK_PART = 16;
+
+// A size class is a power of two and one of its sixteen parts. Sizes below 32 have a class each.
+const i64 CLASS_BITS = 4;
+const i64 CLASS_MASK = 15;
+const i64 CLASS_ROWS = 44;
+const u32 ROW_BITS = 0xFFFF;
+
+/// How many pieces of a size's own class are tried, before a class in which every piece is large enough.
+const i32 CLOSE_FITS = 8;
+
+/// Whether the bytes of a resource are in plain order, as in a buffer, or in the order that the device likes, as in
+/// most textures. Vulkan wants the two apart by `bufferImageGranularity`.
+public enum GpuMemoryTiling : u8 { Linear = 0, Optimal = 1 }
+
+/// What the allocator asks of a device.
+public interface IGpuBlockSource {
+	/// Takes `bytes` of memory of `kind` from the device and keeps it as `block`, a number below `maxBlocks`. Returns
+	/// false if the device has none left: the allocator tries a smaller block then.
+	bool openBlock(i32 block, i32 kind, i64 bytes);
+
+	/// Gives `block` back to the device. Nothing is in it.
+	@noThrow void closeBlock(i32 block);
+}
+
+/// Where a resource is. `free` takes it back.
+public struct GpuPlacement {
+	i32 piece;
+	u32 use;
+	i32 blockNumber;
+	i64 start;
+	i64 bytes;
+
+	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 blockNumber, i64 start, i64 bytes) {
+		self.piece = piece;
+		self.use = use;
+		self.blockNumber = blockNumber;
+		self.start = start;
+		self.bytes = bytes;
+	}
+
+	/// The number of the block, or -1 if the resource has one of its own.
+	@inline @realtime public i32 block { get => self.blockNumber; }
+	/// Where in the block the resource starts.
+	@inline @realtime public i64 offset { get => self.start; }
+	/// How many bytes it has.
+	@inline @realtime public i64 size { get => self.bytes; }
+	/// Whether the resource has memory of its own, which the backend takes from the device together with the resource
+	/// and gives back after `free`.
+	@inline @realtime public bool isAlone { get => self.blockNumber < 0; }
+}
+
+/// What one kind of memory, or all of them, holds.
+public struct GpuMemoryUse {
+	/// How many resources there are.
+	public i64 resources = 0;
+	/// Bytes of the resources.
+	public i64 usedBytes = 0;
+	/// Bytes that were taken from the device, for blocks and for resources with memory of their own.
+	public i64 reservedBytes = 0;
+	/// How many times memory was taken from the device and not given back.
+	public i64 blocks = 0;
+	/// How many of those are for one resource each, and their bytes.
+	public i64 aloneBlocks = 0;
+	public i64 aloneBytes = 0;
+	/// How many separate free pieces the blocks have.
+	public i64 freePieces = 0;
+	/// The size of the largest free piece, or up to a sixteenth less.
+	public i64 largestFreeBytes = 0;
+
+	@inline @noThrow public GpuMemoryUse() {}
+
+	/// Bytes that were taken from the device and hold nothing. If this is large and `largestFreeBytes` is small, the
+	/// free memory is in pieces.
+	@inline @realtime public i64 wastedBytes { get => self.reservedBytes - self.usedBytes; }
+}
+
+/// `Free` is a piece in the list of its size class, and `Empty` the whole of a block that has nothing in it.
+enum PieceState : u8 { Unused = 0, Free = 1, Empty = 2, Linear = 3, Optimal = 4 }
+
+/// A part of a block, free or with one resource in it. Pieces name each other by number, and 0 is none.
+struct MemoryPiece {
+	i64 offset;
+	i64 size;
+	i32 block;
+	i32 kind;
+	// The neighbours in the block. Two free pieces are never neighbours.
+	i32 before;
+	i32 after;
+	// The neighbours in the list of its size class, or the next unused piece.
+	i32 previous;
+	i32 next;
+	// Counts up when the piece gets or loses a resource, so that an old placement is refused.
+	u32 use;
+	PieceState state;
+
+	@inline @noThrow MemoryPiece(i32 block, i32 kind, i64 offset, i64 size) {
+		self.block = block;
+		self.kind = kind;
+		self.offset = offset;
+		self.size = size;
+		self.before = 0;
+		self.after = 0;
+		self.previous = 0;
+		self.next = 0;
+		self.use = 0;
+		self.state = PieceState.Free;
+	}
+}
+
+/// Places resources in blocks of device memory. See the module's text for how a backend uses it.
+///
+/// A resource larger than half a block, or one for which the driver asks it, gets memory of its own. An empty block goes
+/// back to the device, except for one of each kind, so that a program that closes and makes the same thing again and
+/// again doesn't ask the driver each time.
+public class GpuMemoryAllocator {
+	IGpuBlockSource source;
+	// The preferred size of a block for each kind of memory.
+	MemoryRange<i64> blockBytes;
+	MemoryRange<GpuMemoryUse> uses;
+	// The empty block that each kind keeps.
+	MemoryRange<i32> kept;
+	i64 granularity;
+	i64 maxBlocks;
+	i64 openBlocks = 0;
+	i64 maxResources;
+	i64 resources = 0;
+
+	MemoryRange<MemoryPiece> pieces;
+	i64 piecesMade = 1;
+	i32 unusedPiece = 0;
+	// Block numbers that were given back, each with the next one, plus 1.
+	MemoryRange<i32> nextBlock;
+	i64 blocksMade = 0;
+	i32 unusedBlock = 0;
+
+	// The first piece of each size class, one bit for each class with a piece, and one for each row with a class.
+	MemoryRange<i32> classFirst;
+	MemoryRange<u32> classBits;
+	MemoryRange<u64> rowBits;
+
+	/// `blockBytes` has the preferred block size of each kind of memory, a power of two of 64 KB or more, or 0 for a kind
+	/// that isn't used. `granularity` is Vulkan's `bufferImageGranularity`. No more than `maxBlocks` pieces of memory are
+	/// taken from the device at a time, and no more than `maxResources` resources can exist.
+	public GpuMemoryAllocator(IGpuBlockSource source, Vector<i64> blockBytes, i64 granularity = 1, i64 maxBlocks = 1024, i64 maxResources = 65536) {
+		if (blockBytes.isEmpty || maxBlocks < 1 || maxBlocks > 1048576 || maxResources < 1 || maxResources > 268435456) {
+			throw InvalidArgumentError("GpuMemoryAllocator needs a kind of memory, and room for 1 to 1048576 blocks and 1 to 268435456 resources");
+		}
+		if (!Bits.isPow2(u64(granularity)) || granularity > MIN_BLOCK_BYTES) {
+			throw InvalidArgumentError(f"a granularity of {granularity} isn't a power of two up to {MIN_BLOCK_BYTES}");
+		}
+		i64 kinds = blockBytes.length;
+		MemoryRange<i64> preferred = MemoryRange.allocate<i64>(kinds);
+		for (i64 k = 0; k < kinds; k += 1) {
+			i64 bytes = blockBytes[k];
+			if (bytes != 0 && (bytes < MIN_BLOCK_BYTES || bytes > MAX_BLOCK_BYTES || !Bits.isPow2(u64(bytes)))) {
+				throw InvalidArgumentError(f"a block of {bytes} bytes isn't a power of two from {MIN_BLOCK_BYTES} to {MAX_BLOCK_BYTES}");
+			}
+			preferred[k] = bytes;
+		}
+		self.source = source;
+		self.blockBytes = preferred;
+		self.uses = MemoryRange.allocate<GpuMemoryUse>(kinds);
+		self.kept = MemoryRange.allocate<i32>(kinds);
+		self.granularity = granularity;
+		self.maxBlocks = maxBlocks;
+		self.maxResources = maxResources;
+		// Between two free pieces there is a resource, so no block has more than one free piece more than resources.
+		self.pieces = MemoryRange.allocate<MemoryPiece>(1 + 2 * maxResources + maxBlocks);
+		self.nextBlock = MemoryRange.allocate<i32>(maxBlocks);
+		self.classFirst = MemoryRange.allocate<i32>(kinds * (CLASS_ROWS << CLASS_BITS));
+		self.classBits = MemoryRange.allocate<u32>(kinds * CLASS_ROWS);
+		self.rowBits = MemoryRange.allocate<u64>(kinds);
+	}
+
+	/// A good block size for a heap of `heapBytes`: an eighth of it, up to 256 MB.
+	@realtime public static i64 blockBytesFor(i64 heapBytes) {
+		i64 bytes = PREFERRED_BLOCK_BYTES;
+		while (bytes > MIN_BLOCK_BYTES && bytes > heapBytes / 8) {
+			bytes >>= 1;
+		}
+		return bytes;
+	}
+
+	/// Finds a place for `size` bytes in memory of `kind`, at a multiple of `alignment`, a power of two. With `alone` it
+	/// gets memory of its own, as some drivers want for some resources. Returns null if the device has no memory of this
+	/// kind left, or if `maxBlocks` are open.
+	public GpuPlacement? allocate(i32 kind, i64 size, i64 alignment = 1, GpuMemoryTiling tiling = GpuMemoryTiling.Linear, bool alone = false) {
+		if (kind < 0 || i64(kind) >= self.blockBytes.length || self.blockBytes[i64(kind)] == 0) {
+			throw InvalidArgumentError(f"there is no memory of kind {kind}");
+		}
+		if (size <= 0 || size > MAX_BLOCK_BYTES || !Bits.isPow2(u64(alignment)) || alignment > MAX_BLOCK_BYTES) {
+			throw InvalidArgumentError(f"can't place {size} bytes at a multiple of {alignment}");
+		}
+		if (self.resources == self.maxResources) {
+			throw StateError(f"GpuMemoryAllocator was made for {self.maxResources} resources, and all of them exist");
+		}
+		PieceState state = tiling == GpuMemoryTiling.Linear ? PieceState.Linear : PieceState.Optimal;
+		if (alone || size > self.blockBytes[i64(kind)] / 2) {
+			return self.placeAlone(kind, size, state);
+		}
+		var (at, start) = self.findPiece(kind, size, alignment, state);
+		if (at == 0) {
+			// The start of an empty block suits every alignment.
+			i32 empty = self.kept[i64(kind)];
+			if (empty != 0 && self.pieces[i64(empty)].size >= size) {
+				self.kept[i64(kind)] = 0;
+				at = empty;
+			} else {
+				at = self.openBlock(kind, size);
+			}
+			if (at == 0) {
+				return null;
+			}
+			start = 0;
+		}
+		return self.place(at, start, size, state);
+	}
+
+	/// Frees the place of a resource and joins it with the free pieces around it. Returns false, and does nothing, if
+	/// the place was freed before.
+	@noThrow public bool free(GpuPlacement placement) {
+		try {
+			return self.release(placement);
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	/// Gives the empty blocks that were kept back to the device, for a system that is short of memory.
+	@noThrow public void trim() {
+		try {
+			for (i64 k = 0; k < self.kept.length; k += 1) {
+				i32 at = self.kept[k];
+				if (at != 0) {
+					self.kept[k] = 0;
+					self.closeBlock(at);
+				}
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// What the memory of `kind` holds.
+	public GpuMemoryUse useOf(i32 kind) {
+		GpuMemoryUse use = self.uses[i64(kind)];
+		i32 empty = self.kept[i64(kind)];
+		if (empty != 0) {
+			use.freePieces += 1;
+			use.largestFreeBytes = self.pieces[i64(empty)].size;
+		}
+		u64 rows = self.rowBits[i64(kind)];
+		if (rows != 0) {
+			i64 row = 63 - Bits.clz64(rows);
+			i64 last = (row << CLASS_BITS) | (31 - Bits.clz32(self.classBits[i64(kind) * CLASS_ROWS + row]));
+			use.largestFreeBytes = Math.max(use.largestFreeBytes, self.pieces[i64(self.firstOf(kind, last))].size);
+		}
+		return use;
+	}
+
+	/// What all memory holds.
+	public GpuMemoryUse total { get {
+		GpuMemoryUse sum = GpuMemoryUse();
+		for (i64 k = 0; k < self.uses.length; k += 1) {
+			GpuMemoryUse use = self.useOf(i32(k));
+			sum.resources += use.resources;
+			sum.usedBytes += use.usedBytes;
+			sum.reservedBytes += use.reservedBytes;
+			sum.blocks += use.blocks;
+			sum.aloneBlocks += use.aloneBlocks;
+			sum.aloneBytes += use.aloneBytes;
+			sum.freePieces += use.freePieces;
+			sum.largestFreeBytes = Math.max(sum.largestFreeBytes, use.largestFreeBytes);
+		}
+		return sum;
+	} }
+
+	/// Whether one more piece of memory can be taken from the device, if need be after giving back the empty blocks.
+	private bool hasBlockLeft() {
+		if (self.openBlocks == self.maxBlocks) {
+			self.trim();
+		}
+		return self.openBlocks < self.maxBlocks;
+	}
+
+	private GpuPlacement? placeAlone(i32 kind, i64 size, PieceState state) {
+		if (!self.hasBlockLeft()) {
+			return null;
+		}
+		self.openBlocks += 1;
+		GpuMemoryUse use = self.uses[i64(kind)];
+		use.blocks += 1;
+		use.reservedBytes += size;
+		use.aloneBlocks += 1;
+		use.aloneBytes += size;
+		self.uses[i64(kind)] = use;
+		MemoryPiece piece = MemoryPiece(-1, kind, 0, size);
+		return self.occupy(self.newPiece(piece), piece, state);
+	}
+
+	/// Opens a block of `kind` with room for `size` bytes and returns its one free piece, or 0 if the device has no
+	/// memory for it.
+	private i32 openBlock(i32 kind, i64 size) {
+		if (!self.hasBlockLeft()) {
+			return 0;
+		}
+		i64 most = self.blockBytes[i64(kind)];
+		GpuMemoryUse use = self.uses[i64(kind)];
+		i64 bytes = Math.max(most / FIRST_BLOCK_PART, MIN_BLOCK_BYTES);
+		while (bytes < size || (bytes < most && bytes < use.reservedBytes - use.aloneBytes)) {
+			bytes *= 2;
+		}
+		i32 block = self.takeBlockNumber();
+		try {
+			bool trimmed = false;
+			while (!self.source.openBlock(block, kind, bytes)) {
+				if (bytes / 2 >= Math.max(size, MIN_BLOCK_BYTES)) {
+					bytes /= 2;
+				} else if (!trimmed) {
+					trimmed = true;
+					self.trim();
+				} else {
+					self.giveBlockNumber(block);
+					return 0;
+				}
+			}
+		} catch (IError failure) {
+			self.giveBlockNumber(block);
+			throw failure;
+		}
+		self.openBlocks += 1;
+		use = self.uses[i64(kind)];
+		use.blocks += 1;
+		use.reservedBytes += bytes;
+		self.uses[i64(kind)] = use;
+		MemoryPiece whole = MemoryPiece(block, kind, 0, bytes);
+		whole.state = PieceState.Empty;
+		return self.newPiece(whole);
+	}
+
+	/// Closes the block that the piece `at`, which is in no list, is all of.
+	private void closeBlock(i32 at) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		self.source.closeBlock(piece.block);
+		self.giveBlockNumber(piece.block);
+		self.openBlocks -= 1;
+		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		use.blocks -= 1;
+		use.reservedBytes -= piece.size;
+		self.uses[i64(piece.kind)] = use;
+		self.dropPiece(at);
+	}
+
+	private i32 takeBlockNumber() {
+		if (self.unusedBlock != 0) {
+			i32 block = self.unusedBlock - 1;
+			self.unusedBlock = self.nextBlock[i64(block)];
+			return block;
+		}
+		self.blocksMade += 1;
+		return i32(self.blocksMade - 1);
+	}
+
+	private void giveBlockNumber(i32 block) {
+		self.nextBlock[i64(block)] = self.unusedBlock;
+		self.unusedBlock = block + 1;
+	}
+
+	/// A free piece in which `size` bytes fit, and where in the block they start, or 0 if there is none.
+	private (i32, i64) findPiece(i32 kind, i64 size, i64 alignment, PieceState state) {
+		// A piece of the size's own class can be large enough: the one that the same thing had before is.
+		i32 at = self.firstOf(kind, classOf(size));
+		for (i32 tries = 0; at != 0 && tries < CLOSE_FITS; tries += 1) {
+			i64 start = self.startIn(at, size, alignment, state);
+			if (start >= 0) {
+				return (at, start);
+			}
+			at = self.pieces[i64(at)].next;
+		}
+		// In these classes every piece has `size` bytes, and in the second ones room to move the start and end too.
+		i64 padding = Math.max(alignment, self.granularity) - 1 + self.granularity - 1;
+		for (i64 need = size; need <= size + padding; need += Math.max(padding, 1)) {
+			i64 found = self.firstClass(kind, classOf(roundedToClass(need)));
+			if (found < 0) {
+				break;
+			}
+			at = self.firstOf(kind, found);
+			i64 start = self.startIn(at, size, alignment, state);
+			if (start >= 0) {
+				return (at, start);
+			}
+		}
+		return (0, 0);
+	}
+
+	/// Where `size` bytes start in the free piece `at`, or -1 if they don't fit.
+	private i64 startIn(i32 at, i64 size, i64 alignment, PieceState state) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		i64 start = alignedUp(piece.offset, alignment);
+		i64 page = self.granularity;
+		if (page > 1 && piece.before != 0) {
+			// Whatever comes before the neighbour on its last page is like the neighbour, so one look is enough.
+			MemoryPiece before = self.pieces[i64(piece.before)];
+			if (before.state != state && alignedUp(before.offset + before.size, page) > start) {
+				start = alignedUp(start, page);
+			}
+		}
+		i64 end = piece.offset + piece.size;
+		if (page > 1 && piece.after != 0 && self.pieces[i64(piece.after)].state != state) {
+			end &= ~(page - 1);
+		}
+		return start <= end - size ? start : -1;
+	}
+
+	/// Puts `size` bytes at `start` into the free piece `at`, and makes free pieces of what is left on both sides.
+	private GpuPlacement place(i32 at, i64 start, i64 size, PieceState state) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		if (piece.state == PieceState.Free) {
+			self.unlist(at);
+		}
+		if (start > piece.offset) {
+			MemoryPiece rest = MemoryPiece(piece.block, piece.kind, piece.offset, start - piece.offset);
+			rest.before = piece.before;
+			rest.after = at;
+			i32 front = self.newPiece(rest);
+			self.setAfter(piece.before, front);
+			piece.before = front;
+			piece.offset = start;
+			piece.size -= rest.size;
+			self.list(front);
+		}
+		if (piece.size > size) {
+			MemoryPiece rest = MemoryPiece(piece.block, piece.kind, start + size, piece.size - size);
+			rest.before = at;
+			rest.after = piece.after;
+			i32 back = self.newPiece(rest);
+			self.setBefore(piece.after, back);
+			piece.after = back;
+			piece.size = size;
+			self.list(back);
+		}
+		return self.occupy(at, piece, state);
+	}
+
+	/// Puts a resource into `free`, which gets the number `at` and is in no list.
+	private GpuPlacement occupy(i32 at, MemoryPiece free, PieceState state) {
+		MemoryPiece piece = free;
+		piece.state = state;
+		piece.use = self.pieces[i64(at)].use + 1;
+		self.pieces[i64(at)] = piece;
+		self.resources += 1;
+		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		use.resources += 1;
+		use.usedBytes += piece.size;
+		self.uses[i64(piece.kind)] = use;
+		return GpuPlacement(at, piece.use, piece.block, piece.offset, piece.size);
+	}
+
+	private bool release(GpuPlacement placement) {
+		i32 at = placement.piece;
+		if (at <= 0 || i64(at) >= self.piecesMade) {
+			return false;
+		}
+		MemoryPiece piece = self.pieces[i64(at)];
+		if (piece.use != placement.use || (piece.state != PieceState.Linear && piece.state != PieceState.Optimal)) {
+			return false;
+		}
+		self.resources -= 1;
+		GpuMemoryUse use = self.uses[i64(piece.kind)];
+		use.resources -= 1;
+		use.usedBytes -= piece.size;
+		if (piece.block < 0) {
+			use.blocks -= 1;
+			use.reservedBytes -= piece.size;
+			use.aloneBlocks -= 1;
+			use.aloneBytes -= piece.size;
+			self.openBlocks -= 1;
+		}
+		self.uses[i64(piece.kind)] = use;
+		if (piece.block < 0) {
+			self.dropPiece(at);
+			return true;
+		}
+		if (piece.before != 0 && self.pieces[i64(piece.before)].state == PieceState.Free) {
+			i32 joined = piece.before;
+			self.unlist(joined);
+			MemoryPiece front = self.pieces[i64(joined)];
+			piece.offset = front.offset;
+			piece.size += front.size;
+			piece.before = front.before;
+			self.setAfter(front.before, at);
+			self.dropPiece(joined);
+		}
+		if (piece.after != 0 && self.pieces[i64(piece.after)].state == PieceState.Free) {
+			i32 joined = piece.after;
+			self.unlist(joined);
+			MemoryPiece back = self.pieces[i64(joined)];
+			piece.size += back.size;
+			piece.after = back.after;
+			self.setBefore(back.after, at);
+			self.dropPiece(joined);
+		}
+		if (piece.before != 0 || piece.after != 0) {
+			piece.state = PieceState.Free;
+			self.pieces[i64(at)] = piece;
+			self.list(at);
+			return true;
+		}
+		// The block is empty. Its kind keeps the larger of it and the empty one that it has.
+		piece.state = PieceState.Empty;
+		self.pieces[i64(at)] = piece;
+		i32 other = self.kept[i64(piece.kind)];
+		if (other != 0 && self.pieces[i64(other)].size >= piece.size) {
+			self.closeBlock(at);
+			return true;
+		}
+		self.kept[i64(piece.kind)] = at;
+		if (other != 0) {
+			self.closeBlock(other);
+		}
+		return true;
+	}
+
+	/// Gives `piece` a number.
+	private i32 newPiece(MemoryPiece piece) {
+		i32 at = self.unusedPiece;
+		MemoryPiece made = piece;
+		if (at != 0) {
+			MemoryPiece old = self.pieces[i64(at)];
+			self.unusedPiece = old.next;
+			made.use = old.use;
+		} else {
+			at = i32(self.piecesMade);
+			self.piecesMade += 1;
+		}
+		self.pieces[i64(at)] = made;
+		return at;
+	}
+
+	/// Lets the number `at` be given to another piece.
+	private void dropPiece(i32 at) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		piece.state = PieceState.Unused;
+		piece.next = self.unusedPiece;
+		self.pieces[i64(at)] = piece;
+		self.unusedPiece = at;
+	}
+
+	private void setBefore(i32 at, i32 before) {
+		if (at != 0) {
+			MemoryPiece piece = self.pieces[i64(at)];
+			piece.before = before;
+			self.pieces[i64(at)] = piece;
+		}
+	}
+
+	private void setAfter(i32 at, i32 after) {
+		if (at != 0) {
+			MemoryPiece piece = self.pieces[i64(at)];
+			piece.after = after;
+			self.pieces[i64(at)] = piece;
+		}
+	}
+
+	private i32 firstOf(i32 kind, i64 sizeClass) {
+		return self.classFirst[i64(kind) * (CLASS_ROWS << CLASS_BITS) + sizeClass];
+	}
+
+	/// The first class from `from` on that has a piece, or -1.
+	private i64 firstClass(i32 kind, i64 from) {
+		i64 row = from >> CLASS_BITS;
+		if (row >= CLASS_ROWS) {
+			return -1;
+		}
+		i64 rows = i64(kind) * CLASS_ROWS;
+		u32 classes = self.classBits[rows + row] & (ROW_BITS << u32(from & CLASS_MASK));
+		if (classes == 0) {
+			u64 later = self.rowBits[i64(kind)] & (~u64(0) << u64(row + 1));
+			if (later == 0) {
+				return -1;
+			}
+			row = Bits.ctz64(later);
+			classes = self.classBits[rows + row];
+		}
+		return (row << CLASS_BITS) | Bits.ctz32(classes);
+	}
+
+	/// Adds the free piece `at` to the list of its size class.
+	private void list(i32 at) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		i64 kind = i64(piece.kind);
+		i64 sizeClass = classOf(piece.size);
+		i64 row = sizeClass >> CLASS_BITS;
+		i64 first = kind * (CLASS_ROWS << CLASS_BITS) + sizeClass;
+		piece.previous = 0;
+		piece.next = self.classFirst[first];
+		self.pieces[i64(at)] = piece;
+		if (piece.next != 0) {
+			MemoryPiece next = self.pieces[i64(piece.next)];
+			next.previous = at;
+			self.pieces[i64(piece.next)] = next;
+		}
+		self.classFirst[first] = at;
+		self.classBits[kind * CLASS_ROWS + row] = self.classBits[kind * CLASS_ROWS + row] | (u32(1) << u32(sizeClass & CLASS_MASK));
+		self.rowBits[kind] = self.rowBits[kind] | (u64(1) << u64(row));
+		GpuMemoryUse use = self.uses[kind];
+		use.freePieces += 1;
+		self.uses[kind] = use;
+	}
+
+	/// Takes the free piece `at` out of the list of its size class.
+	private void unlist(i32 at) {
+		MemoryPiece piece = self.pieces[i64(at)];
+		i64 kind = i64(piece.kind);
+		if (piece.next != 0) {
+			MemoryPiece next = self.pieces[i64(piece.next)];
+			next.previous = piece.previous;
+			self.pieces[i64(piece.next)] = next;
+		}
+		if (piece.previous != 0) {
+			MemoryPiece previous = self.pieces[i64(piece.previous)];
+			previous.next = piece.next;
+			self.pieces[i64(piece.previous)] = previous;
+		} else {
+			i64 sizeClass = classOf(piece.size);
+			i64 row = sizeClass >> CLASS_BITS;
+			self.classFirst[kind * (CLASS_ROWS << CLASS_BITS) + sizeClass] = piece.next;
+			if (piece.next == 0) {
+				u32 left = self.classBits[kind * CLASS_ROWS + row] & ~(u32(1) << u32(sizeClass & CLASS_MASK));
+				self.classBits[kind * CLASS_ROWS + row] = left;
+				if (left == 0) {
+					self.rowBits[kind] = self.rowBits[kind] & ~(u64(1) << u64(row));
+				}
+			}
+		}
+		GpuMemoryUse use = self.uses[kind];
+		use.freePieces -= 1;
+		self.uses[kind] = use;
+	}
+}
+
+/// The size class of a piece of `size` bytes: its highest bit and the four after that.
+@realtime i64 classOf(i64 size) {
+	if (size <= CLASS_MASK) {
+		return size;
+	}
+	i64 top = 63 - Bits.clz64(u64(size));
+	return ((top - CLASS_BITS + 1) << CLASS_BITS) | ((size >> (top - CLASS_BITS)) & CLASS_MASK);
+}
+
+/// The smallest size of the first class in which every piece has at least `size` bytes.
+@realtime i64 roundedToClass(i64 size) {
+	if (size <= CLASS_MASK) {
+		return size;
+	}
+	return alignedUp(size, i64(1) << (63 - Bits.clz64(u64(size)) - CLASS_BITS));
+}
+
+/// `value` rounded up to a multiple of `alignment`, a power of two.
+@inline @realtime i64 alignedUp(i64 value, i64 alignment) {
+	return (value + alignment - 1) & ~(alignment - 1);
+}
