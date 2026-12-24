@@ -129,7 +129,7 @@ class Groups:
                                                        f"the value")
             if any(each is OUTSIDE or self.unsafe(each.type) for each in self.group(self.used.get(thread, ())) - self.own):
                 way = ("join the task on every way out of the function, as a 'finally' does" if thread in self.dropped
-                       else "join the thread here, use 'parallel for'")
+                       else "start the threads with 'parallel for', which waits for them")
                 raise CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has "
                                                 f"ended, and other code could change it then: {way}, or leave what it "
                                                 f"does with that to {self.send}code")

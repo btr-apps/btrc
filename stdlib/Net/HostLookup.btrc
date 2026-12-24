@@ -30,7 +30,7 @@ Vector<SocketAddr> lookUpHost(string host, i64? deadlineNs) {
 	}
 	Task<Vector<SocketAddr>> lookup = spawn(() => osResolveHost(host));
 	if (!lookup.waitFor(Math.max(0, deadlineNs - Clock.monotonicNanos()))) {
-		lookup.abandon();
+		lookup.detach();
 		throw PlatformError("getaddrinfo", path = host, kind = ErrorKind.TimedOut, detail = "looking up the name timed out");
 	}
 	return lookup.join();

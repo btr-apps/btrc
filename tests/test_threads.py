@@ -515,7 +515,8 @@ class Threads(Programs):
                 ("void wrong(Vector<i64> v) { Task<i64> t = spawn(() => sum(v)); }", ended),
                 ("void wrong(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); check(n); t.join(); }", ended),
                 ("void wrong(Vector<i64> v, i64 n) { Task<i64> t = spawn(() => sum(v)); if (n > 2) { return; } t.join(); }", ended),
-                ("void wrong(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => sum(v))]; for t in all { t.join(); } }", ended),
+                ("void wrong(Vector<i64> v) { Vector<Task<i64>> all = [spawn(() => sum(v))]; for t in all { t.join(); } }",
+                 f"{ended}, and other code could change it then: start the threads with 'parallel for', which waits for them"),
                 ("void wrong() { Vector<i64> v = [1]; spawn(() => sum(v)); v.push(2); }", used),
                 ("void wrong() { Vector<i64> v = [1]; { Task<i64> t = spawn(() => sum(v)); } v.push(2); }", used),
                 ("void wrong() { Vector<i64> v = [1]; Task<i64> t = spawn(() => sum(v)); t = spawn(() => 1); t.join(); v.push(2); }", used),
@@ -528,7 +529,7 @@ class Threads(Programs):
                 self.assertIn(text, self.reports_code("E0136", "", before=before + code))
 
     def test_the_program_says_what_a_dropped_task_did(self):
-        result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.abandoned();",
+        result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.detached();",
                                "i64 started = Clock.monotonicNanos();", "shelf.slow();",
                                "Console.print(Clock.monotonicNanos() - started < 1000000000);", "Clock.sleepMillis(300);"), """
         import Library.Core.Time.Clock;
@@ -538,7 +539,7 @@ class Threads(Programs):
             public void late() { spawn(() => Shelf().fail(100)); }
             public void before() { Task<i64> t = spawn(() => Shelf().fail(0)); t.waitFor(5000000000); }
             public void heard() { Task<i64> t = spawn(() => Shelf().fail(1)); try { t.join(); } catch (IError e) { Console.print(e.message()); } }
-            public void abandoned() { Task<i64> t = spawn(() => Shelf().fail(2)); t.abandon(); spawn(() => { Clock.sleepMillis(30000); }).abandon(); }
+            public void detached() { Task<i64> t = spawn(() => Shelf().fail(2)); t.detach(); spawn(() => { Clock.sleepMillis(30000); }).detach(); }
             public void slow() { for (i64 i = 0; i < 20; i += 1) { spawn(() => { Clock.sleepMillis(30000); }); } }
         }
         """, "Gallery", {}).build()

@@ -184,9 +184,9 @@ public class Task<T> {
 		return self.thread.wait(nanos);
 	}
 
-	/// Says that nobody needs the task any more, such as a question whose answer comes too late: nothing is printed if it
-	/// ends with an error, or if the program ends first.
-	@noThrow @realtime @send public void abandon() {
+	/// Says that nobody needs the task any more, such as a question whose answer comes too late. Then its error isn't printed,
+	/// and it isn't among the tasks that the program names at its end.
+	@noThrow @realtime @send public void detach() {
 		self.thread.settle();
 	}
 
@@ -233,7 +233,7 @@ public class Task<T> {
 /// A task that nothing joins goes on by itself, and nothing waits for it. What it uses lives until it has ended. An error
 /// that ends it is printed with the name of the function that started it. When `main` returns, the program ends, and a
 /// task that still runs stops wherever it is, in the middle of a file too: the program prints how many there were, and
-/// which functions started them. So join a task whose work has to be complete, and `abandon` one that nobody needs:
+/// which functions started them. So join a task whose work has to be complete, and `detach` one that nobody needs:
 ///
 /// ```btrc
 /// void main() {
@@ -264,8 +264,9 @@ public class VoidTask {
 		return self.thread.wait(nanos);
 	}
 
-	/// Says that nobody needs the task any more: nothing is printed if it ends with an error, or if the program ends first.
-	@noThrow @realtime @send public void abandon() {
+	/// Says that nobody needs the task any more. Then its error isn't printed, and it isn't among the tasks that the program
+	/// names at its end.
+	@noThrow @realtime @send public void detach() {
 		self.thread.settle();
 	}
 
