@@ -128,14 +128,17 @@ irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;
 
-// Struct methods (mutating by pointer, non-mutating by value + interface box thunk `{name}__direct__`).
+// Struct methods (mutating by pointer, non-mutating by value + interface box thunk `{name}__direct__`). A mutating one is in no
+// table, so its `Entered` templates are the same as the others.
 
 @mutating @when(O, struct) @when(R, void)
 @emit("void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline void {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline void {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible method;
 
 @mutating @when(O, struct)
@@ -143,23 +146,29 @@ irreducible method;
 	declarations = "{result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}",
+	inlineDeclarationsEntered = "static inline {result} {name}({O} *{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline {result} {name}({O} *{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}")
 irreducible method;
 
 @when(O, struct) @when(R, void)
 @emit("void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O} {self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
+	inlineDeclarations = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	inlineDeclarationsEntered = "static inline void {name}({O} {self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\nstatic inline void {name}__entry__({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline void {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline void {name}__entry__({O} {self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n}}\n\nstatic inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}__entry__((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
 irreducible method;
 
 @when(O, struct)
 @emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} {self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
-	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
-	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
+	inlineDeclarations = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}",
+	inlineDeclarationsEntered = "static inline {result} {name}({O} {self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\nstatic inline {result} {name}__entry__({O} {self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
+	inlineHelpersEntered = "static inline {result} {name}({O} {self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nstatic inline {result} {name}__entry__({O} {self}{parameters+:, }) {{\n\t{helper.rtEnter}();\n\t{result} result__ = {name}({self}{parameters.name+:, });\n\t{helper.rtLeave}();\n\treturn result__;\n}}\n\nstatic inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}__entry__((({O.boxType} *)self__)->value__{parameters.name+:, });\n}}")
 irreducible method;
 
 @mutating @when(O, struct)
@@ -183,11 +192,20 @@ irreducible genericMethod;
 @when(O, struct) @emit("{object}.{field}")
 irreducible member;
 
+@when(O, struct) @emit("{method}({object}{arguments+:, })", entry = "{method}__entry__({object}{arguments+:, })")
+irreducible callMethod;
+
+@when(O, struct) @emit("{method}({variable}{arguments+:, })", entry = "{method}__entry__({variable}{arguments+:, })")
+irreducible callOn;
+
 @mutating @when(O, struct) @emit("{method}(&{object}{arguments+:, })")
 irreducible callMethod;
 
 @mutating @when(O, struct) @emit("{method}(&{variable}{arguments+:, })")
 irreducible callOn;
+
+@when(O, struct) @emit("{field}({object})", entry = "{field}__entry__({object})")
+irreducible readProperty;
 
 @when(O, struct) @emit("{field}(&{object}, {value})")
 irreducible writeProperty;

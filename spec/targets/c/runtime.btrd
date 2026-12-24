@@ -22,6 +22,34 @@ helper rtEnter;
 	helpers = "static inline void btrc__rt_leave__(void) {{\n\t{helper.rtDepth} = {helper.rtDepth} - 1;\n}}")
 helper rtLeave;
 
+// The effects. Realtime code raises the depth around itself, and the others have no code.
+@emit("")
+irreducible blockIo;
+@emit("")
+irreducible blockGpuWait;
+@emit("")
+irreducible blockThreadWait;
+@emit("")
+irreducible blockCompute;
+@emit("")
+irreducible blockSpawn;
+@emit("")
+irreducible noThrowEffect;
+@emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
+irreducible realtimeEffect;
+@emit("")
+irreducible allocNoneEffect;
+@emit("")
+irreducible allocArenaEffect;
+@emit("")
+irreducible uiEffect;
+@emit("")
+irreducible blockingEffect;
+@emit("")
+irreducible allocatesEffect;
+@emit("")
+irreducible arenaAllocatesEffect;
+
 @emit("btrc__live_threads__", declarations = "extern _Atomic int64_t btrc__live_threads__;")
 @include("stdatomic.h", "stdint.h")
 helper liveThreads;
