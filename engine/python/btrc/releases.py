@@ -7,6 +7,7 @@ objects, and code_generator.py leaves out what an object that owns nothing doesn
 
 from collections.abc import Iterable, Iterator, Sequence
 
+from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
@@ -58,27 +59,86 @@ def is_weak_expr(types: Types, core) -> bool:
     return len(declared) > 3 and bool(declared[3])
 
 
-def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+def object_of(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
     """The expression for the object that one of a node's values is `itself`, or that it is a place in, with a name for
-    it. None if that is a variable, which keeps its object until the statement ends."""
+    it. None if it is in no object."""
     parameter, place = core.feature.parameters[index], core.values[index]
     while isinstance(place, Core) and place.values is not None:
         feature = place.feature
         if itself and types[place.type].heap:
-            found = source(types, place).values
-            local = found[0] if len(found) == 1 else None
-            kept = isinstance(local, Local) and not (local.weak or local.boxed or local.module)
-            return None if kept else (parameter.name, place)
+            return parameter.name, place
         parameter, place = next((each for each in zip(feature.parameters, place.values)
                                  if each[0].takes == "value" and feature.annotation("lvalue")), (parameter, None))
         itself = True
     return None
 
 
+def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[str, Core] | None:
+    """That object, unless a variable has it, which keeps it until the statement ends."""
+    found = object_of(types, core, index, itself)
+    values = source(types, found[1]).values if found else ()
+    kept = len(values) == 1 and isinstance(values[0], Local) and not (
+        values[0].weak or values[0].boxed or values[0].module)
+    return None if kept else found
+
+
+def simple(types: Types, core) -> bool:
+    """Whether an object can be found a second time without running code: a variable has it, or a field of one."""
+    if not isinstance(core, Core):
+        return not isinstance(core, Local) or not core.weak
+    return bool(core.feature.annotation("lvalue")) and not is_weak_expr(types, core) and all(
+        simple(types, each) for each in core.values)
+
+
+def changed(node: Core) -> list[int]:
+    """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
+    calls to change it."""
+    receiver = layout._mut_recv_idx(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
+    return [place for place, _ in node.feature.assigns] + [receiver] * (receiver is not None)
+
+
+def writes(types: Types, node: Core, new: Local | None) -> bool:
+    """Whether a node by itself changes an object, other than the `new` one that a constructor is for: it assigns to a
+    place in it, calls a method that changes a struct in it, or gives an address to a native function that returns
+    nothing and doesn't say that any thread can call it."""
+    function, feature = called(node), node.feature
+    if places := changed(node):
+        found = [object_of(types, node, index, False) for index in places]
+        return any(each is not None and (new is None or variable(each[1]) is not new) for each in found)
+    return (feature.kind == VALUE and types[node.type].void and (not function or "names" in function)
+            and not feature.language.box_effects <= set(function.get("forbids", ()))
+            and any(isinstance(each, Core) and each.type is not None and types[each.type].native
+                    for value in node.values for each in (value if isinstance(value, list) else [value])))
+
+
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
     return next((value for parameter, value in zip(core.feature.parameters, core.values)
                  if calls(parameter) and isinstance(value, dict)), {})
+
+
+def applied(node: Core) -> Core:
+    """The closure that a node calls, as it was before its type was widened."""
+    closure = next(value for parameter, value in zip(node.feature.parameters, node.values)
+                   if parameter.takes == "value" and parameter.kind != node.feature.variadic)
+    while isinstance(closure, Core) and closure.feature.cast:
+        closure = closure.values[0]
+    return closure
+
+
+def throws(types, node: Core) -> bool:
+    """Whether a node calls a function or a closure that may have the language's error effect."""
+    err = node.feature.language.error_effect
+    if not err or node.feature.kind != VALUE or node.feature.callable in ("reference", "bound"):
+        return False
+    if node.feature.callable == "apply":
+        return err not in types[applied(node).type].forbids
+    if runs_methods(node.feature):
+        return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
+    function = called(node)
+    if not function or "tag" in function and not node.feature.default_argument:
+        return False
+    return err not in function.get("forbids", ()) and ("names" not in function or err in function.get("effects", ()))
 
 
 def fresh(types: Types, core) -> list[Core]:
@@ -150,7 +210,7 @@ def unset(types: Types, place: Core) -> str | None:
     return name if declared and declared[2] else None
 
 
-def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list[tuple[str, str]]]:
+def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
     """What can lose its last reference at each node, by the node's id: a call, whose result does, or
     the name of a type, of which any object can. And the calls whose results the declaration returns,
     and what flows() finds in it.
@@ -175,7 +235,7 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
             results += [call for _, value in node.feature.assigns if value is not None
                         for call in fresh(types, node.values[value])]
     results += [call for local in {each for _, names in returned for each in names} for call in got.get(local, ())]
-    found: dict[int, list] = {}
+    found: dict[Core, list] = {}
     fields: set[str | None] = {None}  # those that a constructor has set for the first time
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
@@ -199,7 +259,7 @@ def lasts(checker, declaration: Core) -> tuple[dict[int, list], list[Core], list
                     parameter.has("retains") or parameter.has("result") or source(types, node) is not node):
                 ends += fresh(types, value)
         if ends:
-            found[id(node)] = ends
+            found[node] = ends
     return found, results, moved
 
 
@@ -252,9 +312,8 @@ def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
 
 def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
-    return node.feature.callable == "apply" or runs_methods(node.feature) or any(
-        calls(parameter) and isinstance(value, dict) and "names" not in value
-        for parameter, value in zip(node.feature.parameters, node.values))
+    function = called(node)
+    return node.feature.callable == "apply" or runs_methods(node.feature) or bool(function) and "names" not in function
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:

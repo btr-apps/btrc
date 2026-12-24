@@ -50,6 +50,52 @@ struct Slot {
 	/// The number of an int or a float.
 	@inline @noThrow f64 number { get => self.kind == SlotKind.Int ? f64(self.bits) : self.float; }
 
+	// What the loop of the machine asks. An answer is 1 or 0, or -1 if it takes more than the two slots.
+
+	/// Whether `value` fits into 32 bits, so that the product of two of them fits into 64.
+	@inline @noThrow static bool isHalf(i64 value) {
+		return value >= I32_MIN && value <= I32_MAX;
+	}
+
+	/// Whether an entry still is the one that `slot` means. If not, `slow` finds it out and says so.
+	@inline @noThrow static bool isSame(Slot slot, i32 generation) {
+		return !SLOT_CHECKS_GENERATIONS || slot.generation == generation;
+	}
+
+	@inline @noThrow static i64 truth(Slot x) {
+		if (x.kind == SlotKind.Bool) {
+			return x.bits;
+		}
+		if (x.kind == SlotKind.Int) {
+			return x.bits != 0 ? 1 : 0;
+		}
+		return x.kind == SlotKind.Null ? 0 : -1;
+	}
+
+	@inline @noThrow static i64 equal(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits == y.bits ? 1 : 0;
+		}
+		if (x.kind != SlotKind.Null && x.kind != SlotKind.Bool) {
+			return -1;
+		}
+		return x.kind == y.kind && x.bits == y.bits ? 1 : 0;
+	}
+
+	@inline @noThrow static i64 less(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits < y.bits ? 1 : 0;
+		}
+		return x.isNumber && y.isNumber ? (x.number < y.number ? 1 : 0) : -1;
+	}
+
+	@inline @noThrow static i64 lessOrEqual(Slot x, Slot y) {
+		if (x.kind == SlotKind.Int && y.kind == SlotKind.Int) {
+			return x.bits <= y.bits ? 1 : 0;
+		}
+		return x.isNumber && y.isNumber ? (x.number <= y.number ? 1 : 0) : -1;
+	}
+
 	/// The name of the type, as scripts and errors have it.
 	@noThrow string typeName { get {
 		switch (self.kind) {

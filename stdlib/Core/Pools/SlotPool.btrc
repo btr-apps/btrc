@@ -123,7 +123,7 @@ public class SlotPool<T> {
 		Memory.write(self.touched.start, victim, true);
 		self.keyToSlot.put(key, victim);
 		self.active += 1;
-		Memory.write(self.payloads.start, victim, null);
+		Memory.replace(self.payloads, self.payloads.start, victim, null);
 		return (victim, gen);
 	}
 
@@ -150,7 +150,7 @@ public class SlotPool<T> {
 			return false;
 		}
 		Memory.write(self.states.start, slot, SlotResidency.Ready);
-		Memory.write(self.payloads.start, slot, payload);
+		Memory.replace(self.payloads, self.payloads.start, slot, payload);
 		return true;
 	}
 
@@ -172,7 +172,7 @@ public class SlotPool<T> {
 		Memory.write(self.touched.start, slot, false);
 		self.bumpGeneration(slot);
 		self.active -= 1;
-		Memory.write(self.payloads.start, slot, null);
+		Memory.replace(self.payloads, self.payloads.start, slot, null);
 	}
 
 	/// Releases `slot` if it still has the token `generation`, so what took it since then keeps it. Returns whether it did.

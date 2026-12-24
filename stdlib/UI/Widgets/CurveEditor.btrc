@@ -1,12 +1,14 @@
 //! CurveEditor: monotonic Fritsch-Carlson PCHIP spline editor built on `Viewport(Fixed)`
 //! + `Canvas` + mounted draggable control-point handle nodes, with zero-alloc `@realtime` evaluation.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const i64 MAX_CURVE_POINTS = 32;
@@ -16,10 +18,10 @@ const f64 CURVE_HANDLE_HIT_SIZE = 24.0;
 
 /// Interactive monotonic cubic-Hermite curve editor with `@realtime` evaluation and LUT baking.
 public class CurveEditor implements IUiWidget {
-	u64 rootH;
-	u64 canvasH;
-	u64 resetBtnH;
-	MemoryRange<u64> handleNodes;
+	Handle<View> rootH;
+	Handle<View> canvasH;
+	Handle<View> resetBtnH;
+	MemoryRange<Handle<View>> handleNodes;
 	MemoryRange<f64> ptX;
 	MemoryRange<f64> ptY;
 	MemoryRange<f64> secants;
@@ -33,7 +35,7 @@ public class CurveEditor implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `CurveEditor` with preallocated SoA control points and live handle `Button` nodes.
-	public CurveEditor(ControlHost host, u64? parentHandle, string tagPrefix, i64 maxPoints = 16, f64 widthPx = 260.0, f64 heightPx = 220.0) {
+	public CurveEditor(ControlHost host, Handle<View> parentHandle, string tagPrefix, i64 maxPoints = 16, f64 widthPx = 260.0, f64 heightPx = 220.0) {
 		if (maxPoints < 2 || maxPoints > MAX_CURVE_POINTS) {
 			throw InvalidArgumentError("CurveEditor maxPoints must be in [2, 32]");
 		}
@@ -43,14 +45,14 @@ public class CurveEditor implements IUiWidget {
 		self.maxPts = maxPoints;
 		self.viewW = w;
 		self.viewH = h;
-		self.handleNodes = MemoryRange.allocate<u64>(maxPoints);
+		self.handleNodes = MemoryRange.allocate<Handle<View>>(maxPoints);
 		self.ptX = MemoryRange.allocate<f64>(maxPoints);
 		self.ptY = MemoryRange.allocate<f64>(maxPoints);
 		self.secants = MemoryRange.allocate<f64>(maxPoints);
 		self.tangents = MemoryRange.allocate<f64>(maxPoints);
 
-		u64 vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		u64 stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+		Handle<View> vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		Handle<View> stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
 		self.rootH = vp;
 		host.tree.setViewportMode(vp, ViewportMode.Fixed);
 		host.tree.setPreferredSize(vp, w, h);
@@ -63,14 +65,14 @@ public class CurveEditor implements IUiWidget {
 		host.tree.setFlexGrow(stage, 1.0);
 		host.appendChild(vp, stage);
 
-		u64 canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
+		Handle<View> canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
 		self.canvasH = canv;
 		host.tree.setGridPlacement(canv, 0, 0, 1, 1);
 		host.tree.setAlignSelf(canv, LayoutAlign.Stretch);
 		host.tree.setZIndex(canv, 0);
 		host.appendChild(stage, canv);
 
-		u64 rst = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "reset"));
+		Handle<View> rst = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "reset"));
 		self.resetBtnH = rst;
 		host.tree.setTitle(rst, "Reset");
 		host.tree.setGridPlacement(rst, 0, 0, 1, 1);
@@ -80,7 +82,7 @@ public class CurveEditor implements IUiWidget {
 		host.appendChild(stage, rst);
 
 		for (i64 i = 0; i < maxPoints; i += 1) {
-			u64 hBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, f"pt_{i}"));
+			Handle<View> hBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, f"pt_{i}"));
 			host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
 			host.tree.setZIndex(hBtn, 10 + i);
 			host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
@@ -90,23 +92,23 @@ public class CurveEditor implements IUiWidget {
 			self.handleNodes[i] = hBtn;
 		}
 
-		host.onClick(rst, (u64 _h) => {
+		host.onClick(rst, (Handle<View> _h) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.resetLinear(liveHost);
 			}
 		});
 
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, vp);
 		}
 		self.resetLinear(host);
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 canvasHandle { get => self.canvasH; }
-	@inline @realtime public u64 resetButtonHandle { get => self.resetBtnH; }
+	@inline @realtime public Handle<View> canvasHandle { get => self.canvasH; }
+	@inline @realtime public Handle<View> resetButtonHandle { get => self.resetBtnH; }
 	@inline @realtime @range(min = 0) public i64 pointCount { get {
 		i64 v = self.ptCount;
 		return v >= 0 ? v : 0;
@@ -126,7 +128,7 @@ public class CurveEditor implements IUiWidget {
 	}
 
 	/// Returns the retained handle node for control point `index`.
-	public u64 pointNodeHandle(i64 index) {
+	public Handle<View> pointNodeHandle(i64 index) {
 		if (index < 0 || index >= self.maxPts) {
 			throw InvalidArgumentError("CurveEditor handle index out of range");
 		}
@@ -176,7 +178,7 @@ public class CurveEditor implements IUiWidget {
 		f64 spanW = Math.max(CURVE_HANDLE_HIT_SIZE, self.viewW - CURVE_HANDLE_HIT_SIZE);
 		f64 spanH = Math.max(CURVE_HANDLE_HIT_SIZE, self.viewH - CURVE_HANDLE_HIT_SIZE);
 		for (i64 i = 0; i < self.maxPts; i += 1) {
-			u64 nh = self.handleNodes[i];
+			Handle<View> nh = self.handleNodes[i];
 			if (host.tree.isValid(nh)) {
 				bool live = i < self.ptCount;
 				host.tree.setVisible(nh, live);

@@ -122,16 +122,10 @@ IoUsbInterface queryUsbInterface(IoObject service) {
 }
 
 /// One endpoint of a claimed interface: its pipe index, and whether it is a bulk endpoint, whose transfers can time out.
-class IoKitPipe {
-	public IoUsbInterface owner;
-	public u8 pipeRef;
-	public bool isBulk;
-
-	public IoKitPipe(IoUsbInterface owner, u8 pipeRef, bool isBulk) {
-		self.owner = owner;
-		self.pipeRef = pipeRef;
-		self.isBulk = isBulk;
-	}
+struct IoKitPipe {
+	IoUsbInterface owner;
+	u8 pipeRef;
+	bool isBulk;
 }
 
 /// Open `IOUSBInterfaceInterface190` with the pipes of its endpoints, keyed by endpoint address.

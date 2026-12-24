@@ -1,0 +1,108 @@
+//! ParameterRange: the values that a setting can have, and how they are laid out along a knob, a slider or an automation lane.
+//! ```btrc
+//! import Library.Core.Math.ParameterRange;
+//!
+//! void main() {
+//! 	ParameterRange cutoff = ParameterRange(20.0, 20000.0, 1000.0, Taper.Logarithmic);
+//! 	Console.print(Math.round(cutoff.valueAt(0.5))); // => 632
+//! 	Console.print(cutoff.positionOf(20000.0)); // => 1
+//! 	Console.print(cutoff.clamp(5.0)); // => 20
+//! }
+//! ```
+
+import Library.Core.Error;
+import Library.Core.Math;
+
+/// How the values of a range are spread along a control.
+public enum Taper : u8 {
+/// The same distance on the control is the same difference in value. It suits decibels, pan and mix.
+Linear = 0,
+/// The same distance on the control is the same factor. It suits frequencies, and needs a minimum above 0.
+Logarithmic = 1,
+/// The value follows a power of the position. It suits times that start at 0 and need fine control near it.
+Power = 2 }
+
+/// A setting's lowest and highest value, the one it starts with, and its taper. It is a plain value: any thread can use it.
+public struct ParameterRange {
+	public f64 minimum;
+	public f64 maximum;
+	/// The value to start with, and to go back to on a double click.
+	public f64 initial;
+	public Taper taper;
+	/// The distance between two values that can be set, counted from `minimum`, or 0 when every value can.
+	public f64 step;
+	/// The power that `Taper.Power` raises a position to. With 2, the middle of the control is a quarter of the range.
+	public f64 exponent;
+
+	/// Throws `InvalidArgumentError` for a range that has no values, an `initial` outside it, or a taper that it can't have.
+	public ParameterRange(f64 minimum, f64 maximum, f64 initial, Taper taper = Taper.Linear, f64 step = 0.0, f64 exponent = 2.0) {
+		if (!Math.isFinite(minimum) || !Math.isFinite(maximum) || !(minimum < maximum)) {
+			throw InvalidArgumentError("a ParameterRange needs a minimum below its maximum");
+		}
+		if (!(initial >= minimum && initial <= maximum)) {
+			throw InvalidArgumentError("a ParameterRange starts with a value inside it");
+		}
+		if (taper == Taper.Logarithmic && minimum <= 0.0) {
+			throw InvalidArgumentError("a logarithmic ParameterRange needs a minimum above 0");
+		}
+		if (!(step >= 0.0 && step <= maximum - minimum)) {
+			throw InvalidArgumentError("a ParameterRange's step can't be larger than the range");
+		}
+		if (!Math.isFinite(exponent) || exponent <= 0.0) {
+			throw InvalidArgumentError("a ParameterRange's exponent has to be above 0");
+		}
+		self.minimum = minimum;
+		self.maximum = maximum;
+		self.initial = initial;
+		self.taper = taper;
+		self.step = step;
+		self.exponent = exponent;
+	}
+
+	/// The range of a switch: 0 is off, 1 is on.
+	public static ParameterRange toggle(bool isOn = false) {
+		return ParameterRange(0.0, 1.0, isOn ? 1.0 : 0.0, Taper.Linear, 1.0);
+	}
+
+	/// The range of a choice among `count` things, numbered from 0. Throws `InvalidArgumentError` for fewer than two.
+	public static ParameterRange choice(i64 count, i64 initial = 0) {
+		return ParameterRange(0.0, f64(count - 1), f64(initial), Taper.Linear, 1.0);
+	}
+
+	/// The value that the setting takes when it's given `value`: inside the range and on a step. What isn't a number becomes
+	/// `initial`.
+	@realtime public f64 clamp(f64 value) {
+		if (!Math.isFinite(value)) {
+			return self.initial;
+		}
+		f64 inside = Math.clamp(value, self.minimum, self.maximum);
+		if (self.step <= 0.0) {
+			return inside;
+		}
+		f64 onStep = self.minimum + Math.round((inside - self.minimum) / self.step) * self.step;
+		return Math.min(onStep, self.maximum);
+	}
+
+	/// Where `value` is on a control, from 0 to 1.
+	@realtime public f64 positionOf(f64 value) {
+		f64 inside = self.clamp(value);
+		if (self.taper == Taper.Logarithmic) {
+			return Math.clamp(Math.log(inside / self.minimum) / Math.log(self.maximum / self.minimum), 0.0, 1.0);
+		}
+		f64 share = Math.clamp((inside - self.minimum) / (self.maximum - self.minimum), 0.0, 1.0);
+		return self.taper == Taper.Power ? Math.pow(share, 1.0 / self.exponent) : share;
+	}
+
+	/// The value at `position` on a control, which goes from 0 to 1. Positions beyond them give the ends of the range.
+	@realtime public f64 valueAt(f64 position) {
+		if (!Math.isFinite(position)) {
+			return self.initial;
+		}
+		f64 share = Math.clamp(position, 0.0, 1.0);
+		if (self.taper == Taper.Logarithmic) {
+			return self.clamp(self.minimum * Math.pow(self.maximum / self.minimum, share));
+		}
+		f64 along = self.taper == Taper.Power ? Math.pow(share, self.exponent) : share;
+		return self.clamp(self.minimum + (self.maximum - self.minimum) * along);
+	}
+}

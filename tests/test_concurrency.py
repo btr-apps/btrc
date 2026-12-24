@@ -262,7 +262,7 @@ class Concurrency(Case):
         for effect in ("@send", "@dsp"):
             for body in ("() => { x += 1; return x; }", "() => x"):
                 found = self.reports_code("E0136", "i64 x = 0;", f"{effect} Function<i64()> bad = {body};", "x = 5;")
-                self.assertIn("has effect 'sharedMut'", found)
+                self.assertIn("another thread can't use 'x': it changes here", found)
         # @when(T : integer) @inline cannot satisfy an unconstrained interface method.
         self.reports_code("E0130", 'IAdder<string> a = BadHolder<string>("hi");', before="""
         interface IAdder<T> { T doubled(); }

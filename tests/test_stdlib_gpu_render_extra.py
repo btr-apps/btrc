@@ -51,7 +51,8 @@ class TestStdlibGpuRenderRound2(unittest.TestCase):
         """Verifies Vulkan/D3D12 color-space constants, PerVertex/attrib/offset validation,
         1D/3D/Cube sampling, ClampToBorder compare sampling, overlapping downward self-copy,
         out-of-range shader IO throws, and Software submitAndPresent atomic pre-validation."""
-        lines = _run_prog("""import Library.Core.Bytes.CodecOps;
+        lines = _run_prog("""import Library.Core.Atomic;
+import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -211,19 +212,19 @@ void main() {
 			enc.copyBufferToTexture(stg.id, 96, 4, tCmp.id, 1, 0, 0, 1, 1);
 			dev.queue.submit(enc.finish());
 
-			bool oobAttrCaught = false;
-			bool oobVarCaught = false;
-			bool oobEmitCaught = false;
+			Atomic<bool> oobAttrCaught = Atomic<bool>(false);
+			Atomic<bool> oobVarCaught = Atomic<bool>(false);
+			Atomic<bool> oobEmitCaught = Atomic<bool>(false);
 			sw.registerVertexShader("sampV", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 				try {
 					f32x4 ignored = inp.attribute(16);
 				} catch (IndexError err) {
-					oobAttrCaught = true;
+					oobAttrCaught.set(true);
 				}
 				try {
 					out.setVarying(16, f32x4(0.0));
 				} catch (IndexError err) {
-					oobVarCaught = true;
+					oobVarCaught.set(true);
 				}
 				i32 vid = inp.vertexId;
 				if (vid == 0) {
@@ -238,7 +239,7 @@ void main() {
 				try {
 					fi.emitAt(8, f32x4(0.0));
 				} catch (IndexError err) {
-					oobEmitCaught = true;
+					oobEmitCaught.set(true);
 				}
 				i32 x = i32(fi.fragCoord.x);
 				if (x == 0) {
@@ -275,7 +276,7 @@ void main() {
 			if (px[0] < 235 || px[4] < 115 || px[4] > 125 || px[8] < 215 || px[12] < 124 || px[12] > 132 || px[13] < 250) {
 				throw StateError(f"sample mismatch: p0={px[0]} p1={px[4]} p2={px[8]} p3=({px[12]},{px[13]})");
 			}
-			if (!oobAttrCaught || !oobVarCaught || !oobEmitCaught) {
+			if (!oobAttrCaught.get() || !oobVarCaught.get() || !oobEmitCaught.get()) {
 				throw StateError("expected IndexError on OOB shader IO");
 			}
 			Console.print("SW_SAMPLING_AND_IO_OK");

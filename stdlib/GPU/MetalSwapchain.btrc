@@ -23,8 +23,7 @@ const i64 MTL_SWAPCHAIN_ROW_ALIGN = 256;
 class MetalSwapchainState {
 	MetalObjects objects;
 	MetalQueueTracker queueTracker;
-	// These two are null once the swapchain is closed.
-	MetalInvocationBridge? bridge;
+	// Null once the swapchain is closed.
 	MtlObject? caLayer;
 	bool adoptedExternalLayer;
 	SwapchainDesc desc;
@@ -45,20 +44,19 @@ class MetalSwapchainState {
 			throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 		}
 		f64 rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : bridge.displayRateHz(layer));
-		bridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
+		MetalInvocationBridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
 		FrameRing ring = FrameRing(resources, desc, rateHz, queueTracker.finishTimes);
 		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
 		drawables.resize(i64(desc.bufferCount), null);
 		self.objects = objects;
 		self.queueTracker = queueTracker;
-		self.bridge = bridge;
 		self.caLayer = layer;
 		self.adoptedExternalLayer = nativeSurfaceHandle != 0;
 		self.desc = desc;
 		self.ring = ring;
 		self.drawables = drawables;
 		for frame in ring.frames {
-			objects.swapchains.put(frame.textureId.bits, self);
+			objects.swapchains.put(frame.textureId, self);
 		}
 		self.makeEntries(desc.width, desc.height);
 	}
@@ -68,19 +66,11 @@ class MetalSwapchainState {
 		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			self.objects.textures.put(frame.textureId.bits, MetalTextureEntry(null, texture, mips));
+			self.objects.textures.put(frame.textureId, MetalTextureEntry(null, texture, mips));
 		}
 	}
 
 	@inline @realtime bool isClosed { get => self.ring.closed; }
-
-	private MetalInvocationBridge requireBridge() {
-		MetalInvocationBridge? bridge = self.bridge;
-		if (bridge == null) {
-			throw StateError("the swapchain is closed");
-		}
-		return bridge;
-	}
 
 	private MtlObject requireLayer() {
 		MtlObject? layer = self.caLayer;
@@ -95,7 +85,7 @@ class MetalSwapchainState {
 	}
 
 	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
-		MetalInvocationBridge bridge = self.requireBridge();
+		MtlObject layer = self.requireLayer();
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
@@ -105,8 +95,8 @@ class MetalSwapchainState {
 		}
 		PoolRef? pool = self.queueTracker.pools.pushPool();
 		try {
-			MtlObject? drawable = bridge.nextMetalDrawable(self.requireLayer());
-			MtlObject? texture = drawable == null ? null : bridge.drawableTexture(drawable);
+			MtlObject? drawable = CAMetalLayer_nextDrawable(layer);
+			MtlObject? texture = drawable == null ? null : CAMetalDrawable_texture(drawable);
 			if (drawable == null || texture == null) {
 				self.ring.stream.recordDroppedFrame();
 				return null;
@@ -181,13 +171,13 @@ class MetalSwapchainState {
 
 	/// The next drawables have the new size. Frames that are still on their way keep theirs.
 	void resize(i32 width, i32 height) {
-		MetalInvocationBridge bridge = self.requireBridge();
+		MtlObject layer = self.requireLayer();
 		if (!self.ring.requireResize(width, height, MTL_MAX_SWAPCHAIN_DIM)) {
 			return;
 		}
 		PoolRef? pool = self.queueTracker.pools.pushPool();
 		try {
-			bridge.setLayerDrawableSizeAtomic(self.requireLayer(), f64(width), f64(height));
+			MetalInvocationBridge.setLayerDrawableSizeAtomic(layer, f64(width), f64(height));
 			self.makeEntries(width, height);
 		} finally {
 			self.queueTracker.pools.drainPool(pool);
@@ -212,15 +202,14 @@ class MetalSwapchainState {
 
 	@noThrow private void letGo() {
 		for frame in self.ring.frames {
-			self.objects.swapchains.drop(frame.textureId.bits);
-			self.objects.textures.drop(frame.textureId.bits);
+			self.objects.swapchains.drop(frame.textureId);
+			self.objects.textures.drop(frame.textureId);
 		}
 		self.ring.close();
 		try {
 			self.drawables.clear();
 		} catch (IError ignored) {}
 		self.caLayer = null;
-		self.bridge = null;
 	}
 }
 
