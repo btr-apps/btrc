@@ -1,183 +1,293 @@
-//! Linux ALSA (`alsa/asoundlib.h`) audio device backend.
+//! Linux ALSA (`alsa/asoundlib.h`): sound cards without a sound server in between.
 //!
-//! One worker thread owns the PCM from start to stop: it waits for the device, runs the callback and moves the
-//! samples. ALSA doesn't say which of its calls lock, so only the app's callback and the conversion are realtime code.
-//! Rates, periods and channel counts are the ones the device settles on when it is opened.
+//! One worker thread drives a stream. It waits for the device, reads, calls back and writes. ALSA doesn't say which of its
+//! calls lock, so they stay outside of what the compiler checks as realtime code: `DeviceCallback.process`, which is
+//! everything between the read and the write.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
+import Library.Audio.Devices.LinuxPriority;
 import Library.Audio.Devices.RawAlsa;
-import Library.Audio.Devices.StereoBlock;
-import Library.Audio.Devices.StreamProgress;
+import Library.System.Clock;
 
-/// Channel counts above this come from converting plugins that accept any number, not from hardware.
-const u32 ALSA_MAX_HARDWARE_CHANNELS = 64;
-
-/// How long the worker waits for the device before it checks whether the stream was stopped.
-const i32 ALSA_WAIT_TIMEOUT_MS = 20;
-
-/// Rate asked of a device that offers a range of them; the device answers with the nearest one it has.
-const u32 ALSA_PREFERRED_RATE = 48000;
-
-/// Periods per second asked of the device: 5 ms periods for low latency, 20 ms otherwise.
-const u32 ALSA_LOW_LATENCY_PERIODS_PER_SECOND = 200;
-const u32 ALSA_RELAXED_PERIODS_PER_SECOND = 50;
-const u64 ALSA_PERIODS_PER_BUFFER = 2;
-
-/// Rate, period and channel count a PCM settled on.
-struct AlsaFormat {
-	public f64 sampleRate = 0.0;
-	public i64 periodFrames = 0;
-	public i32 channels = 0;
+/// The device that the user's ALSA configuration names, often shared between programs by ALSA's mixer.
+string alsaDefault() {
+	return "default";
 }
 
-/// Narrows `hw` to the format nearest to the requested one; zero leaves a value to the device and the defaults above.
-AlsaFormat negotiateAlsaFormat(AlsaPcm pcm, AlsaHwParams hw, i32 channels, f64 sampleRate, i64 periodFrames, bool lowLatency) {
+/// Which rate an idle device is shown with: the nearest to this that it has.
+const u32 ALSA_USUAL_RATE = 48000;
+
+/// Blocks in a second when the app leaves the buffer size to the device.
+const i64 ALSA_USUAL_BLOCKS_PER_SECOND = 100;
+
+/// Periods that the device plays ahead of the callback.
+const i64 ALSA_PERIODS = 2;
+
+/// How long the worker waits for the device before it checks whether the stream was stopped.
+const i32 ALSA_WAIT_MS = 20;
+
+/// What a PCM settled on.
+struct AlsaFormat {
+	public f64 sampleRate = 0.0;
+	public i64 channels = 0;
+	public i64 periodFrames = 0;
+	public i64 bufferFrames = 0;
+}
+
+/// The PCM to open for a device. A card's own PCM goes through ALSA's converter, which makes the card's sample format out
+/// of ours, and the nearest rate that the card has out of another one.
+string converterOf(string id) {
+	return id.startsWith("hw:") ? f"plug{id}" : id;
+}
+
+/// The rate of the device itself when a stream asks for `sampleRate`.
+f64 nearestRate(AudioDeviceChannels channels, f64 sampleRate) {
+	f64 nearest = channels.sampleRate;
+	for rate in channels.sampleRates {
+		nearest = Math.absFloat(rate - sampleRate) < Math.absFloat(nearest - sampleRate) ? rate : nearest;
+	}
+	return nearest;
+}
+
+/// Sets how `pcm` runs, as near to what is asked as it can.
+AlsaFormat configureAlsa(AlsaPcm? pcm, i64 channels, f64 sampleRate, i64 periodFrames) {
+	AlsaHwParams? hw = snd_pcm_hw_params_malloc();
+	if (pcm == null || hw == null) {
+		throw StateError("alsa-lib is out of memory");
+	}
+	// It was opened without waiting, so that a device in use is an error. From here on, reads and writes wait.
+	snd_pcm_nonblock(pcm, 0);
 	AlsaFormat format = AlsaFormat();
-	format.channels = i32(snd_pcm_hw_params_set_channels_near(pcm, hw, channels > 0 ? u32(channels) : 2));
-	u32 wantedRate = sampleRate > 0.0 ? u32(Math.round(sampleRate)) : ALSA_PREFERRED_RATE;
-	u32 rate = snd_pcm_hw_params_set_rate_near(pcm, hw, wantedRate, null);
-	format.sampleRate = f64(rate);
-	u32 periodsPerSecond = lowLatency ? ALSA_LOW_LATENCY_PERIODS_PER_SECOND : ALSA_RELAXED_PERIODS_PER_SECOND;
-	u64 wantedPeriod = periodFrames > 0 ? u64(periodFrames) : u64(rate / periodsPerSecond);
-	u64 period = snd_pcm_hw_params_set_period_size_near(pcm, hw, wantedPeriod, null);
-	format.periodFrames = i64(period);
+	snd_pcm_hw_params_any(pcm, hw);
+	snd_pcm_hw_params_set_access(pcm, hw, i32(SND_PCM_ACCESS_RW_INTERLEAVED()));
+	snd_pcm_hw_params_set_format(pcm, hw, i32(SND_PCM_FORMAT_FLOAT_LE()));
+	format.channels = i64(snd_pcm_hw_params_set_channels_near(pcm, hw, u32(channels)));
+	format.sampleRate = f64(snd_pcm_hw_params_set_rate_near(pcm, hw, u32(Math.round(sampleRate)), null));
+	i64 period = i64(snd_pcm_hw_params_set_period_size_near(pcm, hw, u64(periodFrames), null));
+	snd_pcm_hw_params_set_buffer_size_near(pcm, hw, u64(period * ALSA_PERIODS));
+	snd_pcm_hw_params(pcm, hw);
+	format.periodFrames = i64(snd_pcm_hw_params_get_period_size(hw, null));
+	format.bufferFrames = i64(snd_pcm_hw_params_get_buffer_size(hw));
 	return format;
 }
 
-/// State the worker thread owns while it runs.
-class AlsaPumpState {
-	AlsaPcm pcm;
-	IAudioRenderCallback callback;
-	StereoBlock block;
-	MemoryRange<u8> unsent;
-	f64 sampleRate;
-	bool isInput;
+/// What the worker thread works on. It owns the PCMs from `run` to its end.
+class AlsaPump {
+	AlsaPcm? output = null;
+	AlsaPcm? input = null;
+	DeviceFormat format = DeviceFormat();
+	/// Frames that the output's buffer holds.
+	i64 bufferFrames = 0;
+	/// What a short write left over.
+	MemoryRange<u8> unsent = MemoryRange.allocate<u8>(0);
+	LinuxPriorities priorities = LinuxPriorities();
 	LinuxAudioClock clock = LinuxAudioClock();
-	public Atomic<bool> running = Atomic<bool>(false);
-	public StreamProgress progress = StreamProgress();
+	DeviceCallback? callback = null;
+	Atomic<bool> running = Atomic<bool>(false);
+	Atomic<bool> hasBegun = Atomic<bool>(false);
+	Atomic<bool> hasPriority = Atomic<bool>(false);
+	Atomic<bool> isBroken = Atomic<bool>(false);
 
-	public AlsaPumpState(@closes AlsaPcm pcm, IAudioRenderCallback callback, StereoBlock block, MemoryRange<u8> unsent, f64 sampleRate, bool isInput) {
-		self.pcm = pcm;
-		self.callback = callback;
-		self.block = block;
-		self.unsent = unsent;
-		self.sampleRate = sampleRate;
-		self.isInput = isInput;
+	AlsaPump() {}
+
+	/// Opens the devices of `request`. When it throws, `closeDevices` closes the ones that are open.
+	void openDevices(DeviceRequest request) {
+		f64 rate = request.sampleRate;
+		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(rate) / ALSA_USUAL_BLOCKS_PER_SECOND;
+		AlsaFormat plays = AlsaFormat();
+		AlsaFormat records = AlsaFormat();
+		f64 deviceRate = 0.0;
+		AudioDevice? device = request.output;
+		if (device != null) {
+			self.output = snd_pcm_open(converterOf(device.id), i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
+			plays = configureAlsa(self.output, device.outputs.count, rate, frames);
+			deviceRate = nearestRate(device.outputs, plays.sampleRate);
+		}
+		device = request.input;
+		if (device != null) {
+			self.input = snd_pcm_open(converterOf(device.id), i32(SND_PCM_STREAM_CAPTURE()), i32(SND_PCM_NONBLOCK()));
+			records = configureAlsa(self.input, device.inputs.count, rate, deviceRate == 0.0 ? frames : plays.periodFrames);
+			if (deviceRate != 0.0 && records.sampleRate != plays.sampleRate) {
+				throw AudioUnsupportedError(f"the audio device '{device.name}' plays at {plays.sampleRate} Hz and records at {records.sampleRate} Hz");
+			}
+			deviceRate = nearestRate(device.inputs, records.sampleRate);
+		}
+		AlsaPcm? output = self.output;
+		AlsaPcm? input = self.input;
+		if (output != null && input != null) {
+			// They start with the same frame then. Without it, one starts a moment after the other.
+			snd_pcm_link(output, input);
+		}
+		AlsaFormat led = output == null ? records : plays;
+		self.format = DeviceFormat(led.sampleRate, deviceRate, records.channels, plays.channels, led.periodFrames, led.periodFrames, records.periodFrames, plays.bufferFrames);
+		self.bufferFrames = plays.bufferFrames;
+		self.unsent = MemoryRange.allocate<u8>(led.periodFrames * plays.channels * 4);
 	}
 
-	/// Closes the PCM. The worker must have been joined.
-	@noThrow public void closePcm() {
-		self.pcm.close();
+	/// Closes the PCMs. The worker must have ended.
+	@noThrow void closeDevices() {
+		AlsaPcm? output = self.output;
+		AlsaPcm? input = self.input;
+		self.output = null;
+		self.input = null;
+		if (output != null) {
+			output.close();
+		}
+		if (input != null) {
+			input.close();
+		}
 	}
 
-	/// Brings the PCM back after an overrun, underrun or suspend, or returns `false` when the device is gone.
-	private bool recover(i32 error) {
-		self.progress.miss();
-		if (snd_pcm_recover(self.pcm, error, 1) < 0) {
+	/// Starts the PCMs, or starts them again. A duplex stream first queues silence, so that the output has something to
+	/// play while the first block is recorded.
+	private bool begin(DeviceCallback callback) {
+		AlsaPcm? output = self.output;
+		AlsaPcm? input = self.input;
+		if (output != null) {
+			snd_pcm_drop(output);
+			if (snd_pcm_prepare(output) < 0) {
+				return false;
+			}
+		}
+		if (input == null) {
+			return true;
+		}
+		if (snd_pcm_state(input) != i32(SND_PCM_STATE_PREPARED())) {
+			snd_pcm_drop(input);
+			if (snd_pcm_prepare(input) < 0) {
+				return false;
+			}
+		}
+		if (output != null) {
+			callback.output.fill(0.0);
+			for (i64 queued = 0; queued < self.bufferFrames; queued += self.format.bufferFrames) {
+				if (self.write(output, callback, Math.min(self.format.bufferFrames, self.bufferFrames - queued)) < 0) {
+					return false;
+				}
+			}
+		}
+		// Linked PCMs start together, with the first write.
+		return snd_pcm_state(input) == i32(SND_PCM_STATE_RUNNING()) || snd_pcm_start(input) >= 0;
+	}
+
+	/// Counts a gap and starts again, or returns `false` when the device is gone.
+	private bool recover(AlsaPcm pcm, i64 error, DeviceCallback callback) {
+		callback.progress.miss();
+		return snd_pcm_recover(pcm, i32(error), 1) >= 0 && self.begin(callback);
+	}
+
+	/// How long the frames take that `pcm` holds, in nanoseconds, and `more` frames.
+	private i64 lengthOf(AlsaPcm pcm, i64 more) {
+		var (status, held) = snd_pcm_delay(pcm);
+		return i64(f64((status < 0 ? 0 : Math.max(held, 0)) + more) * 1000000000.0 / self.format.sampleRate);
+	}
+
+	/// Queues the first `frames` frames of the callback's output. It returns a negative error when ALSA does.
+	private i64 write(AlsaPcm pcm, DeviceCallback callback, i64 frames) {
+		i64 stride = self.format.outputChannels * 4;
+		i64 done = snd_pcm_writei(pcm, callback.outputBytes, u64(frames));
+		// A signal can cut a write short.
+		while (done >= 0 && done < frames && self.running.get(MemoryOrder.Acquire)) {
+			self.unsent.tryCopyRange(0, callback.outputBytes, done * stride, (frames - done) * stride);
+			i64 more = snd_pcm_writei(pcm, self.unsent, u64(frames - done));
+			if (more < 0) {
+				return more;
+			}
+			done += more;
+		}
+		return done;
+	}
+
+	/// Handles one block, or returns `false` when the device is gone.
+	private bool runBlock(DeviceCallback callback) {
+		AlsaPcm? output = self.output;
+		AlsaPcm? input = self.input;
+		AlsaPcm? paced = input || output;
+		if (paced == null) {
 			return false;
 		}
-		// Playback starts again with its first write; capture has to be started.
-		return !self.isInput || snd_pcm_start(self.pcm) >= 0;
-	}
-
-	/// Notes when the next block's first frame passes the device: `captured` frames were read just now, and what the
-	/// PCM still holds is behind them, or ahead of the frames to write.
-	private void noteTime(i64 captured) {
-		var (status, waiting) = snd_pcm_delay(self.pcm);
-		if (status < 0 || self.sampleRate <= 0.0) {
-			return;
-		}
-		i64 distance = Math.max(waiting, 0) + captured;
-		i64 away = i64(f64(distance) * 1000000000.0 / self.sampleRate);
-		i64 now = self.clock.nanoseconds();
-		self.progress.setLatency(distance);
-		self.progress.setTime(self.progress.frameCount, self.isInput ? now - away : now + away);
-	}
-
-	private bool capturePeriod() {
-		i64 got = snd_pcm_readi(self.pcm, self.block.packedBytes, u64(self.block.maxFrames));
-		if (got < 0) {
-			return self.recover(i32(got));
-		}
-		self.noteTime(got);
-		self.block.capturePacked(self.callback, got);
-		self.progress.finishBlock(got);
-		return true;
-	}
-
-	private bool renderPeriod() {
-		i64 frames = self.block.maxFrames;
-		i64 stride = self.block.stride;
-		self.noteTime(0);
-		self.block.renderPacked(self.callback, frames);
-		self.progress.finishBlock(frames);
-		i64 written = snd_pcm_writei(self.pcm, self.block.packedBytes, u64(frames));
-		if (written < 0) {
-			return self.recover(i32(written));
-		}
-		// A signal can cut a write short; the rest of the period follows from a second buffer.
-		i64 done = written;
-		while (done < frames && self.running.get(MemoryOrder.Acquire)) {
-			self.unsent.tryCopyRange(0, self.block.packedBytes, done * stride, (frames - done) * stride);
-			written = snd_pcm_writei(self.pcm, self.unsent, u64(frames - done));
-			if (written < 0) {
-				return self.recover(i32(written));
-			}
-			done += written;
-		}
-		return true;
-	}
-
-	private bool pumpPeriod() {
-		i32 ready = snd_pcm_wait(self.pcm, ALSA_WAIT_TIMEOUT_MS);
+		i32 ready = snd_pcm_wait(paced, ALSA_WAIT_MS);
 		if (ready < 0) {
-			return self.recover(ready);
+			return self.recover(paced, i64(ready), callback);
 		}
 		if (ready == 0 || !self.running.get(MemoryOrder.Acquire)) {
 			return true;
 		}
-		return self.isInput ? self.capturePeriod() : self.renderPeriod();
-	}
-
-	/// Drives the PCM until the stream stops, or returns `false` when the device is gone.
-	private bool drive() {
-		bool alive = snd_pcm_prepare(self.pcm) >= 0 && (!self.isInput || snd_pcm_start(self.pcm) >= 0);
-		while (alive && self.running.get(MemoryOrder.Acquire)) {
-			alive = self.pumpPeriod();
+		i64 frames = self.format.bufferFrames;
+		i64 inputTime = 0;
+		if (input != null) {
+			i64 read = snd_pcm_readi(input, callback.inputBytes, u64(frames));
+			if (read < 0) {
+				return self.recover(input, read, callback);
+			}
+			frames = read;
+			inputTime = self.clock.nanoseconds() - self.lengthOf(input, read);
 		}
-		snd_pcm_drop(self.pcm);
-		return alive;
+		i64 outputTime = output == null ? 0 : self.clock.nanoseconds() + self.lengthOf(output, 0);
+		callback.process(frames, inputTime, outputTime);
+		if (output != null) {
+			i64 written = self.write(output, callback, frames);
+			if (written < 0) {
+				return self.recover(output, written, callback);
+			}
+		}
+		return true;
 	}
 
 	/// Body of the worker thread.
-	@send @noThrow public void run() {
+	@send @noThrow void run() {
+		self.hasPriority.set(self.priorities.raise(), MemoryOrder.Release);
+		self.hasBegun.set(true, MemoryOrder.Release);
+		DeviceCallback? callback = self.callback;
 		bool alive = false;
 		try {
-			alive = self.drive();
-		} catch (IError pcmClosed) {}
+			alive = callback != null && self.begin(callback);
+			while (alive && callback != null && self.running.get(MemoryOrder.Acquire)) {
+				alive = self.runBlock(callback);
+			}
+			AlsaPcm? output = self.output;
+			if (output != null) {
+				snd_pcm_drop(output);
+			}
+			AlsaPcm? input = self.input;
+			if (input != null) {
+				snd_pcm_drop(input);
+			}
+		} catch (IError closed) {}
 		if (!alive) {
-			self.progress.fail();
+			self.isBroken.set(true, MemoryOrder.Release);
 		}
 	}
 }
 
-/// Live ALSA PCM stream and the worker thread that drives it.
-public class AlsaStream extends DeviceStream {
-	AlsaPumpState pump;
+/// An open sound card and the worker thread that drives it.
+class AlsaStream extends DeviceStream {
+	AlsaPump pump;
 	VoidTask? worker = null;
 
-	AlsaStream(AlsaPumpState pump, AlsaFormat format, bool isInput) {
-		super(AudioStreamFormat.oneWay(isInput, format.channels, format.sampleRate, format.periodFrames), pump.progress);
+	AlsaStream(AlsaPump pump) {
+		super(pump.format);
 		self.pump = pump;
 	}
 
-	override void startDevice() {
-		AlsaPumpState driven = self.pump;
+	override bool deviceIsLost() {
+		return self.pump.isBroken.get(MemoryOrder.Acquire);
+	}
+
+	public override void start(DeviceCallback callback) {
+		AlsaPump driven = self.pump;
+		driven.callback = callback;
+		driven.hasBegun.set(false, MemoryOrder.Release);
 		driven.running.set(true, MemoryOrder.Release);
 		self.worker = spawn(() => {
 			driven.run();
 		});
+		while (!driven.hasBegun.get(MemoryOrder.Acquire)) {
+			Clock.sleepMillis(1);
+		}
+		self.urgent.set(driven.hasPriority.get(MemoryOrder.Acquire), MemoryOrder.Release);
 	}
 
 	@noThrow private void joinWorker() {
@@ -189,38 +299,52 @@ public class AlsaStream extends DeviceStream {
 		} catch (IError deviceLost) {}
 	}
 
-	override void stopDevice() {
+	public override void stop() {
 		self.joinWorker();
 	}
 
-	/// Joins the worker before closing the PCM it uses.
-	@noThrow override void releaseDevice(bool isRunning) {
+	@closes @noThrow public override void close() {
 		self.joinWorker();
-		self.pump.closePcm();
+		self.pump.closeDevices();
 	}
 }
 
-/// Native Linux ALSA (`alsa/asoundlib.h`) audio device backend.
+/// Native Linux ALSA backend. A stream on a card keeps other programs off it, because nothing mixes them.
 public class AlsaBackend implements IAudioDeviceBackend {
+	/// What the devices offered when they could last be asked: a device that plays can't be.
+	Vector<AudioDevice> known = [];
+
 	public AlsaBackend() {}
 
 	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Alsa; }
 	public string name { get => "ALSA"; }
 
-	/// Reports the format a stream on `pcmName` would open with, or no channels when the PCM can't be opened now.
-	private static AlsaFormat probe(string pcmName, i32 stream) {
+	/// What one direction of the PCM `id` offers, or `null` when another stream has it now.
+	private static AudioDeviceChannels? probe(string id, bool isInput) {
 		AlsaPcm? pcm = null;
 		try {
-			pcm = snd_pcm_open(pcmName, stream, i32(SND_PCM_NONBLOCK()));
+			pcm = snd_pcm_open(id, isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK()), i32(SND_PCM_NONBLOCK()));
 			AlsaHwParams? hw = snd_pcm_hw_params_malloc();
 			if (pcm == null || hw == null) {
-				return AlsaFormat();
+				return null;
 			}
 			snd_pcm_hw_params_any(pcm, hw);
-			u32 most = snd_pcm_hw_params_get_channels_max(hw);
-			return negotiateAlsaFormat(pcm, hw, most <= ALSA_MAX_HARDWARE_CHANNELS ? i32(most) : 0, 0.0, 0, true);
+			// A card says how many channels it has. The default device is a chain of plugins that takes any number and doesn't
+			// tell how many are behind it, so it's a stereo pair, or less when it has less.
+			u32 channels = snd_pcm_hw_params_set_channels_near(pcm, hw, id == alsaDefault() ? 2 : snd_pcm_hw_params_get_channels_max(hw));
+			Vector<f64> rates = [];
+			for rate in AudioDeviceChannels.usualRates(f64(snd_pcm_hw_params_get_rate_min(hw, null)), f64(snd_pcm_hw_params_get_rate_max(hw, null))) {
+				if (snd_pcm_hw_params_test_rate(pcm, hw, u32(rate), 0) == 0) {
+					rates.push(rate);
+				}
+			}
+			u32 rate = snd_pcm_hw_params_set_rate_near(pcm, hw, ALSA_USUAL_RATE, null);
+			i64 shortest = i64(snd_pcm_hw_params_get_period_size_min(hw, null));
+			i64 longest = i64(Math.min(snd_pcm_hw_params_get_period_size_max(hw, null), 65536));
+			i64 usual = Math.clamp(i64(rate) / ALSA_USUAL_BLOCKS_PER_SECOND, shortest, longest);
+			return AudioDeviceChannels(AudioDeviceChannels.numbered(i64(channels)), rates, f64(rate), usual, shortest, longest, id == alsaDefault());
 		} catch (IError unavailable) {
-			return AlsaFormat();
+			return null;
 		} finally {
 			if (pcm != null) {
 				pcm.close();
@@ -228,39 +352,55 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		}
 	}
 
-	private static AudioDeviceInfo? describe(string pcmName, string label, bool isDefault) {
-		AlsaFormat playback = AlsaBackend.probe(pcmName, i32(SND_PCM_STREAM_PLAYBACK()));
-		AlsaFormat recording = AlsaBackend.probe(pcmName, i32(SND_PCM_STREAM_CAPTURE()));
-		if (playback.channels == 0 && recording.channels == 0) {
-			return null;
+	/// The device `id` with the directions it has. What can't be asked now is as it was before.
+	private void add(Vector<AudioDevice> devices, string id, string name, bool plays, bool records) {
+		AudioDevice? before = null;
+		for device in self.known {
+			before = device.id == id ? device : before;
 		}
-		AlsaFormat shown = playback.channels > 0 ? playback : recording;
-		return AudioDeviceInfo(pcmName, label, AudioBackendKind.Alsa, isDefault && playback.channels > 0, isDefault && recording.channels > 0, recording.channels, playback.channels, shown.sampleRate, shown.periodFrames);
+		AudioDeviceChannels? outputs = plays ? AlsaBackend.probe(id, false) || before?.channels(false) : null;
+		AudioDeviceChannels? inputs = records ? AlsaBackend.probe(id, true) || before?.channels(true) : null;
+		AudioDevice device = AudioDevice(id, name, inputs || AudioDeviceChannels.none(), outputs || AudioDeviceChannels.none());
+		if (device.inputs.count > 0 || device.outputs.count > 0) {
+			devices.push(device);
+		}
 	}
 
-	private static string cardName(i32 card) {
+	/// Adds the PCMs of one card. Their ids have the card's own id in them, which stays when cards are numbered anew.
+	private void addCard(Vector<AudioDevice> devices, i32 card) {
 		AlsaCtl? control = null;
 		try {
 			control = snd_ctl_open(f"hw:{card}", 0);
 			AlsaCardInfo? info = snd_ctl_card_info_malloc();
-			if (control != null && info != null) {
-				snd_ctl_card_info(control, info);
-				string? found = snd_ctl_card_info_get_name(info);
-				if (found != null) {
-					return found;
-				}
+			AlsaPcmInfo? pcm = snd_pcm_info_malloc();
+			if (control == null || info == null || pcm == null) {
+				return;
 			}
-		} catch (IError unavailable) {} finally {
+			snd_ctl_card_info(control, info);
+			string cardId = snd_ctl_card_info_get_id(info) || f"{card}";
+			string cardName = snd_ctl_card_info_get_name(info) || cardId;
+			i32 number = snd_ctl_pcm_next_device(control, -1);
+			while (number >= 0) {
+				snd_pcm_info_set_device(pcm, u32(number));
+				snd_pcm_info_set_stream(pcm, i32(SND_PCM_STREAM_PLAYBACK()));
+				bool plays = snd_ctl_pcm_info(control, pcm) >= 0;
+				string? name = plays ? snd_pcm_info_get_name(pcm) : null;
+				snd_pcm_info_set_stream(pcm, i32(SND_PCM_STREAM_CAPTURE()));
+				bool records = snd_ctl_pcm_info(control, pcm) >= 0;
+				name = name == null && records ? snd_pcm_info_get_name(pcm) : name;
+				self.add(devices, f"hw:CARD={cardId},DEV={number}", name == null || name == "" ? cardName : f"{cardName}, {name}", plays, records);
+				number = snd_ctl_pcm_next_device(control, number);
+			}
+		} catch (IError unplugged) {} finally {
 			if (control != null) {
 				control.close();
 			}
 		}
-		return f"ALSA card {card}";
 	}
 
 	/// Numbers of the sound cards the kernel has now.
 	private static Vector<i32> cards() {
-		Vector<i32> found = Vector<i32>();
+		Vector<i32> found = [];
 		i32 previous = -1;
 		while (true) {
 			var (status, card) = snd_card_next(previous);
@@ -273,27 +413,16 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		return found;
 	}
 
-	public Vector<AudioDeviceInfo> enumerateDevices() {
-		Vector<AudioDeviceInfo> devices = Vector<AudioDeviceInfo>();
-		AudioDeviceInfo? standard = AlsaBackend.describe("default", "ALSA Default", true);
-		if (standard != null) {
-			devices.push(standard);
-		}
+	/// The user's default device first, then each PCM of each card. `default` may convert rates without saying so; a card's
+	/// own PCM gives only what it lists. A card that another program used at every listing so far is missing.
+	public Vector<AudioDevice> devices() {
+		Vector<AudioDevice> devices = [];
+		self.add(devices, alsaDefault(), "ALSA's default device", true, true);
 		for card in AlsaBackend.cards() {
-			AudioDeviceInfo? info = AlsaBackend.describe(f"plughw:{card},0", AlsaBackend.cardName(card), false);
-			if (info != null) {
-				devices.push(info);
-			}
+			self.addCard(devices, card);
 		}
+		self.known = devices;
 		return devices;
-	}
-
-	public AudioDeviceInfo? defaultOutputDevice() {
-		return findDefaultDevice(self.enumerateDevices(), false);
-	}
-
-	public AudioDeviceInfo? defaultInputDevice() {
-		return findDefaultDevice(self.enumerateDevices(), true);
 	}
 
 	public i64 deviceVersion() {
@@ -304,54 +433,20 @@ public class AlsaBackend implements IAudioDeviceBackend {
 		return version;
 	}
 
-	private static AlsaFormat configure(AlsaPcm pcm, AudioStreamConfig config, bool isInput) {
-		AlsaHwParams? hw = snd_pcm_hw_params_malloc();
-		if (hw == null) {
-			throw StateError("ALSA: snd_pcm_hw_params_malloc returned null");
-		}
-		snd_pcm_hw_params_any(pcm, hw);
-		snd_pcm_hw_params_set_access(pcm, hw, i32(SND_PCM_ACCESS_RW_INTERLEAVED()));
-		snd_pcm_hw_params_set_format(pcm, hw, i32(SND_PCM_FORMAT_FLOAT_LE()));
-		i32 channels = isInput ? config.inputChannels : config.outputChannels;
-		AlsaFormat format = negotiateAlsaFormat(pcm, hw, channels, config.sampleRate, config.bufferFrames, config.lowLatency);
-		snd_pcm_hw_params_set_buffer_size_near(pcm, hw, u64(format.periodFrames) * ALSA_PERIODS_PER_BUFFER);
-		snd_pcm_hw_params(pcm, hw);
-		format.sampleRate = f64(snd_pcm_hw_params_get_rate(hw, null));
-		format.periodFrames = i64(snd_pcm_hw_params_get_period_size(hw, null));
-		return format;
+	/// Both directions of one card's PCM share its clock. Behind `default` there may be two cards.
+	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+		return output.id == input.id && output.id != alsaDefault() && output.outputs.offers(sampleRate) && input.inputs.offers(sampleRate);
 	}
 
-	public IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback) {
-		if (config.direction == AudioStreamDirection.Duplex) {
-			return openDuplexStream(self, config, callback);
-		}
-		bool isInput = config.direction == AudioStreamDirection.Input;
-		string pcmName = config.deviceId.isEmpty ? "default" : config.deviceId;
-		i32 stream = isInput ? i32(SND_PCM_STREAM_CAPTURE()) : i32(SND_PCM_STREAM_PLAYBACK());
-		AlsaFormat format = AlsaFormat();
-		StereoBlock? block = null;
-		MemoryRange<u8>? unsent = null;
-		AlsaPcm? pcm = null;
+	public DeviceStream open(DeviceRequest request) {
+		AlsaPump pump = AlsaPump();
 		try {
-			pcm = snd_pcm_open(pcmName, stream, 0);
-			if (pcm != null) {
-				format = AlsaBackend.configure(pcm, config, isInput);
-				StereoBlock buffers = StereoBlock(format.periodFrames, format.channels);
-				unsent = MemoryRange.allocate<u8>(buffers.packedBytes.length);
-				block = buffers;
-			}
+			pump.openDevices(request);
 		} catch (IError e) {
-			if (pcm != null) {
-				pcm.close();
-			}
-			throw e;
+			pump.closeDevices();
+			AudioDevice? device = request.output || request.input;
+			throw StateError(f"ALSA can't open the audio device '{device == null ? "" : device.name}': {e.message()}");
 		}
-		if (pcm == null || block == null || unsent == null) {
-			if (pcm != null) {
-				pcm.close();
-			}
-			throw StateError(f"ALSA: could not open '{pcmName}'");
-		}
-		return AlsaStream(AlsaPumpState(pcm, callback, block, unsent, format.sampleRate, isInput), format, isInput);
+		return AlsaStream(pump);
 	}
 }

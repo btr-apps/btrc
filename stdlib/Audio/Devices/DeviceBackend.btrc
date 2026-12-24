@@ -25,7 +25,7 @@ public struct DeviceFormat {
 	public i64 inputLatency = 0;
 	public i64 outputLatency = 0;
 
-	public DeviceFormat(f64 sampleRate, f64 deviceRate, i64 inputChannels, i64 outputChannels, i64 bufferFrames, i64 maxFrames, i64 inputLatency = 0, i64 outputLatency = 0) {
+	public DeviceFormat(f64 sampleRate = 0.0, f64 deviceRate = 0.0, i64 inputChannels = 0, i64 outputChannels = 0, i64 bufferFrames = 0, i64 maxFrames = 0, i64 inputLatency = 0, i64 outputLatency = 0) {
 		self.sampleRate = sampleRate;
 		self.deviceRate = deviceRate;
 		self.inputChannels = inputChannels;

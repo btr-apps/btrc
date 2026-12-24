@@ -23,6 +23,9 @@ typeMap la_pcm_sframes;
 @map(kind = "enum_scalar", foreign = "snd_pcm_stream_t", to = "i32")
 rule la_enum_stream;
 
+@map(kind = "enum_scalar", foreign = "snd_pcm_state_t", to = "i32")
+rule la_enum_state;
+
 @map(kind = "enum_scalar", foreign = "snd_pcm_access_t", to = "i32")
 rule la_enum_access;
 
@@ -56,6 +59,9 @@ handle la_alsa_ctl;
 @map(pattern = "^(?:const\\s+)?snd_ctl_card_info_t\\s*\\*$", name = "AlsaCardInfo", ownership = "unique", release = "snd_ctl_card_info_free", closes = "false", rawType = "Address<u8>", cType = "snd_ctl_card_info_t *")
 handle la_alsa_card_info;
 
+@map(pattern = "^(?:const\\s+)?snd_pcm_info_t\\s*\\*$", name = "AlsaPcmInfo", ownership = "unique", release = "snd_pcm_info_free", closes = "false", rawType = "Address<u8>", cType = "snd_pcm_info_t *")
+handle la_alsa_pcm_info;
+
 @map(pattern = "^pw_thread_loop\\s*\\*$", name = "PwThreadLoop", ownership = "unique", release = "pw_thread_loop_destroy", closes = "true", rawType = "Address<u8>", cType = "struct pw_thread_loop *")
 handle la_pw_thread_loop;
 
@@ -77,7 +83,7 @@ handle la_spa_pod;
 @map(pattern = "^char\\s*\\*{3}$", name = "PwArgv", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "char ***", recTag = "*")
 handle la_pw_argv;
 
-@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,spa_format_audio_raw_build,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id")
+@map(kind = "infallible", symbols = "pw_init,pw_thread_loop_stop,pw_thread_loop_lock,pw_thread_loop_unlock,pw_thread_loop_get_loop,pw_properties_new_string,pw_stream_dequeue_buffer,spa_format_audio_raw_build,snd_ctl_card_info_get_name,snd_ctl_card_info_get_id,snd_pcm_info_get_name")
 rule la_infallible;
 
 @map(kind = "link_flags", prefix = "alsa/", flags = "-lasound")

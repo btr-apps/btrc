@@ -46,8 +46,12 @@ os = ["macos", "ios", "ipados"]
 modules = ["AppleAudioClock.btrc", "CoreAudioBackend.btrc", "CoreAudioEndpoint.btrc"]
 
 [[platform.modules]]
+os = ["macos"]
+modules = ["CoreAudioText.btrc"]
+
+[[platform.modules]]
 os = ["linux"]
-modules = ["AlsaBackend.btrc", "PipeWireBackend.btrc"]
+modules = ["AlsaBackend.btrc", "LinuxPriority.btrc", "PipeWireBackend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
@@ -326,6 +330,23 @@ fields = [
 ]
 
 [[native.bindings]]
+module = "Library.Audio.Devices.RawLinuxThreads"
+os = ["linux"]
+conventions = "linux_audio"
+conventions-file = "linux_audio.btrd"
+sdk-header = ["pthread.h", "sched.h"]
+symbols = ["pthread_self", "pthread_setschedparam", "SCHED_FIFO"]
+
+[native.bindings.overrides]
+pthread_self = { status = "none" }
+pthread_setschedparam = { status = "none" }
+
+[[native.bindings.records]]
+name = "LinuxPriority"
+c-type = "struct sched_param"
+fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int" }]
+
+[[native.bindings]]
 module = "Library.Audio.Devices.RawAlsa"
 os = ["linux"]
 conventions = "linux_audio"
@@ -333,12 +354,16 @@ conventions-file = "linux_audio.btrd"
 sdk-header = ["alsa/asoundlib.h"]
 symbols = [
 	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
-	"snd_ctl_card_info", "snd_ctl_card_info_get_name", "snd_pcm_open", "snd_pcm_close", "snd_pcm_hw_params_malloc",
+	"snd_ctl_card_info", "snd_ctl_card_info_get_name", "snd_ctl_card_info_get_id", "snd_ctl_pcm_next_device",
+	"snd_ctl_pcm_info", "snd_pcm_info_malloc", "snd_pcm_info_free", "snd_pcm_info_set_device", "snd_pcm_info_set_stream",
+	"snd_pcm_info_get_name", "snd_pcm_open", "snd_pcm_close", "snd_pcm_nonblock", "snd_pcm_link", "snd_pcm_hw_params_malloc",
 	"snd_pcm_hw_params_free", "snd_pcm_hw_params_any", "snd_pcm_hw_params_set_access", "snd_pcm_hw_params_set_format",
 	"snd_pcm_hw_params_set_channels_near", "snd_pcm_hw_params_set_rate_near", "snd_pcm_hw_params_set_period_size_near",
-	"snd_pcm_hw_params_get_rate", "snd_pcm_hw_params_get_period_size",
-	"snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
-	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover",
+	"snd_pcm_hw_params_get_rate_min", "snd_pcm_hw_params_get_rate_max", "snd_pcm_hw_params_test_rate",
+	"snd_pcm_hw_params_get_period_size", "snd_pcm_hw_params_get_period_size_min", "snd_pcm_hw_params_get_period_size_max",
+	"snd_pcm_hw_params_get_buffer_size", "snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
+	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover", "snd_pcm_state",
+	"SND_PCM_STATE_PREPARED", "SND_PCM_STATE_RUNNING",
 	"snd_pcm_writei", "snd_pcm_readi", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
 	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
 ]
@@ -348,6 +373,12 @@ snd_card_next = { status = "none", parameters = { arg0 = "inout" } }
 snd_ctl_open = { status = "negative", parameters = { arg0 = "out" } }
 snd_ctl_card_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
 snd_ctl_card_info = { status = "negative" }
+snd_ctl_pcm_next_device = { status = "negative", parameters = { arg1 = "inout" } }
+snd_ctl_pcm_info = { status = "none" }
+snd_pcm_info_malloc = { status = "negative", parameters = { arg0 = "out" } }
+snd_pcm_nonblock = { status = "negative" }
+snd_pcm_link = { status = "none" }
+snd_pcm_state = { status = "none" }
 snd_pcm_open = { status = "negative", parameters = { arg0 = "out" } }
 snd_pcm_hw_params_malloc = { status = "negative", parameters = { arg0 = "out" } }
 snd_pcm_hw_params_any = { status = "negative" }
@@ -356,8 +387,13 @@ snd_pcm_hw_params_set_format = { status = "negative" }
 snd_pcm_hw_params_set_channels_near = { status = "negative", parameters = { arg2 = "inout" } }
 snd_pcm_hw_params_set_rate_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
 snd_pcm_hw_params_set_period_size_near = { status = "negative", parameters = { arg2 = "inout", arg3 = "nullable_raw_buffer" } }
-snd_pcm_hw_params_get_rate = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_rate_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_rate_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_test_rate = { status = "none" }
 snd_pcm_hw_params_get_period_size = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_period_size_min = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_period_size_max = { status = "negative", parameters = { arg1 = "out", arg2 = "nullable_raw_buffer" } }
+snd_pcm_hw_params_get_buffer_size = { status = "negative", parameters = { arg1 = "out" } }
 snd_pcm_hw_params_set_buffer_size_near = { status = "negative", parameters = { arg2 = "inout" } }
 snd_pcm_hw_params_get_channels_max = { status = "negative", parameters = { arg1 = "out" } }
 snd_pcm_hw_params = { status = "negative" }

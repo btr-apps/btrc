@@ -1,0 +1,31 @@
+//! LinuxPriority: asks the system to run a thread before all others, as sound without gaps needs.
+
+import Library.Audio.Devices.RawLinuxThreads;
+
+/// The realtime priorities to ask for, highest first. Made before the thread starts, which only reads them.
+class LinuxPriorities {
+	Vector<LinuxPriority> levels = [];
+
+	LinuxPriorities() {
+		// The kernel's own threads that serve interrupts run at 50, and a user's right may end below ours.
+		Vector<i32> wanted = [45, 20, 5, 1];
+		for level in wanted {
+			LinuxPriority priority = LinuxPriority();
+			priority.setLevel(level);
+			self.levels.push(priority);
+		}
+	}
+
+	/// Runs the calling thread before all ordinary ones, and returns whether the system allowed it. A user needs the right
+	/// to: distributions give it to a group such as "audio" (`RLIMIT_RTPRIO`).
+	@send @noThrow bool raise() {
+		try {
+			for priority in self.levels {
+				if (pthread_setschedparam(pthread_self(), i32(SCHED_FIFO()), priority) == 0) {
+					return true;
+				}
+			}
+		} catch (IError unavailable) {}
+		return false;
+	}
+}
