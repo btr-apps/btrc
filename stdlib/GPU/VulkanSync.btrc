@@ -1,0 +1,322 @@
+//! VulkanSync: tracks the layout and the outstanding accesses of every buffer and image
+//! subresource, and batches the pipeline barriers that each new use needs.
+
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.VulkanHelpers;
+
+// Words kept per subresource: layout, write stages, write access, stages and access the last write
+// is visible to, and the batch that holds its latest barrier.
+const i64 VK_SYNC_WORDS = 6;
+// Image barriers recorded together before one `vkCmdPipelineBarrier`.
+const i64 VK_BARRIER_BATCH = 64;
+
+/// The barrier one use needs: nothing when `needed` is false.
+struct VkWait {
+	bool needed;
+	u32 oldLayout;
+	u32 srcStages;
+	u32 srcAccess;
+	u32 dstStages;
+	u32 dstAccess;
+
+	@inline @realtime @noThrow VkWait(bool needed, u32 oldLayout, u32 srcStages, u32 srcAccess, u32 dstStages, u32 dstAccess) {
+		self.needed = needed;
+		self.oldLayout = oldLayout;
+		self.srcStages = srcStages;
+		self.srcAccess = srcAccess;
+		self.dstStages = dstStages;
+		self.dstAccess = dstAccess;
+	}
+}
+
+/// Layout and outstanding accesses of one resource. A buffer has one subresource, an image one for
+/// each mip level of each array layer.
+///
+/// The first use in a command buffer saves the state, so a command buffer that fails to record or
+/// submit can put it back.
+class VkSyncTrack {
+	MemoryRange<u32> words;
+	MemoryRange<u32> saved;
+	GpuResourceState state = GpuResourceState.Undefined;
+	GpuResourceState savedState = GpuResourceState.Undefined;
+	bool recording = false;
+	// The read that already covers every subresource, so binding the texture again costs one compare.
+	u32 wholeLayout = 0;
+	u32 wholeStages = 0;
+	// The render pass that last used the resource, and the layout it needs for the whole pass.
+	i64 passId = 0;
+	u32 passLayout = 0;
+	// The last submission that used the resource.
+	i64 lastSerial = 0;
+	// What the first submission that uses a swapchain image waits for.
+	VkSemaphore? acquired = null;
+
+	VkSyncTrack(i64 subresources) {
+		MemoryRange<u32> w = MemoryRange.allocate<u32>(subresources * VK_SYNC_WORDS);
+		w.fill(0);
+		MemoryRange<u32> s = MemoryRange.allocate<u32>(subresources * VK_SYNC_WORDS);
+		s.fill(0);
+		self.words = w;
+		self.saved = s;
+	}
+
+	/// Starts over with a swapchain image whose old contents don't matter. Its first use waits for
+	/// `semaphore`, which blocks `stages`.
+	void restart(VkSemaphore semaphore, u32 stages) {
+		self.words.fill(0);
+		for (i64 w = 1; w < self.words.length; w += VK_SYNC_WORDS) {
+			self.words[w] = stages;
+		}
+		self.state = GpuResourceState.Undefined;
+		self.wholeStages = 0;
+		self.acquired = semaphore;
+	}
+
+	/// Whether `use` needs no barrier at all.
+	private bool covers(i64 at, VkUse use) {
+		bool sameLayout = use.layout == VK_IMAGE_LAYOUT_UNDEFINED || use.layout == self.words[at];
+		bool visible = (self.words[at + 3] & use.stages) == use.stages && (self.words[at + 4] & use.access) == use.access;
+		return sameLayout && !use.writes && visible;
+	}
+
+	/// Whether `use` needs a barrier on top of one that waits in `batch`. The two can't share one call.
+	bool clashes(i64 subresource, VkUse use, u32 batch) {
+		i64 at = subresource * VK_SYNC_WORDS;
+		return self.words[at + 5] == batch && !self.covers(at, use);
+	}
+
+	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`.
+	VkWait advance(i64 subresource, VkUse use, u32 batch) {
+		i64 at = subresource * VK_SYNC_WORDS;
+		u32 layout = self.words[at];
+		if (self.covers(at, use)) {
+			return VkWait(false, layout, 0, 0, 0, 0);
+		}
+		bool relayout = use.layout != VK_IMAGE_LAYOUT_UNDEFINED && use.layout != layout;
+		u32 writeStages = self.words[at + 1];
+		u32 writeAccess = self.words[at + 2];
+		if (!relayout && !use.writes) {
+			// Every stage and access that has read since the write stays covered.
+			u32 stages = self.words[at + 3] | use.stages;
+			u32 access = self.words[at + 4] | use.access;
+			self.words[at + 3] = stages;
+			self.words[at + 4] = access;
+			if (writeStages == 0) {
+				return VkWait(false, layout, 0, 0, 0, 0);
+			}
+			self.words[at + 5] = batch;
+			return VkWait(true, layout, writeStages, writeAccess, stages, access);
+		}
+		u32 before = writeStages | self.words[at + 3];
+		if (relayout) {
+			self.words[at] = use.layout;
+		}
+		// A layout change writes the image, so a read that needed one takes the place of the last write.
+		self.words[at + 1] = use.stages;
+		self.words[at + 2] = use.writes ? use.access : 0;
+		self.words[at + 3] = use.writes ? 0 : use.stages;
+		self.words[at + 4] = use.writes ? 0 : use.access;
+		self.wholeStages = 0;
+		if (!relayout && before == 0) {
+			return VkWait(false, layout, 0, 0, 0, 0);
+		}
+		self.words[at + 5] = batch;
+		return VkWait(true, layout, before != 0 ? before : VK_STAGE_TOP_OF_PIPE_BIT, writeAccess, use.stages, use.access);
+	}
+
+	void save() {
+		self.recording = true;
+		self.saved.copyFrom(self.words);
+		self.savedState = self.state;
+	}
+
+	void restore() {
+		self.words.copyFrom(self.saved);
+		self.state = self.savedState;
+		self.wholeStages = 0;
+		self.recording = false;
+	}
+}
+
+/// Collects the barriers of one command buffer. `flush` emits everything collected since the last one
+/// as a single `vkCmdPipelineBarrier`; nothing may be collected between `vkCmdBeginRendering` and
+/// `vkCmdEndRendering`.
+class VkSyncRecorder {
+	Vector<VkSyncTrack> used;
+	VkImageMemoryBarrierArray images;
+	VkMemoryBarrier memory;
+	i64 imageCount = 0;
+	bool memoryPending = false;
+	bool bufferWritten = false;
+	u32 srcStages = 0;
+	u32 dstStages = 0;
+	u32 srcAccess = 0;
+	u32 dstAccess = 0;
+	u32 batch = 1;
+	// The render pass being prepared, or zero.
+	i64 passId = 0;
+	i64 lastPassId = 0;
+
+	VkSyncRecorder() {
+		self.used = Vector<VkSyncTrack>(64);
+		VkImageMemoryBarrierArray arr = VkImageMemoryBarrierArray(VK_BARRIER_BATCH);
+		for (i64 i = 0; i < VK_BARRIER_BATCH; i += 1) {
+			VkImageMemoryBarrier b = arr.at(i);
+			b.setSType(VK_STYPE_IMAGE_MEMORY_BARRIER);
+			b.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+			b.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+			b.setLevelCount(1);
+		}
+		self.images = arr;
+		VkMemoryBarrier mem = VkMemoryBarrier();
+		mem.setSType(VK_STYPE_MEMORY_BARRIER);
+		self.memory = mem;
+	}
+
+	/// Starts collecting the barriers of a render pass. Until `endPass` every image keeps one layout,
+	/// because a layout can't change while the pass runs.
+	void beginPass() {
+		self.lastPassId += 1;
+		self.passId = self.lastPassId;
+	}
+
+	void endPass() {
+		self.passId = 0;
+	}
+
+	private void track(VkSyncTrack t) {
+		if (!t.recording) {
+			t.save();
+			self.used.push(t);
+		}
+	}
+
+	/// Records `use` of a whole buffer.
+	void useBuffer(VkSyncTrack t, VkUse use, GpuResourceState state) {
+		self.track(t);
+		t.state = state;
+		if (use.writes) {
+			self.bufferWritten = true;
+		}
+		// Barriers on buffers merge into one, whatever batch they are in.
+		VkWait wait = t.advance(0, VkUse(VK_IMAGE_LAYOUT_UNDEFINED, use.access, use.stages, use.writes), self.batch);
+		if (wait.needed) {
+			self.memoryPending = true;
+			self.srcStages |= wait.srcStages;
+			self.srcAccess |= wait.srcAccess;
+			self.dstStages |= wait.dstStages;
+			self.dstAccess |= wait.dstAccess;
+		}
+	}
+
+	/// Records `use` of `layerCount` layers of one mip level. `firstSubresource` is the first of them,
+	/// and each following one is `subresourceStride` further on.
+	void useImage(VkCommandBuffer cb, VkSyncTrack t, VkImage image, u32 aspects, i64 firstSubresource, i64 subresourceStride, u32 mip, u32 firstLayer, u32 layerCount, VkUse use) {
+		self.track(t);
+		if (self.passId != 0) {
+			if (t.passId == self.passId && t.passLayout != use.layout) {
+				throw InvalidArgumentError("Vulkan render pass uses one texture in two ways, such as sampling an attachment");
+			}
+			t.passId = self.passId;
+			t.passLayout = use.layout;
+		}
+		for (u32 l = 0; l < layerCount; l += 1) {
+			if (t.clashes(firstSubresource + i64(l) * subresourceStride, use, self.batch)) {
+				self.flush(cb);
+				break;
+			}
+		}
+		u32 runStart = 0;
+		u32 runLength = 0;
+		VkWait run = VkWait(false, 0, 0, 0, 0, 0);
+		for (u32 l = 0; l < layerCount; l += 1) {
+			VkWait wait = t.advance(firstSubresource + i64(l) * subresourceStride, use, self.batch);
+			if (runLength > 0 && wait == run) {
+				runLength += 1;
+				continue;
+			}
+			if (runLength > 0) {
+				self.pushImage(image, aspects, mip, firstLayer + runStart, runLength, run, use.layout);
+			}
+			run = wait;
+			runStart = l;
+			runLength = wait.needed ? 1 : 0;
+			if (wait.needed && self.imageCount + 1 >= VK_BARRIER_BATCH) {
+				self.flush(cb);
+			}
+		}
+		if (runLength > 0) {
+			self.pushImage(image, aspects, mip, firstLayer + runStart, runLength, run, use.layout);
+		}
+	}
+
+	private void pushImage(VkImage image, u32 aspects, u32 mip, u32 layer, u32 layers, VkWait wait, u32 newLayout) {
+		VkImageMemoryBarrier b = self.images.at(self.imageCount);
+		b.setImage(image);
+		b.setAspectMask(aspects);
+		b.setBaseMipLevel(mip);
+		b.setBaseArrayLayer(layer);
+		b.setLayerCount(layers);
+		b.setOldLayout(wait.oldLayout);
+		b.setNewLayout(newLayout == VK_IMAGE_LAYOUT_UNDEFINED ? wait.oldLayout : newLayout);
+		b.setSrcAccessMask(wait.srcAccess);
+		b.setDstAccessMask(wait.dstAccess);
+		self.srcStages |= wait.srcStages;
+		self.dstStages |= wait.dstStages;
+		self.imageCount += 1;
+	}
+
+	/// Emits every collected barrier.
+	void flush(VkCommandBuffer cb) {
+		if (!self.memoryPending && self.imageCount == 0) {
+			return;
+		}
+		self.memory.setSrcAccessMask(self.srcAccess);
+		self.memory.setDstAccessMask(self.dstAccess);
+		vkCmdPipelineBarrier(cb, self.srcStages, self.dstStages, 0, self.memoryPending ? 1 : 0, self.memory, 0, null, u32(self.imageCount), self.images);
+		self.nextBatch();
+	}
+
+	private void nextBatch() {
+		self.batch += 1;
+		self.memoryPending = false;
+		self.imageCount = 0;
+		self.srcStages = 0;
+		self.dstStages = 0;
+		self.srcAccess = 0;
+		self.dstAccess = 0;
+	}
+
+	/// Ends a command buffer: makes buffer writes visible to the CPU once the fence signals.
+	void finish(VkCommandBuffer cb) {
+		self.flush(cb);
+		if (self.bufferWritten) {
+			self.memory.setSrcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT);
+			self.memory.setDstAccessMask(VK_ACCESS_HOST_READ_BIT);
+			vkCmdPipelineBarrier(cb, VK_STAGE_ALL_COMMANDS_BIT, VK_STAGE_HOST_BIT, 0, 1, self.memory, 0, null, 0, null);
+			self.bufferWritten = false;
+		}
+	}
+
+	/// Keeps the recorded state: submission `serial` has the command buffer.
+	void commit(i64 serial) {
+		for t in self.used {
+			t.recording = false;
+			t.lastSerial = serial;
+			t.acquired = null;
+		}
+		self.used.clear();
+	}
+
+	/// Puts back the state from before the command buffer, which was never submitted.
+	void rollback() {
+		for t in self.used {
+			t.restore();
+		}
+		self.used.clear();
+		self.nextBatch();
+		self.bufferWritten = false;
+		self.passId = 0;
+	}
+}
