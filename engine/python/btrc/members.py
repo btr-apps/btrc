@@ -11,7 +11,7 @@ from .lexer import number
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter
-from .symbol_table import CheckError, UserType, Word
+from .symbol_table import CheckError, UserType, Word, resolved
 
 
 class Members(Inference):
@@ -381,7 +381,7 @@ class Members(Inference):
         else:
             fn = core.values[core.feature.by_name[target]]
             bound_types = [core.resolve(each)[1] for each in fn["parameters"]]
-        child, expansion = value
+        child, expansion = resolved(*value)
         saved = self.binding
         try:
             if child[0] == MANY:

@@ -2,9 +2,11 @@
 struct or a case of an enum, and one for each test of a package. The language names the features of the nodes. The
 build's queries for the tests are here too."""
 
+from collections.abc import Sequence
+
 from .inference import Core
 from .lexer import lex, location
-from .loader import Language, split
+from .loader import VALUE, Language, split
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .reader import Feature, Parameter
 from .symbol_table import CheckError, Expansion, UserType, Word
@@ -36,20 +38,27 @@ def filled(checker, core: Core, parameter: Parameter) -> Word | tuple:
     each, reads = (language.by_name[str(name)] for name in said.values[1:])
     others = language.by_name[str(said.named["others"])] if "others" in said.named else None
 
-    def part(feature: Feature, name: str) -> list:
-        """A node gets what the feature around it has under the same names, the name of the part and the part."""
+    def part(feature: Feature, name: str, values: Sequence[str] = ()) -> list:
+        """A node gets what the feature around it has under the same names, the name of the part and the part. For the
+        `values` of an enum's case there are nodes of the feature that its own @parts names."""
         def given(one: Parameter) -> list | str:
-            if one.takes == "TypeName":  # an expression can stand there too, so it is read as one
-                return node(language, token, language.reads, lambda _: type.name)
-            if one.takes in ("String", "Field", "Variable"):
+            if (inner := one.annotation("part")) is not None and inner.values:
+                return [MANY, [part(language.by_name[str(inner.values[0])], each) for each in values]]
+            if one.takes == "TypeName":  # where an expression can stand too, it is read as one
+                return type.name if feature.kind != VALUE else node(
+                    language, token, language.reads, lambda _: type.name)
+            if one.takes in ("String", "Field", "Function", "Variable") and not (
+                    one.takes == "String" and one.name in own):
                 return f'"{name}"' if one.takes == "String" else name
             return part(reads, name) if one.has("part") else [
                 PARAMETER, own[one.name if one.name in own else str(said.values[0])], token]
         return node(language, token, feature, given)
 
     fields = type.fields.items() if isinstance(type, UserType) else ()
+    cases = [part(language.by_name[str(said.named["values"])], name, case["labels"]) for name, [case, *_] in (
+        type.functions.items() if "values" in said.named else ()) if "tag" in case]
     seen = [name for name, (_, access, *_) in fields if others is None or access == "public"]
-    return [MANY, [part(each, name) for name in seen] + [
+    return [MANY, cases + [part(each, name) for name in seen] + [
         part(others, "") for _ in range(len(seen) < len(fields))]], inside(core)
 
 

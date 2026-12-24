@@ -184,6 +184,10 @@ public struct TextWriter {
 		}
 	}
 
+	@mut void appendTagged<T : tagged>(T value) {
+		@appendCase(self, value);
+	}
+
 	@mut void startCase(string type) {
 		self.append(type);
 		self.append(".");

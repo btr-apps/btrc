@@ -22,6 +22,7 @@ public struct Account {
 }
 
 enum Status { Waiting, Failed = 7 }
+enum Shape { Circle(f64 radius), Label(string text, Point at), Dot }
 class Store { public Store() {} }
 class Mouse { public Point at = Point(0.0, 2.0); public Mouse() {} }
 
@@ -53,6 +54,13 @@ class ValueText(Case):
             'Console.print(f"{Status.Failed} {shown(Status.Waiting)}");',
             "Console.print(shown(Store()));",
             'Console.print(f"{Song()} {[Song()]}");',
+        )
+
+    def test_an_enum_shows_the_values_of_its_case(self):
+        self.lines(
+            ["Shape.Circle(radius = 2.5)", 'Shape.Label(text = "a", at = Point(x = 1, y = 2)) [Shape.Dot]'],
+            "Console.print(shown(Shape.Circle(2.5)));",
+            'Console.print(f"{Shape.Label("a", Point(1.0, 2.0))} {[Shape.Dot]}");',
         )
 
     def test_a_missing_value_is_null(self):

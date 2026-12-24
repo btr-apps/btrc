@@ -528,14 +528,17 @@ annotation typeName;
 /// Code that no program writes: one node for each part of the type of the expression that the first parameter has, in the
 /// order that they are declared. A part is a field of a struct or a case of an enum. `@parts(value, fieldPart, member,
 /// others = otherParts)` makes a `fieldPart` for each that is public, whose @part parameter reads it with the feature
-/// `member`, and one `otherParts` if there are parts that aren't. Without `others`, all parts count as public. In a node, a `String` parameter has the name
-/// of the part, and any other what the parameter of the same name has here. A type parameter has no parts, until a program
-/// gives it a type.
-@on(code) @takes(3) @named(others)
+/// `member`, and one `otherParts` if there are parts that aren't. Without `others`, all parts count as public. `values`
+/// names the feature for a case that has values.
+///
+/// In a node, a `String` has the name of the part, unless a parameter here has the same name. Then the node has what that
+/// one has, like every other parameter. A type parameter has no parts, until a program gives it a type.
+@on(code) @takes(3) @named(others, values)
 annotation parts;
 
-/// Where a feature that @parts names gets the part.
-@on(value)
+/// Where a feature that @parts names gets the part. On code, and with a feature: a node of that feature for each value of
+/// an enum's case.
+@on(value, code) @takes(0, 1)
 annotation part;
 
 /// On a feature around a declaration: the function is a test. It takes nothing and returns nothing, no code of a program

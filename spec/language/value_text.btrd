@@ -78,9 +78,9 @@ ValuePart otherParts(@lvalue TextWriter writer) {
 
 /// Writes what a value consists of: a struct's public fields, each with its name, and `...` if it has others.
 @native @reducible("@appendParts(writer, value)")
-i64 appendStruct<T : struct>(@lvalue TextWriter writer, T value, @typeName(value) String name,
+i64 appendStruct<T : struct>(@lvalue TextWriter writer, T value, @typeName(value) String type,
 	@parts(value, fieldPart, member, others = otherParts) ValuePart parts) {
-	writer.append(name);
+	writer.append(type);
 	writer.open("(");
 	parts;
 	writer.close(0, ")");
@@ -89,12 +89,52 @@ i64 appendStruct<T : struct>(@lvalue TextWriter writer, T value, @typeName(value
 
 /// An enum's case, or its number if no case has that.
 @native @reducible("@appendParts(writer, value)")
-i64 appendEnum<T : discrete>(@lvalue TextWriter writer, T value, @typeName(value) String name,
+i64 appendEnum<T : discrete>(@lvalue TextWriter writer, T value, @typeName(value) String type,
 	@parts(value, casePart, readStatic) ValuePart parts) {
-	writer.startCase(name);
+	writer.startCase(type);
 	parts;
 	writer.endCase(i64(value));
 	return writer.count;
+}
+
+/// An enum's case with its values: `Shape.Circle(radius = 2)`.
+@native @reducible("@appendParts(writer, value)")
+void appendTagged<T : tagged>(@lvalue TextWriter writer, T value) {
+	writer.appendTagged(value)
+}
+
+/// Writes the case that an enum with values has, and those.
+@reducible("@appendCase(writer, value);")
+Statement appendCase<T : tagged>(@lvalue TextWriter writer, T value, @typeName(value) String type,
+	@parts(value, emptyCase, read, values = fullCase) Case cases) {
+	switch (value) { cases }
+}
+
+/// A case without values.
+@reducible("@emptyCase(writer, type, name, enum, variant)")
+Case emptyCase<O>(@lvalue TextWriter writer, String type, String name, TypeName<O> enum,
+	@memberOf(enum) Field<O> variant) {
+	case enum.variant:
+		writer.startCase(type);
+		writer.append(name);
+}
+
+/// A case with values, which stand in variables that have their names.
+@reducible("@fullCase(writer, type, name, enum, variant, bindings, parts)")
+Case fullCase<O>(@lvalue TextWriter writer, String type, String name, TypeName<O> enum,
+	@memberOf(enum) Function<O> variant, @part(bindVariable) Binding bindings, @part(appendValueOf) Statement parts) {
+	case enum.variant(bindings):
+		writer.startCase(type);
+		writer.append(name);
+		writer.open("(");
+		parts
+		writer.close(0, ")");
+}
+
+/// One value of a case.
+@reducible("@appendValueOf(writer, name, field);")
+Statement appendValueOf<T>(@lvalue TextWriter writer, String name, @part T field) {
+	writer.appendField(name, field);
 }
 
 /// Of any other value there is only the name of its type.

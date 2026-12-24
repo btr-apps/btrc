@@ -22,7 +22,7 @@ from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
 from .releases import called
-from .symbol_table import CheckError, Local, Word
+from .symbol_table import CheckError, Local, TypeParameter, Word
 from .types import Checker
 
 
@@ -158,6 +158,8 @@ def check_exhaustive(checker: Checker, body) -> None:
             continue
         scrut = node.values[node.feature.scrutinee]
         scrut_type = checker.types[scrut.type]
+        if isinstance(scrut_type, TypeParameter):  # its cases are known when a program gives the type
+            continue
         variants = (scrut_type.shape or {}).get("variants")
         seen_vars, seen_vals, wildcard = set(), set(), None
         arms = marked(node, "matches", "code")
