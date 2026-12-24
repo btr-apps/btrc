@@ -15,13 +15,12 @@ import Library.Core.Math;
 
 /// How the values of a range are spread along a control.
 public enum Taper : u8 {
-	/// The same distance on the control is the same difference in value. It suits decibels, pan and mix.
-	Linear = 0,
-	/// The same distance on the control is the same factor. It suits frequencies, and needs a minimum above 0.
-	Logarithmic = 1,
-	/// The value follows a power of the position. It suits times that start at 0 and need fine control near it.
-	Power = 2
-}
+/// The same distance on the control is the same difference in value. It suits decibels, pan and mix.
+Linear = 0,
+/// The same distance on the control is the same factor. It suits frequencies, and needs a minimum above 0.
+Logarithmic = 1,
+/// The value follows a power of the position. It suits times that start at 0 and need fine control near it.
+Power = 2 }
 
 /// A setting's lowest and highest value, the one it starts with, and its taper. It is a plain value: any thread can use it.
 public struct ParameterRange {

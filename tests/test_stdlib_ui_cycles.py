@@ -1,4 +1,4 @@
-"""Regression tests for `Library.UI` ARC cycle freedom, `~ViewTree()` subscription teardown,
+"""Regression tests for `Library.UI` ARC cycle freedom, `~ViewTree()` ending its bindings,
 zero-alloc recycled `TreeView` disclosure dispatch, and Grid placement overflow caps.
 """
 
@@ -48,8 +48,10 @@ class TestStdlibUiCycles(unittest.TestCase):
     def test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps(self):
         """Verifies all 6 widgets collect without unmount, ~ViewTree closes subs, scrolled TreeView toggles, and grid caps."""
         lines = self._run_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 import Library.Core.WeakRef;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
@@ -60,6 +62,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.CurveEditor;
 import Library.UI.Widgets.Knob;
@@ -74,7 +77,7 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
 	WeakRef<ControlHost> weakHost = WeakRef<ControlHost>(host);
-	u64 root = host.createNode(ControlKind.Window, "root");
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
 
 	CommandPalette pal = CommandPalette(host, root, "pal", cmds);
 	pal.setOpen(host, true);
@@ -111,14 +114,15 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
 	return weakHost;
 }
 
-void attachSubToScopedViewTree(StateCell<i64> cell, BoxI64 hits) {
+void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	ViewTree tree = ViewTree(16);
-	u64 lbl = tree.createNode(ControlKind.Label, "lbl");
-	Subscription sub = cell.subscribe((i64 _v) => {
+	Handle<View> lbl = tree.createNode(ControlKind.Label, "lbl");
+	tree.attachBinding(lbl, bindings.add(() => {
+		state.value;
 		hits.count += 1;
-	});
-	tree.attachSubscription(lbl, sub);
-	cell.set(1);
+	}));
+	state.value = 1;
+	bindings.runChanged();
 }
 
 void main() {
@@ -128,20 +132,19 @@ void main() {
 	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);
 	bool arcFreedImmediately = weakHost.value == null;
 
-	// (b) Dropping a ViewTree with an attached Subscription immediately closes it and stops reactive callbacks.
-	ReactiveGraph graph = ReactiveGraph();
-	StateCell<i64> cell = StateCell<i64>(graph, 0);
+	// (b) Dropping a ViewTree with a binding ends it, so a later write doesn't run it.
+	Bindings bindings = Bindings();
+	State<i64> state = State(0);
 	BoxI64 hits = BoxI64();
-	attachSubToScopedViewTree(cell, hits);
+	bindInScopedViewTree(bindings, state, hits);
 	i64 hitsBeforeDrop = hits.count;
-	cell.set(2);
-	cell.set(3);
-	bool viewTreeDtorOk = hitsBeforeDrop == 1 && hits.count == 1;
+	state.value = 2;
+	bool viewTreeDtorOk = hitsBeforeDrop == 2 && bindings.runChanged() == 0 && hits.count == 2;
 
 	// (c) Scrolling TreeView recycles slots and dispatches disclosure toggles cleanly via slot-bound handler.
 	GpuSdfBackend be = GpuSdfBackend(320, 200, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
-	u64 root = host.createNode(ControlKind.Window, "win");
+	Handle<View> root = host.createNode(ControlKind.Window, "win");
 	TreeView<i64> tv = TreeView<i64>(host, root, "scrolltv", 20.0, 16.0, 1);
 	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
 	for (i64 i = 1; i <= 40; i += 1) {
@@ -178,8 +181,8 @@ void main() {
 	tv.unmount(host);
 
 	// (d) Grid placement overflow caps + LayoutEngine safety + refactored property setters.
-	u64 grid = host.createNode(ControlKind.Grid, "capgrid");
-	u64 child = host.createNode(ControlKind.Surface, "capchild");
+	Handle<View> grid = host.createNode(ControlKind.Grid, "capgrid");
+	Handle<View> child = host.createNode(ControlKind.Surface, "capchild");
 	host.appendChild(grid, child);
 	bool rejHugeCol = false;
 	bool rejHugeRow = false;
@@ -207,8 +210,10 @@ void main() {
         """Verifies Rect helpers, sparse NodeStorage.images lifecycle, and UI value-struct equality."""
         lines = self._run_prog("""import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
+import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
 import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.LogView;
@@ -226,8 +231,8 @@ void main() {
 		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
 
 	ViewTree vt = ViewTree();
-	u64 n1 = vt.createNode(ControlKind.Canvas, "c1");
-	u64 n2 = vt.createNode(ControlKind.Label, "l1");
+	Handle<View> n1 = vt.createNode(ControlKind.Canvas, "c1");
+	Handle<View> n2 = vt.createNode(ControlKind.Label, "l1");
 	vt.clearDirty();
 	vt.setImage(n2, null);
 	bool noDirtyOnNull = vt.dirtyMaskOf(n2) == 0 && vt.imageOf(n1) == null && vt.imageOf(n2) == null;
@@ -240,7 +245,7 @@ void main() {
 	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
 	vt.setImage(n1, RgbaFrame.allocate(1, 1));
 	vt.destroySubtree(n1);
-	u64 recycled = vt.createNode(ControlKind.Canvas, "c2");
+	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
 	bool imgRecycleOk = vt.imageOf(recycled) == null;
 
 	LodRefinery<f32x4> ref = createLocalLodRefinery<f32x4>(4, 4, 4, 4);

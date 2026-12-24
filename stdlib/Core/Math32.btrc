@@ -56,6 +56,12 @@ public class Math32 {
 		return Math32.of(Math.f32ToBits(x) + (u32(n) << 23));
 	}
 
+	/// A whole number from -4,194,304 to 4,194,304 as an integer. In this sum its lowest bit has the last place, so that
+	/// nothing has to be compared with the limits of the type.
+	@inline @realtime @send static i32 integer(f32 n) {
+		return i32(Math.f32ToBits(n + 12582912.0) - 0x4B400000);
+	}
+
 	/// `1 / x` for a normal `x` below `2^126`, at most 1 unit in the last place off.
 	@inline @realtime @send static f32 reciprocal(f32 x) {
 		f32 y = Math32.of(0x7EF311C0 - Math32.magnitude(x));
@@ -72,7 +78,7 @@ public class Math32 {
 		f32 n = round(inside * 1.442695);
 		f32 r = (inside - n * 0.693359375) + n * 0.00021219444;
 		f32 p = 1.0 + (r + r * r * (0.5 + r * (0.16666487 + r * (0.041665543 + r * (0.008372454 + r * 0.0014036119)))));
-		f32 y = Math32.scaled(p, i32(n));
+		f32 y = Math32.scaled(p, Math32.integer(n));
 		y = x > 88.72283 ? Math32.infinity() : x < -87.33654 ? 0.0 : y;
 		return Math32.magnitude(x) > 0x7F800000 ? Math32.nan() : y;
 	}
@@ -89,7 +95,7 @@ public class Math32 {
 		f32 n = round(high);
 		f32 r = (high - n) + low;
 		f32 p = 1.0 + r * (0.69314724 + r * (0.24022655 + r * (0.055502728 + r * (0.0096170614 + r * (0.001341998 + r * 0.00015837958)))));
-		return Math32.scaled(p, i32(n));
+		return Math32.scaled(p, Math32.integer(n));
 	}
 
 	/// The exponent of a normal `x`, chosen so that `x / 2^exponent` is between `sqrt(1/2)` and `sqrt(2)`.
@@ -261,7 +267,7 @@ public class Math32 {
 		f32 near = (x - n * 1.5703125) - n * 0.0004837513;
 		f32 third = n * 0.00000007549533620476723;
 		f32 r = near - third;
-		return QuarterTurn(r, ((near - r) - third) - n * 0.0000000000025633440682570896, u32(i32(n)));
+		return QuarterTurn(r, ((near - r) - third) - n * 0.0000000000025633440682570896, u32(Math32.integer(n)));
 	}
 
 	@inline @realtime @send static f32 sinOf(f32 r, f32 low) {
@@ -384,12 +390,12 @@ public class Math32 {
 
 	/// `x` from 0 to 1 as a whole number from 0 to `most`.
 	@inline @realtime @send public static u32 unorm(f32 x, f32 most) {
-		return u32(floor(clamp(x, 0.0, 1.0) * most + 0.5));
+		return u32(Math32.integer(floor(clamp(x, 0.0, 1.0) * most + 0.5)));
 	}
 
 	/// `x` from -1 to 1 as the bits of a whole number from `-most` to `most`.
 	@inline @realtime @send public static u32 snorm(f32 x, f32 most) {
-		return u32(i32(floor(clamp(x, -1.0, 1.0) * most + 0.5)));
+		return u32(Math32.integer(floor(clamp(x, -1.0, 1.0) * most + 0.5)));
 	}
 
 	// `n / 255` and the others. A division would not have the same bits on every target: the first of the two

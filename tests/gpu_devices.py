@@ -3,7 +3,7 @@ buffers: Metal on a Mac, and CUDA and Vulkan where an NVIDIA driver is installed
 
     run("metal", path, "Shaders_qKernels_qadd", [input_bytes, output_bytes], count)
 
-Buffer n is the kernel's parameter n. A `Value`, `Texture` or `SAMPLER` can stand where a buffer does. The last two
+Buffer n is the kernel's parameter n; in Vulkan, texture n has the binding 16 + n and sampler n has 32 + n. A `Value`, `Texture` or `SAMPLER` can stand where a buffer does. The last two
 come back as no bytes; the sampler filters between texels and repeats the last one at an edge. `count` is the number of invocations, which is rounded up to
 whole workgroups of 64. The answer is the contents of every buffer, or None without such a device.
 """
@@ -35,7 +35,7 @@ class Value(bytes):
 
 
 class StructValue(Value):
-    """The same for a struct, which Vulkan reads from a storage buffer."""
+    """The same for a struct or an array, which Vulkan reads from a storage buffer."""
 
 
 
@@ -261,7 +261,8 @@ def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, f
     code = Path(path).read_bytes()
     n = len(buffers)
     module = made("vkCreateShaderModule", device, data("iPIQP", 16, 0, 0, len(code), data(f"{len(code)}s", code)), 0)
-    slots = data("".join(["IIIIP"] * n), *(value for i in range(n) for value in (i, written[i][0], 1, 0x20, 0)))
+    numbers = [i + {0: 32, 2: 16}.get(kind, 0) for i, (kind, _) in enumerate(written)]  # samplers, textures and buffers
+    slots = data("".join(["IIIIP"] * n), *(value for i in range(n) for value in (numbers[i], written[i][0], 1, 0x20, 0)))
     layout = made("vkCreateDescriptorSetLayout", device, data("iPIIP", 32, 0, 0, n, slots), 0)
     pipeline_layout = made("vkCreatePipelineLayout", device,
                            data("iPIIPIP", 30, 0, 0, 1, data("Q", layout), 0, 0), 0)
@@ -275,7 +276,7 @@ def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, f
     ok(api.vkAllocateDescriptorSets(device, C.c_void_p(data("iPQIP", 34, 0, pool, 1, data("Q", layout))),
                                     C.byref(group)), "vkAllocateDescriptorSets")
     for i, (kind, what) in enumerate(written):
-        write = data("iPQIIIiPPP", 35, 0, group.value, i, 0, 1, kind, what if kind < 6 else 0, what if kind >= 6 else 0, 0)
+        write = data("iPQIIIiPPP", 35, 0, group.value, numbers[i], 0, 1, kind, what if kind < 6 else 0, what if kind >= 6 else 0, 0)
         api.vkUpdateDescriptorSets(device, 1, C.c_void_p(write), 0, None)
     commands = made("vkCreateCommandPool", device, data("iPII", 39, 0, 0, 0), 0)
     command = C.c_void_p()

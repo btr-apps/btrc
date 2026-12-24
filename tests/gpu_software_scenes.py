@@ -13,12 +13,12 @@ import random
 import struct
 from fractions import Fraction
 
-PRELUDE = """import Library.Core.Bytes.CodecOps;
+PRELUDE = """import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -49,7 +49,7 @@ void drawOnce(Rig rig, RenderPassDesc pass, GpuRenderPipeline pipe, MemoryRange<
 }
 
 /// A target that is cleared to transparent black, and resolved into another one if there is one.
-ColorAttachmentDesc cleared(GpuTextureId id, GpuTextureId into = GpuTextureId()) {
+ColorAttachmentDesc cleared(Handle<GpuTexture> id, Handle<GpuTexture> into = Handle<GpuTexture>()) {
 	return ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 0.0, 0, 0, into);
 }
 
@@ -58,7 +58,7 @@ MemoryRange<u8> words(Vector<string> texts) {
 	Vector<string> all = string.join(texts, " ").split(" ");
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(all.length * 4);
 	for (i64 i = 0; i < all.length; i += 1) {
-		CodecOps.writeU32LE(bytes, i * 4, u32(all[i].parseI64() || 0));
+		Bytes.writeU32LE(bytes, i * 4, u32(all[i].parseI64() || 0));
 	}
 	return bytes;
 }
@@ -79,7 +79,7 @@ void printTexels(string name, GpuTexture tex, i32 mip = 0) {
 void printWords(string name, MemoryRange<u8> bytes, i64 first, i64 count) {
 	StringBuilder out = StringBuilder();
 	for (i64 i = 0; i < count; i += 1) {
-		out.append(f"{CodecOps.readU32LE(bytes, first + i * 4)} ");
+		out.append(f"{Bytes.readU32LE(bytes, first + i * 4)} ");
 	}
 	Console.print(f"{name}: {out.toString().trim()}");
 }
@@ -326,7 +326,7 @@ void integers(Rig rig) {
 	GpuTexture low = rig.dev.createTexture(1, 1, GpuFormat.R32Sint, PLAIN | TEXTURE_USAGE_RENDER_TARGET); try {
 	GpuTexture lowCopy = rig.dev.createTexture(1, 1, GpuFormat.R32Sint, PLAIN); try {
 		numbers.writeBytes(0, EXACT);
-		GpuBufferId from = numbers.id;
+		Handle<GpuBuffer> from = numbers.id;
 		drawOnce(rig, RenderPassDesc([cleared(wide.id), cleared(low.id)]), draw, MemoryRange.allocate<u8>(96), (GpuCommandEncoder enc) => enc.setVertexBuffer(0, from));
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
 		enc.beginComputePass();
@@ -396,7 +396,7 @@ void put(Rig rig, GpuTexture tex, MemoryRange<u8> values) {
 	GpuRenderPipeline pipe = rig.pipeline("picked", GpuTopology.TriangleList, 1, ColorTargetState(tex.format)); try {
 	GpuBuffer colors = rig.dev.createBuffer(values.length, WORDS); try {
 		colors.writeBytes(0, values);
-		GpuBufferId from = colors.id;
+		Handle<GpuBuffer> from = colors.id;
 		drawOnce(rig, RenderPassDesc([cleared(tex.id)]), pipe, EVERYWHERE, (GpuCommandEncoder enc) => enc.bindBuffer(3, from));
 	} finally { colors.close(); } } finally { pipe.close(); }
 }
@@ -538,8 +538,8 @@ void views(Rig rig, MemoryRange<u8> cases) {
 			i64 here = at;
 			vertices.copyRange(0, cases, here + 32, 96);
 			drawOnce(rig, RenderPassDesc([cleared(tex.id)]), pipe, vertices, (GpuCommandEncoder enc) => {
-				enc.setViewport(CodecOps.readF32LE(cases, here), CodecOps.readF32LE(cases, here + 4), CodecOps.readF32LE(cases, here + 8), CodecOps.readF32LE(cases, here + 12));
-				enc.setScissor(CodecOps.readI32LE(cases, here + 16), CodecOps.readI32LE(cases, here + 20), CodecOps.readI32LE(cases, here + 24), CodecOps.readI32LE(cases, here + 28));
+				enc.setViewport(Bytes.readF32LE(cases, here), Bytes.readF32LE(cases, here + 4), Bytes.readF32LE(cases, here + 8), Bytes.readF32LE(cases, here + 12));
+				enc.setScissor(Bytes.readI32LE(cases, here + 16), Bytes.readI32LE(cases, here + 20), Bytes.readI32LE(cases, here + 24), Bytes.readI32LE(cases, here + 28));
 			});
 			MemoryRange<u8> got = tex.readMipBytes();
 			StringBuilder rows = StringBuilder();
@@ -589,10 +589,10 @@ void manyTriangles(Rig rig) {
 		i64 pixel = n / 3 & 4095;
 		f32 x = f32(pixel & 63) + (n % 3 == 1 ? 1.0 : 0.25);
 		f32 y = f32(pixel >> 6) + (n % 3 == 2 ? 1.0 : 0.25);
-		CodecOps.writeF32LE(vertices, n * 32, x / 32.0 - 1.0);
-		CodecOps.writeF32LE(vertices, n * 32 + 4, 1.0 - y / 32.0);
-		CodecOps.writeF32LE(vertices, n * 32 + 12, 1.0);
-		CodecOps.writeF32LE(vertices, n * 32 + 16, 1.0 / 255.0);
+		Bytes.writeF32LE(vertices, n * 32, x / 32.0 - 1.0);
+		Bytes.writeF32LE(vertices, n * 32 + 4, 1.0 - y / 32.0);
+		Bytes.writeF32LE(vertices, n * 32 + 12, 1.0);
+		Bytes.writeF32LE(vertices, n * 32 + 16, 1.0 / 255.0);
 	}
 	shapes(rig, "many", GpuTopology.TriangleList, 3 * 4096 * 3, vertices, 64, 1, ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.One, GpuBlendFactor.One));
 }
@@ -937,8 +937,8 @@ def scene_calls(software: bool) -> list[str]:
             calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {numbers_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
         calls.append(f'sampledSlices(rig, "cube {how}", "samplesCube", {sampler("ClampToEdge", how)}, {cube}, {numbers_text(CUBE_TEXELS)}, {numbers_text(DIRECTIONS)});')
     calls.append("GpuTexture mips = rig.dev.createTexture(64, 64, GpuFormat.R32Float, PLAIN, 7); try {")
-    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 4); for (i64 at = 0; at < same.length; at += 4) { CodecOps.writeF32LE(same, at, f32(mip)); } upload(rig, mips, mip, 0, same); }")
-    calls.append("GpuSampler sampler = rig.dev.createSampler(); try { GpuTextureId from = mips.id; GpuSamplerId how = sampler.id;")
+    calls.append("for (i32 mip = 0; mip < 7; mip += 1) { MemoryRange<u8> same = MemoryRange.allocate<u8>(i64((64 >> mip) * (64 >> mip)) * 4); for (i64 at = 0; at < same.length; at += 4) { Bytes.writeF32LE(same, at, f32(mip)); } upload(rig, mips, mip, 0, same); }")
+    calls.append("GpuSampler sampler = rig.dev.createSampler(); try { Handle<GpuTexture> from = mips.id; Handle<GpuSampler> how = sampler.id;")
     bound = "(GpuCommandEncoder enc) => { enc.bindTexture(1, from); enc.bindSampler(2, how); }"
     for name, right, down in [("textured", *step) for step in STEPS] + [("chained", 2.0, 2.0)]:
         calls.append(f'shapes(rig, "levels {name}", GpuTopology.TriangleList, 3, {text(spread(right, down))}, 16, 1, ColorTargetState(GpuFormat.RGBA32Float), "{name}", null, {bound});')

@@ -11,9 +11,10 @@
 //! }
 //! ```
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
-import Library.GPU.Handles;
+import Library.GPU.Device;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
@@ -28,7 +29,6 @@ public const u32 COMP_VELOCITY = 16;
 public const u32 COMP_USER_MASK = 0xFFFFFFE0;
 
 const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
-const u64 ENTITY_HASH_GOLDEN = 0x9E3779B97F4A7C15;
 
 /// Validated generational entity identifier: the `bits` of a `Handle`, so the ID of an entity that has ended is refused.
 public struct EntityId implements IFormattable, IHashable {
@@ -59,7 +59,7 @@ public struct EntityId implements IFormattable, IHashable {
 
 	/// 64-bit hash code for map/set storage.
 	@inline @realtime public u64 hashCode() {
-		return self.rawHandle * ENTITY_HASH_GOLDEN;
+		return Hash.mix(self.rawHandle);
 	}
 
 	/// Formats this handle as `"EntityId(slot:generation)"`.
@@ -70,17 +70,17 @@ public struct EntityId implements IFormattable, IHashable {
 
 /// Immutable validated GPU renderable component attached to a `Scene` entity.
 public struct Renderable {
-	GpuRenderPipelineId pipeId;
-	GpuBufferId vbId;
-	GpuBufferId ibId;
-	GpuBufferId slotBufId;
+	Handle<GpuRenderPipeline> pipeId;
+	Handle<GpuBuffer> vbId;
+	Handle<GpuBuffer> ibId;
+	Handle<GpuBuffer> slotBufId;
 	i32 vertCount;
 	i32 idxCount;
 	i32 sortOrder;
 	u32 maskBits;
 
 	/// Creates a renderable that a pipeline draws, with `slotBufferId` in the shaders' buffer slot 0 if there is one.
-	public Renderable(GpuRenderPipelineId pipelineId, i32 vertexCount, GpuBufferId vertexBufferId = GpuBufferId(), GpuBufferId indexBufferId = GpuBufferId(), i32 indexCount = 0, GpuBufferId slotBufferId = GpuBufferId(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
+	public Renderable(Handle<GpuRenderPipeline> pipelineId, i32 vertexCount, Handle<GpuBuffer> vertexBufferId = Handle<GpuBuffer>(), Handle<GpuBuffer> indexBufferId = Handle<GpuBuffer>(), i32 indexCount = 0, Handle<GpuBuffer> slotBufferId = Handle<GpuBuffer>(), i32 sortKey = 0, u32 layerMask = 0xFFFFFFFF) {
 		if (pipelineId.isNone) {
 			throw InvalidArgumentError("Renderable needs a pipeline");
 		}
@@ -103,10 +103,10 @@ public struct Renderable {
 		self.maskBits = layerMask;
 	}
 
-	@inline @realtime public GpuRenderPipelineId pipelineId { get => self.pipeId; }
-	@inline @realtime public GpuBufferId vertexBufferId { get => self.vbId; }
-	@inline @realtime public GpuBufferId indexBufferId { get => self.ibId; }
-	@inline @realtime public GpuBufferId slotBufferId { get => self.slotBufId; }
+	@inline @realtime public Handle<GpuRenderPipeline> pipelineId { get => self.pipeId; }
+	@inline @realtime public Handle<GpuBuffer> vertexBufferId { get => self.vbId; }
+	@inline @realtime public Handle<GpuBuffer> indexBufferId { get => self.ibId; }
+	@inline @realtime public Handle<GpuBuffer> slotBufferId { get => self.slotBufId; }
 	@inline @realtime @range(min = 0) public i32 vertexCount { get {
 		i32 v = self.vertCount;
 		return v >= 0 ? v : 0;

@@ -1,8 +1,9 @@
 //! Zip: pure-btrc ZIP/JAR archive reader and writer supporting Store (method 0) and Deflate (method 8).
 
+import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.CRC32;
-import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.Deflate;
 import Library.Core.Compression.ZipRecords;
@@ -132,10 +133,10 @@ public class ZipReader {
 
 	/// The record at the end of `archive`, and where it is: the last one whose comment fills the rest.
 	private static (ZipDirectoryEnd, i64) findEnd(MemoryRange<u8> archive) {
-		BinaryReader bytes = BinaryReader(archive);
+		ByteReader bytes = ByteReader(archive);
 		i64 last = archive.length - ZIP_END_LENGTH;
 		for (i64 at = last; at >= Math.max(0, last - ZIP_COMMENT_MAX); at -= 1) {
-			if (CodecOps.readU32LE(archive, at) == ZIP_DIRECTORY_END) {
+			if (Bytes.readU32LE(archive, at) == ZIP_DIRECTORY_END) {
 				bytes.seek(at);
 				ZipDirectoryEnd end = ZipDirectoryEnd.read(bytes);
 				if (bytes.remaining == i64(end.commentLength)) {
@@ -158,7 +159,7 @@ public class ZipReader {
 		if (i64(end.directoryOffset) + i64(end.directorySize) > endOffset) {
 			throw CompressionError("ZIP Central Directory bounds out of range");
 		}
-		BinaryReader directory = BinaryReader(archive.slice(i64(end.directoryOffset), i64(end.directorySize)), "the ZIP directory ends too early");
+		ByteReader directory = ByteReader(archive.slice(i64(end.directoryOffset), i64(end.directorySize)), "the ZIP directory ends too early");
 		// A few bytes can claim 65,534 entries, so nothing is reserved for more than fit.
 		if (entryCount > directory.length / ZIP_ENTRY_LENGTH) {
 			throw CompressionError("the ZIP directory is too short for its entries");
@@ -216,7 +217,7 @@ public class ZipReader {
 	}
 
 	private MemoryRange<u8> readEntryDataInner(ZipEntry entry) {
-		BinaryReader bytes = BinaryReader(self.data, "the ZIP entry ends too early");
+		ByteReader bytes = ByteReader(self.data, "the ZIP entry ends too early");
 		string notThere = "there is no ZIP entry where the directory says";
 		if (entry.localHeaderOffset < 0 || entry.localHeaderOffset > bytes.length) {
 			throw CompressionError(notThere);
@@ -261,12 +262,12 @@ public class ZipReader {
 
 /// Pure-btrc ZIP archive writer emitting Store (0) and Deflate (8) entries.
 public class ZipWriter {
-	ByteBuffer body;
+	ByteWriter body;
 	Vector<ZipEntry> central;
 
 	/// Creates an empty ZIP archive writer.
 	public ZipWriter() {
-		self.body = ByteBuffer(256);
+		self.body = ByteWriter(256);
 		self.central = Vector<ZipEntry>();
 	}
 

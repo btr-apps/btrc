@@ -1,6 +1,6 @@
 //! ModelBytes: a model file's bytes, in memory or in a mapped file that is read one tensor at a time.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.ML.{DTypeTables, Quantization, Tensor};
 import Library.System.MappedFile;
 
@@ -59,15 +59,15 @@ class ModelBytes {
 			switch (dtype) {
 				case DType.F32:
 					for (i64 i = 0; i < count; i += 1) {
-						out[done + i] = CodecOps.readF32LE(raw, i * 4);
+						out[done + i] = Bytes.readF32LE(raw, i * 4);
 					}
 				case DType.F16:
 					for (i64 i = 0; i < count; i += 1) {
-						out[done + i] = CodecOps.f16BitsToF32(CodecOps.readU16LE(raw, i * 2));
+						out[done + i] = Bits.f16BitsToF32(Bytes.readU16LE(raw, i * 2));
 					}
 				case DType.BF16:
 					for (i64 i = 0; i < count; i += 1) {
-						out[done + i] = CodecOps.bf16BitsToF32(CodecOps.readU16LE(raw, i * 2));
+						out[done + i] = Bits.bf16BitsToF32(Bytes.readU16LE(raw, i * 2));
 					}
 				default:
 					throw InvalidArgumentError(f"{dtypeName(dtype)} isn't a floating-point type");

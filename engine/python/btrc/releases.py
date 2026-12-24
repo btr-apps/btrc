@@ -11,7 +11,7 @@ from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
-from .reader import Feature, Parameter
+from .reader import PLACE, Feature, Parameter
 from .symbol_table import Local, TypeParameter, Types, UserType, Word, value_parts
 
 
@@ -82,6 +82,14 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
     return None if kept else found
 
 
+def simple(types: Types, core) -> bool:
+    """Whether an object can be found a second time without running code: a variable has it, or a field of one."""
+    if not isinstance(core, Core):
+        return not isinstance(core, Local) or not core.weak
+    return bool(core.feature.annotation("lvalue")) and not is_weak_expr(types, core) and all(
+        simple(types, each) for each in core.values)
+
+
 def changed(node: Core) -> list[int]:
     """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
     calls to change it."""
@@ -101,6 +109,11 @@ def writes(types: Types, node: Core, new: Local | None) -> bool:
             and not feature.language.box_effects <= set(function.get("forbids", ()))
             and any(isinstance(each, Core) and each.type is not None and types[each.type].native
                     for value in node.values for each in (value if isinstance(value, list) else [value])))
+
+
+def is_place(types: Types, core: Core) -> bool:
+    """Whether a node gives a place in memory itself, as a cell is, and no value that can be copied out of it."""
+    return bool(core.type) and PLACE in types[core.type].categories
 
 
 def called(core: Core) -> dict:

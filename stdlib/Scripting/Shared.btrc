@@ -1,0 +1,565 @@
+//! Shared: lists and maps whose contents aren't in the tables of their engine, because the host or another engine has them.
+
+import Library.Scripting.{Error, Heap, Machine, Slot, Value};
+
+/// How long a list or map may be that goes back into the tables as soon as the engine runs again, although the host may open
+/// it once more. A longer one stays out until the next collection, so that a loop doesn't copy it each time.
+const i64 SHARED_SHORT_LENGTH = 16;
+
+/// Keeps a list, map or function of a script for the host. All copies of a `ScriptValue` have the same one.
+class HostReference {
+	ScriptMachine machine;
+	Slot slot;
+
+	HostReference(ScriptMachine machine, Slot slot) {
+		self.machine = machine;
+		self.slot = slot;
+		machine.heap.countReference(slot, 1);
+	}
+
+	~HostReference() {
+		self.machine.heap.countReference(self.slot, -1);
+		self.machine.endIfUnused();
+	}
+}
+
+/// A list of a script that the host has opened. The contents are here for as long as anything has this object, and go back
+/// into the tables of the engine then. The engine itself has it only until it runs again.
+class SharedList extends Vector<ScriptValue> {
+	/// Null once the engine has ended and the host's own lists lead to this one, which is an ordinary list then.
+	HostReference? reference;
+
+	/// Whether the tables say that the contents are here.
+	bool isShared = false;
+
+	SharedList(HostReference reference, i64 capacity) {
+		super(capacity);
+		self.reference = reference;
+	}
+
+	~SharedList() {
+		HostReference? reference = self.reference;
+		if (reference == null || !self.isShared) {
+			return;
+		}
+		ScriptHeap heap = reference.machine.heap;
+		try {
+			ListContents? contents = heap.sharedIn(reference.slot) as ListContents?;
+			if (contents != null) {
+				i64 first = heap.takeValues(self.length);
+				for (i64 i = 0; i < self.length; i += 1) {
+					heap.store(first + i, contents.slotFor(heap, i, self[i]));
+				}
+				heap.takeBackList(reference.slot, first, self.length);
+			}
+		} catch (IError outOfMemory) {
+			heap.lose(reference.slot);
+		}
+	}
+}
+
+/// A map of a script that the host has opened, as `SharedList` is for a list.
+class SharedMap extends Map<string, ScriptValue> {
+	HostReference? reference;
+	bool isShared = false;
+
+	SharedMap(HostReference reference, i64 capacity) {
+		super(capacity);
+		self.reference = reference;
+	}
+
+	~SharedMap() {
+		HostReference? reference = self.reference;
+		if (reference == null || !self.isShared) {
+			return;
+		}
+		ScriptHeap heap = reference.machine.heap;
+		try {
+			MapContents? contents = heap.sharedIn(reference.slot) as MapContents?;
+			if (contents != null) {
+				// Most hosts only read a map, or change values that it has. Then its layout is the one from before.
+				bool isSame = contents.layout >= 0 && heap.layouts.countOf(contents.layout) == self.length;
+				for (i64 i = 0; isSame && i < self.length; i += 1) {
+					isSame = heap.layouts.nameAt(contents.layout, i) == self.keyAt(i);
+				}
+				i64 first = heap.takeValues(isSame ? self.length : 0);
+				for (i64 i = 0; isSame && i < self.length; i += 1) {
+					heap.store(first + i, contents.slotFor(heap, self.keyAt(i), self.valueAt(i)));
+				}
+				heap.takeBackMap(reference.slot, isSame ? contents.layout : 0, first, isSame ? self.length : 0);
+				for (i64 i = 0; !isSame && i < self.length; i += 1) {
+					heap.write(reference.slot, self.keyAt(i), contents.slotFor(heap, self.keyAt(i), self.valueAt(i)), false);
+				}
+			}
+		} catch (IError outOfMemory) {
+			heap.lose(reference.slot);
+		}
+	}
+}
+
+/// Where the contents of a list or map are that aren't in the tables. A list has no keys, and a map no end to add values to.
+abstract class SharedContents {
+	/// The list or map in the tables.
+	Slot slot = Slot.ofNull();
+
+	abstract i64 length(ScriptHeap heap);
+	abstract Slot itemAt(ScriptHeap heap, i64 at);
+
+	/// How many values a collection goes through, and what marks what those from `start` to `end` refer to.
+	i64 valuesToMark(ScriptHeap heap) {
+		return self.length(heap);
+	}
+
+	abstract void mark(ScriptHeap heap, i64 start, i64 end);
+
+	void setItem(ScriptHeap heap, i64 at, Slot value) {
+		throw self.unknown();
+	}
+
+	void append(ScriptHeap heap, Slot value) {
+		throw self.unknown();
+	}
+
+	/// Takes the last value of a list away, or returns null if there is none.
+	Slot removeLast(ScriptHeap heap) {
+		throw self.unknown();
+	}
+
+	string keyAt(ScriptHeap heap, i64 at) {
+		throw self.unknown();
+	}
+
+	/// The value of a key, or `Undefined`.
+	Slot read(ScriptHeap heap, string key) {
+		throw self.unknown();
+	}
+
+	void write(ScriptHeap heap, string key, Slot value) {
+		throw self.unknown();
+	}
+
+	private StateError unknown() {
+		return StateError(f"the script engine lost a {self.slot.typeName}, which is an error in the engine");
+	}
+}
+
+/// All contents of one engine that are outside of the tables, by number. A number without any is used again.
+class SharedTable {
+	Vector<SharedContents?> all = [];
+	private Vector<i64> free = [];
+
+	/// Adds contents and returns their number.
+	i64 add(SharedContents contents) {
+		i64? number = self.free.pop();
+		if (number == null) {
+			self.all.push(contents);
+			return self.all.length - 1;
+		}
+		self.all[number] = contents;
+		return number;
+	}
+
+	void drop(i64 number) {
+		// This ends after the number is free: a list of the host can end with it, and what that has may need numbers.
+		SharedContents? last = self.all[number];
+		self.all[number] = null;
+		self.free.push(number);
+	}
+
+	SharedContents get(i64 number) {
+		SharedContents? contents = self.all[number];
+		if (contents == null) {
+			throw StateError("the script engine lost the contents of a value, which is an error in the engine");
+		}
+		return contents;
+	}
+}
+
+/// Contents that there was no memory for when the host let go of them. To use them is an error.
+class LostContents extends SharedContents {
+	override i64 length(ScriptHeap heap) {
+		throw self.lost();
+	}
+
+	override Slot itemAt(ScriptHeap heap, i64 at) {
+		throw self.lost();
+	}
+
+	override i64 valuesToMark(ScriptHeap heap) {
+		return 0;
+	}
+
+	override void mark(ScriptHeap heap, i64 start, i64 end) {}
+
+	override Slot removeLast(ScriptHeap heap) {
+		throw self.lost();
+	}
+
+	override Slot read(ScriptHeap heap, string key) {
+		throw self.lost();
+	}
+
+	override void write(ScriptHeap heap, string key, Slot value) {
+		throw self.lost();
+	}
+
+	override void append(ScriptHeap heap, Slot value) {
+		throw self.lost();
+	}
+
+	private ScriptRuntimeError lost() {
+		return ScriptRuntimeError("a list or map was lost when memory ran out");
+	}
+}
+
+/// Contents in a list or map that the host has: one of its own, or one of a script that it opened.
+abstract class HostContents extends SharedContents {
+	/// Whether the host made the list or map. The engine keeps it then for as long as scripts or the host need the entry.
+	bool isMadeByHost;
+
+	/// The collector tries to take the contents over in every collection whose number is a multiple of this.
+	i32 wait = 1;
+
+	/// The last collection that tried, and the number of the first contents that it tried which have the same list or map.
+	i32 tried = 0;
+	i64 same = 0;
+
+	/// Where the copy is that the collector made, and how many values it has.
+	i64 copy = 0;
+	i64 copied = 0;
+
+	HostContents(bool isMadeByHost) {
+		self.isMadeByHost = isMadeByHost;
+	}
+
+	abstract ScriptValue valueAt(i64 at);
+
+	/// Puts a value in the place of another one, which isn't known to the engine as anything then.
+	abstract void replace(i64 at, ScriptValue value);
+
+	/// Lets go of the list or map, which then ends if nothing else has it.
+	abstract void letGo();
+
+	/// Takes hold of it again if it is still there, and says whether it is.
+	abstract bool takeAgain();
+
+	/// Whether something in it can lead back to a list, map or function of a script.
+	bool leadsToOthers(ScriptHeap heap) {
+		for (i64 i = 0; i < self.length(heap); i += 1) {
+			ScriptValue value = self.valueAt(i);
+			if (value.reference != null || value.isList || value.isMap) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// The contents of a list that the host has.
+class ListContents extends HostContents {
+	private Vector<ScriptValue>? kept;
+	@weak private Vector<ScriptValue>? list;
+
+	/// The slots that the values had the last time, so that a text or a list of the host has one entry and not one for each time
+	/// that a script reads it.
+	private Vector<Slot> seen = [];
+
+	ListContents(Vector<ScriptValue> list, bool isMadeByHost) {
+		super(isMadeByHost);
+		self.kept = list;
+		self.list = list;
+	}
+
+	Vector<ScriptValue> items { get {
+		Vector<ScriptValue>? list = self.list;
+		if (list == null) {
+			throw StateError("the script engine lost a list, which is an error in the engine");
+		}
+		return list;
+	} }
+
+	bool has(Vector<ScriptValue> other) {
+		return self.list === other;
+	}
+
+	/// The slot of `value`, which is number `at` of the list.
+	Slot slotFor(ScriptHeap heap, i64 at, ScriptValue value) {
+		return heap.slotOf(value, at < self.seen.length ? self.seen[at] : Slot.ofNull());
+	}
+
+	/// Notes the slot of the value number `at`.
+	void remember(i64 at, Slot slot) {
+		if (slot.isSimple) {
+			return;
+		}
+		if (at >= self.seen.length) {
+			self.seen.resize(Math.max(at + 1, self.items.length), Slot.ofNull());
+		}
+		self.seen[at] = slot;
+	}
+
+	override i64 length(ScriptHeap heap) {
+		return self.items.length;
+	}
+
+	override Slot itemAt(ScriptHeap heap, i64 at) {
+		Slot slot = self.slotFor(heap, at, self.items[at]);
+		self.remember(at, slot);
+		return slot;
+	}
+
+	override void setItem(ScriptHeap heap, i64 at, Slot value) {
+		ScriptValue made = heap.valueOf(value);
+		self.remember(at, value);
+		self.items[at] = made;
+	}
+
+	override void append(ScriptHeap heap, Slot value) {
+		self.items.push(heap.valueOf(value));
+		self.remember(self.items.length - 1, value);
+	}
+
+	override Slot removeLast(ScriptHeap heap) {
+		Vector<ScriptValue> items = self.items;
+		if (items.isEmpty) {
+			return Slot.ofNull();
+		}
+		Slot last = self.itemAt(heap, items.length - 1);
+		items.pop();
+		return last;
+	}
+
+	override void mark(ScriptHeap heap, i64 start, i64 end) {
+		Vector<ScriptValue> items = self.items;
+		for (i64 i = start; i < end && i < items.length; i += 1) {
+			heap.markValue(items[i], i < self.seen.length ? self.seen[i] : Slot.ofNull());
+		}
+	}
+
+	override ScriptValue valueAt(i64 at) {
+		return self.items[at];
+	}
+
+	override void replace(i64 at, ScriptValue value) {
+		self.items[at] = value;
+	}
+
+	override void letGo() {
+		Vector<ScriptValue>? last = self.kept;
+		self.kept = null;
+	}
+
+	override bool takeAgain() {
+		self.kept = self.list;
+		return self.kept != null;
+	}
+}
+
+/// The contents of a map that the host has.
+class MapContents extends HostContents {
+	private Map<string, ScriptValue>? kept;
+	@weak private Map<string, ScriptValue>? map;
+	private Map<string, Slot> seen = {};
+
+	/// The layout that the map had in the tables, or less than 0.
+	i64 layout;
+
+	/// The keys of the copy that the collector made.
+	Vector<string> keys = [];
+
+	MapContents(Map<string, ScriptValue> map, bool isMadeByHost, i64 layout = -1) {
+		super(isMadeByHost);
+		self.kept = map;
+		self.map = map;
+		self.layout = layout;
+	}
+
+	Map<string, ScriptValue> entries { get {
+		Map<string, ScriptValue>? map = self.map;
+		if (map == null) {
+			throw StateError("the script engine lost a map, which is an error in the engine");
+		}
+		return map;
+	} }
+
+	bool has(Map<string, ScriptValue> other) {
+		return self.map === other;
+	}
+
+	/// The slot of `value`, which the map has for `key`.
+	Slot slotFor(ScriptHeap heap, string key, ScriptValue value) {
+		return heap.slotOf(value, self.seen[key] || Slot.ofNull());
+	}
+
+	/// Notes the slot of the value that the map has for `key`.
+	void remember(string key, Slot slot) {
+		if (!slot.isSimple) {
+			self.seen[key] = slot;
+		}
+	}
+
+	private Slot known(ScriptHeap heap, string key, ScriptValue value) {
+		Slot slot = self.slotFor(heap, key, value);
+		self.remember(key, slot);
+		return slot;
+	}
+
+	override i64 length(ScriptHeap heap) {
+		return self.entries.length;
+	}
+
+	override Slot itemAt(ScriptHeap heap, i64 at) {
+		return self.known(heap, self.entries.keyAt(at), self.entries.valueAt(at));
+	}
+
+	override string keyAt(ScriptHeap heap, i64 at) {
+		return self.entries.keyAt(at);
+	}
+
+	override Slot read(ScriptHeap heap, string key) {
+		ScriptValue? value = self.entries[key];
+		return value == null ? Slot(SlotKind.Undefined, 0) : self.known(heap, key, value);
+	}
+
+	override void write(ScriptHeap heap, string key, Slot value) {
+		ScriptValue made = heap.valueOf(value);
+		self.remember(key, value);
+		self.entries[key] = made;
+	}
+
+	override void mark(ScriptHeap heap, i64 start, i64 end) {
+		Map<string, ScriptValue> entries = self.entries;
+		for (i64 i = start; i < end && i < entries.length; i += 1) {
+			heap.markValue(entries.valueAt(i), self.seen.isEmpty ? Slot.ofNull() : (self.seen[entries.keyAt(i)] || Slot.ofNull()));
+		}
+	}
+
+	override ScriptValue valueAt(i64 at) {
+		return self.entries.valueAt(at);
+	}
+
+	override void replace(i64 at, ScriptValue value) {
+		self.entries[self.entries.keyAt(at)] = value;
+	}
+
+	override void letGo() {
+		Map<string, ScriptValue>? last = self.kept;
+		self.kept = null;
+	}
+
+	override bool takeAgain() {
+		self.kept = self.map;
+		return self.kept != null;
+	}
+}
+
+/// Stands for a list, map or function of another engine. Without a `machine` it stands for one of the same engine, because the
+/// host had made two values of one list, which has a single entry now.
+///
+/// Numbers and texts come over as they are, and what refers to a list, map or function of the other engine gets an entry that
+/// stands for that one.
+class LinkContents extends SharedContents {
+	ScriptMachine? machine;
+	Slot target;
+
+	/// The engine that this belongs to, and the next ones of all that stand for something of `machine`.
+	@weak ScriptMachine? owner;
+	@weak LinkContents? newer = null;
+	@weak LinkContents? older = null;
+
+	/// The slots that the entries of the other engine had here the last time: by their kind and place, with their generation.
+	private Map<i64, (Slot, i32)> seen = {};
+
+	LinkContents(ScriptMachine? owner, ScriptMachine? machine, Slot target) {
+		self.owner = owner;
+		self.machine = machine;
+		self.target = target;
+		if (machine != null) {
+			machine.heap.addLink(self);
+		}
+	}
+
+	~LinkContents() {
+		ScriptMachine? machine = self.machine;
+		if (machine != null) {
+			machine.heap.removeLink(self);
+		}
+	}
+
+	private ScriptHeap there(ScriptHeap heap) {
+		ScriptMachine? machine = self.machine;
+		return machine == null ? heap : machine.heap;
+	}
+
+	/// The slot that a value of the other engine has here.
+	private Slot fromThere(ScriptHeap heap, Slot value) {
+		ScriptMachine? machine = self.machine;
+		if (machine == null || value.isSimple || value.kind == SlotKind.Undefined) {
+			return value;
+		}
+		i64 key = value.bits * 16 + i64(i32(value.kind));
+		(Slot, i32)? known = self.seen[key];
+		if (known != null) {
+			var (slot, generation) = known;
+			if (generation == value.generation && heap.isCurrent(slot)) {
+				return slot;
+			}
+		}
+		Slot made = heap.received(machine, value);
+		self.seen[key] = (made, value.generation);
+		return made;
+	}
+
+	private Slot toThere(ScriptHeap heap, Slot value) {
+		ScriptMachine? owner = self.owner;
+		return self.machine == null || owner == null ? value : self.there(heap).received(owner, value);
+	}
+
+	/// Forgets the slots, which a collection may have freed.
+	void forgetSeen() {
+		self.seen.clear();
+	}
+
+	override i64 length(ScriptHeap heap) {
+		return self.there(heap).lengthOf(self.target);
+	}
+
+	override Slot itemAt(ScriptHeap heap, i64 at) {
+		return self.fromThere(heap, self.there(heap).itemOf(self.target, at));
+	}
+
+	override void setItem(ScriptHeap heap, i64 at, Slot value) {
+		self.there(heap).setItem(self.target, at, self.toThere(heap, value));
+	}
+
+	override void append(ScriptHeap heap, Slot value) {
+		self.there(heap).append(self.target, self.toThere(heap, value));
+	}
+
+	override Slot removeLast(ScriptHeap heap) {
+		return self.fromThere(heap, self.there(heap).removeLast(self.target));
+	}
+
+	override string keyAt(ScriptHeap heap, i64 at) {
+		return self.there(heap).keyOf(self.target, at);
+	}
+
+	override Slot read(ScriptHeap heap, string key) {
+		return self.fromThere(heap, self.there(heap).read(self.target, key));
+	}
+
+	override void write(ScriptHeap heap, string key, Slot value) {
+		self.there(heap).write(self.target, key, self.toThere(heap, value), false);
+	}
+
+	override i64 valuesToMark(ScriptHeap heap) {
+		return 1;
+	}
+
+	/// What it stands for in another engine is that one's own, unless both are collecting together.
+	override void mark(ScriptHeap heap, i64 start, i64 end) {
+		if (self.machine == null || heap.marksOthers) {
+			self.there(heap).mark(self.target);
+		}
+	}
+}

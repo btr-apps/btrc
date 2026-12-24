@@ -11,6 +11,7 @@ from . import fields
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
+from .reader import qualifiers, split
 from .type_names import children, collect_effects, constant, nodes, written
 
 
@@ -152,7 +153,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             rc = feature.annotation("referenceCounted")
-            found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
+            name = f"@{child[2]}" if parameter.kind == "Annotation" else child[2]  # a function can have its name too
+            found.update(name=name, token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of), *feature.categories],
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
@@ -208,8 +210,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if parameter.takes in ("value", TYPE):
             continue
         for each in nodes(child):
-            if each[0] == NODE:
+            if each[0] == NODE and parameter.kind in language.produced_kinds and not is_effect_wrap:  # a rule's list
+                collect_effects(language, each, found.setdefault("effects", []), found["effects"])
+            elif each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes, rng, mut, align)
+    lazy = feature.annotation("lazy") is not None
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -253,6 +258,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
                 and not found.get("constructor") and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
+        (lazy and len(found["errors"]) == before and (found.get("kind") != "Function" or not reads(
+            language, found["parameters"][-1])),
+         f"'{feature.label}' is for a parameter that is a function without parameters and with a result"),
         (feature.bounds in ("min", "range") and len(found["errors"]) == before and not (
             (not by_itself(language, node) and len(found["parameters"]) > before_params)
             or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
@@ -265,7 +273,17 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
     if feature.contract:
         found.setdefault("contracts", []).append(node[2])
+    if lazy:
+        found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
     return found
+
+
+def reads(language: Language, type: str) -> bool:
+    """Whether a type is a function that takes nothing and returns a value, or an optional one."""
+    head, given = split(qualifiers(type)[1])
+    if head in language.flattens:
+        return reads(language, given[0])
+    return head == split(language.block_lambda.result)[0] and len(given) == 1 and given[0] != language.void_type
 
 
 def variant_interface(language: Language, parameters: list[tuple], found: dict) -> None:
@@ -290,7 +308,8 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
 
 
 # What the name in a child of each kind is looked up as.
-LOOKED_UP = {"Function": ("Function",), "TypeName": ("TypeName", TYPE), "Variable": ("TypeName",)}
+LOOKED_UP = {"Function": ("Function",), "TypeName": ("TypeName", TYPE), "Variable": ("TypeName",),
+             "Annotation": ("Annotation",)}
 
 
 def mentioned(language: Language) -> list[list[tuple]]:
@@ -369,8 +388,9 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
             scopes[-1].update(pending_vars)
             pending_vars.clear()
         if param.has("lvalue") and child[0] == NODE:
-            found.setdefault("Assigned", set()).update(child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
-                                                       if kind == "Member" and child[4][at][0] == LEAF)
+            found.setdefault("AssignedAnywhere", set()).update(  # in a constructor too, unlike `Assigned` of fields.py
+                child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
+                if kind == "Member" and child[4][at][0] == LEAF)
         inner_scope = param.has("scope") or param.has("body")
         if inner_scope:
             scopes.append(set())

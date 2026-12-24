@@ -1,9 +1,10 @@
 //! RenderPassDesc: cross-backend render pass attachments (MRT, depth/stencil, mip/layer,
 //! MSAA resolve), per-target color blend/write-mask state, stencil face state, and texture descriptors.
 
+import Library.Core.Collections.Handle;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.PipelineState;
 
 /// Buffer usage flag bit constants shared across neutral descriptors and backends.
@@ -37,11 +38,25 @@ public const u8 COLOR_WRITE_BLUE = 4;
 public const u8 COLOR_WRITE_ALPHA = 8;
 public const u8 COLOR_WRITE_ALL = 15;
 
-/// Programmable shader stage bitmask constants for push constants and binding visibility.
+/// The shader stages that a binding or push constants are for, one bit for each.
 public const u32 SHADER_STAGE_VERTEX = 1;
 public const u32 SHADER_STAGE_PIXEL = 2;
 public const u32 SHADER_STAGE_COMPUTE = 4;
 public const u32 SHADER_STAGE_ALL_GRAPHICS = 3;
+public const u32 SHADER_STAGE_ALL = 7;
+
+// A draw has a vertex and a pixel stage, and a dispatch has one. So the backends keep two lists of what is bound: one
+// for the vertex or the compute stage, and one for the pixel stage.
+
+/// Whether a mask of stages has the vertex or the compute stage.
+@inline @realtime bool hasFirstStage(u32 stages) {
+	return (stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0;
+}
+
+/// Whether a mask of stages has the pixel stage.
+@inline @realtime bool hasPixelStage(u32 stages) {
+	return (stages & SHADER_STAGE_PIXEL) != 0;
+}
 
 /// Maximum simultaneous MRT color attachments supported across backends.
 public const i32 MAX_COLOR_ATTACHMENTS = 8;
@@ -76,8 +91,8 @@ void requireClearColor(f32 r, f32 g, f32 b, f32 a) {
 
 /// Single color attachment target in a `RenderPassDesc` (supports mip/layer selection and MSAA resolve).
 public struct ColorAttachmentDesc {
-	GpuTextureId texId;
-	GpuTextureId resolveId;
+	Handle<GpuTexture> texId;
+	Handle<GpuTexture> resolveId;
 	f32 cR;
 	f32 cG;
 	f32 cB;
@@ -89,7 +104,7 @@ public struct ColorAttachmentDesc {
 	GpuLoadOp load;
 	GpuStoreOp store;
 
-	public ColorAttachmentDesc(GpuTextureId textureId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i32 mipLevel = 0, i32 arrayLayer = 0, GpuTextureId resolveTargetId = GpuTextureId(), i32 resolveMipLevel = 0, i32 resolveArrayLayer = 0) {
+	public ColorAttachmentDesc(Handle<GpuTexture> textureId, GpuLoadOp loadOp = GpuLoadOp.Clear, GpuStoreOp storeOp = GpuStoreOp.Store, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0, i32 mipLevel = 0, i32 arrayLayer = 0, Handle<GpuTexture> resolveTargetId = Handle<GpuTexture>(), i32 resolveMipLevel = 0, i32 resolveArrayLayer = 0) {
 		if (textureId.isNone) {
 			throw InvalidArgumentError("ColorAttachmentDesc requires a texture");
 		}
@@ -111,7 +126,7 @@ public struct ColorAttachmentDesc {
 		self.resLayer = resolveArrayLayer;
 	}
 
-	@inline @realtime public GpuTextureId textureId { get => self.texId; }
+	@inline @realtime public Handle<GpuTexture> textureId { get => self.texId; }
 	@inline @realtime public GpuLoadOp loadOp { get => self.load; }
 	@inline @realtime public GpuStoreOp storeOp { get => self.store; }
 	@inline @realtime public f32 clearR { get => self.cR; }
@@ -126,7 +141,7 @@ public struct ColorAttachmentDesc {
 		i32 v = self.layer;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @realtime public GpuTextureId resolveTargetId { get => self.resolveId; }
+	@inline @realtime public Handle<GpuTexture> resolveTargetId { get => self.resolveId; }
 	@inline @realtime @range(min = 0) public i32 resolveMipLevel { get {
 		i32 v = self.resMip;
 		return v >= 0 ? v : 0;
@@ -139,7 +154,7 @@ public struct ColorAttachmentDesc {
 
 /// Depth and optional stencil attachment target in a `RenderPassDesc`.
 public struct DepthStencilAttachmentDesc {
-	GpuTextureId texId;
+	Handle<GpuTexture> texId;
 	f32 cDepth;
 	u32 cStencil;
 	i32 mip;
@@ -149,7 +164,7 @@ public struct DepthStencilAttachmentDesc {
 	GpuLoadOp sLoad;
 	GpuStoreOp sStore;
 
-	public DepthStencilAttachmentDesc(GpuTextureId textureId, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0, GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare, GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare, u32 clearStencil = 0, i32 mipLevel = 0, i32 arrayLayer = 0) {
+	public DepthStencilAttachmentDesc(Handle<GpuTexture> textureId, GpuLoadOp depthLoadOp = GpuLoadOp.Clear, GpuStoreOp depthStoreOp = GpuStoreOp.Store, f32 clearDepth = 1.0, GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare, GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare, u32 clearStencil = 0, i32 mipLevel = 0, i32 arrayLayer = 0) {
 		if (textureId.isNone) {
 			throw InvalidArgumentError("DepthStencilAttachmentDesc requires a texture");
 		}
@@ -170,7 +185,7 @@ public struct DepthStencilAttachmentDesc {
 		self.layer = arrayLayer;
 	}
 
-	@inline @realtime public GpuTextureId textureId { get => self.texId; }
+	@inline @realtime public Handle<GpuTexture> textureId { get => self.texId; }
 	@inline @realtime public GpuLoadOp depthLoadOp { get => self.dLoad; }
 	@inline @realtime public GpuStoreOp depthStoreOp { get => self.dStore; }
 	@inline @realtime public f32 clearDepth { get => self.cDepth; }

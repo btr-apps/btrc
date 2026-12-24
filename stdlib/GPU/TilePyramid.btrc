@@ -5,6 +5,7 @@
 //! that chooses by itself. All memory is taken at the start: a pool of slots for each stage of refinement, and a pool
 //! of requests with the memory that they are filled in.
 
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.FlatIntMap;
 import Library.GPU.CommandEncoder;
 import Library.GPU.TileStore;
@@ -14,9 +15,6 @@ const i64 MAX_FAILED_TILES = 1024;
 // The scores of tiles in view start at the first, and those of tiles that the view moves towards at the second.
 const i64 SHOWN_TILES = 1000000;
 const i64 COMING_TILES = 2000000;
-
-const u64 TILE_HASH_MIX_A = 0xBF58476D1CE4E5B9;
-const u64 TILE_HASH_MIX_B = 0x94D049BB133111EB;
 
 @inline @realtime @range(min = 0) i64 countOf(i64 value) {
 	return value >= 0 ? value : 0;
@@ -85,10 +83,7 @@ public struct TileKey implements IHashable {
 
 	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
 	@inline @realtime public u64 hashCode() {
-		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
-		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
-		h = (h ^ (h >> 27)) * TILE_HASH_MIX_B;
-		return h ^ (h >> 31);
+		return Hash.mix(u64(self.layerVal) << 48 ^ u64(self.levelVal) << 40 ^ u64(self.yVal) << 20 ^ u64(self.xVal));
 	}
 }
 

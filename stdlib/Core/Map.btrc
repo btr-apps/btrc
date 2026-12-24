@@ -49,10 +49,10 @@ public class Map<K : IEquatable, V> extends KeyTable<K> {
 	public void set(K key, V value) {
 		i64 index = self.addKey(key);
 		if (index < 0) {
-			Memory.write(self.valueStorage.start, ~index, value);
+			Memory.replace(self.valueStorage, self.valueStorage.start, ~index, value);
 			return;
 		}
-		Memory.initialize(self.valueStorage.start, index, value);
+		Memory.put(self.valueStorage, self.valueStorage.start, index, value);
 		self.valueStorage.count = index + 1;
 	}
 

@@ -280,6 +280,41 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def place_owner(writer, place) -> str:
+    """The object that a place is in, in the target's code. Whoever can reach it can reach what is stored in the place.
+    Empty for a variable, which only its own thread can reach, and for a static field, which has no references."""
+    while isinstance(place, Core):
+        named = {each.takes: value for each, value in zip(place.feature.parameters, place.values)}
+        inner = named.get("value", next((each for each in place.values if isinstance(each, Local)), None))
+        if inner is None:
+            return ""
+        if "value" in named and writer.types[inner.type].heap:
+            return writer.emit(inner)[0] if isinstance(inner, Core) else writer.local(inner)
+        place = inner
+    return (beside(writer, "inside") if place.by_ref else
+            writer.raw_local(place) if place in writer.boxed_active else "")
+
+
+def beside(writer, name: str) -> str:
+    """One of the names that the target has for the object that a changed struct is in."""
+    emit = writer.target.emits[writer.target.language.mutating_feat.name][-1]
+    return emit.named[name].fill(lambda slot: writer.helper(slot.named))
+
+
+def owner_slot(writer, core: Core, slot: Slot) -> str:
+    """What an assignment, a method that changes a struct in place, or a call of one says of the object that the place
+    is in. Nothing for a struct without references."""
+    if core.feature.assigns:
+        return place_owner(writer, core.values[core.feature.assigns[0][0]])
+    declares = "Function" in core.feature.declares
+    place = next(value for each, value in zip(core.feature.parameters, core.values) if each.has("self")
+                 ) if declares else core.values[layout._mut_recv_idx(core)]
+    if not releases.counted(writer.types, place.type):
+        return ""
+    return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
+                             else place_owner(writer, place) or beside(writer, "nobody"))
+
+
 def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
     """Whether an operand reads something that other code can change, or calls a function."""
     def part(node: Core) -> bool:
@@ -295,10 +330,28 @@ def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
                for node in every(core))
 
 
+def named_twice(types: Types, core: Core, owner: Core) -> bool:
+    """Whether a node names the object that it writes to a second time, to share what it stores with whoever can reach
+    that object, and finding the object runs code."""
+    return any(releases.counted(types, core.values[place].type) and owner is not core.values[place]
+               for place in releases.changed(core)) and not releases.simple(types, owner)
+
+
 def indexes(place: Core) -> list[tuple[Parameter, Core]]:
     """The operands that a place is found with, after the object or the variable that it is in."""
     given = operands(place)
     return indexes(given[0][1]) + given[1:] if given else []
+
+
+def found_with(types: Types, parameter: Parameter, value: Core) -> list[tuple[Parameter, Core]]:
+    """What finds a part of a value: the object that has the value, and the indexes. The value itself is no operand: a
+    copy of an array or a cell would be read, or written to, in place of the array or the cell."""
+    if releases.is_place(types, value) and releases.called(value):  # a native function finds the cell
+        return operands(value)
+    if value.feature.annotation("lvalue") is None or releases.called(value) or types[value.type].heap:
+        return [(parameter, value)]
+    given = operands(value)
+    return found_with(types, *given[0]) + given[1:] if given else []
 
 
 def first(writer, core: Core) -> tuple[str, Core] | None:
@@ -316,9 +369,13 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in places if each and each[1] not in writer.held), None)
     if kept is not None and (runs(core if itself else core.values[1:]) or sum(  # or two calls would each keep it
-            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1):
+            bool(releases.called(node)) and kept[1] in node.values for node in every(core)) > 1
+            or named_twice(writer.types, core, kept[1])):
         return kept
-    written = [each for given in in_order(core) for each in (indexes(given[1]) if given[0].has("lvalue") else [given])]
+    written = [each for given in in_order(core) for each in (
+        indexes(given[1]) if given[0].has("lvalue") or itself and given[1] is core.values[changed] else
+        found_with(writer.types, *given) if feature.annotation("lvalue") and not releases.called(core)
+        or releases.is_place(writer.types, given[1]) else [given])]
     if not itself:  # the variable whose object or value a method is called on is an operand too
         written = [(parameter, value if isinstance(value, Core) else reading(writer, value, core.word))
                    for parameter, value in zip(feature.parameters, core.values) if parameter.takes == "Variable"
@@ -421,7 +478,8 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     writer.skip_weak, writer.in_weak = saved_skip, True
     val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
     writer.in_weak = saved_weak
-    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text)
+    return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text,
+                     owner=place_owner(writer, left_core) or beside(writer, "nobody"))
 
 
 def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: str, visible: dict,

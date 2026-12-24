@@ -49,6 +49,11 @@ class Members(Inference):
             self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
             raise CheckError(value, "E0102", f"unknown category '{value.text}'")
+        elif parameter.takes == "Annotation":
+            if (known := self.table.annotations.get(f":{value.text}")) is None:
+                raise CheckError(value, "E0101", f"unknown annotation '@{value.text}'")
+            if known[1] is not None and core.feature.kind in self.language.produced_kinds:
+                raise CheckError(value, "E0139", f"'@{value.text}' is a rule, and a rule forbids effects")
         elif parameter.takes == "Number" and core.generics.get(parameter.of) == LENGTH:
             text = str(number(value.text)) if value.text.isdecimal() else value.text
             if (found := self.types.get(text)) is None or LENGTH not in found.categories:
@@ -141,15 +146,11 @@ class Members(Inference):
                 raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
                                                          f"type, so nothing takes these")
             return
-        labels, defaults = function.get("labels", []), set(function.get("defaults", []))
+        labels, defaults, lazy = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
         named = any(each.feature.named_argument for each in value)
-        if not defaults and not named:
-            if len(value) != len(expected):
-                raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
-                                                     f"{'s' * (len(expected) != 1)}, not {len(value)}")
-            for wanted, each in zip(expected, value):
-                self.expect(core, wanted, each, deferred)
-            return
+        if not defaults and not named and len(value) != len(expected):
+            raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
+                                                 f"{'s' * (len(expected) != 1)}, not {len(value)}")
         ordered, seen_named, pos = [None] * len(expected), False, 0
         for each in value:
             if each.feature.named_argument:
@@ -159,7 +160,7 @@ class Members(Inference):
                 slot = labels.index(label_word.text)
                 if ordered[slot] is not None:
                     raise CheckError(label_word, "E0103", f"argument for '{label_word.text}' is already given")
-                ordered[slot] = expr
+                ordered[slot], expr.raw = expr, (each.raw[0][4][1], each.raw[1])
             elif seen_named:
                 raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
             elif pos >= len(expected):
@@ -167,9 +168,10 @@ class Members(Inference):
                                                      f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
             else:
                 ordered[pos], pos = each, pos + 1
-        for wanted, each in zip(expected, ordered):
+        for slot, (wanted, each) in enumerate(zip(expected, ordered)):
             if each is not None:
-                self.expect(core, wanted, each, deferred)
+                ordered[slot] = self.closures.lazy(self, core, wanted, each) if slot in lazy else each
+                self.expect(core, wanted, ordered[slot], deferred)
         for slot, wanted in enumerate(expected):
             if ordered[slot] is not None:
                 continue

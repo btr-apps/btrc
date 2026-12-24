@@ -7,6 +7,7 @@
 //! positions views via direct by-value `CgRect`/`CgSize`/`CgPoint` messaging inside `CATransaction` (zero Auto
 //! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.{PanZoom, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitCapture;
@@ -18,6 +19,7 @@ import Library.UI.RawCoreAnimation;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 const f64 MAX_NATIVE_DOC_EXTENT = 1000000.0;
@@ -208,22 +210,22 @@ public class AppKitWindow {
 /// Live macOS AppKit `IUiBackend` and `IFrameCapture` with native interactive controls,
 /// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
 public class AppKitBackend implements IUiBackend, IFrameCapture {
-	Map<u64, NSView> views;
-	Map<u64, NSView> scrollDocs;
-	Map<u64, NSView> scrollClips;
-	Map<u64, Vector<u64>> scrollChildren;
-	Map<u64, f64> scrollContentW;
-	Map<u64, f64> scrollContentH;
-	Map<u64, ControlKind> kinds;
-	Map<u64, u64> parents;
-	Map<u64, f64> worldX;
-	Map<u64, f64> worldY;
-	Map<u64, f64> worldW;
-	Map<u64, f64> worldH;
+	Map<Handle<View>, NSView> views;
+	Map<Handle<View>, NSView> scrollDocs;
+	Map<Handle<View>, NSView> scrollClips;
+	Map<Handle<View>, Vector<Handle<View>>> scrollChildren;
+	Map<Handle<View>, f64> scrollContentW;
+	Map<Handle<View>, f64> scrollContentH;
+	Map<Handle<View>, ControlKind> kinds;
+	Map<Handle<View>, Handle<View>> parents;
+	Map<Handle<View>, f64> worldX;
+	Map<Handle<View>, f64> worldY;
+	Map<Handle<View>, f64> worldW;
+	Map<Handle<View>, f64> worldH;
 	ActionTargetTable actionTargets;
 	AppKitWindow? hostWindow = null;
 	@weak ControlHost? eventHost = null;
-	u64 windowNodeHandle = 0;
+	Handle<View> windowNodeHandle = Handle();
 	ThemeMode mode;
 	f64? scaleOverride = null;
 	ObjcSel selRenderInContext;
@@ -235,18 +237,18 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	/// Creates an `AppKitBackend` using direct by-value `CGRect`/`CGSize`/`CGPoint` AppKit messaging.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
-		self.views = Map<u64, NSView>();
-		self.scrollDocs = Map<u64, NSView>();
-		self.scrollClips = Map<u64, NSView>();
-		self.scrollChildren = Map<u64, Vector<u64>>();
-		self.scrollContentW = Map<u64, f64>();
-		self.scrollContentH = Map<u64, f64>();
-		self.kinds = Map<u64, ControlKind>();
-		self.parents = Map<u64, u64>();
-		self.worldX = Map<u64, f64>();
-		self.worldY = Map<u64, f64>();
-		self.worldW = Map<u64, f64>();
-		self.worldH = Map<u64, f64>();
+		self.views = Map<Handle<View>, NSView>();
+		self.scrollDocs = Map<Handle<View>, NSView>();
+		self.scrollClips = Map<Handle<View>, NSView>();
+		self.scrollChildren = Map<Handle<View>, Vector<Handle<View>>>();
+		self.scrollContentW = Map<Handle<View>, f64>();
+		self.scrollContentH = Map<Handle<View>, f64>();
+		self.kinds = Map<Handle<View>, ControlKind>();
+		self.parents = Map<Handle<View>, Handle<View>>();
+		self.worldX = Map<Handle<View>, f64>();
+		self.worldY = Map<Handle<View>, f64>();
+		self.worldW = Map<Handle<View>, f64>();
+		self.worldH = Map<Handle<View>, f64>();
 		self.actionTargets = ActionTargetTable();
 		self.hostWindow = null;
 		self.eventHost = null;
@@ -356,13 +358,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			if (hwRoot != null) {
 				self.applyFrame(hwRoot, 0.0, 0.0, width, height);
 			}
-		} else if (self.windowNodeHandle != 0) {
+		} else if (!self.windowNodeHandle.isNone) {
 			NSView? rv = self.views[self.windowNodeHandle];
 			if (rv != null) {
 				self.applyFrame(rv, 0.0, 0.0, width, height);
 			}
 		}
-		if (self.windowNodeHandle != 0) {
+		if (!self.windowNodeHandle.isNone) {
 			self.worldW[self.windowNodeHandle] = width;
 			self.worldH[self.windowNodeHandle] = height;
 		}
@@ -388,21 +390,21 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
-	public Rect? nativeFrameOf(u64 handle) {
+	public Rect? nativeFrameOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		return v != null ? self.readViewFrame(v) : null;
 	}
 
 	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
-	public string? nativeControlClassOf(u64 handle) {
+	public string? nativeControlClassOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		return v != null ? objcClassNameOf(v) : null;
 	}
 
 	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
-	public string? nativeAccessibilityLabelOf(u64 handle) {
+	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
@@ -410,7 +412,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
-	public bool? nativeSwitchStateOf(u64 handle) {
+	public bool? nativeSwitchStateOf(Handle<View> handle) {
 		self.ensureOpen();
 		if (self.kinds[handle] != ControlKind.Switch) {
 			return null;
@@ -420,7 +422,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
-	public i64? nativeSelectedIndexOf(u64 handle) {
+	public i64? nativeSelectedIndexOf(Handle<View> handle) {
 		self.ensureOpen();
 		ControlKind? k = self.kinds[handle];
 		NSView? v = self.views[handle];
@@ -437,7 +439,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
-	public f64? nativeProgressOf(u64 handle) {
+	public f64? nativeProgressOf(Handle<View> handle) {
 		self.ensureOpen();
 		ControlKind? k = self.kinds[handle];
 		NSView? v = self.views[handle];
@@ -454,7 +456,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Returns whether an `Image` / `Canvas` `NSImageView` currently has a non-null native `NSImage`.
-	public bool nativeHasImageOf(u64 handle) {
+	public bool nativeHasImageOf(Handle<View> handle) {
 		self.ensureOpen();
 		ControlKind? k = self.kinds[handle];
 		NSView? v = self.views[handle];
@@ -465,7 +467,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
-	public string? nativeAppearanceNameOf(u64 handle) {
+	public string? nativeAppearanceNameOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		if (v == null) {
@@ -480,7 +482,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
-	public bool isNativeFlipped(u64 handle) {
+	public bool isNativeFlipped(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? doc = self.scrollDocs[handle];
 		if (doc != null) {
@@ -491,7 +493,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
-	public Rect? scrollVisibleRectOf(u64 handle) {
+	public Rect? scrollVisibleRectOf(Handle<View> handle) {
 		self.ensureOpen();
 		if (self.kinds[handle] != ControlKind.Viewport) {
 			return null;
@@ -505,7 +507,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Scrolls a native `NSScrollView` `Viewport` to `(x, y)` via `NSClipView.scrollToPoint:` + `reflectScrolledClipView:`.
-	public bool scrollViewportTo(u64 handle, f64 x, f64 y) {
+	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
 		self.ensureOpen();
 		if (!Math.isFinite(x) || !Math.isFinite(y) || self.kinds[handle] != ControlKind.Viewport) {
 			return false;
@@ -520,7 +522,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 		NSClipView_scrollToPoint(clip, CgPoint(x, y));
 		NSScrollView_reflectScrolledClipView(sv, clip);
-		Vector<u64>? kids = self.scrollChildren[handle];
+		Vector<Handle<View>>? kids = self.scrollChildren[handle];
 		if (kids != null && !kids.isEmpty) {
 			CgRect vis = NSScrollView_documentVisibleRect(sv);
 			f64 visX = vis.origin.x;
@@ -542,7 +544,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Reads current `NSScrollView.magnification` on a `Viewport` peer, or `null`.
-	public f64? viewportMagnificationOf(u64 handle) {
+	public f64? viewportMagnificationOf(Handle<View> handle) {
 		self.ensureOpen();
 		if (self.kinds[handle] != ControlKind.Viewport) {
 			return null;
@@ -552,7 +554,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
-	public bool triggerNativeClick(u64 handle) {
+	public bool triggerNativeClick(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		ControlKind? k = self.kinds[handle];
@@ -564,7 +566,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
-	public bool triggerNativeAction(u64 handle) {
+	public bool triggerNativeAction(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
 		NSView? targetObj = self.actionTargets.targetObjectOf(handle);
@@ -574,7 +576,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return NSControl_sendAction_to(v, self.actionTargets.actionSelector, targetObj);
 	}
 
-	void handleNativeAction(u64 handle) {
+	void handleNativeAction(Handle<View> handle) {
 		if (self.closedFlag) {
 			return;
 		}
@@ -607,11 +609,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				host.dispatchSelect(handle, idx);
 			}
 		} else if (k == ControlKind.TextField || k == ControlKind.SearchField) {
+			// A field sends its action when Return ends the change.
 			host.dispatchSetText(handle, appKitText(NSControl_stringValue(v)));
+			host.endTextEditing();
 		}
 	}
 
-	public void createNativeNode(u64 handle, ControlKind kind) {
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.ensureOpen();
 		self.kinds[handle] = kind;
 		AppKitWindow? hw = self.hostWindow;
@@ -632,7 +636,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				self.scrollClips[handle] = clip;
 			}
 			if (isInteractiveAppKitControl(kind)) {
-				u64 hCopy = handle;
+				Handle<View> hCopy = handle;
 				UiActionTarget target = UiActionTarget((u64 _sender) => {
 					try {
 						@weak(self)?.handleNativeAction(hCopy);
@@ -647,7 +651,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
-	public void destroyNativeNode(u64 handle) {
+	public void destroyNativeNode(Handle<View> handle) {
 		self.ensureOpen();
 		ControlKind? kindOpt = self.kinds[handle];
 		NSView? v = self.views[handle];
@@ -663,16 +667,16 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 		self.actionTargets.clearHandle(handle);
 		if (self.windowNodeHandle == handle) {
-			self.windowNodeHandle = 0;
+			self.windowNodeHandle = Handle();
 		}
 		self.scrollDocs.remove(handle);
 		self.scrollClips.remove(handle);
 		self.scrollChildren.remove(handle);
 		self.scrollContentW.remove(handle);
 		self.scrollContentH.remove(handle);
-		u64? oldParent = self.parents.remove(handle);
-		if (oldParent != null) {
-			Vector<u64>? kids = self.scrollChildren[oldParent];
+		Handle<View> oldParent = self.parents.remove(handle) || Handle();
+		if (!oldParent.isNone) {
+			Vector<Handle<View>>? kids = self.scrollChildren[oldParent];
 			if (kids != null) {
 				self.removeScrollChild(kids, handle);
 			}
@@ -684,7 +688,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.worldH.remove(handle);
 	}
 
-	private void removeScrollChild(Vector<u64> kids, u64 child) {
+	private void removeScrollChild(Vector<Handle<View>> kids, Handle<View> child) {
 		for (i64 i = 0; i < kids.length; i += 1) {
 			if (kids[i] == child) {
 				kids.removeAt(i);
@@ -693,13 +697,13 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
-	public void attachChild(u64 parent, u64 child) {
+	public void attachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
 		self.parents[child] = parent;
 		if (self.scrollDocs.has(parent)) {
-			Vector<u64>? kids = self.scrollChildren[parent];
+			Vector<Handle<View>>? kids = self.scrollChildren[parent];
 			if (kids == null) {
-				Vector<u64> created = Vector<u64>();
+				Vector<Handle<View>> created = Vector<Handle<View>>();
 				created.push(child);
 				self.scrollChildren[parent] = created;
 			} else {
@@ -713,10 +717,10 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
-	public void detachChild(u64 parent, u64 child) {
+	public void detachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
 		self.parents.remove(child);
-		Vector<u64>? kids = self.scrollChildren[parent];
+		Vector<Handle<View>>? kids = self.scrollChildren[parent];
 		if (kids != null) {
 			self.removeScrollChild(kids, child);
 		}
@@ -726,7 +730,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
-	private void syncScrollDocExtent(u64 handle) {
+	private void syncScrollDocExtent(Handle<View> handle) {
 		NSView? doc = self.scrollDocs[handle];
 		if (doc == null) {
 			return;
@@ -740,7 +744,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.applyFrame(doc, 0.0, 0.0, safeW, safeH);
 	}
 
-	public void updateProps(ViewTree tree, u64 handle, u64 dirtyMask) {
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.ensureOpen();
 		ControlKind? kindOpt = self.kinds[handle];
 		if (kindOpt == null) {
@@ -791,7 +795,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		CATransaction_setDisableActions(true);
 	}
 
-	public void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height) {
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
 		self.ensureOpen();
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
 			throw InvalidArgumentError("AppKitBackend.arrangeNode requires finite non-negative geometry");
@@ -804,8 +808,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (v == null) {
 			return;
 		}
-		u64? parentHandle = self.parents[handle];
-		if (parentHandle == null) {
+		Handle<View> parentHandle = self.parents[handle] || Handle();
+		if (parentHandle.isNone) {
 			self.applyFrame(v, x, y, width, height);
 		} else {
 			f64 relX = x - (self.worldX[parentHandle] || 0.0);
@@ -852,7 +856,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (ov != null) {
 			scale = ov;
 		}
-		if (rootView == null && self.windowNodeHandle != 0) {
+		if (rootView == null && !self.windowNodeHandle.isNone) {
 			rootView = self.views[self.windowNodeHandle];
 		}
 		if (rootView == null) {
@@ -861,7 +865,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		Rect r = self.readViewFrame(rootView);
 		f64 logW = r.width;
 		f64 logH = r.height;
-		if ((logW < 1.0 || logH < 1.0) && self.windowNodeHandle != 0) {
+		if ((logW < 1.0 || logH < 1.0) && !self.windowNodeHandle.isNone) {
 			logW = self.worldW[self.windowNodeHandle] || logW;
 			logH = self.worldH[self.windowNodeHandle] || logH;
 		}
@@ -881,7 +885,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			} catch (IError ignored) {}
 		}
 		try {
-			Vector<u64> allHandles = self.views.keys();
+			Vector<Handle<View>> allHandles = self.views.keys();
 			for h in allHandles {
 				ControlKind? k = self.kinds[h];
 				NSView? v = self.views[h];
@@ -911,7 +915,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		} catch (IError ignored) {}
 		self.hostWindow = null;
 		self.eventHost = null;
-		self.windowNodeHandle = 0;
+		self.windowNodeHandle = Handle();
 	}
 
 	@closes @noThrow public void close() {

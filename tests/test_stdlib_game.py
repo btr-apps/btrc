@@ -601,8 +601,8 @@ void main() {
 	// Frame 1: GamepadState button + stick radial deadzone in @realtime tick.
 	GamepadState gp = GamepadState();
 	gp.setButton(GamepadButton.A, true);
-	gp.setAxis(GamepadAxis.LeftX, 0.8);
-	gp.setAxis(GamepadAxis.LeftY, 0.6);
+	gp[GamepadAxis.LeftX] = 0.8;
+	gp[GamepadAxis.LeftY] = 0.6;
 	input.tick(0.016, gp, 0.15, DeadzoneMode.Radial);
 	f32x2 stick = input.axisVector2D(ACT_STEER_X, ACT_THROTTLE_Y);
 	bool f1Ok = badBufErr && input.actionCount == 5 && input.hasAction(ACT_BOOST) && !input.hasAction(777)
@@ -654,7 +654,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.PipelineState;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
@@ -698,17 +698,17 @@ void main() {
 					EntityId e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
 					scene.setBounds(e1, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1));
+					scene.setRenderable(e1, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
 
 					EntityId e2 = scene.spawn("BoxB");
 					scene.setPosition(e2, f32x3(1.0, 0.0, 0.0));
 					scene.setBounds(e2, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1));
+					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1));
 
 					EntityId e3 = scene.spawn("BehindCam");
 					scene.setPosition(e3, f32x3(0.0, 0.0, 25.0));
 					scene.setBounds(e3, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
-					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 2));
+					scene.setRenderable(e3, Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 2));
 
 					Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 					cam.lookAt(f32x3(0.0, 0.0, 8.0), f32x3(0.0, 0.0, 0.0));
@@ -849,10 +849,10 @@ void main() {
 					MemoryRange<EntityId> eidBuf = MemoryRange.allocate<EntityId>(1);
 					eidBuf[0] = e1;
 					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
-					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1);
+					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
 					Map<EntityId, i64> eidMap = Map<EntityId, i64>();
 					eidMap[e1] = 77;
-					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, GpuBufferId(), 1);
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}".startsWith("EntityId(") && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GpuBuffer>(), 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();

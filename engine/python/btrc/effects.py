@@ -12,15 +12,22 @@ from functools import cache
 from . import groups, layout, releases
 from .flow_analysis import catches_all, declared, every, marked, origin
 from .inference import Core
+from .reader import covers
 from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 OWN = 2  # added to a call's `caught`: what the call has can't be changed by another thread
 
 
+def plain(effect: str) -> str:
+    """An effect as a message names it: one that a program declares without its module."""
+    return effect.rpartition(".")[2]
+
+
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
-    """The first forbidden family covering `effect` (exact match or `family:detail`), or None."""
-    return next((family for family in forbids if effect == family or effect.startswith(family + ":")), None)
+    """The first of some forbidden effects that `effect` is, or can be: `blocks` forbids `blocks:io`, and code of which
+    only `blocks` is known can be `blocks:io`."""
+    return next((each for each in forbids if covers((each,), (effect,)) or covers((effect,), (each,))), None)
 
 
 def check_handles(checker, body) -> None:
@@ -82,13 +89,13 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
     for required in base.get("forbids", ()):
-        if required not in own.get("forbids", ()):
+        if not covers(own.get("forbids", ()), (required,)):
             raise CheckError(word, "E0137",
-                             f"'{word.text}' must keep effect restriction '{required}' from '{base_word}'")
+                             f"'{word.text}' must keep effect restriction '{plain(required)}' from '{base_word}'")
     for added in own.get("effects", ()):
-        if matching_forbid(base.get("effects", ()), added) is None:
+        if not covers(base.get("effects", ()), (added,)):
             raise CheckError(word, "E0137",
-                             f"'{word.text}' adds effect '{added}', which '{base_word}' doesn't allow")
+                             f"'{word.text}' adds effect '{plain(added)}', which '{base_word}' doesn't allow")
     # One effect has to forbid all that one of the base does: what forbids the same as @realtime isn't realtime code.
     kept = [language.by_name[each].forbids for each in own.get("promises", ())]
     for promised in (language.by_name[each] for each in base.get("promises", ())):
@@ -150,7 +157,7 @@ def summarize(checker, declaration: Core) -> dict:
         if (forbid := matching_forbid(own_forbids, eff)) is not None and (
                 eff not in self_eff or matching_forbid(self_forb, eff) is None):
             raise CheckError(decl_word, "E0136",
-                             f"effect '{eff}' conflicts with restriction '{forbid}' on '{decl_name}'")
+                             f"effect '{plain(eff)}' conflicts with restriction '{plain(forbid)}' on '{decl_name}'")
     nodes: list[list] = []
     ending: list[tuple] = []
     inners: list[list] = []
@@ -232,11 +239,11 @@ def summarize(checker, declaration: Core) -> dict:
                 direct.setdefault(eff, origin(word))
                 if (forbid := matching_forbid(enforced, eff)) is not None:
                     check = word.expansion.feature and word.expansion.feature.name
+                    why = f"has effect '{plain(eff)}', forbidden here ({plain(forbid)})"
                     if any(each.otherwise == check for each in checker.language.features if each.otherwise):
-                        raise CheckError(word.expansion.word, "E0136", f"this index isn't proven to be in range, and its"
-                                         f" check has effect '{eff}', forbidden here ({forbid}): compare it with the "
-                                         "length")
-                    raise CheckError(word, "E0136", f"'{label}' has effect '{eff}', forbidden here ({forbid})")
+                        raise CheckError(word.expansion.word, "E0136", "this index isn't proven to be in range, and "
+                                         f"its check {why}: compare it with the length")
+                    raise CheckError(word, "E0136", f"'{label}' {why}")
 
         def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
                    checked: Iterable[str] = enforced) -> None:
@@ -246,9 +253,10 @@ def summarize(checker, declaration: Core) -> dict:
             if (why := danger(item)) and not set(box_effs) <= set(forbids):
                 raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in checked:
-                if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
+                if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
                         at(item) == "" and name[-1] in "'#" and forbid in box_effs):
-                    raise CheckError(item.word, "E0136", f"call to '{called}' can't guarantee avoiding '{forbid}'")
+                    raise CheckError(item.word, "E0136",
+                                     f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
 
         def walk(item, is_caught: bool) -> None:
             if isinstance(item, list):
@@ -333,8 +341,10 @@ def summarize(checker, declaration: Core) -> dict:
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):
                     forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
-                    if val.get("abstract") and (missing := next((f for f in forbids if f not in fn_forbids), None)):
-                        raise CheckError(item.word, "E0136", f"'{val['name']}' can't guarantee avoiding '{missing}'")
+                    missing = next((each for each in forbids if not covers(fn_forbids, (each,))), None)
+                    if val.get("abstract") and missing:
+                        raise CheckError(item.word, "E0136",
+                                         f"'{val['name']}' can't guarantee avoiding '{plain(missing)}'")
                     if open_ and not forbids:
                         call(item, callee(item, val, mark="'"))
                     if forbids and not val.get("abstract"):

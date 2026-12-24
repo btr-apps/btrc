@@ -1,7 +1,7 @@
 //! VulkanSwapchain: `IGpuSwapchain` over `VK_KHR_swapchain` for a `VkSurfaceKHR`, or over a ring of
 //! offscreen images without one. `FrameStream` paces it to the display.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.Bytes;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
@@ -267,7 +267,7 @@ class VulkanSwapchainState {
 		VulkanSwapchainState state = VulkanSwapchainState(gpu, submits, objects, surface, caps, desc, ring);
 		try {
 			for frame in ring.frames {
-				objects.swapchains.put(frame.textureId.bits, state);
+				objects.swapchains.put(frame.textureId, state);
 			}
 			if (surface == null) {
 				state.makeOffscreen(desc.width, desc.height);
@@ -306,15 +306,15 @@ class VulkanSwapchainState {
 		}
 		self.dropEntries();
 		for (i64 i = 0; i < made.length; i += 1) {
-			self.objects.textures.put(self.ring.frames[i].textureId.bits, made[i]);
+			self.objects.textures.put(self.ring.frames[i].textureId, made[i]);
 		}
 	}
 
 	/// Forgets the frames' textures. Offscreen images go when the device has finished with them.
 	private void dropEntries() {
 		for frame in self.ring.frames {
-			VkTextureEntry? entry = self.objects.textures.at(frame.textureId.bits);
-			self.objects.textures.drop(frame.textureId.bits);
+			VkTextureEntry? entry = self.objects.textures.at(frame.textureId);
+			self.objects.textures.drop(frame.textureId);
 			if (entry != null && self.surface == null) {
 				self.submits.retire(VkRetired.ofTexture(entry.sync.lastSerial, entry));
 			}
@@ -388,7 +388,7 @@ class VulkanSwapchainState {
 		for frame in self.ring.frames {
 			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
 			entry.presentable = true;
-			self.objects.textures.put(frame.textureId.bits, entry);
+			self.objects.textures.put(frame.textureId, entry);
 		}
 	}
 
@@ -528,7 +528,7 @@ class VulkanSwapchainState {
 			self.submitHandover(frame);
 		}
 		self.presentWait.set(0, chain.rendered[self.images[at]]);
-		CodecOps.writeU32LE(self.presentImage, 0, u32(self.images[at]));
+		Bytes.writeU32LE(self.presentImage, 0, u32(self.images[at]));
 		chain.afterPresent = self.submits.lastSerial + 1;
 		i32 rc = vkQueuePresentKHR(self.gpu.queue, self.presentInfo);
 		if (rc == VK_ERROR_OUT_OF_DATE_KHR || (rc == VK_SUBOPTIMAL_KHR && self.surfaceResized(window))) {
@@ -614,7 +614,7 @@ class VulkanSwapchainState {
 			self.dropEntries();
 		} catch (IError ignored) {}
 		for frame in self.ring.frames {
-			self.objects.swapchains.drop(frame.textureId.bits);
+			self.objects.swapchains.drop(frame.textureId);
 		}
 		self.ring.close();
 	}
