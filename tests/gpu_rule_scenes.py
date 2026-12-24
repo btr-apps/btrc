@@ -914,7 +914,7 @@ RWByteAddressBuffer dst : register(u1);
 [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { dst.Store(id.x * 4, src.Load(id.x * 4)); }"""),
     "paint": ("cs_5_0", """
 #ifdef VULKAN
-[[vk::image_format("rgba8")]]
+[[spv::format_rgba8]]
 #endif
 RWTexture2D<float4> to : register(u0);
 Texture2D<float4> from : register(t1);

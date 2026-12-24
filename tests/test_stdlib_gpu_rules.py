@@ -117,7 +117,10 @@ def compile_hlsl(glslang: str, folder: Path) -> None:
         (folder / f"{name}.hlsl").write_text(source)
         stage = {"vs": "vert", "ps": "frag", "cs": "comp"}[profile[:2]]
         shifts = [part for kind in ("texture", "image") for part in (f"--shift-{kind}-binding", "16")]
-        subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"], cwd=folder, check=True, stdout=subprocess.DEVNULL)
+        command = [glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"]
+        told = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+        if told.returncode or "WARNING" in told.stdout:
+            raise AssertionError(told.stdout + told.stderr)
 
 
 def eight(row: str) -> str:
