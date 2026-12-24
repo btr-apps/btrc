@@ -233,8 +233,8 @@ class Threads(Programs):
     def test_what_a_task_captures_is_checked_again_when_its_type_changes(self):
         workspace = self.prints(["3"], "Fixed three = Fixed();", "Console.print(spawn(() => three.size()).join());",
                                 before="import Gallery.Fixed;\n",
-                                Fixed="public class Fixed { @send public i64 size() { return 3; } }")
-        workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
+                                Fixed="public class Fixed { public i64 n = 0; @send public i64 size() { return 3; } }")
+        workspace.write("Fixed.btrc", "public class Fixed { public i64 n = 0; public i64 size() { self.n += 1; return 3; } }")
         self.assertIn("another thread can use 'three' too", str(workspace.build().diagnostics))
 
     def test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes(self):
@@ -312,35 +312,31 @@ class Threads(Programs):
                 self.assertRegex(message, "another thread can use '\\w+' too, so leave that to an Atomic, or to @send code")
 
     def test_a_job_can_read_a_picture_and_hand_it_over(self):
-        """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
+        """What an app does with the pictures of a folder: a job for each file, and a mutex around what is ready."""
         workspace = self.program(("Console.print(pictures());",), """
-        import Library.Image.{ColorTables, Image, JpegCodec, PixelTables};
-        import Library.System.{File, Sync, WorkScheduler};
+        import Library.Core.Concurrency.{JobQueue, Mutex};
+        import Library.Image.{Image, JpegCodec, PixelFormat};
+        import Library.System.File;
         void write(string path, i32 width) {
             MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
-            ImageBuffer made = ImageBuffer(width, 8, PixelFormat.RGBA8, ColorSpace.SRGB, bytes, MemoryRange.allocate<f32>(0));
-            File.writeBytes(path, JpegCodec.encode(made));
+            File.writeBytes(path, JpegCodec.encode(Image(i64(width), 8, PixelFormat.RGBA8, bytes)));
         }
         i64 pictures() {
             Atomic<i64> done = Atomic<i64>(0);
-            BlockingQueue<ImageBuffer> ready = BlockingQueue<ImageBuffer>();
-            WorkScheduler jobs = WorkScheduler(2);
+            Mutex<Vector<Image>> ready = Mutex<Vector<Image>>([]);
+            JobQueue<string> jobs = JobQueue<string>(JobGroup(2), 8, (string path, RunningJob job) => {
+                Image picture = JpegCodec.decode(File.readBytes(path));
+                ready.lock().value.push(picture);
+                done.add(1);
+            });
+            for (i32 k = 1; k < 4; k += 1) {
+                string path = f"{k}.jpg";
+                write(path, 16 * k);
+                jobs.add(path);
+            }
+            while (done.get() < 3) { runNextJob(); }
             i64 width = 0;
-            try {
-                for (i32 k = 1; k < 4; k += 1) {
-                    string path = f"{k}.jpg";
-                    write(path, 16 * k);
-                    jobs.submit(WorkPriority.Visible, () => {
-                        ImageBuffer picture = JpegCodec.decode(File.readBytes(path));
-                        done.add(1);
-                        ready.push(picture);
-                    });
-                }
-                for (i64 k = 0; k < 3; k += 1) {
-                    ImageBuffer? picture = ready.pop();
-                    if (picture != null) { width += i64(picture.width); }
-                }
-            } finally { jobs.close(); }
+            for each in ready.lock().value { width += each.width; }
             return width + done.get();
         }
         """, "Gallery", {})
@@ -391,7 +387,7 @@ class Threads(Programs):
                 typedef void (*ping_t)(void *ctx, int32_t x);
                 static inline void ping_later(ping_t fn, void *ctx) { fn(ctx, 3); }
                 """)
-                workspace.write("btrc.toml", f"""
+                workspace.write("btrc.toml", manifest("Gallery", "Core", native=True) + f"""
                 [[native.bindings]]
                 module = "Gallery.Raw"
                 conventions = "c"
@@ -458,7 +454,7 @@ class Threads(Programs):
         self.prints(["32"], *run, before=maker.replace("KEEP", ""))
         for keep in ("self.all.push(1);", "self.items.push(item); item.bump();", "item.next(self.items[0]);", "own = self.all; own.push(1);"):
             with self.subTest(keep):
-                before = maker.replace("KEEP", keep).replace("public void bump", "public void next(Item item) { }\n public void bump")
+                before = maker.replace("KEEP", keep).replace("public void bump", "public Item? last = null; public void next(Item item) { self.last = item; }\n public void bump")
                 self.assertIn("sharedMut", self.reports_code("E0136", *run, before=before))
 
 
