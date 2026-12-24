@@ -435,26 +435,29 @@ void failEverything(Function<IStage()> open, Function<Kernels()> kernels, Vector
 
 /// Draws 20 frames without asking the queue in between, so that only the swapchain can tell which ones are done.
 void drawUnasked(IStage stage) {
-	string error = failure(() => stage.withChain((chain) => {
-		i32 drawn = 0;
-		for (i32 tries = 0; tries < 5000 && drawn < 20; tries += 1) {
-			SwapchainFrame? frame = chain.acquireNextDrawable();
-			if (frame == null) {
-				Clock.sleepMillis(1);
-				continue;
+	GpuDevice dev = stage.device(); try {
+		GpuQueue queue = dev.queue;
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		string error = failure(() => stage.withChain((chain) => {
+			i32 drawn = 0;
+			for (i32 tries = 0; tries < 5000 && drawn < 20; tries += 1) {
+				SwapchainFrame? frame = chain.acquireNextDrawable();
+				if (frame == null) {
+					Clock.sleepMillis(1);
+					continue;
+				}
+				enc.reset();
+				enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+				enc.endRenderPass();
+				queue.submitAndPresent(enc.finish(), chain, frame);
+				drawn += 1;
 			}
-			GpuCommandEncoder enc = stage.device().createCommandEncoder();
-			enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
-			enc.endRenderPass();
-			stage.device().queue.submitAndPresent(enc.finish(), chain, frame);
-			drawn += 1;
-		}
-		if (drawn < 20) {
-			throw StateError(f"only {drawn} frames");
-		}
-	}));
-	stage.device().close();
-	Console.print(error.isEmpty ? "unasked: ok" : f"unasked: {error}");
+			if (drawn < 20) {
+				throw StateError(f"only {drawn} frames");
+			}
+		}));
+		Console.print(error.isEmpty ? "unasked: ok" : f"unasked: {error}");
+	} finally { dev.close(); }
 }
 
 /// Prints how many native objects are left at the end.
@@ -600,7 +603,7 @@ def kernels_source(rules_main: str) -> str:
 def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "") -> str:
     """The program that gets its shaders like `rules_main`, and its devices from the expression `stage`, whose class can
     be in `stage_src`."""
-    imports = "import Library.System.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\n"
+    imports = "import Library.System.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
     main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 
