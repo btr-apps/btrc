@@ -542,5 +542,20 @@ i32 main(Vector<string> args) {
                                  "unexpected end of bit stream"])
 
 
+class Characters(Text):
+    @unittest.expectedFailure  # Each byte is a piece of its own.
+    def test_split_by_nothing_gives_whole_characters(self):
+        self.run_program("SplitByNothing", """
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		Console.print(string.join(args[at].split(""), "|"));
+	}
+	return 0;
+}
+""")
+        texts = ["é", "aé中😀b", "e\u0301", "abc", ""]
+        self.assertEqual(self.run_again(texts), ["|".join(text) for text in texts])
+
+
 if __name__ == "__main__":
     unittest.main()
