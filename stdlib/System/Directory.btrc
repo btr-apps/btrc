@@ -34,6 +34,9 @@ public struct DirEntry {
 /// what is in a folder right after the folder itself. Links are not followed. A folder is read when the walk gets into it, so
 /// one that is skipped costs nothing, and one that was removed meanwhile, or replaced by a file or a link, has nothing in it.
 ///
+/// Each folder is opened by its whole path. So if something else puts a link in the place of a folder further up while the walk is
+/// beneath it, the walk goes on where that link leads.
+///
 /// ```btrc
 /// DirectoryWalk walk = DirectoryWalk("project");
 /// DirEntry? entry = walk.next();
@@ -62,6 +65,19 @@ public class DirectoryWalk {
 		}
 	}
 
+	/// Whether listing `folder` failed because there is no folder any more. The error alone doesn't say so, because the system can
+	/// report the same one for a folder that is there.
+	private static bool isGone(string folder, SystemError e) {
+		if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.NotDirectory) {
+			return false;
+		}
+		try {
+			return !File.linkInfo(folder).isDirectory;
+		} catch (SystemError missing) {
+			return missing.kind == SystemErrorKind.NotFound || missing.kind == SystemErrorKind.NotDirectory;
+		}
+	}
+
 	/// The next entry, or `null` at the end. If the folder before it can't be read, this throws an error with its path, and the call
 	/// after that goes on behind it.
 	public DirEntry? next() {
@@ -71,7 +87,7 @@ public class DirectoryWalk {
 			try {
 				self.enter(entered, false);
 			} catch (SystemError e) {
-				if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.NotDirectory) {
+				if (!DirectoryWalk.isGone(entered, e)) {
 					throw e;
 				}
 			}
