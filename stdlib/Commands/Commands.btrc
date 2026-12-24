@@ -4,7 +4,10 @@ import Library.Commands.Command;
 import Library.Commands.CommandArguments;
 import Library.Commands.CommandHistory;
 import Library.Commands.CommandJournal;
+import Library.Commands.Field;
+import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
 
 const i64 UNDO_LIMIT = 512;
 const i64 JOURNAL_LIMIT = 4096;
@@ -405,5 +408,27 @@ public class Commands {
 		IError? failed = entry.takeBack(kept);
 		self.undoing = false;
 		return failed == null ? cause : StateError(f"{cause.message()}; and what it had changed couldn't all be taken back: {failed.message()}");
+	}
+
+	/// Declares a number of the document that a command of the same name sets. It starts with `initial` and stays between `min`
+	/// and `max`. With `read` and `write` it shows and changes something else, such as what is selected.
+	public Parameter number(string name, string label, f64 initial, f64 min = 0.0, f64 max = 1.0, Unit unit = Unit.None, Taper taper = Taper.Linear, f64 step = 0.0, Function<f64()>? read = null, Function<void(f64)>? write = null) {
+		return Parameter(self, name, label, ParameterRange(min, max, initial, taper, step), unit, read, write);
+	}
+
+	/// Declares one of several options of the document. `initial` is the number of the first one, from 0. A call of its command
+	/// gives the option's text.
+	public Choice choice(string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
+		return Choice(self, name, label, options, initial, read, write);
+	}
+
+	/// Declares something in the document that is on or off.
+	public Flag flag(string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
+		return Flag(self, name, label, initial, read, write);
+	}
+
+	/// Declares a text of the document.
+	public Text text(string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
+		return Text(self, name, label, initial, read, write);
 	}
 }

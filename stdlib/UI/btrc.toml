@@ -3,10 +3,10 @@
 # `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
 # unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
 # `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
-# 20 thin composed layouts & widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
+# screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.System"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
