@@ -230,22 +230,18 @@ public struct BleUuid implements IFormattable, IHashable {
 
 /// GATT characteristic model with permission checks and cached value storage.
 public class BleCharacteristic {
-	BleUuid uuidVal;
-	u8 propsVal;
-	u16 handleVal;
+	public const BleUuid uuid;
+	public const u8 properties;
+	public const u16 valueHandle;
 	MemoryRange<u8> currentValue;
 	bool notifyingFlag = false;
 
 	public BleCharacteristic(BleUuid uuid, u8 properties, u16 valueHandle, MemoryRange<u8>? initialValue = null) {
-		self.uuidVal = uuid;
-		self.propsVal = properties;
-		self.handleVal = valueHandle;
+		self.uuid = uuid;
+		self.properties = properties;
+		self.valueHandle = valueHandle;
 		self.currentValue = initialValue != null ? copyBytes(initialValue) : MemoryRange.allocate<u8>(0);
 	}
-
-	@inline @realtime public BleUuid uuid { get => self.uuidVal; }
-	@inline @realtime public u8 properties { get => self.propsVal; }
-	@inline @realtime public u16 valueHandle { get => self.handleVal; }
 
 	/// Whether notifications/indications are enabled (`@inline @realtime` read; setting `true` requires `canNotify`).
 	@get @inline @realtime public bool notifying() {
@@ -260,13 +256,13 @@ public class BleCharacteristic {
 	}
 
 	/// Whether `BleCharProperty.Read` is permitted.
-	@inline @realtime public bool canRead { get => (self.propsVal & u8(BleCharProperty.Read)) != 0; }
+	@inline @realtime public bool canRead { get => (self.properties & u8(BleCharProperty.Read)) != 0; }
 
 	/// Whether `BleCharProperty.Write` or `BleCharProperty.WriteWithoutResponse` is permitted.
-	@inline @realtime public bool canWrite { get => (self.propsVal & (u8(BleCharProperty.Write) | u8(BleCharProperty.WriteWithoutResponse))) != 0; }
+	@inline @realtime public bool canWrite { get => (self.properties & (u8(BleCharProperty.Write) | u8(BleCharProperty.WriteWithoutResponse))) != 0; }
 
 	/// Whether `BleCharProperty.Notify` or `BleCharProperty.Indicate` is permitted.
-	@inline @realtime public bool canNotify { get => (self.propsVal & (u8(BleCharProperty.Notify) | u8(BleCharProperty.Indicate))) != 0; }
+	@inline @realtime public bool canNotify { get => (self.properties & (u8(BleCharProperty.Notify) | u8(BleCharProperty.Indicate))) != 0; }
 
 	/// Reads a copy of the characteristic value, enforcing the Read property bit.
 	public MemoryRange<u8> readValue() {
@@ -488,18 +484,18 @@ public class VirtualBleTransport implements IBleTransport {
 
 /// Owned, deterministically closed (`@closes`) Bluetooth LE peripheral session backed by `IBleTransport`.
 public class BleDevice {
-	BleAddress addrVal;
-	string nameVal;
-	i32 rssiVal;
+	public const BleAddress address;
+	public const string name;
+	public const i32 rssi;
 	IBleTransport transport;
 	bool connected = true;
 	bool closed = false;
 
 	BleDevice(BleAddress address, string name, IBleTransport transport, i32 rssi) {
-		self.addrVal = address;
-		self.nameVal = name;
+		self.address = address;
+		self.name = name;
 		self.transport = transport;
-		self.rssiVal = rssi;
+		self.rssi = rssi;
 	}
 
 	~BleDevice() {
@@ -516,10 +512,6 @@ public class BleDevice {
 			throw StateError("BLE device is not connected");
 		}
 	}
-
-	@inline @realtime public BleAddress address { get => self.addrVal; }
-	@inline @realtime public string name { get => self.nameVal; }
-	@inline @realtime public i32 rssi { get => self.rssiVal; }
 
 	/// Whether this peripheral session is currently connected and open.
 	@inline @realtime public bool isConnected { get => self.connected && !self.closed; }

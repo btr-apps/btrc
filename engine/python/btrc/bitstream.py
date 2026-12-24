@@ -1,10 +1,12 @@
-"""Bitstream writer, literal packer, MD5 digest, and container packer for `@format(bitstream)`.
+"""Bitstream writer, literal packer, MD5 digest, and container packer for `@format(bitstream)`, and the lines of
+`@format(text)`.
 
 Knows no container or bitcode specification: all bitstream widths, subblock/record control codes,
 container fields, magic tags, and checksum modes come from the target's `.btrd` templates.
 """
 
 import array
+import re
 import sys
 
 MD5_S = (7, 12, 17, 22) * 4 + (5, 9, 14, 20) * 4 + (4, 11, 16, 23) * 4 + (6, 10, 15, 21) * 4
@@ -44,8 +46,8 @@ def atom_words(atom: str) -> list[int | str]:
     tag, _, text = atom.partition(":")
     if atom.startswith(("%", "$")) or text.startswith("%"):
         return [atom]
-    if tag == "fl32":
-        return [pack_flt("f", float(text))]
+    if tag in ("fl32", "fl64"):
+        return [pack_flt("f" if tag == "fl32" else "d", float(text))]
     if tag == "fl16":
         return [pack_f16(float(text))]
     if tag == "w64":
@@ -218,6 +220,19 @@ class Assembler:
         if seal:
             out[seal[0]:seal[0] + 16] = md5_digest(bytes(out[seal[0] + 16:]), seal[1])
         return bytes(out)
+
+
+def written(nodes: list) -> bytes:
+    """The nodes as lines. A definition or an instruction is a pattern, in which `#0` is its symbol, `#1` the first
+    operand and `#*` all of them. A float with a tag, like `fl32:0.5`, is its bits in hexadecimal digits."""
+    lines = []
+    for node in flat(nodes):
+        _, symbol, _, *text = node if isinstance(node, tuple) else ("", "", "", node)
+        pattern, *operands = flat(text)
+        lines.append(re.sub(r"#(\d|\*)", lambda spot: ", ".join(operands) if spot[1] == "*"
+                            else [symbol, *operands][int(spot[1])], unquote(pattern)))
+    return re.sub(r"fl(16|32|64):[-+.\w]+", lambda spot: f"{atom_words(spot[0])[0]:0{int(spot[1]) // 4}X}",
+                  "\n".join([*lines, ""])).encode()
 
 
 def lval_chain(lowerer, lval):

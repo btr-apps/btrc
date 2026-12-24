@@ -24,15 +24,15 @@ Power = 2 }
 
 /// A setting's lowest and highest value, the one it starts with, and its taper. It is a plain value: any thread can use it.
 public struct ParameterRange {
-	public f64 minimum;
-	public f64 maximum;
+	public const f64 minimum;
+	public const f64 maximum;
 	/// The value to start with, and to go back to on a double click.
-	public f64 initial;
-	public Taper taper;
+	public const f64 initial;
+	public const Taper taper;
 	/// The distance between two values that can be set, counted from `minimum`, or 0 when every value can.
-	public f64 step;
+	public const f64 step;
 	/// The power that `Taper.Power` raises a position to. With 2, the middle of the control is a quarter of the range.
-	public f64 exponent;
+	public const f64 exponent;
 
 	/// Throws `InvalidArgumentError` for a range that has no values, an `initial` outside it, or a taper that it can't have.
 	public ParameterRange(f64 minimum, f64 maximum, f64 initial, Taper taper = Taper.Linear, f64 step = 0.0, f64 exponent = 2.0) {

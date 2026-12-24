@@ -1,6 +1,6 @@
 //! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
-import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.{BitStream, ByteWriter};
 import Library.Image.{Color, ColorProfile, ColorSpace, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelFormat};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
@@ -40,7 +40,7 @@ public class JpegWriter {
 	i64 bandRows = 0;
 	i64 mcuDim = JPEG_BLOCK_DIM;
 	ByteWriter out;
-	JpegBitWriter bits;
+	BitWriter bits = BitWriter();
 	Vector<JpegBlockWriter> components;
 	MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 	MemoryRange<f64> blockCb = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
@@ -62,7 +62,6 @@ public class JpegWriter {
 		self.givenProfile = iccProfile == null || iccProfile.isEmpty ? null : iccProfile;
 		self.out = out;
 		self.components = [JpegBlockWriter(true, quality), JpegBlockWriter(false, quality), JpegBlockWriter(false, quality)];
-		self.bits = JpegBitWriter(out);
 	}
 
 	private static void writeMarker(ByteWriter out, u8 code) {
@@ -245,6 +244,20 @@ public class JpegWriter {
 			}
 		}
 		self.bandRows = 0;
+		self.putScan(self.bits.take());
+	}
+
+	/// Adds bytes of the scan to the file. A zero follows each 0xFF, which would otherwise begin a marker.
+	private void putScan(MemoryRange<u8> data) {
+		i64 from = 0;
+		for (i64 i = 0; i < data.length; i += 1) {
+			if (data[i] == JPEG_MARKER_PREFIX) {
+				self.out.writeBytes(data.slice(from, i + 1 - from));
+				self.out.writeU8(JPEG_STUFF_ZERO);
+				from = i + 1;
+			}
+		}
+		self.out.writeBytes(data.sliceFrom(from));
 	}
 
 	/// Four luminance blocks in row-major 2x2 order, then the 2x2 box averages of Cb and Cr.
@@ -349,7 +362,9 @@ public class JpegWriter {
 		}
 		if (!self.isFinished) {
 			self.isFinished = true;
-			self.bits.flush();
+			// Ones fill the last byte. Those that don't fit into it are left out.
+			self.bits.writeBitsMSB(0x7F, 7);
+			self.putScan(self.bits.take());
 			JpegWriter.writeMarker(self.out, JPEG_EOI);
 		}
 		return self.out.take();

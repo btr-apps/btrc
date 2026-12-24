@@ -143,27 +143,24 @@ public interface IGpuBlockSource {
 public struct GpuPlacement {
 	i32 piece;
 	u32 use;
-	i32 blockNumber;
-	i64 start;
-	i64 bytes;
+	/// The number of the block, or -1 if the resource has one of its own.
+	public const i32 block;
+	/// Where in the block the resource starts.
+	public const i64 offset;
+	/// How many bytes it has.
+	public const i64 size;
 
-	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 blockNumber, i64 start, i64 bytes) {
+	@inline @noThrow GpuPlacement(i32 piece, u32 use, i32 block, i64 offset, i64 size) {
 		self.piece = piece;
 		self.use = use;
-		self.blockNumber = blockNumber;
-		self.start = start;
-		self.bytes = bytes;
+		self.block = block;
+		self.offset = offset;
+		self.size = size;
 	}
 
-	/// The number of the block, or -1 if the resource has one of its own.
-	@inline @realtime public i32 block { get => self.blockNumber; }
-	/// Where in the block the resource starts.
-	@inline @realtime public i64 offset { get => self.start; }
-	/// How many bytes it has.
-	@inline @realtime public i64 size { get => self.bytes; }
 	/// Whether the resource has memory of its own, which the backend takes from the device together with the resource
 	/// and gives back after `free`.
-	@inline @realtime public bool isAlone { get => self.blockNumber < 0; }
+	@inline @realtime public bool isAlone { get => self.block < 0; }
 }
 
 /// What one kind of memory, or all of them, holds.

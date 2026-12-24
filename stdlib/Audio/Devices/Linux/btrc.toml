@@ -9,8 +9,6 @@ stdlib = ["Library.Core"]
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawLinuxClock"
 os = ["linux", "android"]
-conventions = "linux_audio"
-conventions-file = "linux_audio.btrd"
 sdk-header = ["time.h"]
 symbols = ["clock_gettime", "CLOCK_MONOTONIC"]
 
@@ -32,8 +30,6 @@ fields = [
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawLinuxThreads"
 os = ["linux"]
-conventions = "linux_audio"
-conventions-file = "linux_audio.btrd"
 sdk-header = ["sched.h", "unistd.h", "sys/syscall.h"]
 symbols = ["syscall", "SYS_sched_getscheduler", "SYS_sched_setscheduler", "SCHED_FIFO", "SCHED_RR", "SCHED_RESET_ON_FORK"]
 
@@ -47,11 +43,14 @@ name = "LinuxPriority"
 c-type = "struct sched_param"
 fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int" }]
 
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Audio.Devices.Linux.RawAlsa"]
+system = "asound"
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawAlsa"
 os = ["linux"]
-conventions = "linux_audio"
-conventions-file = "linux_audio.btrd"
 sdk-header = ["alsa/asoundlib.h"]
 symbols = [
 	"snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info_malloc", "snd_ctl_card_info_free",
@@ -69,6 +68,18 @@ symbols = [
 	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
 	"snd_pcm_info", "snd_pcm_info_get_subdevices_count", "snd_pcm_get_chmap", "snd_pcm_chmap_print",
 ]
+
+[native.bindings.resources]
+# "All the functions that are often called during streaming are covered as thread-safe", but `snd_pcm_hw_params()`
+# is not (alsa-lib documentation, "PCM (digital audio) interface", section "Thread-safety"). `AlsaBackend` sets the
+# parameters before the worker starts and closes the PCM after joining it.
+AlsaPcm = { types = ["snd_pcm_t"], release = "snd_pcm_close", closes = true, send = true }
+AlsaHwParams = { types = ["snd_pcm_hw_params_t"], release = "snd_pcm_hw_params_free" }
+AlsaCtl = { types = ["snd_ctl_t"], release = "snd_ctl_close", closes = true }
+AlsaCardInfo = { types = ["snd_ctl_card_info_t"], release = "snd_ctl_card_info_free" }
+AlsaPcmInfo = { types = ["snd_pcm_info_t"], release = "snd_pcm_info_free" }
+# "The caller is requested to release the returned value via free()" (alsa-lib's pcm.c, `snd_pcm_get_chmap`).
+AlsaChannelMap = { types = ["snd_pcm_chmap_t"], release = "free", nullable = true }
 
 [native.bindings.overrides]
 snd_card_next = { status = "none", parameters = { arg0 = "inout" } }
@@ -110,11 +121,14 @@ snd_pcm_recover = { status = "none" }
 snd_pcm_writei = { status = "none", parameters = { arg1 = "raw_buffer" } }
 snd_pcm_readi = { status = "none", parameters = { arg1 = "raw_buffer" } }
 
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Audio.Devices.Linux.RawPipeWire"]
+system = "pipewire-0.3"
+
 [[native.bindings]]
 module = "Library.Audio.Devices.Linux.RawPipeWire"
 os = ["linux"]
-conventions = "linux_audio"
-conventions-file = "linux_audio.btrd"
 sdk-header = [
 	"pipewire/pipewire.h",
 	"pipewire/extensions/metadata.h",
@@ -138,6 +152,22 @@ symbols = [
 	"SPA_FORMAT_AUDIO_channels", "SPA_FORMAT_AUDIO_position", "SPA_MEDIA_TYPE_audio", "SPA_MEDIA_SUBTYPE_raw",
 	"SPA_AUDIO_FORMAT_F32", "SPA_AUDIO_CHANNEL_AUX0",
 ]
+
+[native.bindings.resources]
+PwThreadLoop = { types = ["struct pw_thread_loop"], release = "pw_thread_loop_destroy", closes = true }
+PwLoop = { types = ["struct pw_loop"], ownership = "borrowed" }
+PwContext = { types = ["struct pw_context"], release = "pw_context_destroy", closes = true }
+PwDataLoop = { types = ["struct pw_data_loop"], ownership = "borrowed", nullable = true }
+# An object of the daemon, seen from here. PipeWire lets each of them be used as a `pw_proxy`, and `pw_registry_bind`, the
+# one function here that returns a `void *`, gives the proxy of any kind of object.
+PwProxy = { types = ["struct pw_core", "struct pw_registry", "struct pw_proxy", "void *"], ownership = "borrowed", nullable = true }
+# PW_STREAM_FLAG_RT_PROCESS: "call process from the realtime thread. You MUST use RT safe functions" (pipewire/stream.h), and
+# that header marks the four functions "RT safe" that `PipeWireCycle` calls there: dequeue_buffer, queue_buffer, get_time_n
+# and trigger_process. The control thread calls all others under the connection's lock.
+PwStream = { types = ["struct pw_stream"], release = "pw_stream_destroy", closes = true, send = true }
+PwProps = { types = ["struct pw_properties"], ownership = "borrowed", nullable = true }
+SpaPod = { types = ["struct spa_pod"], ownership = "borrowed", nullable = true }
+PwArgv = { types = ["char ***"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides.pw_data_loop_invoke]
 parameters = { data = "nullable_raw_buffer" }

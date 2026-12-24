@@ -16,8 +16,8 @@ import Library.Audio.Devices.Linux.RawLinuxThreads;
 }
 
 /// The realtime priorities to ask for, highest first. Made before the thread starts, which only reads them.
-class LinuxPriorities {
-	Vector<LinuxPriority> levels = [];
+struct LinuxPriorities {
+	const Vector<LinuxPriority> levels = [];
 
 	LinuxPriorities() {
 		// The kernel's own threads that serve interrupts run at 50, and a user's right may end below ours.

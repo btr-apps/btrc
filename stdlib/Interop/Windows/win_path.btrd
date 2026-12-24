@@ -1,8 +1,0 @@
-//! Windows path calls, extending `windows`.
-
-@extends(windows) @reader(c)
-convention win_path;
-
-@map(pattern = "^LPWSTR\\s*\\*$", name = "WinNamePart", ownership = "borrowed",
-	rawType = "Address<u8>", cType = "LPWSTR *", recTag = "*")
-handle win_path_name_part;
