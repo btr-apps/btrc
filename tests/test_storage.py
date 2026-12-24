@@ -283,7 +283,6 @@ class Containers(Case):
         }
         """)
 
-    @unittest.expectedFailure  # the C compilers refuse to end an object through a pointer to a constant
     def test_a_constant_can_be_an_object(self):
         self.prints(["5", "6", "6!", "6", "2", "7"], "const Item one = make(5);", "Console.print(one.n);", "one.n = 6;",
                     "Console.print(use(one));", 'const string text = f"{one.n}!";', "Console.print(text);",
