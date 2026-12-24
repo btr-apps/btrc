@@ -813,16 +813,16 @@ void main() {
 	// 2. SMF Type 1 round-trip with encapsulated MidiFile/MidiTrack/MidiEvent/TempoEntry.
 	MidiFile mf = MidiFile(1, 480);
 	MidiTrack tempoTrk = MidiTrack();
-	tempoTrk.addEvent(MidiEvent.setTempoBpm(480, 60.0));
-	tempoTrk.addEvent(MidiEvent.setTempoBpm(0, 120.0));
-	mf.addTrack(tempoTrk);
+	tempoTrk.events.push(MidiEvent.setTempoBpm(480, 60.0));
+	tempoTrk.events.push(MidiEvent.setTempoBpm(0, 120.0));
+	mf.tracks.push(tempoTrk);
 	MidiTrack noteTrk = MidiTrack();
-	noteTrk.addEvent(MidiEvent.noteOff(960, 2, 69, 64));
-	noteTrk.addEvent(MidiEvent.controlChange(0, 2, u8(7), 110));
-	noteTrk.addEvent(MidiEvent.noteOn(0, 2, 69, 100));
-	noteTrk.addEvent(MidiEvent.pitchBend(240, 2, 4096));
-	noteTrk.addEvent(MidiEvent.pitchBend(360, 2, -8192));
-	mf.addTrack(noteTrk);
+	noteTrk.events.push(MidiEvent.noteOff(960, 2, 69, 64));
+	noteTrk.events.push(MidiEvent.controlChange(0, 2, u8(7), 110));
+	noteTrk.events.push(MidiEvent.noteOn(0, 2, 69, 100));
+	noteTrk.events.push(MidiEvent.pitchBend(240, 2, 4096));
+	noteTrk.events.push(MidiEvent.pitchBend(360, 2, -8192));
+	mf.tracks.push(noteTrk);
 
 	MemoryRange<u8> encoded = mf.encode();
 	bool callerUntouched = tempoTrk.events[0].tick == 480 && noteTrk.events[0].tick == 960;
@@ -830,14 +830,14 @@ void main() {
 	MidiTrack rtNotes = rt.tracks[1];
 	MidiEvent evCC = rtNotes.events[0]; MidiEvent evOn = rtNotes.events[1];
 	MidiEvent evPb1 = rtNotes.events[2]; MidiEvent evPb2 = rtNotes.events[3]; MidiEvent evOff = rtNotes.events[4];
-	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.trackCount == 2
+	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.tracks.length == 2
 		&& evCC.kind == MidiStatus.ControlChange && evCC.data1 == u8(7) && evCC.data2 == u8(110)
 		&& evOn.kind == MidiStatus.NoteOn && evOn.channel == 2 && evOn.data1 == u8(69)
 		&& evPb1.pitchBendValue == 4096 && evPb2.pitchBendValue == -8192 && evOff.tick == 960);
 
 	// 3. Tempo map conversions + NaN/Inf guards + MidiTables.
 	MidiEvent zeroTempo = MidiEvent(0, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), MemoryRange.allocate<u8>(3));
-	MidiFile zeroMf = MidiFile(0, 480); MidiTrack zt = MidiTrack(); zt.addEvent(zeroTempo); zeroMf.addTrack(zt);
+	MidiFile zeroMf = MidiFile(0, 480); MidiTrack zt = MidiTrack(); zt.events.push(zeroTempo); zeroMf.tracks.push(zt);
 	bool tempoOk = zeroTempo.tempoMicros == 500000 && MidiEvent.setTempoBpm(0, Math.nan()).tempoMicros == 500000
 		&& zeroMf.secondsToTick(0.5) == 480 && rt.secondsToTick(Math.nan()) == 0
 		&& rt.secondsToTick(Math.inf()) == 0 && rt.secondsToTick(1.0e20) == I64_MAX;
