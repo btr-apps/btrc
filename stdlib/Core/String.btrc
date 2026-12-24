@@ -143,7 +143,11 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// FNV-1a 64-bit hash over UTF-8 bytes.
-	@noThrow public u64 hashCode() {
+	@inline @noThrow public u64 hashCode() {
+		return self.hashBytes();
+	}
+
+	@noThrow private u64 hashBytes() {
 		u64 h = STRING_FNV1A64_BASIS;
 		for (i64 i = 0; i < self.bytes; i += 1) {
 			h = (h ^ u64(Memory.read(self.start, i))) * STRING_FNV1A64_PRIME;
@@ -498,10 +502,15 @@ public class string implements IFormattable, IHashable {
 		return bits != null ? @fromF32Bits(u32(bits)) : null;
 	}
 
-	/// Whether two strings have the same UTF-8 bytes.
-	@noThrow public bool operator ==(string other) {
-		if (self.bytes != other.bytes) {
-			return false;
+	/// Whether two strings have the same UTF-8 bytes. Most that differ have another length, so that needs no call.
+	@inline @noThrow public bool operator ==(string other) {
+		return self.bytes == other.bytes && self.sameBytes(other);
+	}
+
+	/// Whether the bytes are those of another string of the same length.
+	@noThrow private bool sameBytes(string other) {
+		if (@addressInt(self.start) == @addressInt(other.start)) {
+			return true;
 		}
 		for (i64 index = 0; index < self.bytes; index += 1) {
 			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {
