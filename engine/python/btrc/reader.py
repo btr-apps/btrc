@@ -93,7 +93,8 @@ class Feature:
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
-        self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
+        # Whether this @reducible is a derived @overload that yields to direct overloads, or one that is the last to try.
+        self.derived = self.last = False
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
         self.part = self.part_call = None  # @assignTarget: the features for a change to a part of the value
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names

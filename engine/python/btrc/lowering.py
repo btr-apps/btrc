@@ -157,8 +157,10 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
                 raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
             found += part
     counts = collections.Counter(use[0] for use in found)
+    counts.update(2 * [feature.by_name[str(each.annotation("parts").values[0])]  # each part reads it
+                       for each in feature.parameters if each.has("parts")])
     keeps = language.temporary is not None and feature.kind == VALUE and not any(
-        parameter.takes == "code" for parameter in feature.parameters)
+        parameter.takes == "code" and not parameter.has("parts") for parameter in feature.parameters)
     feature.repeated = []
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats

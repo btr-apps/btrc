@@ -293,7 +293,8 @@ annotation assignTarget;
 /// that it overloads and optionally a `category` added to any type that defines it for itself.
 ///
 /// On a `@reducible` expression feature (with no values): marks a derived overload that yields to
-/// direct overloads when both fit.
+/// direct overloads when both fit. With `last`, it yields to every other overload that fits, also to one that converts an
+/// expression: it is for a value of any type.
 ///
 /// On a `Function` parameter of an `@irreducible` or `@assignTarget` feature: an unwritten parameter
 /// filled by the program-declared operator resolved on the receiver.
@@ -517,6 +518,23 @@ annotation constant;
 /// expression has, whose type has that number as a type argument.
 @on(Number) @takes(1)
 annotation count;
+
+/// A `String` that no program writes: the name of the type of the expression that the named parameter has.
+@on(String) @takes(1)
+annotation typeName;
+
+/// Code that no program writes: one node for each part of the type of the expression that the first parameter has, in the
+/// order that they are declared. A part is a field of a struct or a case of an enum. `@parts(value, fieldPart, member,
+/// others = otherParts)` makes a `fieldPart` for each that is public, whose @part parameter reads it with the feature
+/// `member`, and one `otherParts` if there are parts that aren't. Without `others`, all parts count as public. In a node, a `String` parameter has the name
+/// of the part, and any other what the parameter of the same name has here. A type parameter has no parts, until a program
+/// gives it a type.
+@on(code) @takes(3) @named(others)
+annotation parts;
+
+/// Where a feature that @parts names gets the part.
+@on(value)
+annotation part;
 
 /// A parameter that no program writes: where the feature stands in the program. `line` is the number of the line, for a
 /// `Number`. `module` and `function` are names, each for a `String`: in a lambda, that of the function that has the lambda,

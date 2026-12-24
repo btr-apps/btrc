@@ -1,0 +1,105 @@
+//! Text for any value. `TextWriter` in the prelude writes it, and these features give it what a type has: its name, its
+//! fields and its cases. A type gets code for its text only in a program that writes one of its values.
+
+/// Writes a value the way it stands inside another one. The most exact overload is for the type that a generic function
+/// has in the program.
+@native @reducible("@append(writer, value)")
+void appendString(@lvalue TextWriter writer, string value) {
+	writer.appendQuoted(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendNumberValue<T : number>(@lvalue TextWriter writer, T value) {
+	writer.appendNumber(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendBoolValue(@lvalue TextWriter writer, bool value) {
+	writer.appendBool(value)
+}
+
+/// What a type says about itself goes before all that is known about it.
+@native @reducible("@append(writer, value)")
+void appendFormattable(@lvalue TextWriter writer, IFormattable value) {
+	writer.append(value.toString())
+}
+
+@native @reducible("@append(writer, value)")
+void appendOptionalValue<T>(@lvalue TextWriter writer, Optional<T> value) {
+	writer.appendOptional(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendListValue<T>(@lvalue TextWriter writer, IIterable<T> value) {
+	writer.appendList(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendMapValue<K : IEquatable, V>(@lvalue TextWriter writer, Map<K, V> value) {
+	writer.appendMap(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendPairValue<A, B>(@lvalue TextWriter writer, Tuple<A, B> value) {
+	writer.appendPair(value)
+}
+
+@native @reducible("@append(writer, value)")
+void appendTripleValue<A, B, C>(@lvalue TextWriter writer, Tuple<A, B, C> value) {
+	writer.appendTriple(value)
+}
+
+@native @reducible("@append(writer, value)") @overload(last)
+void appendOther<T>(@lvalue TextWriter writer, T value) {
+	writer.appendParts(value)
+}
+
+/// One part of a value.
+@reducesTo(Expression)
+node ValuePart;
+
+/// One field of a struct.
+@reducible("@fieldPart(writer, name, field)")
+ValuePart fieldPart<T>(@lvalue TextWriter writer, String name, @part T field) {
+	writer.appendField(name, field)
+}
+
+/// One case of an enum.
+@reducible("@casePart(writer, value, name, one)")
+ValuePart casePart<T : discrete>(@lvalue TextWriter writer, T value, String name, @part T one) {
+	writer.appendCase(value == one, name)
+}
+
+/// The fields that aren't public: a text never has them, so that no key gets into a log.
+@reducible("@otherParts(writer)")
+ValuePart otherParts(@lvalue TextWriter writer) {
+	writer.appendRest()
+}
+
+/// Writes what a value consists of: a struct's public fields, each with its name, and `...` if it has others.
+@native @reducible("@appendParts(writer, value)")
+i64 appendStruct<T : struct>(@lvalue TextWriter writer, T value, @typeName(value) String name,
+	@parts(value, fieldPart, member, others = otherParts) ValuePart parts) {
+	writer.append(name);
+	writer.open("(");
+	parts;
+	writer.close(0, ")");
+	return writer.count;
+}
+
+/// An enum's case, or its number if no case has that.
+@native @reducible("@appendParts(writer, value)")
+i64 appendEnum<T : discrete>(@lvalue TextWriter writer, T value, @typeName(value) String name,
+	@parts(value, casePart, readStatic) ValuePart parts) {
+	writer.startCase(name);
+	parts;
+	writer.endCase(i64(value));
+	return writer.count;
+}
+
+/// Of any other value there is only the name of its type.
+@native @reducible("@appendParts(writer, value)") @overload(last)
+i64 appendTypeName<T>(@lvalue TextWriter writer, T value, @typeName(value) String name) {
+	writer.appendName(value, name);
+	return writer.count;
+}

@@ -1,14 +1,22 @@
 //! TextWriter: writes one text into the memory of the string that it becomes.
 
 import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Map;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 import Library.Core.String;
+import Library.Core.Text.Escapes;
 import Library.Core.Text.NumberWriter;
 
 /// The most room that a finished string keeps for nothing, or a quarter of the text if that is more. With more to spare
 /// the text is copied to a string of its size.
 const i64 MAX_SPARE_ROOM = 256;
+
+/// How much of a value is shown: items of a list, characters of a text in another value, and values inside each other.
+const i64 MAX_SHOWN_ITEMS = 20;
+const i64 MAX_SHOWN_CHARACTERS = 200;
+const i64 MAX_SHOWN_DEPTH = 4;
 
 /// Writes one text into the memory of the string that it becomes. An f-string has one in a variable, so it makes no
 /// other object. `StringBuilder` is the one to hand around: a copy of a writer writes to the same memory until one of the
@@ -17,6 +25,9 @@ public struct TextWriter {
 	string text;
 	i64 spare;
 	i64 count = 0;
+	/// How many values the next one is inside of, and whether it is the first in the innermost.
+	i64 depth = 0;
+	bool first = true;
 
 	/// Starts a text, which takes no memory yet. Each time the text needs memory, it gets `spare` bytes more than that.
 	public TextWriter(i64 spare = 0) {
@@ -52,6 +63,183 @@ public struct TextWriter {
 	/// Appends `true` or `false`.
 	@mut public void appendBool(bool value) {
 		self.append(value ? "true" : "false");
+	}
+
+	/// Appends any value, as an f-string writes it. A type with `IFormattable` says it itself. A struct is written with
+	/// its public fields, as `Point(x = 1.5, y = 2)`, and with `...` for the others. An enum has its case, as
+	/// `Status.Failed`, and a list, a map and a tuple have what is in them. Of anything else there is the name of its
+	/// type in the program, as `Store`. Text inside another value is in quotes.
+	///
+	/// What is shown has a limit: the first 20 items of a list or a map, the first 200 characters of a text inside another
+	/// value, and four values inside each other.
+	@mut public void appendValue<T>(T value) {
+		@append(self, value);
+	}
+
+	/// Appends a value that has parts, or the name of its type.
+	@mut void appendParts<T>(T value) {
+		@appendParts(self, value);
+	}
+
+	@mut void appendQuoted(string value) {
+		if (self.depth == 0) {
+			self.append(value);
+			return;
+		}
+		self.append("\"");
+		i64 characters = 0;
+		for (i64 i = 0; i < value.length; i += 1) {
+			u8 byte = value.byteAt(i);
+			characters += (byte & 0xC0) == 0x80 ? 0 : 1; // the other bytes of a character have 10 in front
+			if (characters > MAX_SHOWN_CHARACTERS) {
+				self.append("...");
+				break;
+			}
+			u8 letter = jsonEscapeChar(byte);
+			if (letter != 0) {
+				self.appendByte('\\');
+				byte = letter;
+			}
+			self.appendByte(byte);
+		}
+		self.append("\"");
+	}
+
+	@mut void appendByte(u8 byte) {
+		self.reserve(1);
+		Memory.initialize(self.text.start, self.count, byte);
+		self.count += 1;
+	}
+
+	@mut void appendOptional<T>(T? value) {
+		if (value == null) {
+			self.append("null");
+		} else {
+			self.appendValue(value);
+		}
+	}
+
+	@mut void appendItem<T>(T value) {
+		if (self.showsParts) {
+			self.separate();
+			self.appendValue(value);
+		}
+	}
+
+	@mut void appendPair<A, B>((A, B) value) {
+		var (first, second) = value;
+		self.open("(");
+		self.appendItem(first);
+		self.appendItem(second);
+		self.close(0, ")");
+	}
+
+	@mut void appendTriple<A, B, C>((A, B, C) value) {
+		var (first, second, third) = value;
+		self.open("(");
+		self.appendItem(first);
+		self.appendItem(second);
+		self.appendItem(third);
+		self.close(0, ")");
+	}
+
+	@mut void appendList<T>(IIterable<T> list) {
+		self.open("[");
+		i64 shown = self.showsParts ? Math.min(list.length, MAX_SHOWN_ITEMS) : 0;
+		for (i64 i = 0; i < shown; i += 1) {
+			self.appendItem(list.get(i));
+		}
+		self.close(list.length - shown, "]");
+	}
+
+	@mut void appendMap<K : IEquatable, V>(Map<K, V> map) {
+		self.open("{");
+		i64 left = map.length;
+		for key, value in map {
+			if (self.showsParts && map.length - left < MAX_SHOWN_ITEMS) {
+				self.separate();
+				self.appendValue(key);
+				self.append(": ");
+				self.appendValue(value);
+				left -= 1;
+			}
+		}
+		self.close(left, "}");
+	}
+
+	@mut void appendField<T>(string name, T value) {
+		if (self.showsParts) {
+			self.separate();
+			self.append(name);
+			self.append(" = ");
+			self.appendValue(value);
+		}
+	}
+
+	/// Says that a value has more fields.
+	@mut void appendRest() {
+		if (self.showsParts) {
+			self.separate();
+			self.append("...");
+		}
+	}
+
+	@mut void startCase(string type) {
+		self.append(type);
+		self.append(".");
+		self.first = true;
+	}
+
+	@mut void appendCase(bool isIt, string name) {
+		if (isIt && self.first) {
+			self.append(name);
+			self.first = false;
+		}
+	}
+
+	@mut void endCase(i64 number) {
+		if (self.first) {
+			self.appendNumber(number);
+			self.first = false;
+		}
+	}
+
+	@mut void appendName<T>(T _value, string name) {
+		self.append(name);
+	}
+
+	/// Whether the parts of the value that was started last are shown, or only `...`.
+	@inline bool showsParts { get => self.depth <= MAX_SHOWN_DEPTH; }
+
+	/// Starts a value with others in it.
+	@mut void open(string start) {
+		self.append(start);
+		self.depth += 1;
+		self.first = true;
+		if (!self.showsParts) {
+			self.append("...");
+		}
+	}
+
+	/// Goes before each value in one that `open` started.
+	@mut void separate() {
+		if (!self.first) {
+			self.append(", ");
+		}
+		self.first = false;
+	}
+
+	/// Ends what `open` started, of which `left` items aren't shown.
+	@mut void close(i64 left, string end) {
+		if (left > 0 && self.showsParts) {
+			self.separate();
+			self.append("... ");
+			self.appendNumber(left);
+			self.append(" more");
+		}
+		self.append(end);
+		self.depth -= 1;
+		self.first = false;
 	}
 
 	/// The text so far. What is appended later goes to another string, because a string never changes.

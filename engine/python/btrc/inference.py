@@ -276,7 +276,7 @@ class Inference(TypeCode):
                  if isinstance(value, Core) and value.category is not None]
         converts = len(core.converted) + sum(
             type is not None and category not in type.categories for category, type in later)
-        return converts or core.widened, core.feature.derived, len(core.feature.generics)
+        return core.feature.last, converts or core.widened, core.feature.derived, len(core.feature.generics)
 
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known

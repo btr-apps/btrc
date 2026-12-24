@@ -84,7 +84,7 @@ def harmless(run, path: str):
     numbers."""
     language = run.language
     table, parsed = yield [("table",), ("parse", path)]
-    if parsed is None:
+    if parsed is None or parsed["diagnostics"]:
         return []
     cases = [f"{made['name']}.{case}" for each in parsed["declarations"] if (made := each["declares"]).get("underlying")
              for case in made.get("variants", ())]

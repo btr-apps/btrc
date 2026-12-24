@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering
+from . import arguments, closures, effects, layout, lengths, lowering, parts
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -269,6 +269,9 @@ class Checker(Flow):
                         continue
                     if parameter.has("place"):
                         core.values[index] = arguments.place_of(self, core, parameter)
+                        continue
+                    if parameter.has("typeName") or parameter.has("parts"):
+                        core.values[index] = parts.filled(self, core, parameter)
                         continue
                     if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
