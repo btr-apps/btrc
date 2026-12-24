@@ -216,13 +216,18 @@ class Soundness(Programs):
         types = """
         class P { public i64 id; public P(i64 id) { self.id = id; } }
         class Plain { public i64 n = 0; }
-        i64 cut(Vector<P> v) { v.clear(); return 0; }
+        i64 cut(Vector<P> v) { v[2].id = 44; v[2] = P(55); v.clear(); v.push(P(7)); return 0; }
         i64 made() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
-        i64 last(Vector<P> v, i64 i) { if (i >= 0 && i < v.length) { return v[i].id + cut(v); } return -1; }
         """
-        self.prints(["3"], "Vector<P> v = [P(1), P(2), P(3)];", 'Console.print(f"{last(v, 2)}");', before=types)
-        for use in ("return v[i].id + made();", "i64 s = 0; s += v[i].id + made(); return s;", "return Math.max(v[i].id, made());",
-                    "(i64, i64) two = (v[i].id, made()); return 0;", "return v[i].id + (i > 1 ? made() : 0);"):
+        for before, after in (("return ", " + {};"), ("i64 s = 0; s += ", " + {}; return s;"), ("return Math.max(", ", {});"),
+                              ("var (a, b) = (", ", {}); return a + b;"), ("return ", " + (i > 1 ? {} : 0);")):
+            with self.subTest(before + "v[i].id" + after):  # it is read first, so nothing is left to rely on
+                self.prints(["3"], "Vector<P> v = [P(1), P(2), P(3)];", "Console.print(last(v, 2));", before=types + (
+                    "i64 last(Vector<P> v, i64 i) { if (i >= 0 && i < v.length) { "
+                    f"{before}v[i].id{after.format('cut(v)')} }} return -1; }}\n"))
+        for use in ("return made() + v[i].id;", "i64 s = 0; s += made() + v[i].id; return s;", "return Math.max(made(), v[i].id);",
+                    "(i64, i64) two = (made(), v[i].id); return 0;", "return (i > 1 ? made() : 0) + v[i].id;",
+                    "return v[i].id + made() + v[i].id;"):
             with self.subTest(use):
                 self.assertIn("throws", self.reports_code("E0136", "Console.print(f([P(1), P(2), P(3)]));", before=types + (
                     f"@noThrow i64 f(Vector<P> v) {{ i64 i = 2; if (i < v.length) {{ {use} }} return -1; }}\n")))
