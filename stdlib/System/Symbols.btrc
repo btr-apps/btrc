@@ -138,7 +138,7 @@ public class BinarySymbols {
 		if (end == off) {
 			return "";
 		}
-		return string.fromBytes(b.slice(off, end - off));
+		return string.fromSystemBytes(b.slice(off, end - off));
 	}
 
 	/// Detects the container format of `bytes` from its magic header bytes.
@@ -481,7 +481,7 @@ public class BinarySymbols {
 						len += 1;
 					}
 					if (len > 0) {
-						name = string.fromBytes(bytes.slice(recOff, len));
+						name = string.fromSystemBytes(bytes.slice(recOff, len));
 					}
 				}
 				if (!name.isEmpty) {
