@@ -9,6 +9,8 @@ import Library.Core.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.Storage;
 import Library.Core.StringBuilder;
+import Library.Core.Text.FloatFormat;
+import Library.Core.Text.NumberReader;
 import Library.Core.Vector;
 
 const u64 STRING_FNV1A64_BASIS = 14695981039346656037;
@@ -479,146 +481,21 @@ public class string implements IFormattable, IHashable {
 		return acc;
 	}
 
-	@noThrow private static f64 pow10Small(i64 exp) {
-		f64 factor = 1.0;
-		f64 base10 = 10.0;
-		i64 e = exp;
-		while (e > 0) {
-			if ((e & 1) != 0) {
-				factor *= base10;
-			}
-			base10 *= base10;
-			e >>= 1;
-		}
-		return factor;
-	}
-
-	/// Parses a decimal floating-point number from byte range `[start, end)` without slicing, or `null` if invalid.
+	/// Parses the `f64` nearest to the decimal text in byte range `[start, end)` without slicing, or `null` if invalid.
 	@noThrow f64? parseF64Range(i64 start, i64 end) {
-		if (start < 0 || end < start || end > self.bytes || start == end) {
-			return null;
-		}
-		i64 i = start;
-		bool neg = false;
-		u8 first = Memory.read(self.start, i);
-		if (first == '-') {
-			neg = true;
-			i += 1;
-		} else if (first == '+') {
-			i += 1;
-		}
-		u64 sig = 0;
-		i64 sigDigits = 0;
-		i64 expShift = 0;
-		bool sawDigit = false;
-		while (i < end) {
-			u8 ch = Memory.read(self.start, i);
-			if (!Ascii.isDigit(ch)) {
-				break;
-			}
-			sawDigit = true;
-			u64 d = u64(ch - '0');
-			if (sig != 0 || d != 0) {
-				if (sigDigits < 19) {
-					sig = sig * 10 + d;
-					sigDigits += 1;
-				} else if (expShift < 1000000) {
-					expShift += 1;
-				}
-			}
-			i += 1;
-		}
-		if (i < end && Memory.read(self.start, i) == '.') {
-			i += 1;
-			while (i < end) {
-				u8 ch = Memory.read(self.start, i);
-				if (!Ascii.isDigit(ch)) {
-					break;
-				}
-				sawDigit = true;
-				u64 d = u64(ch - '0');
-				if (sig != 0 || d != 0) {
-					if (sigDigits < 19) {
-						sig = sig * 10 + d;
-						sigDigits += 1;
-						if (expShift > -1000000) {
-							expShift -= 1;
-						}
-					}
-				} else if (expShift > -1000000) {
-					expShift -= 1;
-				}
-				i += 1;
-			}
-		}
-		if (!sawDigit) {
-			return null;
-		}
-		i64 expVal = 0;
-		if (i < end && (Memory.read(self.start, i) == 'e' || Memory.read(self.start, i) == 'E')) {
-			i += 1;
-			bool expNeg = false;
-			if (i < end && Memory.read(self.start, i) == '-') {
-				expNeg = true;
-				i += 1;
-			} else if (i < end && Memory.read(self.start, i) == '+') {
-				i += 1;
-			}
-			bool sawExp = false;
-			while (i < end) {
-				u8 ch = Memory.read(self.start, i);
-				if (!Ascii.isDigit(ch)) {
-					return null;
-				}
-				sawExp = true;
-				if (expVal < 1000000) {
-					expVal = expVal * 10 + i64(ch - '0');
-				}
-				i += 1;
-			}
-			if (!sawExp) {
-				return null;
-			}
-			if (expNeg) {
-				expVal = -expVal;
-			}
-		}
-		if (i != end) {
-			return null;
-		}
-		if (sig == 0) {
-			return neg ? -0.0 : 0.0;
-		}
-		f64 val = f64(sig);
-		i64 totalExp = expShift + expVal;
-		if (totalExp > 0) {
-			if (totalExp > 400) {
-				val = @fromF64Bits(0x7FF0000000000000);
-			} else {
-				while (totalExp > 300) {
-					val *= 1e300;
-					totalExp -= 300;
-				}
-				val *= string.pow10Small(totalExp);
-			}
-		} else if (totalExp < 0) {
-			i64 rem = -totalExp;
-			if (rem > 400) {
-				val = 0.0;
-			} else {
-				while (rem > 300) {
-					val /= 1e300;
-					rem -= 300;
-				}
-				val /= string.pow10Small(rem);
-			}
-		}
-		return neg ? -val : val;
+		u64? bits = NumberReader.read(self, start, end, FloatFormat.ofF64());
+		return bits != null ? @fromF64Bits(bits) : null;
 	}
 
-	/// Parses a decimal floating-point number (`[+-]digits[.digits][e[+-]digits]`), or `null` if invalid.
+	/// Parses a decimal number (`[+-]digits[.digits][e[+-]digits]`) as the nearest `f64`, or `null` if invalid.
 	@noThrow public f64? parseF64() {
 		return self.parseF64Range(0, self.bytes);
+	}
+
+	/// Parses a decimal number as the nearest `f32`, or `null` if invalid. Going through an `f64` would round twice.
+	@noThrow public f32? parseF32() {
+		u64? bits = NumberReader.read(self, 0, self.bytes, FloatFormat.ofF32());
+		return bits != null ? @fromF32Bits(u32(bits)) : null;
 	}
 
 	/// Whether two strings have the same UTF-8 bytes.

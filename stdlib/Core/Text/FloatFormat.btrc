@@ -1,0 +1,41 @@
+//! FloatFormat: what the text of a floating-point number needs to know about its type.
+
+/// One IEEE 754 binary format. A finite number in it is `significand * 2^exponent`, where the
+/// significand has at most `precision` bits and the exponent is at least `minExponent`.
+struct FloatFormat {
+	i64 precision;
+	i64 minExponent;
+	u64 infinity;
+	i64 plainDigits;
+
+	/// `infinity` is its bits, and a number of up to `plainDigits` digits is written without an exponent.
+	@realtime FloatFormat(i64 precision, i64 minExponent, u64 infinity, i64 plainDigits) {
+		self.precision = precision;
+		self.minExponent = minExponent;
+		self.infinity = infinity;
+		self.plainDigits = plainDigits;
+	}
+
+	/// The bit that says a number is negative.
+	@inline @realtime u64 signBit { get => self.infinity + (u64(1) << u64(self.precision - 1)); }
+
+	/// The format of an `f64`.
+	@inline @realtime static FloatFormat ofF64() {
+		return FloatFormat(53, -1074, 0x7FF0000000000000, 15);
+	}
+
+	/// The format of an `f32`.
+	@inline @realtime static FloatFormat ofF32() {
+		return FloatFormat(24, -149, 0x7F800000, 6);
+	}
+
+	/// The format of an `f16`.
+	@inline @realtime static FloatFormat ofF16() {
+		return FloatFormat(11, -24, 0x7C00, 3);
+	}
+
+	/// The format of a `bf16`.
+	@inline @realtime static FloatFormat ofBf16() {
+		return FloatFormat(8, -133, 0x7F80, 2);
+	}
+}

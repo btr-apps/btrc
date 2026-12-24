@@ -1,0 +1,106 @@
+//! UInt2048: an integer wide enough for the middle between any two `f64` numbers, without the heap.
+
+import Library.Core.Math;
+
+/// An unsigned integer of 2,048 bits, made of two halves as each narrower one below it is.
+struct UInt2048 {
+	UInt1024 low = UInt1024();
+	UInt1024 high = UInt1024();
+
+	/// `value * 2^bits`, where that fits.
+	@realtime static UInt2048 shifted(u64 value, i64 bits) {
+		UInt2048 result = UInt2048();
+		result.multiplyAdd(0, value);
+		i64 rest = bits;
+		while (rest > 0) {
+			i64 step = Math.min(rest, 63);
+			result.multiplyAdd(u64(1) << u64(step), 0);
+			rest -= step;
+		}
+		return result;
+	}
+
+	/// Replaces this number by `self * factor + carry`, and returns what doesn't fit.
+	@mut @realtime u64 multiplyAdd(u64 factor, u64 carry) {
+		return self.high.multiplyAdd(factor, self.low.multiplyAdd(factor, carry));
+	}
+
+	@realtime bool isZero { get => self.low.isZero && self.high.isZero; }
+
+	/// `-1`, `0` or `1` where this number is below, at or above `other`.
+	@realtime i64 compare(UInt2048 other) {
+		i64 order = self.high.compare(other.high);
+		return order != 0 ? order : self.low.compare(other.low);
+	}
+}
+
+struct UInt1024 {
+	UInt512 low = UInt512();
+	UInt512 high = UInt512();
+
+	@mut @realtime u64 multiplyAdd(u64 factor, u64 carry) {
+		return self.high.multiplyAdd(factor, self.low.multiplyAdd(factor, carry));
+	}
+
+	@realtime bool isZero { get => self.low.isZero && self.high.isZero; }
+
+	@realtime i64 compare(UInt1024 other) {
+		i64 order = self.high.compare(other.high);
+		return order != 0 ? order : self.low.compare(other.low);
+	}
+}
+
+struct UInt512 {
+	UInt256 low = UInt256();
+	UInt256 high = UInt256();
+
+	@mut @realtime u64 multiplyAdd(u64 factor, u64 carry) {
+		return self.high.multiplyAdd(factor, self.low.multiplyAdd(factor, carry));
+	}
+
+	@realtime bool isZero { get => self.low.isZero && self.high.isZero; }
+
+	@realtime i64 compare(UInt512 other) {
+		i64 order = self.high.compare(other.high);
+		return order != 0 ? order : self.low.compare(other.low);
+	}
+}
+
+struct UInt256 {
+	UInt64Pair low = UInt64Pair();
+	UInt64Pair high = UInt64Pair();
+
+	@mut @realtime u64 multiplyAdd(u64 factor, u64 carry) {
+		return self.high.multiplyAdd(factor, self.low.multiplyAdd(factor, carry));
+	}
+
+	@realtime bool isZero { get => self.low.isZero && self.high.isZero; }
+
+	@realtime i64 compare(UInt256 other) {
+		i64 order = self.high.compare(other.high);
+		return order != 0 ? order : self.low.compare(other.low);
+	}
+}
+
+struct UInt64Pair {
+	u64 low = 0;
+	u64 high = 0;
+
+	@mut @realtime u64 multiplyAdd(u64 factor, u64 carry) {
+		var (middle, low) = Math.mulU64Wide(self.low, factor);
+		var (top, high) = Math.mulU64Wide(self.high, factor);
+		self.low = low + carry;
+		middle += self.low < low ? 1 : 0;
+		self.high = high + middle;
+		return top + (self.high < high ? 1 : 0);
+	}
+
+	@realtime bool isZero { get => (self.low | self.high) == 0; }
+
+	@realtime i64 compare(UInt64Pair other) {
+		if (self.high != other.high) {
+			return self.high < other.high ? -1 : 1;
+		}
+		return self.low == other.low ? 0 : (self.low < other.low ? -1 : 1);
+	}
+}

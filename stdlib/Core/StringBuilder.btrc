@@ -7,6 +7,7 @@ import Library.Core.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.Storage;
 import Library.Core.String;
+import Library.Core.Text.NumberWriter;
 
 /// Builds text without copying on every append.
 public class StringBuilder {
@@ -106,11 +107,10 @@ public class StringBuilder {
 		self.storage.count += n;
 	}
 
-	/// Appends a number formatted in decimal.
+	/// Appends a number in decimal: a floating-point one as the shortest text that reads back as the same number.
 	public void appendNumber<T : number>(T value) {
-		self.reserve(32);
-		i64 written = Memory.formatNumber(Memory.offset(self.storage.start, self.storage.count), 32, value);
-		self.storage.count += written;
+		self.reserve(MAX_NUMBER_TEXT);
+		self.storage.count += NumberWriter.write(Memory.offset(self.storage.start, self.storage.count), value);
 	}
 
 	/// Appends `true` or `false`.

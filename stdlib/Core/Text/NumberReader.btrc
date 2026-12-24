@@ -1,0 +1,207 @@
+//! NumberReader: the floating-point number nearest to a decimal text.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bits;
+import Library.Core.Math;
+import Library.Core.Math.PowersOfTen;
+import Library.Core.Math.UInt2048;
+import Library.Core.String;
+import Library.Core.Text.FloatFormat;
+
+/// The digits of a decimal text one after the other, without its point.
+struct DigitCursor {
+	string text;
+	i64 at;
+	i64 end;
+
+	@noThrow DigitCursor(string text, i64 at, i64 end) {
+		self.text = text;
+		self.at = at;
+		self.end = end;
+	}
+
+	/// The next digit, or 0 after the last one.
+	@mut @noThrow u64 next() {
+		if (self.at < self.end && self.text.byteAtUnchecked(self.at) == '.') {
+			self.at += 1;
+		}
+		if (self.at >= self.end) {
+			return 0;
+		}
+		self.at += 1;
+		return u64(self.text.byteAtUnchecked(self.at - 1) - '0');
+	}
+
+	/// Whether every digit that is left is a 0.
+	@mut @noThrow bool onlyZerosLeft() {
+		while (self.at < self.end) {
+			if (self.next() != 0) {
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+/// Reads `[+-]digits[.digits][e[+-]digits]` as the nearest number of a format, and as the even one
+/// of two that are equally near. The first 19 digits and 128 bits of the power of ten decide nearly
+/// every number. Where they can't, all the digits are compared with the exact middle.
+class NumberReader {
+	/// The bits of the number that `text` has in `[start, end)`, or `null` where that is no number.
+	@noThrow static u64? read(string text, i64 start, i64 end, FloatFormat format) {
+		if (start < 0 || start >= end || end > text.length) {
+			return null;
+		}
+		i64 at = start;
+		u8 sign = text.byteAtUnchecked(at);
+		if (sign == '-' || sign == '+') {
+			at += 1;
+		}
+		u64 digits = 0;
+		i64 count = 0;
+		i64 power = 0;
+		i64 first = at;
+		bool cut = false;
+		bool sawDigit = false;
+		bool sawPoint = false;
+		while (at < end) {
+			u8 byte = text.byteAtUnchecked(at);
+			if (byte == '.' && !sawPoint) {
+				sawPoint = true;
+			} else if (!Ascii.isDigit(byte)) {
+				break;
+			} else {
+				sawDigit = true;
+				u64 digit = u64(byte - '0');
+				if (count == 19) {
+					cut = cut || digit != 0;
+					power += sawPoint ? 0 : 1;
+				} else {
+					power -= sawPoint ? 1 : 0;
+					if (count > 0 || digit != 0) {
+						first = count == 0 ? at : first;
+						digits = digits * 10 + digit;
+						count += 1;
+					}
+				}
+			}
+			at += 1;
+		}
+		if (!sawDigit) {
+			return null;
+		}
+		i64 stop = at;
+		if (at < end) {
+			i64? written = NumberReader.readExponent(text, at, end);
+			if (written == null) {
+				return null;
+			}
+			power += written;
+		}
+		u64 bits = 0;
+		if (power > 308 && digits != 0) {
+			bits = format.infinity;
+		} else if (power >= -342 && digits != 0) {
+			bits = NumberReader.nearest(digits, power, cut, DigitCursor(text, first, stop), power + count - 1, format);
+		}
+		return sign == '-' ? bits | format.signBit : bits;
+	}
+
+	/// The exponent that `e` or `E` starts at `start`. One too large for any number of digits stays there.
+	@noThrow private static i64? readExponent(string text, i64 start, i64 end) {
+		u8 letter = text.byteAtUnchecked(start);
+		i64 at = start + 1;
+		if ((letter != 'e' && letter != 'E') || at >= end) {
+			return null;
+		}
+		u8 sign = text.byteAtUnchecked(at);
+		if (sign == '-' || sign == '+') {
+			at += 1;
+		}
+		if (at >= end) {
+			return null;
+		}
+		i64 exponent = 0;
+		while (at < end) {
+			u8 byte = text.byteAtUnchecked(at);
+			if (!Ascii.isDigit(byte)) {
+				return null;
+			}
+			if (exponent < 100000000000000000) {
+				exponent = exponent * 10 + i64(byte - '0');
+			}
+			at += 1;
+		}
+		return sign == '-' ? -exponent : exponent;
+	}
+
+	/// The bits of the number nearest to `digits * 10^power`. `cut` says that `all` has more digits,
+	/// not all of them 0, and `leading` is the power of ten of the first one.
+	@noThrow private static u64 nearest(u64 digits, i64 power, bool cut, DigitCursor all, i64 leading, FloatFormat format) {
+		i64 zeros = Bits.clz64(digits);
+		var (first, second) = PowersOfTen.significand(power);
+		var (carried, last) = Math.mulU64Wide(digits << u64(zeros), second);
+		var (high, low) = Math.mulU64Wide(digits << u64(zeros), first);
+		low += carried;
+		high += low < carried ? 1 : 0;
+		// The number is `high * 2^scale`, and `low` and `last` are the bits after that. The nearest one is
+		// `kept` or `kept + 1` times `2^exponent`.
+		i64 scale = PowersOfTen.binaryExponent(power) + 1 - zeros;
+		i64 width = (high >> 63) != 0 ? 64 : 63;
+		i64 exponent = Math.max(scale + width - format.precision, format.minExponent);
+		i64 dropped = exponent - scale;
+		if (dropped > 64) {
+			return 0;
+		}
+		u64 kept = dropped == 64 ? 0 : high >> u64(dropped);
+		u64 rest = dropped == 64 ? high : high & ((u64(1) << u64(dropped)) - 1);
+		u64 half = u64(1) << u64(dropped - 1);
+		// What the digits and the power left out adds less than `missing` to `rest`.
+		bool exact = !cut && PowersOfTen.isExact(power);
+		u64 missing = cut ? (u64(1) << u64(zeros)) + 1 : (!exact && low >= U64_MAX - 1 ? 1 : 0);
+		i64 order = rest < half ? -1 : (rest == half && (low | last) == 0 ? 0 : 1);
+		if ((!exact && rest == half && low == 0) || (rest < half && half - rest <= missing)) {
+			order = NumberReader.compareToMiddle(all, leading, 2 * kept + 1, exponent - 1);
+		}
+		if (order > 0 || (order == 0 && (kept & 1) == 1)) {
+			kept += 1;
+		}
+		return Math.min((u64(exponent - format.minExponent) << u64(format.precision - 1)) + kept, format.infinity);
+	}
+
+	/// `-1`, `0` or `1` where the number with these digits, whose first is worth `10^leading`, is
+	/// below, at or above `middle * 2^exponent`. It is exact, for any number of digits.
+	@noThrow private static i64 compareToMiddle(DigitCursor all, i64 leading, u64 middle, i64 exponent) {
+		DigitCursor digits = all;
+		if (exponent >= 0) {
+			UInt2048 whole = UInt2048();
+			for (i64 place = leading; place >= 0; place -= 1) {
+				whole.multiplyAdd(10, digits.next());
+			}
+			i64 order = whole.compare(UInt2048.shifted(middle, exponent));
+			return order != 0 || digits.onlyZerosLeft() ? order : 1;
+		}
+		i64 bits = -exponent;
+		u64 whole = 0;
+		for (i64 place = leading; place >= 0; place -= 1) {
+			whole = whole * 10 + digits.next();
+		}
+		u64 middleWhole = bits < 64 ? middle >> u64(bits) : 0;
+		if (whole != middleWhole) {
+			return whole < middleWhole ? -1 : 1;
+		}
+		// Ten times the fraction of the middle carries its next digit out at the top.
+		u64 fraction = bits < 64 ? middle & ((u64(1) << u64(bits)) - 1) : middle;
+		UInt2048 left = UInt2048.shifted(fraction, 2048 - bits);
+		i64 place = -1;
+		while (!left.isZero) {
+			u64 expected = left.multiplyAdd(10, 0);
+			u64 digit = place > leading ? 0 : digits.next();
+			if (digit != expected) {
+				return digit < expected ? -1 : 1;
+			}
+			place -= 1;
+		}
+		return digits.onlyZerosLeft() ? 0 : 1;
+	}
+}

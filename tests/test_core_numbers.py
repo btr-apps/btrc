@@ -1,21 +1,65 @@
-"""Numbers in `Library.Core`: their text checked against Python's correctly rounded `float`.
+"""Numbers in `Library.Core`: their text (`NumberWriter`, `NumberReader`) and `Math`, checked against
+Python's correctly rounded `float` and `repr` and against `decimal` with 60 digits.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_numbers
 """
 
+import math
 import random
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal, getcontext
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+
+getcontext().prec = 60
+
+# Each argument is a letter and a value: the bits of a number to write and read back, or text to read.
+TEXT = """
+u64 doubleBits(f64? value) { return value != null ? Math.f64ToBits(value) : 1; }
+
+u32 singleBits(f32? value) { return value != null ? Math.f32ToBits(value) : 1; }
+
+i32 main(Vector<string> args) {
+	// The first one is the program's own path.
+	for (i64 index = 1; index < args.length; index += 1) {
+		string arg = args[index];
+		string rest = arg.slice(1, arg.length);
+		if (arg.startsWith("d")) {
+			string text = f"{Math.f64FromBits(rest.parseU64() || 0)}";
+			Console.print(f"{text} {doubleBits(text.parseF64())}");
+		} else if (arg.startsWith("s")) {
+			string text = f"{Math.f32FromBits(u32(rest.parseU64() || 0))}";
+			Console.print(f"{text} {singleBits(text.parseF32())}");
+		} else {
+			Console.print(f"{doubleBits(rest.parseF64())} {singleBits(rest.parseF32())}");
+		}
+	}
+	return 0;
+}
+"""
+
+# Every number of a 16-bit type that is not negative, each with its text and what that reads back as.
+SMALL = """
+void main() {
+	for (i64 bits = 0; bits < INFINITY; bits += 1) {
+		i64 stored = bits >> FRACTION;
+		i64 significand = stored == 0 ? bits : (bits & ((1 << FRACTION) - 1)) + (1 << FRACTION);
+		TYPE value = TYPE(Math.ldexp(f64(significand), Math.max(stored, 1) - 1 + LOWEST));
+		f64? back = f"{value}".parseF64();
+		Console.print(f"{value} {back != null && TYPE(back) == value} {-value}");
+	}
+}
+"""
 
 
 class Program:
@@ -47,28 +91,135 @@ def double(raw: int) -> float:
     return struct.unpack("<d", struct.pack("<Q", raw))[0]
 
 
+def single(raw: int) -> float:
+    return struct.unpack("<f", struct.pack("<I", raw))[0]
+
+
+def nearest(text: str | Fraction, precision: int, lowest: int, infinity: int) -> int:
+    """The bits of the number nearest to a decimal text, with ties to the even one, in exact arithmetic.
+    The number is `significand * 2**exponent`, with `precision` bits and an exponent from `lowest` up."""
+    value = abs(Fraction(text))
+    sign = infinity + (1 << precision - 1) if str(text).startswith("-") else 0
+    if value == 0:
+        return sign
+    exponent = max(value.numerator.bit_length() - value.denominator.bit_length() - precision - 1, lowest)
+    while (significand := round(value / Fraction(2) ** exponent)) > 1 << precision:  # round() takes a tie to even
+        exponent += 1
+    return sign | min((exponent - lowest << precision - 1) + significand, infinity)
+
+
+SINGLE = (24, -149, 0x7F800000)
+
+
+def digits(text: str) -> str:
+    return text.lstrip("-").split("e")[0].replace(".", "").strip("0")
+
+
 class NumberText(unittest.TestCase):
-    @unittest.expectedFailure  # four in five random numbers read back as another number
-    def test_random_bits_read_back_as_the_same_number_from_the_shortest_text(self):
-        program = Program(self.__class__, "NumberText", """
-i32 main(Vector<string> args) {
-	for (i64 index = 1; index < args.length; index += 1) {
-		string text = f"{Math.f64FromBits(args[index].parseU64() || 0)}";
-		f64? back = text.parseF64();
-		Console.print(f"{text} {back != null ? Math.f64ToBits(back) : u64(1)}");
-	}
-	return 0;
-}
-""")
-        source = random.Random(1)
-        numbers = [raw for raw in (source.getrandbits(64) for _ in range(6000)) if raw >> 52 & 2047 != 2047]
-        for raw, line in zip(numbers, program.lines(*numbers), strict=True):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.program = Program(cls, "NumberText", TEXT)
+
+    def assert_doubles(self, numbers: list[int]) -> None:
+        for raw, line in zip(numbers, self.program.lines(*(f"d{raw}" for raw in numbers)), strict=True):
             text, back = line.split(" ")
-            self.assertEqual((float(text), int(back)), (double(raw), raw))
+            value = double(raw)
+            self.assertEqual((float(text), int(back)), (value, raw), repr(value))
+            self.assertEqual(digits(text), digits(repr(value)), repr(value))
+
+    def test_random_bits_read_back_as_the_same_number_from_the_shortest_text(self):
+        source = random.Random(1)
+        self.assert_doubles([raw for raw in (source.getrandbits(64) for _ in range(6000)) if raw >> 52 & 2047 != 2047])
+
+    def test_everyday_numbers(self):
+        source = random.Random(2)
+        self.assert_doubles([bits(round(source.uniform(-1000, 1000), source.randrange(17))) for _ in range(3000)])
+
+    def test_powers_of_two_and_their_neighbours(self):
+        self.assert_doubles([(power << 52) + step for power in range(1, 2047) for step in (-1, 0, 1)])
+
+    def test_subnormal_numbers(self):
+        source = random.Random(3)
+        self.assert_doubles([*range(1, 60), *(source.getrandbits(source.randrange(1, 53)) for _ in range(1500)),
+                             (1 << 52) - 1])
+
+    def test_singles(self):
+        source = random.Random(4)
+        numbers = [raw for raw in (source.getrandbits(32) for _ in range(4000)) if raw >> 23 & 255 != 255]
+        numbers += [*range(1, 60), *((power << 23) + step for power in range(1, 255) for step in (-1, 0, 1))]
+        for raw, line in zip(numbers, self.program.lines(*(f"s{raw}" for raw in numbers)), strict=True):
+            text, back = line.split(" ")
+            self.assertEqual((nearest(text, *SINGLE), int(back)), (raw, raw), text)
+            self.assert_shortest(text, raw, single(raw), SINGLE)
+
+    def assert_shortest(self, text: str, raw: int, value: float, form: tuple[int, int, int]) -> None:
+        """`text` reads back as `raw`, nothing with fewer digits does, and nothing as short is closer."""
+        self.assertEqual(nearest(text, *form), raw, text)
+        count = max(len(digits(text)), 1)
+        exact = abs(Fraction(value))
+        unit = Fraction(10) ** (Decimal(value).copy_abs().adjusted() - count + 1) if value else Fraction(1)
+        for step in (0, 1) if count > 1 else ():
+            shorter = (exact // (unit * 10) + step) * unit * 10
+            self.assertNotEqual(nearest(shorter, *form), raw & ~(form[2] + (1 << form[0] - 1)), (text, shorter))
+        closest = round(exact / unit) * unit
+        if nearest(closest, *form) == raw & ~(form[2] + (1 << form[0] - 1)):
+            self.assertEqual(abs(Fraction(text)), closest, text)
+
+    def assert_small(self, name: str, precision: int, lowest: int, infinity: int) -> None:
+        code = SMALL.replace("TYPE", name).replace("INFINITY", str(infinity)).replace("FRACTION", str(precision - 1))
+        lines = Program(self.__class__, name.title(), code.replace("LOWEST", str(lowest))).lines()
+        self.assertEqual(len(lines), infinity)
+        for raw, line in enumerate(lines):
+            text, same, negative = line.split(" ")
+            self.assertEqual((same, negative), ("true", "-" + text))
+            stored = raw >> precision - 1
+            significand = raw if stored == 0 else (raw & (1 << precision - 1) - 1) + (1 << precision - 1)
+            value = math.ldexp(significand, max(stored, 1) - 1 + lowest)
+            self.assert_shortest(text, raw, value, (precision, lowest, infinity))
+
+    def test_every_f16(self):
+        self.assert_small("f16", 11, -24, 0x7C00)
+
+    def test_every_bf16(self):
+        self.assert_small("bf16", 8, -133, 0x7F80)
+
+    def assert_read(self, texts: list[str]) -> None:
+        for text, line in zip(texts, self.program.lines(*(f"t{text}" for text in texts)), strict=True):
+            self.assertEqual(line, f"{bits(float(text))} {nearest(text, *SINGLE)}", text[:80])
+
+    def test_numbers_that_parsers_get_wrong(self):
+        self.assert_read([
+            "2.2250738585072011e-308", "2.2250738585072012e-308", "2.2250738585072014e-308", "4.9406564584124654e-324",
+            "2.4703282292062327e-324", "2.4703282292062328e-324", "1.7976931348623157e308", "1.7976931348623158e308",
+            "1.7976931348623159e308", "1e309", "-1e309", "1e-400", "9007199254740993", "9007199254740993.0",
+            "9007199254740992.999999999999999999999999999999", "9007199254740993.000000000000000000000000000001",
+            "0.500000000000000166533453693773481063544750213623046875", "3.518437208883201171875e13", "62.5364939768271845828",
+            "8.10109172351e-10", "1.50000000000000011102230246251565", "9355950000000000000.00000000000000000000000000000001",
+            "358416272e-33", "6.02214076e23", "0.1", "0.3", "1e23", "8.5e22", "89255.0e-22", "123456789012345678901234567890",
+            "1.00000005960464477539062499999999999999999999", "1.000000059604644775390625",
+            "1.00000005960464477539062500000000000000000001", "3.4028235677973366e38", "3.4028235677973365e38",
+            "7.006492321624085e-46", "7.0064923216240854e-46", "1.1754943508222875e-38", "0e99999", "-0e-99999", "-0.0", "+5.",
+            ".5", "0." + "0" * 400 + "1e401", "1" + "0" * 400 + "e-400", "1e+0000000000000000000000000000007"])
+
+    def test_the_middle_between_two_numbers_goes_to_the_even_one(self):
+        source = random.Random(5)
+        texts = []
+        for exponent in [0, 0, 0, 1, 2, 2046, *(source.randrange(2046) for _ in range(120))]:
+            raw = (exponent << 52) + source.getrandbits(52)
+            middle = (Fraction(double(raw)) + Fraction(double(raw + 1 if exponent < 2046 else raw - 1))) / 2
+            shift = max(middle.denominator.bit_length() - 1, 0)
+            whole = str(middle.numerator * 5**shift)
+            texts += [f"{whole}e-{shift}", f"{whole}{'0' * 30}1e-{shift + 31}", f"{int(whole) * 10 - 1}e-{shift + 1}"]
+        sys.set_int_max_str_digits(0)
+        for text, line in zip(texts, self.program.lines(*(f"t{text}" for text in texts)), strict=True):
+            self.assertEqual(int(line.split(" ")[0]), bits(float(text)), text[:80])
+
+    def test_text_that_is_no_number(self):
+        texts = ["", "-", "+", ".", "e5", "1e", "1e+", "1.2.3", "1,5", "0x10", " 1", "1 ", "--1", "inf", "nan", "1_000"]
+        self.assertEqual(self.program.lines(*(f"t{text}" for text in texts)), ["1 1"] * len(texts))
 
 
 class Locale(unittest.TestCase):
-    @unittest.expectedFailure  # 3.25 is written as 3,25: snprintf follows the locale
     def test_a_german_locale_changes_no_number(self):
         program = Program(self.__class__, "Locale", """
 import Locale.Raw;

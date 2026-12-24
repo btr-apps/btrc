@@ -288,18 +288,6 @@ irreducible print;
 @include("stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
 
-@when(T, f16)
-@emit("btrc__format__f16__({start}, {capacity}, {value})",
-	helpers = "static inline int64_t btrc__format__f16__(uint8_t *start__, int64_t capacity__, uint16_t raw__) {{\n\tfloat v__ = {helper.f16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tchar text__[32];\n\tint digits__ = 3;\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 5 && {helper.f32ToF16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
-@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
-native Library.Core.Memory.Memory.formatNumber;
-
-@when(T, bf16)
-@emit("btrc__format__bf16__({start}, {capacity}, {value})",
-	helpers = "static inline int64_t btrc__format__bf16__(uint8_t *start__, int64_t capacity__, uint16_t raw__) {{\n\tfloat v__ = {helper.bf16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tchar text__[32];\n\tint digits__ = 2;\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 4 && {helper.f32ToBf16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
-@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
-native Library.Core.Memory.Memory.formatNumber;
-
 @when(T, vector, matrix)
 @emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
 irreducible constant;

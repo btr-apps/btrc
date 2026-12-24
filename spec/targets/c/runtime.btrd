@@ -270,14 +270,6 @@ native Library.Core.Memory.Memory.move;
 	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.writeLine;
-@when(T, floating)
-@emit("btrc__format__{T}__({start}, {capacity}, {value})",
-	helpers = "static inline int64_t btrc__format__{T}__(uint8_t *start__, int64_t capacity__, {T} value__) {{\n\tchar text__[32];\n\tif (value__ != value__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tint digits__ = {T.digits};\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\twhile (digits__ < {T.exact} && {T.parse}(text__, NULL) != value__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
-@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
-native Library.Core.Memory.Memory.formatNumber;
-@emit("(int64_t)snprintf((char *){start}, (size_t){capacity}, \"%\" {T.format}, ({T}){value})")
-@include("inttypes.h", "stdint.h", "stdio.h")
-native Library.Core.Memory.Memory.formatNumber;
 @emit("{helper.gcDecl}()")
 native Library.Core.Memory.Memory.collectCycles;
 @emit("atomic_load_explicit({cell}, {helper.moLoad}({order}))")

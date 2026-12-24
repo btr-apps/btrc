@@ -1,0 +1,198 @@
+//! NumberWriter: the decimal text of a number, which is the same in every locale.
+
+import Library.Core.Math;
+import Library.Core.Math.PowersOfTen;
+import Library.Core.Memory;
+import Library.Core.Text.FloatFormat;
+
+/// The most bytes that a number's text takes: `-1.2345678901234567e-308` has 24.
+const i64 MAX_NUMBER_TEXT = 24;
+
+/// Writes numbers as decimal text. A floating-point number gets the fewest digits that read back as
+/// the same number and, among those, the ones closest to it. The digits are found with Raffaello
+/// Giulietti's Schubfach method, in a fixed number of steps and without a big integer.
+class NumberWriter {
+	/// Writes `value` at `start`, where there is room for `MAX_NUMBER_TEXT` bytes, and returns how
+	/// many it wrote.
+	@realtime static i64 write<T : number>(Address<u8> start, T value) {
+		f64 half = 0.5;
+		if (f64(T(half)) != half) {
+			u64 magnitude = u64(value);
+			if (value < 0) {
+				Memory.initialize(start, 0, '-');
+				return 1 + NumberWriter.writeInteger(Memory.offset(start, 1), 0 - magnitude);
+			}
+			return NumberWriter.writeInteger(start, magnitude);
+		}
+		f64 beyondF16 = 65536.0;
+		if (@sizeOf<T>() == 8) {
+			return NumberWriter.writeFloat(start, f64(value), FloatFormat.ofF64());
+		} else if (@sizeOf<T>() == 4) {
+			return NumberWriter.writeFloat(start, f64(value), FloatFormat.ofF32());
+		} else if (f64(T(beyondF16)) == beyondF16) {
+			return NumberWriter.writeFloat(start, f64(value), FloatFormat.ofBf16());
+		}
+		return NumberWriter.writeFloat(start, f64(value), FloatFormat.ofF16());
+	}
+
+	@realtime private static i64 countDigits(u64 value) {
+		i64 count = 1;
+		u64 rest = value / 10;
+		while (rest != 0) {
+			count += 1;
+			rest /= 10;
+		}
+		return count;
+	}
+
+	/// Writes the last `count` digits of `value`.
+	@realtime private static void writeDigits(Address<u8> start, u64 value, i64 count) {
+		u64 rest = value;
+		for (i64 index = count - 1; index >= 0; index -= 1) {
+			Memory.initialize(start, index, '0' + u8(rest % 10));
+			rest /= 10;
+		}
+	}
+
+	@realtime private static i64 writeInteger(Address<u8> start, u64 value) {
+		i64 count = NumberWriter.countDigits(value);
+		NumberWriter.writeDigits(start, value, count);
+		return count;
+	}
+
+	@realtime private static i64 writeWord(Address<u8> start, u8 first, u8 second, u8 third) {
+		Memory.initialize(start, 0, first);
+		Memory.initialize(start, 1, second);
+		Memory.initialize(start, 2, third);
+		return 3;
+	}
+
+	/// Writes `value`, which `format` can hold.
+	@realtime private static i64 writeFloat(Address<u8> start, f64 value, FloatFormat format) {
+		if (Math.isNaN(value)) {
+			return NumberWriter.writeWord(start, 'n', 'a', 'n');
+		}
+		u64 bits = @f64Bits(value);
+		if ((bits >> 63) != 0) {
+			Memory.initialize(start, 0, '-');
+			return 1 + NumberWriter.writeMagnitude(Memory.offset(start, 1), bits & 0x7FFFFFFFFFFFFFFF, format);
+		}
+		return NumberWriter.writeMagnitude(start, bits, format);
+	}
+
+	/// Writes the `f64` that has these bits, none of them the sign.
+	@realtime private static i64 writeMagnitude(Address<u8> start, u64 bits, FloatFormat format) {
+		if (bits == 0x7FF0000000000000) {
+			return NumberWriter.writeWord(start, 'i', 'n', 'f');
+		}
+		if (bits == 0) {
+			Memory.initialize(start, 0, '0');
+			return 1;
+		}
+		u64 significand = bits & 0x000FFFFFFFFFFFFF;
+		i64 exponent = -1074;
+		if ((bits >> 52) != 0) {
+			significand |= 0x0010000000000000;
+			exponent = i64(bits >> 52) - 1075;
+		}
+		i64 ownExponent = Math.max(exponent + 53 - format.precision, format.minExponent);
+		significand >>= u64(ownExponent - exponent);
+		bool closerBelow = significand == u64(1) << u64(format.precision - 1) && ownExponent > format.minExponent;
+		var (digits, power) = NumberWriter.shortest(significand, ownExponent, closerBelow);
+		while (digits % 10 == 0) {
+			digits /= 10;
+			power += 1;
+		}
+		return NumberWriter.writeDecimal(start, digits, power, format.plainDigits);
+	}
+
+	/// Writes `digits * 10^power` as C's `%g` lays it out: with an exponent below `0.0001`, or where
+	/// the number is a whole one of more than `plainDigits` digits and has fewer digits of its own.
+	@realtime private static i64 writeDecimal(Address<u8> start, u64 digits, i64 power, i64 plainDigits) {
+		i64 count = NumberWriter.countDigits(digits);
+		i64 leading = power + count - 1;
+		if (leading < -4 || leading >= Math.max(plainDigits, count)) {
+			i64 written = NumberWriter.writePoint(start, digits, count, 1);
+			Memory.initialize(start, written, 'e');
+			Memory.initialize(start, written + 1, leading < 0 ? '-' : '+');
+			u64 size = u64(Math.abs(leading));
+			i64 width = size < 100 ? 2 : 3;
+			NumberWriter.writeDigits(Memory.offset(start, written + 2), size, width);
+			return written + 2 + width;
+		}
+		if (leading < 0) {
+			NumberWriter.writeDigits(start, 0, 1 - leading);
+			Memory.initialize(start, 1, '.');
+			NumberWriter.writeDigits(Memory.offset(start, 1 - leading), digits, count);
+			return 1 - leading + count;
+		}
+		if (power >= 0) {
+			NumberWriter.writeDigits(start, digits, count);
+			NumberWriter.writeDigits(Memory.offset(start, count), 0, power);
+			return count + power;
+		}
+		return NumberWriter.writePoint(start, digits, count, leading + 1);
+	}
+
+	/// Writes `count` digits with a point after the first `whole` of them, unless those are all.
+	@realtime private static i64 writePoint(Address<u8> start, u64 digits, i64 count, i64 whole) {
+		if (count == whole) {
+			NumberWriter.writeDigits(start, digits, count);
+			return count;
+		}
+		NumberWriter.writeDigits(Memory.offset(start, 1), digits, count);
+		Memory.move(start, Memory.offset(start, 1), whole);
+		Memory.initialize(start, whole, '.');
+		return count + 1;
+	}
+
+	/// The shortest `digits * 10^power` that rounds to `significand * 2^exponent`, which may still
+	/// end in zeros. `closerBelow` says that the next lower number is half as far away as the next
+	/// higher one.
+	@realtime private static (u64, i64) shortest(u64 significand, i64 exponent, bool closerBelow) {
+		if (exponent <= 0 && exponent > -64 && (significand & ((u64(1) << u64(-exponent)) - 1)) == 0) {
+			return (significand >> u64(-exponent), 0);
+		}
+		// `10^power` is at most the distance to the next number, and `10^(power + 1)` is more. In units
+		// of `10^power / 4`, `middle` is the number, and what lies from `low` to `high` rounds to it.
+		i64 power = (exponent * 1262611 - (closerBelow ? 524031 : 0)) >> 22;
+		var (first, second) = PowersOfTen.significand(-power);
+		if (!PowersOfTen.isExact(-power)) {
+			second += 1;
+			first += second == 0 ? 1 : 0;
+		}
+		u64 shift = u64(exponent + PowersOfTen.binaryExponent(-power) + 1);
+		u64 odd = significand & 1;
+		u64 middle = NumberWriter.scale(first, second, (4 * significand) << shift);
+		u64 low = NumberWriter.scale(first, second, (4 * significand - (closerBelow ? 1 : 2)) << shift) + odd;
+		u64 high = NumberWriter.scale(first, second, (4 * significand + 2) << shift) - odd;
+		u64 digits = middle / 4;
+		if (digits >= 10) {
+			u64 tens = digits / 10;
+			bool lowerFits = low <= 40 * tens;
+			bool upperFits = 40 * tens + 40 <= high;
+			if (lowerFits != upperFits) {
+				return (upperFits ? tens + 1 : tens, power + 1);
+			}
+		}
+		bool lowerFits = low <= 4 * digits;
+		bool upperFits = 4 * digits + 4 <= high;
+		if (lowerFits != upperFits) {
+			return (upperFits ? digits + 1 : digits, power);
+		}
+		u64 half = 4 * digits + 2;
+		bool up = middle > half || (middle == half && (digits & 1) == 1);
+		return (up ? digits + 1 : digits, power);
+	}
+
+	/// `(first * 2^64 + second) * factor / 2^128`, with the last bit set where a fraction was lost.
+	@inline @realtime private static u64 scale(u64 first, u64 second, u64 factor) {
+		var (carried, _) = Math.mulU64Wide(second, factor);
+		var (high, low) = Math.mulU64Wide(first, factor);
+		u64 sum = low + carried;
+		if (sum < low) {
+			high += 1;
+		}
+		return sum > 1 ? high | 1 : high;
+	}
+}

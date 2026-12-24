@@ -1,0 +1,155 @@
+//! PowersOfTen: the leading 128 bits of the powers of ten between a floating-point number and its text.
+
+import Library.Core.Math;
+
+/// `10^exponent` as `significand * 2^(binaryExponent - 127)`, for exponents from -342 to 324.
+///
+/// Every 27th power is stored to 192 bits, and `5^0` to `5^26` exactly. Their product gives the
+/// leading 128 bits of every power between them without an error in the last one.
+class PowersOfTen {
+	/// The power of two at or below `10^exponent`.
+	@inline @realtime static i64 binaryExponent(i64 exponent) {
+		return (exponent * 1741647) >> 19;
+	}
+
+	/// Whether `significand` is all of `10^exponent`: `5^55` is the last power of five below `2^128`.
+	@inline @realtime static bool isExact(i64 exponent) {
+		return exponent >= 0 && exponent <= 55;
+	}
+
+	/// The leading 128 bits of `10^exponent`, rounded down.
+	@realtime static (u64, u64) significand(i64 exponent) {
+		i64 row = @divideUnchecked(exponent + 351, 27);
+		var (first, second, third) = PowersOfTen.storedPower(row);
+		u64 five = PowersOfTen.powerOfFive(exponent + 351 - row * 27);
+		var (high0, low0) = Math.mulU64Wide(first, five);
+		var (high1, low1) = Math.mulU64Wide(second, five);
+		var (high2, _) = Math.mulU64Wide(third, five);
+		u64 last = low1 + high2;
+		u64 carry = last < low1 ? 1 : 0;
+		u64 middle = low0 + high1 + carry;
+		u64 top = high0 + (middle < low0 || (carry == 1 && middle == low0) ? 1 : 0);
+		if ((top >> 63) != 0) {
+			return (top, middle);
+		}
+		return ((top << 1) | (middle >> 63), (middle << 1) | (last >> 63));
+	}
+
+	/// `5^exponent` with its first bit moved to the top, for exponents from 0 to 26.
+	@realtime private static u64 powerOfFive(i64 exponent) {
+		switch (exponent) {
+			case 0:
+				return 0x8000000000000000;
+			case 1:
+				return 0xA000000000000000;
+			case 2:
+				return 0xC800000000000000;
+			case 3:
+				return 0xFA00000000000000;
+			case 4:
+				return 0x9C40000000000000;
+			case 5:
+				return 0xC350000000000000;
+			case 6:
+				return 0xF424000000000000;
+			case 7:
+				return 0x9896800000000000;
+			case 8:
+				return 0xBEBC200000000000;
+			case 9:
+				return 0xEE6B280000000000;
+			case 10:
+				return 0x9502F90000000000;
+			case 11:
+				return 0xBA43B74000000000;
+			case 12:
+				return 0xE8D4A51000000000;
+			case 13:
+				return 0x9184E72A00000000;
+			case 14:
+				return 0xB5E620F480000000;
+			case 15:
+				return 0xE35FA931A0000000;
+			case 16:
+				return 0x8E1BC9BF04000000;
+			case 17:
+				return 0xB1A2BC2EC5000000;
+			case 18:
+				return 0xDE0B6B3A76400000;
+			case 19:
+				return 0x8AC7230489E80000;
+			case 20:
+				return 0xAD78EBC5AC620000;
+			case 21:
+				return 0xD8D726B7177A8000;
+			case 22:
+				return 0x878678326EAC9000;
+			case 23:
+				return 0xA968163F0A57B400;
+			case 24:
+				return 0xD3C21BCECCEDA100;
+			case 25:
+				return 0x84595161401484A0;
+			default:
+				return 0xA56FA5B99019A5C8;
+		}
+	}
+
+	/// The leading 192 bits of `10^(27 * row - 351)`, rounded down.
+	@realtime private static (u64, u64, u64) storedPower(i64 row) {
+		switch (row) {
+			case 0: // 10^-351
+				return (0x8049A4AC0C5811AE, 0x205B896D777D6278, 0xAC261E9F5141430B);
+			case 1: // 10^-324
+				return (0xCF42894A5DCE35EA, 0x52064CAC828675B9, 0x475F2B7D7DF1AD7A);
+			case 2: // 10^-297
+				return (0xA76C582338ED2621, 0xAF2AF2B80AF6F24E, 0x657C8F4D43323A36);
+			case 3: // 10^-270
+				return (0x873E4F75E2224E68, 0x5A7744A6E804A291, 0xCC35EDDFCF0996D7);
+			case 4: // 10^-243
+				return (0xDA7F5BF590966848, 0xAF39A475506A899E, 0xA30294CC2934E662);
+			case 5: // 10^-216
+				return (0xB080392CC4349DEC, 0xBD8D794D96AACFB3, 0xFE13A5C86AF64418);
+			case 6: // 10^-189
+				return (0x8E938662882AF53E, 0x547EB47B7282EE9C, 0x41B0230E1421487D);
+			case 7: // 10^-162
+				return (0xE65829B3046B0AFA, 0x0CB4A5A3112A5112, 0xA3B561B1CB208396);
+			case 8: // 10^-135
+				return (0xBA121A4650E4DDEB, 0x92F34D62616CE413, 0x21A0183E10583CD3);
+			case 9: // 10^-108
+				return (0x964E858C91BA2655, 0x3A6A07F8D510F86F, 0xE9082F25E9C5E9EC);
+			case 10: // 10^-81
+				return (0xF2D56790AB41C2A2, 0xFAE27299423FB9C3, 0x3695DAD7E8858901);
+			case 11: // 10^-54
+				return (0xC428D05AA4751E4C, 0xAA97E14C3C26B886, 0x96842DC95323F5A8);
+			case 12: // 10^-27
+				return (0x9E74D1B791E07E48, 0x775EA264CF55347D, 0xCA49F1C05120C9C7);
+			case 13: // 10^0
+				return (0x8000000000000000, 0x0000000000000000, 0x0000000000000000);
+			case 14: // 10^27
+				return (0xCECB8F27F4200F3A, 0x0000000000000000, 0x0000000000000000);
+			case 15: // 10^54
+				return (0xA70C3C40A64E6C51, 0x999090B65F67D924, 0x0000000000000000);
+			case 16: // 10^81
+				return (0x86F0AC99B4E8DAFD, 0x69A028BB3DED71A3, 0xDF9F915627C04E28);
+			case 17: // 10^108
+				return (0xDA01EE641A708DE9, 0xE80E6F4820CC9495, 0xD74BAAD03BC1D8D3);
+			case 18: // 10^135
+				return (0xB01AE745B101E9E4, 0x5EC05DCFF72E7F8F, 0xC04C79FFE324301F);
+			case 19: // 10^162
+				return (0x8E41ADE9FBEBC27D, 0x14588F13BE847307, 0x23BD6A2059C002F5);
+			case 20: // 10^189
+				return (0xE5D3EF282A242E81, 0x8F1668C8A86DA5FA, 0xF0B5CCF5176ECC7C);
+			case 21: // 10^216
+				return (0xB9A74A0637CE2EE1, 0x6D953E2BD7173692, 0x88EFB0037AC08BDE);
+			case 22: // 10^243
+				return (0x95F83D0A1FB69CD9, 0x4ABDAF101564F98E, 0x0D5A4AF7B3A98E47);
+			case 23: // 10^270
+				return (0xF24A01A73CF2DCCF, 0xBC633B39673C8CEC, 0x3D9C44CD2F36917C);
+			case 24: // 10^297
+				return (0xC3B8358109E84F07, 0x0A862F80EC4700C8, 0x02606EA01029DC37);
+			default: // 10^324
+				return (0x9E19DB92B4E31BA9, 0x6C07A2C26A8346D1, 0x4944D9F52CD0DEC2);
+		}
+	}
+}
