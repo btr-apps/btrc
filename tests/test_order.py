@@ -143,6 +143,61 @@ RECEIVERS = [
     ("Function<i64(i64)> f = (i64 n) => n + 10; Function<i64()> change = () => { f = (i64 n) => n + 50; return 2; }; "
      "Console.print(f(change()));", "12"),
 ]
+# In `o`, `step` replaces all that a place on the left of `=` is found with, `move` only the indexes, and `swap` only
+# what they are used on. `old` is the list, the row or the leaf that was there before.
+GRID = """
+class Grid {
+    public i64 at = 0;
+    public string name = "a";
+    public Leaf leaf = Leaf(1);
+    public Vector<i64> list = [1, 2, 3];
+    public Vector<i64> where = [0, 1, 2];
+    public Vector<Vector<i64>> rows = [[1, 2, 3], [4, 5, 6]];
+    public Vector<Leaf> leaves = [Leaf(1), Leaf(2)];
+    public Map<string, i64> map = {"a": 1};
+    public MemoryRange<i64> range = MemoryRange.allocate<i64>(3);
+    public Grid? next = null;
+    public static i64 total = 0;
+    public i64 size { get => self.at; }
+    public i64 move() { self.at = 1; self.name = "b"; self.where = [2, 2, 2]; Grid.total = 1; return 40; }
+    public i64 swap() {
+        self.list = [7, 8, 9]; self.rows = [[7, 8, 9], [7, 8, 9]]; self.leaf = Leaf(7); self.leaves = [Leaf(7), Leaf(8)];
+        self.map = {"a": 7}; self.range = MemoryRange.allocate<i64>(3); self.next = null;
+        return 40;
+    }
+    public i64 step() { self.move(); return self.swap(); }
+    public void put(i64 index, i64 value) { self.list[index] = value; }
+}
+class Hold { public Grid grid = Grid(); public i64 step() { self.grid.step(); self.grid = Grid(); return 40; } }
+i64 step(Grid o) { return o.step(); }
+i64 move(Grid o) { return o.move(); }
+i64 swap(Grid o) { return o.swap(); }
+string show(Vector<i64> v) { return f"{v[0]} {v[1]} {v[2]}"; }
+"""
+PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old));", printed) for old, place in (
+    ("list", "o.list[o.at]"), ("list", "o.list[o.where[o.at]]"), ("list", "o.list[o.size]"), ("list", "o.list[Grid.total]"),
+    ("rows[0]", "o.rows[o.at][o.where[o.at]]")) for store, printed in (
+    ("= step(o);", "40 2 3"), ("= move(o);", "40 2 3"), ("= swap(o);", "40 2 3"), ("= o.step();", "40 2 3"))] + [
+    ("Vector<i64> old = o.list; o.list[o.at] += step(o); Console.print(show(old));", "41 2 3"),
+    ("Vector<i64> old = o.list; o.list[o.at] += move(o); Console.print(show(old));", "41 2 3"),
+    ("Vector<i64> old = o.list; o.list[o.at]++; Console.print(show(old));", "2 2 3"),
+    ("Vector<i64> old = o.list; o.list[o.step() - 40] = o.at + 9; Console.print(show(old));", "10 2 3"),
+    ("Vector<i64> old = o.list; for (i64 i = 0; i < o.list.length; i += 1) { o.list[i] = step(o); } Console.print(show(old));",
+     "40 2 3"),
+    ("Leaf old = o.leaf; o.leaf.n = step(o); Console.print(old.n);", "40"),
+    ("Leaf old = o.leaf; o.leaf.n += step(o); Console.print(old.n);", "41"),
+    ("Leaf old = o.leaves[0]; o.leaves[o.at].n = step(o); Console.print(old.n);", "40"),
+    ("Map<string, i64> old = o.map; o.map[o.name] = step(o); Console.print(pair(old[\"a\"] || 0, old[\"b\"] || 0));", "400"),
+    ("MemoryRange<i64> old = o.range; o.range[o.at] = step(o); Console.print(pair(old[0], old[1]));", "400"),
+    ("MemoryRange<i64> old = o.range; o.range[o.at] += step(o); Console.print(pair(old[0], old[1]));", "400"),
+    ("Hold h = Hold(); Leaf old = h.grid.leaf; h.grid.leaf.n = h.step(); Console.print(old.n);", "40"),
+    ("Hold h = Hold(); Leaf old = h.grid.leaf; h.grid.leaf.n += h.step(); Console.print(old.n);", "41"),
+    ("Hold h = Hold(); Vector<i64> old = h.grid.list; h.grid.list[h.grid.at] = h.step(); Console.print(show(old));", "40 2 3"),
+    ("Grid one = Grid(); o.next = one; Vector<i64> old = one.list; o.next?.put(o.at, step(o)); Console.print(show(old));", "40 2 3"),
+    ("Vector<i64> v = [1, 2, 3]; i64 i = 0; Function<i64()> go = () => { i = 1; v = [7, 8, 9]; return 40; }; "
+     "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
+]
+PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
 # `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
 CUT = """
 class Ring {
@@ -163,7 +218,7 @@ Key key(i64 n) { return Key(n); }
 class Order(Programs):
     def shows(self, programs: list[tuple[str, ...]]):
         lines = [f"{{ Box b = Box(); {line} }}" for line, *_ in programs]
-        return self.prints([each for _, *printed in programs for each in printed], *lines, before=BOX)
+        return self.prints([each for _, *printed in programs for each in printed], *lines, before=BOX + GRID)
 
     def test_operands_run_in_the_order_that_they_are_written_in(self):
         self.shows(OPERANDS)
@@ -186,6 +241,9 @@ class Order(Programs):
         """)
         self.assertEqual(self.code(workspace, "add").count("__retain__("), 1)
 
+    def test_the_new_value_can_replace_what_its_place_was_found_with(self):
+        self.shows(PLACES)
+
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
         for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
                                ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
@@ -201,7 +259,7 @@ class Order(Programs):
                 """)
 
     def test_every_c_compiler_gives_the_same_result(self):
-        programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES, *RECEIVERS]
+        programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES, *RECEIVERS, *PLACES]
         workspace = self.shows(programs)
         files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
         expected = [each for _, *printed in programs for each in printed]
