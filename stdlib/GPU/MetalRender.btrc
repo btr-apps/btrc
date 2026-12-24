@@ -267,7 +267,7 @@ class MetalPassTargets {
 		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(storeOp)));
 		if (loadOp == GpuLoadOp.Clear) {
 			GpuFormat format = entry.desc.format;
-			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format)));
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MTLClearColor(sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format)));
 		}
 	}
 

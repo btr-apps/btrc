@@ -146,37 +146,6 @@ MTLCreateSystemDefaultDevice.blocking = "io"
 "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 
-[[native.bindings.records]]
-name = "MtlOrigin"
-c-type = "MTLOrigin"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "z", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlSize"
-c-type = "MTLSize"
-by-value = true
-fields = [{ name = "width", type = "u64" }, { name = "height", type = "u64" }, { name = "depth", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlViewport"
-c-type = "MTLViewport"
-by-value = true
-fields = [{ name = "originX", type = "f64" }, { name = "originY", type = "f64" }, { name = "width", type = "f64" }, { name = "height", type = "f64" }, { name = "znear", type = "f64" }, { name = "zfar", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlScissorRect"
-c-type = "MTLScissorRect"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "width", type = "u64" }, { name = "height", type = "u64" }]
-[[native.bindings.records]]
-name = "CgSize"
-c-type = "CGSize"
-by-value = true
-fields = [{ name = "width", type = "f64" }, { name = "height", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlClearColor"
-c-type = "MTLClearColor"
-by-value = true
-fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
-
 [[native.libraries]]
 os = ["linux", "android", "windows"]
 modules = ["Library.GPU.RawVulkan"]

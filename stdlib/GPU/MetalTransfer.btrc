@@ -23,10 +23,10 @@ void encodeMetalBufferTextureCopy(MetalCommandBatch batch, MetalBufferEntry buf,
 	// Rows that lie further apart than Metal allows are copied one by one. A 1D texture has no pitch at all.
 	i32 rowsAtOnce = pitch <= MTL_MAX_COPY_PITCH_TEXELS * texel ? height : 1;
 	u64 metalPitch = tex.desc.dimension == GpuTextureDimension.D1 ? 0 : u64(rowsAtOnce == 1 ? i64(width) * texel : pitch);
-	MtlSize size = MtlSize(u64(width), u64(rowsAtOnce), 1);
+	MTLSize size = MTLSize(u64(width), u64(rowsAtOnce), 1);
 	for (i32 row = 0; row < height; row += rowsAtOnce) {
 		u64 at = u64(offset + i64(row) * pitch);
-		MtlOrigin corner = MtlOrigin(u64(region.x), u64(region.y + row), z);
+		MTLOrigin corner = MTLOrigin(u64(region.x), u64(region.y + row), z);
 		if (upload) {
 			MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(blit, buf.buffer, at, metalPitch, 0, size, texture, slice, u64(region.mipLevel), corner, MTL_BLIT_OPTION_NONE);
 		} else {
@@ -40,9 +40,9 @@ void encodeMetalTextureCopy(MetalCommandBatch batch, MetalTextureEntry src, Text
 	bool sameFormat = src.desc.format == dst.desc.format;
 	bool from3d = src.desc.dimension == GpuTextureDimension.D3;
 	bool to3d = dst.desc.dimension == GpuTextureDimension.D3;
-	MtlOrigin fromCorner = MtlOrigin(u64(from.x), u64(from.y), from3d ? u64(from.slice) : 0);
-	MtlOrigin toCorner = MtlOrigin(u64(to.x), u64(to.y), to3d ? u64(to.slice) : 0);
-	MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(batch.blitEncoder(), sameFormat ? src.live() : src.liveLinear(), from3d ? 0 : u64(from.slice), u64(from.mipLevel), fromCorner, MtlSize(u64(width), u64(height), 1), sameFormat ? dst.live() : dst.liveLinear(), to3d ? 0 : u64(to.slice), u64(to.mipLevel), toCorner);
+	MTLOrigin fromCorner = MTLOrigin(u64(from.x), u64(from.y), from3d ? u64(from.slice) : 0);
+	MTLOrigin toCorner = MTLOrigin(u64(to.x), u64(to.y), to3d ? u64(to.slice) : 0);
+	MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(batch.blitEncoder(), sameFormat ? src.live() : src.liveLinear(), from3d ? 0 : u64(from.slice), u64(from.mipLevel), fromCorner, MTLSize(u64(width), u64(height), 1), sameFormat ? dst.live() : dst.liveLinear(), to3d ? 0 : u64(to.slice), u64(to.mipLevel), toCorner);
 }
 
 /// Reads one mip level and layer with depth and stencil, which Metal copies one after the other, and packs them as
@@ -64,9 +64,9 @@ MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MetalCommandBatch b
 	batch.begin();
 	try {
 		MtlObject blit = batch.blitEncoder();
-		MtlSize size = MtlSize(u64(mw), u64(mh), 1);
-		MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(blit, mtlTex, u64(layer), u64(mipLevel), MtlOrigin(0, 0, 0), size, dStage, 0, u64(dPitch), 0, MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL);
-		MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(blit, mtlTex, u64(layer), u64(mipLevel), MtlOrigin(0, 0, 0), size, sStage, 0, u64(sPitch), 0, MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL);
+		MTLSize size = MTLSize(u64(mw), u64(mh), 1);
+		MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(blit, mtlTex, u64(layer), u64(mipLevel), MTLOrigin(0, 0, 0), size, dStage, 0, u64(dPitch), 0, MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL);
+		MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(blit, mtlTex, u64(layer), u64(mipLevel), MTLOrigin(0, 0, 0), size, sStage, 0, u64(sPitch), 0, MTL_BLIT_OPTION_STENCIL_FROM_DEPTH_STENCIL);
 		batch.commitAndWait();
 	} finally {
 		batch.abort();

@@ -79,7 +79,7 @@ void setLayerDrawableSize(MtlObject caMetalLayer, f64 width, f64 height) {
 	CATransaction_begin();
 	try {
 		CATransaction_setDisableActions(true);
-		CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
+		CAMetalLayer_setDrawableSize(caMetalLayer, CGSize(width, height));
 	} finally {
 		CATransaction_commit();
 	}
@@ -126,5 +126,5 @@ void configureMetalLayer(MtlObject caMetalLayer, MtlObject dev, u64 pixelFormat,
 	if (cls != null && class_respondsToSelector(cls, sel_registerName("setWantsExtendedDynamicRangeContent:"))) {
 		CAMetalLayer_setWantsExtendedDynamicRangeContent(caMetalLayer, wantsEdr);
 	}
-	CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
+	CAMetalLayer_setDrawableSize(caMetalLayer, CGSize(width, height));
 }

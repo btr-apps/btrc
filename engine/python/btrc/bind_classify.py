@@ -65,6 +65,9 @@ class Classifier:
     def _has_handle(self, raw: str, inc: bool = True, c_tag: str = "") -> bool:
         return any((inc or not e[2]) and self._handle_hit(e, raw, c_tag) for e in self._rx_handles)
 
+    def has_handle(self, ref: RawTypeRef) -> bool:
+        return self._has_handle(ref.raw, c_tag=ref.c_tag)
+
     def _resolve_alias(self, ref: RawTypeRef) -> RawTypeRef:
         return br.resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct),
                                 self.type_ranges, self._mp("rawBool"))

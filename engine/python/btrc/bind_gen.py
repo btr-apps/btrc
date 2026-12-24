@@ -14,8 +14,8 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load, bind_pp, bind_scan, conventions,
-               jobs, reader, templates)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load, bind_pp, bind_scan, bind_structs,
+               conventions, jobs, reader, templates)
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -246,14 +246,18 @@ def run_bind_job(job: dict) -> bytes:
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        extras_cfg = job.get("extras", {})
-        aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-        valid_views = bind_cb.collect_views(extras_cfg, surf)
-        clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
-        type_fields(clf, extras_cfg.get("records", ()))
+        extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        while True:  # the structs of the header, once the first classifier has said which types are known without them
+            extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
+            aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
+            valid_views = bind_cb.collect_views(extras_cfg, surf)
+            clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
+                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
+            if more or conv.reader != "c" or not (more := bind_structs.plain(clf, symbols)):
+                break
+        type_fields(clf, extras_cfg["records"])
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
