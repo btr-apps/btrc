@@ -374,15 +374,52 @@ public class Image {
 			self.repeat(start, (end - from) * size, color);
 			return;
 		}
-		f32x4 top = color.values;
-		f32 cover = f32(alpha);
-		for (i64 i = 0; i < end - from; i += 1) {
-			f32x4 below = format.pixelAt(bytes, start + i * size);
-			f32 under = below.a * (1.0 - cover);
-			f32 total = cover + under;
-			f32x3 mixed = (top.rgb * cover + below.rgb * under) / total;
-			format.setPixelAt(bytes, start + i * size, f32x4(mixed.x, mixed.y, mixed.z, total));
+		i64 stop = start + (end - from) * size;
+		if (!self.isOpaque(start, stop)) {
+			for (i64 at = start; at < stop; at += size) {
+				self.blendPixel(at, color, f32(alpha));
+			}
+			return;
 		}
+		// The usual case, a picture for a screen: no pixel has an alpha to work out, so one instruction can do several.
+		f64 left = 1.0 - alpha;
+		f64 first = f64(format.isBlueFirst ? color.b : color.r) * alpha + 0.5;
+		f64 second = f64(color.g) * alpha + 0.5;
+		f64 third = f64(format.isBlueFirst ? color.r : color.b) * alpha + 0.5;
+		for (i64 at = start; at < stop; at += 4) {
+			i64 at1 = at + 1;
+			i64 at2 = at + 2;
+			if (at >= 0 && at < bytes.length && at1 >= 0 && at1 < bytes.length && at2 >= 0 && at2 < bytes.length) {
+				bytes[at] = u8(i32(first + f64(bytes[at]) * left));
+				bytes[at1] = u8(i32(second + f64(bytes[at1]) * left));
+				bytes[at2] = u8(i32(third + f64(bytes[at2]) * left));
+			}
+		}
+	}
+
+	/// Whether the bytes from `start` to before `stop` are pixels of four bytes whose alpha is 255.
+	@realtime private bool isOpaque(i64 start, i64 stop) {
+		if (self.format.channels != 4 || self.format.bitDepth != 8) {
+			return false;
+		}
+		MemoryRange<u8> bytes = self.bytes;
+		u8 all = 255;
+		for (i64 at = start + 3; at < stop; at += 4) {
+			if (at >= 0 && at < bytes.length) {
+				all &= bytes[at];
+			}
+		}
+		return all == 255;
+	}
+
+	/// Draws `color` over the pixel whose bytes start at `at`, which can have an alpha of its own.
+	@realtime private void blendPixel(i64 at, Color color, f32 cover) {
+		f32x4 top = color.values;
+		f32x4 below = self.format.pixelAt(self.bytes, at);
+		f32 under = below.a * (1.0 - cover);
+		f32 total = cover + under;
+		f32x3 mixed = (top.rgb * cover + below.rgb * under) / total;
+		self.format.setPixelAt(self.bytes, at, f32x4(mixed.x, mixed.y, mixed.z, total));
 	}
 
 	/// The pixel nearest to `(x, y)`, which is one at the edge if that is outside the image.
