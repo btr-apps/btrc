@@ -78,5 +78,5 @@ public string wideToUtf8(MemoryRange<u16> wide) {
 		}
 	}
 	MemoryRange<u8> bytes = out.toMemoryRange();
-	return string.fromBytes(bytes, bytes.length);
+	return string.fromSystemBytes(bytes, bytes.length);
 }

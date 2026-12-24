@@ -4,8 +4,8 @@ import Library.Core.Collections.Deque;
 
 /// Two functions that take one change back and make it again.
 struct UndoStep {
-	Function<void()> undo;
-	Function<void()> redo;
+	const Function<void()> undo;
+	const Function<void()> redo;
 
 	UndoStep(Function<void()> undo, Function<void()> redo) {
 		self.undo = undo;
@@ -16,8 +16,8 @@ struct UndoStep {
 /// All that one command changed, which is undone at once.
 class UndoEntry {
 	/// The command's name, or nothing for a transaction.
-	string command;
-	string label;
+	const string command;
+	const string label;
 	Vector<UndoStep> steps = [];
 
 	UndoEntry(string command, string label) {
@@ -83,7 +83,7 @@ class CommandHistory {
 	private Vector<UndoEntry> undone = [];
 	/// Takes the place of `undone` when a new entry ends what could be redone.
 	private Vector<UndoEntry> spare = [];
-	private i64 limit;
+	private const i64 limit;
 
 	/// Keeps the last `limit` entries.
 	CommandHistory(i64 limit) {

@@ -99,11 +99,16 @@ class Commands(unittest.TestCase):
 		journal.push(f"{entry.number}{entry.kind == JournalKind.Run ? "+" : entry.kind == JournalKind.Undo ? "u" : entry.kind == JournalKind.Redo ? "r" : "!"}");
 	}
 	Console.print(f"{string.join(journal, " ")} {commands.journal[1].arguments} {commands.revision}");
+	Console.print(JSON.stringify(commands.journal[2].toJSONValue(), sortKeys = true));
+	Console.print((JSON.asArray(commands.journal.toJSONValue()) || Vector<JSONValue>()).length);
+	Console.print(string.join(commands.all().map((each) => f"{each.name}:{each.shortcut}"), ", "));
 	Console.print(failure(() => { Commands(0); }));
 }
 """), ["11 2 Add none", "true 1 Add true 11 false", "true true false 1 2", "0 false 2", "no more 2 1",
        "'count.reset' needs a confirmation 2", "0 false 0", "there is no command 'count.none'",
        "only a command that is running can record a step", "1+ 2+ 3u 4r 5+ 6u 7u 8+ 9! {\"amount\": 10} 9",
+       '{"arguments": "{}", "command": "count.add", "kind": "undo", "number": 3}', "9",
+       "count.add:Primary+A, count.reset:, count.fail:",
        "a history keeps one step or more"])
 
     def test_transactions_and_commands_in_commands(self):
@@ -255,14 +260,16 @@ class Commands(unittest.TestCase):
        "'twice' has two parameters 'a'", "' x' can't be the name of a command",
        "'n' must be of type number, 'm' is missing, 3"])
 
-    def test_mcp(self):
-        lines = self.lines("""string call(MCPServer server, string name, string arguments = "{}", string meta = "{}") {
+    CALL = """string call(MCPServer server, string name, string arguments = "{}", string meta = "{}") {
 	JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(name), "arguments": JSON.parse(arguments), "_meta": JSON.parse(meta)});
 	JSONValue request = JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(7), "method": JSONValue.Text("tools/call"), "params": parameters});
 	return server.answer(JSON.stringify(request)) || "none";
 }
 
-void main() {
+"""
+
+    def test_mcp(self):
+        lines = self.lines(self.CALL + """void main() {
 	Counter counter = Counter();
 	Commands commands = sample(counter);
 	Commands tools = Commands();
@@ -325,6 +332,24 @@ void main() {
         self.assertEqual(late["error"]["code"], -32602)
         self.assertEqual([(each["id"], each["error"]["code"]) for each in wrong],
                          [(7, -32602), (7, -32602), (7, -32602), (None, -32700), (None, -32600), (2, -32600), (3, -32601)])
+
+    def test_a_confirmation_is_for_the_same_arguments(self):
+        import json
+        lines = self.lines(self.CALL + """void main() {
+	Commands commands = Commands();
+	commands.register(Command("wipe", parameters = [CommandParameter("mode")], needsConfirmation = true), (args) => JSONValue.Text(args.text("mode")));
+	MCPServer server = MCPServer([commands], "Wipes");
+	Console.print(call(server, "wipe", "{\\"mode\\":\\"all\\"}"));
+	Console.print(call(server, "wipe", "{\\"mode\\":\\"other\\",\\"confirmation\\":\\"wipe:0:1\\"}"));
+	Console.print(call(server, "wipe", "{\\"mode\\":\\"all\\"}"));
+	Console.print(call(server, "wipe", "{\\"mode\\":\\"all\\",\\"confirmation\\":\\"wipe:0:2\\"}"));
+}
+""")
+        asked, other, again, done = [json.loads(line) for line in lines]
+        self.assertEqual(asked["result"]["structuredContent"]["confirmation"], "wipe:0:1")
+        self.assertEqual(other["error"]["code"], -32602)
+        self.assertEqual(again["result"]["structuredContent"]["confirmation"], "wipe:0:2")
+        self.assertEqual(done["result"]["content"][0]["text"], '"all"')
 
     LINE = """CommandLine drive() {
 	Commands commands = Commands();
