@@ -357,6 +357,49 @@ void main() {
 }
 """, UI), ["0", "200", "200", "true passes", "false true view_rebuild_during_monkey"])
 
+    def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
+
+void audit(string what, Function<void(UiSession, u64)> build) {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		u64 root = window(session, 640.0, 400.0);
+		u64 panel = session.host.createNode(ControlKind.Surface, "panel");
+		session.tree.setBackground(panel, 0xFFFFFFFF);
+		session.tree.setPreferredSize(panel, 400.0, 200.0);
+		session.host.appendChild(root, panel);
+		build(session, panel);
+		session.sync();
+		LayoutAuditReport report = LayoutAudit.audit(session);
+		Vector<string> found = Vector<string>();
+		for v in report.violations {
+			found.push(v.code);
+		}
+		Console.print(f"{what}: {found.isEmpty ? "passes" : string.join(found, " ")}");
+	} finally {
+		session.close();
+	}
+}
+
+void label(UiSession session, u64 panel, u32 color, f64 width, string text) {
+	u64 made = session.host.createNode(ControlKind.Label, "label");
+	session.tree.setText(made, text);
+	session.tree.setForeground(made, color);
+	session.tree.setPreferredSize(made, width, 24.0);
+	session.host.appendChild(panel, made);
+}
+
+void main() {
+	audit("white on white", (UiSession s, u64 panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
+	audit("almost clear black", (UiSession s, u64 panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
+	audit("black on white", (UiSession s, u64 panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
+	audit("waiting", (UiSession s, u64 panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
+	audit("opens a dialog", (UiSession s, u64 panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
+	audit("no name", (UiSession s, u64 panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
+}
+""", UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
+           "opens a dialog: passes", "no name: unnamed_control"])
+
 
 class Journeys(Programs):
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;

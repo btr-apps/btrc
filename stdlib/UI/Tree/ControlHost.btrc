@@ -72,6 +72,21 @@ public class WeakControlHostRef {
 	}
 }
 
+/// The packed colour that shows when `top` is painted over `below`, both `0xRRGGBBAA`.
+@realtime public u32 colorOver(u32 top, u32 below) {
+	u32 alpha = top & 0xFF;
+	u32 under = (below & 0xFF) * (255 - alpha) / 255;
+	u32 total = alpha + under;
+	if (total == 0) {
+		return 0;
+	}
+	u32 mixed = 0;
+	for (u32 shift = 24; shift >= 8; shift -= 8) {
+		mixed |= ((((top >> shift) & 0xFF) * alpha + ((below >> shift) & 0xFF) * under + total / 2) / total) << shift;
+	}
+	return mixed | total;
+}
+
 /// How many destroyed views `ControlHost` remembers to notice one being built again.
 const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
 
@@ -870,23 +885,42 @@ public class ControlHost {
 		return true;
 	}
 
-	private (u32, u32) resolvedColorsFor(u64 handle, ControlKind kind) {
-		u32 defaultBg = themeColorRgba(self.activeTheme, ColorToken.Surface);
-		u32 defaultFg = themeColorRgba(self.activeTheme, ColorToken.TextPrimary);
-		MaterialKind mat = self.uiTree.materialOf(handle);
-		if (kind == ControlKind.Window) {
-			defaultBg = themeColorRgba(self.activeTheme, ColorToken.Canvas);
-		} else if (kind == ControlKind.Button) {
-			defaultBg = themeColorRgba(self.activeTheme, ColorToken.Accent);
-			defaultFg = themeColorRgba(self.activeTheme, ColorToken.AccentForeground);
-		} else if (mat != MaterialKind.None) {
-			defaultBg = materialTintRgba(self.activeTheme, mat);
-		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Surface) {
-			defaultBg = themeColorRgba(self.activeTheme, ColorToken.Elevated);
+	/// The colour that `handle` itself paints behind its content, or `null` when what is behind it shows through.
+	private u32? paintedBackground(u64 handle) {
+		u32? own = self.uiTree.backgroundOf(handle);
+		if (own != null) {
+			return own;
 		}
-		u32 bg = self.uiTree.backgroundOf(handle) || defaultBg;
-		u32 fg = self.uiTree.foregroundOf(handle) || defaultFg;
-		return (fg, bg);
+		ControlKind kind = self.uiTree.kindOf(handle);
+		MaterialKind material = self.uiTree.materialOf(handle);
+		if (kind == ControlKind.Window) {
+			return themeColorRgba(self.activeTheme, ColorToken.Canvas);
+		} else if (kind == ControlKind.Button) {
+			return themeColorRgba(self.activeTheme, ColorToken.Accent);
+		} else if (material != MaterialKind.None && controlIsContainer(kind)) {
+			return materialTintRgba(self.activeTheme, material);
+		} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
+			return themeColorRgba(self.activeTheme, ColorToken.Surface);
+		} else if (kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
+			return themeColorRgba(self.activeTheme, ColorToken.Elevated);
+		}
+		return null;
+	}
+
+	/// The colour behind the content of `handle`: what it paints itself, over what its ancestors paint.
+	private u32 backgroundBehind(u64 handle) {
+		u32 shown = 0;
+		u64? at = handle;
+		while (at != null && (shown & 0xFF) != 0xFF) {
+			shown = colorOver(shown, self.paintedBackground(at) || 0);
+			at = self.uiTree.parentOf(at);
+		}
+		return colorOver(shown, themeColorRgba(self.activeTheme, ColorToken.Canvas));
+	}
+
+	private u32 foregroundShown(u64 handle) {
+		bool button = self.uiTree.kindOf(handle) == ControlKind.Button;
+		return self.uiTree.foregroundOf(handle) || themeColorRgba(self.activeTheme, button ? ColorToken.AccentForeground : ColorToken.TextPrimary);
 	}
 
 	private i64 visibleChildCountOf(u64 handle) {
@@ -913,8 +947,7 @@ public class ControlHost {
 		}
 		Rect rect = self.layoutEngine.frame.rectOf(self.uiTree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.uiTree.kindOf(handle);
-		var (fg, bg) = self.resolvedColorsFor(handle, kind);
-		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), fg, bg, self.uiTree.zIndexOf(handle));
+		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), self.foregroundShown(handle), self.backgroundBehind(handle), self.uiTree.zIndexOf(handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.
