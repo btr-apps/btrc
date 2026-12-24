@@ -290,7 +290,7 @@ void main() {
     def test_a_checksum_of_text_allocates_nothing(self):
         self.prints(["0"], """
 import Library.Core.Bytes.CRC32;
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 void main() {
 	string text = "some text of more than sixteen bytes";
 	CRC32 sum = CRC32();

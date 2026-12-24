@@ -1,4 +1,5 @@
-//! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and PTX.
+//! MlKernels: `@gpu(compute)` functions on matrices and rows of numbers, for every GPU target. A software device runs the same
+//! functions on the CPU, and they give the numbers of the methods of `Tensor`.
 
 import Library.ML.Activations;
 

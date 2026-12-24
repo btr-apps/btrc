@@ -2,7 +2,7 @@
 
 import Library.Core.Math;
 import Library.Core.Math.PowersOfTen;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 import Library.Core.Text.FloatFormat;
 
 /// The most bytes that a number's text takes: `-1.2345678901234567e-308` has 24.

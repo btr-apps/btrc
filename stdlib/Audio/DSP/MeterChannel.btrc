@@ -1,5 +1,6 @@
 //! MeterChannel: peak, held peak and RMS of one channel, for `LevelMeterProcessor`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Audio.DSP.AudioMath;
 
 /// What a `LevelMeterProcessor` shows of one side. The audio thread sets it after each block; any thread reads it.

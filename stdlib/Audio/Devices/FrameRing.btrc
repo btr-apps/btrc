@@ -1,7 +1,7 @@
 //! FrameRing: sound on its way from one audio thread to another, of which neither ever waits.
 
 import Library.Audio.DSP.Resampler;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// Packed frames between one writer and one reader, each on its own audio thread.
 ///
