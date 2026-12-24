@@ -111,9 +111,8 @@ public class Knob implements IUiWidget {
 		host.appendChild(root, dial);
 		host.appendChild(root, valLbl);
 
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onSliderChanged(dial, (u64 _h, f64 norm, bool commit) => {
-			ControlHost? liveHost = weakHost.value;
+			ControlHost? liveHost = @weak(host);
 			if (liveHost == null) {
 				return;
 			}
@@ -246,9 +245,8 @@ public class LabeledSlider implements IUiWidget {
 		host.appendChild(root, sld);
 		host.appendChild(root, val);
 
-		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onSliderChanged(sld, (u64 _h, f64 nextV, bool commit) => {
-			ControlHost? liveHost = weakHost.value;
+			ControlHost? liveHost = @weak(host);
 			if (liveHost == null) {
 				return;
 			}

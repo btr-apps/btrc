@@ -414,6 +414,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
     first = language.grammar.patterns[node[1]][0]
+    if node[1] in language.grammar.word_calls:
+        found.setdefault("Function", set()).add(language.grammar.word_calls[node[1]])
     if first.scrutinee is not None:
         found.setdefault("Exhaustive", set()).add("1")
     if first.forbids or any(p.has("forbids") for p in first.parameters):
@@ -448,6 +450,9 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         if pending_vars and param.takes == "code":
             scopes[-1].update(pending_vars)
             pending_vars.clear()
+        if param.has("lvalue") and child[0] == NODE:
+            found.setdefault("Assigned", set()).update(child[4][at][2] for at, kind, _ in language.mentioned[child[1]]
+                                                       if kind == "Member" and child[4][at][0] == LEAF)
         inner_scope = param.has("scope") or param.has("body")
         if inner_scope:
             scopes.append(set())

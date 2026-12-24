@@ -626,7 +626,8 @@ annotation subtype;
 annotation callable;
 
 /// Marks a member wrapper or variable declaration as a weak (non-owning) reference. With an
-/// optional category name, requires the unwrapped inner type to belong to that category.
+/// optional category name, requires the unwrapped inner type to belong to that category. An expression
+/// of one variable takes that variable's object into the closure that it is in, as a weak reference.
 @on(feature) @takes(0, 1)
 annotation weak;
 
@@ -818,6 +819,12 @@ annotation escape;
 /// `helper name<T>;` takes one type parameter (and `{n}` for the element's 0-based position) and
 /// is expanded across a variadic generic type's arguments via `{T.name:separator}`.
 ///
+/// {compiled.name:separator} in a helper's template is the declaration that uses the helper, as the
+/// target `name` compiles it: the bytes of a file with that declaration and what it uses, each as a
+/// decimal number, with the separator between them. What that target can't have is an error, or with
+/// `{compiled.name:separator|empty}` it is `empty`. A declaration that the program's entry can't reach
+/// isn't compiled, and has one zero.
+///
 /// The template of a generic type is filled once for each instance of it. {T} is the type
 /// argument for its type parameter T, and {name} a name for the instance, which no other type
 /// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
@@ -846,9 +853,10 @@ annotation escape;
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
 ///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
-///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`. Handler clauses that
-///   declare a variable may also define `boxed` and `boxedVal`, and binding features may define
-///   `payloadExpr` for boxing enum-payload variables.
+///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`, and `weakPlainMake`, which
+///   makes the weak reference of a `@weak` expression from the object. Handler clauses that declare a
+///   variable may also define `boxed` and `boxedVal`, and binding features may define `payloadExpr` for
+///   boxing enum-payload variables.
 /// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
 ///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
 ///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.

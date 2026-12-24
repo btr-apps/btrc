@@ -50,7 +50,7 @@ class Run:
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
         self.last = last if last is not None and last.get("store") == str(self.store.root) else None
-        self.written, self.roots = set(), list(inputs.roots)
+        self.written, self.roots, self.others = set(), list(inputs.roots), {}
         self.reads, self.loaded, self.generated = 0, {}, {}
 
     def run(self, started: float) -> Result:

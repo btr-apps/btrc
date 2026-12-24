@@ -9,6 +9,41 @@ Member weakMember(Member member);
 @irreducible("@weak type name = value;") @weak(object) @effect(allocates)
 Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
 
+/// In a lambda, the object of a variable from outside it, which the lambda doesn't keep alive. It is `null` once the
+/// object is gone, so one call is `@weak(self)?.save()`. An object that stores a lambda reads itself this way in it:
+///
+/// ```btrc
+/// class Player {
+/// 	public Function<void()>? onEnd = null;
+/// 	public i64 played = 0;
+/// 	public Player() {}
+/// 	public void listen() {
+/// 		self.onEnd = () => {
+/// 			Player? me = @weak(self);
+/// 			if (me != null) { me.played += 1; }
+/// 		};
+/// 	}
+/// 	~Player() { Console.print("gone"); }
+/// }
+///
+/// void main() {
+/// 	Player().listen(); // => gone
+/// }
+/// ```
+///
+/// The object is the one that the variable has where the lambda is made, so it's an error (E0140) if the variable is
+/// assigned again anywhere, or if the lambda uses it without `@weak` too. Without `@weak`, the lambda above would keep
+/// its player and the player its lambda. That is an error (E0140) as well, unless something assigns the field again in
+/// the same function, in its file or in the file of the class that has the field. A download that has to go on until
+/// it's done is right without `@weak`, if whoever calls its lambda at the end clears the field.
+@irreducible("@weak(target)", precedence = 15) @weak(object)
+Optional<T> weakCapture<T>(Variable<T> target);
+
+/// What `@weak` takes has a name, so that the lambda says which object it is.
+@reducible("@weak(value)", precedence = 15)
+@compileError("'@weak' takes a variable: copy the object into one before the lambda")
+Optional<T> weakValue<T>(T value);
+
 /// Declares that a class owns `count` initialized elements of type `T` starting at `start`. They are to it what its fields
 /// are: the cycle collector visits them, and they end with the object, after every destructor that can still read them.
 @irreducible("@trace(start, count);")

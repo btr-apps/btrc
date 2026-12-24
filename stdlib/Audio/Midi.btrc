@@ -1,6 +1,6 @@
 //! Midi: Standard MIDI File (SMF Type 0 & Type 1) VLQ encoder/decoder with running status,
 //! tempo map conversion, MPE zone voice/channel allocation, and note-to-frequency helpers.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Audio.Midi;
 //!
 //! void main() {
