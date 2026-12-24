@@ -1,7 +1,7 @@
-//! Biquad: Audio EQ Cookbook biquad IIR filter in Direct Form II Transposed with denormal and
+//! BiquadFilter: Audio EQ Cookbook biquad IIR filter in Direct Form II Transposed with denormal and
 //! non-finite state protection, `@dsp` scalar processing, and 4-lane `f32x4` SIMD processing.
 //! ```btrc
-//! import Library.Audio.DSP.Biquad;
+//! import Library.Audio.DSP.BiquadFilter;
 //!
 //! void main() {
 //! 	BiquadFilter lpf = BiquadFilter();

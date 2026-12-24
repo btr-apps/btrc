@@ -111,7 +111,7 @@ void f() { var get = () => Table.all; get().push(3); }
 void g() { Node first = Table.nodes[0]; first.a = 3; }
 void main() {}
 """, [f"Main.btrc:5:38: E0136: this can't leave the function: {why}",
-      f"Main.btrc:8:21: E0136: call to 'Vector.push' isn't allowed here: {leave}",
+      f"Main.btrc:8:21: E0136: 'a' reaches a write to an object via a > Vector.push: {leave}",
       f"Main.btrc:9:50: E0136: 'b' reaches a write to an object via b > Vector.operator []=: {leave}",
       "Main.btrc:10:17: E0108: 'all' is one value for all threads, so it can't be assigned: a field of an object can",
       f"Main.btrc:11:39: E0136: a write to an object isn't allowed here: {leave}",

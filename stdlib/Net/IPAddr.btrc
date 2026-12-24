@@ -1,7 +1,7 @@
 //! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
 
 import Library.Core.Bytes.Hash;
-import Library.Core.Bytes.{Ascii, Bytes, Hex};
+import Library.Core.Bytes.{ASCII, Bytes, Hex};
 
 const i64 MAX_PORT_DIGITS = 5;
 const i32 MAX_PORT = 65535;
@@ -20,7 +20,7 @@ u16? tryParsePortStrict(string portStr) {
 	i32 acc = 0;
 	for (i64 i = 0; i < portStr.length; i += 1) {
 		u8 ch = portStr.byteAt(i);
-		if (!Ascii.isDigit(ch)) {
+		if (!ASCII.isDigit(ch)) {
 			return null;
 		}
 		acc = acc * 10 + i32(ch - '0');
@@ -103,7 +103,7 @@ public struct IPv4Addr implements IFormattable, IHashable {
 			i64 acc = 0;
 			for (i64 j = 0; j < p.length; j += 1) {
 				u8 ch = p.byteAt(j);
-				if (!Ascii.isDigit(ch)) {
+				if (!ASCII.isDigit(ch)) {
 					return null;
 				}
 				acc = acc * 10 + i64(ch - '0');
@@ -190,7 +190,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 		}
 		i32 acc = 0;
 		for (i64 i = 0; i < s.length; i += 1) {
-			i32 d = Ascii.hexNibble(s.byteAt(i));
+			i32 d = ASCII.hexNibble(s.byteAt(i));
 			if (d < 0) {
 				return null;
 			}

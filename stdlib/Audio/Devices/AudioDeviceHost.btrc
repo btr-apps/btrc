@@ -4,9 +4,9 @@
 //! ```btrc
 //! import Library.Audio.Devices.AudioBlock;
 //! import Library.Audio.Devices.AudioDevice;
-//! import Library.Audio.Devices.AudioHost;
+//! import Library.Audio.Devices.AudioDeviceHost;
 //! import Library.Audio.Devices.AudioStream;
-//! import Library.Audio.Devices.VirtualAudio;
+//! import Library.Audio.Devices.VirtualAudioBackend;
 //!
 //! /// Passes a guitar on to both speakers.
 //! class Amp implements IAudioCallback {

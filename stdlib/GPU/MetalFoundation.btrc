@@ -1,0 +1,53 @@
+//! MetalFoundation: the parts of Foundation that Metal's calls need: autorelease pools, texts, errors and new objects.
+
+import Library.Core.Text.UTF8;
+import Library.GPU.RawApplePool;
+import Library.GPU.RawMetal;
+
+/// Opens an autorelease pool on the current thread. Whatever lets go of a Metal object needs one: Metal's own `dealloc`
+/// autoreleases, and without a pool that stays for good.
+@noThrow PoolRef? pushPool() {
+	try {
+		return NSAutoreleasePool_new();
+	} catch (IError ignored) {
+		return null;
+	}
+}
+
+/// Closes `pool`, which lets go of what was autoreleased since it was opened.
+@noThrow void drainPool(PoolRef? pool) {
+	if (pool == null) {
+		return;
+	}
+	try {
+		NSAutoreleasePool_drain(pool);
+	} catch (IError ignored) {}
+}
+
+/// `made`, which a `new` gave.
+MtlObject checkMade(MtlObject? made, string what) {
+	if (made == null) {
+		throw StateError(f"Metal made no {what}");
+	}
+	return made;
+}
+
+NSString makeNSString(string text) {
+	NSString? ns = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
+	if (ns == null) {
+		throw PlatformError("NSString.stringWithCharacters:length:", -1);
+	}
+	return ns;
+}
+
+string describeError(NSError? err, string fallback = "unknown error") {
+	if (err == null) {
+		return fallback;
+	}
+	NSString? desc = NSError_localizedDescription(err);
+	if (desc == null) {
+		return fallback;
+	}
+	string? utf8 = NSString_UTF8String(desc);
+	return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
+}

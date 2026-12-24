@@ -6,13 +6,13 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
 import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
 import Library.GPU.MetalQueue;
 import Library.GPU.MetalRender;
 import Library.GPU.MetalResources;
@@ -31,7 +31,6 @@ enum MetalFunctionKind { Vertex, Pixel, Kernel }
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
 	MtlObject device;
-	MetalInvocationBridge bridge;
 	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
@@ -58,14 +57,10 @@ class MetalEncoder {
 	i64 indexOffset = 0;
 	bool index32 = true;
 	// What the last command buffer had.
-	i64 draws = 0;
-	i64 dispatches = 0;
-	i64 copies = 0;
-	i64 barriers = 0;
+	GpuCounts counts = GpuCounts();
 
-	MetalEncoder(MtlObject device, MetalInvocationBridge bridge, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
+	MetalEncoder(MtlObject device, MetalGpuFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
 		self.device = device;
-		self.bridge = bridge;
 		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;
@@ -79,10 +74,7 @@ class MetalEncoder {
 
 	/// Encodes all commands of `cmdBuf`. The batch commits them, or drops them if this throws.
 	void encode(GpuCommandBuffer cmdBuf) {
-		self.draws = 0;
-		self.dispatches = 0;
-		self.copies = 0;
-		self.barriers = 0;
+		self.counts = GpuCounts();
 		try {
 			for (i64 i = 0; i < cmdBuf.length; i += 1) {
 				self.command(cmdBuf, cmdBuf.ops[i]);
@@ -181,14 +173,14 @@ class MetalEncoder {
 				MtlObject enc = self.encoder();
 				u64 primitive = self.prepareDraw(enc, cmdBuf);
 				MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(enc, primitive, u64(firstVertex), u64(vertices), u64(instances), u64(firstInstance));
-				self.draws += 1;
+				self.counts.draws += 1;
 			case GpuCommand.DrawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance):
 				self.drawIndexed(cmdBuf, indexes, instances, firstIndex, baseVertex, firstInstance);
 			case GpuCommand.Dispatch(x, y, z):
 				self.dispatch(cmdBuf, x, y, z);
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
-				self.copies += 1;
+				self.counts.copies += 1;
 			case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, width, height):
 				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, true);
 			case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, width, height):
@@ -199,17 +191,17 @@ class MetalEncoder {
 				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, false);
 			case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, width, height):
 				encodeMetalTextureCopy(self.batch, self.objects.texture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.objects.texture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
-				self.copies += 1;
+				self.counts.copies += 1;
 			case GpuCommand.GenerateMipmaps(id):
 				MetalTextureEntry entry = self.objects.texture(id);
 				if (entry.desc.mipLevels > 1) {
 					MTLBlitCommandEncoder_generateMipmapsForTexture(self.batch.blitEncoder(), entry.live());
 				}
-				self.copies += 1;
+				self.counts.copies += 1;
 			case GpuCommand.TextureBarrier(_, _, _):
-				self.barriers += 1;
+				self.counts.barriers += 1;
 			case GpuCommand.BufferBarrier(_, _, _):
-				self.barriers += 1;
+				self.counts.barriers += 1;
 		}
 	}
 
@@ -331,7 +323,7 @@ class MetalEncoder {
 			self.send(enc, MetalFunctionKind.Kernel, self.first, pipe.reads, cmdBuf);
 		}
 		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MtlSize(u64(x), u64(y), u64(z)), pipe.workgroup);
-		self.dispatches += 1;
+		self.counts.dispatches += 1;
 	}
 
 	/// Sends `enc` the bindings among `reads` that changed since it got them.
@@ -425,7 +417,7 @@ class MetalEncoder {
 		u64 primitive = self.prepareDraw(enc, cmdBuf);
 		u64 offset = u64(self.indexOffset + i64(firstIndex) * (self.index32 ? 4 : 2));
 		MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(enc, primitive, u64(indexes), self.index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16, buffer.buffer, offset, u64(instances), i64(baseVertex), u64(firstInstance));
-		self.draws += 1;
+		self.counts.draws += 1;
 	}
 
 	private void copyBuffer(MetalBufferEntry src, i64 srcOffset, MetalBufferEntry dst, i64 dstOffset, i64 count) {
@@ -436,6 +428,6 @@ class MetalEncoder {
 
 	private void copyBufferTexture(Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion region, i32 width, i32 height, bool upload) {
 		encodeMetalBufferTextureCopy(self.batch, self.objects.buffer(buffer), offset, pitch, self.objects.texture(texture), region, width, height, upload);
-		self.copies += 1;
+		self.counts.copies += 1;
 	}
 }

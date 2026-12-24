@@ -499,10 +499,4 @@ public class Bytes {
 	@inline @realtime public static bool tryWriteF64BE(MemoryRange<u8> buf, i64 off, f64 v) {
 		return Bytes.tryWriteU64BE(buf, off, Math.f64ToBits(v));
 	}
-
-	/// Fills `buf` with zeros, in a way that the C compiler doesn't leave out.
-	@realtime static void wipe(MemoryRange<u8> buf) {
-		buf.fill(0);
-		buf.fence();
-	}
 }

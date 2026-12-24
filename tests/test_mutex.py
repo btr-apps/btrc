@@ -316,13 +316,21 @@ class Waits(Programs):
         subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-w", *made.outputs, "-lm", "-o", str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
 
-    def test_the_cycle_collector_runs_in_a_task_that_runs_where_it_is_started(self):
+    def test_objects_end_in_a_task_that_runs_where_it_is_started(self):
         ran = self.web("""
-            Task<i64> collecting = spawn(() => {
-                for (i64 i = 0; i < 10; i += 1) { Ring a = Ring(); Ring b = Ring(); a.other = b; b.other = a; }
-                return Runtime.collectCycles();
+            Atomic<i64> ended = Atomic<i64>(0);
+            Task<i64> making = spawn(() => {
+                for (i64 i = 0; i < 10; i += 1) { Part a = Part(ended); Part b = Part(ended); a.other = b; b.first = a; }
+                return ended.get();
             });
-            Console.print(collecting.join());""", "class Ring { public Ring? other = null; ~Ring() {} }")
+            Console.print(making.join());""", """
+            class Part {
+                Atomic<i64> ended;
+                public Part? other = null;
+                @weak public Part? first = null;
+                public Part(Atomic<i64> ended) { self.ended = ended; }
+                ~Part() { self.ended.add(1); }
+            }""")
         self.assertEqual((ran.stdout, ran.stderr), ("20\n", ""))
 
     def test_a_system_without_threads_says_so(self):

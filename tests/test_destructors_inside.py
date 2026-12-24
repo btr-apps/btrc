@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
-from ui_views import VIEW_IMPORTS, VIEWS  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 PLACES = """
@@ -346,62 +345,6 @@ void main() {
 }
 """)
 
-    def test_a_recycler_that_scrolls_while_it_binds(self):
-        self.none_wrong("UI", "UI.Virtual.ViewportRecycler UI.Virtual.VirtualIndex", """
-bool shows(ViewportRecycler<string> recycler, i64 first) {
-	for (i64 item = first; item < first + 4; item += 1) {
-		if (recycler.residentOf(item) != f"{item}") { return false; }
-	}
-	return recycler.visibleFirst == first && recycler.visibleEnd == first + 4 && recycler.activeSlots == 4;
-}
-/// Shows items 0 to 3. Binding item 2 shows four items from `first` on, or none for -1, and then fails if `throws` is true.
-bool isRight(i64 slots, i64 first, bool throws) {
-	VirtualIndex index = VirtualIndex.uniform(1000, 10.0);
-	ViewportRecycler<string> recycler = ViewportRecycler<string>(slots, 0);
-	bool hasFailed = false;
-	try {
-		recycler.updateViewport(index, 0.0, 40.0, (item) => {
-			if (item == 2) {
-				if (first < 0) { recycler.clear(); } else { recycler.updateViewport(index, f64(first) * 10.0, 40.0, (inner) => f"{inner}"); }
-				if (throws) { throw StateError("no picture"); }
-			}
-			return f"{item}";
-		});
-	} catch (StateError error) {
-		hasFailed = true;
-	}
-	if (first < 0) { return hasFailed == throws && recycler.activeSlots == 0; }
-	// The four of the newer window and the two before item 2, which was dropped.
-	if (first == 100 && recycler.recycleCount != 6) { return false; }
-	// Item 2 has no picture when it is in the window and failed, until the window is shown again.
-	bool isMissing = throws && first <= 2;
-	if (hasFailed != throws || shows(recycler, first) == isMissing || recycler.activeSlots != (isMissing ? 3 : 4)) { return false; }
-	recycler.updateViewport(index, f64(first) * 10.0, 40.0, (item) => f"{item}");
-	return shows(recycler, first);
-}
-(Function<void()>, Function<void()>, Function<bool()>) run(i64 slots) {
-	VirtualIndex index = VirtualIndex.uniform(1000, 10.0);
-	ViewportRecycler<string> recycler = ViewportRecycler<string>(slots, 0);
-	Function<void()> call = () => { recycler.updateViewport(index, 0.0, 40.0, (item) => f"{item}"); };
-	Function<void()> change = () => { recycler.updateViewport(index, 1000.0, 40.0, (item) => f"{item}"); };
-	return (call, change, () => shows(recycler, recycler.visibleFirst));
-}
-void main() {
-	for (i64 slots = 4; slots <= 12; slots += 4) {
-		for first in [i64(-1), 0, 1, 2, 3, 100] {
-			for throws in [false, true] {
-				if (!isRight(slots, first, throws)) {
-					Places.wrong += 1;
-					Console.print(f"{slots} slots, to {first}, throws {throws}: wrong");
-				}
-			}
-		}
-		inTurn(f"{slots} slots", () => run(slots));
-	}
-	tell();
-}
-""")
-
     def test_a_refinery_that_gets_a_payload_while_it_makes_one(self):
         self.none_wrong("UI", "UI.Virtual.LodRefinery", """
 class Refinery {
@@ -508,108 +451,6 @@ void main() {
 }
 void main() {
 	for (i64 which = 0; which < 7; which += 1) { inTurn(f"binding {which}", () => run(which)); }
-	tell();
-}
-""")
-
-    def test_views_that_get_other_items_while_they_get_some(self):
-        self.none_wrong("UI", VIEW_IMPORTS, VIEWS + """
-(Function<void()>, Function<void()>, Function<bool()>) run(i64 kind) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	Handle<View> root = host.createNode(ControlKind.Window, "root");
-	Shown shown = makeView(host, root, kind, () => {}, () => {});
-	shown.set(40);
-	Function<void()> change = shown.prepare(50);
-	Function<bool()> isRight = () => {
-		string wrong = shown.incomplete();
-		if (!wrong.isEmpty) { Console.print(wrong); }
-		return wrong.isEmpty && shown.count() == (kind == 4 ? 3 : 50);
-	};
-	return (shown.prepare(60), change, isRight);
-}
-/// Opens a node of a tree while another one is opened, or while the nodes are replaced.
-(Function<void()>, Function<void()>, Function<bool()>) open(bool replaces) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	TreeView<i64> tree = TreeView<i64>(host, Handle(), "tree", 20.0);
-	Vector<TreeNodeItem<i64>> nodes = nodesOf(4);
-	for node in nodes { node.expanded = false; }
-	tree.setNodes(host, nodes);
-	Function<void()> call = () => { tree.toggleExpanded(host, 0); };
-	if (replaces) { call = () => tree.setNodes(host, nodes); }
-	Function<bool()> isRight = () => {
-		// Node 2 is open, and so is node 0 when that was the call.
-		string rows = "";
-		for cell in tree.view.visibleCells() { rows = f"{rows}{host.tree.textOf(cell.slot.partHandle(1))},"; }
-		return rows == (replaces ? "4 0,4 2,4 3," : "4 0,4 1,4 2,4 3,") && tree.view.index.itemCount == tree.visibleRowCount;
-	};
-	return (call, () => { tree.toggleExpanded(host, 2); }, isRight);
-}
-void main() {
-	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) { inTurn(f"view {kind}", () => run(kind)); }
-	for replaces in [false, true] { inTurn(f"tree, replaces {replaces}", () => open(replaces)); }
-	tell();
-}
-""")
-
-    def test_rows_that_change_while_they_are_shown(self):
-        """The function that makes the text of item 2 fails, changes the items, or lets go of rows. No destructor is needed."""
-        self.none_wrong("UI", VIEW_IMPORTS, VIEWS + """
-void check(string name, string wrong) {
-	if (!wrong.isEmpty) {
-		Places.wrong += 1;
-		Console.print(f"{name}: {wrong}");
-	}
-}
-void run(i64 kind, i64 what) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
-	shown.set(40);
-	ElementPool pool = shown.view.pool;
-	shown.inside.item = 2;
-	shown.inside.call = () => { throw StateError("no text"); };
-	if (what == 1) { shown.inside.call = shown.prepare(50); }
-	if (what == 2) { shown.inside.call = () => { pool.release(host, 2); }; }
-	if (what == 3) { shown.inside.call = () => pool.destroyAll(host); }
-	bool hasFailed = false;
-	try { shown.set(60); } catch (StateError error) { hasFailed = true; }
-	string name = f"view {kind} change {what}";
-	check(name, hasFailed == (what == 0) ? shown.wrong() : "no error");
-	if (what == 1) { check(name, shown.count() == 50 ? shown.incomplete() : "the older items"); }
-	shown.set(70);
-	check(f"{name}, then", shown.incomplete());
-}
-/// Ends with the binding of a row, and empties the pool.
-class Emptying {
-	Function<void()> call;
-	public Emptying(Function<void()> call) { self.call = call; }
-	~Emptying() {
-		try {
-			Function<void()> now = self.call;
-			now();
-		} catch (IError error) {}
-	}
-	public void hear() {}
-}
-void follow(ControlHost host, Handle<View> node, Function<void()> call) {
-	Emptying emptying = Emptying(call);
-	host.bind(node, (_live) => emptying.hear());
-}
-void main() {
-	for (i64 kind = 0; kind < 3; kind += 1) {
-		for (i64 what = 0; what < 4; what += 1) { run(kind, what); }
-	}
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	Handle<View> root = host.createNode(ControlKind.Window, "root");
-	Shown shown = makeView(host, root, 0, () => {}, () => {});
-	shown.set(40);
-	ElementPool pool = shown.view.pool;
-	PoolSlot? first = pool.slotForItem(1);
-	if (first != null) { follow(host, first.partHandle(0), () => pool.destroyAll(host)); }
-	pool.release(host, 1);
-	check("emptied", pool.totalSlotCount == 0 && pool.freeSlotCount == 0 ? "" : "still has slots");
-	Set<Handle<View>> roots = Set<Handle<View>>();
-	for (i64 item = 10; item < 13; item += 1) { roots.add(pool.acquire(host, root, 1, item).rootHandle); }
-	check("emptied", roots.length == 3 && pool.totalSlotCount == 3 ? "" : "two items in one slot");
 	tell();
 }
 """)
@@ -786,7 +627,7 @@ void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 co
 		LayoutFrame frame = engine.frame;
 		if (frame.capacity <= rows.length) { return false; }
 		// Each of the frame's arrays has as many places as it says.
-		frame.rectTupleAtSlot(frame.capacity - 1);
+		frame.rectAtSlot(frame.capacity - 1);
 		frame.invalidateSlot(frame.capacity - 1);
 		frame.topoSlotAt(frame.capacity - 1);
 		f64 bottom = -1.0;

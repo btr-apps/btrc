@@ -1,4 +1,4 @@
-//! Formats: how a sample is stored in a file or handed to a device.
+//! SampleFormat: how a sample is stored in a file or handed to a device.
 
 /// PCM and floating-point sample formats.
 public enum SampleFormat : u8 { F32 = 0, F64 = 1, I16 = 2, I24 = 3, I32 = 4, U8 = 5 }

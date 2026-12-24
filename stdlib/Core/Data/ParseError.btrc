@@ -1,6 +1,6 @@
 //! ParseError: a mistake in a text such as JSON or TOML, and where it is.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Error;
 import Library.Core.String;
 import Library.Core.Text.UTF8;
@@ -59,7 +59,7 @@ public class ParseError extends FormatError {
 		bool plain = !key.isEmpty;
 		for (i64 at = 0; at < key.length && plain; at += 1) {
 			u8 byte = key.byteAt(at);
-			plain = Ascii.isAlphaNum(byte) || byte == '_' || byte == '-';
+			plain = ASCII.isAlphaNum(byte) || byte == '_' || byte == '-';
 		}
 		if (!plain) {
 			return f"{path}[\"{key}\"]";

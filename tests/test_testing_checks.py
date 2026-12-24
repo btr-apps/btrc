@@ -339,6 +339,7 @@ void main() {
 
     def test_a_run_that_did_nothing_fails(self):
         self.assertEqual(self.lines(NODES + """import Library.Commands.Commands;
+import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
 import Library.UI.PixelSurface;
@@ -357,9 +358,8 @@ class Picture implements IUiDriverTarget {
 	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) {
 		into.resize(64, 64);
-		MemoryRange<u8> bytes = into.frame.bytes;
-		for (i64 i = 0; i < bytes.length; i += 1) { bytes[i] = 200; }
-		if (!self.blank) { bytes[bytes.length - 4] = 0; }
+		into.surface.fill(Color(200, 200, 200, 200));
+		if (!self.blank) { into.surface.setColorAt(63, 63, Color(0, 200, 200, 200)); }
 	}
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
@@ -470,12 +470,12 @@ void main() {
 """, UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
 
     def test_every_control_needs_a_name(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.UI.Widgets.CommandPalette;
+        self.assertEqual(self.lines(AUDIT + """import Library.Core.Reactive.State;
 import Library.Core.Collections.Handle;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Widgets.Inspector;
 import Library.UI.Widgets.Knob;
-import Library.UI.Widgets.LogView;
 
 void main() {
 	Vector<ControlKind> kinds = [ControlKind.Slider, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker];
@@ -499,8 +499,9 @@ void main() {
 	opened((UiSession session, Handle<View> root) => { // what the prefabs make has names
 		Knob knob = Knob(session.host, root, "gain", "Gain");
 		LabeledSlider slider = LabeledSlider(session.host, root, "pan", "Pan");
-		LogView log = LogView(session.host, root, "log");
-		CommandPalette palette = CommandPalette(session.host, root, "commands", session.commands);
+		State<string> query = State("");
+		UI.searchField(query, "Find in the log").mount(session.host, root);
+		UI.commandPalette(session.commands, State(true)).mount(session.host, root);
 		Inspector panel = Inspector(session.host, root, "track");
 		panel.addSwitch(session.host, "Mute", false);
 		panel.addPicker(session.host, "Input", "Line 1");
@@ -519,9 +520,10 @@ void main() {
             for how in ("none", "value", "title", "placeholder", "label")])
 
     def test_what_is_in_a_popover_does_not_overlap(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
-	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, 0xFFFFFFFF, 0x202020FF);
+	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
 }
 
 void overlap(string what, Vector<UiInspectNode> inside) {
@@ -556,7 +558,7 @@ void main() {
 			audit(f"{controlKindName(kind)} {more}", (UiSession session, Handle<View> root) => {
 				session.tree.setAlign(root, LayoutAlign.Start);
 				string text = "Built-in microphone";
-				var (wide, _) = TextMeasureCache().measure(text, 13.0);
+				f64 wide = TextMeasureCache().measure(text, 13.0).width;
 				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
 				session.tree.setAriaLabel(made, "Input");
 				session.tree.setTitle(made, text);
@@ -568,12 +570,13 @@ void main() {
            for width in ("40: text_overflow", "4: text_overflow", "60: passes")])
 
     def test_unknown_colors_are_not_measured(self):
-        self.assertEqual(self.lines(AUDIT + """
+        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
+
 void main() {
 	audit("clear text", (UiSession session, Handle<View> root) => {
 		Handle<View> label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
 		session.tree.setText(label, "Hello");
-		session.tree.setForeground(label, 0x00000000);
+		session.tree.setForeground(label, Color.hex(0x00000000));
 	});
 	UiInspectNode unknown = UiInspectNode(Handle(1), Handle(), "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
 	Console.print(faults(LayoutAudit.auditNodes([unknown], 640.0, 400.0)));
@@ -687,7 +690,8 @@ void main() {
 
 class Overlay(Programs):
     def test_the_overlay_shows_what_was_measured(self):
-        self.assertEqual(self.lines(NODES + """import Library.Testing.UI.DevOverlays;
+        self.assertEqual(self.lines(NODES + """import Library.Image.Color;
+import Library.Testing.UI.DevOverlays;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
@@ -695,7 +699,7 @@ import Library.UI.View.View;
 void main() {
 	opened((UiSession session, Handle<View> root) => {
 		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
-		u32 good = themeColorRgba(ThemeMode.Dark, Ink.Success);
+		Color good = themeColor(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
 			UiTelemetry telemetry = UiTelemetry(120.0);

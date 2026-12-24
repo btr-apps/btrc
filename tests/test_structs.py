@@ -414,8 +414,8 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-struct-align-") as td:
             tmp = Path(td)
             main = """
-import Library.Core.Concurrency.SpscRing;
-import Library.Core.Concurrency.MpscRing;
+import Library.Core.Concurrency.SPSCRing;
+import Library.Core.Concurrency.MPSCRing;
 
 @align(64)
 struct CacheLine {
@@ -443,11 +443,11 @@ void main() {
 	MemoryRange<u8> raw = mr.asBytes();
 	MemoryRange<u64> asU64 = raw.reinterpret<u64>();
 
-	// Lock-free SpscRing & MpscRing carry POD structs directly.
-	SpscRing<Sample> spsc = SpscRing<Sample>(8);
+	// Lock-free SPSCRing & MPSCRing carry POD structs directly.
+	SPSCRing<Sample> spsc = SPSCRing<Sample>(8);
 	bool ok1 = spsc.tryPush(Sample(10, 20));
 	Sample? pop1 = spsc.tryPop();
-	MpscRing<Sample> mpsc = MpscRing<Sample>(8);
+	MPSCRing<Sample> mpsc = MPSCRing<Sample>(8);
 	bool ok2 = mpsc.tryPush(Sample(30, 40));
 	Sample? pop2 = mpsc.tryPop();
 
@@ -697,7 +697,7 @@ void main() {
             res3, out3 = _build_and_run(tmp, "PlainSizedEnum", {
                 "Main.btrc": (
                     "import Library.Core.Collections.Array;\n"
-                    "import Library.Core.MemoryRange;\nimport Library.Core.Concurrency.SpscRing;\n"
+                    "import Library.Core.MemoryRange;\nimport Library.Core.Concurrency.SPSCRing;\n"
                     "enum Mode : u8 { Off = 0, On = 1 }\n"
                     "enum Code : i32 { A = 1, B = 2 }\n"
                     "struct Binding { public Mode mode = Mode.Off; public i32 slot = 0; }\n"
@@ -705,7 +705,7 @@ void main() {
                     "void main() {\n"
                     "\tMemoryRange<Binding> mr = MemoryRange.allocate<Binding>(2);\n"
                     "\tmr[0] = Binding(Mode.On, 7);\n"
-                    "\tSpscRing<Binding> ring = SpscRing<Binding>(4);\n"
+                    "\tSPSCRing<Binding> ring = SPSCRing<Binding>(4);\n"
                     "\tring.tryPush(mr[0]);\n\tBinding? popped = ring.tryPop();\n"
                     "\tArray<Binding> z = Array.zeroed<Binding>(2);\n"
                     "\tbool ok = popped != null && popped.mode == Mode.On && z[0].mode == Mode.Off;\n"

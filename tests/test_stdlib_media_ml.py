@@ -177,11 +177,8 @@ void main() {
 	i64 descSize = 12 + descTxt.length + 1;
 	i64 totalIcc = descOff + descSize;
 	ByteWriter icc = ByteWriter(totalIcc);
-	IccProfileHeader ih = IccProfileHeader(u32(totalIcc), 0x6170706C, 0x04300000, 0x6D6E7472, 0x52474220, 0x58595A20, 2026, 1, 1, 0, 0, 0, 0x61637370);
-	icc.writeBytes(ih.encode());
-	for (i64 k = 40; k < 128; k += 1) { icc.writeU8(0); }
-	icc.writeU32BE(1);
-	icc.writeBytes(IccTagRecord(0x64657363, u32(descOff), u32(descSize)).encode());
+	icc.write(IccProfileHeader(profileSize = u32(totalIcc), cmmType = 0x6170706C, tagCount = 1));
+	icc.write(IccTagRecord(0x64657363, u32(descOff), u32(descSize)));
 	icc.writeU32BE(0x64657363); icc.writeU32BE(0); icc.writeU32BE(u32(descTxt.length + 1));
 	icc.writeString(descTxt); icc.writeU8(0);
 	MemoryRange<u8> iccBytes = icc.toMemoryRange();
@@ -294,7 +291,7 @@ const u32 CHUNK_IEND = 0x49454E44;
 const u32 CHUNK_SRGB = 0x73524742;
 
 void appendChunk(ByteWriter out, u32 ctype, MemoryRange<u8> payload) {
-	out.writeBytes(PngChunkHeader(u32(payload.length), ctype).encode());
+	out.write(PngChunkHeader(u32(payload.length), ctype));
 	out.writeBytes(payload);
 	CRC32 c = CRC32(false);
 	ByteWriter tb = ByteWriter(4);
@@ -359,8 +356,9 @@ void main() {
 
 	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw FormatError
 	ByteWriter idxPng = ByteWriter();
-	idxPng.writeBytes(PngSignature(0x89504E47, 0x0D0A1A0A).encode());
-	appendChunk(idxPng, CHUNK_IHDR, PngIhdr(16, 16, 8, 3, 0, 0, 0).encode());
+	idxPng.write(PngSignature());
+	MemoryRange<u8> idxHeader = MemoryRange.allocate<u8>(13); idxHeader.write(0, PngIhdr(16, 16, 8, 3));
+	appendChunk(idxPng, CHUNK_IHDR, idxHeader);
 	MemoryRange<u8> pal = MemoryRange.allocate<u8>(3);
 	pal[0] = 255;
 	appendChunk(idxPng, CHUNK_PLTE, pal);
@@ -372,8 +370,8 @@ void main() {
 
 	// Duplicate IHDR, non-contiguous IDAT, post-IDAT PLTE, invalid sRGB intent
 	MemoryRange<u8> onePxIdat = Zlib.compress(MemoryRange.allocate<u8>(5));
-	MemoryRange<u8> ihdr1 = PngIhdr(1, 1, 8, 6, 0, 0, 0).encode();
-	MemoryRange<u8> pngSig = PngSignature(0x89504E47, 0x0D0A1A0A).encode();
+	MemoryRange<u8> ihdr1 = MemoryRange.allocate<u8>(13); ihdr1.write(0, PngIhdr(1, 1, 8, 6));
+	MemoryRange<u8> pngSig = MemoryRange.allocate<u8>(8); pngSig.write(0, PngSignature());
 	MemoryRange<u8> emptyBuf = MemoryRange.allocate<u8>(0);
 	ByteWriter dupIhdr = ByteWriter(); dupIhdr.writeBytes(pngSig);
 	appendChunk(dupIhdr, CHUNK_IHDR, ihdr1); appendChunk(dupIhdr, CHUNK_IHDR, ihdr1);
@@ -430,7 +428,7 @@ import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, ImageHeaders, 
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteWriter b = ByteWriter(160);
 	if (bigEndian) {
-		b.writeBytes(TiffHeader(true, 8).encode());
+		b.writeString("MM"); b.writeU16BE(42); b.writeU32BE(8);
 		b.writeU16BE(4);
 		b.writeU16BE(0x010F); b.writeU16BE(2); b.writeU32BE(6); b.writeU32BE(64);
 		b.writeU16BE(0x0112); b.writeU16BE(3); b.writeU32BE(1); b.writeU16BE(6); b.writeU16BE(0);
@@ -438,7 +436,7 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16BE(0x8825); b.writeU16BE(4); b.writeU32BE(1); b.writeU32BE(136);
 		b.writeU32BE(0);
 	} else {
-		b.writeBytes(TiffHeader(false, 8).encode());
+		b.writeString("II"); b.writeU16LE(42); b.writeU32LE(8);
 		b.writeU16LE(4);
 		b.writeU16LE(0x010F); b.writeU16LE(2); b.writeU32LE(6); b.writeU32LE(64);
 		b.writeU16LE(0x0112); b.writeU16LE(3); b.writeU32LE(1); b.writeU16LE(6); b.writeU16LE(0);
@@ -504,15 +502,15 @@ void main() {
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
 	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
-	ByteWriter runIdx = ByteWriter(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
+	ByteWriter runIdx = ByteWriter(); runIdx.write(QoiHeader(width = 2, height = 1));
 	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
 	Color atQr1 = QoiCodec.decode(runIdx.toMemoryRange()).colorAt(1, 0); u8 qr1 = atQr1.r; u8 qg1 = atQr1.g; u8 qb1 = atQr1.b; u8 qa1 = atQr1.a;
 
-	ByteWriter trailing = ByteWriter(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
+	ByteWriter trailing = ByteWriter(); trailing.write(QoiHeader(width = 1, height = 1));
 	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
 	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
 
-	ByteWriter overRun = ByteWriter(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
+	ByteWriter overRun = ByteWriter(); overRun.write(QoiHeader(width = 1, height = 1));
 	overRun.writeU8(0xC2); overRun.writeU64BE(1);
 	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
@@ -541,11 +539,11 @@ void main() {
 	Console.print(leOk && beOk);
 
 	// Cyclic IFD pointer + sub-IFD offset < 8 rejection
-	ByteWriter cyc = ByteWriter(); cyc.writeBytes(TiffHeader(false, 8).encode());
+	ByteWriter cyc = ByteWriter(); cyc.writeString("II"); cyc.writeU16LE(42); cyc.writeU32LE(8);
 	cyc.writeU16LE(1); cyc.writeU16LE(0x8769); cyc.writeU16LE(4); cyc.writeU32LE(1); cyc.writeU32LE(8); cyc.writeU32LE(0);
 	bool caughtCycle = false; try { ExifReader.parse(cyc.toMemoryRange()); } catch (FormatError e) { caughtCycle = true; }
 
-	ByteWriter badSub = ByteWriter(); badSub.writeBytes(TiffHeader(false, 8).encode());
+	ByteWriter badSub = ByteWriter(); badSub.writeString("II"); badSub.writeU16LE(42); badSub.writeU32LE(8);
 	badSub.writeU16LE(1); badSub.writeU16LE(0x8769); badSub.writeU16LE(4); badSub.writeU32LE(1); badSub.writeU32LE(4); badSub.writeU32LE(0);
 	bool caughtSubLow = false; try { ExifReader.parse(badSub.toMemoryRange()); } catch (FormatError e) { caughtSubLow = true; }
 	Console.print(caughtCycle && caughtSubLow);

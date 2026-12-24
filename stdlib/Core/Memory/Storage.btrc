@@ -5,10 +5,12 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 
-/// What a `MemoryRange` keeps alive. Its functions aren't `@send`, because who has a range can write to its memory: so a
-/// range that another thread has is like an object of a class with a method that isn't `@send`.
+/// What a `MemoryRange` keeps alive. The two functions about its place aren't `@send`, because who has a range can write to
+/// its memory: so a range that another thread has is like an object of a class with a method that isn't `@send`.
 interface IStoragePin {
-	@realtime void fence();
+	/// Keeps every write to the memory before it, also where nothing reads that again.
+	@realtime @send void fence();
+
 	@realtime u64 backingStartAddress();
 	@realtime i64 backingByteCapacity();
 }

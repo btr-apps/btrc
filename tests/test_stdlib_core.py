@@ -22,18 +22,21 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
-def _run_prog(code: str) -> list[str]:
+def _run_prog(code: str, no_rings: bool = False) -> list[str]:
+    """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "CoreTest"
         pkg.mkdir()
         (pkg / "btrc.toml").write_text(manifest("CoreTest", "Library.Core"))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, td / "store", jobs=2)
+        res = build(pkg, td / "store", jobs=2, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        out = subprocess.run([res.executable], check=True, capture_output=True, text=True).stdout
-        return out.splitlines()
+        ran = subprocess.run([res.executable], check=True, capture_output=True, text=True)
+        if no_rings and ran.stderr:
+            raise AssertionError(ran.stderr)
+        return ran.stdout.splitlines()
 
 
 class TestStdlibCorePrelude(unittest.TestCase):
@@ -41,8 +44,8 @@ class TestStdlibCorePrelude(unittest.TestCase):
         lines = _run_prog("""void main() {
 	string s = "  Hello, World!  ";
 	Console.print(s.trim());
-	Console.print(s.trim().toLowerAscii());
-	Console.print(s.trim().toUpperAscii());
+	Console.print(s.trim().toLowerASCII());
+	Console.print(s.trim().toUpperASCII());
 	Console.print("alpha,beta,gamma".split(",").length);
 	Console.print(string.join("a-b-c".split("-"), "::"));
 	Console.print("foo bar foo".replace("foo", "baz"));
@@ -445,19 +448,19 @@ void main() {
 
     def test_phase_s0_lockfree_pools_and_subscription_closes(self):
         lines = _run_prog("""import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{BankSwitch, MpscRing, SpscRing};
+import Library.Core.Concurrency.{BankSwitch, MPSCRing, SPSCRing};
 
 void main() {
-	// Core.Pools lock-free primitives: SpscRing, MpscRing, BankSwitch
-	SpscRing<i64> sq = SpscRing<i64>(4);
+	// Core.Pools lock-free primitives: SPSCRing, MPSCRing, BankSwitch
+	SPSCRing<i64> sq = SPSCRing<i64>(4);
 	bool sqPush = sq.tryPush(10) && sq.tryPush(20) && sq.tryPush(30) && sq.tryPush(40) && !sq.tryPush(50);
 	i64? sa = sq.tryPop(); i64? sb = sq.tryPop(); i64? sc = sq.tryPop(); i64? sd = sq.tryPop(); i64? se = sq.tryPop();
 	bool spscOk = sqPush && sa == 10 && sb == 20 && sc == 30 && sd == 40 && se == null && sq.isEmpty;
-	MpscRing<i64> mq = MpscRing<i64>(4);
+	MPSCRing<i64> mq = MPSCRing<i64>(4);
 	bool mqPush = mq.tryPush(1) && mq.tryPush(2) && mq.tryPush(3) && mq.tryPush(4) && !mq.tryPush(5);
 	i64? m1 = mq.tryPop(); i64? m2 = mq.tryPop(); i64? m3 = mq.tryPop(); i64? m4 = mq.tryPop();
 	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mq.isEmpty;
-	MpscRing<i64> mtq = MpscRing<i64>(64);
+	MPSCRing<i64> mtq = MPSCRing<i64>(64);
 	Task<i64> p1 = spawn(() => {
 		i64 sent = 0;
 		for (i64 i = 1; i <= 100; i += 1) {
@@ -743,9 +746,9 @@ void main() {
 
 		wcSoundOk = afterInsertOk && afterUpdateOk && reentOk && clearedOk && reuseAfterClear && optIntOk && optObjOk;
 	}
-	Console.print(f"wc_sound:{wcSoundOk && Runtime.collectCycles() == 0}");
+	Console.print(f"wc_sound:{wcSoundOk}");
 }
-""")
+""", no_rings=True)
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "wc_sound:true"])
 
     def test_step19_weakref_json_opt_and_24bit_codecs(self):
