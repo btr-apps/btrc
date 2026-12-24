@@ -344,6 +344,27 @@ class Soundness(Case):
                                       before=COUNTER + "void change(Counter counter) { counter.add(); }")
             self.assertRegex(found, "the closure has a '|call to 'ICounts.add' can't guarantee avoiding 'sharedMut'")
 
+    def test_a_task_can_call_what_implements_an_interface(self):
+        sized = """
+        interface ISized { i64 size(); }
+        class Two implements ISized { public i64 size() { %s return 2; } }
+        class Base { public i64 size() { return 3; } }
+        class Three extends Base implements ISized {}
+        i64 total(Vector<ISized> all) { i64 n = 0; for each in all { n += each.size(); } return n; }
+        i64 broken() { throw Error("big"); }
+        """
+        lines = ("Console.print(spawn(() => { Vector<ISized> v = Vector<ISized>(); "
+                 "v.push(Two()); v.push(Three()); return total(v); }).join());",
+                 "Console.print(spawn(() => { Vector<i64> v = [1, 2, 3]; "
+                 "IIterable<i64> all = v; return all.length; }).join());",
+                 'Console.print(spawn(() => { try { return f"{broken()}"; } catch (IError e) { return e.message(); } })'
+                 ".join());")
+        self.prints(["5", "3", "big"], *lines, before=sized % "")
+        found = self.reports_code("E0136", *lines, before="class Log { public static i64 n = 0; }"
+                                  + sized % "Log.n += 1;")
+        self.assertIn("reached 'sharedMut' via main > total > ISized.size > Two.size", found)
+        self.assertEqual(1, found.count("error"), found)
+
     def test_an_override_keeps_the_restrictions_of_its_callers(self):
         base = "public class Base { public Base() {} public i64 size() { return 1; } }"
         use = """
@@ -386,6 +407,25 @@ class Soundness(Case):
         self.assertEqual(2, len(found), found)
         self.assertTrue(any("'draw' forbids 'blocks'" in each for each in found), found)
         self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
+
+    def test_an_implementation_in_another_package_keeps_the_restrictions_of_its_callers(self):
+        workspace = self.program(("Console.print(spawn(() => asked(Loud())).join());",), """
+        import Bases.IAsked;
+        import Bases.User;
+        class Loud implements IAsked {
+            static i64 calls = 0;
+            public Loud() {}
+            public i64 ask() { Loud.calls += 1; return 2; }
+        }
+        """, "Gallery", {})
+        workspace.add("Bases", 'package Bases;\n@path("../Core")\ndependency Library.Core;\n',
+                      IAsked="public interface IAsked { i64 ask(); }",
+                      User="import Bases.IAsked;\npublic i64 asked(IAsked each) { return each.ask(); }")
+        declared = workspace.package / "package.btrd"
+        declared.write_text(declared.read_text() + '@path("../Bases")\ndependency Bases;\n')
+        found = workspace.build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("reached 'sharedMut' via main > asked > IAsked.ask > Loud.ask", found[0])
 
     def test_an_override_checks_nothing_again_but_the_restrictions(self):
         base = "public class Base { public Base() {} public i64 size() { return 1; } }"

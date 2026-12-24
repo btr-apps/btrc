@@ -299,7 +299,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
                   else "the same parameters, the same result and the same access")
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
-        checker.replaced = inherited, replaced
+        checker.replaced.append(((inherited, replaced), (type, own)))
         effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
                                replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
@@ -431,6 +431,7 @@ def inherits(checker: Checker, core: Core) -> None:
                                                 f"'{declaring.word}': the same parameters, the same result and the "
                                                 f"same access")
             if declaring not in chain:
+                checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
                 effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
                                        function.get("forbids", ()), function.get("effects", ()), declaring.word)

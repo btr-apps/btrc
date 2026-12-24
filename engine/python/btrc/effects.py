@@ -157,13 +157,12 @@ def shares(checker, name: str, seen: tuple[str, ...] = ()) -> bool:
             members += [(function["name"], function["access"], function) for all in type.functions.values()
                         for function in all if function["object"] and not function.get("constructor")]
             for member, access, function in members:
-                if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name):
-                    continue
+                if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name) or (
+                        function and function.get("abstract") and not types[each].shape["abstract"]):
+                    continue  # no one can use it, or the type has another function with the code for it
                 if function is None or not wanted <= set(function.get("forbids", ())):
-                    if function is None or not function.get("abstract"):  # no one can call it: see unsure()
-                        return True
-                else:
-                    given += type.signature(function)
+                    return True
+                given += type.signature(function)
     return any(shares(checker, each, seen) for each in given)
 
 
@@ -259,9 +258,9 @@ def summarize(checker, declaration: Core) -> dict:
                 vcalls.append([name, list(forbids), is_caught, origin(word) if tokens else 0])
             for forbid in checked:
                 if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
-                        risk == "" and name.endswith("'") and forbid in box_effs):
+                        risk == "" and name[-1] in "'#" and forbid in box_effs):
                     raise CheckError(word, "E0136", "call to '{}' can't guarantee avoiding '{}'{}".format(
-                        name.rstrip("'"), forbid, risky(risk if forbid in box_effs else "")))
+                        name.rstrip("'#"), forbid, risky(risk if forbid in box_effs else "")))
 
         def walk(item, is_caught: bool) -> None:
             if isinstance(item, list):
@@ -363,7 +362,8 @@ def summarize(checker, declaration: Core) -> dict:
                     calls.setdefault((val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught),
                                      origin(item.word))
                 elif val.get("abstract") and not val.get("constructor"):
-                    unsure(val["name"], fn_forbids, item.word, is_caught)
+                    calls.setdefault(callee(item, val, is_caught), origin(item.word))
+                    unsure(f"{val['name']}#", fn_forbids, item.word, is_caught)
                 elif open_:
                     key = callee(item, val, is_caught)
                     calls.setdefault(key, origin(item.word))
@@ -395,11 +395,8 @@ def summarize(checker, declaration: Core) -> dict:
                    for name in releases.objects(types, each)]
         nodes.append([f"{types[checker.owner].word}#", 0, rows(ending)])
         under |= {(release(each.name), release(checker.owner)) for each in types.chain(checker.owner)[1:]}
-    elif checker.replaced is not None:
-        inherited, replaced = checker.replaced
-        under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
-                        for each, type in ((replaced, inherited), (own, types[checker.table.owner])))
-                  for mark in ("#", "#$")}
+    under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
+                    for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}

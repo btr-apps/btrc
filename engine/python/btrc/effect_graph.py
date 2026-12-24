@@ -12,9 +12,10 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
 
     The search goes backwards from the code that breaks a restriction, once for each restriction, so
     it finds the shortest way there from everything that reaches it. A method that another can replace
-    keeps the restrictions that all of them keep, except that one of the `shared` effects is refused
-    where the object can be another thread's, unless the method's declaration rules it out. Where it
-    can't, only a closure that was made on the way can be called, so its code counts where it is made."""
+    or implement keeps the restrictions that all of them keep, except that one of the `shared` effects
+    is refused where the object can be another thread's, unless the method's declaration rules it out.
+    Where it can't be, only a closure that was made on the way can be called, so its code counts where
+    it is made."""
     nodes: dict[tuple, dict] = {}
     rows: list[tuple] = []  # each node, with something that it calls
     pairs: list[tuple] = []
@@ -65,8 +66,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 nodes.get(own) or nodes.get(own[:3], {})).get("forbids", ()):
             return [("unguaranteed call", [])]
         return [(f"'{effect}'", []) for effect, _ in info.get("direct", ()) if matching_forbid((forbid,), effect)] + [
-            ("unguaranteed call", [name.rstrip("'")]) for name, forbids, caught, _ in info.get("vcalls", ())
-            if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name.endswith("'"))]
+            ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
+            if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]
 
     def search(forbid: str, strict: bool, made: bool) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, each with the next one on its way
