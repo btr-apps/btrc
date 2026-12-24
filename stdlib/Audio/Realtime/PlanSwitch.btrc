@@ -26,8 +26,8 @@
 //! }
 //! ```
 
-import Library.Core.Atomic;
-import Library.Core.Pools.BankSwitch;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.BankSwitch;
 
 /// What one bank holds: a plan, or nothing.
 class PlanSlot<T> {

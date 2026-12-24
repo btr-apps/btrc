@@ -3,8 +3,8 @@
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 const i64 FLAT_INT_MAP_MIN_CAPACITY = 8;
 const i64 FLAT_INT_MAP_MAX_CAPACITY = i64(1) << 58;

@@ -347,7 +347,8 @@ void main() {
     def test_vrr_qa_tables_ui_telemetry_and_live_watchdog_with_symbolication(self):
         elf_path = Path(self._tmp.name) / "watchdog_syms.elf"
         elf_path.write_bytes(_make_synthetic_elf64())
-        lines = self._run("""import Library.Core.Data.JSON;
+        lines = self._run("""import Library.Core.Memory.Runtime;
+import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Clock;
 import Library.System.Env;
@@ -592,7 +593,9 @@ void main() {
 
         # 2. Cross-target ISO C11 -pedantic-errors verification on web (+ live C11 oracle), windows, and host (Core + System + Testing ONLY!)
         cross_pkg = self._pkg(
-            """import Library.Core.Compression.Zip;
+            """import Library.Core.Concurrency.Mutex;
+import Library.Core.Memory.Runtime;
+import Library.Core.Compression.Zip;
 import Library.Core.Math.Int128;
 import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;

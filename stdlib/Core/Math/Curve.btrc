@@ -83,12 +83,12 @@ struct CurveSegment {
 ///
 /// A curve never changes, so any thread can read it while another one makes the next. `with`, `without` and `of` give a new
 /// one. An audio thread that follows a curve gets the next one through a `PlanSwitch`.
-public class Curve {
+public struct Curve {
 	/// One for each point. A Bezier curve has two instead: x along the curve, and y along it.
-	MemoryRange<CurveSegment> segments;
-	bool isBezier;
+	const MemoryRange<CurveSegment> segments;
+	const bool isBezier;
 	/// How many points are in a distance of 1 when they are spaced evenly, or 0.
-	f64 pointsPerX;
+	const f64 pointsPerX;
 
 	private Curve(MemoryRange<CurveSegment> segments, bool isBezier, f64 pointsPerX) {
 		self.segments = segments;

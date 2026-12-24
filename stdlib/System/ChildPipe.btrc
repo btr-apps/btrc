@@ -1,5 +1,6 @@
 //! ChildPipe: the input or the output of a child, for a program that talks to it while it runs.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.ByteStream;
 import Library.System.ChildPipeBackend;
 

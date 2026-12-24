@@ -109,9 +109,9 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
 	}
 
+	/// Buffers stay mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		self.requireOpen();
-		return self.objects.buffer(bufferId).bytes();
+		return null;
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {

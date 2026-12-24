@@ -246,8 +246,8 @@ def add(run, address: str, version: str = "") -> list[str]:
 
 
 def update(run, name: str = "", version: str = "") -> list[str]:
-    """Gives a dependency from a repository another version: this one, or else the newest. Without a name it's the newest
-    for each that has a version with numbers, and what wants another tag or a commit stays."""
+    """Gives a dependency from a repository another version: this one, or else the newest. Without a name it's the
+    newest for each that has a version with numbers, and what wants another tag or a commit stays."""
     text, wants = run.read(os.path.join(run.package, MANIFEST)), {}
     said = {each: said for each, said in tomllib.loads(text).get("dependencies", {}).items() if "git" in said}
     if name and name not in said:
