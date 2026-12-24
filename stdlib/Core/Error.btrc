@@ -236,11 +236,11 @@ public class InvalidArgumentError extends Error {
 }
 
 /// Thrown when text with a NUL inside is about to go to C, which would take that for its end.
-public class NulError extends InvalidArgumentError {
+public class NULError extends InvalidArgumentError {
 	/// The byte of the text that is a NUL.
 	public i64 index;
 
-	public NulError(i64 index) {
+	public NULError(i64 index) {
 		super("text has a NUL");
 		self.index = index;
 	}

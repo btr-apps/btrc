@@ -35,7 +35,7 @@ public class HTTPClient {
 	}
 
 	private static bool isSameOrigin(URL a, u16 aPort, URL b, u16 bPort) {
-		return a.scheme == b.scheme && a.host.toLowerAscii() == b.host.toLowerAscii() && aPort == bPort;
+		return a.scheme == b.scheme && a.host.toLowerASCII() == b.host.toLowerASCII() && aPort == bPort;
 	}
 
 	private static (URL, u16) validateURL(string urlText) {

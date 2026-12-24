@@ -420,18 +420,6 @@ public struct BigInt implements IHashable {
 		return r;
 	}
 
-	/// Computes `(self + other) mod m` assuming inputs are reduced or arbitrary.
-	public BigInt modAdd(BigInt other, BigInt m) {
-		BigInt sum = self + other;
-		if (sum >= m) {
-			sum -= m;
-			if (sum >= m) {
-				return sum % m;
-			}
-		}
-		return sum;
-	}
-
 	/// Computes `(self - other) mod m`.
 	public BigInt modSub(BigInt other, BigInt m) {
 		BigInt a = self >= m ? self % m : self;

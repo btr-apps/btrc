@@ -4,11 +4,11 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
+import Library.Image.{Color, ColorSpace, Image, PixelFormat};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
-import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
@@ -505,15 +505,15 @@ public class ViewTree {
 	public f64 viewportContentHeightOf(Handle<View> handle) {
 		return self.store.contentH[self.requireSlot(handle)];
 	}
-	public u32? backgroundOf(Handle<View> handle) {
+	public Color? backgroundOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.store.flags[s] & NODE_FLAG_HAS_BG) != 0 ? self.store.bgColors[s] : null;
 	}
-	public u32? foregroundOf(Handle<View> handle) {
+	public Color? foregroundOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.store.flags[s] & NODE_FLAG_HAS_FG) != 0 ? self.store.fgColors[s] : null;
 	}
-	public u32? borderColorOf(Handle<View> handle) {
+	public Color? borderColorOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.store.flags[s] & NODE_FLAG_HAS_BORDER) != 0 ? self.store.borderColors[s] : null;
 	}
@@ -521,8 +521,8 @@ public class ViewTree {
 		return self.store.dirtyMasks[self.requireSlot(handle)];
 	}
 
-	/// Returns the attached `RgbaFrame` pixel buffer for `handle`, or `null` if none.
-	public RgbaFrame? imageOf(Handle<View> handle) {
+	/// The image that `handle` shows, `RGBA8` in sRGB, or `null` if it has none.
+	public Image? imageOf(Handle<View> handle) {
 		return self.store.images[self.requireSlot(handle)];
 	}
 
@@ -558,9 +558,9 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_LAYOUT);
 	}
 
-	private void setColorProp(Handle<View> handle, MemoryRange<u32> arr, u32 rgba, u32 flagBit, u64 dirtyBit) {
+	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
-		arr[s] = rgba;
+		arr[s] = color;
 		self.store.flags[s] = self.store.flags[s] | flagBit;
 		self.markDirtySlot(s, dirtyBit);
 	}
@@ -657,14 +657,14 @@ public class ViewTree {
 		}
 	}
 
-	public void setBackground(Handle<View> handle, u32 rgba) {
-		self.setColorProp(handle, self.store.bgColors, rgba, NODE_FLAG_HAS_BG, PROP_BIT_BACKGROUND);
+	public void setBackground(Handle<View> handle, Color color) {
+		self.setColorProp(handle, self.store.bgColors, color, NODE_FLAG_HAS_BG, PROP_BIT_BACKGROUND);
 	}
-	public void setForeground(Handle<View> handle, u32 rgba) {
-		self.setColorProp(handle, self.store.fgColors, rgba, NODE_FLAG_HAS_FG, PROP_BIT_FOREGROUND);
+	public void setForeground(Handle<View> handle, Color color) {
+		self.setColorProp(handle, self.store.fgColors, color, NODE_FLAG_HAS_FG, PROP_BIT_FOREGROUND);
 	}
-	public void setBorderColor(Handle<View> handle, u32 rgba) {
-		self.setColorProp(handle, self.store.borderColors, rgba, NODE_FLAG_HAS_BORDER, PROP_BIT_BORDER_COLOR);
+	public void setBorderColor(Handle<View> handle, Color color) {
+		self.setColorProp(handle, self.store.borderColors, color, NODE_FLAG_HAS_BORDER, PROP_BIT_BORDER_COLOR);
 	}
 	public void setBorderWidth(Handle<View> handle, f64 width) {
 		self.setNonNegProp(handle, self.store.borderWidths, width, "borderWidth", PROP_BIT_BORDER_WIDTH);
@@ -721,11 +721,13 @@ public class ViewTree {
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
 	}
 
-	/// Attaches or clears an `RgbaFrame` pixel buffer on `handle` (marks `PROP_BIT_IMAGE` dirty).
-	public void setImage(Handle<View> handle, RgbaFrame? frame) {
+	/// Shows `image` in `handle`, or nothing for `null`. What isn't `RGBA8` in sRGB is converted now, so do that on a job before for a
+	/// large image.
+	public void setImage(Handle<View> handle, Image? image) {
 		i64 s = self.requireSlot(handle);
-		if (frame != null) {
-			self.store.images[s] = frame;
+		if (image != null) {
+			bool isReady = image.format == PixelFormat.RGBA8 && image.colorSpace == ColorSpace.SRGB;
+			self.store.images[s] = isReady ? image : image.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
 			self.markDirtySlot(s, PROP_BIT_IMAGE);
 		} else if (self.store.images.remove(s) != null) {
 			self.markDirtySlot(s, PROP_BIT_IMAGE);

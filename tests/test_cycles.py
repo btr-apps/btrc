@@ -1,10 +1,24 @@
-"""Tests for Bacon-Rajan cycle collection, acyclic fast-path, and `@realtime` GC exclusion."""
+"""Objects that keep each other: a debug build lists them when the program ends, with what ends each ring. And what ends by
+itself: an object without references, also one that realtime code lets go of.
+"""
 
 from __future__ import annotations
 
+import os
 import unittest
 
+from test_build import run_program
 from test_language import Case
+
+NODE = """class Node {
+    public i64 id;
+    public Node? next = null;
+    public Node? child = null;
+    @weak public Node? back = null;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { Console.print(self.id); }
+}
+"""
 
 
 class CycleCase(Case):
@@ -21,168 +35,101 @@ class CycleCase(Case):
                             f"expected {contains!r} in {result.diagnostics}")
 
 
-class CycleCollection(CycleCase):
-    def test_two_node_self_and_three_node_cycles_with_weak_clearing(self):
-        before = """
-class Node {
-    public i64 id;
-    public Node? next = null;
-    public Node(i64 id) { self.id = id; }
-    ~Node() { Console.print(self.id); }
-}
-"""
-        self.prints(
-            ["before", "1", "2", "freed2:2", "weak_cleared", "3", "freed1:1", "10", "11", "12", "freed3:3"],
-            "@weak Node? spy = null;",
-            "{",
-            "    var a = Node(1);",
-            "    var b = Node(2);",
-            "    a.next = b;",
-            "    b.next = a;",
-            "    spy = a;",
-            "}",
-            'Console.print("before");',
-            "i64 f2 = Runtime.collectCycles();",
-            'Console.print(f"freed2:{f2}");',
-            'if (spy == null) { Console.print("weak_cleared"); }',
-            "{",
-            "    var s = Node(3);",
-            "    s.next = s;",
-            "}",
-            "i64 f1 = Runtime.collectCycles();",
-            'Console.print(f"freed1:{f1}");',
-            "{",
-            "    var x = Node(10);",
-            "    var y = Node(11);",
-            "    var z = Node(12);",
-            "    x.next = y;",
-            "    y.next = z;",
-            "    z.next = x;",
-            "}",
-            "i64 f3 = Runtime.collectCycles();",
-            'Console.print(f"freed3:{f3}");',
-            before=before,
-        )
+class Report(CycleCase):
+    def test_two_nodes_one_and_three_and_the_same_with_a_weak_field(self):
+        # `main` begins in line 9, so the first ring is made in line 10.
+        self.leaves(["1 x Node.next -> Node.next -> Node", "made at Program.btrc:10; '@weak' on Node.next ends this",
+                     "2 x Node.next -> Node", "made at Program.btrc:11; '@weak' on Node.next ends this",
+                     "1 x Node.next -> Node.next -> Node.next -> Node",
+                     "made at Program.btrc:12; '@weak' on Node.next ends this"],
+                    "{ Node a = Node(1); Node b = Node(2); a.next = b; b.next = a; }",
+                    "for (i64 i = 0; i < 2; i += 1) { Node s = Node(3); s.next = s; }",
+                    "{ Node x = Node(10); Node y = Node(11); Node z = Node(12); x.next = y; y.next = z; z.next = x; }",
+                    'Console.print("end");', printed=["end"], before=NODE)
+        self.leaves([], "@weak Node? spy = null;",
+                    "{ Node a = Node(1); Node b = Node(2); a.next = b; b.back = a; spy = b; Console.print(b.back != null); }",
+                    "Console.print(spy == null);", printed=["true", "1", "2", "true"], before=NODE)
 
-    def test_live_external_reference_and_live_shared_child_survive(self):
-        before = """
-class Node {
-    public i64 id;
-    public Node? next = null;
-    public Node? child = null;
-    public Node(i64 id) { self.id = id; }
-    ~Node() { Console.print(self.id); }
-}
-"""
-        self.prints(
-            ["alive0:0", "still_alive:1", "1", "2", "freed_after:2", "shared_ok:99", "99"],
-            "var shared = Node(99);",
-            "{",
-            "    Node? keep = null;",
-            "    {",
-            "        var a = Node(1);",
-            "        var b = Node(2);",
-            "        a.next = b;",
-            "        b.next = a;",
-            "        b.child = shared;",
-            "        keep = a;",
-            "    }",
-            "    i64 c0 = Runtime.collectCycles();",
-            '    Console.print(f"alive0:{c0}");',
-            '    if (keep != null) { Console.print(f"still_alive:{keep.id}"); }',
-            "    keep = null;",
-            "    i64 c1 = Runtime.collectCycles();",
-            '    Console.print(f"freed_after:{c1}");',
-            "}",
-            'Console.print(f"shared_ok:{shared.id}");',
-            before=before,
-        )
+    def test_what_a_ring_has_beside_it_is_no_part_of_it(self):
+        self.leaves(["1 x Node.next -> Node.next -> Node", "made at Program.btrc:11; '@weak' on Node.next ends this"],
+                    "Node shared = Node(99);",
+                    "{ Node a = Node(1); Node b = Node(2); a.next = b; b.next = a; b.child = shared; a.child = Node(3); }",
+                    'Console.print(f"shared {shared.id}");', printed=["shared 99"], before=NODE)
 
-    def test_cycles_through_vector_map_tuple_optional_and_data_enum(self):
-        before = """
-enum Link {
-    Empty,
-    Hold(Node n)
-}
-
+    def test_through_what_a_field_can_have(self):
+        """Only a field that has the object itself can be @weak. Out of anything else it has to be taken."""
+        kinds = (("Node.all -> Vector<Node>", "n.all.push(n);", "taking it out of Node.all"),
+                 ("Node.byId -> Map<i64, Node>", "n.byId[1] = n;", "taking it out of Node.byId"),
+                 ("Node.two", "n.two = (n, 7);", "taking it out of Node.two"),
+                 ("Node.link", "n.link = Link.Hold(n);", "taking it out of Node.link"),
+                 ("Node.pair.node", "n.pair.node = n;", "'@weak' on Node.pair.node"),
+                 ("Node.array", "n.array = [n];", "taking it out of Node.array"))
+        self.leaves([line for at, (way, _, end) in enumerate(kinds) for line in (
+            f"1 x {way} -> Node", f"made at Program.btrc:{13 + at}; {end} ends this")],
+            *(f"{{ Node n = Node(); {code} }}" for _, code, _ in kinds), before="""enum Link { Empty, Hold(Node node) }
+struct Pair { public i64 n = 0; public Node? node = null; }
 class Node {
-    public i64 id;
-    public Vector<Node> kids = Vector<Node>();
-    public Map<i64, Node> byId = Map<i64, Node>();
-    public (Node, i64)? pair = null;
+    public Vector<Node> all = [];
+    public Map<i64, Node> byId = {};
+    public (Node, i64)? two = null;
     public Link link = Link.Empty;
-    public Node(i64 id) { self.id = id; }
-    ~Node() { Console.print(self.id); }
-}
-"""
-        self.prints(
-            ["vec_done", "1", "map_done", "2", "tup_done", "3", "enum_done", "4"],
-            "{",
-            "    var n = Node(1);",
-            "    n.kids.push(n);",
-            "}",
-            'Console.print("vec_done");',
-            "Runtime.collectCycles();",
-            "{",
-            "    var n = Node(2);",
-            "    n.byId[i64(0)] = n;",
-            "}",
-            'Console.print("map_done");',
-            "Runtime.collectCycles();",
-            "{",
-            "    var n = Node(3);",
-            "    n.pair = (n, i64(7));",
-            "}",
-            'Console.print("tup_done");',
-            "Runtime.collectCycles();",
-            "{",
-            "    var n = Node(4);",
-            "    n.link = Link.Hold(n);",
-            "}",
-            'Console.print("enum_done");',
-            "Runtime.collectCycles();",
-            before=before,
-        )
+    public Pair pair = Pair();
+    public Node[1]? array = null;
 
-    def test_cycles_through_closures_boxed_captures_and_bound_methods(self):
-        before = """
-class Agent {
-    public i64 id;
+}
+""")
+
+    def test_through_functions_shared_variables_and_bound_methods(self):
+        agent = """class Agent {
     public Function<void()>? cb = null;
-    public Agent(i64 id) { self.id = id; }
-    public void ping() { i64 x = self.id; }
+    public i64 id = 0;
+    public void ping() { self.id += 1; }
     // The compiler refuses `a.cb = ...` with a lambda that has `a`. It doesn't look into a call.
     public void keep(Function<void()> f) { self.cb = f; }
-    ~Agent() { Console.print(self.id); }
 }
 """
-        self.prints(
-            ["imm", "1", "box", "2", "bound", "3"],
-            "{",
-            "    var a = Agent(1);",
-            "    a.keep(() => { i64 x = a.id; });",
-            "}",
-            'Console.print("imm");',
-            "Runtime.collectCycles();",
-            "{",
-            "    Agent? b = Agent(2);",
-            "    var target = b;",
-            "    if (target != null) {",
-            "        target.cb = () => { b = null; };",
-            "    }",
-            "}",
-            'Console.print("box");',
-            "Runtime.collectCycles();",
-            "{",
-            "    var c = Agent(3);",
-            "    c.keep(c.ping);",
-            "}",
-            'Console.print("bound");',
-            "Runtime.collectCycles();",
-            before=before,
-        )
+        function = "Agent.cb -> the function at Program.btrc:{0} -> {1}Agent".format
+        self.leaves([line for at, between in ((9, ""), (10, "a variable that a function takes -> "), (11, "")) for line in (
+            f"1 x {function(at, between)}",
+            f"made at Program.btrc:{at}; '@weak' in the function at Program.btrc:{at} ends this")],
+            "{ Agent a = Agent(); a.keep(() => { a.id += 1; }); }",
+            "{ Agent? b = Agent(); Agent? target = b; if (target != null) { target.cb = () => { b = null; }; } }",
+            "{ Agent c = Agent(); c.keep(c.ping); }",
+            "{ Agent d = Agent(); d.keep(() => { @weak(d)?.ping(); }); }", before=agent)
 
-    def test_auto_threshold_collection_and_acyclic_fast_path(self):
+    def test_many_rings_are_one_line_for_each_kind(self):
+        """The field that points back to the older object is the one to change, however many there are."""
+        self.leaves(["2 x View.children -> Vector<View> -> View.parent -> View",
+                     "made at Program.btrc:7; '@weak' on View.parent ends this",
+                     "1 x More.me -> More", "made at Program.btrc:15; '@weak' on More.me ends this"],
+                    "tree();", "tree();", "More more = More();", "more.attach(View());", "more.me = more;", before="""class View {
+    public View? parent = null;
+    public Vector<View> children = [];
+    public void add(View child) { self.children.push(child); child.parent = self; }
+}
+void tree() {
+    View root = View();
+    for (i64 i = 0; i < 100; i += 1) { View one = View(); root.add(one); one.add(View()); }
+}
+class Secret { View? view = null; public void attach(View view) { self.view = view; } }
+class More extends Secret { public More? me = null; }
+""")
+
+    def test_a_place_after_a_statement_of_several_lines(self):
+        self.leaves(["1 x Loop.me -> Loop", "made at Program.btrc:6; '@weak' on Loop.me ends this"],
+                    'Vector<string> words = ["a",', '    "b"];', "Console.print(string.join(words, f\"{words.length}\") + words[0]);",
+                    "Loop one = Loop();", "one.me = one;", printed=["a2ba"], before="class Loop { public Loop? me = null; }\n")
+
+    def test_no_other_build_lists_anything(self):
+        workspace = self.program(("Node a = Node(1);", "a.next = a;"), NODE, "Gallery", {})
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        ran = run_program(result.executable, env={**os.environ, "BTRC_REPORT": "fail"})
+        self.assertEqual((ran.stdout, ran.stderr, ran.returncode), ("", "", 0))
+
+
+class Ends(CycleCase):
+    def test_a_class_without_references_has_nothing_to_visit(self):
         before = """
 class Point {
     public i64 x;
@@ -203,21 +150,18 @@ class Ring {
 }
 """
         workspace = self.prints(
-            ["auto_collected:true", "all_freed:600"],
+            ["3 600"],
             "var c = Counter();",
             "var p = Point(1, 2);",
             "for (i64 i = 0; i < 300; i += 1) {",
             "    var a = Ring(c);",
             "    var b = Ring(c);",
             "    a.next = b;",
-            "    b.next = a;",
             "}",
-            'Console.print(f"auto_collected:{c.count > 0}");',
-            "Runtime.collectCycles();",
-            'Console.print(f"all_freed:{c.count}");',
+            'Console.print(f"{p.x + p.y} {c.count}");',
             before=before,
         )
-        # Acyclic classes (Point, Counter) get NULL in slot 3 (`visit__`).
+        # `Point` has NULL in slot 3, where `Ring` has its function `visit__`.
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("Gallery__Program__Point__class__[] = {\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Point__finalize__ },\n"
@@ -230,7 +174,7 @@ class Ring {
                       "\t{ .data = Gallery__Program__Ring__inherits__ },\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Ring__visit__ },", c_code)
 
-    def test_realtime_exclusion_and_blocking_effect_on_collect_cycles(self):
+    def test_a_realtime_function_marks_where_it_begins_and_ends(self):
         before = """
 class Node {
     public i64 val;
@@ -246,24 +190,16 @@ class Node {
     return alias.val + 2;
 }
 """
-        workspace = self.prints(
-            ["11", "12", "0"],
-            "var n = Node(10);",
-            "Console.print(touchRt(n, true));",
-            "Console.print(touchRt(n, false));",
-            "Console.print(Runtime.collectCycles());",
-            before=before,
-        )
+        workspace = self.prints(["11", "12"], "var n = Node(10);", "Console.print(touchRt(n, true));",
+                                "Console.print(touchRt(n, false));", before=before)
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("btrc__rt_enter__();", c_code)
         self.assertIn("btrc__rt_leave__();", c_code)
-        # Runtime.collectCycles() has @blocking(compute) -> forbidden in @realtime and @ui.
-        self.reports_code("E0136", "", before="@realtime void bad() { Runtime.collectCycles(); }\n",
-                          contains="blocks:compute")
-        self.reports_code("E0136", "", before="@ui void bad() { Runtime.collectCycles(); }\n",
-                          contains="blocks:compute")
 
-    def test_private_field_subclass_tracing_realtime_deferred_free_and_resurrection(self):
+    def test_a_program_has_no_call_that_looks_for_rings(self):
+        self.reports_code("E0101", "Runtime.collectCycles();", contains="collectCycles")
+
+    def test_private_fields_of_a_parent_what_realtime_code_drops_and_an_object_that_a_destructor_saves(self):
         # A @realtime function can't drop what prints when it ends, so main prints what a Node wrote down.
         before = """
 class Log { public static i64 last = 0; }
@@ -291,8 +227,10 @@ class Holder {
     public Holder(Node? item) { self.item = item; }
 }
 
-@realtime void dropInRt(Holder h) {
+/// Gives the last node that ended while it runs.
+@realtime i64 dropInRt(Holder h) {
     h.item = null;
+    return Log.last;
 }
 
 class Vault {
@@ -304,47 +242,30 @@ class Revive {
     public i64 id;
     public Revive? next = null;
     public Vault vault;
-    public bool savePartner;
-    public Revive(i64 id, Vault vault, bool savePartner) {
-        self.id = id;
-        self.vault = vault;
-        self.savePartner = savePartner;
-    }
+    public Revive(i64 id, Vault vault) { self.id = id; self.vault = vault; }
     ~Revive() {
         Console.print(self.id);
-        Revive? nxt = self.next;
-        if (self.savePartner && nxt != null) {
-            self.vault.saved = nxt;
-            self.next = null;
-        }
+        self.vault.saved = self.next;
     }
 }
 """
         workspace = self.prints(
-            ["sub_ok", "rt_before", "77", "rt_after", "10", "20", "survived:20", "vault_cleared", "5"],
-            # Subclass inheriting private strong RC field gets visit__ (not NULL).
+            ["0", "77", "10", "survived:20", "20", "vault_cleared", "5"],
             "{",
-            "var sub = SecretSub(1);",
-            "var sn = Node(5);",
-            "sub.attach(sn);",
-            'Console.print("sub_ok");',
-            # Registered cyclic root dropped inside @realtime defers free lock-free until collectCycles().
-            "var h = Holder(null);",
-            "{ var rn = Node(77); h.item = rn; }",
-            'Console.print("rt_before");',
-            "dropInRt(h);",
-            'if (Log.last != 0) { Console.print("freed in dropInRt"); }',
-            "Runtime.collectCycles();",
+            "SecretSub sub = SecretSub(1);",
+            "{ Node sn = Node(5); sub.attach(sn); }",
+            # The node ends where the realtime function returns to code that isn't.
+            "Holder h = Holder(null);",
+            "{ Node rn = Node(77); h.item = rn; }",
+            "Console.print(dropInRt(h));",
             "Console.print(Log.last);",
-            'Console.print("rt_after");',
-            # Partner resurrection during cyclic destructor survives without UAF or double-finalization.
-            "var v = Vault();",
-            "{ var r1 = Revive(10, v, true); var r2 = Revive(20, v, false); r1.next = r2; r2.next = r1; }",
-            "Runtime.collectCycles();",
+            # The destructor of the first one saves the second, which ends once, later.
+            "Vault v = Vault();",
+            "{ Revive r1 = Revive(10, v); r1.next = Revive(20, v); }",
             "Revive? sv = v.saved;",
             'if (sv != null) { Console.print(f"survived:{sv.id}"); }',
+            "sv = null;",
             "v.saved = null;",
-            "Runtime.collectCycles();",
             'Console.print("vault_cleared");',
             "}",
             "Console.print(Log.last);",  # the end of `sub`, which has Node(5) in its private field
@@ -353,42 +274,21 @@ class Revive {
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("Gallery__Program__SecretSub__visit__", c_code)
 
-    def test_cascading_realtime_deferred_roots_and_threshold_256_self_cycle(self):
-        before = """
+    def test_a_chain_that_realtime_code_drops_ends_in_order(self):
+        self.prints(["0 901 902"], "Holder h = Holder();",
+                    "{ Node a = Node(901); a.next = Node(902); h.a = a; }",
+                    "i64 inside = clearInRt(h);",
+                    'Console.print(f"{inside} {Log.before} {Log.last}");', before="""
 class Log { public static i64 before = 0; public static i64 last = 0; }
 class Node {
     public i64 id;
     public Node? next = null;
     public Node(i64 id) { self.id = id; }
-    ~Node() { if (self.id >= 900) { Log.before = Log.last; Log.last = self.id; } }
+    ~Node() { Log.before = Log.last; Log.last = self.id; }
 }
-class Holder {
-    public Node? a = null;
-    public Holder(Node? a) { self.a = a; }
-}
-@realtime void clearInRt(Holder h) { h.a = null; }
-"""
-        self.prints(
-            ["901", "902", "cascade_ok", "999", "thresh_ok"],
-            # Cascading deferred free: a (root 0, 16U) owns b (root 1, 8U) -> no UAF.
-            "var h = Holder(null);",
-            "{ var a = Node(901); h.a = a; }",
-            "{ var b = Node(902); var r = h.a; if (r != null) { r.next = b; } }",
-            "clearInRt(h);",
-            'if (Log.last != 0) { Console.print("freed in clearInRt"); }',
-            "Runtime.collectCycles();",
-            "Console.print(Log.before);",
-            "Console.print(Log.last);",
-            'Console.print("cascade_ok");',
-            # 255 live roots + self-cycle hitting threshold 256 collects self-cycle (never leaks).
-            "Vector<Node> keep = Vector<Node>(260);",
-            "for (i64 i = 0; i < 255; i += 1) { var n = Node(i); keep.push(n); }",
-            "{ var s = Node(999); s.next = s; }",
-            "Runtime.collectCycles();",
-            "Console.print(Log.last);",
-            'Console.print("thresh_ok");',
-            before=before,
-        )
+class Holder { public Node? a = null; }
+@realtime i64 clearInRt(Holder h) { h.a = null; return Log.last; }
+""")
 
     def test_a_realtime_function_cannot_drop_an_object_that_prints_when_it_ends(self):
         self.reports_code("E0136", "dropInRt(Holder(Node(77)));", before="""

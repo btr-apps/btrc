@@ -62,12 +62,12 @@ void main() {
 	for text in ["a\\0b", "\\0", "né\\0"] {
 		try {
 			Console.print(text.toNullTerminatedBytes().length);
-		} catch (NulError error) {
+		} catch (NULError error) {
 			Console.print(error.message());
 		}
 		try {
 			Console.print(UTF8.encodeUTF16UnitsNullTerminated(text).length);
-		} catch (NulError error) {
+		} catch (NULError error) {
 			Console.print(error.message());
 		}
 	}
@@ -95,7 +95,7 @@ void main() {
 	try {
 		unlink("a\\0b");
 		Console.print("deleted");
-	} catch (NulError error) {
+	} catch (NULError error) {
 		Console.print("refused");
 	}
 	unlink("c");
@@ -121,7 +121,7 @@ void main() {
 	for (i64 round = 0; round < 1500; round += 1) {
 		try {
 			count(texts);
-		} catch (NulError error) {
+		} catch (NULError error) {
 			refused += 1;
 		}
 		if (round == 20) {
