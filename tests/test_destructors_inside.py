@@ -527,8 +527,6 @@ void main() {
 }
 """)
 
-    # Today the node keeps the older value until the cell changes again.
-    @unittest.expectedFailure
     def test_a_cell_that_changes_while_it_is_bound(self):
         self.none_wrong("UI", """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
                         UI.Tree.ViewTree""", """
@@ -680,8 +678,6 @@ void main() {
 }
 """)
 
-    # Today nodes stay where they were before the frame, and a destroyed one stays in the tree.
-    @unittest.expectedFailure
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
         self.none_wrong("UI", "UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
