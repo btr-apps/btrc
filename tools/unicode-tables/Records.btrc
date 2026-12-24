@@ -1,6 +1,6 @@
 //! Records: a file of the Unicode Character Database, as lines that each say something of a range of code points.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Crypto.SHA256;
 
 /// How many code points there are.
@@ -100,14 +100,14 @@ string? versionIn(string line) {
 		return null;
 	}
 	string version = line.slice(start, end);
-	return Ascii.isDigit(version.byteAt(0)) ? version : null;
+	return ASCII.isDigit(version.byteAt(0)) ? version : null;
 }
 
 i32 codePoint(string place, string text) {
 	i32 value = 0;
 	for (i64 i = 0; i < text.length; i += 1) {
 		u8 letter = text.byteAt(i);
-		i32 digit = Ascii.isDigit(letter) ? i32(letter) - 48 : letter >= 'A' && letter <= 'F' ? i32(letter) - 55 : -1;
+		i32 digit = ASCII.isDigit(letter) ? i32(letter) - 48 : letter >= 'A' && letter <= 'F' ? i32(letter) - 55 : -1;
 		if (digit < 0 || value >= CODE_POINTS) {
 			throw FormatError(f"{place}: '{text}' isn't a code point");
 		}

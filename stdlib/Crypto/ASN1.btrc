@@ -1,6 +1,6 @@
 //! ASN1: strict bounds-checked X.690 DER parser/encoder and RFC 7468 PEM decoder.
 
-import Library.Core.Bytes.{Ascii, Base64, ByteReader, ByteWriter};
+import Library.Core.Bytes.{ASCII, Base64, ByteReader, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.DateTime;
 import Library.Crypto.ConstantTime;
@@ -345,7 +345,7 @@ public class ASN1 {
 		i64 number = 0;
 		for (i64 i = 0; i < count; i += 1) {
 			u8 digit = reader.readU8();
-			if (!Ascii.isDigit(digit)) {
+			if (!ASCII.isDigit(digit)) {
 				throw FormatError("non-digit character in ASN.1 timestamp");
 			}
 			number = number * 10 + i64(digit - '0');
@@ -563,10 +563,10 @@ public class ASN1 {
 	private static string? pemLabel(MemoryRange<u8> pem, i64 start, i64 end, string opening) {
 		i64 from = start;
 		i64 to = end;
-		while (from < to && Ascii.isSpace(pem[from])) {
+		while (from < to && ASCII.isSpace(pem[from])) {
 			from += 1;
 		}
-		while (to > from && Ascii.isSpace(pem[to - 1])) {
+		while (to > from && ASCII.isSpace(pem[to - 1])) {
 			to -= 1;
 		}
 		i64 labelLength = to - from - opening.length - PEM_DASHES;
@@ -602,7 +602,7 @@ public class ASN1 {
 		u8 valid = 1;
 		for (i64 i = 0; i < body.length; i += 1) {
 			u8 character = body[i];
-			if (Ascii.isSpace(character)) {
+			if (ASCII.isSpace(character)) {
 				continue;
 			}
 			characters += 1;
@@ -625,14 +625,5 @@ public class ASN1 {
 			throw FormatError("invalid Base64 in a PEM block");
 		}
 		return out.slice(0, written);
-	}
-
-	/// Decodes the first PEM block matching `expectedLabel`, throwing `FormatError` if none exists.
-	public static MemoryRange<u8> decodePEMFirst(string pemText, string expectedLabel) {
-		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText, expectedLabel);
-		if (blocks.isEmpty) {
-			throw FormatError(f"no PEM block with label '{expectedLabel}' found");
-		}
-		return blocks[0].der;
 	}
 }

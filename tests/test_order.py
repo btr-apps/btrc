@@ -201,18 +201,17 @@ PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old))
      "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
 ]
 PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
-# `cut` empties the list, and so does the destructor of what `leave` made, where `work` or `calm` lets go of it.
+# `cut` empties the list, and so does the destructor of what `Held` has, where `work` or `calm` lets go of it.
 CUT = """
 class Last {
-    public static Last? one = null;
     public Vector<Leaf> v;
     public Last(Vector<Leaf> v) { self.v = v; }
     public ~Last() { try { cut(self.v); } catch (IError e) { } }
 }
-void leave(Vector<Leaf> v) { Last.one = Last(v); }
+class Held { public Last? last; public Held(Vector<Leaf> v) { self.last = Last(v); } }
 i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
-i64 work() { Last.one = null; return 0; }
-@noThrow i64 calm() { Last.one = null; return 0; }
+i64 work(Held h) { h.last = null; return 0; }
+@noThrow i64 calm(Held h) { h.last = null; return 0; }
 i64 first(i64 a, i64 b) { return a; }
 Key key(i64 n) { return Key(n); }
 """
@@ -277,17 +276,17 @@ class Order(Programs):
         self.shows(PLACES)
 
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
-        for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
-                               ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
+        for value, printed in (("v[i].n + work(h)", 33), ("v[i].n + calm(h)", 33), ("first(v[i].n, work(h))", 33),
+                               ("first(v[i].n, calm(h))", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
                                ("first(a = v[i].n, b = cut(v))", 33), ("first(b = cut(v), a = v[i].n)", "refused"),
                                ("cut(v) + v[i].n", "refused"), ("key(cut(v)) > key(v[i].n) ? 1 : 2", "refused"),
                                ("key(v[i].n) > key(cut(v)) ? 1 : 2", 1)):
             with self.subTest(value):
-                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "leave(v);",
-                            "try { Console.print(third(v)); } catch (IndexError e) { Console.print(\"refused\"); }",
+                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "Held h = Held(v);",
+                            "try { Console.print(third(v, h)); } catch (IndexError e) { Console.print(\"refused\"); }",
                             "Console.print(v.length);", before=f"""
                 {BOX}{CUT}
-                i64 third(Vector<Leaf> v) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
+                i64 third(Vector<Leaf> v, Held h) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
                 """)
 
     def test_every_c_compiler_gives_the_same_result(self):

@@ -11,7 +11,7 @@ enum PluralRule { Other, OneIs1, OneIs01, Slavic, Polish, Czech, Lithuanian, Lat
 /// CLDR cardinal plural category lookup across major world language families.
 public class Plurals {
 	private static PluralRule resolveRule(string locale) {
-		string clean = locale.trim().toLowerAscii().replace("_", "-");
+		string clean = locale.trim().toLowerASCII().replace("_", "-");
 		if (clean.length == 0) {
 			return PluralRule.OneIs1;
 		}

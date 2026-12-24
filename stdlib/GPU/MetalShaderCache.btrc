@@ -3,7 +3,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
-import Library.GPU.MetalBlit;
+import Library.GPU.MetalFoundation;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
 import Library.GPU.ShaderModule;
@@ -55,16 +55,16 @@ class MetalShaderCache {
 	}
 
 	/// Compiles `mslSource` into a cached `MTLLibrary` with IEEE-754 safe math (`fastMathEnabled = false`).
-	MtlObject compileSourceLibrary(MtlObject dev, MetalInvocationBridge bridge, string mslSource) {
+	MtlObject compileSourceLibrary(MtlObject dev, string mslSource) {
 		MtlObject? cached = self.sourceLibs[mslSource];
 		if (cached != null) {
 			return cached;
 		}
-		MtlObject opts = bridge.newObjcObject("MTLCompileOptions");
+		MtlObject opts = checkMade(MTLCompileOptions_new(), "compile options");
 		MTLCompileOptions_setFastMathEnabled(opts, false);
-		var (lib, err) = MTLDevice_newLibraryWithSource_options_error(dev, MetalInvocationBridge.makeNSString(mslSource), opts);
+		var (lib, err) = MTLDevice_newLibraryWithSource_options_error(dev, makeNSString(mslSource), opts);
 		if (lib == null) {
-			string reason = MetalInvocationBridge.describeError(err);
+			string reason = describeError(err);
 			throw InvalidArgumentError(f"Metal shader compilation failed: {reason}");
 		}
 		self.sourceLibs[mslSource] = lib;
@@ -85,13 +85,13 @@ class MetalShaderCache {
 		try {
 			string libPath = Path.join(tmpDir, "shader.metallib");
 			File.atomicWrite(libPath, binaryBytes, 0o600);
-			MtlObject? url = NSURL_fileURLWithPath(MetalInvocationBridge.makeNSString(libPath));
+			MtlObject? url = NSURL_fileURLWithPath(makeNSString(libPath));
 			if (url == null) {
 				throw StateError("NSURL.fileURLWithPath: failed for Metal binary library");
 			}
 			var (lib, err) = MTLDevice_newLibraryWithURL_error(dev, url);
 			if (lib == null) {
-				string reason = MetalInvocationBridge.describeError(err);
+				string reason = describeError(err);
 				throw InvalidArgumentError(f"Metal binary library load failed: {reason}");
 			}
 			self.binaryLibs[key] = lib;
@@ -103,33 +103,29 @@ class MetalShaderCache {
 		}
 	}
 
-	private MtlObject buildFunctionConstants(MetalInvocationBridge bridge, Vector<ShaderSpecConstant> specs) {
-		MtlObject fcv = bridge.newObjcObject("MTLFunctionConstantValues");
+	private MtlObject buildFunctionConstants(Vector<ShaderSpecConstant> specs) {
+		MtlObject fcv = checkMade(MTLFunctionConstantValues_new(), "function constants");
 		for sc in specs {
 			switch (sc.kind) {
 				case ShaderSpecKind.Bool:
 					self.scalarScratch[0] = sc.asBool ? 1 : 0;
-					RawVoidPtr pBool = bridge.stageScalarBytes(self.scalarScratch.slice(0, 1));
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pBool, MTL_DATA_TYPE_BOOL, u64(sc.id));
+					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 1), MTL_DATA_TYPE_BOOL, u64(sc.id));
 				case ShaderSpecKind.Int32:
 					Bytes.writeI32LE(self.scalarScratch, 0, sc.asI32);
-					RawVoidPtr pI32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pI32, MTL_DATA_TYPE_INT, u64(sc.id));
+					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_INT, u64(sc.id));
 				case ShaderSpecKind.Uint32:
 					Bytes.writeU32LE(self.scalarScratch, 0, sc.asU32);
-					RawVoidPtr pU32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pU32, MTL_DATA_TYPE_UINT, u64(sc.id));
+					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_UINT, u64(sc.id));
 				case ShaderSpecKind.Float32:
 					Bytes.writeF32LE(self.scalarScratch, 0, sc.asF32);
-					RawVoidPtr pF32 = bridge.stageScalarBytes(self.scalarScratch.slice(0, 4));
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, pF32, MTL_DATA_TYPE_FLOAT, u64(sc.id));
+					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_FLOAT, u64(sc.id));
 			}
 		}
 		return fcv;
 	}
 
-	private MtlObject lookupInLibrary(MtlObject lib, MetalInvocationBridge bridge, string entryPoint, Vector<ShaderSpecConstant> specs) {
-		NSString fnName = MetalInvocationBridge.makeNSString(entryPoint);
+	private MtlObject lookupInLibrary(MtlObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
+		NSString fnName = makeNSString(entryPoint);
 		if (specs.isEmpty) {
 			MtlObject? fn = MTLLibrary_newFunctionWithName(lib, fnName);
 			if (fn == null) {
@@ -137,10 +133,10 @@ class MetalShaderCache {
 			}
 			return fn;
 		}
-		MtlObject fcv = self.buildFunctionConstants(bridge, specs);
+		MtlObject fcv = self.buildFunctionConstants(specs);
 		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, fnName, fcv);
 		if (fn == null) {
-			string reason = MetalInvocationBridge.describeError(err);
+			string reason = describeError(err);
 			throw InvalidArgumentError(f"Metal specialized function '{entryPoint}' failed: {reason}");
 		}
 		return fn;
@@ -148,7 +144,7 @@ class MetalShaderCache {
 
 	/// Resolves an `MTLFunction` from a `ShaderModule` (MSL source or `.metallib` bytes) or loaded libraries,
 	/// applying pipeline `specConstants` via `MTLFunctionConstantValues` when present.
-	MtlObject resolveFunction(MtlObject dev, MetalInvocationBridge bridge, Vector<MtlObject> libraries, ShaderModule? shader, string entryPoint, GpuShaderStage expectedStage, Vector<ShaderSpecConstant> specConstants) {
+	MtlObject resolveFunction(MtlObject dev, Vector<MtlObject> libraries, ShaderModule? shader, string entryPoint, GpuShaderStage expectedStage, Vector<ShaderSpecConstant> specConstants) {
 		if (entryPoint.isEmpty) {
 			throw StateError("Metal shader entryPoint must not be empty");
 		}
@@ -163,20 +159,20 @@ class MetalShaderCache {
 			effSpecs = mergeMetalSpecConstants(shader.reflection.specConstants, specConstants);
 			string? src = shader.sourceText;
 			if (src != null) {
-				MtlObject lib = self.compileSourceLibrary(dev, bridge, src);
-				return self.lookupInLibrary(lib, bridge, entryPoint, effSpecs);
+				MtlObject lib = self.compileSourceLibrary(dev, src);
+				return self.lookupInLibrary(lib, entryPoint, effSpecs);
 			}
 			MemoryRange<u8>? bin = shader.binaryBytes;
 			if (bin != null) {
 				MtlObject lib = self.loadBinaryLibrary(dev, bin);
-				return self.lookupInLibrary(lib, bridge, entryPoint, effSpecs);
+				return self.lookupInLibrary(lib, entryPoint, effSpecs);
 			}
 		}
 		if (libraries.isEmpty) {
 			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
 		}
-		NSString fnName = MetalInvocationBridge.makeNSString(entryPoint);
-		MtlObject? fcv = !effSpecs.isEmpty ? self.buildFunctionConstants(bridge, effSpecs) : null;
+		NSString fnName = makeNSString(entryPoint);
+		MtlObject? fcv = !effSpecs.isEmpty ? self.buildFunctionConstants(effSpecs) : null;
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
 			MtlObject lib = libraries[i];
 			if (fcv == null) {

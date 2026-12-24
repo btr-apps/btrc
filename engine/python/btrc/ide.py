@@ -13,10 +13,12 @@ from pathlib import Path
 from . import bounds, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs
 from .lexer import Tokens, location
+from .lowering import located
 from .program import Program
 from .queries import Engine
 from .recovery import (
-    collect_facts, extract_doc, fmt_sig, offset_of, parse_recovering, read_utf8, tok_span, write_frame,
+    collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, read_utf8, tok_span,
+    write_frame,
 )
 from .scheduler import Job, Pool
 from .store import digest, key
@@ -137,19 +139,21 @@ class IdeWorkspace:
         if parsed is None:
             return []
         raw = list(self.query(("diagnostics", real)))
-        if parsed["diagnostics"]:
+        if parsed["diagnostics"] and self.query(("module", real)) is not None:
             source = self.prog.read(real)
             tokens = self.prog.tokens_by_path.get(real)
             starts = tokens.starts if tokens else []
-            for d in parsed["declarations"]:
-                checked = self.query(("check", real, d["label"], d["n"]))
+            # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
+            broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(parsed["declarations"], tokens)
+            for number, d in enumerate(parsed["declarations"]):
+                checked = self.query(("check", real, d["label"], d["n"])) if number not in partial else None
                 first, table = d["first"], d["tokens"]
                 for tok, code, msg in (checked or {}).get("diagnostics", ()):
                     if code and starts:
                         idx = min(first + (table[tok] if table and tok < len(table) else tok), len(starts) - 1)
                         ln, col = location(source, starts[idx])
                         item = [self.prog.display(real), ln, col, code, msg]
-                        if item not in raw:
+                        if item not in raw and ln not in broken:
                             raw.append(item)
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
 
@@ -185,23 +189,27 @@ class IdeWorkspace:
         job = self.prog.given.pop(checked, None)
         if job is None:
             return {"hovers": [], "defs": [], "locals": [], "table": None}
-        st = symbol_table.SymbolTable(self.prog.language, job)
-        checker = Checker(self.prog.language, st, self.prog.target)
-        try:
-            checked = checker.declaration(json.loads(job["tree"]))
-            rules.check(checker, checked)
-            ownership.check(checker, checked)
-            bounds.check(checker, checked)
-            facts = collect_facts(self.prog.language, checker, checked)
-        except symbol_table.CheckError:
-            facts = {"hovers": [], "defs": [], "locals": []}
+        tree, facts, tries = json.loads(job["tree"]), None, 9
+        while facts is None:
+            st = symbol_table.SymbolTable(self.prog.language, job)
+            checker = Checker(self.prog.language, st, self.prog.target)
+            try:
+                checked = checker.declaration(tree)
+                rules.check(checker, checked)
+                ownership.check(checker, checked)
+                bounds.check(checker, checked)
+                facts = collect_facts(self.prog.language, checker, checked)
+            except symbol_table.CheckError as error:  # the facts are those of what has no error
+                tries -= 1
+                if not tries or not left_out(self.prog.language, tree, located(error)[0]):
+                    facts = {"hovers": [], "defs": [], "locals": []}
         facts["table"] = st
         if ck is not None:
             self.facts_cache[ck] = facts
         return facts
 
     def enclosing_decl(self, real: str, off: int) -> tuple[dict | None, Tokens | None]:
-        parsed = self.query(("parse", real))
+        parsed = self.query(("module", real)) and self.query(("parse", real))  # no module: a file for another system
         tokens = self.prog.tokens_by_path.get(real)
         if not parsed or tokens is None:
             return None, tokens
@@ -277,6 +285,8 @@ class IdeWorkspace:
 
     def completions(self, path: str | Path, line: int, col: int) -> list[dict]:
         real = self.norm(path)
+        if self.query(("module", real)) is None:
+            return []
         source = self.prog.read(real)
         off = offset_of(source, line, col)
         prefix_s = source[source.rfind("\n", 0, off) + 1:off]
