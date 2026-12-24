@@ -16,9 +16,7 @@ from test_testing_tools import UI, WINDOW, Programs, build
 class Scrolling(Programs):
     def test_a_scroll_goes_on_to_the_nearest_container_that_can_move(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Virtual.ViewportMode;
-import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -76,11 +74,40 @@ void main() {
            "with nowhere to go: false", "in a popover: false", "outside: false",
            "plot 1 2", "on a canvas that takes it: true"])
 
+    def test_a_scroll_moves_the_content_as_far_as_the_finger_at_every_zoom(self):
+        """The camera counts in units of the content, so at zoom 2 a scroll of 10 points moves it by 5 of them."""
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
+import Library.UI.Virtual.ViewportMode;
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		Handle<View> view = session.host.createNode(ControlKind.Viewport, "view");
+		session.tree.setPreferredSize(view, 200.0, 100.0);
+		session.tree.setMaxSize(view, 200.0, 100.0);
+		session.host.appendChild(window(session, 640.0, 400.0), view);
+		session.tree.setViewportMode(view, ViewportMode.PanZoom2D);
+		session.tree.setViewportContentSize(view, 400.0, 200.0);
+		session.host.onScroll(view, (_node, x, y) => { Console.print(f"moved {x} {y}"); });
+		session.sync();
+		for zoom in [1.0, 2.0, 0.5] {
+			session.tree.setViewportCamera(view, 0.0, 0.0, zoom);
+			for y in [10.0, 1000.0] {
+				bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, 0.0, y));
+				Console.print(f"zoom {zoom}, by {y}: {taken}, at {session.tree.viewportScrollYOf(view)}");
+			}
+		}
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["moved 0 10", "zoom 1, by 10: true, at 10", "moved 0 90", "zoom 1, by 1000: true, at 100",
+           "moved 0 10", "zoom 2, by 10: true, at 5", "moved 0 290", "zoom 2, by 1000: true, at 150",
+           "zoom 0.5, by 10: false, at 0", "zoom 0.5, by 1000: false, at 0"])
+
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
-import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 import Library.UI.Widgets.LogView;
 
 /// The first and the last line that are shown whole.
