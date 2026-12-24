@@ -22,8 +22,7 @@ from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -71,7 +70,7 @@ class _SharedStoreTestCase(unittest.TestCase):
             with self.subTest(kernel=src_path.name, target=tgt):
                 res = build(pkg, self._store, jobs=2, target=tgt)
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
-                self.assertEqual(len(res.outputs), 1)
+                self.assertEqual(len(res.outputs), len(expect_fns) if tgt == "dxil" else 1)  # a file for each entry point
                 out = res.outputs[0]
                 if tgt == "metal":
                     msl = Path(out).read_text()
@@ -99,9 +98,7 @@ class _SharedStoreTestCase(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    verify_dxil_live(raw, info["bc"])
+                    self.assertEqual(set(expect_fns), set(verify_dxil_files(res.outputs)))
 
 
 class TestStdlibMedia(_SharedStoreTestCase):

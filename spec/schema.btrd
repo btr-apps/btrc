@@ -715,7 +715,8 @@ annotation layout;
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
-/// word streams, or `bitstream` for container-wrapped variable-width bitstreams.
+/// word streams, or `bitstream` for container-wrapped variable-width bitstreams, with one file for
+/// each entry point.
 @on(target) @takes(1) @words(words, bitstream)
 annotation format;
 

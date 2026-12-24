@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, encoder
+from . import effect_graph, expansion
 from .lexer import lex, location
 from .queries import Start
 from .run import BuildError, describe
@@ -160,14 +160,16 @@ class Program(Stages):
     def generate(self, label: str, text: str, *path: str) -> dict:
         """Writes a generated file in the target's output folder."""
         folder = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
-        file = f"{os.path.join(self.output, folder, *path)}.{self.target.extension}"
         try:
-            data = encoder.encode(self.target, text) if self.target.format else text.encode()
+            made = expansion.encode(self.target, text) if self.target.format else {"": text.encode()}
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
-        self.write(file, data)
-        self.generated[file] = text
-        return {"label": label, "path": file, "digest": digest(data)}
+        files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
+        for file, data in zip(files, made.values()):
+            self.write(file, data)
+            self.generated[file] = text
+        return {"label": label, "path": files[0] if files else None, "files": files,
+                "digest": digest(b"".join(made.values()))}
 
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers: `\x00L<tok>\x00` into the target's line directive, and
@@ -320,7 +322,13 @@ class Program(Stages):
             text = yield from self.assembled(module, made, own_keys)
         if text is None:
             return None
-        return self.generate(module, text, module)
+        try:
+            return self.generate(module, text, module)
+        except expansion.Unsupported as err:
+            [parsed], [entry, what] = (yield [("parse", path)]), err.args
+            return {"label": module, "path": None, "diagnostics": self.format_diags(path, parsed, [
+                (label, n, 0, "E0143", f"target '{self.target.name}' doesn't support {what}")
+                for label, n, _ in declarations if label == entry])}
 
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))
@@ -444,7 +452,8 @@ class Program(Stages):
                 extra_diags += [d for each in texts if each for d in each.get("deferred", ())]
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
                 return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-            return {"executable": None, "outputs": [f["path"] for f in texts if f and f.get("path")], "diagnostics": []}
+            return {"executable": None, "outputs": [file for f in texts if f for file in f.get("files", ())],
+                    "diagnostics": []}
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
