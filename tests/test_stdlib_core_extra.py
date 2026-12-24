@@ -50,7 +50,7 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
 class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
         lines, _ = _run_prog("""
-import Library.Core.Collections.{Array, Deque, FlatIntMap, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
+import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
 @realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m.get(k) || -1) : -1; }
 @realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
 @realtime void flatIntClearRt(FlatIntMap m) { m.clear(); }
