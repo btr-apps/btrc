@@ -679,6 +679,16 @@ class LeftOut(Interop):
         "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
         "__attribute__((nonnull)) int each(int *a);\n")
 
+    def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
+        """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
+        other = self.folder / "other"
+        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ "$@"\n')
+        other.chmod(0o755)
+        program = "void main() {\n\tConsole.print(one());\n}\n"
+        with mock.patch.dict(os.environ, BTRC_CC=str(other)):
+            said = "\n".join(self.package('symbols = ["one"]\n', ONE, program).diagnostics)
+        self.assertRegex(said, "the bindings of this program were read for (x86_64|aarch64), not for this compiler's")
+
     @staticmethod
     def leave_out(symbol: str, *names: str) -> str:
         pairs = ", ".join(f'{name} = "null"' for name in names)

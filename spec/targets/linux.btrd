@@ -48,3 +48,6 @@
 	"__unix", "__unix__", "__x86_64", "__x86_64__")
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target linux;
+
+@emit("", types = "#ifndef __x86_64__\n#error \"the bindings of this program were read for x86_64, not for this compiler's processor\"\n#endif")
+helper sameProcessor;

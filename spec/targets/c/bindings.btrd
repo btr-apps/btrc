@@ -7,10 +7,14 @@
 @include("stdint.h")
 type ForeignFn;
 
-@emit("", types = "#include <{header}>")
+// Stops a compiler for another processor than the one whose `@predefined` macros the binder read the headers with.
+@emit("")
+helper sameProcessor;
+
+@emit("{helper.sameProcessor}", types = "#include <{header}>")
 irreducible externHeader;
 
-@emit("", types = "#include \"{header}\"")
+@emit("{helper.sameProcessor}", types = "#include \"{header}\"")
 irreducible externLocalHeader;
 
 @when(T, address)
