@@ -601,8 +601,6 @@ void main() { onStage(check); }
 """)
         self.assertEqual(lines, ["true"])
 
-    # 8: the encoder's method names, one string for each command. A literal allocates nothing after fix-compiler's 743ed96.
-    @unittest.expectedFailure
     def test_a_frame_allocates_nothing_while_the_camera_and_the_entities_move(self):
         lines = _run_game_prog(SCENE + """
 import Library.Core.Runtime;
