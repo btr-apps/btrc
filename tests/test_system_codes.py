@@ -6,13 +6,66 @@ From the repository root:
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
+import real_headers
 from test_stdlib_system_net import _run_prog
+
+HERE = "darwin" if sys.platform == "darwin" else "linux"
 
 
 class TestSystemCodes(unittest.TestCase):
+    def agrees(self, system: str, header: str, numbers: dict[str, int]) -> None:
+        """Compiles a file that says which number each name in `header` has, for this machine or for another system."""
+        self.assertGreater(len(numbers), 15)
+        with self.subTest(system=system, header=header), tempfile.TemporaryDirectory(prefix="btrc-codes-") as folder:
+            source = Path(folder) / "codes.c"
+            source.write_text(f"#include <{header}>\n" + "".join(
+                f'_Static_assert({name} == {number}, "{name}");\n' for name, number in numbers.items()))
+            if system == "here":
+                done = subprocess.run([os.environ.get("BTRC_CC", "cc"), "-c", source, "-o", source.with_suffix(".o")],
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            else:
+                with real_headers.system(system, self) as headers:
+                    headers.compile([str(source)], Path(folder))
+
+    def test_an_errno_has_the_number_that_the_headers_give_it(self):
+        *rows, last = _run_prog("""import Library.System.Error;
+
+@realtime i64 wrongKinds(ErrorPlatform here) {
+	i64 wrong = 0;
+	for (i32 code = 0; code < 4096; code += 1) {
+		wrong += SystemError.kindFromErrno(code) == SystemError.kindFromPlatform(here, code) ? 0 : 1;
+	}
+	return wrong;
+}
+
+void main() {
+	for (i32 code = 0; code < 4096; code += 1) {
+		Console.print(f"posix {SystemError.symbolFromPlatform(ErrorPlatform.Posix, code)} {code}");
+		Console.print(f"linux {SystemError.symbolFromPlatform(ErrorPlatform.Linux, code)} {code}");
+		Console.print(f"darwin {SystemError.symbolFromPlatform(ErrorPlatform.Darwin, code)} {code}");
+	}
+	Console.print(f"{wrongKinds(ErrorPlatform.HERE)} wrong");
+}
+""".replace("HERE", HERE.title()))
+        self.assertEqual(last, "0 wrong")
+        numbers = {"posix": {}, "linux": {}, "darwin": {}}
+        for platform, symbol, code in map(str.split, rows):
+            if symbol != "UNKNOWN":
+                self.assertNotIn(symbol, numbers[platform])
+                numbers[platform][symbol] = int(code)
+        self.agrees("here", "errno.h", numbers[HERE])
+        self.agrees("linux", "errno.h", numbers["linux"])
+        self.agrees("android", "errno.h", numbers["linux"])
+        self.agrees("windows", "errno.h", numbers["posix"])
+
     @unittest.skipUnless(sys.platform == "darwin", "these are numbers of Apple's systems")
     def test_an_error_of_apple_has_its_name(self):
         self.assertEqual(_run_prog("""import Library.System.Error;

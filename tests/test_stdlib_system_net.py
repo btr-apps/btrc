@@ -117,7 +117,6 @@ class TestLibrarySystem(unittest.TestCase):
 import Library.System.Clock;
 import Library.System.Env;
 import Library.System.Error;
-import Library.System.ErrorTable;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.PlatformTable;
@@ -913,7 +912,7 @@ void main() {
             )
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
-                "import Library.System.{CLI, ErrorTable, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
+                "import Library.System.{CLI, Error, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"

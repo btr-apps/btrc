@@ -6,7 +6,6 @@ import Interop.Windows.Win32;
 import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
 import Library.System.Error;
-import Library.System.ErrorTable;
 import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.DirectoryBackend;

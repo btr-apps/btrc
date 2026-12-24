@@ -1,10 +1,6 @@
-//! Error names and signal numbers of a system without POSIX: there are none.
+//! The signal numbers of a system without POSIX: there are none.
 
 import Library.System.SignalTable;
-
-string generatedPosixErrnoSymbol(i32 code) {
-	return "UNKNOWN";
-}
 
 i32 generatedHostSignalNumber(Signal sig) {
 	return 0;

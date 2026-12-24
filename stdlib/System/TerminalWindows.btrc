@@ -2,7 +2,6 @@
 
 import Interop.Windows.WideString;
 import Library.System.Error;
-import Library.System.ErrorTable;
 import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
 
