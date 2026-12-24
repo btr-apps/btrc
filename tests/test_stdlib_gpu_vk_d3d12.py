@@ -26,6 +26,7 @@ VULKAN_ANDROID_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -33,10 +34,10 @@ import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = GpuDevice.nativeBackendKind();
-\tbool hasVk = GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan);
-\tbool hasCuda = GpuDevice.isBackendAvailable(GpuBackendKind.Cuda);
-\tGpuDevice dev = GpuDevice.createNative();
+\tGpuBackendKind nat = nativeBackendKind();
+\tbool hasVk = isBackendAvailable(GpuBackendKind.Vulkan);
+\tbool hasCuda = isBackendAvailable(GpuBackendKind.Cuda);
+\tGpuDevice dev = openNativeDevice();
 \tGpuBuffer? vb = null;
 \tGpuBuffer? ub = null;
 \tGpuTexture? color = null;
@@ -116,6 +117,7 @@ import Library.GPU.CudaCompiler;
 import Library.GPU.D3d12Backend;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -123,12 +125,12 @@ import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = GpuDevice.nativeBackendKind();
-\tbool ownBackend = GpuDevice.isBackendAvailable(GpuBackendKind.D3D12)
-\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Software);
-\tGpuDevice d3d = GpuDevice.createNative();
+\tGpuBackendKind nat = nativeBackendKind();
+\tbool ownBackend = isBackendAvailable(GpuBackendKind.D3D12)
+\t\t&& !isBackendAvailable(GpuBackendKind.Vulkan)
+\t\t&& !isBackendAvailable(GpuBackendKind.Cuda)
+\t\t&& isBackendAvailable(GpuBackendKind.Software);
+\tGpuDevice d3d = openNativeDevice();
 \tGpuBuffer? storageBuf = null;
 \tGpuBuffer? uniformBuf = null;
 \tGpuTexture? texArr = null;
@@ -231,18 +233,19 @@ LINUX_VK_CUDA_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.CudaBackend;
 import Library.GPU.Device;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 import Library.GPU.VulkanBackend;
 
 void main() {
-\tGpuBackendKind nat = GpuDevice.nativeBackendKind();
+\tGpuBackendKind nat = nativeBackendKind();
 \tbool ok = nat == GpuBackendKind.Vulkan
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Vulkan)
-\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.Cuda)
-\t\t&& GpuDevice.isBackendAvailable(GpuBackendKind.Software)
-\t\t&& !GpuDevice.isBackendAvailable(GpuBackendKind.D3D12);
-\tGpuDevice vk = GpuDevice.createNative();
+\t\t&& isBackendAvailable(GpuBackendKind.Vulkan)
+\t\t&& !isBackendAvailable(GpuBackendKind.Cuda)
+\t\t&& isBackendAvailable(GpuBackendKind.Software)
+\t\t&& !isBackendAvailable(GpuBackendKind.D3D12);
+\tGpuDevice vk = openNativeDevice();
 \ttry {
 \t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
 \t\tcu.close();
@@ -264,7 +267,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "NativeBackend", "VkAndroidTest"))
+                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "Library.GPU.Native", "VkAndroidTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 8, f"expected >= 8 Vulkan Android C files, got {len(c_files)}")
                 cc = str(ndk_cc) if ndk_cc is not None else (build.executable_on_path("cc") or build.executable_on_path("clang"))
@@ -288,7 +291,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("D3d12", "Vulkan", "Cuda", "NativeBackend", "WinAllGpuTest"))
+                    if any(tok in p for tok in ("D3d12", "Vulkan", "Cuda", "Library.GPU.Native", "WinAllGpuTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 16, f"expected >= 16 Windows GPU C files, got {len(c_files)}")
                 if zig is not None and inc is not None:
@@ -317,7 +320,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "RawCuda", "Cuda", "NativeBackend", "LinuxGpuTest"))
+                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "RawCuda", "Cuda", "Library.GPU.Native", "LinuxGpuTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
                 cc = build.executable_on_path("cc") or build.executable_on_path("clang")
@@ -525,10 +528,9 @@ GpuDevice openSoftware() {
 \treturn GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
 }
 
-/// Runs every scene on the GPU and on the software device and prints how they compare.
-void runLive(GpuBackendKind kind, ShaderModule mix, ShaderModule vert, ShaderModule frag, ShaderModule spin, bool frames) {
+/// Runs every scene on `gpu` and on the software device and prints how they compare.
+void runLive(GpuDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule frag, ShaderModule spin, bool frames) {
 \tGpuDevice cpu = openSoftware(); try {
-\tGpuDevice gpu = GpuDevice.createForBackend(kind); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, mix), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
 \t\ti32 render = difference(runRender(gpu, vert, frag), runRender(cpu, ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel)));
@@ -538,11 +540,12 @@ void runLive(GpuBackendKind kind, ShaderModule mix, ShaderModule vert, ShaderMod
 \t\t\trunFrames(gpu, spin);
 \t\t}
 \t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag, 4)}");
-\t} finally { gpu.close(); } } finally { cpu.close(); }
+\t} finally { cpu.close(); }
 }
 """ + FRAME_COUNT_SRC
 
-LIVE_VULKAN_SRC = """import Library.System.Env;
+LIVE_VULKAN_SRC = """import Library.GPU.NativeDevice;
+import Library.System.Env;
 import Library.System.File;
 """ + LIVE_SCENES_SRC + """
 ShaderModule kernel(string name, GpuShaderStage stage, i32 group = 1) {
@@ -550,11 +553,14 @@ ShaderModule kernel(string name, GpuShaderStage stage, i32 group = 1) {
 }
 
 void main() {
-\trunLive(GpuBackendKind.Vulkan, kernel("mixCompute", GpuShaderStage.Compute, 64), kernel("pulledVert", GpuShaderStage.Vertex), kernel("tintedFrag", GpuShaderStage.Pixel), kernel("spinCompute", GpuShaderStage.Compute, 64), true);
+\tGpuDevice gpu = createForBackend(GpuBackendKind.Vulkan); try {
+\t\trunLive(gpu, kernel("mixCompute", GpuShaderStage.Compute, 64), kernel("pulledVert", GpuShaderStage.Vertex), kernel("tintedFrag", GpuShaderStage.Pixel), kernel("spinCompute", GpuShaderStage.Compute, 64), true);
+\t} finally { gpu.close(); }
 }
 """
 
-LIVE_D3D12_SRC = """import LiveD3d12.RawHlsl;
+LIVE_D3D12_SRC = """import Library.GPU.NativeDevice;
+import LiveD3d12.RawHlsl;
 """ + LIVE_SCENES_SRC + """
 ShaderModule kernel(string name, GpuShaderStage stage, string profile, string source, i32 group = 1) {
 \tvar (status, code, errors) = D3DCompile(source.toBytes(), null, null, null, "main", profile, 0, 0);
@@ -571,21 +577,24 @@ ShaderModule kernel(string name, GpuShaderStage stage, string profile, string so
 }
 
 void main() {
-\trunLive(
-\t\tGpuBackendKind.D3D12,
-\t\tkernel("mix", GpuShaderStage.Compute, "cs_5_0", "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u1); cbuffer N : register(b2) { uint n; }; [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { if (id.x < n) { b.Store(id.x * 4, a.Load(id.x * 4) * 3 + id.x); } }", 64),
-\t\tkernel("vert", GpuShaderStage.Vertex, "vs_5_0", "ByteAddressBuffer verts : register(t0); float4 main(uint id : SV_VertexID) : SV_Position { return asfloat(verts.Load4(id * 16)); }"),
-\t\tkernel("frag", GpuShaderStage.Pixel, "ps_5_0", "cbuffer Tint : register(b0) { float4 tint; }; float4 main(float4 at : SV_Position) : SV_Target { return float4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w); }"),
-\t\tkernel("spin", GpuShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
-\t\tfalse
-\t);
+\tGpuDevice gpu = createForBackend(GpuBackendKind.D3D12); try {
+\t\trunLive(
+\t\t\tgpu,
+\t\t\tkernel("mix", GpuShaderStage.Compute, "cs_5_0", "ByteAddressBuffer a : register(t0); RWByteAddressBuffer b : register(u1); cbuffer N : register(b2) { uint n; }; [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { if (id.x < n) { b.Store(id.x * 4, a.Load(id.x * 4) * 3 + id.x); } }", 64),
+\t\t\tkernel("vert", GpuShaderStage.Vertex, "vs_5_0", "ByteAddressBuffer verts : register(t0); float4 main(uint id : SV_VertexID) : SV_Position { return asfloat(verts.Load4(id * 16)); }"),
+\t\t\tkernel("frag", GpuShaderStage.Pixel, "ps_5_0", "cbuffer Tint : register(b0) { float4 tint; }; float4 main(float4 at : SV_Position) : SV_Target { return float4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w); }"),
+\t\t\tkernel("spin", GpuShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
+\t\t\tfalse
+\t\t);
+\t} finally { gpu.close(); }
 }
 """
 
 LIVE_ADAPTER_SRC = """import Library.GPU.Device;
+import Library.GPU.NativeDevice;
 
 void main() {
-\tGpuDevice gpu = GpuDevice.createNative(); try {
+\tGpuDevice gpu = openNativeDevice(); try {
 \t\tConsole.print(f"{gpu.adapterInfo.name} runs on the CPU: {gpu.adapterInfo.isSoftware}, in its memory: {gpu.adapterInfo.unifiedMemory}");
 \t} finally { gpu.close(); }
 }
@@ -729,7 +738,7 @@ LIVE_RESULT = [
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
     def test_cuda_gpu_agrees_with_the_software_device(self):
-        """The compute scenes of the Vulkan test on CUDA, with only NVIDIA's driver installed."""
+        """The compute scenes of the Vulkan test on CUDA, linked with NVIDIA's driver and no Vulkan."""
         driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)
         if driver is None:
             self.skipTest("found no NVIDIA driver with CUDA")
@@ -738,12 +747,11 @@ class GpuLinuxLiveTests(unittest.TestCase):
             ptx = tmp / "live.ptx"
             ptx.write_text(LIVE_PTX)
             app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
-            libraries = os.pathsep.join(map(str, filter(None, (find_vulkan_loader(), driver))))
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": libraries}):
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(driver)}):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
-            env = {**os.environ, "LIVE_PTX": str(ptx), "LD_LIBRARY_PATH": libraries}
+            env = {**os.environ, "LIVE_PTX": str(ptx), "LD_LIBRARY_PATH": str(driver)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
         if "CUDA found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())

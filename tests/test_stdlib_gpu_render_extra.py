@@ -21,10 +21,8 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
-from test_stdlib_gpu_xplat import host_gpu_sdk  # noqa: E402
 
 
-@host_gpu_sdk()
 def _run_prog(code: str) -> list[str]:
     with tempfile.TemporaryDirectory(prefix="btrc-gpu-r2-") as raw:
         root = Path(raw)

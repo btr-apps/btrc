@@ -23,7 +23,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
-from test_stdlib_gpu_xplat import host_gpu_sdk  # noqa: E402
 
 
 def _build_prog(code: str):
@@ -41,7 +40,6 @@ def _build_prog(code: str):
     return td, build(pkg, root / "store", jobs=4)
 
 
-@host_gpu_sdk()
 def _run_prog(code: str) -> list[str]:
     td, res = _build_prog(code)
     try:

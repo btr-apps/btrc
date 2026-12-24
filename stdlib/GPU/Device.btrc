@@ -6,7 +6,6 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
-import Library.GPU.NativeBackend;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -689,48 +688,23 @@ public class GpuDevice {
 		return GpuDevice(backend, adapterInfo, desc, lim, q);
 	}
 
+	/// Creates the software device, which works on every system and needs no library.
 	public static GpuDevice createSoftware(string name = "btrc Software Reference GPU", GpuLimits? customLimits = null) {
 		GpuLimits lim = customLimits || GpuLimits();
 		GpuAdapterInfo info = GpuAdapterInfo(name, "btrc", GpuBackendKind.Software, true, true, lim);
 		return GpuDevice.create(SoftwareGpuBackend(), info);
 	}
 
-	/// The kind of GPU backend that belongs to this system: Metal, Vulkan, Direct3D 12 or WebGPU.
-	@inline @realtime public static GpuBackendKind nativeBackendKind() {
-		return nativeKind();
-	}
-
-	/// Whether `createForBackend` can open `kind`: the software device, and this system's own backend.
-	@inline @realtime public static bool isBackendAvailable(GpuBackendKind kind) {
-		return kind == GpuBackendKind.Software || (hasNativeBackend() && kind == nativeKind());
-	}
-
-	/// Creates the software device or a device of this system's own backend.
+	/// Creates a device from a backend that the program opened itself, such as `CudaGpuBackend.open()`.
 	///
-	/// Every other backend links a library that a program may not want, so a program that does want it
-	/// imports it: `GpuDevice.fromBackend(CudaGpuBackend.open())`.
-	public static GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
-		if (kind == GpuBackendKind.Software) {
-			return GpuDevice.createSoftware("btrc Software Reference GPU", customLimits);
-		}
-		if (kind != nativeKind()) {
-			throw StateError("GpuDevice opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.fromBackend");
-		}
-		return GpuDevice.fromBackend(openNativeBackend(), customLimits);
-	}
-
-	/// Creates a device from a backend that the program opened itself.
+	/// `openNativeDevice` in `Library.GPU.NativeDevice` does it for this system's own backend. This module
+	/// imports no backend but the software device, so that a program needs only the libraries of those it opens.
 	public static GpuDevice fromBackend(OpenedBackend opened, GpuLimits? customLimits = null) {
 		BackendLimits has = opened.limits;
 		GpuLimits lim = customLimits || GpuLimits(has.maxBufferBytes, has.maxTexture2D, has.maxArrayLayers, has.uniformAlignment, has.storageAlignment, has.rowPitchAlignment, 16, has.maxVertexBuffers, has.workgroupX, has.workgroupY, has.workgroupZ);
 		IGpuBackend impl = opened.backend;
 		GpuAdapterInfo info = GpuAdapterInfo(opened.name, opened.vendor, impl.kind, opened.isSoftware, opened.unifiedMemory, lim);
 		return GpuDevice.create(impl, info);
-	}
-
-	/// Creates a `GpuDevice` backed by this OS target's primary hardware GPU backend.
-	public static GpuDevice createNative(GpuLimits? customLimits = null) {
-		return GpuDevice.fromBackend(openNativeBackend(), customLimits);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }

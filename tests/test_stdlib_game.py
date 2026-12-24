@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-from test_stdlib_gpu_xplat import cross_target_sdkroot, host_gpu_sdk  # noqa: E402
+from test_stdlib_gpu_xplat import cross_target_sdkroot  # noqa: E402
 
 
 
@@ -46,7 +46,6 @@ def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
     return td, build(pkg, root / "store", jobs=2)
 
 
-@host_gpu_sdk()
 def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
     td, res = _build_game_prog(code, extra_deps)
     try:

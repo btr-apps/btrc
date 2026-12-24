@@ -35,7 +35,6 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
-from test_stdlib_gpu_xplat import host_gpu_sdk  # noqa: E402
 
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
@@ -52,7 +51,6 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     return td, build(pkg, root / "store", jobs=2)
 
 
-@host_gpu_sdk()
 def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
     td, res = _build_gpu_prog(code, extra_deps)
     try:

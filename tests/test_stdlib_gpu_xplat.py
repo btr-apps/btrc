@@ -177,21 +177,6 @@ def find_vulkan_loader() -> Path | None:
     return None
 
 
-@contextlib.contextmanager
-def host_gpu_sdk():
-    """Vulkan's headers and loader for a program that runs here, on a Linux whose shell doesn't have them."""
-    sdk = Path(os.environ.get("SDKROOT") or "/")
-    if not sys.platform.startswith("linux") or any((d / "vulkan" / "vulkan_core.h").is_file() for d in (sdk / "usr/include", sdk / "include", Path("/usr/include"))):
-        yield
-        return
-    loader = find_vulkan_loader()
-    if loader is None:
-        raise unittest.SkipTest("found no Vulkan loader, which every program for Linux that uses Library.GPU links")
-    with tempfile.TemporaryDirectory() as td, cross_target_sdkroot("linux", Path(td)) as inc:
-        with mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader), "LD_LIBRARY_PATH": str(loader)}):
-            yield
-
-
 def musl_headers(tmp: Path) -> Path:
     """An `SDKROOT` with musl's and Linux's own headers, which Zig carries, and nobody else's."""
     zig = find_zig_bin()
@@ -223,7 +208,6 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     return pkg
 
 
-@host_gpu_sdk()
 def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
     """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
     with tempfile.TemporaryDirectory() as td:
@@ -244,12 +228,13 @@ def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str
 
 
 WEB_DEVICE_SRC = """import Library.GPU.Device;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 
 void main() {
-\tConsole.print(f"{GpuDevice.nativeBackendKind() == GpuBackendKind.WebGPU}, {GpuDevice.isBackendAvailable(GpuBackendKind.WebGPU)}");
+\tConsole.print(f"{nativeBackendKind() == GpuBackendKind.WebGPU}, {isBackendAvailable(GpuBackendKind.WebGPU)}");
 \ttry {
-\t\tGpuDevice.createNative().close();
+\t\topenNativeDevice().close();
 \t} catch (StateError e) {
 \t\tConsole.print(e.message());
 \t}
@@ -320,13 +305,14 @@ void main() {
 METAL_LATE_FRAME_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
-\tGpuDevice dev = GpuDevice.createNative(); try {
+\tGpuDevice dev = openNativeDevice(); try {
 \tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 120)); try {
@@ -356,6 +342,7 @@ void main() {
 GPU_MEMORY_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 import Library.GPU.ReadbackRing;
 import Library.GPU.TilePyramid;
@@ -423,8 +410,8 @@ void tiles(GpuDevice dev) {
 
 void main() {
 \tGpuDevice cpu = GpuDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
-\tif (GpuDevice.isBackendAvailable(GpuDevice.nativeBackendKind())) {
-\t\tGpuDevice gpu = GpuDevice.createNative(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
+\tif (isBackendAvailable(nativeBackendKind())) {
+\t\tGpuDevice gpu = openNativeDevice(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
 \t}
 }
 """
@@ -439,12 +426,13 @@ GPU_MEMORY_LINES = [
 # Reads a buffer that the GPU has finished with while a much longer submission still runs.
 METAL_READ_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
-\tGpuDevice dev = GpuDevice.createNative(); try {
+\tGpuDevice dev = openNativeDevice(); try {
 \tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
@@ -537,6 +525,7 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -558,14 +547,14 @@ i64 onSoftware() {
 
 i64 onMetal() {
 \tstring msl = "#include <metal_stdlib>\\nusing namespace metal;\\nvertex float4 vert(uint id [[vertex_id]], device const float4 *v [[buffer(0)]]) { return v[id]; }\\nfragment float4 frag(constant float4 &t [[buffer(0)]]) { return t; }\\nkernel void mix_(device const uint *a [[buffer(0)]], device uint *b [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) { b[i] = a[i] * 3 + n; }\\n";
-\tGpuDevice dev = GpuDevice.createNative(); try {
+\tGpuDevice dev = openNativeDevice(); try {
 \t\treturn countDrawnFrames(dev, ShaderModule.fromMsl("mix_", GpuShaderStage.Compute, msl, 64), ShaderModule.fromMsl("vert", GpuShaderStage.Vertex, msl), ShaderModule.fromMsl("frag", GpuShaderStage.Pixel, msl), 3);
 \t} finally { dev.close(); }
 }
 
 void main() {
 \tConsole.print(f"software {onSoftware()}");
-\tif (GpuDevice.isBackendAvailable(GpuDevice.nativeBackendKind())) {
+\tif (isBackendAvailable(nativeBackendKind())) {
 \t\tConsole.print(f"metal {onMetal()}");
 \t}
 }
@@ -612,7 +601,6 @@ class GpuXplatTests(unittest.TestCase):
             "true",
         ])
 
-    @unittest.expectedFailure  # E0144 for vulkan/vulkan_core.h: `Library.GPU.Device` imports the system's own backend.
     def test_a_program_with_only_the_software_device_needs_no_vulkan(self):
         """It builds with musl's headers and no `vulkan` folder, and links without `libvulkan`."""
         with tempfile.TemporaryDirectory() as td:
@@ -632,13 +620,14 @@ class GpuXplatTests(unittest.TestCase):
                 self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
 
     def test_cross_target_check_only_gpu_dispatch(self):
-        """`Library.GPU` and `GpuDevice.createNative()` compile cleanly across all 7 OS targets."""
+        """`Library.GPU` and its native device compile cleanly across all 7 OS targets."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineState;\n"
             "void main() {\n"
-            "\tGpuBackendKind k = GpuDevice.nativeBackendKind();\n"
-            "\tbool sw = GpuDevice.isBackendAvailable(GpuBackendKind.Software);\n"
+            "\tGpuBackendKind k = nativeBackendKind();\n"
+            "\tbool sw = isBackendAvailable(GpuBackendKind.Software);\n"
             "\tGpuDevice d = GpuDevice.createSoftware();\n"
             "\td.close();\n"
             "\tif (sw && k != GpuBackendKind.Software) { Console.print(\"hw\"); }\n"
@@ -658,23 +647,24 @@ class GpuXplatTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_macos_live_native_dispatch_selects_metal(self):
-        """On macOS, `GpuDevice.createNative()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
+        """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
             "void main() {\n"
-            "\tGpuBackendKind nat = GpuDevice.nativeBackendKind();\n"
-            "\tbool hasMetal = GpuDevice.isBackendAvailable(GpuBackendKind.Metal);\n"
-            "\tbool hasWeb = GpuDevice.isBackendAvailable(GpuBackendKind.WebGPU);\n"
-            "\tbool hasSw = GpuDevice.isBackendAvailable(GpuBackendKind.Software);\n"
-            "\tGpuDevice hw = GpuDevice.createNative();\n"
+            "\tGpuBackendKind nat = nativeBackendKind();\n"
+            "\tbool hasMetal = isBackendAvailable(GpuBackendKind.Metal);\n"
+            "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
+            "\tbool hasSw = isBackendAvailable(GpuBackendKind.Software);\n"
+            "\tGpuDevice hw = openNativeDevice();\n"
             "\tGpuBackendKind hwKind = hw.backend.kind;\n"
             "\tbool hwIsSw = hw.adapterInfo.isSoftware;\n"
             "\thw.close();\n"
-            "\tGpuDevice sw = GpuDevice.createForBackend(GpuBackendKind.Software);\n"
+            "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
             "\tGpuBackendKind swKind = sw.backend.kind;\n"
             "\tsw.close();\n"
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
