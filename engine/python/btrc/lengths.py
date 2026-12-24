@@ -67,4 +67,8 @@ def check_index(checker, node: Core, env: Env) -> None:
         made = Core(checker.language.by_name[node.feature.otherwise], [
             index, Word(length, node.word.token, node.word.expansion)], node.word)
         made.type = made.types[made.feature.result] = index.type
-        node.values[at] = checker.commit(made)
+        try:
+            node.values[at] = checker.commit(made)
+        except CheckError as error:  # there is no prelude, and a GPU has none
+            raise CheckError(index.word, error.code, f"this index isn't proven to be in range: compare it with the "
+                                                     f"length (for a check, {error})") from None

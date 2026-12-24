@@ -1005,7 +1005,8 @@ irreducible or;
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
 irreducible conditional;
-@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
+// An array with objects isn't made in its place, where the ones that it replaces still are.
+@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})", place = "")
 irreducible assign;
 @emit("{left} = {value}", place = "{left}")
 irreducible assign;

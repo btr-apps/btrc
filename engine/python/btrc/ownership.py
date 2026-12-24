@@ -261,10 +261,11 @@ def returned(writer, core: Core) -> Local | bool:
 def place(writer, core: Core, emit) -> None:
     """Has a value that is stored be made in its place, if it has an `into` template and the place can be read twice.
     An array of equal elements would be on the stack twice before it is stored."""
-    value = writer.source(core.values[-1]) if "place" in emit.named and isinstance(core.values[-1], Core) else None
+    where = emit.named.get("place")
+    value = writer.source(core.values[-1]) if where and where.slots and isinstance(core.values[-1], Core) else None
     if value is not None and "into" in writer.target.emit(value, writer.types).named and all(
             repeatable(writer.types, each) for each in core.values[:-1] if isinstance(each, Core)):
-        writer.places[id(value)] = emit.named["place"].fill(lambda slot: writer.slot(core, slot)[0])
+        writer.places[id(value)] = where.fill(lambda slot: writer.slot(core, slot)[0])
 
 
 def stays(writer, core: Core) -> bool:

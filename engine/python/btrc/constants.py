@@ -1,7 +1,6 @@
 """Whole numbers in a type's name, as text. `T[N * 2]` has the length `@times(N;2)` until N is known, and then
 it is worked out: with an N of 4 it is 8. type_names.py reads one from what a program writes."""
 
-import math
 import re
 
 # What @bounds calls each step between two whole numbers, and what the step gives, or None.
@@ -11,7 +10,7 @@ STEPS = {"plus": lambda a, b: a + b, "minus": lambda a, b: a - b, "times": lambd
 STEP = re.compile(r"@(\w+)\((-?\d+);(-?\d+)\)")
 
 
-def worked_out(text: str, lowest: float = -math.inf, highest: float = math.inf) -> str:
+def worked_out(text: str, lowest: float = float("-inf"), highest: float = float("inf")) -> str:
     """A length, or a type with lengths, once the numbers in it are known: `@times(4;2)` is 8. A step that
     has no result, or one out of range, stays as it is."""
     while (step := STEP.search(text)) is not None:

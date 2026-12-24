@@ -1,8 +1,6 @@
 """How many bytes a value takes, and which are too many for the place it is in: a type can have so many
 bytes, and a variable on a thread's stack far fewer. The numbers are in @layout of the type of an array."""
 
-import math
-
 from .symbol_table import CheckError, Word, value_parts
 
 
@@ -27,7 +25,7 @@ def check(checker, word: Word, name: str, stored: bool) -> None:
     """Refuses a value that is too large, for any place or for the stack. What an instance of a generic function
     has was written by someone who doesn't know its types, so it isn't refused there."""
     generic = checker.language.generic.values()
-    most, local = next((each.layout[2:] for each in generic if each.layout and each.layout[2]), (math.inf, math.inf))
+    most, local = next((each.layout[2:] for each in generic if each.layout and each.layout[2]), (float("inf"),) * 2)
     size, limit = size_of(checker.types, name), most if stored else local
     if size > limit and not checker.table.own.get("types"):
         raise CheckError(word, "E0103", f"'{word.text}' takes {size} bytes, and {limit} is the most " + (
