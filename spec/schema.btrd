@@ -169,6 +169,13 @@ annotation path;
 @on(language) @takes(1)
 annotation root;
 
+/// How a program writes several symbols that start the same way as one list. The text is what they
+/// start with and then `(`. With `@list("@(")`, `@(inline, range(min = 0))` is another way to write
+/// `@inline @range(min = 0)`. Each item is the rest of a symbol from a pattern, and then what the
+/// pattern has in brackets after it.
+@on(language) @takes(1)
+annotation list;
+
 /// On a `node`: every feature of this node is a @reducible whose body is code of the named node,
 /// so lowering replaces each instance of this node with one of that node.
 @on(node) @takes(1)
