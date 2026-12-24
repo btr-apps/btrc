@@ -40,7 +40,7 @@ bool isChromeNode(UiInspectNode node) {
 	if (node.kind == ControlKind.Toolbar || node.role == "toolbar") {
 		return true;
 	}
-	string lowTag = node.tag.toLowerAscii();
+	string lowTag = node.tag.toLowerASCII();
 	return lowTag.contains("toolbar") || lowTag.contains("statusbar") || lowTag.contains("chrome");
 }
 

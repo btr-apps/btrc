@@ -1,5 +1,5 @@
 """What a container promises: its values end once, each destructor finds the container whole, and it takes no more
-memory or time than it needs. And where the cycle collector starts, because it runs destructors too.
+memory or time than it needs. And what a destructor can do to other objects.
 """
 
 import os
@@ -8,7 +8,6 @@ import unittest
 from unittest import mock
 
 from manifests import here
-from test_build import Workspace
 from test_language import Case
 
 COUNTED = """
@@ -29,51 +28,33 @@ class Containers(Case):
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
 
-    def eager(self, corpus: str = "Gallery") -> Workspace:
-        """A workspace whose cycle collector starts wherever it can, and not only after 256 possible cycles."""
-        workspace = self.workspace(corpus)
-        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
-        text = runtime.read_text()
-        for often, always, times in (("btrc__gc_threshold__ = 256;", "btrc__gc_threshold__ = 1;", 2),
-                                     ("btrc__gc_threshold__ < 65536", "btrc__gc_threshold__ < 1", 1)):
-            self.assertEqual(text.count(often), times)
-            text = text.replace(often, always)
-        runtime.write_text(text)
-        return workspace
-
     def test_a_container_is_whole_wherever_a_destructor_can_run(self):
-        workspace = self.eager("Containers")
+        workspace = self.workspace("Containers")
         result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["done"])
 
-    def test_the_collector_starts_only_where_an_object_or_a_function_value_is_made(self):
-        workspace = self.eager()
-        workspace.main("Ring ring = Ring(1);", "ring.next = ring;", "leave(2);", "Ring? other = ring.next;",
-                       "other = null;", 'Console.print("released");', "ring = Ring(3);", 'Console.print("made");',
-                       "leave(4);", "Function<bool()> get = () => ring.next == null;", "Console.print(get());",
-                       before="""
+    def test_an_object_ends_where_its_last_reference_goes(self):
+        self.prints(["2", "released", "1", "made", "4", "true", "3"], "Ring ring = Ring(1);", "leave(2);",
+                    'Console.print("released");', "ring = Ring(3);", 'Console.print("made");', "leave(4);",
+                    "Function<bool()> get = () => ring.next == null;", "Console.print(get());", before="""
         class Ring {
             public Ring? next = null;
             i64 id;
             public Ring(i64 id) { self.id = id; }
             ~Ring() { Console.print(self.id); }
         }
-        void leave(i64 id) { Ring ring = Ring(id); ring.next = ring; }
+        void leave(i64 id) { Ring ring = Ring(id); }
         """)
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
 
     def test_a_store_goes_to_the_object_that_was_there_before_the_value(self):
-        workspace = self.eager()
-        workspace.main('Swap("next", (o) => { o.a.next = Point(5); });',
-                       'Swap("run", (o) => { Point two = o.b; o.a.run = () => two.id; });',
-                       'Swap("add", (o) => { o.a.id += Point(5).id; });',
-                       'Swap("spot", (o) => { o.a.spot.x += Point(5).id; });',
+        workspace = self.workspace("Gallery")
+        workspace.main('Swap("next", (o) => { o.a.next = swapped(o); });',
+                       'Swap("run", (o) => { o.a.run = runs(o); });',
+                       'Swap("add", (o) => { o.a.id += swapped(o).id; });',
+                       'Swap("spot", (o) => { o.a.spot.x += swapped(o).id; });',
                        'Swap("property", (o) => { o.a.size += swapped(o).id; });',
                        'Swap("item", (o) => { o.a.items[0] += swapped(o).id; });',
-                       'Swap("call", (o) => { o.a.next = swapped(o); });',
                        'Swap("throws", (o) => { try { o.a.id += fails(o); } catch (Error e) { } });',
                        'Point one = Point(1);', 'Function<Point()> change = () => { one = Point(2); return Point(5); };',
                        'one.next = change();', 'Console.print(f"variable: {one.text()}");', before="""
@@ -92,23 +73,22 @@ class Containers(Case):
             ~Point() { try { if (self.id != 5) { Console.print(f"ends {self.text()}"); } } catch (IError error) { } }
         }
         class Two { public Point a = Point(1); public Point b = Point(2); }
-        class Lost {
-            Lost? me = null;
-            Function<void()> act;
-            public Lost(Function<void()> act) { self.act = act; }
-            public void lose() { self.me = self; }
-            ~Lost() { try { Function<void()> act = self.act; act(); } catch (IError error) { } }
+        /// Puts another object in the place of the first one when it ends.
+        class Last {
+            Two two;
+            public Last(Two two) { self.two = two; }
+            ~Last() { self.two.a = self.two.b; }
         }
         class Swap {
             public Swap(string name, Function<void(Two)> store) {
                 Two two = Two();
                 Console.print(name);
-                Lost(() => { two.a = two.b; }).lose();
                 store(two);
             }
         }
-        Point swapped(Two two) { two.a = two.b; return Point(5); }
-        i64 fails(Two two) { two.a = two.b; throw Error("no"); }
+        Point swapped(Two two) { Last last = Last(two); return Point(5); }
+        Function<i64()> runs(Two two) { Last last = Last(two); return () => 5; }
+        i64 fails(Two two) { Last last = Last(two); throw Error("no"); }
         """)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
@@ -116,58 +96,19 @@ class Containers(Case):
             "next", "ends 1 0 true false", "ends 2 0 false false", "run", "ends 1 0 false true", "ends 2 0 false false",
             "add", "ends 6 0 false false", "ends 2 0 false false", "spot", "ends 1 5 false false", "ends 2 0 false false",
             "property", "ends 6 0 false false", "ends 2 0 false false", "item", "ends 1 0 false false",
-            "ends 2 0 false false", "call", "ends 1 0 true false", "ends 2 0 false false", "throws", "ends 1 0 false false",
-            "ends 2 0 false false", "ends 1 0 true false", "variable: 2 0 false false", "ends 2 0 false false"])
+            "ends 2 0 false false", "throws", "ends 1 0 false false", "ends 2 0 false false", "ends 1 0 true false",
+            "variable: 2 0 false false", "ends 2 0 false false"])
 
-    def test_a_collection_that_finds_nothing_to_look_at_is_not_due_any_more(self):
-        workspace = self.workspace("Gallery")
-        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
-        look = "size_t nroots__ = btrc__gc_count__;"
-        text = runtime.read_text()
-        self.assertEqual(text.count(look), 1)
-        runtime.write_text(text.replace(look, look + '\\n\\t\\tputs(\\"looks\\");').replace(
-            '"stdlib.h")\nhelper gcImpl', '"stdio.h", "stdlib.h")\nhelper gcImpl'))
-        workspace.main("fill();", 'Console.print("made");',
-                       "for (i64 i = 0; i < 10; i += 1) { Ring ring = Ring(); ring.id = i; }", before="""
-        class Ring { public Ring? next = null; public i64 id = 0; }
-        void fill() {
-            Vector<Ring> rings = Vector<Ring>(700);
-            for (i64 i = 0; i < 700; i += 1) { rings.push(Ring()); }
-            for (i64 i = 0; i < 700; i += 1) { Ring ring = rings[i]; ring.id = i; }
-        }
-        """)
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        printed = workspace.output(result)
-        self.assertEqual(printed[printed.index("made"):], ["made", "looks", "looks"])  # the second when it ends
-
-    def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
-        self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
-                    "for (i64 i = 0; i < 4; i += 1) { Runtime.collectCycles(); }", 'Console.print("none");', before="""
-        class Ring {
-            Ring? same = null;
-            i64 left;
-            public Ring(i64 left) { self.left = left; }
-            public void close() { self.same = self; }
-            ~Ring() {
-                Console.print(self.left);
-                if (self.left > 0) { Ring(self.left - 1).close(); }
-            }
-        }
-        """)
-
-    def test_an_object_made_in_a_destructor_starts_no_collection_inside_the_one_that_runs(self):
-        workspace = self.eager()
-        workspace.main("for (i64 i = 0; i < 20; i += 1) { Ring.leave(3); }", "Runtime.collectCycles();",
-                       'Console.print(f"{Ring.ended > 20} {Ring.most}");', before="""
+    def test_an_object_made_in_a_destructor_ends_inside_it(self):
+        self.prints(["800 4"], "for (i64 i = 0; i < 20; i += 1) { Ring.leave(3); }",
+                    'Console.print(f"{Ring.ended} {Ring.most}");', before="""
         class Ring {
             public static i64 ended = 0;
             public static i64 most = 0;
             static i64 running = 0;
-            Ring? same = null;
             i64 left;
             public Ring(i64 left) { self.left = left; }
-            public static void leave(i64 left) { Ring ring = Ring(left); ring.same = ring; }
+            public static void leave(i64 left) { Ring ring = Ring(left); }
             ~Ring() {
                 Ring.running += 1;
                 Ring.most = Math.max(Ring.most, Ring.running);
@@ -177,48 +118,44 @@ class Containers(Case):
             }
         }
         """)
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["true 1"])
 
-    def test_garbage_in_containers_only_is_collected_as_it_is_made(self):
-        self.prints(["true", "0"], "i64 few = most(2000);", "Console.print(most(20000) <= few * 2);",
-                    "Runtime.collectCycles();", "Console.print(Count.made - Count.ended);", before=COUNTED + """
+    def test_objects_in_the_lists_of_others_end_as_soon_as_a_list_lets_go(self):
+        self.prints(["1", "0"], "Console.print(most(20000));", "Console.print(Count.made - Count.ended);", before=COUNTED + """
         class Node { public Vector<Node> next = []; public Map<i64, Leaf> leaves = {}; }
         i64 most(i64 rounds) {
-            Count.most = 0;
             for (i64 i = 0; i < rounds; i += 1) {
                 Node one = Node();
                 Node two = Node();
                 one.leaves[i] = Leaf();
                 one.next.push(two);
                 two.next.push(one);
+                one.next.clear();
             }
             return Count.most;
         }
         """)
 
-    def test_what_a_destructor_of_a_cycle_stores_ends_with_the_cycle(self):
-        self.prints(["10 0"], "for (i64 i = 0; i < 5; i += 1) { pair(); }", "Runtime.collectCycles();",
+    def test_what_a_destructor_stores_in_its_object_ends_with_it(self):
+        self.prints(["10 0"], "for (i64 i = 0; i < 5; i += 1) { pair(); }",
                     'Console.print(f"{Count.made} {Count.made - Count.ended}");', before=COUNTED + """
         class Node {
             public Vector<Leaf> leaves = [];
             public Node? other = null;
             ~Node() { try { self.leaves.push(Leaf()); } catch (IError error) {} }
         }
-        void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
+        void pair() { Node one = Node(); Node two = Node(); one.other = two; }
         """)
 
-    def test_what_a_destructor_adds_to_its_own_cycle_ends_with_it(self):
-        self.prints(["3 0", "41 0", "2 0"], *(
-            f"{name}(true).join(); for (i64 i = 0; i < 2; i += 1) {{ Runtime.collectCycles(); }} Count.show();"
-            for name in ("Few", "Many", "Boxed")), before=COUNTED + """
+    def test_objects_that_a_destructor_adds_to_its_own_object_end_with_it(self):
+        # The last one gives itself to an object that it keeps, so both stay.
+        self.leaves(["1 x Boxed.box -> Box.inside -> Boxed", "made at Program.btrc:41; '@weak' on Box.inside ends this"],
+                    *(f"{name}(true); Count.show();" for name in ("Few", "Many", "Boxed")), printed=["3 0", "41 0", "2 2"],
+                    before=COUNTED + """
         class Few {
             Vector<Few> all = [];
             bool first;
             Leaf leaf = Leaf();
             public Few(bool first) { self.first = first; }
-            public void join() { self.all.push(self); }
             ~Few() {
                 try { if (self.first) { for (i64 i = 0; i < 2; i += 1) { self.all.push(Few(false)); } } } catch (IError e) { }
             }
@@ -228,18 +165,15 @@ class Containers(Case):
             bool first;
             Leaf leaf = Leaf();
             public Many(bool first) { self.first = first; }
-            public void join() { self.all.push(self); }
             ~Many() {
                 try { if (self.first) { for (i64 i = 0; i < 40; i += 1) { self.all.push(Many(false)); } } } catch (IError e) { }
             }
         }
         class Box { Boxed inside; Leaf leaf = Leaf(); public Box(Boxed inside) { self.inside = inside; } }
         class Boxed {
-            Boxed? same = null;
             Box? box = null;
             Leaf leaf = Leaf();
             public Boxed(bool first) { }
-            public void join() { self.same = self; }
             ~Boxed() { try { self.box = Box(self); } catch (IError e) { } }
         }
         """)
@@ -296,11 +230,10 @@ class Containers(Case):
         i64 use(Item item) { return item.n; }
         """)
 
-    @unittest.expectedFailure  # a realtime function never makes an object a candidate for the collector: phase 2
-    def test_a_cycle_that_a_realtime_function_drops_is_found(self):
-        self.prints(["1 0"], "Player player = Player();", "player.fill();", "Runtime.collectCycles();", "player.drop();",
-                    "Runtime.collectCycles();", "Count.show();", before=COUNTED + """
-        class Voice { public Voice? me = null; Leaf leaf = Leaf(); }
+    def test_a_ring_that_a_realtime_function_lets_go_of_is_in_the_report(self):
+        self.leaves(["1 x Voice.me -> Voice", "made at Program.btrc:5; '@weak' on Voice.me ends this"],
+                    "Player player = Player();", "player.fill();", "player.drop();", before="""
+        class Voice { public Voice? me = null; }
         class Player {
             Voice? one = null;
             public void fill() { Voice voice = Voice(); voice.me = voice; self.one = voice; }
@@ -308,7 +241,6 @@ class Containers(Case):
         }
         """)
 
-    @unittest.expectedFailure  # each destructor ends the next object while it runs, so the stack grows: phase 2
     def test_a_long_chain_whose_destructors_clear_their_lists_ends(self):
         self.prints(["made", "done"], "Node? root = chain(100000);", 'Console.print("made");', "root = null;",
                     'Console.print("done");', before="""
@@ -323,7 +255,7 @@ class Containers(Case):
         }
         """)
 
-    def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
+    def test_a_destructor_finds_what_its_container_has(self):
         for container, put, take in (
                 ("Memory.SlotPool", "{ var (slot, turn) = ME.peers.acquireSlot(7); ME.peers.commit(slot, turn, OTHER); }",
                  "Node? taken = self.peers.payloadOf(0); self.peers.releaseSlot(0);"),
@@ -332,9 +264,9 @@ class Containers(Case):
                 ("Collections.HandleTable", "ME.peers.insert(OTHER);",
                  "Node? taken = self.peers.remove(self.peers.handleAt(0));")):
             name = container.partition(".")[2]
-            both = (put + " " + put.replace("ME", "two").replace("OTHER", "one")).replace("ME", "one").replace("OTHER", "two")
+            fill = put.replace("ME", "one").replace("OTHER", "two")
             with self.subTest(name):
-                self.prints(["20 true", "0"], "for (i64 i = 0; i < 10; i += 1) { pair(); }", "Runtime.collectCycles();",
+                self.prints(["10 true", "0"], "for (i64 i = 0; i < 10; i += 1) { pair(); }",
                             'Console.print(f"{Count.found} {Count.right}");', "Console.print(Count.left);", before=f"""
         import Library.Core.{container};
         class Count {{ public static i64 found = 0; public static bool right = true; public static i64 left = 0; }}
@@ -350,7 +282,7 @@ class Containers(Case):
                 }} catch (IError error) {{}}
             }}
         }}
-        void pair() {{ Node one = Node(1); Node two = Node(2); {both} }}
+        void pair() {{ Node one = Node(1); Node two = Node(2); {fill} }}
         """)
 
     def test_an_array_made_from_items_that_fail_keeps_none_of_them(self):
@@ -372,7 +304,7 @@ class Containers(Case):
                     'Console.print(f"{list[0]} {list[1]} {list[2]} {list[3]} {list[4]} {list[5]}");',
                     "Vector<i64> none = [];", "none.extend(none);", "Console.print(none.length);")
 
-    def test_a_push_does_not_make_the_collector_look_at_the_list_again(self):
+    def test_a_push_counts_no_reference_to_the_storage_of_its_list(self):
         workspace = self.prints(["2"], "Vector<Node> list = [];", "list.push(Node());", "list.push(Node());",
                                 "Console.print(list.length);", before="class Node { public Node? next = null; }")
         text = workspace.c("Library.Core.Vector", instances=True)

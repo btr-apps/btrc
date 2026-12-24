@@ -217,9 +217,9 @@ void main() {
 	Console.print(Base64.encode("foobar".toBytes()));
 	Console.print(string.fromBytes(Base64.decode("Zm9vYmFy"), 6));
 	MemoryRange<u8> urlBytes = Hex.decode("fbfffe");
-	string uEnc = Base64.encodeUrl(urlBytes);
+	string uEnc = Base64.encodeURL(urlBytes);
 	Console.print(uEnc);
-	Console.print(Hex.encode(Base64.decodeUrl(uEnc)));
+	Console.print(Hex.encode(Base64.decodeURL(uEnc)));
 	bool badB64 = false;
 	try {
 		Base64.decode("Zg==");

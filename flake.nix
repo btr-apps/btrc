@@ -54,7 +54,7 @@
 
       checks = each (pkgs: {
         tests = pkgs.runCommand "btrc-next-tests" {
-          nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
+          nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc pkgs.git ];
           buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
           SDKROOT = sdkRoot pkgs;
         } ''

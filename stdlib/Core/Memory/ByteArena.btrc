@@ -1,4 +1,4 @@
-//! Arena: bump-pointer allocator over a preallocated `MemoryRange<u8>`.
+//! ByteArena: hands out parts of one `MemoryRange<u8>`, one after the other, and takes them all back at once.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;

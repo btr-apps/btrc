@@ -60,22 +60,6 @@ public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPS
 	return algo == HashAlgorithm.SHA256 ? 64 : 128;
 }
 
-/// The object identifier of `algo` as text.
-@noThrow public string hashOID(HashAlgorithm algo) {
-	switch (algo) {
-		case HashAlgorithm.SHA256:
-			return oidSHA256();
-		case HashAlgorithm.SHA384:
-			return oidSHA384();
-		case HashAlgorithm.SHA512:
-			return oidSHA512();
-		case HashAlgorithm.BLAKE2b256:
-			return oidBlake2b256();
-		case HashAlgorithm.BLAKE2b512:
-			return oidBlake2b512();
-	}
-}
-
 /// The object identifier of `curve` as text.
 @noThrow public string namedCurveOID(NamedCurve curve) {
 	switch (curve) {

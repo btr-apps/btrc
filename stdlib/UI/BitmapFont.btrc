@@ -1,6 +1,6 @@
 //! BitmapFont: shared zero-allocation 5x7 ASCII bitmap glyph table and clipped alpha-blended text renderer.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Image.{Color, Image};
 
 /// Width in logical pixels of one 5x7 glyph bitmap.
@@ -23,7 +23,7 @@ public class BitmapFont {
 
 	/// Returns the 35-bit packed 5x7 bitmap for ASCII byte `ch`, or `0` for whitespace/unmapped glyphs.
 	@realtime public static u64 glyph5x7(u8 ch) {
-		u8 c = Ascii.toUpperByte(ch);
+		u8 c = ASCII.toUpperByte(ch);
 		switch (c) {
 			case 'A':
 				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);

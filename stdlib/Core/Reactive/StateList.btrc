@@ -7,7 +7,7 @@
 //! 	Selection selection = Selection();
 //! 	selection.set(names.keyAt(1));
 //! 	names.insert(0, "Hill");
-//! 	names.change(selection, (name) => name.toUpperAscii());
+//! 	names.change(selection, (name) => name.toUpperASCII());
 //! 	Console.print(names[2]); // => LAKE
 //! }
 //! ```

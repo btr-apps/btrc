@@ -1,6 +1,6 @@
 //! ThemeCatalog: the colors, type sizes, spacing and corner radii of a theme, and the contrast that its text has.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Image.Color;
 
 /// UI appearance theme modes.
@@ -50,7 +50,7 @@ string normalizeThemeModeKey(string raw) {
 	for (i64 i = 0; i < raw.length; i += 1) {
 		u8 b = raw.byteAt(i);
 		if (b != ' ' && b != '\t' && b != '_' && b != '-') {
-			sb.appendByte(Ascii.toLowerByte(b));
+			sb.appendByte(ASCII.toLowerByte(b));
 		}
 	}
 	return sb.toString();
