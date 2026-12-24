@@ -1,0 +1,124 @@
+//! What only Windows has: long paths, devices, attributes, access lists, and names that aren't text.
+
+import Library.System.{Directory, Error, File, Path, Process};
+import SystemChecks.Checks;
+
+/// Works in the empty folder `top`.
+public void checkWindows(Checks check, string top) {
+	checkLongPaths(check, top);
+	checkDevices(check, top);
+	checkAttributes(check, top);
+	checkNames(check, top);
+	checkAccess(check, top);
+}
+
+string output(string program, Vector<string> args) {
+	return Process.run(program, args).stdout;
+}
+
+void checkLongPaths(Checks check, string top) {
+	string deep = top;
+	while (deep.length < 300) {
+		deep = Path.join(deep, "a folder with a long name");
+	}
+	string file = f"{deep}/file";
+	check.works("files with long paths", () => {
+		Directory.createAll(deep);
+		File.writeText(file, "one");
+		File.atomicWriteText(file, "two");
+		File.copy(file, f"{deep}/copy");
+		File.rename(f"{deep}/copy", f"{deep}/moved");
+	});
+	check.that(File.readText(f"{deep}/moved") == "two" && File.info(file).size == 3 && Directory.list(deep).length == 2, "the files with long paths");
+	string edge = Path.join(top, "x".repeat(242 - top.length - 1));
+	check.works("a temporary name that is longer than the path", () => { File.atomicWriteText(edge, "x"); });
+	string before = Directory.current();
+	Directory.setCurrent(top);
+	try {
+		string relative = deep.slice(top.length + 1, deep.length);
+		check.that(File.readText(f"{relative}/file") == "two", "a relative path that is long only with the current folder");
+	} finally {
+		Directory.setCurrent(before);
+	}
+}
+
+void checkDevices(Checks check, string top) {
+	string file = Path.join(top, "for a device");
+	File.writeText(file, "hello");
+	check.that(File.copy(file, "NUL") == 5, "copy to NUL");
+	check.works("write to NUL", () => { File.writeText("NUL", "x"); });
+	check.that(!File.info("NUL").isFile && !File.info("NUL").isDirectory, "NUL is a device");
+	check.kind(SystemErrorKind.InvalidPath, "replace NUL", () => { File.atomicWriteText("NUL", "x"); });
+	check.kind(SystemErrorKind.IsDirectory, "copy of a folder", () => { File.copy(top, Path.join(top, "copied")); });
+}
+
+void checkAttributes(Checks check, string top) {
+	string file = Path.join(top, "hidden");
+	File.writeText(file, "old");
+	Process.run("attrib", ["+h", "+s", file]);
+	check.works("write to a hidden system file", () => { File.writeText(file, "new"); });
+	File.atomicWriteText(file, "newer");
+	string shown = output("attrib", [file]);
+	string flags = shown.slice(0, shown.indexOf(":") - 1);
+	check.that(File.readText(file) == "newer" && flags.contains("H") && flags.contains("S"), f"a replaced file stays hidden: {shown}");
+	string kept = Path.join(top, "read only");
+	File.writeText(kept, "x");
+	File.setPermissions(kept, 0o444);
+	check.works("remove a read-only file", () => { File.remove(kept); });
+	check.that(!File.exists(kept), "the read-only file is gone");
+}
+
+void checkNames(Checks check, string top) {
+	string folder = Path.join(top, "names");
+	Directory.createAll(f"{folder}/sub");
+	File.writeText(f"{folder}/sub/deep.txt", "deep");
+	try {
+		File.symlink("sub/deep.txt", f"{folder}/link");
+		check.that(File.readText(f"{folder}/link") == "deep", "a link with / in its target");
+		File.remove(f"{folder}/link");
+	} catch (SystemError e) {
+		Console.print(f"NOT TESTED: links: {e.message()}");
+	}
+	Directory.removeAll(f"{folder}/sub");
+	// Half of a surrogate pair, which Windows allows in a name though it's no text.
+	MemoryRange<u8> half = MemoryRange.allocate<u8>(3);
+	half[0] = 0xED;
+	half[1] = 0xA0;
+	half[2] = 0x80;
+	string odd = f"half {string.fromBytes(half, 3)}.txt";
+	File.writeText(Path.join(folder, odd), "half");
+	Vector<DirEntry> found = Directory.list(folder);
+	check.that(found.length == 1 && found[0].name == odd && File.readText(found[0].path) == "half", "a name with half a surrogate pair");
+	check.works("remove it", () => { File.remove(found[0].path); });
+	check.that(Directory.list(folder).isEmpty, "it's gone");
+}
+
+/// The access list of a file, as `icacls` shows it, without the path in front.
+string accessOf(string path) {
+	return output("icacls", [path]).replace(path, "").trim();
+}
+
+void checkAccess(Checks check, string top) {
+	string folder = Path.join(top, "access");
+	Directory.create(folder);
+	// Everybody may read what is made in this folder, unless a file or folder says otherwise.
+	Process.run("icacls", [folder, "/grant", "*S-1-1-0:(OI)(CI)R"]);
+	string open = Path.join(folder, "open");
+	File.writeText(open, "x");
+	string everyone = accessOf(open);
+	string closed = Path.join(folder, "closed");
+	File.atomicWriteText(closed, "x", 0o600);
+	if (everyone.isEmpty) {
+		Console.print("NOT TESTED: access lists: icacls shows none here");
+		return;
+	}
+	check.that(accessOf(closed).split("\n").length < everyone.split("\n").length, f"a 0600 file is its owner's: {accessOf(closed)}");
+	Directory.create(Path.join(folder, "private"), 0o700);
+	string inner = Path.join(folder, "private/inner");
+	File.writeText(inner, "x");
+	check.that(accessOf(inner).split("\n").length < everyone.split("\n").length, f"a file in a 0700 folder is its owner's: {accessOf(inner)}");
+	Process.run("icacls", [open, "/grant", "*S-1-5-32-545:(W)"]);
+	string before = accessOf(open);
+	File.atomicWriteText(open, "new");
+	check.that(before != everyone && accessOf(open) == before, f"a replaced file keeps its access list: {before} / {accessOf(open)}");
+}

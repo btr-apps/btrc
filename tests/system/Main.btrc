@@ -1,0 +1,32 @@
+//! Checks `Library.System` on the machine where it runs, with the same calls on every system: `tests/test_system_checks.py`
+//! builds it for this machine and for others.
+
+import Library.System.{Directory, Path, Process};
+import SystemChecks.{Checks, Child, FileChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
+
+i32 main() {
+	Vector<string> args = Runtime.args();
+	string own = Process.executablePath();
+	if (args.length > 1) {
+		return child(args[1], args.slice(2, args.length), own);
+	}
+	Checks check = Checks();
+	string top = Directory.makeTempDir("btrc_checks_");
+	Function<string(string)> room = (string name) => {
+		string path = Path.join(top, name);
+		Directory.create(path);
+		return path;
+	};
+	try {
+		checkFiles(check, room("files"));
+		checkReplacing(check, own, room("replacing"));
+		checkProcesses(check, own, room("processes"));
+		if (hostPathStyle() == PathStyle.Windows) {
+			checkWindows(check, room("windows"));
+		}
+	} finally {
+		Directory.removeAll(top);
+	}
+	Console.print(f"{check.passed} passed, {check.failed} failed");
+	return check.failed == 0 ? 0 : 1;
+}

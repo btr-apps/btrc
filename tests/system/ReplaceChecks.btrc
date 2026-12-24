@@ -1,0 +1,36 @@
+//! Other programs that read a file while it is replaced.
+
+import Library.System.{File, Path, Process};
+import SystemChecks.Checks;
+
+const i32 READERS = 3;
+const i32 ROUNDS = 200;
+
+/// Works in the empty folder `top`. `own` is the path of this program, which is also the readers.
+public void checkReplacing(Checks check, string own, string top) {
+	string path = Path.join(top, "read by others");
+	File.writeText(path, "1".repeat(100000));
+	i32 bad = replaceWhileRead(own, path, Path.join(top, "stop"), READERS);
+	check.that(bad == 0, f"{bad} of {READERS} readers found something else than one whole content");
+}
+
+/// Starts `readers` readers, then replaces the file at `path` many times. Returns how many readers saw something wrong.
+i32 replaceWhileRead(string own, string path, string stop, i32 readers) {
+	if (readers == 0) {
+		try {
+			for (i32 i = 0; i < ROUNDS; i += 1) {
+				File.atomicWriteText(path, (i % 2 == 0 ? "2" : "1").repeat(100000));
+			}
+		} finally {
+			File.writeText(stop, "");
+		}
+		return 0;
+	}
+	ChildProcess reader = Process.spawn(own, ["readUntil", path, stop]);
+	try {
+		i32 bad = replaceWhileRead(own, path, stop, readers - 1);
+		return bad + (reader.wait() == 0 ? 0 : 1);
+	} finally {
+		reader.close();
+	}
+}
