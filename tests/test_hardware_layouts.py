@@ -33,8 +33,6 @@ def _run_prog(code: str) -> list[str]:
 
 
 class GamepadLayoutTests(unittest.TestCase):
-    # Today both PlayStation buttons come out swapped: the table has the codes of the xpad driver only.
-    @unittest.expectedFailure
     def test_linux_playstation_and_switch_pads_send_face_buttons_by_position(self):
         lines = _run_prog("""import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
@@ -57,8 +55,6 @@ void main() {
 """)
         self.assertEqual(lines, ["top left", "top left", "left top"])
 
-    # Today a hat axis maps to nothing, so the d-pad of most pads is dead.
-    @unittest.expectedFailure
     def test_linux_hat_axis_is_the_d_pad(self):
         lines = _run_prog("""import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
@@ -78,8 +74,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 3)
 
-    # Today nothing carries the range of an axis: the raw 128 of a resting DualSense stick clamps to 1.0.
-    @unittest.expectedFailure
     def test_linux_events_read_with_the_ranges_of_the_device(self):
         lines = _run_prog("""import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadEvdev;
@@ -88,9 +82,13 @@ import Library.Hardware.GamepadTables;
 const u16 EV_KEY = 1;
 const u16 EV_ABS = 3;
 
+i64 percent(f32 value) {
+	return i64(Math.round(f64(value) * 100.0));
+}
+
 void show(EvdevGamepad pad) {
 	GamepadState s = pad.state;
-	Console.print(f"{s.buttons} {s.leftX:.2f} {s.leftY:.2f} {s.rightX:.2f} {s.rightY:.2f} {s.leftTrigger:.2f} {s.rightTrigger:.2f}");
+	Console.print(f"{s.buttons} | {percent(s.leftX)} {percent(s.leftY)} | {percent(s.rightX)} {percent(s.rightY)} | {percent(s.leftTrigger)} {percent(s.rightTrigger)}");
 }
 
 void main() {
@@ -124,11 +122,72 @@ void main() {
 """)
         # Bits: B is 2, X is 4, d-pad right is 16384.
         self.assertEqual(lines, [
-            "0 0.00 0.00 0.00 0.00 0.00 0.00",
-            "16388 0.00 1.00 0.00 -1.00 0.00 1.00",
-            "0 0.00 0.00 -1.00 0.00 1.00 0.00",
-            "2 0.00 0.00 1.00 0.00 1.00 0.00",
+            "0 | 0 0 | 0 0 | 0 0",
+            "16388 | 0 100 | 0 -100 | 0 100",
+            "0 | 0 0 | -100 0 | 100 0",
+            "2 | 0 0 | 100 0 | 100 0",
         ])
+
+    def test_linux_events_after_a_drop_wait_for_a_resync(self):
+        lines = _run_prog("""import Library.Hardware.Gamepad;
+import Library.Hardware.GamepadEvdev;
+import Library.Hardware.GamepadTables;
+
+void main() {
+	// An xpad device without a hat sends its d-pad as BTN_TRIGGER_HAPPY1 to 4.
+	EvdevGamepad pad = EvdevGamepad(0x045E, 0x028E, "xpad", [EvdevAxis(0, -32768, 32767, 128, 0)]);
+	pad.feed(1, 0x2C2, 1);
+	Console.print(pad.state.isPressed(GamepadButton.DpadUp) && !pad.needsResync);
+	pad.feed(0, 3, 0);
+	pad.feed(1, 0x2C2, 0);
+	Console.print(pad.state.isPressed(GamepadButton.DpadUp) && pad.needsResync);
+	pad.feed(0, 0, 0);
+	pad.beginResync();
+	pad.feed(1, 0x2C2, 0);
+	Console.print(pad.state.buttons == 0 && !pad.needsResync);
+}
+""")
+        self.assertEqual(lines, ["true"] * 3)
+
+
+class HardwareProviderTests(unittest.TestCase):
+    def test_top_level_usage_says_what_a_hid_device_is(self):
+        lines = _run_prog("""import Library.Core.Bytes.Bytes;
+import Library.Hardware.Hid;
+
+void show(string descriptor) {
+	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Bytes.hexDecode(descriptor));
+	Console.print(f"{page} {usage}");
+}
+
+void main() {
+	// A mouse, a usage of four bytes that carries its own page, and a descriptor without a collection.
+	show("05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0");
+	show("0B010000FFA101C0");
+	show("05010902");
+}
+""")
+        self.assertEqual(lines, ["1 2", "65280 1", "0 0"])
+
+    def test_a_system_without_devices_throws_instead_of_listing_none(self):
+        lines = _run_prog("""import Library.Hardware.Backends.HardwareHost;
+import Library.Hardware.Backends.HardwareTypes;
+
+void main() {
+	HardwareHost host = HardwareHost.withProviders(UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUsbProvider(HardwareBackendKind.AppleMobile, "no USB here"));
+	try {
+		Console.print(host.enumerateHidDevices().length);
+	} catch (HardwareUnsupportedError e) {
+		Console.print(e.message());
+	}
+	try {
+		Console.print(host.enumerateUsbDevices().length);
+	} catch (HardwareUnsupportedError e) {
+		Console.print(e.message());
+	}
+}
+""")
+        self.assertEqual(lines, ["no HID here", "no USB here"])
 
 
 if __name__ == "__main__":
