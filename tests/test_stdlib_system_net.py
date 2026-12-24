@@ -387,10 +387,9 @@ void main() {
 """, extra_env={"BTRC_PARENT_ENV_INHERIT": "from_parent_99"})
         self.assertEqual(lines, ["true"] * 16)
 
-    def test_sync_work_scheduler_and_process_metrics(self):
+    def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.System.ProcessMetrics;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
 void main() {
 	// 1. Mutex, CondVar wakeOne/wakeAll, and a lock, a wait and a wake-up on two threads
@@ -432,18 +431,17 @@ void main() {
 	c2.join();
 	Console.print(got.get() == 3000 && sum.get() == 2251500 && q.isClosed);
 
-	// 4. WorkScheduler close(), isClosed, and atomic failedJobCount tracking
-	WorkScheduler sched = WorkScheduler(2, 4);
-	try {
-		bool wasOpen = !sched.isClosed;
-		Atomic<i64> okRan = Atomic<i64>(0);
-		sched.submit(WorkPriority.Critical, () => { okRan.add(1); }, 0);
-		sched.submit(WorkPriority.Visible, () => { throw StateError("intentional worker failure"); }, 0);
-		while (sched.completedCount < 2) {}
-		Console.print(wasOpen && okRan.get() == 1 && sched.failedJobCount == 1);
-	} finally {
-		sched.close();
-	}
+	// 4. A job that ends with an error is counted, and a closed queue takes no more
+	JobGroup group = JobGroup(2, 4);
+	Atomic<i64> okRan = Atomic<i64>(0);
+	JobQueue<bool> jobs = JobQueue<bool>(group, 4, (bool fails, RunningJob job) => {
+		if (fails) { throw StateError("intentional worker failure"); }
+		okRan.add(1);
+	});
+	bool wasOpen = jobs.add(false, JobPriority.Critical) && jobs.add(true);
+	while (group.doneCount < 2) {}
+	jobs.close();
+	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && !jobs.add(false));
 
 	// 5. ProcessMetrics live sampling, diff, normalizeRssBytes, JSON serialization
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);

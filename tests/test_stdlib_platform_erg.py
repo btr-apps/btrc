@@ -563,8 +563,8 @@ void main() {{
                         r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
                         self.assertEqual(r.diagnostics, [], r.diagnostics)
 
-    def test_work_scheduler_arc_drop_blocking_queue_dual_path_and_power_state(self):
-        """Regression: unclosed WorkScheduler drop runs ~WorkScheduler() cleanly with 0 ARC cycles,
+    def test_job_queue_drop_blocking_queue_dual_path_and_power_state(self):
+        """Regression: a JobQueue in a field ends with its owner and leaves 0 ARC cycles,
         BlockingQueue Mutex+CondVar works under backpressure, dual-separator Path handles Windows/UNC,
         and live macOS PowerState.current() returns valid structured telemetry."""
         lines = self._run(
@@ -573,28 +573,27 @@ void main() {{
 import Library.System.Power;
 import Library.System.PowerTypes;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
-class SchedulerHolder {
-	public WorkScheduler sched;
+class JobHolder {
+	public JobGroup group = JobGroup(2, 4);
+	public JobQueue<i64> jobs;
 
-	public SchedulerHolder(i64 workers) {
-		self.sched = WorkScheduler(workers, 4);
+	public JobHolder(Atomic<i64> ran, BlockingQueue<i64> done) {
+		self.jobs = JobQueue<i64>(self.group, 8, (i64 v, RunningJob job) => {
+			ran.add(1, MemoryOrder.SequentiallyConsistent);
+			done.push(v);
+		});
 	}
 }
 
 void main() {
-	// 1. Unclosed WorkScheduler stored in a field must drop deterministically via ~WorkScheduler() with 0 ARC cycles.
+	// 1. A JobQueue in a field that nobody closes ends with its owner, with 0 ARC cycles.
 	Atomic<i64> ran = Atomic<i64>(0);
 	BlockingQueue<i64> done = BlockingQueue<i64>(4);
-	SchedulerHolder? holder = SchedulerHolder(2);
+	JobHolder? holder = JobHolder(ran, done);
 	if (holder != null) {
 		for (i64 i = 0; i < 4; i += 1) {
-			i64 v = i;
-			holder.sched.submit(WorkPriority.Visible, () => {
-				ran.add(1, MemoryOrder.SequentiallyConsistent);
-				done.push(v);
-			});
+			holder.jobs.add(i);
 		}
 		for (i64 i = 0; i < 4; i += 1) {
 			done.pop();
