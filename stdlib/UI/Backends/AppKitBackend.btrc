@@ -15,7 +15,6 @@ import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
-import Library.UI.RawCoreAnimation;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -70,7 +69,7 @@ public class AppKitWindow {
 		ensureAppKitApplication();
 		ensureFlippedViewClass();
 		bool bg = Env.getBool("BTRC_GUI_BACKGROUND", false);
-		NSView? rootView = allocObjcView("BtrcUiFlippedView");
+		NSView? rootView = makeFlippedView("BtrcUiFlippedView");
 		if (rootView == null) {
 			throw PlatformError("BtrcUiFlippedView.init", -1);
 		}
@@ -382,7 +381,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	public string? nativeControlClassOf(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
-		return v != null ? objcClassNameOf(v) : null;
+		return v != null ? appKitText(NSView_className(v)) : null;
 	}
 
 	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
@@ -551,11 +550,8 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	public bool triggerNativeAction(Handle<View> handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
-		NSView? targetObj = self.actionTargets.targetObjectOf(handle);
-		if (v == null || targetObj == null) {
-			return false;
-		}
-		return NSControl_sendAction_to(v, self.actionTargets.actionSelector, targetObj);
+		ActionTarget? called = self.actionTargets.targets[handle];
+		return v != null && called != null && NSControl_sendAction_to(v, self.actionTargets.selector, called.target);
 	}
 
 	void handleNativeAction(Handle<View> handle) {
@@ -618,17 +614,11 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				self.scrollClips[handle] = clip;
 			}
 			if (isInteractiveAppKitControl(kind)) {
-				Handle<View> hCopy = handle;
-				UiActionTarget target = UiActionTarget((u64 _sender) => {
+				self.actionTargets.attach(handle, created, UiActionTarget((u64 _sender) => {
 					try {
-						@weak(self)?.handleNativeAction(hCopy);
+						@weak(self)?.handleNativeAction(handle);
 					} catch (IError ignored) {}
-				});
-				NSView? targetObj = self.actionTargets.attach(handle, target);
-				if (targetObj != null) {
-					NSControl_setTarget(created, targetObj);
-					NSControl_setAction(created, self.actionTargets.actionSelector);
-				}
+				}));
 			}
 		}
 	}

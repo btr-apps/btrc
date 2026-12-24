@@ -339,7 +339,7 @@ public class LayoutAudit {
 
 			// 3. A label that ends in an ellipsis and still doesn't fit was cut. One that fits, such as "Open...", is as meant.
 			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
-			var (shownWidth, _) = textCache.measure(shown, node.fontSize);
+			f64 shownWidth = textCache.measure(shown, node.fontSize).width;
 			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
 				violations.push(LayoutAudit.wrong(node, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\""));
 			}
@@ -350,9 +350,9 @@ public class LayoutAudit {
 			if (!r.isEmpty && keepsText) {
 				string displayed = node.shownText;
 				if (!displayed.isEmpty) {
-					var (tw, th) = textCache.measure(displayed, node.fontSize);
-					if (tw > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
-						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
+					Size needed = textCache.measure(displayed, node.fontSize);
+					if (needed.width > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || needed.height > r.height + LAYOUT_CLIP_EPS) {
+						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({needed.width}x{needed.height}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
 					}
 				}
 			}
