@@ -78,7 +78,7 @@ void storeLayout<T : record>(Address<u8> address, T value);
 
 /// A compile-time static constant on a class or struct: `public static const f64 ZERO = 0.0;`.
 @irreducible("static const type name = value;")
-Member staticConstant<T : value>(Type<T> type, @declares @immutable Variable<T> name, T value);
+Member staticConstant<T>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
 /// A mutable static field on a class or struct: `public static i64 count = 0;`.
 @irreducible("static type name = value;")

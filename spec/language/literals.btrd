@@ -2,7 +2,7 @@
 //! the prelude, so the compiler's Python knows none of these types.
 
 /// Text: a sequence of UTF-8 bytes, supplied by the prelude.
-@prelude(Library.Core.String.string)
+@prelude(Library.Core.String.string) @is(staticInit)
 type string;
 
 /// Writes one text into the memory of the string that it becomes, supplied by the prelude.

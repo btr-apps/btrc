@@ -49,6 +49,7 @@ irreducible uninitializedField;
 	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__",
 	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
 	visit = "{name}__visit__", into = "{name}__into__", empty = "({name}){{ 0 }}",
+	constInit = "({name}){{ {{ {{ {args:, |0} }} }} }}", braceInit = "{{ {{ {{ {args:, |0} }} }} }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} temporary__{n} = {{ 0 }};",
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
@@ -106,9 +107,24 @@ irreducible littleEndianLayout;
 @emit("{declaration}")
 irreducible bigEndianLayout;
 
+@when(T, class)
+@emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
+irreducible constant;
+// One with references is defined once in the program, in the module's own file.
+@when(T, referenceCounted)
+@emit("const {type} {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern const {type} {name};")
+irreducible constant;
 @when(T, struct)
 @emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
 irreducible constant;
+
+@when(T, class)
+@emit("", staticDecls = "#define {enclosing}__{name}__init {value.init}\n#define {enclosing}__{name} ({value})")
+irreducible staticConstant;
+@when(T, referenceCounted)
+@emit("", statics = "const {type} {enclosing}__{name} = {enclosing}__{name}__init;",
+	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern const {type} {enclosing}__{name};")
+irreducible staticConstant;
 
 @when(T, struct, vector, matrix)
 @emit("", staticDecls = "#define {enclosing}__{name}__init {value.init}\n#define {enclosing}__{name} ({value})")
@@ -127,14 +143,14 @@ irreducible staticField;
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
 
-@when(T, struct, vector, matrix, array) @emit("{name}", init = "{name}__init")
+@when(T, struct, vector, matrix, array, class) @emit("{name}", init = "{name}__init")
 irreducible read;
 
-@when(O, class) @when(T, struct, vector, matrix, array) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
+@when(O, class) @when(T, struct, vector, matrix, array, class) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
 irreducible readStatic;
 @when(O, class) @emit("{type.symbol}__{field}")
 irreducible readStatic;
-@when(O, struct) @when(T, struct, vector, matrix, array) @emit("{type}__{field}", init = "{type}__{field}__init")
+@when(O, struct) @when(T, struct, vector, matrix, array, class) @emit("{type}__{field}", init = "{type}__{field}__init")
 irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;
