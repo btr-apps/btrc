@@ -250,7 +250,7 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
 def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str, idx: int,
                          raw_void: str, ov_buf_pairs: dict[int, tuple[str, int]],
                          raw_params: list[RawParam]) -> BoundParam | None:
-    """Classifies `buffer:`, `inout_buffer:`, `inout`, `view:`, `out_view:`, `callback_ctx:`, `raw_buffer`."""
+    """Classifies `buffer:`, `inout_buffer:`, `as:`, `inout`, `view:`, `out_view:`, `callback_ctx:`, `raw_buffer`."""
     if idx in ov_buf_pairs:
         mode, lidx = ov_buf_pairs[idx]
         len_p = raw_params[lidx]
@@ -266,6 +266,14 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "inout_buffer", rt, at, cls._c_abi(ref), ref.raw, "manifest", is_null,
                           elem_type=elem, check=cls._buf_elem_check(ref), paired_idx=lidx, orig_idx=idx,
                           len_type=inout_len_type(cls, len_p), len_c_type=len_c)
+    if po.startswith("as:"):
+        tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.type_ranges
+        old = tm.get("to") or ("" if ref.pointers else br.enum_scalar(ref, cls.conv, cls.unit))
+        if not {old, new} <= cls.int_types or ranges[new][1] - ranges[new][0] > ranges[old][1] - ranges[old][0]:
+            raise cls._err(f"override '{po}' needs an integer type that fits in '{p.name or pname}' of '{sym_key}' "
+                           f"(type '{ref.raw}')")
+        return BoundParam(pname, "scalar", new, new, cls._c_abi(ref), ref.raw, "manifest",
+                          check=tm.get("check", "") if ranges[new][0] < 0 else "", orig_idx=idx)
     if po == "inout":
         if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"inout override on incompatible '{p.name or pname}' of '{sym_key}'")

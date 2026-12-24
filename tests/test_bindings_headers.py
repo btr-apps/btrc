@@ -143,6 +143,36 @@ class Headers(Bindings):
         unit = self.read("windows", "DECLARE_HANDLE(HFIRST)\nint one(void);\nDECLARE_HANDLE(HSECOND);\n")
         self.assertEqual((sorted(unit.types), sorted(unit.functions)), (["HFIRST", "HSECOND"], ["one"]))
 
+    def test_an_integer_parameter_takes_the_type_that_the_binding_names(self):
+        # ioctl's request is an unsigned long in glibc, and an int in musl and Bionic.
+        def control(request: str) -> str:
+            return ("#include <stdarg.h>\n#include <stdint.h>\n"
+                    f"static inline int control(int fd, {request} request, ...) {{\n\tva_list rest;\n"
+                    "\tva_start(rest, request);\n\tuint8_t *out = va_arg(rest, uint8_t *);\n\tva_end(rest);\n"
+                    "\tout[0] = (uint8_t)(fd + 1);\n\treturn (uint32_t)request == 0x80044801u ? 0 : 1;\n}\n"
+                    "static inline int plain(int count, const char *name, double scale) {\n"
+                    "\treturn count + (name != 0) + (int)scale;\n}\n")
+
+        def toml(name: str, kind: str = "as:u32", extra: str = "") -> str:
+            return binding(f"{name}.Raw", ["control", *(["plain"] if extra else [])], "posix", (
+                '[native.bindings.overrides.control]\nstatus = "none"\nvariadic = ["void *"]\n'
+                f'[native.bindings.overrides.control.parameters]\narg1 = "{kind}"\narg2 = "raw_buffer"\n{extra}'))
+
+        main = ("void main() {\n\tMemoryRange<u8> out = MemoryRange.allocate<u8>(4);\n"
+                '\tConsole.print(f"{control(6, 0x80044801, out)}:{out[0]}");\n}\n')
+        for name, request in (("WideRequest", "unsigned long"), ("IntRequest", "int")):
+            self.assert_prints("0:7", name, control(request), toml(name), main)
+        # Neither a type that isn't an integer, nor one with more bits than the declaration has.
+        for kind in ("as:f64", "as:string", "as:Nothing", "as:u64"):
+            res, _ = self.bind("BadType", control("int"), toml("BadType", kind), "void main() {}\n")
+            self.assertIn(f"btrc.toml: error E0144: BadType.Raw: override '{kind}' needs an integer type that fits in "
+                          "'request' of 'control' (type 'int')", res.diagnostics)
+        for parameter, declared in (("name", "const char *"), ("scale", "double")):
+            res, _ = self.bind("BadParam", control("int"), toml("BadParam", extra=(
+                f'[native.bindings.overrides.plain.parameters]\n{parameter} = "as:u32"\n')), "void main() {}\n")
+            self.assertIn("btrc.toml: error E0144: BadParam.Raw: override 'as:u32' needs an integer type that fits in "
+                          f"'{parameter}' of 'plain' (type '{declared}')", res.diagnostics)
+
     def test_an_enum_constant_is_not_the_macro_with_parameters_that_has_its_name(self):
         for macro in ("#define FIRST(x) ((x) + 1)\n", "#define FIRST(x) SECOND(x)\n#define SECOND(x) FIRST(x)\n"):
             unit = self.read("posix", f"enum order {{ FIRST = 42 }};\n{macro}#define NEXT (FIRST + 1)\n")
