@@ -20,9 +20,9 @@ public const f64 DEFAULT_MAX_ZOOM = 64.0;
 public struct PanZoom {
 	public f64 x;
 	public f64 y;
+	public const f64 minZoom;
+	public const f64 maxZoom;
 	private f64 scale;
-	private f64 least;
-	private f64 most;
 
 	/// Shows the content from `(x, y)` on. `zoom` always stays between `minZoom` and `maxZoom`.
 	public PanZoom(f64 x = 0.0, f64 y = 0.0, f64 zoom = 1.0, f64 minZoom = DEFAULT_MIN_ZOOM, f64 maxZoom = DEFAULT_MAX_ZOOM) {
@@ -31,8 +31,8 @@ public struct PanZoom {
 		}
 		self.x = x;
 		self.y = y;
-		self.least = minZoom;
-		self.most = maxZoom;
+		self.minZoom = minZoom;
+		self.maxZoom = maxZoom;
 		self.scale = Math.clamp(zoom, minZoom, maxZoom);
 	}
 
@@ -43,12 +43,9 @@ public struct PanZoom {
 	/// Shows the content larger or smaller, from the same point on. A zoom outside the limits becomes the nearest one inside.
 	@set @realtime public void zoom(f64 value) {
 		if (!Math.isNaN(value)) {
-			self.scale = Math.clamp(value, self.least, self.most);
+			self.scale = Math.clamp(value, self.minZoom, self.maxZoom);
 		}
 	}
-
-	@inline @realtime public f64 minZoom { get => self.least; }
-	@inline @realtime public f64 maxZoom { get => self.most; }
 
 	/// Shows the content from `(x, y)` on. A place that isn't a number changes nothing.
 	@mut @realtime public void moveTo(f64 x, f64 y) {
@@ -65,7 +62,7 @@ public struct PanZoom {
 
 	/// Shows the content `factor` times as large. What is at `anchor` in the view stays there, as under a pinch.
 	@mut @realtime public void zoomAt(f64 factor, Point anchor) {
-		f64 next = Math.clamp(self.scale * factor, self.least, self.most);
+		f64 next = Math.clamp(self.scale * factor, self.minZoom, self.maxZoom);
 		if (!(factor > 0.0) || next == self.scale) {
 			return;
 		}
