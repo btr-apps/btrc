@@ -676,6 +676,49 @@ void main() {
 
 
 class TextFromBytes(Text):
+    @unittest.expectedFailure  # Any bytes become a string.
+    def test_only_utf_8_becomes_a_string(self):
+        self.run_program("StrictText", """
+import Library.Core.Bytes.Bytes;
+
+void look(string hex) {
+	try {
+		string text = string.fromBytes(Bytes.hexDecode(hex));
+		Console.print(Bytes.hexEncode(text.toBytes()));
+	} catch (FormatError error) {
+		Console.print(error.message());
+	}
+}
+
+i32 main(Vector<string> args) {
+	for (i64 at = 1; at < args.length; at += 1) {
+		look(args[at]);
+	}
+	for (i64 byte = 126; byte < 130; byte += 1) {
+		try {
+			Console.print(string.fromByte(u8(byte)));
+		} catch (FormatError error) {
+			Console.print(error.message());
+		}
+	}
+	Console.print(string.fromBytes(Bytes.hexDecode("61ff"), 1));
+	return 0;
+}
+""")
+        source = random.Random(5)
+        pieces = [b"a", b"plain text, more than thirty-two bytes of it", "é".encode(), "中".encode(), "😀".encode(), b"\0"]
+        broken = [b"\xff", b"\x80", b"\xc3", b"\xe4\xb8", b"\xf0\x9f\x98", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe0\x80\x80"]
+        cases = [b"".join(source.choice(pieces if source.random() < 0.95 else broken) for _ in range(source.randint(1, 12))) for _ in range(800)]
+        wants = []
+        for case in cases:
+            try:
+                wants.append(case.decode().encode().hex())
+            except UnicodeDecodeError as error:
+                wants.append(f"the bytes are no UTF-8 from byte {error.start} on")
+        self.assertGreater(sum("no UTF-8" in want for want in wants), 100)
+        found = self.run_again([case.hex() for case in cases])
+        self.assertEqual(found, [*wants, "~", "\x7f", *["the bytes are no UTF-8 from byte 0 on"] * 2, "a"])
+
     def test_a_photo_with_a_latin_1_caption_opens(self):
         # One entry: the image description, 5 bytes of text at byte 26.
         caption = b"caf\xe9\0"
