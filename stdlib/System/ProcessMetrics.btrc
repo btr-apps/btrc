@@ -50,8 +50,7 @@ public struct ProcessSnapshot {
 
 	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
 	@inline @realtime public bool operator ==(ProcessSnapshot other) {
-		return self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal
-			&& sameCount(self.heapAllocsVal, other.heapAllocsVal);
+		return self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
 	}
 
 	/// Serializes this snapshot to a `JSONValue.Object`.
@@ -106,8 +105,7 @@ public struct ProcessDelta {
 
 	/// Whether both differences have the same values.
 	@inline @realtime public bool operator ==(ProcessDelta other) {
-		return self.rssDeltaVal == other.rssDeltaVal && self.cpuDeltaVal == other.cpuDeltaVal && self.wallDeltaVal == other.wallDeltaVal
-			&& sameCount(self.allocDeltaVal, other.allocDeltaVal);
+		return self.rssDeltaVal == other.rssDeltaVal && self.cpuDeltaVal == other.cpuDeltaVal && self.wallDeltaVal == other.wallDeltaVal && sameCount(self.allocDeltaVal, other.allocDeltaVal);
 	}
 
 	/// Ratio `cpuDeltaNanos / wallDeltaNanos` (`0.0` when `wallDeltaNanos == 0`).
