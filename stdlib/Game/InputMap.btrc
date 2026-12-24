@@ -135,7 +135,8 @@ public class InputMap {
 		self.bufferPending = nPend;
 	}
 
-	private i64 ensureActionSlot(u32 actionId) {
+	/// The slot of an action, or -1 when it has none yet and there is room for it.
+	private i64 makeRoomFor(u32 actionId) {
 		i64 existing = self.findSlot(actionId);
 		while (existing < 0 && self.actionIds.length >= self.prevDown.length) {
 			if (self.actionIds.length >= MAX_ACTIONS) {
@@ -144,6 +145,11 @@ public class InputMap {
 			self.growActionStorage();
 			existing = self.findSlot(actionId);
 		}
+		return existing;
+	}
+
+	private i64 ensureActionSlot(u32 actionId) {
+		i64 existing = self.makeRoomFor(actionId);
 		if (existing >= 0) {
 			return existing;
 		}
@@ -167,6 +173,12 @@ public class InputMap {
 
 	/// Adds an arbitrary `InputBinding` targeting user-defined `actionId` (auto-registering if absent).
 	public void bind(u32 actionId, InputBinding binding) {
+		// Room for the action can run a destructor that binds too, so room for the binding comes after it. With both, a new
+		// action is never left without its binding.
+		self.makeRoomFor(actionId);
+		if (self.bindings.length == self.bindings.capacity) {
+			self.bindings.reserve(Math.max(8, self.bindings.length * 2));
+		}
 		i64 slot = self.ensureActionSlot(actionId);
 		self.bindings.push(ActionBindingEntry(slot, binding));
 	}
