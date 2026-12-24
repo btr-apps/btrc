@@ -177,6 +177,11 @@ class TiffDecoder {
 		}
 	}
 
+	private i64 orientation { get {
+		i64 stated = self.number(TiffTag.Orientation, 1);
+		return stated >= 1 && stated <= 8 ? stated : 1;
+	} }
+
 	private PixelFormat format { get {
 		if (self.isFloat && self.bits == 32) {
 			return self.colors == 1 && !self.hasAlpha ? PixelFormat.R32F : PixelFormat.RGBA32F;
@@ -216,7 +221,7 @@ class TiffDecoder {
 
 	ImageInfo info() {
 		ColorProfile? profile = self.profile();
-		return ImageInfo(self.width, self.height, self.format, profile == null ? self.statedSpace() : null, profile, self.bytes);
+		return ImageInfo(self.width, self.height, self.orientation, self.format, profile == null ? self.statedSpace() : null, profile, self.bytes);
 	}
 
 	/// Decodes the image into at most `maxBytes` bytes.
@@ -226,6 +231,7 @@ class TiffDecoder {
 		if (profile != null) {
 			image = image.tagged(profile);
 		}
+		image.oriented(self.orientation);
 		bool isTiled = self.fields.has(u16(TiffTag.TileWidth));
 		i64 blockW = isTiled ? self.number(TiffTag.TileWidth, 0) : self.width;
 		i64 blockH = isTiled ? self.number(TiffTag.TileLength, 0) : Math.min(self.number(TiffTag.RowsPerStrip, self.height), self.height);
@@ -370,14 +376,18 @@ public class TiffCodec {
 	}
 
 	/// Decodes a TIFF into at most `maxBytes` bytes: to 8 bits, or `RGBA16`, `RGBA16F`, `RGBA32F` or `R32F` as the file has them.
+	///
+	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return TiffDecoder(bytes).decode(maxBytes);
 	}
 
-	/// Encodes an image of any format but `BGRA8`, with its color profile. `TiffWriter` does the same from rows.
+	/// Encodes an image of any format but `BGRA8`, with its color profile. `TiffWriter` does the same from rows. An image that is
+	/// stored sideways is turned.
 	public static MemoryRange<u8> encode(ImageBuffer image, TiffCompression compression = TiffCompression.None) {
-		TiffWriter writer = TiffWriter(image.width, image.height, compression);
-		writer.append(image);
+		ImageBuffer upright = image.upright();
+		TiffWriter writer = TiffWriter(upright.width, upright.height, compression);
+		writer.append(upright);
 		MemoryRange<u8> out = writer.finish();
 		out.copyRange(0, writer.header, 0, writer.header.length);
 		return out;

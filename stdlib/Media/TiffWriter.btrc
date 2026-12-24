@@ -16,8 +16,8 @@ const i64 TIFF_STRIP_BYTES = 262144;
 ///     file.seek(0);
 ///     file.writeAll(writer.header);
 ///
-/// The first rows decide the format and the colors of the file, and the others must be alike. The file has the profile of the
-/// colors. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
+/// The first rows decide the format, the colors and the orientation of the file, and the others must be alike. The file has
+/// the profile of the colors. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
 public class TiffWriter {
 	i64 width;
 	i64 height;
@@ -26,6 +26,8 @@ public class TiffWriter {
 	bool isFinished = false;
 	PixelFormat format = PixelFormat.RGBA8;
 	MemoryRange<u8>? profileBytes = null;
+	/// How the rows are to be turned to show the image, as `ImageBuffer.orientation` has it.
+	i64 orientation = 1;
 	i64 rowBytes = 0;
 	i64 rowsPerStrip = 0;
 	/// The rows of the strip that is being collected, and how many there are.
@@ -56,22 +58,6 @@ public class TiffWriter {
 		self.position += part.length;
 	}
 
-	private MemoryRange<u8> takeWritten() {
-		MemoryRange<u8> part = self.out.toMemoryRange();
-		self.out.clear();
-		return part;
-	}
-
-	private static MemoryRange<u8>? profileFor(ImageBuffer rows) {
-		ColorSpace? space = rows.colorSpace;
-		ColorProfile? own = rows.profile;
-		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);
-		if (space != null && profile == null) {
-			throw InvalidArgumentError(f"a TIFF can't say that it is {colorSpaceName(space)}: convert the image first");
-		}
-		return profile == null ? null : profile.iccBytes(pixelFormatChannels(rows.format) == 1);
-	}
-
 	/// The first 8 bytes of the file. They are right once it is finished.
 	public MemoryRange<u8> header { get {
 		// Low byte first, version 42, and the directory's position.
@@ -85,7 +71,7 @@ public class TiffWriter {
 	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
 	public MemoryRange<u8> write(ImageBuffer rows) {
 		self.append(rows);
-		return self.takeWritten();
+		return self.out.take();
 	}
 
 	/// Takes the next rows and keeps what they add to the file.
@@ -97,10 +83,11 @@ public class TiffWriter {
 			throw InvalidArgumentError("TIFF: BGRA8 isn't a TIFF format: convert the image with toRGBA8");
 		}
 		ImageBuffer img = Color.forFile(rows);
-		MemoryRange<u8>? icc = TiffWriter.profileFor(img);
+		MemoryRange<u8>? icc = Color.profileFor(img, "TIFF", pixelFormatChannels(img.format) == 1);
 		if (self.rowsTaken == 0) {
 			self.format = img.format;
 			self.profileBytes = icc;
+			self.orientation = rows.orientation;
 			self.rowBytes = img.strideBytes;
 			self.rowsPerStrip = Math.min(Math.max(TIFF_STRIP_BYTES / self.rowBytes, 1), self.height);
 			self.strip = MemoryRange.allocate<u8>(self.rowBytes * self.rowsPerStrip);
@@ -108,8 +95,8 @@ public class TiffWriter {
 		} else {
 			MemoryRange<u8>? first = self.profileBytes;
 			bool sameColors = first == null || icc == null ? (first == null && icc == null) : first == icc;
-			if (img.format != self.format || !sameColors) {
-				throw InvalidArgumentError("TIFF: these rows don't have the format and the colors of the first ones");
+			if (img.format != self.format || !sameColors || rows.orientation != self.orientation) {
+				throw InvalidArgumentError("TIFF: these rows don't have the format, the colors and the orientation of the first ones");
 			}
 		}
 		i64 taken = 0;
@@ -176,7 +163,7 @@ public class TiffWriter {
 			throw InvalidArgumentError(f"TIFF: only {self.rowsTaken} of the image's {self.height} rows were written");
 		}
 		if (self.isFinished) {
-			return self.takeWritten();
+			return self.out.take();
 		}
 		self.isFinished = true;
 		i64 channels = pixelFormatChannels(self.format);
@@ -189,6 +176,9 @@ public class TiffWriter {
 		directory.add(TiffTag.Compression, 3, [i64(u16(self.compression))]);
 		directory.add(TiffTag.Photometric, 3, [channels == 1 ? TIFF_BLACK_IS_ZERO : TIFF_RGB]);
 		directory.add(TiffTag.StripOffsets, 4, self.offsets);
+		if (self.orientation != 1) {
+			directory.add(TiffTag.Orientation, 3, [self.orientation]);
+		}
 		directory.add(TiffTag.SamplesPerPixel, 3, [channels]);
 		directory.add(TiffTag.RowsPerStrip, 4, [self.rowsPerStrip]);
 		directory.add(TiffTag.StripByteCounts, 4, self.sizes);
@@ -210,7 +200,7 @@ public class TiffWriter {
 		}
 		self.directoryAt = self.position;
 		self.put(directory.encode(self.position));
-		return self.takeWritten();
+		return self.out.take();
 	}
 }
 

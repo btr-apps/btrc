@@ -482,6 +482,7 @@ class JpegDecoder {
 			}
 		}
 		ColorProfile? colors = frame.components.length == 4 ? null : self.colors();
+		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 

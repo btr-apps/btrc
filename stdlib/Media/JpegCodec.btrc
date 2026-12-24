@@ -1,7 +1,7 @@
 //! JpegCodec: pure-btrc ISO/IEC 10918-1 JPEG codec with APP1 EXIF & APP2 ICC passthrough: writes baseline (`SOF0`) files, reads
 //! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
 
-import Library.Media.{ColorTables, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelTables};
+import Library.Media.{ColorTables, Exif, Image, JpegDecoder, JpegFrame, JpegLossless, JpegWriter, PixelTables};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -45,9 +45,14 @@ public class JpegCodec {
 	/// Without an `iccProfile`, the file gets the profile of the image's colors unless they are sRGB, and linear light, XYZ and
 	/// Oklab are converted first, to sRGB or Display P3. An `iccProfile` says itself what the image's values mean, and they
 	/// are written as they are.
+	///
+	/// A decoded image that is stored sideways stays so if there is an `exifPayload` that can say it, which then does. Else it
+	/// is turned first.
 	public static MemoryRange<u8> encode(ImageBuffer image, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
-		JpegWriter writer = JpegWriter(image.width, image.height, quality, subsample420, exifPayload, iccProfile);
-		writer.append(image);
+		bool canSay = exifPayload != null && ExifReader.withOrientation(exifPayload, image.orientation) != null;
+		ImageBuffer stored = canSay ? image : image.upright();
+		JpegWriter writer = JpegWriter(stored.width, stored.height, quality, subsample420, exifPayload, iccProfile);
+		writer.append(stored);
 		return writer.finish();
 	}
 
@@ -55,11 +60,13 @@ public class JpegCodec {
 	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		JpegDecoder decoder = JpegDecoder(bytes);
 		JpegFrame frame = decoder.requireImage();
-		return ImageInfo(frame.width, frame.height, PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
+		return ImageInfo(frame.width, frame.height, ExifReader.orientationOf(decoder.exifPayload), PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
 	}
 
 	/// Decodes a JPEG into an `RGBA8` `ImageBuffer` with the file's colors, as libjpeg does with its defaults. Baseline, extended
 	/// and progressive files of 8 bits are read: gray, YCbCr, RGB, and CMYK, which becomes sRGB.
+	///
+	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes);
 	}

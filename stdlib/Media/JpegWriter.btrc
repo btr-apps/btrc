@@ -1,7 +1,7 @@
 //! JpegWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
 import Library.Core.Bytes.Bytes;
-import Library.Media.{Color, ColorProfile, ColorTables, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
+import Library.Media.{Color, ColorProfile, ColorTables, Exif, Image, ImageHeaders, JpegBits, JpegBlockWriter, JpegDct, JpegTables, PixelTables};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
 const u8 JPEG_SAMP_2X2 = 0x22;
@@ -20,7 +20,7 @@ const i64 JPEG_ICC_MAX_CHUNKS = 255;
 /// Writes a JPEG from rows that arrive a few at a time, so that neither the image nor the file has to be in memory as a whole.
 ///
 /// `write` and `finish` return the next part of the file each, which can be empty: `file.writeAll(writer.write(rows))`. The
-/// first rows decide whether the file is gray and what its colors are, and the others must be alike. `JpegCodec.encode` says
+/// first rows decide whether the file is gray, what its colors are and how it is turned, and the others must be alike. `JpegCodec.encode` says
 /// what each setting does.
 public class JpegWriter {
 	i64 width;
@@ -30,6 +30,8 @@ public class JpegWriter {
 	MemoryRange<u8>? givenProfile;
 	/// The profile that the file got, or `null` for sRGB and for unknown colors.
 	MemoryRange<u8>? profileBytes = null;
+	/// How the rows are to be turned to show the image, as `ImageBuffer.orientation` has it.
+	i64 orientation = 1;
 	bool isGray = false;
 	bool isFinished = false;
 	i64 rowsTaken = 0;
@@ -134,18 +136,22 @@ public class JpegWriter {
 		out.writeBytes(vals);
 	}
 
-	/// The profile that says what `img`'s values mean in a JPEG, where a file without one is sRGB.
-	private static MemoryRange<u8>? profileFor(ImageBuffer img) {
-		ColorSpace? space = img.colorSpace;
-		if (space == ColorSpace.SRGB) {
-			return null;
+	/// The EXIF for rows that are to be turned as `orientation` says, or as the caller's EXIF does if that is `null`.
+	private MemoryRange<u8>? exifFor(i64? orientation) {
+		MemoryRange<u8>? given = self.exifPayload;
+		if (orientation == null || (orientation == 1 && given == null)) {
+			return given;
 		}
-		if (space != null && colorSpaceIsHdr(space)) {
-			throw InvalidArgumentError(f"a JPEG can't say that it is {colorSpaceName(space)}: convert the image first");
+		MemoryRange<u8>? exif = given == null ? ExifReader.onlyOrientation(orientation) : ExifReader.withOrientation(given, orientation);
+		if (exif == null && orientation != 1) {
+			throw InvalidArgumentError(f"JPEG: the EXIF data has no place for the rows' orientation {orientation}: give it one, or turn the rows");
 		}
-		ColorProfile? own = img.profile;
-		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);
-		return profile == null ? null : profile.iccBytes(img.format == PixelFormat.Gray8);
+		return exif == null ? given : exif;
+	}
+
+	/// The profile of `img`. A JPEG without one is sRGB.
+	private static MemoryRange<u8>? profileOf(ImageBuffer img, bool isGray) {
+		return img.colorSpace == ColorSpace.SRGB ? null : Color.profileFor(img, "JPEG", isGray);
 	}
 
 	private void writeHeader() {
@@ -203,12 +209,6 @@ public class JpegWriter {
 		out.writeU8(0); // Ss
 		out.writeU8(JPEG_SPECTRAL_END); // Se
 		out.writeU8(0); // Ah/Al
-	}
-
-	private MemoryRange<u8> takeWritten() {
-		MemoryRange<u8> part = self.out.toMemoryRange();
-		self.out.clear();
-		return part;
 	}
 
 	/// Encodes the collected rows as one row of MCUs. Beyond the image, its last row and column go on.
@@ -289,7 +289,7 @@ public class JpegWriter {
 	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
 	public MemoryRange<u8> write(ImageBuffer rows) {
 		self.append(rows);
-		return self.takeWritten();
+		return self.out.take();
 	}
 
 	/// Takes the next rows and keeps what they add to the file.
@@ -300,10 +300,12 @@ public class JpegWriter {
 		bool gray = rows.format == PixelFormat.Gray8;
 		MemoryRange<u8>? given = self.givenProfile;
 		ImageBuffer img = given == null ? Color.forFile(rows) : rows;
-		MemoryRange<u8>? icc = given == null ? JpegWriter.profileFor(img) : given;
+		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
 		if (self.rowsTaken == 0) {
 			self.isGray = gray;
 			self.profileBytes = icc;
+			self.orientation = rows.orientation;
+			self.exifPayload = self.exifFor(rows.statedOrientation);
 			self.mcuDim = gray || !self.isSubsampled ? JPEG_BLOCK_DIM : (JPEG_BLOCK_DIM * 2);
 			self.band = MemoryRange.allocate<u8>(self.width * self.mcuDim * (gray ? 1 : 4));
 			self.writeHeader();
@@ -312,6 +314,9 @@ public class JpegWriter {
 			bool sameColors = first == null || icc == null ? (first == null && icc == null) : first == icc;
 			if (gray != self.isGray || !sameColors) {
 				throw InvalidArgumentError("JPEG: these rows aren't gray or colored in the same way as the first ones");
+			}
+			if (rows.orientation != self.orientation) {
+				throw InvalidArgumentError(f"JPEG: these rows have the orientation {rows.orientation}, and the first ones {self.orientation}");
 			}
 		}
 		i64 stride = self.width * (gray ? 1 : 4);
@@ -345,6 +350,6 @@ public class JpegWriter {
 			self.bits.flush();
 			JpegWriter.writeMarker(self.out, JPEG_EOI);
 		}
-		return self.takeWritten();
+		return self.out.take();
 	}
 }

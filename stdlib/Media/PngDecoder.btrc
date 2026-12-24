@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
 import Library.Core.Compression.{Adler32, CompressionError, Deflate};
-import Library.Media.{ColorProfile, ColorTables, Image, ImageHeaders, PixelTables, PngChunks};
+import Library.Media.{ColorProfile, ColorTables, Exif, Image, ImageHeaders, PixelTables, PngChunks};
 
 /// Every `stepX`th pixel of every `stepY`th row, from column `x` and row `y` on: an interlaced image is sent as seven of these.
 struct PngPass {
@@ -187,7 +187,7 @@ class PngDecoder {
 
 	ImageInfo info() {
 		self.readHeader();
-		return ImageInfo(self.width, self.height, self.format, ColorSpace.SRGB, self.color.colors(), self.exifPayload);
+		return ImageInfo(self.width, self.height, ExifReader.orientationOf(self.exifPayload), self.format, ColorSpace.SRGB, self.color.colors(), self.exifPayload);
 	}
 
 	/// The compressed image, from the data chunks in a row at the reader's position. Reads on to the end of the file.
@@ -340,6 +340,7 @@ class PngDecoder {
 			}
 		}
 		ColorProfile? colors = self.color.colors();
+		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 

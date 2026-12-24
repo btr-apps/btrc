@@ -68,8 +68,9 @@ public class PngCodec {
 
 	/// Encodes an `RGBA8`, `RGB8`, `Gray8` or `RGBA16` image into a PNG byte stream that says what its colors are: with an
 	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
+	/// An image that is stored sideways is turned.
 	public static MemoryRange<u8> encode(ImageBuffer image, PngFilterMode filterMode = PngFilterMode.Adaptive) {
-		ImageBuffer img = Color.forFile(image);
+		ImageBuffer img = Color.forFile(image.upright());
 		PngColorType colorType = PngColorType.RGBA;
 		i64 bpp = 4;
 		switch (img.format) {

@@ -196,7 +196,6 @@ void main() {
 
 
 class Orientation(_MediaTestCase):
-    @unittest.expectedFailure  # Nothing says that the decoded picture may be sideways: ImageBuffer has no orientation.
     def test_a_decoded_picture_says_how_to_turn_it(self):
         w, h = 3, 2
         shown = [[(40 * x + 10, 90 * y + 20, 7) for x in range(w)] for y in range(h)]

@@ -18,13 +18,15 @@ public class QoiCodec {
 	}
 
 	/// Encodes an `RGB8` or `RGBA8` image into a QOI v1.0 byte stream. The format has sRGB and linear sRGB: other colors are
-	/// converted to sRGB, and an image with colors that can't be converted is refused.
+	/// converted to sRGB, and an image with colors that can't be converted is refused. An image that is stored sideways is
+	/// turned.
 	public static MemoryRange<u8> encode(ImageBuffer image) {
-		ImageBuffer img = image;
+		ImageBuffer img = image.upright();
 		bool known = image.colorSpace != null || image.profile != null;
 		if (known && image.colorSpace != ColorSpace.SRGB && image.colorSpace != ColorSpace.LinearSRGB) {
-			img = ImageBuffer.allocate(image.width, image.height, image.format, ColorSpace.SRGB, I64_MAX);
-			Color.convertInto(image, img);
+			ImageBuffer converted = ImageBuffer.allocate(img.width, img.height, img.format, ColorSpace.SRGB, I64_MAX);
+			Color.convertInto(img, converted);
+			img = converted;
 		}
 		u8 channels = 4;
 		if (img.format == PixelFormat.RGBA8) {

@@ -13,9 +13,13 @@ public const i64 IMAGE_MAX_BYTES = 2147483648;
 public const i64 IMAGE_MAX_DECODED_BYTES = 536870912;
 
 /// What a file says about its image, read without decoding the pixels.
-public class ImageInfo {
+public struct ImageInfo {
+	/// The size as the pixels are stored, before `orientation`.
 	public i64 width;
 	public i64 height;
+
+	/// How the file says to turn the picture, 1 to 8, as `ImageBuffer.orientation` has it.
+	public i64 orientation;
 
 	/// The format of the image that decoding the file gives.
 	public PixelFormat format;
@@ -30,9 +34,10 @@ public class ImageInfo {
 	public MemoryRange<u8>? exifPayload;
 
 	/// `colorSpace` is that of an image without a `profile`.
-	ImageInfo(i64 width, i64 height, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
+	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
 		self.width = width;
 		self.height = height;
+		self.orientation = orientation;
 		self.format = format;
 		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
 		self.profile = profile;
@@ -44,6 +49,10 @@ public class ImageInfo {
 ///
 /// `colorSpace` says what the values mean as color. An image read from a file whose own profile is none of the color
 /// spaces has a `profile` and no `colorSpace`, and an image with neither has colors that aren't known.
+///
+/// Cameras store many pictures sideways or upside down, and say so in the file. A decoded image has its pixels as they are
+/// stored, and `orientation` says how to turn them. `upright` gives the picture as it should be shown. All other methods work
+/// on the pixels as they are stored, and keep the orientation.
 public class ImageBuffer {
 	i64 imgWidth;
 	i64 imgHeight;
@@ -54,6 +63,9 @@ public class ImageBuffer {
 	MemoryRange<f32> floatData;
 	i64 numPixels;
 	i64 rowStrideBytes;
+
+	/// What the file said, or `null` for an image that isn't from a file.
+	i64? statedOrientation = null;
 
 	/// Creates a validated `ImageBuffer`, verifying dimensions, byte stride, and backing storage lengths.
 	/// With a `profile`, the color space is the profile's.
@@ -151,12 +163,48 @@ public class ImageBuffer {
 
 	/// This image's pixels, without a copy, with their colors as `profile` says.
 	public ImageBuffer tagged(ColorProfile profile) {
-		return ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile);
+		ImageBuffer out = ImageBuffer(self.imgWidth, self.imgHeight, self.imgFormat, null, self.byteData, self.floatData, profile);
+		out.statedOrientation = self.statedOrientation;
+		return out;
 	}
 
-	/// A zero-initialized image of another size or format with this image's colors.
+	/// This image, whose file says how to turn it.
+	ImageBuffer oriented(i64 orientation) {
+		self.statedOrientation = orientation;
+		return self;
+	}
+
+	/// How the pixels have to be turned to show the picture, as EXIF numbers it: 1 for as they are, 2 to mirror them from left
+	/// to right, 3 to turn them by 180 degrees, 4 to mirror them from top to bottom, 6 and 8 to turn them by 90 and 270 degrees
+	/// clockwise, and 5 and 7 to do that and then mirror them from left to right.
+	@inline @noThrow @realtime public i64 orientation { get => self.statedOrientation || 1; }
+
+	/// The picture as it should be shown: this image itself if its `orientation` is 1, or else a copy that is turned.
+	public ImageBuffer upright() {
+		switch (self.orientation) {
+			case 2:
+				return self.flipHorizontal().oriented(1);
+			case 3:
+				return self.rotate180().oriented(1);
+			case 4:
+				return self.flipVertical().oriented(1);
+			case 5:
+				return self.rotate90CW().flipHorizontal().oriented(1);
+			case 6:
+				return self.rotate90CW().oriented(1);
+			case 7:
+				return self.rotate270CW().flipHorizontal().oriented(1);
+			case 8:
+				return self.rotate270CW().oriented(1);
+			default:
+				return self;
+		}
+	}
+
+	/// A zero-initialized image of another size or format with this image's colors and orientation.
 	private ImageBuffer sibling(i64 width, i64 height, PixelFormat format, i64 maxBytes) {
 		ImageBuffer out = ImageBuffer.allocate(width, height, format, self.imgColorSpace, maxBytes);
+		out.statedOrientation = self.statedOrientation;
 		ColorProfile? profile = self.imgProfile;
 		return profile == null ? out : out.tagged(profile);
 	}
