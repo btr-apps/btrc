@@ -6,9 +6,14 @@ From the repository root:
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import time
 import unittest
+from pathlib import Path
 
-from test_testing_tools import UI, WINDOW, Programs
+from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Testing.UI.UiDriver;
@@ -163,6 +168,86 @@ void main() {
            "true true true true true", "released", "card", "true true true true", "released", "false false false",
            "released", "loop true", "true true true", "keys", "play", "true", "play", "true", "play", "true", "false",
            "loop false", "true", "false", "false"])
+
+    @unittest.expectedFailure  # a move goes on being taken, and a node that comes back is clicked
+    def test_a_press_ends_with_its_node(self):
+        self.assertEqual(self.lines(NODES + """
+/// Presses a button, lets `between` happen, and shows whether the app takes a move and the release that follow.
+void during(string what, Function<void(UiSession, u64)> between) {
+	opened((UiSession session, u64 root) => {
+		u64 cell = node(session, root, ControlKind.Grid, "cell", 640.0, 400.0);
+		u64 play = node(session, cell, ControlKind.Button, "play", 200.0, 100.0);
+		session.tree.setGridPlacement(play, 0, 0);
+		session.host.onClick(play, (u64 clicked) => { Console.print("click"); });
+		session.sync();
+		bool down = session.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 1000));
+		between(session, play);
+		session.sync();
+		bool moved = session.dispatchEvent(UiSyntheticEvent.PointerMove(21.0, 20.0, 2000));
+		bool up = session.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 3000));
+		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle == null}");
+	});
+}
+
+void main() {
+	during("nothing", (UiSession session, u64 play) => {});
+	during("removed", (UiSession session, u64 play) => { session.host.destroySubtree(play); });
+	during("disabled", (UiSession session, u64 play) => { session.tree.setEnabled(play, false); });
+	during("hidden", (UiSession session, u64 play) => { session.tree.setVisible(play, false); });
+	during("disabled for a while", (UiSession session, u64 play) => {
+		session.tree.setEnabled(play, false);
+		session.sync();
+		session.tree.setEnabled(play, true);
+	});
+	during("covered", (UiSession session, u64 play) => {
+		u64 cover = node(session, session.tree.parentOf(play) || 0, ControlKind.Popover, "cover", 640.0, 400.0);
+		session.tree.setGridPlacement(cover, 0, 0);
+		session.tree.setZIndex(cover, 9);
+		session.sync();
+		Console.print(session.host.hitTest(20.0, 20.0) == cover);
+	});
+	opened((UiSession session, u64 root) => { // a click that removes its own node, also as the first of two
+		u64 close = button(session, root, "close");
+		session.host.onClick(close, (u64 clicked) => { Console.print("closed"); session.host.destroySubtree(clicked); });
+		session.host.onDoubleClick(close, (u64 clicked) => { Console.print("twice"); });
+		session.sync();
+		for (i64 time = 1000; time < 3000; time += 1000) {
+			bool down = session.dispatchEvent(UiSyntheticEvent.PointerDown(5.0, 5.0, time));
+			Console.print(f"{down} {session.dispatchEvent(UiSyntheticEvent.PointerUp(5.0, 5.0, time + 1))}");
+		}
+	});
+}
+""", UI), ["click", "nothing: true true true true", "removed: true false false true", "disabled: true false false true",
+           "hidden: true false false true", "disabled for a while: true false false true", "true",
+           "covered: true true false true", "closed", "true true", "false false"])
+
+    @unittest.expectedFailure  # a shortcut takes the key from a field that is typed in
+    def test_a_shortcut_on_space_or_return(self):
+        self.assertEqual(self.lines(NODES + """import Library.Core.Commands.Commands;
+
+void main() {
+	opened((UiSession session, u64 root) => {
+		u64 mute = button(session, root, "mute");
+		u64 name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
+		session.host.onClick(mute, (u64 clicked) => { Console.print("mute"); });
+		session.commands.register(CommandSpec("play", "Plays or pauses"), (JSONValue params) => {
+			Console.print("play");
+			return CommandOutcome(JSONValue.Null);
+		});
+		session.sync();
+		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
+		for chord in chords {
+			session.keymap.bind(chord, "play");
+			Vector<u64?> places = [null, mute, name];
+			for place in places {
+				session.host.setFocus(place);
+				Console.print(f"{chord} {session.dispatchEvent(UiSyntheticEvent.KeyPress(chord))}");
+			}
+		}
+	});
+}
+""", UI), [line for chord, typed in (("Space", True), ("Return", False), ("p", True), ("Shift+P", True), ("Ctrl+P", False))
+           for line in ("play", f"{chord} true") * 2 + ((f"{chord} false",) if typed else ("play", f"{chord} true"))])
 
     def test_the_monkey_fails_when_the_app_took_nothing(self):
         self.assertEqual(self.lines(NODES + """
@@ -323,6 +408,242 @@ void main() {
 	}
 }
 """), ["true false true", "true false false"])
+
+
+AUDIT = NODES + """import Library.Testing.UI.LayoutAudit;
+import Library.UI.ThemeCatalog;
+
+string faults(LayoutAuditReport report) {
+	return report.passed ? "passes" : string.join(report.violations.map<string>((v) => v.code), " ");
+}
+
+void audit(string what, Function<void(UiSession, u64)> build) {
+	opened((UiSession session, u64 root) => {
+		build(session, root);
+		session.sync();
+		Console.print(f"{what}: {faults(LayoutAudit.audit(session))}");
+	});
+}
+"""
+
+
+class Audit(Programs):
+    maxDiff = None
+
+    @unittest.expectedFailure  # nothing to look at is reported as nothing wrong
+    def test_an_app_that_shows_nothing_fails(self):
+        self.assertEqual(self.lines(AUDIT + """
+void main() {
+	Console.print(faults(LayoutAudit.auditNodes(Vector<UiInspectNode>(), 640.0, 400.0)));
+	audit("only a window", (UiSession session, u64 root) => {});
+	audit("a button", (UiSession session, u64 root) => { button(session, root, "play"); });
+}
+""", UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
+
+    @unittest.expectedFailure  # only a button has to have a name
+    def test_every_control_needs_a_name(self):
+        self.assertEqual(self.lines(AUDIT + """import Library.UI.Widgets.CommandPalette;
+import Library.UI.Widgets.Inspector;
+import Library.UI.Widgets.Knob;
+import Library.UI.Widgets.LogView;
+
+void main() {
+	Vector<ControlKind> kinds = [ControlKind.Slider, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker];
+	for kind in kinds {
+		Vector<string> names = ["none", "value", "title", "placeholder", "label"];
+		for how in names {
+			audit(f"{controlKindName(kind)} {how}", (UiSession session, u64 root) => {
+				u64 made = node(session, root, kind, "made", 200.0, 28.0);
+				if (how == "value") {
+					session.tree.setText(made, "44100");
+				} else if (how == "title") {
+					session.tree.setTitle(made, "Rate");
+				} else if (how == "placeholder") {
+					session.tree.setPlaceholder(made, "Rate");
+				} else if (how == "label") {
+					session.tree.setAriaLabel(made, "Rate");
+				}
+			});
+		}
+	}
+	opened((UiSession session, u64 root) => { // what the prefabs make has names
+		Knob knob = Knob(session.host, root, "gain", "Gain");
+		LabeledSlider slider = LabeledSlider(session.host, root, "pan", "Pan");
+		LogView log = LogView(session.host, root, "log");
+		CommandPalette palette = CommandPalette(session.host, root, "commands", session.commands);
+		Inspector panel = Inspector(session.host, root, "track");
+		panel.addSwitch(session.host, "Mute", false);
+		panel.addPicker(session.host, "Input", "Line 1");
+		panel.addTextField(session.host, "Name", "Drums");
+		session.sync();
+		for found in LayoutAudit.audit(session).violations {
+			if (found.code == "unnamed_control") {
+				Console.print(found.message);
+			}
+		}
+	});
+}
+""", UI), [f"{kind} {how}: {'passes' if how in names else 'unnamed_control'}" for kind, names in (
+            ("Slider", ("title", "label")), ("Switch", ("title", "label")), ("TextField", ("title", "placeholder", "label")),
+            ("SearchField", ("title", "placeholder", "label")), ("Picker", ("label",)))  # a picker's title is its value
+            for how in ("none", "value", "title", "placeholder", "label")])
+
+    @unittest.expectedFailure  # everything inside a popover or a dialog is left out
+    def test_what_is_in_a_popover_does_not_overlap(self):
+        self.assertEqual(self.lines(AUDIT + """
+UiInspectNode shown(u64 handle, u64? parent, ControlKind kind, Rect frame) {
+	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, 0xFFFFFFFF, 0x202020FF);
+}
+
+void overlap(string what, Vector<UiInspectNode> inside) {
+	Vector<UiInspectNode> all = [shown(1, null, ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(2, 1, ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
+		shown(3, 1, ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(4, 1, ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
+	for each in inside {
+		all.push(each);
+	}
+	Console.print(f"{what}: {faults(LayoutAudit.auditNodes(all, 640.0, 400.0))}");
+}
+
+void main() {
+	Rect first = Rect(30.0, 30.0, 100.0, 30.0);
+	Rect second = Rect(60.0, 40.0, 100.0, 30.0);
+	overlap("in one popover", [shown(5, 3, ControlKind.Label, first), shown(6, 3, ControlKind.Label, second)]);
+	overlap("in one dialog", [shown(5, 4, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
+	overlap("in two", [shown(5, 3, ControlKind.Label, first), shown(6, 4, ControlKind.Label, second)]);
+}
+""", UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
+
+    @unittest.expectedFailure  # only labels and buttons are measured, and a button only against its whole width
+    def test_text_that_a_control_cuts_off_fails(self):
+        self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.LayoutEngine;
+import Library.UI.Tree.NodeStorage;
+
+void main() {
+	Vector<f64> widths = [40.0, 4.0, 60.0];
+	Vector<ControlKind> kinds = [ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Button];
+	for kind in kinds {
+		for more in widths {
+			audit(f"{controlKindName(kind)} {more}", (UiSession session, u64 root) => {
+				session.tree.setAlign(root, LayoutAlign.Start);
+				string text = "Built-in microphone";
+				var (wide, _) = TextMeasureCache().measure(text, 13.0);
+				u64 made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
+				session.tree.setAriaLabel(made, "Input");
+				session.tree.setTitle(made, text);
+			});
+		}
+	}
+}
+""", UI), [f"{kind} {width}" for kind in ("Picker", "SegmentedControl", "Button")
+           for width in ("40: text_overflow", "4: text_overflow", "60: passes")])
+
+    @unittest.expectedFailure  # the contrast of a color nobody knows is left out, and so is that of clear text
+    def test_unknown_colors_are_not_measured(self):
+        self.assertEqual(self.lines(AUDIT + """
+void main() {
+	audit("clear text", (UiSession session, u64 root) => {
+		u64 label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
+		session.tree.setText(label, "Hello");
+		session.tree.setForeground(label, 0x00000000);
+	});
+	UiInspectNode unknown = UiInspectNode(1, null, "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
+	Console.print(faults(LayoutAudit.auditNodes([unknown], 640.0, 400.0)));
+	Console.print(JSON.stringify(unknown.toJSON()).contains("\\"fgRgba\\": null"));
+}
+""", UI), ["clear text: low_contrast", "contrast_not_measured", "true"])
+
+
+class Drive(Player):
+    maxDiff = None
+
+    @unittest.expectedFailure  # everything but an error is 0, and every error is 1
+    def test_the_exit_code_says_what_happened(self):
+        self.assertEqual(self.tool.diagnostics + self.app.diagnostics, [])
+        folder = Path(self.folder.name)
+        socket, unread, empty = folder / "s.sock", folder / "unread.json", folder / "empty.json"
+        unread.write_text("{")
+        empty.write_text('{"steps": []}')
+
+        def drive(*words: str, sock: Path = socket) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([self.tool.executable, "--sock", str(sock), *words], capture_output=True, text=True,
+                                  timeout=20)
+
+        done = [("ping",), ("click", "--tag", "play"), ("command", "player.view"), ("audit",), ("resize", "300", "200")]
+        refused = [("click", "--tag", "stop"), ("click", "--tag", "nobody"), ("click", "290", "190"), ("undo",), ("redo",),
+                   ("drag", "290", "190", "280", "180"), ("key", "Ctrl+J"), ("goals",), ("command", "nobody"),
+                   ("events", '[{"type": "click", "tag": "play"}, {"type": "click", "tag": "stop"}]')]
+        wrong = [("click",), ("nobody",), ("set-scale", "big"), ("events", "{"), ("command", "player.view", "{"),
+                 ("cuj", str(unread)), ("cuj", str(empty)), ("cuj", str(folder / "nobody.json")), ("ping", "extra"),
+                 ("diff", str(folder / "nobody.png"), str(folder / "nobody.png"))]
+        app = subprocess.Popen([self.app.executable],
+                               env={**os.environ, "BTRC_DRIVER_SOCK": str(socket), "BTRC_GUI_BACKGROUND": "1"})
+        try:
+            ends = time.monotonic() + 20
+            while not socket.exists() and time.monotonic() < ends:
+                time.sleep(0.02)
+            for code, commands in ((0, done), (1, refused), (2, wrong)):
+                for words in commands:
+                    with self.subTest(words):
+                        ran = drive(*words)
+                        self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+            self.assertEqual(drive("resize", "40", "20").returncode, 0)
+            self.assertEqual(drive("audit").returncode, 1)
+            self.assertEqual(drive("quit").returncode, 0)
+        finally:
+            app.kill()
+            app.wait()
+        self.assertEqual(drive("ping", sock=folder / "nobody.sock").returncode, 1)
+        self.assertIn("Exit codes:", drive("help").stdout)
+
+    @unittest.expectedFailure  # a difference without a limit always passes
+    def test_a_difference_needs_a_limit(self):
+        script, shot = Path(self.folder.name) / "diff.json", str(Path(self.folder.name) / "shot.png")
+        for limit in ({}, {"minChanged": 0}):
+            script.write_text(json.dumps([{"op": "screenshot", "path": shot}, {"op": "diff", "before": shot, "after": shot, **limit}]))
+            ran = subprocess.run([self.tool.executable, "run", "--cuj", str(script), self.app.executable],
+                                 capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+            self.assertEqual((ran.returncode, ran.stdout), (2, ""), ran.stderr)
+            self.assertIn("step 1", ran.stderr)
+            self.assertFalse(Path(shot).exists())  # no step ran
+        self.assertEqual(self.lines("""import Library.Media.Image;
+import Library.Testing.UI.ImageDiff;
+
+void main() {
+	ImageBuffer image = ImageBuffer.allocateRGBA8(8, 8);
+	try {
+		ImageDiff.assertVisualChange(image, image, 0.0);
+	} catch (InvalidArgumentError wrong) {
+		Console.print("it can't fail");
+	}
+}
+""", (*UI, "Library.Media")), ["it can't fail"])
+
+
+class Overlay(Programs):
+    @unittest.expectedFailure  # no frame shows as 0.0 ms and a green 0, and work of 1 ms as 1000 frames a second
+    def test_the_overlay_shows_what_was_measured(self):
+        self.assertEqual(self.lines(NODES + """import Library.Testing.UI.DevOverlays;
+import Library.UI.ThemeCatalog;
+
+void main() {
+	opened((UiSession session, u64 root) => {
+		TelemetryOverlay overlay = TelemetryOverlay(session.host, root, "hud");
+		u32 good = themeColorRgba(ThemeMode.Dark, ColorToken.Success);
+		Vector<i64> times = [-1, 0, 1000000];
+		for nanos in times {
+			UiTelemetry telemetry = UiTelemetry(120.0);
+			if (nanos >= 0) {
+				telemetry.recordFrame(0, 0, nanos, 0, 0, 0, 0);
+			}
+			overlay.updateFromTelemetry(session.host, telemetry, false);
+			u64 hitches = overlay.hitchesLabelHandle;
+			Console.print(f"{session.tree.textOf(overlay.fpsLabelHandle)}, {session.tree.textOf(overlay.frameTimeLabelHandle)}, "
+				+ f"{session.tree.textOf(hitches)} {session.tree.foregroundOf(hitches) == good}");
+		}
+	});
+}
+""", UI), ["Mean --, P99 -- / 8.3ms, Hitches -- false", "Mean --, P99 -- / 8.3ms, Hitches -- false",
+           "Mean 1.0ms / 120.0Hz, P99 1.0ms / 8.3ms, Hitches 0 true"])
 
 
 if __name__ == "__main__":

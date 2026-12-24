@@ -802,7 +802,9 @@ void main() {
            "a button keeps its click, and so does a label with a handler", "title true", "false"])
 
 
-class Journeys(Programs):
+class Player(Programs):
+    """btrc-drive, and a player for it to drive."""
+
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
@@ -859,6 +861,8 @@ void main() {
         return shown["passed"], [step.get("assertion_error") if isinstance(step, dict) else None
                                  for step in shown["results"]]
 
+
+class Journeys(Player):
     def test_input_that_nobody_took_fails(self):
         self.assertEqual(self.journey(
             {"op": "click", "tag": "play"},
