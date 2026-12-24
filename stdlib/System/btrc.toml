@@ -596,9 +596,11 @@ conventions-file = "win_proc.btrd"
 sdk-header = ["windows.h", "tlhelp32.h"]
 symbols = [
 	"CreateFileW", "CreatePipe", "CreateNamedPipeW", "CreateEventW", "ResetEvent",
-	"CreateMutexW", "ReleaseMutex", "ReadFile", "WriteFile", "PeekNamedPipe",
+	"ReadFile", "WriteFile", "PeekNamedPipe",
 	"GetOverlappedResult", "CancelIoEx", "SetHandleInformation",
 	"CreateProcessW", "ResumeThread", "WaitForSingleObject", "WaitForMultipleObjects",
+	"InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList",
+	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "EXTENDED_STARTUPINFO_PRESENT",
 	"CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject", "TerminateJobObject",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
@@ -607,7 +609,7 @@ symbols = [
 	"PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
 	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
 	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_SUSPENDED",
-	"INFINITE", "WAIT_OBJECT_0", "WAIT_ABANDONED", "WAIT_TIMEOUT", "WAIT_FAILED",
+	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "WAIT_FAILED",
 	"ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
 ]
 
@@ -631,11 +633,6 @@ status = "nullWin"
 [native.bindings.overrides.CreateEventW.parameters]
 arg0 = "nullable"
 arg3 = "nullable_wide_text"
-[native.bindings.overrides.CreateMutexW]
-status = "nullWin"
-[native.bindings.overrides.CreateMutexW.parameters]
-arg0 = "nullable"
-arg2 = "nullable_wide_text"
 [native.bindings.overrides.CreateJobObjectW]
 status = "nullWin"
 [native.bindings.overrides.CreateJobObjectW.parameters]
@@ -666,6 +663,14 @@ arg2 = "nullable"
 arg3 = "nullable"
 arg6 = "nullable_raw_buffer"
 arg7 = "nullable_wide_text"
+[native.bindings.overrides.InitializeProcThreadAttributeList]
+status = "none"
+[native.bindings.overrides.InitializeProcThreadAttributeList.parameters]
+arg0 = "nullable"
+arg3 = "inout"
+[native.bindings.overrides.UpdateProcThreadAttribute.parameters]
+arg5 = "nullable"
+arg6 = "nullable_raw_buffer"
 [native.bindings.overrides.GetExitCodeProcess.parameters]
 arg1 = "out"
 [native.bindings.overrides.CloseHandle.parameters]
@@ -675,6 +680,18 @@ arg0 = "consumed"
 name = "WinProcHandleArray"
 handle = "WinProcHandle"
 c-type = "HANDLE"
+handle-pattern = '^PVOID$'
+
+[[native.bindings.records]]
+name = "WinPointer"
+c-type = "PVOID"
+
+# Windows says at run time how many bytes an attribute list takes. Slots for pointers give it that much, aligned.
+[[native.bindings.handle-arrays]]
+name = "WinAttributeList"
+handle = "WinProcHandle"
+handle-pattern = '^LPPROC_THREAD_ATTRIBUTE_LIST$'
+handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
 
 [[native.bindings.records]]
 name = "WinProcSecAttr"
@@ -707,13 +724,16 @@ fields = [
 
 [[native.bindings.records]]
 name = "WinStartupInfo"
-c-type = "STARTUPINFOW"
+c-type = "STARTUPINFOEXW"
+handle-pattern = '^LPSTARTUPINFOW$'
+handle-c-type = "LPSTARTUPINFOW"
 fields = [
-	{ name = "cb", btrc = "cb", type = "u32", c-type = "DWORD" },
-	{ name = "dwFlags", btrc = "flags", type = "u32", c-type = "DWORD" },
-	{ name = "hStdInput", btrc = "stdInput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-	{ name = "hStdOutput", btrc = "stdOutput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-	{ name = "hStdError", btrc = "stdError", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "lpAttributeList", btrc = "attributes", kind = "handle", handle = "WinAttributeList", c-type = "LPPROC_THREAD_ATTRIBUTE_LIST", write-only = true },
+	{ name = "StartupInfo.cb", btrc = "cb", type = "u32", c-type = "DWORD" },
+	{ name = "StartupInfo.dwFlags", btrc = "flags", type = "u32", c-type = "DWORD" },
+	{ name = "StartupInfo.hStdInput", btrc = "stdInput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "StartupInfo.hStdOutput", btrc = "stdOutput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "StartupInfo.hStdError", btrc = "stdError", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
 ]
 
 [[native.bindings.records]]

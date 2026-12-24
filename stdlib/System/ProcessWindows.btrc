@@ -289,6 +289,57 @@ bool winIsExecutableFile(string candidate) {
 	}
 }
 
+/// The handles that one child inherits. Without such a list, `CreateProcessW` gives it every inheritable handle of this process,
+/// and so the pipe ends that another thread has just made for its own child.
+class WinInheritedHandles {
+	private WinProcHandleArray handles;
+	private WinAttributeList attributes;
+	private bool isMade = false;
+
+	/// Makes `handles` inheritable and lists them. They must stay open until the child has started.
+	WinInheritedHandles(WinProcHandleArray handles) {
+		self.handles = handles;
+		// The first call fails by design: it only says how many bytes the list takes.
+		var (_, bytes) = InitializeProcThreadAttributeList(null, 1, 0, 0);
+		i64 slotBytes = i64(WinPointer.byteSize());
+		self.attributes = WinAttributeList((i64(bytes) + slotBytes - 1) / slotBytes);
+		var (made, _) = InitializeProcThreadAttributeList(self.attributes, 1, 0, bytes);
+		if (made == 0) {
+			throw PlatformError("InitializeProcThreadAttributeList", i32(GetLastError()));
+		}
+		self.isMade = true;
+		u32 inherit = u32(HANDLE_FLAG_INHERIT());
+		for (i64 i = 0; i < handles.length(); i += 1) {
+			WinProcHandle? handle = handles.at(i);
+			if (handle != null) {
+				SetHandleInformation(handle, inherit, inherit);
+			}
+		}
+		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length() * slotBytes, null, null);
+	}
+
+	~WinInheritedHandles() {
+		self.closeInternal();
+	}
+
+	@noThrow WinAttributeList list() {
+		return self.attributes;
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.isMade) {
+			self.isMade = false;
+			try {
+				DeleteProcThreadAttributeList(self.attributes);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
 /// Spawns a child process via `CreateProcessW`, taking `PROCESS_INFORMATION.hProcess` and closing `hThread`.
 WinChildProcess winSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
 	string cmdLine = buildWinCommandLine(program, args);
@@ -297,7 +348,7 @@ WinChildProcess winSpawnProcess(string program, Vector<string> args, Vector<stri
 	si.setCb(u32(WinStartupInfo.byteSize()));
 	WinProcessInfo pi = WinProcessInfo();
 	MemoryRange<u8>? envBlock = env != null ? encodeWinEnvBlock(env) : null;
-	u32 flags = env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0;
+	u32 flags = u32(EXTENDED_STARTUPINFO_PRESENT()) | (env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0);
 	try {
 		CreateProcessW(null, cmdWide, null, null, 0, flags, envBlock, null, si, pi);
 		closeWinProcHandleNow(pi.takeThreadHandle());
@@ -460,10 +511,6 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 }
 
 /// Runs `program` to its end, feeding `stdinData` and capturing stdout and stderr. At `timeoutMs` it ends the child and everything in its job.
-///
-/// `CreateProcessW` gives the child every inheritable handle of this process, not just the three it is told about. So the
-/// child's pipe ends become inheritable only right before that call and are closed right after it, and a mutex keeps other
-/// `Process.run` calls out in between: a pipe end in some other child would keep this pipe open after this child exits.
 (i32, i32, string, string) winRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
 	if (timeoutMs != null && timeoutMs < 0) {
 		throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
@@ -481,17 +528,16 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 	MemoryRange<u16> cmdWide = utf8ToWideNullTerminated(cmdLine);
 	MemoryRange<u16>? cwdWide = cwd != null ? utf8ToWideNullTerminated(cwd) : null;
 	MemoryRange<u8>? envBlock = env != null ? encodeWinEnvBlock(mergeWinEnvList(readHostEnvironment(), env)) : null;
-	u32 createFlags = u32(CREATE_SUSPENDED()) | (env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0);
+	u32 createFlags = u32(CREATE_SUSPENDED()) | u32(EXTENDED_STARTUPINFO_PRESENT()) | (env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0);
 	i64 deadlineNs = I64_MAX;
 	if (timeoutMs != null) {
 		deadlineNs = Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs), NANOS_PER_MILLI));
 	}
 
-	WinOwnedHandle? inheritMutex = null;
-	bool holdsInheritMutex = false;
 	WinOwnedHandle? childIn = null;
 	WinOwnedHandle? childOut = null;
 	WinOwnedHandle? childErr = null;
+	WinInheritedHandles? inherited = null;
 	WinStdinWriter? stdinWriter = null;
 	WinOwnedHandle? outReader = null;
 	WinOwnedHandle? errReader = null;
@@ -525,25 +571,18 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 		WinProcHandle jobRaw = createWinChildJob();
 		job = WinOwnedHandle(jobRaw);
 
-		WinProcHandle mutexRaw = CreateMutexW(null, 0, utf8ToWideNullTerminated(f"Local\\btrc_proc_inherit_{processId()}"));
-		inheritMutex = WinOwnedHandle(mutexRaw);
-		u32 mutexWait = winWaitSingleChecked(mutexRaw, winMillisUntil(deadlineNs, u32(INFINITE())), program);
-		// A thread that ended while it held the mutex leaves it abandoned, and the next one to wait gets it all the same.
-		holdsInheritMutex = mutexWait == u32(WAIT_OBJECT_0()) || mutexWait == u32(WAIT_ABANDONED());
-		if (!holdsInheritMutex) {
-			throw winRunTimedOut(program, timeoutMs);
-		}
-
-		u32 inherit = u32(HANDLE_FLAG_INHERIT());
-		SetHandleInformation(inRaw, inherit, inherit);
-		SetHandleInformation(outWriteRaw, inherit, inherit);
-		SetHandleInformation(errWriteRaw, inherit, inherit);
+		WinProcHandleArray childEnds = WinProcHandleArray(3);
+		childEnds.set(0, inRaw);
+		childEnds.set(1, outWriteRaw);
+		childEnds.set(2, errWriteRaw);
+		inherited = WinInheritedHandles(childEnds);
 		WinStartupInfo si = WinStartupInfo();
 		si.setCb(u32(WinStartupInfo.byteSize()));
 		si.setFlags(u32(STARTF_USESTDHANDLES()));
 		si.setStdInput(inRaw);
 		si.setStdOutput(outWriteRaw);
 		si.setStdError(errWriteRaw);
+		si.setAttributes(inherited.list());
 		WinProcessInfo pi = WinProcessInfo();
 		CreateProcessW(null, cmdWide, null, null, 1, createFlags, envBlock, cwdWide, si, pi);
 		WinProcHandle? childRaw = pi.takeProcessHandle();
@@ -561,8 +600,6 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 		childOut = null;
 		childErr.close();
 		childErr = null;
-		ReleaseMutex(mutexRaw);
-		holdsInheritMutex = false;
 
 		// The child starts suspended, so it cannot start another process before it is in the job.
 		try {
@@ -632,19 +669,10 @@ SystemError winRunTimedOut(string program, i32? timeoutMs) {
 	} catch (PlatformError e) {
 		throw SystemError.fromPlatformError(e, program);
 	} finally {
-		// The child's pipe ends close before the mutex is released, or another child could still inherit them.
+		inherited?.close();
 		childIn?.close();
 		childOut?.close();
 		childErr?.close();
-		if (holdsInheritMutex) {
-			WinProcHandle? mutexRaw = inheritMutex?.raw();
-			if (mutexRaw != null) {
-				try {
-					ReleaseMutex(mutexRaw);
-				} catch (IError ignored) {}
-			}
-		}
-		inheritMutex?.close();
 		WinProcHandle? childRaw = child?.raw();
 		if (childRaw != null && !finished) {
 			endWinChild(job?.raw(), childRaw);

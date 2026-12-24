@@ -73,6 +73,16 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "typedef WIN32_FIND_DATAW *LPWIN32_FIND_DATAW;\n"
         "typedef struct { DWORD cb; LPWSTR lpReserved; LPWSTR lpDesktop; LPWSTR lpTitle; DWORD dwX; DWORD dwY; DWORD dwXSize; DWORD dwYSize; DWORD dwXCountChars; DWORD dwYCountChars; DWORD dwFillAttribute; DWORD dwFlags; WORD wShowWindow; WORD cbReserved2; BYTE *lpReserved2; HANDLE hStdInput; HANDLE hStdOutput; HANDLE hStdError; } STARTUPINFOW;\n"
         "typedef STARTUPINFOW *LPSTARTUPINFOW;\n"
+        "typedef void *PVOID;\ntypedef SIZE_T *PSIZE_T;\n"
+        "typedef struct _PROC_THREAD_ATTRIBUTE_LIST *LPPROC_THREAD_ATTRIBUTE_LIST;\n"
+        "typedef struct { STARTUPINFOW StartupInfo; LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList; } STARTUPINFOEXW;\n"
+        "typedef enum { ProcThreadAttributeParentProcess = 0, ProcThreadAttributeHandleList = 2 } PROC_THREAD_ATTRIBUTE_NUM;\n"
+        "#define PROC_THREAD_ATTRIBUTE_INPUT 0x00020000\n#define FALSE 0\n#define TRUE 1\n"
+        "#define ProcThreadAttributeValue(Number, Input) (((Number) & 0x0000ffff) | ((Input != FALSE) ? PROC_THREAD_ATTRIBUTE_INPUT : 0))\n"
+        "#define PROC_THREAD_ATTRIBUTE_HANDLE_LIST ProcThreadAttributeValue (ProcThreadAttributeHandleList, TRUE)\n#define EXTENDED_STARTUPINFO_PRESENT 0x00080000\n"
+        "BOOL InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, DWORD dwAttributeCount, DWORD dwFlags, PSIZE_T lpSize);\n"
+        "BOOL UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, DWORD dwFlags, ULONG_PTR Attribute, PVOID lpValue, SIZE_T cbSize, PVOID lpPreviousValue, PSIZE_T lpReturnSize);\n"
+        "void DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList);\n"
         "typedef struct { HANDLE hProcess; HANDLE hThread; DWORD dwProcessId; DWORD dwThreadId; } PROCESS_INFORMATION;\n"
         "typedef PROCESS_INFORMATION *LPPROCESS_INFORMATION;\n"
         "#define WINAPI\n#define SRWLOCK_INIT { 0 }\n"
@@ -166,8 +176,6 @@ WIN32_SYSTEM_SDK_HEADERS: dict[str, str] = {
         "HANDLE CreateNamedPipeW(LPCWSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode, DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize, DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes);\n"
         "HANDLE CreateEventW(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCWSTR lpName);\n"
         "BOOL ResetEvent(HANDLE hEvent);\n"
-        "HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES lpMutexAttributes, BOOL bInitialOwner, LPCWSTR lpName);\n"
-        "BOOL ReleaseMutex(HANDLE hMutex);\n"
         "BOOL GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped, LPDWORD lpNumberOfBytesTransferred, BOOL bWait);\n"
         "BOOL CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped);\n"
         "BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize, LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, LPDWORD lpBytesLeftThisMessage);\n"
@@ -535,8 +543,10 @@ void main() {
                     "CreateNamedPipeW",
                     "PIPE_REJECT_REMOTE_CLIENTS",
                     "BCryptGenRandom",
-                    "CreateMutexW",
-                    "ReleaseMutex",
+                    "InitializeProcThreadAttributeList",
+                    "UpdateProcThreadAttribute",
+                    "DeleteProcThreadAttributeList",
+                    "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
                     "CreateEventW",
                     "ResetEvent",
                     "WaitForMultipleObjects",
@@ -547,7 +557,6 @@ void main() {
                     "ResumeThread",
                     "CreateToolhelp32Snapshot",
                     "WAIT_FAILED",
-                    "WAIT_ABANDONED",
                     "GetOverlappedResult",
                     "CancelIoEx",
                     "FILE_FLAG_OVERLAPPED",
@@ -567,7 +576,7 @@ void main() {
                     "UnmapViewOfFile",
                     "btrc__copy_bytes_at__",
                     "btrc__wstr_len_at__",
-                    "sizeof(STARTUPINFOW)",
+                    "sizeof(STARTUPINFOEXW)",
                     "sizeof(SECURITY_ATTRIBUTES)",
                     "sizeof(PROCESS_MEMORY_COUNTERS)",
                     "GetProcessMemoryInfo",
