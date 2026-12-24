@@ -488,7 +488,8 @@ public class MontgomeryContext {
 	const MemoryRange<u64> modulus;
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
-	private MemoryRange<u64> r1Arr;
+	/// 1 in Montgomery form.
+	const MemoryRange<u64> one;
 	private MemoryRange<u64> r2Arr;
 	private MemoryRange<u64> r3Arr;
 	private MemoryRange<u64> scratch;
@@ -512,7 +513,7 @@ public class MontgomeryContext {
 		self.modulus = m;
 		self.inverse = 0 - inverse;
 		self.plainOne = MemoryRange.allocate<u64>(n);
-		self.r1Arr = MemoryRange.allocate<u64>(n);
+		self.one = MemoryRange.allocate<u64>(n);
 		self.r2Arr = MemoryRange.allocate<u64>(n);
 		self.r3Arr = MemoryRange.allocate<u64>(n);
 		self.scratch = MemoryRange.allocate<u64>(n + 1);
@@ -522,8 +523,8 @@ public class MontgomeryContext {
 		self.plainOne[0] = 1;
 		// The power of two below the modulus, doubled until it is R.
 		i64 top = modulus.bitLength - 1;
-		self.r1Arr[top >> 6] = u64(1) << u64(top & 63);
-		self.doubleTimes(self.r1Arr, n * LIMB_BITS - top);
+		self.one[top >> 6] = u64(1) << u64(top & 63);
+		self.doubleTimes(self.one, n * LIMB_BITS - top);
 		// Doubling 1 gives 2^k R mod m; squaring that in Montgomery form doubles k. k ends at 64 n, which is R^2.
 		i64 k = n * LIMB_BITS;
 		i64 squarings = 0;
@@ -531,7 +532,7 @@ public class MontgomeryContext {
 			k >>= 1;
 			squarings += 1;
 		}
-		self.r2Arr.copyFrom(self.r1Arr);
+		self.r2Arr.copyFrom(self.one);
 		self.doubleTimes(self.r2Arr, k);
 		for (i64 i = 0; i < squarings; i += 1) {
 			self.mulInto(self.r2Arr, self.r2Arr, self.r2Arr);
@@ -551,12 +552,9 @@ public class MontgomeryContext {
 		return count >= 1 ? count : 1;
 	} }
 
-	/// 1 in Montgomery form.
-	@inline @realtime MemoryRange<u64> one { get => self.r1Arr; }
-
 	~MontgomeryContext() {
 		self.modulus.wipe();
-		self.r1Arr.wipe();
+		self.one.wipe();
 		self.r2Arr.wipe();
 		self.r3Arr.wipe();
 		self.wipeScratch();
@@ -598,12 +596,12 @@ public class MontgomeryContext {
 		MemoryRange<u64> power = work.slice(LIMB_CHOICES * n, n);
 		MemoryRange<u64> acc = work.slice((LIMB_CHOICES + 1) * n, n);
 		try {
-			power.copyFrom(self.r1Arr);
+			power.copyFrom(self.one);
 			for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
 				work.copyRange(i * n, power, 0, n);
 				self.mulInto(power, base, power);
 			}
-			acc.copyFrom(self.r1Arr);
+			acc.copyFrom(self.one);
 			for (i64 at = ((bits + 3) >> 2) - 1; at >= 0; at -= 1) {
 				for (i64 i = 0; i < 4; i += 1) {
 					self.mulInto(acc, acc, acc);
@@ -620,7 +618,7 @@ public class MontgomeryContext {
 	/// `out = base^exp mod m` in Montgomery form for a public exponent, whose bits decide the work; `out` may be `base`.
 	void powPublicInto(MemoryRange<u64> base, BigInt exp, MemoryRange<u64> out) {
 		MemoryRange<u64> acc = MemoryRange.allocate<u64>(self.n);
-		acc.copyFrom(self.r1Arr);
+		acc.copyFrom(self.one);
 		for (i64 i = exp.bitLength - 1; i >= 0; i -= 1) {
 			self.mulInto(acc, acc, acc);
 			if (exp.getBit(i) != 0) {
