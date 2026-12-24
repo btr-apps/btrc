@@ -82,8 +82,6 @@ void main() {
     def type_of(self, extension: str) -> str:
         return subprocess.run([self.program, extension], capture_output=True, text=True, timeout=KILL_AFTER, check=True).stdout.strip()
 
-    # Today it is audio/opus, which is for RTP.
-    @unittest.expectedFailure
     def test_an_opus_file_is_ogg(self) -> None:
         self.assertEqual(self.type_of("opus"), "audio/ogg")  # RFC 7845, 9
 

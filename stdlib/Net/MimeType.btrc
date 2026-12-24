@@ -186,7 +186,7 @@ string mimeForExtension(string ext) {
 		return "audio/mp4";
 	}
 	if (ext == "opus") {
-		return "audio/opus";
+		return "audio/ogg";
 	}
 	if (ext == "mid") {
 		return "audio/midi";
