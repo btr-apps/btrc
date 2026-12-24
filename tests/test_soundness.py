@@ -754,6 +754,10 @@ class Soundness(Programs):
             with self.subTest(lines):
                 self.reports_code("E0121", "Agent? b = Agent(1);", lines, before=self.AGENT)
 
+    def test_a_closure_that_assigns_its_own_variable_says_nothing_of_another(self):
+        self.reports_code("E0102", "Agent? b = Agent(1);", "if (b != null) { b.ping(); Function<void()> f = () => { "
+                          "Agent? b = null; b = Agent(2); }; f(); b.ping(); } Missing m = null;", before=self.AGENT)
+
     def test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable(self):
         self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
                     before=self.AGENT)

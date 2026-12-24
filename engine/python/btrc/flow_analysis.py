@@ -36,12 +36,13 @@ class Flow(Members):
         return local.token in self.mutated
 
     def in_closures(self, node: list) -> set[tuple[str, int]]:
-        """The names that closures in code assign, each with where its closure begins: the variable is the last one of
-        that name before it. This is for code with an error, which isn't checked to its end."""
+        """The names that closures in code assign and don't declare, each with where its closure begins: the variable is
+        the last one of that name before it. This is for code with an error, which isn't checked to its end."""
         found = set().union(*map(self.in_closures, node[1] if node[0] == MANY else node[4] if node[0] == NODE else ()))
         if node[0] == NODE and self.language.grammar.patterns[node[1]][0].callable in ("expression", "statements"):
             self.assigned(node, self.root_exp, False, names := set())
-            found |= {(name, node[3]) for name in names}
+            self.assigned(node, self.root_exp, False, own := set(), "declares")
+            found |= {(name, node[3]) for name in names - own}
         return found
 
     def facts(self, core, truth: bool) -> frozenset:
@@ -107,25 +108,25 @@ class Flow(Members):
         self.assigned(node, expansion, False, names)
         return frozenset(local for local in locals if local.text not in names)
 
-    def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str]) -> None:
+    def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str], role: str = "lvalue") -> None:
         """The names of the variables that code may assign, which are those that it writes for an @lvalue
-        parameter. A new value for a field of one or an element of one isn't a new value for the variable.
-        `inside` is whether the node is what the code has for such a parameter."""
+        parameter, or another `role`. A new value for a field of one or an element of one isn't a new value for the
+        variable. `inside` is whether the node is what the code has for such a parameter."""
         if node[0] == NODE:
             feature = self.language.grammar.patterns[node[1]][0]
             for index, child in zip(feature.order, node[4]):
                 parameter = feature.parameters[index]
-                here = parameter.has("lvalue") or inside and parameter.takes == "Variable"
-                self.assigned(child, expansion, here, names)
+                here = parameter.has(role) or inside and parameter.takes == "Variable"
+                self.assigned(child, expansion, here, names, role)
         elif node[0] == MANY:
             for each in node[1]:
-                self.assigned(each, expansion, inside, names)
+                self.assigned(each, expansion, inside, names, role)
         elif node[0] == LEAF and inside:
             names.add(node[2])
         elif node[0] == PARAMETER:  # in a shorthand's body: what the program wrote for the parameter
             argument = expansion.arguments[node[1]]
             if isinstance(argument, tuple):
-                self.assigned(*argument, inside, names)
+                self.assigned(*argument, inside, names, role)
             elif isinstance(argument, Word):
                 names.update([argument.text] if inside else [])
             else:  # checked already
