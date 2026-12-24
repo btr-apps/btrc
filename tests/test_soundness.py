@@ -987,7 +987,6 @@ class Soundness(Case):
                     "\t\tstop.set(work.total() > 3);", "\t}", "\tsum.add(list.length + work.total());", "});",
                     "task.join();", "Console.print(sum.get());", before=work)
 
-    @unittest.expectedFailure  # what the closure returns counts as something that it was given
     def test_a_task_can_give_away_an_object_that_it_made(self):
         work = ("class Work {\n\tpublic Vector<i64> list = [];\n\tpublic void step(i64 n) { self.list.push(n); }\n}\n\n")
         self.prints(["3", "3", "7"], "i64 count = 3;", "Atomic<i64> done = Atomic<i64>(0);", "Task<Work> task = spawn(() => {",

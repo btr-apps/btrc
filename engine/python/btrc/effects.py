@@ -280,7 +280,7 @@ def summarize(checker, declaration: Core) -> dict:
                     for eff in cell_effs:
                         record(eff, item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
-                taken = risk_of(item, releases.arguments(types[item.type])) if lam_forbids else None
+                taken = risk_of(item, (each.type for each in item.closure["param_locals"])) if lam_forbids else None
                 made = summary(next(v for p, v in zip(params, item.values) if p.has("body")), lam_forbids,
                                bool(lam_forbids), taken)
                 if any(c.boxed or (checker.language.closure_category in types[c.type].categories
