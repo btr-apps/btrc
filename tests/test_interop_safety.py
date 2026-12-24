@@ -251,7 +251,7 @@ class LateCallbacks(Interop):
             "void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}}\n")
         for change in ("box.tick = null;", "box.handle = null;"):
             with self.subTest(change):
-                self.assertIn("the closure has a 'Box', which another thread can change",
+                self.assertIn("another thread can use 'box' too, so leave that to an Atomic, or to @send code",
                               "\n".join(self.holds(register.format(change)).diagnostics))
         self.assertEqual([], self.holds(register.format("BoxHandle? kept = box.handle;")).diagnostics)
 

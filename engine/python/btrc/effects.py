@@ -213,12 +213,17 @@ def summarize(checker, declaration: Core) -> dict:
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
 
         def at(item: Core) -> str | None:
-            return risk if not limited or id(item) in reach.at_risk else ""
+            found = reach.at_risk.get(id(item), "")
+            return risk if not limited else found if risk or not found else None
+
+        def danger(item: Core) -> str:
+            """Why a node can't change what it has, if another thread could use that at the same time."""
+            return reach.busy.get(id(item)) or limited and at(item) or ""
 
         def call(item: Core, key: tuple) -> None:
             calls.setdefault((*key[:3], key[3] + OWN * (at(item) == ""), *key[4:]), origin(item.word))
-            if id(item) in reach.busy:
-                waiting.setdefault(reach.busy[id(item)], set()).add((*key[:4], origin(item.word), *key[4:]))
+            if why := danger(item):
+                waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def record(found: Iterable[str], word: Word, label: str, is_caught: bool) -> None:
             for eff in found:
@@ -232,14 +237,13 @@ def summarize(checker, declaration: Core) -> dict:
                    checked: Iterable[str] = enforced) -> None:
             if checked is enforced:
                 vcalls.append([name, list(forbids), is_caught, origin(item.word) if tokens else 0])
-            if id(item) in reach.busy and not set(box_effs) <= set(forbids):
-                raise CheckError(item.word, "E0136", f"call to '{name.rstrip("'#")}' isn't allowed here"
-                                                     f"{reach.busy[id(item)]}")
+            called = name.rstrip("'#")
+            if (why := danger(item)) and not set(box_effs) <= set(forbids):
+                raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in checked:
                 if forbid not in forbids and not (is_caught and forbid == err_eff) and not (
                         at(item) == "" and name[-1] in "'#" and forbid in box_effs):
-                    raise CheckError(item.word, "E0136", "call to '{}' can't guarantee avoiding '{}'{}".format(
-                        name.rstrip("'#"), forbid, risky(risk if forbid in box_effs else "")))
+                    raise CheckError(item.word, "E0136", f"call to '{called}' can't guarantee avoiding '{forbid}'")
 
         def walk(item, is_caught: bool) -> None:
             if isinstance(item, list):
@@ -264,7 +268,7 @@ def summarize(checker, declaration: Core) -> dict:
                             "its type doesn't say that it's safe there")
                         raise CheckError(item.word, "E0136", f"another thread can't use '{each.text}': {why}")
                 if lam_forbids and "calls" in made:
-                    inners.append([lam_forbids, made["calls"], risky(taken), True])
+                    inners.append([lam_forbids, made["calls"], "", True])
                 elif made and not lam_forbids:
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
@@ -301,9 +305,8 @@ def summarize(checker, declaration: Core) -> dict:
                 call(item, key)
             if releases.writes(types, item, new):
                 direct.setdefault(WRITE, origin(item.word))
-                if id(item) in reach.busy or limited and at(item):
-                    raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here"
-                                                         f"{reach.busy.get(id(item)) or risky(risk)}")
+                if why := danger(item):
+                    raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{why}")
             if feat.callable == "apply":
                 unsure(f"{feat.label}'", sorted(types[releases.applied(item).type].forbids), item, is_caught)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
@@ -351,7 +354,7 @@ def summarize(checker, declaration: Core) -> dict:
             if own.get("constructor") and checker.table.owner is not None:
                 calls[(checker.table.module, types[checker.table.owner].word, 0, False)] = origin(decl_word)
         walk(node, False)
-        inners.extend([box_effs, sorted(map(list, uses)), why, False] for why, uses in waiting.items())
+        inners.extend([box_effs, sorted(map(list, uses)), why, bool(risk)] for why, uses in waiting.items())
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
             ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls)) if v}

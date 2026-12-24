@@ -64,8 +64,8 @@ class Groups:
         self.shares, self.unsafe = lambda type: shares(type) or self.tasks.has(type), unsafe
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = set()
-        self.at_risk: set[int] = set()  # the ids of the nodes with something at risk
-        self.busy: dict[int, str] = {}  # the ids of those with something in use, each with a text that says so
+        self.at_risk: dict[int, str] = {}  # the ids of the nodes with something at risk, each with a text that says so
+        self.busy: dict[int, str] = {}  # the same for those with something in use
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
         self.threads: dict[int, Local] = {}  # one for each node that starts one, by the node's id
         self.kept: dict[Local, Word] = {}  # those with a task that something else than a variable has, and where
@@ -84,8 +84,9 @@ class Groups:
                                                 f"ended, and other code could change it then: join the thread here")
 
     def named(self, locals: Iterable[Local]) -> str:
-        """The first of some variables that the program itself declares."""
-        return min(locals, key=lambda each: (each.token < 0, each.token)).text
+        """The first of some variables that the program itself declares, for a message."""
+        text = min(locals, key=lambda each: (each.token < 0, each.token)).text
+        return f"'{text}'" if text else "this"
 
     def group(self, locals: Iterable[Local]) -> set[Local]:
         return set().union(*(self.groups.get(each, {each}) for each in locals))
@@ -153,7 +154,7 @@ class Groups:
                 if to is not None:
                     self.used[to] = has
                 elif has and (shorthand is None or shorthand.kind != self.language.statement_kind):  # it's a part of it
-                    thread = self.threads.setdefault(id(node), Local(self.named(has), "", False))
+                    thread = self.threads.setdefault(id(node), Local(self.named(has).strip("'"), "", False))
                     self.used[thread] = self.used.get(thread, set()) | self.group(has)
                     if self.tasks.has(node.type):
                         self.own.add(thread)
@@ -175,15 +176,17 @@ class Groups:
         group = self.group(reached)
         self.groups.update(dict.fromkeys(group, group))
         places = node.values if node.feature.annotation("lvalue") else [node.values[each] for each in changed(node)]
-        if not group <= self.own or any(id(each) in self.at_risk for each in places):
-            self.at_risk.add(id(node))
-        self.busy.update((id(node), self.busy[id(each)]) for each in places if id(each) in self.busy)
+        for found in (self.at_risk, self.busy):
+            found.update((id(node), found[id(each)]) for each in places if id(each) in found)
+        if not group <= self.own:
+            self.at_risk[id(node)] = (f": another thread can use {self.named(group - self.own)} too, so leave that to "
+                                      f"an Atomic, or to {self.language.spell_forbids(self.language.box_effects)}code")
         for thread in self.threads.values():
             holders = {each for each in self.group([thread]) if self.tasks.has(each.type) and thread not in self.kept}
             open = holders & self.tasks.open.get(id(node), holders)
             used = self.group(self.used.get(thread, ()))
             both, given = used & group, used - self.own if group - self.own else ()  # they may be the same object
             if (both or given) and (open or not holders):
-                self.busy[id(node)] = f": another thread uses '{self.named(both or given)}'" + (
+                self.busy[id(node)] = f": another thread uses {self.named(both or given)}" + (
                     "" if both else ", which this could change too,") + (
-                    f" until '{self.named(open)}' is joined or ends" if open else ", and no variable has its task")
+                    f" until {self.named(open)} is joined or ends" if open else ", and no variable has its task")

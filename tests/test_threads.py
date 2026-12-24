@@ -307,7 +307,7 @@ class Threads(Programs):
             with self.subTest(code):
                 message = self.reports_code("E0136", "Shelf shelf = Shelf();", f"spawn(() => {{ {code} }}).join();",
                                             "Console.print(shelf.text());", before=self.SHELF)
-                self.assertIn("another thread can change", message)
+                self.assertRegex(message, "another thread can use '\\w+' too, so leave that to an Atomic, or to @send code")
 
     def test_a_job_can_read_a_picture_and_hand_it_over(self):
         """What an app does with the pictures of a folder: a job for each file, and a queue of what is ready."""
@@ -375,7 +375,7 @@ class Threads(Programs):
             with self.subTest(write):
                 message = self.reports_code("E0136", "Point p = Point();", "Vector<i64> list = [1];", f"spawn(() => {{ {write} }}).join();",
                                             "Console.print(p.x + list[0]);", before=given)
-                self.assertIn("another thread can change", message)
+                self.assertIn(f"another thread can use '{'list' if write.startswith('list') else 'p'}' too", message)
         self.prints(["8 3 2"], "Atomic<i64> sum = Atomic<i64>(0);", "Task<Point> task = spawn(() => {", "\tPoint p = Point();",
                     "\tp.x = 7;", "\tp.step();", "\tp.spot.move();", "\tp.list[0] = 3;", "\tSpot spot = Spot();", "\tspot.x = 1;",
                     "\tspot.move();", "\tsum.add(spot.x);", "\treturn p;", "});", "Point p = task.join();",
