@@ -23,6 +23,7 @@
 @irreducible("struct name[[<typeParameters, ...>]] [[implements interfaces, ...]] { members ... }")
 @referenceCounted(members) @is(struct, composite)
 @derives(plain, bitwise, staticInit) @derives(gpuElement, gpuParam, minFields = 1)
+@derives(gpuElement, grant = gpuStored, minFields = 1)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = plainStruct)
 @derives(structuralEq, grant = IEquatable)
@@ -145,6 +146,7 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 /// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
 @is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
 @derives(plain, bitwise, packed, staticInit, gpuElement, gpuParam)
+@derives(gpuElement, grant = gpuStored)
 @derives(structuralEq, grant = structuralEq)
 @derives(structuralEq, grant = IEquatable)
 type FixedArray<T, N : Number>;

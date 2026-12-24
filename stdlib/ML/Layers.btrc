@@ -302,7 +302,9 @@ public class AdamW implements IOptimizer {
 	public const f32 beta2;
 	public const f32 eps;
 	public const f32 weightDecay;
-	private i64 steps = 0;
+
+	/// How often `step` has run.
+	public i64 stepCount { get; private set; } = 0;
 	private Vector<AdamMoments> moments = [];
 
 	/// `lr` is how far a step goes, `beta1` and `beta2` how much the means keep of what they were, `eps` what is added to a
@@ -330,9 +332,6 @@ public class AdamW implements IOptimizer {
 		self.weightDecay = weightDecay;
 	}
 
-	/// How often `step` has run.
-	@inline @realtime public i64 stepCount { get => self.steps; }
-
 	/// The number of the moments of `param`, which it makes if there are none. `guess` is where they are if every step has the
 	/// parameters in the same order.
 	private i64 momentsOf(Tensor param, i64 guess) {
@@ -355,7 +354,7 @@ public class AdamW implements IOptimizer {
 
 	/// Changes the numbers of each of `params` by its slopes.
 	public void step(Vector<VarNode> params) {
-		self.steps += 1;
+		self.stepCount += 1;
 		for (i64 i = 0; i < params.length; i += 1) {
 			VarNode node = params[i];
 			i64 slot = self.momentsOf(node.value, i);

@@ -157,7 +157,9 @@ public class GgufFile {
 	Vector<i64> valueStarts = Vector<i64>();
 	MemoryRange<u8> metadataBytes = MemoryRange.allocate<u8>(0);
 	TensorDirectory directory = TensorDirectory();
-	i64 dataStart = 0;
+
+	/// Byte offset where the aligned tensor payload section begins.
+	public i64 dataOffset { get; private set; } = 0;
 	i64 alignBytes = GGUF_DEFAULT_ALIGNMENT;
 	ModelBytes source;
 
@@ -174,9 +176,6 @@ public class GgufFile {
 
 	/// How many metadata keys the file has.
 	@inline @realtime public u64 metadataKvCount { get => u64(self.valueStarts.length); }
-
-	/// Byte offset where the aligned tensor payload section begins.
-	@inline @realtime public i64 dataOffset { get => self.dataStart; }
 
 	/// Tensor data alignment in bytes.
 	@inline @realtime @range(min = 1) public i64 alignment { get {
@@ -231,7 +230,7 @@ public class GgufFile {
 	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
 	public MemoryRange<u8> tensorBytes(string name) {
 		GgufTensorInfo info = self.info(name);
-		return self.source.read(self.dataStart + i64(info.offset), info.byteSize);
+		return self.source.read(self.dataOffset + i64(info.offset), info.byteSize);
 	}
 
 	/// Loads the tensor named `name` as `f32`, widening `F16` and `BF16` exactly and dequantizing `Q8_0` and `Q4_0`.
@@ -239,7 +238,7 @@ public class GgufFile {
 		GgufTensorInfo info = self.info(name);
 		DType? dtype = info.dtype;
 		string typeName = dtype == null ? f"{info.ggufType}" : dtypeName(dtype);
-		return self.source.load(f"GGUF: tensor '{name}'", typeName, dtype, info.shape, self.dataStart + i64(info.offset));
+		return self.source.load(f"GGUF: tensor '{name}'", typeName, dtype, info.shape, self.dataOffset + i64(info.offset));
 	}
 
 	/// Reads `count` keys, and keeps where their values are.
@@ -291,11 +290,11 @@ public class GgufFile {
 			throw FormatError(f"GGUF: duplicate tensor name '{repeated}'");
 		}
 		i64 past = header.position % self.alignBytes;
-		self.dataStart = header.position + (past == 0 ? 0 : self.alignBytes - past);
-		if (self.dataStart > self.source.byteLength) {
+		self.dataOffset = header.position + (past == 0 ? 0 : self.alignBytes - past);
+		if (self.dataOffset > self.source.byteLength) {
 			throw FormatError("GGUF: truncated alignment padding before tensor data");
 		}
-		self.checkSpans(self.source.byteLength - self.dataStart);
+		self.checkSpans(self.source.byteLength - self.dataOffset);
 	}
 
 	private void readTensor(HeaderReader header) {

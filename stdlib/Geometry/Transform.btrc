@@ -22,6 +22,9 @@ const i64 TRANSFORM_MAX_DEPTH = 256;
 /// Where something is: its position, rotation and scale, inside those of its parent. The matrices are calculated when one is
 /// read after a change, also after a change of a parent, and nothing here allocates after the constructor.
 public class Transform {
+	/// Goes up whenever `refresh` calculates new matrices.
+	public u64 revision { get; private set; } = 1;
+
 	Transform? parentRef = null;
 	f32x3 localPos = f32x3(0.0, 0.0, 0.0);
 	Quaternion localRot = Quaternion.identity();
@@ -31,7 +34,6 @@ public class Transform {
 	f32x3 cachedWorldPos = f32x3(0.0, 0.0, 0.0);
 	bool localDirty = true;
 	bool worldDirty = true;
-	u64 rev = 1;
 	u64 seenParentRev = 0;
 
 	/// A transform that changes nothing, inside of `parent` if there is one. More than 256 inside each other are a `StateError`.
@@ -89,9 +91,6 @@ public class Transform {
 		self.worldDirty = true;
 	}
 
-	/// Goes up whenever `refresh` calculates new matrices.
-	@inline @realtime public u64 revision { get => self.rev; }
-
 	/// Whether the next `refresh` has something to do.
 	@realtime public bool isDirty { get {
 		Transform? cur = self;
@@ -106,7 +105,7 @@ public class Transform {
 			if (p == null) {
 				return false;
 			}
-			if (p.rev != cur.seenParentRev) {
+			if (p.revision != cur.seenParentRev) {
 				return true;
 			}
 			cur = p;
@@ -148,7 +147,7 @@ public class Transform {
 			}
 		}
 		if (!self.localDirty && !self.worldDirty) {
-			return self.rev;
+			return self.revision;
 		}
 		if (self.localDirty) {
 			f32x4x4 rotMat = self.localRot.toMat4();
@@ -166,8 +165,8 @@ public class Transform {
 		}
 		self.cachedWorldPos = self.cachedWorld[3].xyz;
 		self.worldDirty = false;
-		self.rev += 1;
-		return self.rev;
+		self.revision += 1;
+		return self.revision;
 	}
 
 	/// From here to the parent.

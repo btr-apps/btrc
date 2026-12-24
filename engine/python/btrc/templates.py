@@ -132,7 +132,7 @@ class Emit:
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
             + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares)
+            + ("enclosing",) * ("Variable" in feature.declares) + ("kept",) * bool(feature.annotation("workgroup"))
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
             + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
                                                 or any(p.has("memberOf") and p.takes == "Field"
@@ -142,6 +142,8 @@ class Emit:
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
                       for name, text in emit.named.items()}
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
+        # Whether each use has a number of its own, for the names in the lines that it puts before its statement.
+        self.numbered = self.mutating or any(slot.name == "n" for index, each in self.around for slot in each.slots)
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a

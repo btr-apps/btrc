@@ -11,9 +11,11 @@ import Library.Core.Memory.Storage;
 const i64 CPU_SLOTS = 31;
 /// Where a run has the memory of its slots: after the groups in a row and in a column.
 const i64 FIRST_CPU_SLOT = 2;
-/// What a run returns, beside the place of a fault.
+/// What a run returns without a fault. A fault has its kind in the bits from 56 on: a slot, or one of the others here.
 const i64 CPU_DONE = -1;
-const i64 CPU_CANT_WAIT = I64_MAX;
+const i64 CPU_SHARED_FAULT = 62;
+const i64 CPU_LOOP_FAULT = 61;
+const i64 CPU_ATOMIC_FAULT = 60;
 
 /// A `@gpu(compute)` function, compiled for the CPU. `GpuArguments.onCpu` has the one that a call names.
 public struct CpuShader {
@@ -68,10 +70,12 @@ class CpuTextureReader {
 }
 
 /// A run of a compute function on the CPU, over all cores: what its slots hold, and how many groups there are. An object
-/// is there for one run after another, and a run allocates nothing.
+/// is there for one run after another, and a run allocates nothing. Only a function whose threads wait for each other, or
+/// share memory, takes a block for that while it runs on a thread.
 ///
 /// Groups run in any order and at the same time, as on a GPU: where two of them write the same element, one of the values
-/// stays. A function that reads or writes outside its memory ends the run with an `IndexError`.
+/// stays. A function that reads or writes outside its memory ends the run with an `IndexError`. A `StateError` ends it when
+/// the threads of a workgroup disagree about a loop in which they wait, or when a `GpuAtomic` isn't at a multiple of its size.
 public class CpuRun implements ILoopItems {
 	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_SLOT + CPU_SLOTS * 2);
 	private CpuShader? shader = null;
@@ -114,11 +118,21 @@ public class CpuRun implements ILoopItems {
 			return;
 		}
 		i64 fault = @gpuRun(shader.code, self.facts.start, self.textures, first, end);
-		if (fault == CPU_CANT_WAIT) {
-			throw StateError("a function that waits for its group with workgroupBarrier() can't run on the CPU");
-		}
 		if (fault != CPU_DONE) {
-			throw IndexError(fault & ((1 << 56) - 1), i64(Memory.read(self.facts.start, FIRST_CPU_SLOT + (fault >> 56) * 2 + 1)));
+			self.report(fault >> 56, fault & ((1 << 56) - 1));
 		}
+	}
+
+	@send private void report(i64 kind, i64 place) {
+		if (kind == CPU_LOOP_FAULT) {
+			throw StateError("some threads of a workgroup left a loop in which the others wait for them");
+		}
+		if (kind == CPU_ATOMIC_FAULT) {
+			throw StateError("the memory of a GpuAtomic has to start at a multiple of its size");
+		}
+		if (kind == CPU_SHARED_FAULT) {
+			throw IndexError(place & i64(U32_MAX), place >> 32);
+		}
+		throw IndexError(place, i64(Memory.read(self.facts.start, FIRST_CPU_SLOT + kind * 2 + 1)));
 	}
 }

@@ -370,7 +370,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values
-        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count <= 0
+        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count < 0
                 or str(pname) not in names or names.index(str(pname)) not in feature.repeats):
             raise LanguageError(f"{where}: @arity names a repeating parameter and a positive count on @irreducible")
         feature.exact[names.index(str(pname))] = count
