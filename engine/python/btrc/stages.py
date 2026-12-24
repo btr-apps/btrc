@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import (bind_lazy, captures, effect_graph, gen_btrd, interface as decls, jobs, loader, ownership, reader,
+from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, loader, ownership, reader,
                releases)
 from .build import ENGINE
 from .constant_rules import Constants
@@ -439,8 +439,7 @@ class Stages(Constants, Run):
     def diagnostics(self, path: str):
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
-            return (yield from gen_btrd.missing_diagnostics(self, path)) or (
-                yield from bind_lazy.missing_diagnostics(self, path))
+            return (yield from bind_lazy.missing_diagnostics(self, path))
         file = self.display(path)
         found = [[file, *diagnostic] for diagnostic in parsed["diagnostics"]]
         if module is None or found:
