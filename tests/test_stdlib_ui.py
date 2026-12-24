@@ -34,6 +34,8 @@ UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 class UiProgram(unittest.TestCase):
     """Builds and runs a program with Library.UI."""
 
+    packages = UI_DEPS
+
     @classmethod
     def setUpClass(cls) -> None:
         cls._shared_td = tempfile.TemporaryDirectory(prefix="btrc-ui-store-")
@@ -48,7 +50,7 @@ class UiProgram(unittest.TestCase):
         root = Path(td.name)
         pkg = root / "UiTestApp"
         pkg.mkdir()
-        (pkg / "btrc.toml").write_text(manifest("UiTestApp", *UI_DEPS))
+        (pkg / "btrc.toml").write_text(manifest("UiTestApp", *self.packages))
         (pkg / "Main.btrc").write_text(code)
         kw = {"jobs": 4, "check_only": check_only}
         if target:

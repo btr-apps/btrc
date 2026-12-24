@@ -1,25 +1,18 @@
 //! Field: a value of a document. One declaration gives it a label, an undo step, and a command that MCP, the command line
 //! and a control share.
 
+import Library.Commands.Command;
+import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
 
 /// What a field held before a command wrote to it, or after that was undone.
 class FieldStep<T> {
-	State<T> state;
 	T other;
 
-	FieldStep(State<T> state) {
-		self.state = state;
-		self.other = state.peek();
-	}
-
-	/// Puts the other value in place and keeps the one that was there, so it undoes and redoes.
-	void swap() {
-		T now = self.state.peek();
-		self.state.value = self.other;
-		self.other = now;
+	FieldStep(T other) {
+		self.other = other;
 	}
 }
 
@@ -45,11 +38,13 @@ public abstract class Field<T> implements IValue<T> {
 	/// The run of a command that has kept the old value already.
 	i64 recordedIn = -1;
 
-	Field(Commands commands, Command command, T initial, Function<T()>? read, Function<void(T)>? write) {
+	/// `kind` is how a call of the field's command gives the value, and `description` says what it can be.
+	Field(Commands commands, string name, string label, ParameterKind kind, string description, T initial, Function<T()>? read, Function<void(T)>? write) {
 		if ((read == null) != (write == null)) {
-			throw InvalidArgumentError(f"the field '{command.name}' needs both 'read' and 'write', or neither");
+			throw InvalidArgumentError(f"the field '{name}' needs both 'read' and 'write', or neither");
 		}
-		self.name = command.name;
+		Command command = Command(name, label, parameters = [CommandParameter("value", kind, description = description)]);
+		self.name = name;
 		self.label = command.label;
 		self.initial = initial;
 		self.commands = commands;
@@ -137,20 +132,29 @@ public abstract class Field<T> implements IValue<T> {
 		if (commands.isRunning && commands.runNumber == self.recordedIn) {
 			return;
 		}
-		FieldStep<T> step = FieldStep<T>(self.state);
+		FieldStep<T> step = FieldStep<T>(self.state.peek());
 		commands.record(() => {
-			step.swap();
+			self.swap(step);
 		}, () => {
-			step.swap();
+			self.swap(step);
 		});
 		self.recordedIn = commands.runNumber;
+	}
+
+	/// Puts the other value of `step` in place and keeps the one that was there, so it undoes and redoes. A command can take
+	/// back a part of itself and go on, so the next write has to keep the value again.
+	private void swap(FieldStep<T> step) {
+		T now = self.state.peek();
+		self.state.value = step.other;
+		step.other = now;
+		self.recordedIn = -1;
 	}
 }
 
 /// A field that is on or off. `commands.flag` makes one.
 public class Flag extends Field<bool> {
-	public Flag(Commands commands, Command command, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
-		super(commands, command, initial, read, write);
+	public Flag(Commands commands, string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
+		super(commands, name, label, ParameterKind.Flag, "", initial, read, write);
 	}
 
 	override bool accepted(bool value) {
@@ -168,8 +172,8 @@ public class Flag extends Field<bool> {
 
 /// A field with text in it. `commands.text` makes one.
 public class Text extends Field<string> {
-	public Text(Commands commands, Command command, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
-		super(commands, command, initial, read, write);
+	public Text(Commands commands, string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
+		super(commands, name, label, ParameterKind.Text, "", initial, read, write);
 	}
 
 	override string accepted(string value) {

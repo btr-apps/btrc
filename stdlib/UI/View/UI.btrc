@@ -1,20 +1,21 @@
 //! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
 
-import Library.Commands.Commands;
+import Library.Commands.Command;
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.State;
 import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
-import Library.UI.View.Edit;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Scroll;
@@ -197,17 +198,17 @@ public class UI {
 	}
 
 	/// Shows a step of an edit in `value`. The whole edit is one undo step of `field`, if `value` is one.
-	private static void edit<T>(IValue<T> value, Field<T>? field, T next, EditPhase phase) {
+	private static void edit<T>(IValue<T> value, Field<T>? field, T next, DragPhase phase) {
 		if (field == null) {
 			value.value = next;
 			return;
 		}
-		if (phase == EditPhase.Cancel) {
+		if (phase == DragPhase.Cancel) {
 			field.cancel();
 			return;
 		}
 		field.preview(next);
-		if (phase == EditPhase.End) {
+		if (phase == DragPhase.End) {
 			field.commit();
 		}
 	}
@@ -227,8 +228,11 @@ public class UI {
 		Field<string>? field = value as Field<string>?;
 		View typed = View(kind).with((host, node) => {
 			host.tree.setPlaceholder(node, placeholder);
-			host.onTextEdited(node, (_node, text, phase) => {
-				UI.edit<string>(value, field, text, phase);
+			host.onTextChanged(node, (_node, text) => {
+				UI.edit<string>(value, field, text, DragPhase.Move);
+			});
+			host.onTextEnded(node, (_node, text, isKept) => {
+				UI.edit<string>(value, field, text, isKept ? DragPhase.End : DragPhase.Cancel);
 			});
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);

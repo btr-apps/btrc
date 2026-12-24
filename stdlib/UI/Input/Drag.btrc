@@ -1,30 +1,27 @@
-//! Edit: how far a drag or the typing in a field has come, and in which directions a view goes.
+//! Drag: a pointer that moves while it is pressed.
 
 import Library.Geometry.Point;
 
-/// Where in an edit an event is. An edit has any number of changes, and then one end or one cancel.
-public enum EditPhase : u8 {
-/// The value is another one, and the edit goes on.
-Change = 0,
-/// The person is done: the button is up, Return was pressed, or the focus went to another view.
-End = 1,
-/// The person took the edit back with Escape, or the system ended it. The value is what it was before.
-Cancel = 2 }
-
-/// A direction on the screen, or both.
-public enum Axis : u8 { Horizontal = 0, Vertical = 1, Both = 2 }
+/// How far a drag is, of a slider or of another view.
+public enum DragPhase {
+/// The pointer was moved, and the drag goes on.
+Move,
+/// The drag ended here.
+End,
+/// The drag was cancelled, and all is as it was before.
+Cancel }
 
 /// A pointer that moves while it is pressed. The view that it was pressed on gets all of the drag, wherever it goes.
 ///
 /// The points are those of the window, so a view that moves along with the pointer doesn't change them.
 public struct Drag {
-	public EditPhase phase;
+	public DragPhase phase;
 	/// Where the pointer was pressed.
 	public Point start;
 	/// Where it is now.
 	public Point at;
 
-	@realtime public Drag(EditPhase phase, Point start, Point at) {
+	@realtime public Drag(DragPhase phase, Point start, Point at) {
 		self.phase = phase;
 		self.start = start;
 		self.at = at;

@@ -12,14 +12,15 @@ import test_stdlib_ui
 
 HEAD = """import Library.Core.Reactive.State;
 import Library.Geometry.{PanZoom, Point, Rect};
+import Library.UI.Input.Drag;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
+import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
-import Library.UI.View.Edit;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.UI;
@@ -44,11 +45,8 @@ void refused(string name, Function<void()> run) {
 """
 
 PANES = HEAD + """
-void drag(UiSession session, EditPhase phase, f64 distance) {
-	var divider = session.tree.findByTag("list.divider");
-	if (divider != null) {
-		session.host.dispatchDrag(divider, Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
-	}
+void drag(UiSession session, DragPhase phase, f64 distance) {
+	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
 	session.sync();
 }
 
@@ -75,17 +73,17 @@ void main() {
 		factsOpen.value = true;
 		session.sync();
 		show(session, "stage again", stage);
-		drag(session, EditPhase.Change, 100.0);
+		drag(session, DragPhase.Move, 100.0);
 		show(session, "wider", list);
-		drag(session, EditPhase.Change, 900.0);
+		drag(session, DragPhase.Move, 900.0);
 		show(session, "as wide as the stage allows", list);
 		show(session, "least stage", stage);
-		drag(session, EditPhase.Cancel, 900.0);
+		drag(session, DragPhase.Cancel, 900.0);
 		show(session, "taken back", list);
-		drag(session, EditPhase.Change, 60.0);
-		drag(session, EditPhase.End, 60.0);
+		drag(session, DragPhase.Move, 60.0);
+		drag(session, DragPhase.End, 60.0);
 		Console.print(f"kept {side.size.peek()}");
-		drag(session, EditPhase.End, -900.0);
+		drag(session, DragPhase.End, -900.0);
 		show(session, "narrowest", list);
 	} finally {
 		session.close();
@@ -170,7 +168,11 @@ View comparison(State<f64> line, Rect kept) {
 	});
 }
 
-void shapes(string name, Canvas canvas) {
+void shapes(string name, Canvas? canvas) {
+	if (canvas == null) {
+		Console.print(f"{name}: none");
+		return;
+	}
 	for shape in canvas.shapes {
 		Console.print(f"{name}: {shape.from.x} {shape.from.y} {shape.to.x} {shape.to.y}");
 	}
@@ -237,12 +239,12 @@ void main() {
 		Rect? other = session.host.layout.frame.rectOf(session.tree, title.handle);
 		Console.print(f"one column {first != null && other != null && first.x == other.x && other.y > first.y}");
 		Console.print(f"slider {session.tree.valueOf(size.handle)}");
-		session.host.dispatchSlider(size.handle, 0.5, EditPhase.Change);
+		session.host.dispatchSlider(size.handle, 0.5, false);
 		session.host.dispatchToggle(asGrid.handle);
-		session.host.dispatchTextEdit(title.handle, "Sea", EditPhase.Change);
+		session.host.dispatchSetText(title.handle, "Sea");
 		session.sync();
 		Console.print(f"{session.tree.textOf(shown.handle)}, enabled {session.tree.isEnabled(shown.handle)}");
-		session.host.dispatchTextEdit(title.handle, "Lake", EditPhase.Cancel);
+		session.host.cancelTextEditing();
 		tile.value = 400.0;
 		session.sync();
 		Console.print(f"{session.tree.textOf(shown.handle)}, slider {session.tree.valueOf(size.handle)}");
@@ -253,8 +255,94 @@ void main() {
 }
 """
 
+DOCUMENT = HEAD + """
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
+
+void main() {
+	UiSession session = UiSession.headless(400, 300, 120.0);
+	try {
+		Commands commands = Commands();
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Parameter cutoff = commands.number("sound.cutoff", "Cutoff", 200.0, 20.0, 20000.0, Unit.Hertz, Taper.Logarithmic);
+		Choice device = commands.choice("sound.device", "Output", ["Speakers", "Headphones"]);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Text title = commands.text("sound.title", "Title", "Song");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		});
+		ControlHost host = session.host;
+		host.runCommand = (name) => { commands.execute(name); };
+		View slider = UI.slider(volume);
+		View picker = UI.picker(device);
+		View toggle = UI.toggle(muted);
+		View field = UI.textField(title);
+		View button = UI.button(reset);
+		View percent = UI.label(() => volume.text);
+		UI.window("Sound", 400, 300).body(UI.form([slider, UI.slider(cutoff), picker, toggle, field, button, percent])).mount(host);
+		session.sync();
+		Function<void(string)> state = (what) => {
+			session.sync();
+			Console.print(f"{what}: {session.tree.textOf(percent.handle)} {device.text} {muted.value} {title.value}, {commands.undoCount} steps");
+		};
+		state("at first");
+		for step in [0.7, 0.6, 0.5] {
+			host.dispatchSlider(slider.handle, step, false);
+		}
+		state("while dragging");
+		host.dispatchSlider(slider.handle, 0.4, true);
+		state("dragged");
+		host.dispatchSlider(slider.handle, 0.1, false);
+		host.cancelSliderGesture();
+		state("cancelled");
+		host.dispatchToggle(toggle.handle);
+		host.dispatchSelect(picker.handle, 1);
+		host.dispatchSetText(field.handle, "Son");
+		host.dispatchSetText(field.handle, "So");
+		host.endTextEditing();
+		state("changed");
+		host.dispatchSetText(field.handle, "S");
+		host.cancelTextEditing();
+		state("typing taken back");
+		host.dispatchClick(button.handle);
+		state("reset");
+		commands.undo();
+		state("reset undone");
+		while (commands.undo()) {}
+		state("all undone");
+		while (commands.redo()) {}
+		state("all again");
+		commands.execute("sound.device", {"value": JSONValue.Text("Speakers")});
+		commands.execute("sound.volume", {"value": JSONValue.Int(3)});
+		state("by a call");
+		refused("option", () => { commands.execute("sound.device", {"value": JSONValue.Text("Radio")}); });
+		refused("outside a command", () => { volume.value = 0.5; });
+		commands.register(Command("sound.try", "Try"), (_args) => {
+			try {
+				commands.transaction("Part", () => {
+					volume.value = 0.2;
+					throw InvalidArgumentError("no");
+				});
+			} catch (InvalidArgumentError _error) {}
+			volume.value = 0.3;
+			return JSONValue.Null;
+		});
+		commands.execute("sound.try");
+		state("after a part failed");
+		commands.undo();
+		state("and undone");
+	} finally {
+		session.close();
+	}
+}
+"""
+
 
 class Screens(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Commands")
+
     def test_panes_open_close_and_follow_their_divider(self):
         self.assertEqual(self._run_ui_prog(PANES), [
             "list: 0 0 240 400", "stage: 245 0 470 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
@@ -282,6 +370,9 @@ class Screens(test_stdlib_ui.UiProgram):
     def test_a_control_changes_a_state_and_shows_it(self):
         self.assertEqual(self._run_ui_prog(CONTROLS), [
             "one column true", "slider 0.25", "Sea 240, enabled false", "Lake 400, slider 1", "Lake"])
+
+    def test_an_edit_of_a_document_is_one_undo_step(self):
+        self.assertEqual(self._run_ui_prog(DOCUMENT), [])
 
 
 if __name__ == "__main__":

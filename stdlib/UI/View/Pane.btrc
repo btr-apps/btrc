@@ -3,12 +3,13 @@
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
-import Library.UI.View.Edit;
+import Library.UI.View.Axis;
 import Library.UI.View.View;
 
 /// How wide the part of a divider is that a person can grab, and the empty part on each side of its line.
@@ -45,15 +46,15 @@ public class Pane {
 
 	/// Follows a drag of the pane's divider by `distance` from where it started. `room` is the largest size that leaves
 	/// the pane that fills the rest its own least size.
-	void drag(f64 distance, EditPhase phase, f64 room) {
+	void drag(f64 distance, DragPhase phase, f64 room) {
 		f64 from = self.sizeBefore || self.size.peek();
-		if (phase == EditPhase.Change) {
+		if (phase == DragPhase.Move) {
 			self.sizeBefore = from;
 		} else {
 			self.sizeBefore = null;
 		}
 		f64 largest = Math.max(self.least, Math.min(self.most, room));
-		self.size.value = phase == EditPhase.Cancel ? from : Math.clamp(from + distance, self.least, largest);
+		self.size.value = phase == DragPhase.Cancel ? from : Math.clamp(from + distance, self.least, largest);
 	}
 
 	/// The pane's content with the look of its role.
@@ -80,9 +81,7 @@ f64 shownSize(ControlHost host, View view, bool across) {
 
 /// The divider of `pane`, which grows by a drag to the right or down, or with `isAfter` by one to the left or up.
 View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfter) {
-	View line = View(ControlKind.Grid).grow().with((host, node) => {
-		host.tree.setBackground(node, themeColorRgba(host.themeMode, Ink.Border));
-	});
+	View line = View(ControlKind.Grid).grow().background(Ink.Border);
 	return View(ControlKind.Grid, [line]).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		if (across) {

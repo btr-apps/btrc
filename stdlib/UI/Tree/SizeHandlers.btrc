@@ -1,0 +1,60 @@
+//! SizeHandlers: who wants to know when layout gives a node another size.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Layout.LayoutEngine;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How often a frame is solved at most, when views change others because of their new size.
+const i64 MOST_LAYOUT_PASSES = 4;
+
+/// The handler of one node, and the size that it knows.
+class SizeHandler {
+	Function<void(Handle<View>, Size)> handler;
+	Size known = Size(-1.0, -1.0);
+
+	SizeHandler(Function<void(Handle<View>, Size)> handler) {
+		self.handler = handler;
+	}
+}
+
+/// The size handlers of a host. A node without one costs nothing.
+class SizeHandlers {
+	Map<Handle<View>, SizeHandler> byNode = Map<Handle<View>, SizeHandler>();
+	/// The nodes to tell of one frame. Its memory stays.
+	private Vector<Handle<View>> changed = [];
+
+	void set(Handle<View> node, Function<void(Handle<View>, Size)> handler) {
+		self.byNode[node] = SizeHandler(handler);
+	}
+
+	/// Calls the handler of each node that has another size than the last time, and returns whether there was one. `moved`
+	/// is how many nodes the layout has moved or resized.
+	bool tell(ViewTree tree, LayoutFrame frame, i64 moved) {
+		if (self.byNode.isEmpty) {
+			return false;
+		}
+		// A handler can change the tree, so what it has to be told is collected first.
+		self.changed.clear();
+		for (i64 i = 0; i < moved; i += 1) {
+			Handle<View> node = tree.handleAtSlot(frame.dirtySlotAt(i));
+			if (self.byNode.has(node)) {
+				self.changed.push(node);
+			}
+		}
+		bool told = false;
+		for (i64 i = 0; i < self.changed.length; i += 1) {
+			Handle<View> node = self.changed[i];
+			SizeHandler? each = self.byNode[node];
+			Rect? place = tree.isValid(node) ? frame.rectOf(tree, node) : null;
+			if (each == null || place == null || each.known.width == place.width && each.known.height == place.height) {
+				continue;
+			}
+			each.known = place.size;
+			told = true;
+			each.handler(node, place.size);
+		}
+		return told;
+	}
+}

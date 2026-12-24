@@ -7,7 +7,7 @@ import Library.Geometry.{PanZoom, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
-import Library.UI.View.Edit;
+import Library.UI.View.Axis;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 

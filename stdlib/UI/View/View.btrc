@@ -146,14 +146,18 @@ public class View {
 	/// The color of the view's text.
 	public View color(Ink ink) {
 		return self.with((host, node) => {
-			host.tree.setForeground(node, themeColorRgba(host.themeMode, ink));
+			host.bind(node, (live) => {
+				live.tree.setForeground(node, themeColorRgba(live.themeMode, ink));
+			});
 		});
 	}
 
 	/// The color behind the view.
 	public View background(Ink ink) {
 		return self.with((host, node) => {
-			host.tree.setBackground(node, themeColorRgba(host.themeMode, ink));
+			host.bind(node, (live) => {
+				live.tree.setBackground(node, themeColorRgba(live.themeMode, ink));
+			});
 		});
 	}
 

@@ -1,5 +1,7 @@
 //! Parameter: a number of a document with the range that it can have, and `Choice`: one of several options.
 
+import Library.Commands.Command;
+import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
 import Library.Commands.Field;
 import Library.Core.Data.JSON;
@@ -35,8 +37,8 @@ public class Parameter extends Field<f64> {
 	public ParameterRange range { get; private set; }
 	public Unit unit { get; private set; }
 
-	public Parameter(Commands commands, Command command, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
-		super(commands, command, range.initial, read, write);
+	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
+		super(commands, name, label, ParameterKind.Number, f"From {range.minimum} to {range.maximum}", range.initial, read, write);
 		self.range = range;
 		self.unit = unit;
 	}
@@ -65,11 +67,11 @@ public class Choice extends Field<i64> {
 	/// What a person picks from. A call of the command gives one of these texts.
 	public Vector<string> options { get; private set; }
 
-	public Choice(Commands commands, Command command, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
-		super(commands, command, initial, read, write);
+	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
+		super(commands, name, label, ParameterKind.Text, f"One of {string.join(options, ", ")}", initial, read, write);
 		self.options = options;
 		if (options.isEmpty || initial < 0 || initial >= options.length) {
-			throw InvalidArgumentError(f"the choice '{command.name}' starts with an option that it doesn't have");
+			throw InvalidArgumentError(f"the choice '{name}' starts with an option that it doesn't have");
 		}
 	}
 
