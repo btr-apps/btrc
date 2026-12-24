@@ -173,9 +173,9 @@ public class HandleTable<T> {
 		Storage<T?> nextVals = Storage.filled<T?>(newCap, null);
 		Storage<u32> nextGens = Storage.zeroed<u32>(newCap);
 		Storage<bool> nextAlive = Storage.zeroed<bool>(newCap);
-		Memory.move(nextGens.start, self.generations.start, self.slotCount);
-		Memory.move(nextAlive.start, self.alive.start, self.slotCount);
 		if (self.slotCount > 0) {
+			Memory.move(nextGens.start, self.generations.start, self.slotCount);
+			Memory.move(nextAlive.start, self.alive.start, self.slotCount);
 			Memory.move(nextVals.start, self.values.start, self.slotCount);
 			self.values.count = 0;
 		}
