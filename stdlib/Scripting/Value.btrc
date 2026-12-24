@@ -12,16 +12,17 @@ const i64 HASH_MAX_DEPTH = 3;
 const i64 HASH_MAX_LIST_ITEMS = 16;
 const i64 HASH_MAX_MAP_ENTRIES = 16;
 
-const u64 HASH_SEED_NULL = u64(0x6C62272E07BB0142);
-const u64 HASH_SEED_BOOL_FALSE = u64(0x9E3779B97F4A7C16);
-const u64 HASH_SEED_BOOL_TRUE = u64(0x9E3779B97F4A7C17);
-const u64 HASH_SEED_NUMBER = u64(0x9E3779B97F4A7C15);
-const u64 HASH_SEED_FLOAT_NONINT = u64(0xD1B54A32D192ED03);
-const u64 HASH_SEED_TEXT = u64(0x517CC1B727220A95);
-const u64 HASH_SEED_LIST = u64(0x243F6A8885A308D3);
-const u64 HASH_SEED_MAP = u64(0x13198A2E03707344);
-const u64 HASH_SEED_FUNC = u64(0xA4093822299F31D0);
-const u64 HASH_SEED_NATIVE = u64(0x082EFA98EC4E6C89);
+/// What tells the kinds of values apart in a hash.
+const u64 HASH_KIND_NULL = 1;
+const u64 HASH_KIND_BOOL_FALSE = 2;
+const u64 HASH_KIND_BOOL_TRUE = 3;
+const u64 HASH_KIND_NUMBER = 4;
+const u64 HASH_KIND_FLOAT = 5;
+const u64 HASH_KIND_TEXT = 6;
+const u64 HASH_KIND_LIST = 7;
+const u64 HASH_KIND_MAP = 8;
+const u64 HASH_KIND_FUNC = 9;
+const u64 HASH_KIND_NATIVE = 10;
 const u64 CANONICAL_NAN_BITS = u64(0x7FF8000000000000);
 const f64 I64_MIN_EXACT_F64 = -9223372036854775808.0;
 const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
@@ -385,7 +386,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	@inline @noThrow private static u64 hashInt(i64 i) {
-		return Hash.combine(HASH_SEED_NUMBER, u64(i));
+		return Hash.combine(HASH_KIND_NUMBER, u64(i));
 	}
 
 	@inline @noThrow private static u64 hashFloat(f64 f) {
@@ -393,32 +394,32 @@ public struct ScriptValue implements IFormattable, IHashable {
 			return ScriptValue.hashInt(i64(f));
 		}
 		u64 bits = Math.isNaN(f) ? CANONICAL_NAN_BITS : Math.f64ToBits(f);
-		return Hash.combine(HASH_SEED_FLOAT_NONINT, bits);
+		return Hash.combine(HASH_KIND_FLOAT, bits);
 	}
 
 	private u64 hashInside(i64 depth) {
 		switch (self.payload) {
 			case ScriptData.Bool(b):
-				return b ? HASH_SEED_BOOL_TRUE : HASH_SEED_BOOL_FALSE;
+				return Hash.mix(b ? HASH_KIND_BOOL_TRUE : HASH_KIND_BOOL_FALSE);
 			case ScriptData.Int(i):
 				return ScriptValue.hashInt(i);
 			case ScriptData.Float(f):
 				return ScriptValue.hashFloat(f);
 			case ScriptData.Text(s):
-				return Hash.combine(HASH_SEED_TEXT, s.hashCode());
+				return Hash.combine(HASH_KIND_TEXT, s.hashCode());
 			case ScriptData.Func(index):
-				return Hash.combine(HASH_SEED_FUNC, u64(index));
+				return Hash.combine(HASH_KIND_FUNC, u64(index));
 			case ScriptData.Native(name):
-				return Hash.combine(HASH_SEED_NATIVE, name.hashCode());
+				return Hash.combine(HASH_KIND_NATIVE, name.hashCode());
 			default:
 				break;
 		}
 		if (self.isNull) {
-			return HASH_SEED_NULL;
+			return Hash.mix(HASH_KIND_NULL);
 		}
 		i64 count = self.count();
 		if (self.isList) {
-			u64 hash = Hash.combine(HASH_SEED_LIST, u64(count));
+			u64 hash = Hash.combine(HASH_KIND_LIST, u64(count));
 			for (i64 i = 0; depth < HASH_MAX_DEPTH && i < Math.min(count, HASH_MAX_LIST_ITEMS); i += 1) {
 				u64 item = self.itemAt(i).hashInside(depth + 1);
 				hash = Hash.combine(hash, item);
@@ -426,7 +427,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 			return hash;
 		}
 		// Two equal maps can have their keys in another order.
-		u64 hash = Hash.combine(HASH_SEED_MAP, u64(count));
+		u64 hash = Hash.combine(HASH_KIND_MAP, u64(count));
 		if (depth >= HASH_MAX_DEPTH || count > HASH_MAX_MAP_ENTRIES) {
 			return hash;
 		}

@@ -322,7 +322,6 @@ class ScriptCompileState {
 	i64 pos = 0;
 	Vector<CompiledFunction> functions;
 	FuncCompileState current;
-	Function<void(ScriptCompileState)>? compileBlockFn = null;
 	i64 nestingDepth = 0;
 	/// What counts the work, if anything does.
 	WorkCounts? usage;
@@ -431,6 +430,11 @@ class ScriptCompileState {
 		self.work(1);
 		i64 ln = line > 0 ? line : self.peek(0).line;
 		return self.current.fn.chunk.emit(op, a, b, ln);
+	}
+
+	/// Lets the instruction `jump` go to the one that is emitted next.
+	void jumpHere(i64 jump) {
+		self.current.fn.chunk.patchA(jump, self.current.fn.chunk.length);
 	}
 
 	/// Adds a constant to the active function chunk and returns its index.
