@@ -286,7 +286,7 @@ def _group_declarations(declarations: list[Declaration],
 ANON_TAG = "__anon_"  # starts the tag that the readers give a record or enum that has none
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
-LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
+LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})

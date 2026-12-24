@@ -1,8 +1,14 @@
 """The forms that real C headers use, one test for each, in the smallest header that shows it."""
 
+import os
+import tempfile
 import unittest
+import unittest.mock
+from pathlib import Path
 
 from test_bindings_tags import THING, Bindings, binding
+
+from btrc import bind_scan, conventions
 
 
 class Headers(Bindings):
@@ -44,11 +50,29 @@ class Headers(Bindings):
     def test_other_spellings_of_signed(self):
         self.assertEqual(self.read("posix", "typedef __signed__ char __s8;\n").types["__s8"].target.raw, "signed char")
 
+    def test_class_with_a_protocol(self):
+        unit = self.read("apple", "typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n")
+        self.assertNotEqual(getattr(unit.types.get("Class"), "kind", ""), "unbindable")
+
     def test_a_macro_call_with_no_semicolon(self):
         unit = self.read("posix", (
             "G_DECLARE_FINAL_TYPE (AdwStyleManager, adw_style_manager, ADW, STYLE_MANAGER, GObject)\n"
             "ADW_AVAILABLE_IN_ALL\nint adw_style_manager_get_dark(void);\n"))
         self.assertIn("adw_style_manager_get_dark", unit.functions)
+
+    def test_a_library_name_with_a_dot(self):
+        self.assertTrue(conventions._valid_link_flags("-lpipewire-0.3"))
+        self.assertFalse(conventions._valid_link_flags("-l.hidden"))
+
+    def test_headers_in_the_folder_of_one_processor(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-sdk-") as sdk:
+            for folder in ("aarch64-linux-android", "x86_64-linux-gnu"):
+                own = Path(sdk, folder, "usr", "include", folder, "asm", "own.h").resolve()
+                own.parent.mkdir(parents=True)
+                own.write_text("#define OWN 7\n")
+                with unittest.mock.patch.dict(os.environ, SDKROOT=str(Path(sdk, folder))):
+                    found = bind_scan.resolve_header("asm/own.h", True, [], None, self.conventions()["posix"])
+                self.assertEqual(found, own)
 
     def test_macro_calls_expand_as_c_expands_them(self):
         def constants(text: str) -> dict[str, int]:

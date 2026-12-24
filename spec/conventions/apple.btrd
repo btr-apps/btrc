@@ -32,7 +32,8 @@ syntax objc_class_fwd;
 syntax objc_skip;
 @syntax("instancetype")
 syntax objc_instancetype;
-@syntax("id")
+// The types that can name a protocol, as `id<P>` and `Class<P>` do. The first is the C type of every object.
+@syntax("id", "Class")
 syntax objc_id;
 @syntax("SEL")
 syntax objc_sel;

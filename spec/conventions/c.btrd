@@ -189,5 +189,17 @@ rule c_sdk_usr_include;
 rule c_sdk_include;
 @map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
 rule c_abs_usr_include;
+// The headers of one processor (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one
+// for each processor, and the one of 64-bit Arm phones is read.
+@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/x86_64-linux-gnu/{name}")
+rule c_sdk_debian_x86_64;
+@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-gnu/{name}")
+rule c_sdk_debian_aarch64;
+@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/aarch64-linux-android/{name}")
+rule c_sdk_ndk_aarch64;
+@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/x86_64-linux-gnu/{name}")
+rule c_abs_debian_x86_64;
+@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/aarch64-linux-gnu/{name}")
+rule c_abs_debian_aarch64;
 @map(kind = "sdk_depth", depth = "6")
 rule c_sdk_depth;

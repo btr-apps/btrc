@@ -5,19 +5,13 @@ is fixed. The fix moves the test to test_language.py, test_build.py or a file ne
 the mark. The comment on each mark is what happens today.
 """
 
-import os
 import subprocess
 import sys
-import tempfile
 import unittest
-import unittest.mock
-from pathlib import Path
 
 from test_bindings_tags import Bindings, binding
 from test_build import ROOT, Workspace
 from test_language import Case
-
-from btrc import bind_scan, conventions
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
@@ -66,16 +60,6 @@ class KnownReaderBugs(Bindings):
         self.assertEqual(errors("NoName", "nothing"), [
             "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
 
-    @unittest.expectedFailure  # one `Class<P>` typedef makes `Class` unbindable everywhere (UIKit's UIAppearance)
-    def test_class_with_a_protocol(self):
-        unit = self.read("apple", "typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n")
-        self.assertNotEqual(getattr(unit.types.get("Class"), "kind", ""), "unbindable")
-
-    @unittest.expectedFailure  # `-lpipewire-0.3` is refused, and the error blames the header
-    def test_a_library_name_with_a_dot(self):
-        self.assertTrue(conventions._valid_link_flags("-lpipewire-0.3"))
-        self.assertFalse(conventions._valid_link_flags("-l.hidden"))
-
     @unittest.expectedFailure  # the wrapper throws on NULL and still returns a `DirectoryStream?` (the NDK's opendir)
     def test_a_handle_whose_null_is_an_error_is_never_null(self):
         self.assert_prints("open", "NullErrno", (
@@ -85,17 +69,6 @@ class KnownReaderBugs(Bindings):
             '[native.bindings.overrides.open_folder]\nstatus = "nullErrno"\n'),
             'void main() {\n\tDirectoryStream folder = open_folder(".");\n\ttry {\n\t\tConsole.print("open");\n'
             "\t} finally {\n\t\tfolder.close();\n\t}\n}\n")
-
-    @unittest.expectedFailure  # the folder with the headers of one processor isn't searched (<asm/...> in the NDK)
-    def test_headers_in_the_folder_of_one_processor(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-sdk-") as sdk:
-            for folder in ("aarch64-linux-android", "x86_64-linux-gnu"):
-                own = Path(sdk, folder, "usr", "include", folder, "asm", "own.h")
-                own.parent.mkdir(parents=True)
-                own.write_text("#define OWN 7\n")
-                with unittest.mock.patch.dict(os.environ, SDKROOT=str(Path(sdk, folder))):
-                    found = bind_scan.resolve_header("asm/own.h", True, [], None, self.conventions()["posix"])
-                self.assertEqual(found, own)
 
 
 if __name__ == "__main__":
