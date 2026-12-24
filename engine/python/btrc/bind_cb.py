@@ -21,8 +21,6 @@ from .conventions import BindingError, ClassifiedModule, Convention, HandleSpec,
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
-DEL_M_KEYS = frozenset({"name", "selector", "c-result", "result", "closed-value", "encoding", "params"})
-COM_M_KEYS = frozenset({"name", "c-result", "result", "closed-value", "params"})
 
 
 def parse_guid_bytes(uuid: str) -> str:
@@ -43,12 +41,9 @@ def collect_views(entry: dict, surf: Surface) -> dict[str, str]:
     views = {surf.part("cb", "readViewName"): "ro", surf.part("cb", "writeViewName"): "rw"}
     for rec in entry.get("records", ()):
         if rec.get("view") and not rec.get("by-value"):
-            flds = rec.get("fields", ()) if isinstance(rec.get("fields"), (list, tuple)) else ()
-            is_rw = any(
-                isinstance(f, dict) and f.get("kind", "scalar") in ("scalar", "view")
-                and not bool(f.get("read-only", f.get("kind") == "view" and not f.get("write-only")))
-                for f in flds
-            )
+            is_rw = any(f.get("kind", "scalar") in ("scalar", "view")
+                        and not f.get("read-only", f.get("kind") == "view" and not f.get("write-only"))
+                        for f in rec.get("fields", ()))
             views[f"{rec['name']}View"] = "rw" if is_rw else "ro"
     return views
 
@@ -233,14 +228,9 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
     protos = list(spec.get("protocols", ())) if is_objc else []
     check_bind(is_objc and (not is_id(sup) or not all(is_id(p) for p in protos)),
                f"delegate '{name}' has invalid super/protocol identifier")
-    holder, factory, m_keys = f"_Hold_{name}", f"_mk_{name}", (DEL_M_KEYS if is_objc else COM_M_KEYS)
+    holder, factory = f"_Hold_{name}", f"_mk_{name}"
     h_fields, h_params, h_assigns, h_args, blocks, m_entries, rep_ms, seen_m = [], [], [], [], [], [], [], set()
-    raw_ms = spec.get("methods", ())
-    check_bind(not isinstance(raw_ms, (list, tuple)), f"{kind} '{name}' methods must be a list of tables")
-    for idx, m in enumerate(raw_ms):
-        check_bind(not isinstance(m, dict), f"{kind} '{name}' entry must be a table")
-        if extra := sorted(set(m) - m_keys):
-            raise BindingError("E0144", f"{kind} '{name}' entry has unknown key '{extra[0]}'")
+    for idx, m in enumerate(spec.get("methods", ())):
         mname = m.get("name", f"m{idx}")
         check_bind(not is_id(mname) or mname in reserved or mname in seen_m or mname == "cb_hold",
                    f"{kind} '{name}' has invalid or duplicate entry '{mname}'")
@@ -280,8 +270,7 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         rep_ps = [{"name": p["name"], "c_type": p["c_type"], "type": p["type"]} for p in ps]
         if is_objc:
             e_str = m.get("encoding", "") or _objc_encoding(res_t, ps, enc, raw_ptr)
-            if not isinstance(e_str, str) or not OBJC_ENC_RE.match(e_str):
-                raise BindingError("E0144", f"delegate '{name}.{mname}' has unsafe ObjC encoding '{e_str}'")
+            check_bind(not OBJC_ENC_RE.match(e_str), f"delegate '{name}.{mname}' has unsafe ObjC encoding '{e_str}'")
             m_entries.append(cp("objcMethod").format(selector=sel, encoding=e_str, tramp=tramp_n))
             rep_ms.append({"name": mname, "selector": sel, "encoding": e_str, "c_result": c_res,
                            "result": res_t, "closed_value": closed_r, "params": rep_ps})
