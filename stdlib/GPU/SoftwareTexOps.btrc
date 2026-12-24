@@ -2,9 +2,11 @@
 //! written, cleared, averaged and copied to smaller mip levels.
 //!
 //! Colors are stored as Vulkan and Direct3D 12 say: NaN becomes 0, a value outside the format's range becomes the
-//! nearest end of it, and what is between two codes goes to the nearest one, a half upwards. Three things differ
+//! nearest end of it, and what is between two codes goes to the nearest one, a half upwards. Four things differ
 //! between the APIs or are left open, and btrc does this:
 //!
+//! - The nearest code is exact. Direct3D 12 allows an error of 0.6 codes, and Vulkan only recommends the nearest one, so
+//!   a device may store the code next to it.
 //! - `R16Float` and its kin round to the nearest value, and to the even one of two as near, as Vulkan allows and most
 //!   devices do. Direct3D 12 rounds towards zero, so a device may be one unit in the last place lower.
 //! - A whole number that `R16Uint` has no room for becomes 65535. Vulkan leaves it undefined.
@@ -360,8 +362,7 @@ class SoftwareTextureData {
 
 	/// Whether the texture has such a texel. A store to one that it doesn't have does nothing.
 	@send bool hasTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
-		return mipLevel >= 0 && mipLevel < self.mipLevels && layer >= 0 && layer < self.sliceCountForMip(mipLevel)
-			&& x >= 0 && y >= 0 && x < textureMipExtent(self.width, mipLevel) && y < textureMipExtent(self.height, mipLevel);
+		return mipLevel >= 0 && mipLevel < self.mipLevels && layer >= 0 && layer < self.sliceCountForMip(mipLevel) && x >= 0 && y >= 0 && x < textureMipExtent(self.width, mipLevel) && y < textureMipExtent(self.height, mipLevel);
 	}
 }
 

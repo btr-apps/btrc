@@ -19,8 +19,10 @@
 //!   its center has to be inside the view, as in Vulkan.
 //! - Shapes are cut at the near and the far plane. They aren't cut at the sides of the view, but at 2^20 pixels, so
 //!   that the coordinates of an edge don't change there. The corners that a cut makes are rounded to 1/256 pixel too.
-//!   The viewports of Vulkan and Direct3D 12 end far before that, at 2^15 or 2^16 pixels.
+//!   The viewports of Vulkan and Direct3D 12 end far before that, at 2^15 or 2^16 pixels. A device can cut a triangle
+//!   earlier and less exactly: in triangles over 7000 pixels long, Metal moved an edge by up to 2^-11 of the length.
 //! - A shape with NaN or infinity in a position is dropped. Direct3D 12 says so for NaN, and allows it for infinity.
+//!   Metal and NVIDIA's Vulkan driver do draw a corner whose w is infinite, at the middle of the view.
 //!
 //! Values between the vertices are planes over the rounded positions, computed as `f64`: depth and 1/w are linear on
 //! the screen, and a varying is linear in each vertex's share divided by its w. They're taken at the center of the
@@ -274,7 +276,8 @@ class SoftwareShapes {
 	}
 
 	/// The part of the target that is drawn to: what the scissor and the viewport share. A viewport that ends between
-	/// two pixels has the pixels whose centers are inside it, as in Vulkan. Direct3D 12 rounds its sides down.
+	/// two pixels has the pixels whose centers are inside it, as in Vulkan. Direct3D 12 rounds its sides down, and Metal
+	/// away from its middle.
 	void setView(f64 x, f64 y, f64 width, f64 height, f64 nearZ, f64 farZ, i64 scissorX, i64 scissorY, i64 scissorWidth, i64 scissorHeight, i32 targetWidth, i32 targetHeight) {
 		self.scaleX = width * 0.5;
 		self.middleX = x + width * 0.5;

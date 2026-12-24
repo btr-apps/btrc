@@ -7,7 +7,8 @@
 //! - The pixel shader runs once for each pixel, also in a target with several samples. Each of the covered samples
 //!   that pass the tests gets its color.
 //! - `discard` comes before the tests: a discarded pixel changes neither the depth nor the stencil value.
-//! - A depth is linear on the screen, gets its bias, and is then kept inside the viewport's depth range.
+//! - A depth is linear on the screen, gets its bias, and is then kept inside 0 to 1, as on Vulkan and Metal. Direct3D
+//!   12 keeps it inside the viewport's depth range, which only differs where a bias moves it out of a smaller range.
 //! - The level of detail of `sampleTexture2D` comes from blocks of 2 x 2 pixels that begin at even columns and rows,
 //!   as on a GPU: the coordinates of the upper left pixel are compared with those on its right and below it. Pixels of
 //!   a block that the shape doesn't cover are computed for that alone, and store nothing.
@@ -123,15 +124,9 @@ class SoftwareColorSlot {
 	}
 }
 
-/// What a test of a sample's stencil value and depth finds.
-enum SoftwareDepthResult : u8 {
-	/// Fails, and nothing is stored.
-	Dropped = 0,
-	/// Fails, and the stencil value may change.
-	StencilOnly = 1,
-	/// Passes.
-	Passed = 2
-}
+/// What a test of a sample's stencil value and depth finds. `Dropped` fails, and nothing is stored. `StencilOnly` fails
+/// too, but the stencil value may change.
+enum SoftwareDepthResult : u8 { Dropped = 0, StencilOnly = 1, Passed = 2 }
 
 /// The depth and stencil target of a draw, with its tests.
 class SoftwareDepthSlot {
@@ -227,8 +222,6 @@ class SoftwareDraw {
 	u32 flat = 0;
 	/// The color targets that hold whole numbers, as bits.
 	u32 integerTargets = 0;
-	f64 nearest = 0.0;
-	f64 farthest = 1.0;
 	MemoryRange<i64> sampleX;
 	MemoryRange<i64> sampleY;
 
@@ -388,9 +381,9 @@ class SoftwareRasterWorker {
 		return count;
 	}
 
-	/// The depth of a pixel's sample, or of its center, inside the viewport's range.
+	/// The depth of a pixel's sample, or of its center, from 0 to 1.
 	@inline @send private f32 depthAt(SoftwareShape shape, f64 x, f64 y) {
-		return f32(Math.clamp(shape.depth.value(x, y), self.draw.nearest, self.draw.farthest));
+		return f32(Math.clamp(shape.depth.value(x, y), 0.0, 1.0));
 	}
 
 	/// Tests the samples in `cover`. With `stores`, it writes what changes, and returns those that pass. Without, it

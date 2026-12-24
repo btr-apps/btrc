@@ -11,17 +11,26 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from fractions import Fraction
 from itertools import batched, product
+from pathlib import Path
+from typing import NamedTuple
+from unittest import mock
 
 from gpu_software_scenes import (
-    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HUGE, LARGEST, LEVEL_TEXELS, LINES,
+    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
-from test_stdlib_gpu_xplat import run_gpu_app
+from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_rules import find_glslang
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
 # Where a pixel's samples are, in 1/256 pixel from its upper left corner: the standard patterns of both APIs.
 SAMPLES = {
@@ -279,16 +288,27 @@ def cube_texel(face: int, x: int, y: int) -> Fraction | None:
     return CUBE_CENTERS[on_cube(face, CUBE - max(beyond), right, down)]
 
 
-def cube_sample(direction: tuple[float, ...], linear: bool) -> Fraction:
-    """What a direction into the cube gives: z counts before y, and y before x, if two are as long."""
+def cube_texels(direction: tuple[float, ...], linear: bool) -> list[tuple[Fraction | None, Fraction]]:
+    """The texels that a direction into the cube takes, and their weights: z counts before y, and y before x, if two are
+    as long."""
     at = [Fraction(c) for c in direction[:3]]
     longest = max(abs(c) for c in at)
     axis = max(n for n in range(3) if abs(at[n]) == longest)
     face = axis * 2 + (at[axis] < 0)
     u, v = ((sum(a * b for a, b in zip(at, FACES[face][k])) / longest + 1) / 2 for k in (1, 2))
-    found = [(cube_texel(face, x, y), wx * wy) for (x, wx), (y, wy) in product(nearby(u, CUBE, linear), nearby(v, CUBE, linear))] if linear else [
-        (cube_texel(face, *(min(CUBE - 1, math.floor(c * CUBE)) for c in (u, v))), Fraction(1))
-    ]
+    if not linear:
+        return [(cube_texel(face, *(min(CUBE - 1, math.floor(c * CUBE)) for c in (u, v))), Fraction(1))]
+    return [(cube_texel(face, x, y), wx * wy) for (x, wx), (y, wy) in product(nearby(u, CUBE, True), nearby(v, CUBE, True))]
+
+
+def cube_corner(direction: tuple[float, ...]) -> bool:
+    """Whether three faces meet between the texels that a filtered sample takes."""
+    return any(value is None for value, _ in cube_texels(direction, True))
+
+
+def cube_sample(direction: tuple[float, ...], linear: bool) -> Fraction:
+    """What a direction into the cube gives. The missing texel where three faces meet is the average of the others."""
+    found = cube_texels(direction, linear)
     average = sum(value for value, _ in found if value is not None) / sum(value is not None for value, _ in found)
     return sum((average if value is None else value) * weight for value, weight in found)
 
@@ -341,6 +361,15 @@ def shares(corners: list[tuple[Fraction, Fraction]], x: Fraction, y: Fraction) -
     return [1 - second - third, second, third]
 
 
+def value_in_perspective(corners: list[tuple[int, int, float, float]], x: int, y: int) -> Fraction | None:
+    """What a triangle's corners (x, y, w, value) give at the center of a pixel. None if it doesn't cover it."""
+    if not in_triangle(tuple(v for corner in corners for v in corner[:2]), x * CELL + 128, y * CELL + 128):
+        return None
+    places = [(Fraction(px, CELL), Fraction(py, CELL)) for px, py, _, _ in corners]
+    parts = [s / Fraction(w) for s, (_, _, w, _) in zip(shares(places, x + Fraction(1, 2), y + Fraction(1, 2)), corners)]
+    return sum(p * Fraction(value) for p, (_, _, _, value) in zip(parts, corners)) / sum(parts)
+
+
 def depth_words(case: tuple) -> list[int]:
     """The 16 depths that a case leaves, as the format stores them."""
     form, (units, slope, clamp), near, far, shape = case
@@ -356,36 +385,46 @@ def depth_words(case: tuple) -> list[int]:
     for y in range(4):
         for x in range(4):
             value = at(x + Fraction(1, 2), y + Fraction(1, 2)) + offset
-            value = max(min(Fraction(near), Fraction(far)), min(max(Fraction(near), Fraction(far)), value))
+            value = max(Fraction(0), min(Fraction(1), value))
             made.append(bits(float(value)) if form == "D32Float" else unorm(f32(float(value)), 2**24 - 1))
     return made
 
 
-def smaller(name: str, width: int, height: int, raw: bytes) -> bytes:
-    """The next level: a linear sample of this one at each new texel's center."""
+def smaller_colors(name: str, width: int, height: int, raw: bytes) -> list[list[Fraction]]:
+    """The colors of the next level: a linear sample of this one at each new texel's center."""
     channels = 1 if name == "R32Float" else 4
     codes = struct.unpack(f"<{width * height}f", raw) if channels == 1 else raw
-    load = {"R32Float": lambda c, k: c, "RGBA8Unorm": lambda c, k: Fraction(c, 255), "RGBA8UnormSrgb": lambda c, k: c / 255 if k == 3 else to_linear(c)}[name]
-    made = b""
+    load = {"R32Float": lambda c, k: c, "RGBA8Unorm": lambda c, k: Fraction(c, 255), "RGBA8UnormSrgb": lambda c, k: Fraction(c, 255) if k == 3 else to_linear(c)}[name]
+    made = []
     for y in range(max(1, height // 2)):
         for x in range(max(1, width // 2)):
-            color = [0.0] * 4
+            color = [Fraction(0)] * 4
             for x0, wx in filtered(Fraction(2 * x + 1, 2 * max(1, width // 2)), width, "ClampToEdge", True):
                 for y0, wy in filtered(Fraction(2 * y + 1, 2 * max(1, height // 2)), height, "ClampToEdge", True):
                     for k in range(channels):
-                        color[k] += float(wx * wy) * float(load(codes[(y0 * width + x0) * channels + k], k))
-            made += struct.pack("<f", color[0]) if channels == 1 else STORES[name](color)
+                        color[k] += wx * wy * Fraction(load(codes[(y0 * width + x0) * channels + k], k))
+            made.append(color)
     return made
+
+
+def smaller(name: str, width: int, height: int, raw: bytes) -> bytes:
+    """The texels of the next level."""
+    return b"".join(struct.pack("<f", color[0]) if name == "R32Float" else STORES[name](color) for color in smaller_colors(name, width, height, raw))
+
+
+def by_name(printed: list[str]) -> dict[str, list[str]]:
+    """Lines by the name that each of them begins with."""
+    lines: dict[str, list[str]] = {}
+    for line in printed:
+        name, _, rest = line.partition(": ")
+        lines.setdefault(name, []).append(rest)
+    return lines
 
 
 @functools.cache
 def printed() -> dict[str, list[str]]:
-    """What the scenes print, by the name that each line begins with."""
-    lines: dict[str, list[str]] = {}
-    for line in run_gpu_app("SoftwareScenes", program("Software")):
-        name, _, rest = line.partition(": ")
-        lines.setdefault(name, []).append(rest)
-    return lines
+    """What the scenes print on the software device."""
+    return by_name(run_gpu_app("SoftwareScenes", program("Software")))
 
 
 class SoftwareDeviceTests(unittest.TestCase):
@@ -504,6 +543,12 @@ class SoftwareDeviceTests(unittest.TestCase):
     def test_a_long_draw_goes_on_after_its_memory_is_full(self):
         self.assertEqual({word & 255 for line in printed()["many"] for word in words(line)}, {3})
 
+    def test_a_picture_is_the_same_whole_and_in_bands(self):
+        """A large draw goes to several cores, in bands of rows. A band alone is too small for that."""
+        differ, drawn = words(printed()["bands"][0])
+        self.assertEqual(differ, 0)
+        self.assertGreater(drawn, 1024 * 512)
+
     def test_the_level_of_detail_follows_the_coordinates(self):
         lines = printed()["levels textured"]
         for n, (right, down) in enumerate(STEPS):
@@ -517,17 +562,13 @@ class SoftwareDeviceTests(unittest.TestCase):
     def test_values_between_the_corners_are_right_in_perspective(self):
         lines = iter(printed()["perspective"])
         for corners in PERSPECTIVE:
-            places = [(Fraction(x, 256), Fraction(y, 256)) for x, y, _, _ in corners]
             for y in range(SIZE):
                 row = numbers_of(next(lines))
                 for x in range(SIZE):
-                    covered = in_triangle(tuple(v for corner in corners for v in corner[:2]), x * CELL + 128, y * CELL + 128)
-                    self.assertEqual(row[x * 4 + 1], 1.0 if covered else 0.0)
-                    if covered:
-                        parts = [s / Fraction(w) for s, (_, _, w, _) in zip(shares(places, x + Fraction(1, 2), y + Fraction(1, 2)), corners)]
-                        want = sum(p * Fraction(value) for p, (_, _, _, value) in zip(parts, corners)) / sum(parts)
-                        # Two shares, two products and two sums, each rounded to f32, of values up to 8.
-                        self.assertAlmostEqual(row[x * 4], float(want), delta=2**-18)
+                    want = value_in_perspective(corners, x, y)
+                    self.assertEqual(row[x * 4 + 1], 0.0 if want is None else 1.0)
+                    # Two shares, two products and two sums, each rounded to f32, of values up to 8.
+                    self.assertAlmostEqual(row[x * 4], float(want or 0), delta=2**-18)
 
     def test_a_net_that_is_cut_by_the_near_plane_covers_each_pixel_once(self):
         rows = picture(printed()["ground"])
@@ -580,6 +621,302 @@ class SoftwareDeviceTests(unittest.TestCase):
 
     def test_a_line_covers_the_diamonds_that_it_leaves(self):
         self.assert_pictures("lines", on_line, LINES)
+
+
+# The channels of each normalized format from the lowest bits up: how many bits each has, and which color is in it.
+CHANNELS = {
+    "R8Unorm": ((8, 0),),
+    "RG8Unorm": ((8, 0), (8, 1)),
+    "RGBA8Unorm": ((8, 0), (8, 1), (8, 2), (8, 3)),
+    "BGRA8Unorm": ((8, 2), (8, 1), (8, 0), (8, 3)),
+    "RGBA8UnormSrgb": ((8, 0), (8, 1), (8, 2), (8, 3)),
+    "BGRA8UnormSrgb": ((8, 2), (8, 1), (8, 0), (8, 3)),
+    "R16Unorm": ((16, 0),),
+    "RGBA16Unorm": ((16, 0), (16, 1), (16, 2), (16, 3)),
+    "RGB10A2Unorm": ((10, 0), (10, 1), (10, 2), (2, 3)),
+}
+
+
+def steps_off(name: str, raw: bytes, colors: list) -> float:
+    """How far the greatest error of stored colors is, in steps of the format."""
+    texel = sum(width for width, _ in CHANNELS[name]) // 8
+    worst = 0.0
+    for n, color in enumerate(colors):
+        packed_texel = int.from_bytes(raw[n * texel : n * texel + texel], "little")
+        for width, k in CHANNELS[name]:
+            code, packed_texel = packed_texel & (1 << width) - 1, packed_texel >> width
+            value = 0.0 if math.isnan(color[k]) else min(1.0, max(0.0, float(color[k])))
+            if name.endswith("Srgb") and k < 3:
+                value = value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+            worst = max(worst, abs(code - value * ((1 << width) - 1)))
+    return worst
+
+
+def in_rectangle(shape: tuple[int, ...], x: int, y: int) -> bool:
+    """Whether a point is in the rectangle that is 1 pixel wide around a line, with its top and left edges."""
+    x0, y0, x1, y1 = shape
+    dx, dy = x1 - x0, y1 - y0
+    long = dx * dx + dy * dy
+    top_left = lambda ex, ey: ey < 0 or (ey == 0 and ex > 0)
+    beside = lambda v, *edge: v > 0 or v * v < 128**2 * long or (v * v == 128**2 * long and top_left(*edge))
+    along = lambda v, *edge: v > 0 or (v == 0 and top_left(*edge))
+    across = dx * (y - y0) - dy * (x - x0)
+    if not (beside(across, dx, dy) and beside(-across, -dx, -dy)) or long == 0:
+        return False
+    return along(-(x - x1) * dx - (y - y1) * dy, -dy, dx) and along((x - x0) * dx + (y - y0) * dy, dy, -dx)
+
+
+def undecided(rule, shape: tuple[int, ...], x: int, y: int) -> bool:
+    """Whether a step of 1/256 pixel changes what a rule says about a point."""
+    return len({rule(shape, x + right, y + down) for right in (-1, 0, 1) for down in (-1, 0, 1)}) > 1
+
+
+def hits_within_a_step(shape: tuple[int, ...], x: int, y: int, samples: int) -> tuple[int, int]:
+    """The least and the most samples of a pixel that a triangle can cover if its edges are moved by 1/256 pixel."""
+    found = [{in_triangle(shape, x * CELL + sx + right, y * CELL + sy + down) for right in (-1, 0, 1) for down in (-1, 0, 1)} for sx, sy in SAMPLES[samples]]
+    return sum(False not in answers for answers in found), sum(True in answers for answers in found)
+
+
+def near_boundary(at: tuple[float, ...], sizes: tuple[int, ...]) -> bool:
+    """Whether a coordinate is within 1/512 texel of the boundary between two texels."""
+    return any(abs(Fraction(c) * size - round(Fraction(c) * size)) <= Fraction(1, 512) for c, size in zip(at, sizes))
+
+
+class Freedom(NamedTuple):
+    """How far a driver goes where the rules leave something open."""
+
+    # How far an edge moves when a triangle that is much larger than the target is cut, as a share of its size.
+    cut: Fraction = Fraction(0)
+    # The error of a stored color in steps. Direct3D 12 allows 0.6. Vulkan only says that a color should be rounded to
+    # the nearest step, so it can be the other one of the two around it.
+    store: float = 0.6
+    # Whether the fourth texel where three faces of a cube meet is another one than the average of the three.
+    cube_corners: bool = False
+
+
+STRICT = Freedom()
+METAL = Freedom(cut=Fraction(1, 2**11), cube_corners=True)
+LAVAPIPE = Freedom(cut=Fraction(1, 2**13), store=0.99)
+
+
+class DeviceTests(unittest.TestCase):
+    """The same scenes on this computer's GPUs. Where a device's result isn't the exact one, the rule that allows it is
+    named, and is the bound."""
+
+    def lines_of(self, name: str) -> list[str]:
+        return self.lines.get(name) or self.skipTest(f"the device doesn't draw '{name}'")
+
+    def assert_near(self, name: str, places: list, exact, bound: float, skip=lambda at: False) -> None:
+        """Checks the first number of each four that a compute shader gave."""
+        for at, value in zip(places, numbers_of(self.lines[name][0])[::4], strict=True):
+            if not skip(at) and not abs(value - (want := float(exact(at)))) <= bound:
+                self.fail(f"{name} at {at}: {value}, not {want}")
+
+    def check_shapes(self) -> None:
+        """Positions are exact here, so every device covers the same pixels: the top-left rule leaves nothing open."""
+        for name, covered, shapes in (("triangles", in_triangle, TRIANGLES), ("points", on_point, POINTS)):
+            rows = picture(self.lines[name])
+            for n, shape in enumerate(shapes):
+                self.assertEqual(rows[n * SIZE : (n + 1) * SIZE], expected(covered, shape), (name, shape))
+        self.assertEqual({word & 255 for line in self.lines["many"] for word in words(line)}, {3})
+        self.assertEqual([{row[x : x + 2] for x in range(0, 128, 2)} for row in picture(self.lines["ground"])[40:63]], [{"01"}] * 23)
+        self.assertEqual(words(self.lines["bands"][0])[0], 0)
+
+    def check_samples(self) -> None:
+        """A sample within 1/256 pixel of an edge can go either way, and the average is rounded up or down."""
+        for samples in (2, 4, 8):
+            rows = picture(self.lines.get(f"triangles, {samples} samples", []))
+            for n, row in enumerate(rows):
+                for x in range(SIZE):
+                    low, high = hits_within_a_step(TRIANGLES[n // SIZE], x, n % SIZE, samples)
+                    code = int(row[2 * x : 2 * x + 2], 16)
+                    self.assertTrue(low * 255 // samples <= code <= -(-high * 255 // samples), (samples, TRIANGLES[n // SIZE], x, n % SIZE, code))
+
+    def check_lines(self) -> None:
+        """A line covers the diamonds that it leaves, or, for Vulkan with `strictLines`, the rectangle around it. A pixel
+        that is exactly on the border can go either way."""
+        rows = picture(self.lines["lines"])
+        found = {}
+        for rule in (on_line, in_rectangle):
+            found[rule] = wrong = []
+            for n, shape in enumerate(LINES):
+                for y, x in product(range(SIZE), range(SIZE)):
+                    at = x * CELL + 128, y * CELL + 128
+                    if (rows[n * SIZE + y][2 * x] != "0") != rule(shape, *at) and not undecided(rule, shape, *at):
+                        wrong.append((shape, x, y))
+        self.assertEqual(min(found.values(), key=len), [])
+
+    def check_views(self) -> None:
+        """The viewport is applied in `f32`, which moves a corner by up to 2 steps of 1/256 pixel here. Pixels that a side
+        of the viewport cuts can be drawn or not: Vulkan cuts the triangle there, Metal rounds the side outwards, and
+        Direct3D 12 rounds it down. When a triangle is much larger than the target, devices cut it with less precision:
+        see `Freedom`. The RTX 4090 keeps to the 2 steps."""
+        for (view, scissor, corners), line in zip(VIEWS, self.lines["view"]):
+            at = [on_screen(view, corner) for corner in corners]
+            rounded = tuple(round(c * CELL) for place in at for c in place)
+            size = max(max(c) - min(c) for c in zip(*at))
+            sides = [(Fraction(first), Fraction(first) + Fraction(count)) for first, count in zip(view[:2], view[2:])]
+            for y, row in enumerate(words(line)):
+                for x in range(SIZE):
+                    if bool(row >> x & 1) == (seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)):
+                        continue
+                    center = Fraction(2 * x + 1, 2), Fraction(2 * y + 1, 2)
+                    cut = any(abs(c - side) < 1 for c, both in zip(center, sides) for side in both)
+                    self.assertTrue(cut or beside_edge(at, *center, Fraction(2, CELL) + size * self.freedom.cut), (view, scissor, corners, x, y))
+
+    def check_wild_positions(self) -> None:
+        """NaN draws nothing anywhere. What infinity does is left open."""
+        for corner, line in zip(WILD, self.lines["view"][len(VIEWS) :]):
+            if any(math.isnan(c) for c in corner):
+                self.assertEqual(words(line), [0] * SIZE, corner)
+
+    def check_perspective(self) -> None:
+        """The same pixels, and values within the rounding of a few operations in `f32`."""
+        lines = iter(self.lines["perspective"])
+        for corners in PERSPECTIVE:
+            for y, row in enumerate(numbers_of(next(lines)) for _ in range(SIZE)):
+                for x in range(SIZE):
+                    want = value_in_perspective(corners, x, y)
+                    self.assertAlmostEqual(row[x * 4 + 1], 0.0 if want is None else 1.0, delta=2**-20)
+                    self.assertAlmostEqual(row[x * 4], float(want or 0), delta=2**-18)
+
+    def check_stores(self) -> None:
+        """A stored color is within the error that `Freedom` names. RG16Float rounds to nearest, or toward zero."""
+        stored = [(VALUES + VALUES)[n : n + 4] for n in range(len(VALUES))]
+        for name in CHANNELS:
+            raw = b"".join(struct.pack("<I", w) for w in words(self.lines[f"store {name}"][0]))
+            self.assertLessEqual(steps_off(name, raw, [*stored, SPECIAL, SPECIAL[1:] + SPECIAL[:1]]), self.freedom.store, name)
+        got = b"".join(struct.pack("<I", w) for w in words(self.lines["store RG16Float"][0]))
+        for (code,), value in zip(struct.iter_unpack("<H", got), (v for color in stored for v in color[:2]), strict=True):
+            nearest = struct.unpack("<H", packed("<e", value))[0]
+            self.assertIn(code, (nearest, nearest - 1), value)
+        self.assertEqual(numbers_of(self.lines["store RGBA32Float"][0]), [v for color in stored for v in color])
+
+    def check_loads(self) -> None:
+        """Direct3D allows an error of half a step when sRGB is loaded. The others are exact but for the last bit."""
+        for name, raw in RAW.items():
+            got = numbers_of(self.lines[f"load {name}"][0])
+            if name == "RGBA8UnormSrgb":
+                self.assertLessEqual(steps_off(name, raw, list(batched(got, 4))), 0.5 + 2**-16)
+            else:
+                for value, want in zip(got, (c for texel in LOADS[name](raw) for c in texel), strict=True):
+                    self.assertAlmostEqual(value, want, delta=abs(want) * 2**-23, msg=name)
+            self.assertEqual(struct.pack(f"<{len(raw) // 4}I", *words(self.lines[f"load and store {name}"][0])), raw)
+
+    def check_blending(self) -> None:
+        """What a blend reads has an error of half a step in sRGB, and what it stores has the error of a store."""
+        lines = {name: iter(self.lines[f"blend {name}"]) for name in {case[0] for case in BLENDS}}
+        for case in BLENDS:
+            line = next(lines[case[0]])
+            if case[0] == "RGBA32Float":
+                for got, want in zip(numbers_of(line), blended(case)):
+                    self.assertAlmostEqual(got, want, delta=2**-20, msg=case)
+            else:
+                self.assertLessEqual(steps_off(case[0], struct.pack("<I", words(line)[0]), [blended(case)]), 0.5 + self.freedom.store, case)
+
+    def check_sampling(self) -> None:
+        """A coordinate has 8 bits below the texel, so one within 1/512 texel of a boundary can take either side, and a
+        weight can be off by 1/256 for each axis and for the two levels. A level halfway between two can be rounded up,
+        as in Direct3D 12, or down, as Vulkan prefers. NaN and numbers beyond 2^20 are left open."""
+        odd = lambda at: any(math.isnan(c) or abs(c) > 2**20 for c in at)
+        for mode, how in product(MODES, ("Nearest", "Linear")):
+            linear = how == "Linear"
+            skip = lambda at: odd(at) or (not linear and (near_boundary(at[:2], TEXTURE) or at[3] == 0.5))
+            self.assert_near(f"sample {mode} {how}", COORDINATES, lambda at: sample(at, mode, linear, linear, 1.0), 3 / 256 if linear else 0, skip)
+        skip = lambda at: odd(at) or at[3] == 0.5 or (at[3] <= 0 and near_boundary(at[:2], TEXTURE))
+        self.assert_near("sample by level", COORDINATES, lambda at: sample(at, "Repeat", at[3] > 0, False, 1.0), 2 / 256, skip)
+        for mode, how in product(("Repeat", "ClampToBorder"), ("Nearest", "Linear")):
+            self.assert_near(f"volume {mode} {how}", VOLUME_PLACES, lambda at: volume_sample(at, mode, how == "Linear"), 3 / 256 if how == "Linear" else 0)
+        for how in ("Nearest", "Linear"):
+            self.assert_near(f"slope {how}, compared", COMPARED, lambda at: compared_share(at, how == "Linear"), 2 / 256 if how == "Linear" else 0)
+
+    def check_cubes(self) -> None:
+        """Edges are filtered across. Where three faces meet, Vulkan and Direct3D 12 take the average of the three texels
+        for the fourth. Metal's documents don't say what it does there, nor which face a direction between two has."""
+        between = lambda at: sorted(map(abs, at[:3]))[1] == max(map(abs, at[:3]))
+        skip = (lambda at: between(at) or cube_corner(at)) if self.freedom.cube_corners else (lambda at: False)
+        for how in ("Nearest", "Linear"):
+            self.assert_near(f"cube {how}", DIRECTIONS, lambda at: cube_sample(at, how == "Linear"), 2 / 256 if how == "Linear" else 0, skip)
+
+    def check_levels(self) -> None:
+        """The formula for the level of detail can be approximated: by up to 1/32 of a level here."""
+        for n, (right, down) in enumerate(STEPS):
+            level = min(6.0, max(0.0, math.log2(max(right, down))))
+            for line in self.lines["levels textured"][n * SIZE : (n + 1) * SIZE]:
+                for value in numbers_of(line)[::4]:
+                    self.assertAlmostEqual(value, level, delta=1 / 32)
+        self.assertEqual({number for line in self.lines["levels chained"] for number in numbers_of(line)[::4]}, {2.0})
+
+    def check_mipmaps(self) -> None:
+        """A level is the filtered one above it, whose sRGB texels have an error of half a step, stored with the error of a store."""
+        for name, (width, height) in MIPS.items():
+            raw = MIP_TEXELS[name]
+            lines = iter(self.lines[f"mips {name}"])
+            while width > 1 or height > 1:
+                want = smaller_colors(name, width, height, raw)
+                width, height = max(1, width // 2), max(1, height // 2)
+                raw = b"".join(struct.pack(f"<{width}I", *words(next(lines))) for _ in range(height))
+                if name == "R32Float":
+                    for (got,), color in zip(struct.iter_unpack("<f", raw), want, strict=True):
+                        self.assertAlmostEqual(got, float(color[0]), delta=2 / 256)
+                else:
+                    self.assertLessEqual(steps_off(name, raw, want), 0.5 + self.freedom.store, name)
+
+    def check_depths(self) -> None:
+        """Depths of 32 bits are equal. For 24 bits, Vulkan lets a unit of the bias be up to 2 steps, and a depth be
+        rounded up or down. Metal has no such format, so btrc takes one of 32 bits there, whose unit is half a step."""
+        for form in ("D32Float", "D24PlusStencil8"):
+            pictures = batched(self.lines[f"depth {form}"], 4)
+            for case in (case for case in DEPTHS if case[0] == form):
+                got = [w for line in next(pictures) for w in words(line)]
+                if form == "D32Float":
+                    self.assertEqual(got, depth_words(case), case)
+                    continue
+                both = [depth_words((form, (case[1][0] * scale, *case[1][1:]), *case[2:])) for scale in (0.5, 2.0)]
+                for word, *ends in zip(got, *both, strict=True):
+                    self.assertTrue(min(ends) - 1 <= word & 0xFFFFFF <= max(ends) + 1, (case, word, ends))
+
+    CHECKS = (
+        check_shapes, check_samples, check_lines, check_views, check_wild_positions, check_perspective, check_stores, check_loads, check_blending,
+        check_sampling, check_cubes, check_levels, check_mipmaps, check_depths,
+    )  # fmt: skip
+
+    def check_device(self, output: list[str], freedom: Freedom) -> None:
+        self.lines, self.freedom = by_name(output), freedom
+        # A device may have no targets of 2 or 8 samples. All else has to be drawn.
+        for refusal in self.lines.get("refused", []):
+            self.assertRegex(refusal, "ample")
+        for check in self.CHECKS:
+            with self.subTest(check.__name__):
+                check(self)
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+    def test_metal_draws_the_scenes_as_the_rules_allow(self):
+        self.check_device(run_gpu_app("MetalScenes", program("Metal")), METAL)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
+    def test_vulkan_draws_the_scenes_as_the_rules_allow(self):
+        loader, glslang = find_vulkan_loader(), find_glslang()
+        if loader is None or glslang is None:
+            self.skipTest("found no Vulkan loader or no glslang")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            shifts = [part for kind, first in (("texture", "16"), ("image", "16"), ("sampler", "32")) for part in (f"--shift-{kind}-binding", first)]
+            for name, (stage, source) in HLSL.items():
+                (tmp / f"{name}.hlsl").write_text(source)
+                subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+            app = make_gpu_app(tmp, "VulkanScenes", program("Vulkan"))
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            self.assertEqual(res.diagnostics, [])
+            for driver in (None, *filter(None, [find_lavapipe()])):
+                with self.subTest(driver=driver or "this computer's"):
+                    env = {**os.environ, "SCENES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
+                    proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=600, env=env)
+                    if "Vulkan found no GPU" in proc.stderr:
+                        self.skipTest(proc.stderr.strip())
+                    self.assertEqual((proc.stderr, proc.returncode), ("", 0))
+                    self.check_device(proc.stdout.splitlines(), LAVAPIPE if driver else STRICT)
 
 
 if __name__ == "__main__":

@@ -67,8 +67,12 @@ MemoryRange<u8> words(Vector<string> texts) {
 void printTexels(string name, GpuTexture tex, i32 mip = 0) {
 	MemoryRange<u8> bytes = tex.readMipBytes(mip);
 	i64 rowBytes = i64(Math.max(1, tex.width >> mip)) * bytesPerPixel(tex.format);
+	i64 count = (rowBytes + 3) / 4;
+	// A row can end within a word, and some devices have the next row right after it.
+	MemoryRange<u8> row = MemoryRange.allocate<u8>(count * 4);
 	for (i64 y = 0; y < i64(Math.max(1, tex.height >> mip)); y += 1) {
-		printWords(name, bytes, y * tex.mipRowPitch(mip), (rowBytes + 3) / 4);
+		row.copyRange(0, bytes, y * tex.mipRowPitch(mip), rowBytes);
+		printWords(name, row, 0, count);
 	}
 }
 
@@ -343,8 +347,6 @@ void integers(Rig rig) {
 }
 """
 
-
-
 COLORS = """
 /// Runs a compute shader once for each four words of `input`, which is at slot 0, with a texture at slot 1 and a
 /// sampler at slot 2, and returns the buffer at slot 3.
@@ -420,8 +422,6 @@ void loads(Rig rig, string name, GpuFormat format, MemoryRange<u8> raw) {
 	} finally { tex.close(); }
 }
 """
-
-
 
 QUIET = """
 /// What a submit allocates once it ran a few times.
@@ -514,8 +514,6 @@ void mipmaps(Rig rig, string name, GpuTexture tex, MemoryRange<u8> texels) {
 }
 """
 
-
-
 DRAWING = """
 /// Draws a triangle into a depth texture and prints it, and, with a sampler, what it gives for some coordinates.
 void depths(Rig rig, string name, DepthStencilState state, f32 near, f32 far, MemoryRange<u8> vertices, SamplerDesc? how = null, MemoryRange<u8>? at = null) {
@@ -559,6 +557,32 @@ void views(Rig rig, MemoryRange<u8> cases) {
 
 /// Adds 1/255 to each of 64 x 64 pixels three times, with a small triangle for each: more vertices than the software
 /// device keeps at once.
+/// Draws large triangles over each other, whole and then in bands of 8 rows. Prints how many bytes differ, and how many
+/// were drawn.
+void inBands(Rig rig, MemoryRange<u8> vertices) {
+	ColorTargetState state = ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha);
+	GpuRenderPipeline pipe = rig.pipeline("shown", GpuTopology.TriangleList, 1, state); try {
+	GpuTexture whole = rig.dev.createTexture(1024, 512, GpuFormat.RGBA8Unorm, DRAWN); try {
+	GpuTexture parts = rig.dev.createTexture(1024, 512, GpuFormat.RGBA8Unorm, DRAWN); try {
+		drawOnce(rig, RenderPassDesc([cleared(whole.id)]), pipe, vertices);
+		drawOnce(rig, RenderPassDesc([cleared(parts.id)]), pipe, vertices, (GpuCommandEncoder enc) => {
+			for (i32 y = 0; y < 504; y += 8) {
+				enc.setScissor(0, y, 1024, 8);
+				enc.draw(i32(vertices.length / 32));
+			}
+			enc.setScissor(0, 504, 1024, 8);
+		});
+		MemoryRange<u8> a = whole.readMipBytes();
+		MemoryRange<u8> b = parts.readMipBytes();
+		i64 differ = 0;
+		i64 drawn = 0;
+		for (i64 at = 0; at < a.length; at += 1) {
+			differ += a[at] != b[at] ? 1 : 0;
+			drawn += a[at] != 0 ? 1 : 0;
+		}
+		Console.print(f"bands: {differ} {drawn}");
+	} finally { parts.close(); } } finally { whole.close(); } } finally { pipe.close(); }
+}
 void manyTriangles(Rig rig) {
 	MemoryRange<u8> vertices = MemoryRange.allocate<u8>(3 * 4096 * 96);
 	for (i64 n = 0; n < 3 * 4096 * 3; n += 1) {
@@ -574,8 +598,6 @@ void manyTriangles(Rig rig) {
 }
 
 """
-
-
 
 SIZE = 16
 CELL = 256
@@ -617,7 +639,6 @@ STORED = (
 VALUES = [f32(v) for v in (0.0, 1.0, 0.5, -1.0, 2.0, 1 / 3, 0.9999, 0.18, 0.04, 0.0031308, 0.002, 1e-8, 0.73, 2.5, 100.7, -3.9, 65504.0, 65519.0, 65520.0, 65535.4, 65536.0, 3e9, 5e9, -5e9, 0.4995117, 127.5 / 255, 0.2, 0.6)]
 SPECIAL = [math.nan, math.inf, -math.inf, 0.25]
 
-
 # The texels that the loads read: every code of 8 bits, and random ones of the others.
 RAW = {
     "R8Unorm": bytes(range(256)),
@@ -626,7 +647,6 @@ RAW = {
     "RGBA16Unorm": random.Random(3).randbytes(1024),
     "RG16Float": b"".join(packed("<e", f32(math.ldexp(rng.uniform(-1, 1), rng.randrange(-26, 17)))) for rng in [random.Random(3)] for _ in range(512)),
 }
-
 
 BLEND_FACTORS = (
     "Zero", "One", "SrcColor", "OneMinusSrcColor", "SrcAlpha", "OneMinusSrcAlpha", "DstColor", "OneMinusDstColor", "DstAlpha", "OneMinusDstAlpha",
@@ -650,7 +670,6 @@ def blend_cases() -> list[tuple]:
 
 
 BLENDS = blend_cases()
-
 
 TEXTURE = (5, 3)
 MODES = ("ClampToEdge", "Repeat", "MirrorRepeat", "ClampToBorder")
@@ -676,7 +695,6 @@ def coordinates() -> list[tuple[float, float, float, float]]:
 
 COORDINATES = coordinates()
 
-
 # Triangles with corners (x, y, w, value), x and y in 1/256 pixel. Every w is a power of 2, so that the device gets exactly
 # these positions.
 PERSPECTIVE = [
@@ -689,6 +707,15 @@ PERSPECTIVE = [
 def vertex(x: Fraction, y: Fraction, z: float, w: float, color: tuple[float, ...], size: int = SIZE) -> list[int]:
     """A vertex of the "plain" shader at a place on the screen in pixels."""
     return [bits(v) for v in (float((2 * x / size - 1) * Fraction(w)), float((1 - 2 * y / size) * Fraction(w)), z * w, w, *color)]
+
+
+# Large triangles over each other, which let some of what is below them through.
+LAYERS = [
+    w
+    for rng in [random.Random(12)]
+    for _ in range(36)
+    for w in vertex(*(Fraction(rng.randrange(-4096, 8192), 256) for _ in "xy"), 0.5, 1.0, (rng.random(), rng.random(), rng.random(), rng.uniform(0.2, 0.8)))
+]
 
 
 def ground() -> list[int]:
@@ -914,14 +941,14 @@ def scene_calls(software: bool) -> list[str]:
     calls.append("} finally { mips.close(); }")
     for name, (w, h) in MIPS.items():
         raw = text(list(struct.unpack(f"<{w * h}I", MIP_TEXELS[name])))
-        calls.append(f"GpuTexture {name} = rig.dev.createTexture({w}, {h}, GpuFormat.{name}, DRAWN | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, 3); try {{")
+        calls.append(f"GpuTexture {name} = rig.dev.createTexture({w}, {h}, GpuFormat.{name}, DRAWN | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, {max(w, h).bit_length()}); try {{")
         calls.append(f'mipmaps(rig, "mips {name}", {name}, {raw});')
         calls.append(f"}} finally {{ {name}.close(); }}")
     slanted = [w for corners in PERSPECTIVE for x, y, w, value in corners for w in vertex(Fraction(x, 256), Fraction(y, 256), 0.5, w, (value, 1.0, 0.0, 0.0))]
     calls.append(f'shapes(rig, "perspective", GpuTopology.TriangleList, 3, {text(slanted)}, {SIZE}, 1, ColorTargetState(GpuFormat.RGBA32Float));')
     net = ground()
     calls.append(f'shapes(rig, "ground", GpuTopology.TriangleList, {len(net) // 8}, {text(net)}, 64, 1, ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.One, GpuBlendFactor.One));')
-    calls.append("manyTriangles(rig);")
+    calls += ["manyTriangles(rig);", f"inBands(rig, {text(LAYERS)});"]
     calls.append(f"views(rig, {text(view_words())});")
     for form, bias, near, far, shape in DEPTHS:
         state = f"DepthStencilState(GpuFormat.{form}, GpuCompareOp.Always, true, null, null, STENCIL_MASK_ALL, STENCIL_MASK_ALL, {bias[0]!r}, {bias[1]!r}, {bias[2]!r})"
@@ -949,7 +976,7 @@ EXACT = [*range(0xFEDCBA98, 0xFEDCBA9C), 2**31 + 1] * 3
 
 def guarded(call: str) -> str:
     """A scene that a device can refuse without ending the others."""
-    whole = call.startswith(("stores(", "loads(", "shapes(", "sampled(", "sampledSlices(", "mipmaps(", "manyTriangles(", "views(", "depths("))
+    whole = call.startswith(("stores(", "loads(", "shapes(", "sampled(", "sampledSlices(", "mipmaps(", "manyTriangles(", "inBands(", "views(", "depths("))
     return f'try {{ {call} }} catch (Error e) {{ Console.print(f"refused: {{e.message()}}"); }}' if whole else call
 
 

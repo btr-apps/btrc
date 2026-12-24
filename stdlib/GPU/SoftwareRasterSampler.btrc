@@ -12,9 +12,11 @@
 //!   take the next texel within 1/512 texel of an edge.
 //! - The magnification filter is used where the level of detail, after `lodMinClamp` and `lodMaxClamp`, is 0 or less,
 //!   for textures with one level too.
+//! - A nearest mip filter rounds a level of detail of 0.5 up, as Direct3D 12 says. Vulkan prefers down, and allows both.
 //! - A border color keeps only the channels that the texture's format has: opaque white around `R8Unorm` is red.
 //! - A cube is filtered across its edges whatever the address mode, and a corner, where only three texels meet, counts
-//!   as their average. A direction as near to two faces as to one goes to Z before Y before X.
+//!   as their average. A direction as near to two faces as to one goes to Z before Y before X. Metal's documents don't
+//!   say what it does in these two cases, and it gives other colors.
 //! - `maxAnisotropy` doesn't change anything: the texels are averaged as with 1, which both APIs allow.
 
 import Library.GPU.FormatMath;

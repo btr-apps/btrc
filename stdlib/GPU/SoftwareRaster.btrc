@@ -772,8 +772,6 @@ class SoftwareRasterizer {
 		draw.setTarget(self.passW, first != null ? first.sampleCount : 1);
 		draw.pixel = pipe.pixelFn;
 		draw.flat = desc.flatVaryingMask;
-		draw.nearest = f64(Math.min(self.vpMinD, self.vpMaxD));
-		draw.farthest = f64(Math.max(self.vpMinD, self.vpMaxD));
 		draw.colorCount = pipe.pixelFn == null ? 0 : i64(self.activeColorCount);
 		draw.integerTargets = 0;
 		for (i64 t = 0; t < i64(self.activeColorCount); t += 1) {
