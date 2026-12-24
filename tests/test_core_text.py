@@ -156,7 +156,6 @@ void main() {{
 
 
 class ZipNames(Text):
-    @unittest.expectedFailure  # The archive doesn't say that its names are UTF-8, so others read them as code page 437.
     def test_other_programs_read_the_names(self):
         self.run_program("ZipNames", """
 import Library.Core.Bytes.Bytes;
