@@ -36,6 +36,21 @@ class Killer {
 LOUD = """
 class Loud { @noThrow public ~Loud() { Console.print("drop"); } public void hello() {} }
 """
+KEYS = """
+class Key implements IHashable {
+    public i64 id;
+    public Key(i64 id) { self.id = id; }
+    public u64 hashCode() {
+        Vector<i64> made = [self.id];
+        if (made[0] < 0) { throw StateError("no"); }
+        return u64(self.id);
+    }
+}
+class Base { }
+class Child extends Base implements IHashable { public Child() { super(); } public u64 hashCode() { return Key(-3).hashCode(); } }
+struct Own implements IHashable { public i64 id = -1; public u64 hashCode() { return Key(self.id).hashCode(); } }
+struct Plain { public i64 id = 1; }
+"""
 # A task's destructor waits for its thread, and `Loud`'s prints.
 TASK = """
 i64 slow() { return 7; }
@@ -46,6 +61,13 @@ class Loud { public ~Loud() { Console.print("printed"); } }
 class Soundness(Case):
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
+
+    def program(self, lines: tuple, before: str, corpus: str, modules: dict):
+        workspace = super().program(lines, before, corpus, modules)
+        if "@hashWith" in before:  # only a @native package can use it
+            package = workspace.package / "package.btrd"
+            package.write_text("@native " + package.read_text())
+        return workspace
 
     def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
         result = self.program(lines, before, corpus, modules).build()
@@ -60,6 +82,53 @@ class Soundness(Case):
         self.assertIn("throws", self.reports_code("E0136", "Vector<i64> v = [11, 22, 33];",
                                                   "Console.print(third(v, Killer(v)));",
                                                   before=before + KILLER + third))
+
+    # Methods that a feature runs
+
+    @unittest.expectedFailure  # the code goes on with a wrong hash, and the error is seen at the next call
+    def test_a_hash_code_that_throws_stops_the_code_that_asked_for_it(self):
+        self.prints(["class", "base", "own", "field", "optional", "tuple", "enum", "good", "plain", "text", "number"],
+                    'Key bad = Key(-1);', 'Key? some = bad;', "Base base = Child();", "(i64, Key) pair = (1, bad);",
+                    "i64 one = 1;", 'hash("class", bad, true);', 'hash("base", base, true);', 'hash("own", Own(), true);',
+                    'hash("field", Holds(bad), true);', 'hash("optional", some, true);', 'hash("tuple", pair, true);',
+                    'hash("enum", Pick.One(bad), true);', 'hash("good", Key(1), false);', 'hash("plain", Plain(), false);',
+                    'hash("text", "a", false);', 'hash("number", one, false);', before=KEYS + """
+        struct Holds { public Key key; public Key other = Key(-2); }
+        enum Pick { None, One(Key key) }
+        class Seen { public static i64 count = 0; }
+        void hash<K>(string name, K key, bool fails) {
+            Seen.count = 0;
+            try { u64 hash = @hashWith<IHashable>(key); Seen.count += 1; } catch (StateError error) { Seen.count += 2; }
+            if (Seen.count == (fails ? 2 : 1)) { Console.print(name); }
+        }
+        """)
+
+    @unittest.expectedFailure  # it compiles
+    def test_a_restriction_covers_the_hash_codes_that_a_function_runs(self):
+        for value, declared in (("Key(1)", "Key"), ("Child()", "Base"), ("Own()", "Own"), ("Holds()", "Holds")):
+            for call in ("@hashWith<IHashable>(key)", "any(key)"):
+                with self.subTest(value + call):
+                    self.assertIn("forbids 'allocates'", self.reports_code(
+                        "E0136", f"Console.print(hash({value}));", before=KEYS + f"""
+        struct Holds {{ public Key key = Key(1); }}
+        u64 any<K>(K key) {{ return @hashWith<IHashable>(key); }}
+        @realtime u64 hash({declared} key) {{ return {call}; }}
+        """))
+
+    @unittest.expectedFailure  # it reads past the end of the list
+    def test_a_hash_code_can_shorten_the_list_that_was_measured(self):
+        self.assertIn("throws", self.reports_code("E0136", "Vector<i64> v = [11, 22, 33];", "third(v, Emptier(v));", before="""
+        class Emptier implements IHashable {
+            Vector<i64> v;
+            public Emptier(Vector<i64> v) { self.v = v; }
+            @noThrow public u64 hashCode() { try { self.v.clear(); } catch (IError error) { } return 1; }
+        }
+        @noThrow i64 third(Vector<i64> v, Emptier key) {
+            i64 i = 2;
+            if (i < v.length) { u64 hash = @hashWith<IHashable>(key); return v[i]; }
+            return -1;
+        }
+        """))
 
     # A proven index
 
