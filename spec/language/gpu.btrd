@@ -367,3 +367,13 @@ u32 gpuCallShader(GpuCall call, Address<u8> name, i64 length);
 Address<u8> gpuCallShaderStart(GpuCall call, u32 index);
 @native @irreducible("@gpuShaderSize(call, index)")
 i64 gpuCallShaderSize(GpuCall call, u32 index);
+// The code of a compute function for the CPU, or 0 if the build made none.
+@native @irreducible("@gpuCode(call)")
+u64 gpuCallCode(GpuCall call);
+// Runs the groups from `first` up to `end`, without `end` itself. `run` says how many groups there are in a row and in a
+// column, the three sizes of a group, and the start and the length of each slot's memory. `textures` reads textures: it
+// gets eight words, and leaves its answer in the first four. If it throws, that ends the run. Returns -1. If the function
+// reached outside the memory of a slot, it returns the first such place: the slot in the bits from 56 on and the byte in
+// those below. If it can't run on a CPU because it waits for its group, it returns `I64_MAX`.
+@native @irreducible("@gpuRun(code, run, textures, first, end)") @effect(throws)
+i64 gpuRun(u64 code, Address<u64> run, Closure<void, Address<u32>> textures, i64 first, i64 end);
