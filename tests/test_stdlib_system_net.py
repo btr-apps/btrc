@@ -134,17 +134,17 @@ void main() {
 	Console.print(errorFacts(ErrorPlatform.Linux, 11).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Linux, 35).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Linux, 111).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Posix, 35).symbol == "UNKNOWN");
 	Console.print(hostErrorFacts(i32(EAGAIN())).kind == ErrorKind.WouldBlock && hostErrorFacts(i32(ECONNREFUSED())).kind == ErrorKind.ConnectionRefused);
 
-	// Typed Signal + SignalAction + TargetOs
+	// Typed Signal + SignalAction + TargetOS
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
-	Console.print(Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGSTOP) == 17);
-	Console.print(Process.signalNumberForOs(TargetOs.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGSTOP) == 19);
+	Console.print(Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOS.MacOS, Signal.SIGSTOP) == 17);
+	Console.print(Process.signalNumberForOs(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOS.Linux, Signal.SIGSTOP) == 19);
 	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
 
-	PlatformInfo win = PlatformInfo.forOs(TargetOs.Windows);
+	PlatformInfo win = PlatformInfo.forOs(TargetOS.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
-	PlatformInfo mac = PlatformInfo.forOs(TargetOs.MacOS);
+	PlatformInfo mac = PlatformInfo.forOs(TargetOS.MacOS);
 	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
-	PlatformInfo web = PlatformInfo.forOs(TargetOs.Web);
+	PlatformInfo web = PlatformInfo.forOs(TargetOS.Web);
 	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
 	PlatformInfo cur = PlatformInfo.current();
 	Console.print(cur.isPosix && !cur.os.isEmpty);
@@ -891,13 +891,13 @@ import Library.System.{CLI, Path, PlatformTable, ProcessMetrics, SignalTable, Sy
                 "\tbool okCat = HttpStatus.category(200) == HttpStatusCategory.Success;\n"
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
-                "\tTargetOs osTag = TargetOs.Windows;\n"
+                "\tTargetOs osTag = TargetOS.Windows;\n"
                 "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"
                 "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
                 "\tHttpRequest req = HttpRequest.withText(HttpMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
+                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOS.Windows}:{ep == ErrorPlatform.Windows}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
             sys_copy = td / "SystemCopy"

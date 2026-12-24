@@ -12,7 +12,7 @@ public enum PathStyle : i32 { Posix = 0, Windows = 1 }
 
 /// The style of the system the program runs on.
 @inline @realtime public PathStyle hostPathStyle() {
-	return currentTargetOs() == TargetOs.Windows ? PathStyle.Windows : PathStyle.Posix;
+	return currentTargetOs() == TargetOS.Windows ? PathStyle.Windows : PathStyle.Posix;
 }
 
 /// Works on paths as text, without asking the file system. Every function follows the rules of the system the
