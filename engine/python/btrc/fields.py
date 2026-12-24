@@ -44,14 +44,19 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
 
 def mark(declared: list[dict], types: dict[str, dict]) -> None:
     """Adds to each class of a file its fixed fields, each with whether its parts are fixed too. And to its
-    functions whether a getter gives nothing else, and whether an inline one reads nothing else of an object
-    that has no other fields."""
+    functions whether a getter gives nothing else, whether an inline one reads nothing else of an object
+    that has no other fields, and whether one is alone: it calls nothing and names only its own variables and
+    the fields of its object."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     members: dict[str, list] = {}
     for each in declared:
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
     for word, type in types.items():
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
+        for each, used in own:
+            for function in type["functions"].get(each["declares"]["name"], ()):
+                if function["n"] == each["n"] and used <= names and not each["mentions"].get("Function"):
+                    function["alone"] = True
         if type["reference_counted"] is not True or type["extends"] or any(
                 each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
             continue

@@ -29,7 +29,7 @@ class Holder {
     public i32 shorten() { self.list = self.less; return 0; }
     public i32 now { get { return self.shorten(); } }
 }
-class Plain { public i64 n = 0; public Plain? next = null; }
+class Plain { public i64 n = 0; public Plain? next = null; public i64 me() { return self.n; } }
 class Item {
     public Holder holder;
     public Item(Holder holder) { self.holder = holder; }
@@ -40,14 +40,19 @@ class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
 """
 
 # Calls `read` with the cycle collector about to start: after 0, 1, 2 ... more releases. What it finds has a
-# destructor that shortens the list.
+# destructor that empties the list and gives the holder a shorter one.
 COLLECTOR = """
 class Lost {
     Lost? me = null;
     Holder holder;
     public Lost(Holder holder) { self.holder = holder; }
     public void lose() { self.me = self; }
-    ~Lost() { self.holder.list = self.holder.less; self.holder.made = 1; }
+    ~Lost() {
+        Vector<i32> old = self.holder.list;
+        try { old[3] = 9; old.clear(); } catch (IError e) { }
+        self.holder.list = self.holder.less;
+        self.holder.made = 1;
+    }
 }
 void main() {
     Vector<Plain> old = [];
@@ -147,6 +152,18 @@ class Collector(Changes):
         self.collected("Function<i64()> f = () => h.made;", "i64 k = 1; Function<void()> f = () => { k += 1; };",
                        "Function<i32()> f = h.shorten;")
 
+    def test_a_function_value_that_keeps_an_object(self):
+        """Before a read, before a write, and in a loop. No call is in the text at any of these places. A write
+        that gets through although the list became shorter is wrong too."""
+        loop, wrote = "for (i64 i = 3; i < {0}.length; i += 1)", "if (h.made != 0) {{ return 0; }}"
+        for list in ("h.list", "v"):
+            start = "Plain q = old[299]; Vector<i32> v = h.list; if ({0}.length < 4) {{ return 4; }}"
+            for keeps in ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.me;"):
+                self.collected(*(each.format(list) for each in (
+                    f"{start} {keeps} return {{0}}[3];", f"{start} {keeps} {{0}}[3] = 4; {wrote}",
+                    f"{start} {loop} {{{{ {keeps} return {{0}}[i]; }}}}",
+                    f"{start} {loop} {{{{ {keeps} {{0}}[i] = 4; {wrote} }}}}")))
+
     def test_where_a_reference_ends(self):
         self.collected("if (h.made == 0) { Plain one = old[299]; }", "i64 n = old[299].n;",
                        "old[299].next = old[298]; old[299].next = null;",
@@ -231,12 +248,25 @@ class Calls(Changes):
 
     def test_a_function_value_that_native_code_kept(self):
         """The function that runs it is given nothing."""
-        for code in ("run_kept(0);", "later();", "i32 n = quiet();", "i32 n = Late().n;"):
+        for code in ("run_kept(0);", "later();", "i32 n = quiet();", "i32 n = Late().n;", "Numbers b = BASE; bool same = b == b;",
+                     "Numbers b = BASE; bool same = b.same(b);", "Numbers b = BASE; bool same = b.base();",
+                     "Numbers b = BASE; i32 n = b.direct();", "Numbers b = BASE; i32 n = b.through();",
+                     "Numbers b = BASE; i32 n = b.getter;"):
             with self.subTest(code=code):
                 self.assertEqual(["caught"], self.whole("import Inside.Raw;\n" + HOLDER + """
 void later() { run_kept(0); }
 @realtime @send i32 quiet() { return run_kept(0); }
 struct Late { i32 n = run_kept(0); }
+const Numbers BASE = Numbers(1);
+struct Numbers {
+    public i32 n = 0;
+    @dsp public bool operator ==(Numbers other) { return run_kept(0) == other.n; }
+    @dsp public bool same(Numbers other) { return self == other; }
+    @dsp public bool base() { return BASE == BASE; }
+    @dsp public i32 direct() { return self.n + run_kept(0); }
+    @dsp public i32 getter { get => run_kept(0); }
+    @dsp public i32 through() { return self.getter; }
+}
 i32 read(Holder h) { if (h.list.length < 4) { return -1; } """ + code + """ return h.list[3]; }
 void main() {
     Holder h = Holder();

@@ -428,7 +428,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     pushed = (first.scoped or first.loops or "Function" in first.declares
               or first.callable in ("expression", "statements"))
     if pushed:
-        scopes.append(set())
+        scopes.append({each.name for each in first.parameters if each.has("self")})
     pending_vars: list[str] = []
     for index, child in zip(first.order, node[4]):
         param = first.parameters[index]

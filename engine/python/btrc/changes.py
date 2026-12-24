@@ -8,7 +8,9 @@ program against each.
 What never changes, whatever runs:
 - A number in a variable. Only its function assigns it. One that a closure shares, or that another
   function gets the address of, isn't tracked.
-- A fixed field, which only its class's constructors assign, and they give `self` to nobody: fields.py.
+- A fixed field, which only its class's constructors assign, and they give `self` to nobody: fields.py. Its
+  address counts as an assignment, and so does each form such as `+=`. A structure in it that a method can
+  change in place doesn't count as fixed: `steady` in intervals.py.
 
 What runs no other code, so that everything stays as it is:
 - An operator, a comparison, a cast, and a read of a variable or a field: the target writes them, unless
@@ -16,8 +18,9 @@ What runs no other code, so that everything stays as it is:
 - A getter that forbids allocation and gives a fixed field, or a number of a @native type: it reads fields.
 - An index of a @native type that is read, or written with a value that has no object: what it overwrites
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
-- A function of a @native package's type that forbids allocation, has no effect and is given no object, such as
-  Math.min: it makes and reaches none, and such a package calls no library of the program's.
+- A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
+  type, such as Math.min, since such a package calls no library of the program's. Or if it is of a structure that
+  has only numbers, and calls nothing and names only its fields.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
 - A structure or a case of an enum that is made from its parts.
 
@@ -34,7 +37,9 @@ So all of these change everything, and a proof ends there:
 
 An object with two names has one field: a proof ends where a field of its name is assigned in any object.
 Another thread changes no object that this one can read: @send refuses that, and what two threads do share
-is read by a call. A native library that runs a closure on its own thread has to keep to that by itself.
+is read by a call. The rules say nothing about two cases. A native library that runs a closure on a thread of
+its own has to keep to this by itself (externCbNew in bindings.btrd). And live reload puts new code beside old
+code that still runs, so a class whose fields change, or that starts to assign one, needs a restart.
 """
 
 from collections.abc import Iterator
@@ -109,15 +114,17 @@ def runs_other_code(types: Types, node: Core) -> bool:
     if "names" in fn:
         return bool(fn.get("effects")) or any(
             releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
-    return not native or bool(fn.get("mutating") or fn.get("effects")) or not makes or not makes <= forbids or any(
-        reaches(types, each) for each in (*given, *([recv.type] if isinstance(recv, (Core, Local)) else ())))
+    own = types[recv.type] if isinstance(recv, (Core, Local)) else None
+    return not (native or fn.get("alone")) or bool(fn.get("mutating") or fn.get("effects")) or (
+        not makes or not makes <= forbids or own is not None and own.heap or not all(
+            number(types, each) for each in (*given, *(releases.inside(own) if own is not None else ()))))
 
 
-def reaches(types: Types, name: str) -> bool:
-    """Whether a value of this type has an object or an address in it."""
+def number(types: Types, name: str) -> bool:
+    """Whether a value of this type is a number, or some of them, with no methods of the program's."""
     type = types[name]
-    return type.reference_counted or type.heap or type.native or any(
-        reaches(types, each) for each in releases.inside(type))
+    return not (type.reference_counted or type.heap or type.native or type.abstract or isinstance(
+        type, UserType)) and all(number(types, each) for each in releases.inside(type))
 
 
 def replaces(types: Types, node: Core) -> bool:
@@ -125,40 +132,24 @@ def replaces(types: Types, node: Core) -> bool:
     return any(each.feature.assigns or runs_other_code(types, each) for each in every(node))
 
 
-def kept(types: Types, node: Core) -> Iterator[Core | Local]:
-    """The objects that a statement keeps until it ends because of a node: those that it gives a function
-    from a field or from a variable that a closure shares, where what it runs can replace them, and such a
-    variable whose field it names."""
-    feature = node.feature
-    gives = (feature.callable == "apply" or any(map(releases.calls, feature.parameters))) and replaces(types, node)
-    if gives or feature.annotation("lvalue") is not None:
-        for value in node.values:
-            for each in value if isinstance(value, list) else [value]:
-                if isinstance(each, (Core, Local)) and each.type and releases.counted(types, each.type):
-                    made = releases.source(types, each) if isinstance(each, Core) else each
-                    of = [made] if isinstance(made, Local) else [v for v in made.values if isinstance(v, Local)]
-                    if any(one.boxed for one in of) or gives and not of and (
-                            made.feature.annotation("lvalue") is not None):
-                        yield made
-
-
 def ends_objects(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end, and what
-    it kept for a call. A variable that `code` itself declares lives on after it."""
-    nodes = every(code)
-    if any(not releases.quiet(types, each.type) for node in nodes for each in kept(types, node)):
-        return True
-    for node in nodes:
-        stored = [v for p, v in zip(node.feature.parameters, node.values) if isinstance(v, Core) and p.has("retains")]
+    """Whether what `code` ends when it has run can run code of the program's: what its nodes end, and an
+    object that it kept for a call or read from a variable that a closure shares, since that can have another
+    one by then. A variable that `code` itself declares lives on after it."""
+    for node in every(code):
+        calls = node.feature.callable == "apply" or any(map(releases.calls, node.feature.parameters))
+        for each in (one for value in node.values for one in (value if isinstance(value, list) else [value])):
+            if isinstance(each, (Core, Local)) and each.type and not releases.quiet(types, each.type):
+                local = each if isinstance(each, Local) else variable(each)
+                if local.boxed if local is not None else calls and replaces(types, node):
+                    return True
         for each in releases.ended(types, node):
-            if isinstance(each, Local):
-                if node is code:
-                    continue
-                made = releases.source(types, stored[0]) if stored else None
-            else:
-                made = each
+            made = each if isinstance(each, Core) else next(
+                (releases.source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
+                 if parameter.has("retains") and isinstance(value, Core)), None)
             exact = made is not None and bool(releases.called(made).get("constructor"))
-            if not releases.quiet(types, made.type if exact else each.type, exact):
+            if not (isinstance(each, Local) and node is code) and not releases.quiet(
+                    types, made.type if exact else each.type, exact):
                 return True
     return False
 
