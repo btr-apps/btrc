@@ -296,7 +296,7 @@ class GpuTargets(unittest.TestCase):
         r_w = build(pkg, store, target="wgsl")
         self.assertEqual(r_w.diagnostics, [])
         wgsl = Path(r_w.outputs[0]).read_text()
-        self.assertIn("@compute @workgroup_size(64)", wgsl)
+        self.assertIn("@compute @workgroup_size(64, 1, 1)", wgsl)
         self.assertNotIn("__", wgsl)
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         if naga and not in_sandbox():

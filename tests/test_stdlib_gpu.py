@@ -601,7 +601,9 @@ void main() {
         self.assertEqual(lines, ["true", "true", "true"])
 
     def test_tile_pyramid_and_frame_stream(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Ascii;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;

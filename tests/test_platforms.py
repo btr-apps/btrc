@@ -25,6 +25,7 @@ class PlatformTargetsTests(unittest.TestCase):
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "btrc.toml").write_text(manifest("PlatDemo", folders={"Library.Core": ROOT / "stdlib" / "Core"}))
         (pkg / "Program.btrc").write_text(
+            "import Library.Core.Concurrency.{Task, Thread};\n\n"
             "i32 main(Vector<string> args) {\n"
             "\ti64 cpus = Thread.cpuCount();\n"
             "\ti64 base = 21;\n"

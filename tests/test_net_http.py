@@ -17,7 +17,8 @@ from collections.abc import Iterator
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 
-PROGRAM = """import Library.Core.Bytes.Hex;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Bytes.Hex;
 import Library.Net.{Http, HttpClient, HttpFraming, Transport};
 import Library.Crypto.X509;
 import Library.Core.Time.Clock;

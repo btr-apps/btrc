@@ -1,5 +1,6 @@
 //! Owned POSIX file descriptors and anonymous pipes.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Interop.Posix.Raw;
 
 /// macOS refuses to read or write more than this at once, and Linux stops a little before it.

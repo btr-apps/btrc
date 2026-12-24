@@ -13,7 +13,8 @@ import unittest
 from test_stdlib_gpu_xplat import run_gpu_app
 
 # A device that has finished nothing until the test says so, and on which waiting is an error.
-SLOW_GPU_SRC = """import Library.Core.Atomic;
+SLOW_GPU_SRC = """import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Runtime;
 import Library.Core.Math.Random;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -120,6 +121,7 @@ i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64
 """
 
 UPLOAD_MODEL_SRC = SLOW_GPU_SRC + """
+import Library.Core.Memory.Runtime;
 void main() {
 	SlowGpu gpu = SlowGpu();
 	GpuDevice dev = gpu.open(); try {
@@ -199,6 +201,7 @@ void main() {
 """
 
 RING_CASES_SRC = "import Library.GPU.NativeDevice;\n" + SLOW_GPU_SRC + TILE_SRC + """
+import Library.Core.Concurrency.{Atomic, JobQueue};
 i64 submitEmpty(GpuDevice dev) {
 	return dev.queue.submit(dev.createCommandEncoder().finish());
 }
@@ -362,6 +365,7 @@ ROW_LINES = [
 ]
 
 CACHE_SRC = SLOW_GPU_SRC + """
+import Library.Core.Concurrency.JobQueue;
 struct Held {
 	i64 stage = 0;
 	i64 bytes = 0;
@@ -522,6 +526,8 @@ void main() {
 """
 
 PYRAMID_SRC = SLOW_GPU_SRC + TILE_SRC + """
+import Library.Core.Concurrency.{Atomic, JobQueue};
+import Library.Core.Memory.Runtime;
 /// Shows pictures of different sizes along the same path, and counts what a frame costs.
 i64 costs(JobGroup jobs, i64 side) {
 	SlowGpu gpu = SlowGpu();

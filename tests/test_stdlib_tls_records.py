@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PROBE = """//! Two ends of a TLS connection that is past its handshake, for tests/test_stdlib_tls_records.py.
 
+import Library.Core.Memory.Runtime;
 import Library.Crypto.ConstantTime;
 import Library.Net.{Socket, Tcp, TlsKeySchedule, TlsRecord, TlsWireTable, TlsWireTypes, Transport};
 
@@ -213,7 +214,8 @@ public class RecordProbe {
 }
 """
 
-MAIN = """import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
+MAIN = """import Library.Core.Memory.Runtime;
+import Library.Net.{RecordProbe, TlsWireTable, TlsWireTypes};
 
 void main() {
 	if (Runtime.arg(1) == "lengths") {

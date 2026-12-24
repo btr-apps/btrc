@@ -3,7 +3,7 @@
 /// A place for one object that is handed over. `take` gives the object and leaves the slot empty, so nobody gets it twice.
 ///
 /// ```btrc
-/// import Library.Core.Pools.Slot;
+/// import Library.Core.Concurrency.Slot;
 ///
 /// void main() {
 /// 	Slot<Vector<i64>> slot = Slot<Vector<i64>>();

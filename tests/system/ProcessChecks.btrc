@@ -1,5 +1,6 @@
 //! Child processes. The program starts itself as the child.
 
+import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
 import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;

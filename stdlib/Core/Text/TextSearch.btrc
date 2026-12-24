@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 
 /// How many bytes a search may compare at places where the needle turns out not to be, before the text searched so far
 /// gives it more: four for each byte.

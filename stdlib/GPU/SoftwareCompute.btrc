@@ -598,7 +598,7 @@ class SoftwareComputeRunner {
 					self.cpuRun.setMemory(binding.slot, c.resources.requireBytes(binding.slot, binding.byteSize));
 				}
 			}
-			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ, pipe.shader.workgroupX, pipe.shader.workgroupY, pipe.shader.workgroupZ);
+			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);
 			return;
 		}
 		Function<void(SoftwareComputeContext)>? fn = pipe.kernel;

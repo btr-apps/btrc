@@ -195,33 +195,38 @@ class Soundness(Programs):
         self.refuses_index("if (i < v.length) {", "for (i64 j = 0; j < 2; j += 1) {",
                            "if (j == 1) { return v[i]; }", "Killer mine = Killer(v);", "}", "}")
 
-    def test_the_collector_ends_what_is_proven_wherever_it_can_start(self):
-        ring = """
-        class Ring {
-            Ring? me = null;
+    def test_a_call_that_drops_an_object_ends_what_is_proven(self):
+        last = """
+        class Last {
+            public static Last? one = null;
             Vector<i64> v;
-            public Ring(Vector<i64> v) { self.v = v; }
-            public void lose() { self.me = self; }
-            ~Ring() { try { self.v.clear(); self.v.push(7); } catch (IError e) { } }
+            public Last(Vector<i64> v) { self.v = v; }
+            ~Last() { try { self.v.clear(); self.v.push(7); } catch (IError e) { } }
         }
         class Plain { public i64 n = 0; public i64 get() { return self.n; } }
         struct Pair { public i64 n = 0; public i64 made() { return make(); } }
-        i64 make() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
+        i64 make() { Plain one = Plain(); Last.one = null; return one.n; }
         i64 given(i64 n = make()) { return n; }
         """
-        self.prints(["checked 1"], "Vector<i64> v = [11, 22, 33];", "Ring(v).lose();",
+        self.prints(["checked 1"], "Vector<i64> v = [11, 22, 33];", "Last.one = Last(v);",
                     'try { Console.print(third(v)); } catch (IndexError e) { Console.print(f"checked {v.length}"); }',
-                    before=ring + "i64 third(Vector<i64> v) { i64 i = 2; if (i < v.length) { make(); return v[i]; } return -1; }")
-        for code in ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
-                     "i64 n = make();", "make();", "i64 n = pair.made();", "i64 n = given();", "i64 n = i > 1 ? make() : 0;",
-                     "if (make() == 0) { }", "while (make() == 1) { }", "i64 n = 0; n += make();", "Runtime.collectCycles();",
+                    before=last + "i64 third(Vector<i64> v) { i64 i = 2; if (i < v.length) { make(); return v[i]; } return -1; }")
+        for code in ("i64 n = make();", "make();", "i64 n = pair.made();", "i64 n = given();", "i64 n = i > 1 ? make() : 0;",
+                     "if (make() == 0) { }", "while (make() == 1) { }", "i64 n = 0; n += make();", "Last.one = null;",
                      "for (i64 k = 0; k < 2; k += 1) { Function<i64()> f = () => q.n; }", "(i64, i64) two = (make(), 1);"):
             for use in ("return v[i];", "v[i] = 5; return 0;"):
                 with self.subTest(code, use=use):
                     self.assertIn("throws", self.reports_code(
-                        "E0136", "Console.print(third([11, 22, 33], Plain(), Pair()));", before=ring + (
+                        "E0136", "Console.print(third([11, 22, 33], Plain(), Pair()));", before=last + (
                             "@noThrow i64 third(Vector<i64> v, Plain q, Pair pair) {\ni64 i = 2;\n"
                             f"if (i < v.length) {{ {code} {use} }}\nreturn -1;\n}}\n")))
+        # What only needs memory runs no other code.
+        makes = ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
+                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;")
+        self.prints(["33"] * len(makes), *(f"Console.print(third{n}([11, 22, 33], Plain()));" for n in range(len(makes))),
+                    before=last + "enum Kept { Nothing, One(Plain plain) }\n" + "".join(
+                        f"@noThrow i64 third{n}(Vector<i64> v, Plain q) {{ i64 i = 2; if (i < v.length) {{ {code} return v[i]; }} "
+                        "return -1; }\n" for n, code in enumerate(makes)))
         self.prints(["33"], "Console.print(third([11, 22, 33], [1, 2, 3]));", before="""
         @realtime i64 third(Vector<i64> v, Vector<i64> w) {
             i64 i = 2;
@@ -239,9 +244,14 @@ class Soundness(Programs):
     def test_a_later_operand_ends_what_an_earlier_one_relies_on(self):
         types = """
         class P { public i64 id; public P(i64 id) { self.id = id; } }
-        class Plain { public i64 n = 0; }
+        class Last {
+            public static Last? one = null;
+            Vector<P> v;
+            public Last(Vector<P> v) { self.v = v; }
+            ~Last() { try { cut(self.v); } catch (IError e) { } }
+        }
         i64 cut(Vector<P> v) { v[2].id = 44; v[2] = P(55); v.clear(); v.push(P(7)); return 0; }
-        i64 made() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
+        i64 made() { Last.one = null; return 0; }
         """
         for before, after in (("return ", " + {};"), ("i64 s = 0; s += ", " + {}; return s;"), ("return Math.max(", ", {});"),
                               ("var (a, b) = (", ", {}); return a + b;"), ("return ", " + (i > 1 ? {} : 0);")):
@@ -612,8 +622,8 @@ class Soundness(Programs):
         }
         """)
 
-    def test_a_destructor_in_a_cycle_can_use_a_map_of_the_cycle(self):
-        # The collector runs the destructors of a cycle one after another, and the map's own values can end first.
+    def test_a_destructor_can_use_a_map_of_the_object_that_had_its_own(self):
+        # The cells end one after another, while the table that they refer to is there.
         self.prints(["0", "1", "2", "3"], "use();", before="""
         class Node { public i64 id; public Node(i64 id) { self.id = id; } }
         class Table { public Map<i64, Node> nodes = {}; public Vector<Cell> cells = []; }
@@ -636,6 +646,7 @@ class Soundness(Programs):
         void use() {
             Table table = Table();
             for (i64 id = 0; id < 4; id += 1) { table.cells.push(Cell(table, id)); }
+            table.cells.clear();
         }
         """)
 
@@ -989,11 +1000,11 @@ class Soundness(Programs):
     @unittest.expectedFailure
     def test_a_struct_without_an_equality_says_which_field_is_why(self):
         for field, value, name, type in (
-                ("i64? count;", "null", "count", "i64?"), ("string name;", '"a"', "name", "string"),
+                ("Bare? made;", "null", "made", "Bare?"), ("Bare made;", "Bare()", "made", "Bare"),
                 ("i64 id; Vector<i64> list;", "1, []", "list", "Vector<i64>"),
-                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "i64?")):
+                ("i64 id; Inner inner;", "1, Inner(null)", "inner.link", "Bare?")):
             why = (f": Sample has no 'operator ==' because of its field '{name}' ({type}), so it has to declare one")
-            before = f"struct Inner {{ i64? link; }} struct Sample {{ {field} }}\n"
+            before = f"class Bare {{}} struct Inner {{ Bare? link; }} struct Sample {{ {field} }}\n"
             for code, message, lines in (
                     ("E0106", "no '==' takes (Sample, Sample)", ["Console.print(one == one);"]),
                     ("E0106", "no '!=' takes (Sample, Sample)", ["Console.print(one != one);"]),

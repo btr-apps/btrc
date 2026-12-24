@@ -50,6 +50,7 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
 class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
         lines, _ = _run_prog("""
+import Library.Core.Memory.Runtime;
 import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
 @realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m.get(k) || -1) : -1; }
 @realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
@@ -175,7 +176,8 @@ void main() {
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
-import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlotPool};
+import Library.Core.Collections.RingWindow;
+import Library.Core.Memory.{Arena, BufferPool, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
@@ -248,6 +250,7 @@ void main() {
         big_b = (1 << 40) + 1234567890123
 
         lines, _ = _run_prog("""
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Hash, Hex};
 import Library.Core.Math.{Int128, Random};
 
@@ -468,6 +471,7 @@ void main() {
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
+import Library.Core.Memory.Runtime;
 import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Time.{DateTime, Duration, Timer};
 
@@ -595,6 +599,7 @@ void main() {
         py_zip = zbuf.getvalue()
 
         lines, _ = _run_prog("""
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
@@ -792,8 +797,9 @@ void main() {
         )
 
         lines, _ = _run_prog("""
+import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
-import Library.Core.Pools.BufferPool;
+import Library.Core.Memory.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
