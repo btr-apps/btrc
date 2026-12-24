@@ -109,6 +109,30 @@ def called(core: Core) -> dict:
                  if calls(parameter) and isinstance(value, dict)), {})
 
 
+def applied(node: Core) -> Core:
+    """The closure that a node calls, as it was before its type was widened."""
+    closure = next(value for parameter, value in zip(node.feature.parameters, node.values)
+                   if parameter.takes == "value" and parameter.kind != node.feature.variadic)
+    while isinstance(closure, Core) and closure.feature.cast:
+        closure = closure.values[0]
+    return closure
+
+
+def throws(types, node: Core) -> bool:
+    """Whether a node calls a function or a closure that may have the language's error effect."""
+    err = node.feature.language.error_effect
+    if not err or node.feature.kind != VALUE or node.feature.callable in ("reference", "bound"):
+        return False
+    if node.feature.callable == "apply":
+        return err not in types[applied(node).type].forbids
+    if runs_methods(node.feature):
+        return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
+    function = called(node)
+    if not function or "tag" in function and not node.feature.default_argument:
+        return False
+    return err not in function.get("forbids", ()) and ("names" not in function or err in function.get("effects", ()))
+
+
 def fresh(types: Types, core) -> list[Core]:
     """The calls whose results a value can be, which may be objects that nothing else refers to. A
     new struct has the objects that its constructor was given, too."""
@@ -278,9 +302,8 @@ def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
 
 def runs_functions(node: Core) -> bool:
     """Whether a node calls a function that the program or a package has code for."""
-    return node.feature.callable == "apply" or runs_methods(node.feature) or any(
-        calls(parameter) and isinstance(value, dict) and "names" not in value
-        for parameter, value in zip(node.feature.parameters, node.values))
+    function = called(node)
+    return node.feature.callable == "apply" or runs_methods(node.feature) or bool(function) and "names" not in function
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
@@ -362,8 +385,7 @@ def runs_code(types: Types, code) -> bool:
                              if parameter.has("retains") and isinstance(value, Core)), None)
             else:
                 made = each
-            exact = made is not None and any(calls(parameter) and value.get("constructor") for parameter, value
-                                             in zip(made.feature.parameters, made.values) if isinstance(value, dict))
+            exact = made is not None and bool(called(made).get("constructor"))
             if not quiet(types, made.type if exact else each.type, exact):
                 return True
     return False

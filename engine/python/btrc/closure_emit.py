@@ -6,6 +6,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 
 from . import flow_analysis, layout
 from .inference import Core
+from .flow_analysis import marked
 from .loader import HELPER
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
@@ -119,9 +120,8 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     """Emits a boxed binding declaration (matching unadorned type-declaring generic slots only)."""
     if not any(s.name in core.feature.generics and s.named is None for s in template.slots):
         return None
-    local = next((v for p, v in zip(core.feature.parameters, core.values)
-                  if p.has("declares") and isinstance(v, Local) and v.boxed), None)
-    if local is None:
+    local = marked(core, "declares", "Variable")
+    if local is None or not local.boxed:
         return None
     raw = boxed_name(writer, local)
     emit = writer.target.emit(core, writer.types)
@@ -150,7 +150,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     if core.feature.callable in ("reference", "bound"):
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
-    body_core = next(v for p, v in zip(core.feature.parameters, core.values) if p.has("body"))
+    body_core = marked(core, "body")
     param_cores = next(v for p, v in zip(core.feature.parameters, core.values) if not p.has("body"))
     param_locals: list[Local] = core.closure["param_locals"]
     r_type = core.closure["return_type"]

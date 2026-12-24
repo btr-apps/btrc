@@ -7,7 +7,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, layout, releases
-from .flow_analysis import every, in_order, operands, variable
+from .flow_analysis import every, in_order, marked, operands, variable
 from .inference import Core
 from .intervals import may_mutate_props
 from .loader import ACCESS, HELPER, VALUE
@@ -167,50 +167,41 @@ def elide_box_struct(body, checker) -> None:
 def check(checker, declaration: Core) -> None:
     """Validates `@weak` (`E0140`), `@closes` (`E0141`), and `by_ref` capture safety (`E0108`)."""
     check_capture_by_ref(declaration)
-    all_nodes = every(declaration)
-    for node in all_nodes:
-        feat = node.feature
-        if not feat.weak:
+    nodes = every(declaration)
+
+    def inside(node: Core) -> Core | None:
+        return next((value for parameter, value in zip(node.feature.parameters, node.values)
+                     if parameter.takes == "code" and isinstance(value, Core)), None)
+
+    for node in nodes:
+        feature = node.feature
+        if not feature.weak:
             continue
-        if "Variable" in feat.declares:
-            local = next(v for p, v in zip(feat.parameters, node.values)
-                         if p.has("declares") and isinstance(v, Local))
-            check_weak_type(checker, local.type, feat.weak_category, feat.label, node.word)
+        if "Variable" in feature.declares:
+            type = marked(node, "declares").type
         else:
-            inner = next((v for p, v in zip(feat.parameters, node.values)
-                          if p.takes == "code" and isinstance(v, Core)), None)
-            while inner is not None and any(inner.feature.annotation(a) is not None for a in ACCESS):
-                inner = next((v for p, v in zip(inner.feature.parameters, inner.values)
-                              if p.takes == "code" and isinstance(v, Core)), None)
-            fparam = (next((p for p in inner.feature.parameters if p.has("declares") and p.takes == "Field"), None)
-                      if inner is not None and inner.values is not None else None)
-            if fparam is None:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
+            inner = inside(node)
+            while inner is not None and any(inner.feature.annotation(each) is not None for each in ACCESS):
+                inner = inside(inner)
+            field = next((each for each in inner.feature.parameters if each.has("declares") and each.takes == "Field"),
+                         None) if inner is not None else None
+            if field is None:
+                raise CheckError(node.word, "E0140", f"'{feature.label}' only goes on a field or local variable")
             if checker.owner and not checker.types[checker.owner].heap:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
-            check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
-    tag = closes_label(checker.language)
-    closes_params: list[Local] = []
-    has_closes = False
-    for node in all_nodes:
-        if node.feature.closes and node.values and isinstance(node.values[0], Core):
-            inner = node.values[0]
-            if "Variable" in inner.feature.declares:
-                loc = next((v for p, v in zip(inner.feature.parameters, inner.values)
-                            if p.has("declares") and isinstance(v, Local)), None)
-                if loc is not None:
-                    if not closes_info(checker, loc.type)[0]:
-                        raise CheckError(node.word, "E0141",
-                                         f"'{tag}' parameter '{loc.text}' must have a type with '{tag}' functions")
-                    if loc not in closes_params:
-                        closes_params.append(loc)
-                    has_closes = True
-        if not has_closes and (
-                (node.type and closes_info(checker, node.type)[0])
-                or any(isinstance(v, dict) and (v.get("closes") or v.get("closes_params")) for v in node.values)):
-            has_closes = True
-    if has_closes:
-        closes.ClosesFlow(checker, closes_params, closes_info, tag).run(declaration)
+                raise CheckError(node.word, "E0140", f"'{feature.label}' fields are only allowed on heap types")
+            type = inner.resolve(field.of)[1]
+        check_weak_type(checker, type, feature.weak_category, feature.label, node.word)
+    tag, parameters = closes_label(checker.language), []
+    for node in nodes:
+        if node.feature.closes and isinstance(node.values[0], Core) and "Variable" in node.values[0].feature.declares:
+            parameters.append(local := marked(node.values[0], "declares"))
+            if not closes_info(checker, local.type)[0]:
+                raise CheckError(node.word, "E0141",
+                                 f"'{tag}' parameter '{local.text}' must have a type with '{tag}' functions")
+    if parameters or any(closes_info(checker, node.type)[0] or any(
+            isinstance(value, dict) and (value.get("closes") or value.get("closes_params")) for value in node.values)
+                         for node in nodes):
+        closes.ClosesFlow(checker, parameters, closes_info, tag).run(declaration)
 
 
 def is_rc_passthrough(writer, core: Core, parameter) -> bool:
@@ -229,17 +220,13 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
         return frozenset()
     nodes = every(declaration)
     assigned = layout.mutated_locals(checker.types, declaration, every, variable)
-    captured: set[Local] = set()
-    for node in nodes:
-        if node.closure and "captures" in node.closure:
-            captured.update(node.closure["captures"])
+    captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
     borrowed: set[Local] = set()
     for node in nodes:
         feat = node.feature
         if feat.kind == VALUE or feat.weak or feat.handles is not None:
             continue
-        loc = next((v for p, v in zip(feat.parameters, node.values)
-                    if p.has("declares") and p.takes == "Variable" and isinstance(v, Local)), None)
+        loc = marked(node, "declares", "Variable")
         if (loc is None or loc.borrowed or loc.module is not None or loc.weak or loc.boxed
                 or loc in assigned or loc in captured or not checker.types[loc.type].reference_counted):
             continue
@@ -270,7 +257,7 @@ class Given(str):
 
 def returned(writer, core: Core) -> Local | bool:
     """The variable whose object a return gives away as it is, if there is one: it would end with the function."""
-    value = next((v for p, v in zip(core.feature.parameters, core.values) if p.has("result")), None)
+    value = marked(core, "result")
     local = variable(writer.source(value)) if isinstance(value, Core) else None
     return bool(local) and not local.boxed and any(local in scope for scope in writer.scopes) and local
 

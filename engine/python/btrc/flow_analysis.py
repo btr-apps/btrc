@@ -45,17 +45,17 @@ class Flow(Members):
             found |= {(name, node[3]) for name in names - own}
         return found
 
-    def facts(self, core, truth: bool) -> frozenset:
-        """The variables that are narrowed where an expression is true, or where it is false."""
+    def facts(self, core, truth: bool, null: bool = False) -> frozenset:
+        """The variables that are narrowed where an expression is true, or where it is false, or those that are null."""
         if not isinstance(core, Core):
             return frozenset()
         feature = core.feature
         if feature.logic == "negation":
-            return self.facts(core.values[0], not truth)
+            return self.facts(core.values[0], not truth, null)
         if feature.logic == ("conjunction" if truth else "disjunction"):
-            return frozenset().union(*(self.facts(value, truth) for value in core.values))
+            return frozenset().union(*(self.facts(value, truth, null) for value in core.values))
         narrows = feature.annotation("narrows")
-        if truth and narrows is not None:
+        if truth is not null and narrows is not None:
             names = [parameter.name for parameter in feature.parameters]
             loc = variable(core.values[names.index(str(narrows.values[0]))])
             if loc is not None and not self.is_closure_mutated(loc):
@@ -194,7 +194,7 @@ class Flow(Members):
         child, expansion = value
         before, items = self.narrowed, child[1] if child[0] == MANY else [child]
         made, afters = self.arms(items, expansion, before, "loop")
-        afters = [self.unassigned(before, each, expansion) if has_break(arm) else after
+        afters = [self.unassigned(before, each, expansion) if escapes(arm, continues=False) else after
                   for each, arm, after in zip(items, made, afters)]
         core.values[index] = made if child[0] == MANY else made[0]
         self.narrowed = meet(afters, before)
@@ -340,6 +340,26 @@ def variable(core, include_weak: bool = False) -> Local | None:
     return None
 
 
+def marked(node: Core, mark: str, takes: str = ""):
+    """What a node has for its first parameter with an annotation."""
+    return next((value for parameter, value in zip(node.feature.parameters, node.values)
+                 if parameter.has(mark) and parameter.takes == (takes or parameter.takes)), None)
+
+
+def declared(function: Core) -> list[Local]:
+    """The variables for what a function is given."""
+    found = []
+    for parameter, value in zip(function.feature.parameters, function.values):
+        for each in value if isinstance(value, list) else [value]:
+            if parameter.takes != "code" or parameter.has("body") or not isinstance(each, Core):
+                continue
+            while each.feature.closes or each.feature.bounds in ("min", "range"):
+                each = each.values[-1]
+            found += [local for one, local in zip(each.feature.parameters, each.values)
+                      if one.has("declares") and isinstance(local, Local)]
+    return found
+
+
 def every(code) -> list[Core]:
     """Each node of some checked code, and every node inside it."""
     found = []
@@ -398,11 +418,6 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
     return False
 
 
-def has_break(code: Core | list) -> bool:
-    """Whether `code` contains a non-loop @exits targeting the enclosing branch (ignoring nested ones)."""
-    return escapes(code, True, False)
-
-
 def ends(code: Core | list, leaves: str = "") -> bool:
     """Whether no code runs after this code: `""` means leaves the function, `"loop"` means
     leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
@@ -429,6 +444,14 @@ def ends(code: Core | list, leaves: str = "") -> bool:
         inner = "loop" if leaves == "any" else leaves
         return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
+
+
+def catches_all(node: Core) -> bool:
+    """Whether the handlers of a node catch every error."""
+    effect, _, handlers, _ = node.feature.handles
+    return effect == node.feature.language.error_effect and any(
+        each.resolve(parameter.of)[1] == parameter.subtype
+        for each in node.values[handlers] for parameter in each.feature.parameters if parameter.subtype is not None)
 
 
 def analyze_captures(declaration: Core, types=None) -> set[int]:

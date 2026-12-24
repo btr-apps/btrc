@@ -17,10 +17,11 @@ from collections.abc import Callable
 
 from . import effects, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import analyze_captures, ends, every
+from .flow_analysis import analyze_captures, ends, every, marked
 from .inference import Core
 from .loader import TYPE, VALUE
 from .reader import Parameter
+from .releases import called
 from .symbol_table import CheckError, Local, Word
 from .types import Checker
 
@@ -142,10 +143,8 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
 
     for node in nodes:
         if node.feature.setter_for is not None and node.feature.accessor == "set" and matches(node.values[0]):
-            fn = next((v for p, v in zip(node.feature.parameters, node.values)
-                       if p.takes == "Function" and isinstance(v, dict)), None)
-            if fn is not None:
-                prefix = f"{own_type.word}.{fn['name'].rpartition('.')[2]}."
+            if function := called(node):
+                prefix = f"{own_type.word}.{function['name'].rpartition('.')[2]}."
                 return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
             if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
@@ -161,18 +160,17 @@ def check_exhaustive(checker: Checker, body) -> None:
         if exh is None or "wildcard" in exh.words():
             continue
         scrut = node.values[node.feature.scrutinee]
-        arms = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "code")
         scrut_type = checker.types[scrut.type]
         variants = (scrut_type.shape or {}).get("variants")
         seen_vars, seen_vals, wildcard = set(), set(), None
-        for arm in arms:
+        for arm in marked(node, "matches", "code"):
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
             elif variants is not None:
-                vparam = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("memberOf")), None)
+                vparam = marked(arm, "memberOf")
                 if vparam is None:
                     raise CheckError(arm.word, "E0135", f"expected a variant of '{scrut_type.word}'")
                 vname = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
@@ -180,7 +178,7 @@ def check_exhaustive(checker: Checker, body) -> None:
                     raise CheckError(arm.word, "E0135", f"duplicate '{scrut_type.word}.{vname}'")
                 seen_vars.add(vname)
             else:
-                val = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("matches")), None)
+                val = marked(arm, "matches")
                 cval = const_int(checker, val) if isinstance(val, Core) else None
                 if cval is None:
                     where = val.word if isinstance(val, Core) else arm.word
@@ -205,7 +203,7 @@ def check_exhaustive(checker: Checker, body) -> None:
                 raise CheckError(wildcard.word, "E0135",
                                  f"default branch is unreachable: all values of {scrut_type.word} are handled")
         if wildcard is None and checker.language.unreachable is not None:
-            arms.append(Core(checker.language.unreachable, [], node.word))
+            marked(node, "matches", "code").append(Core(checker.language.unreachable, [], node.word))
 
 
 def returns(core: Core) -> bool:
@@ -386,15 +384,13 @@ def inherits(checker: Checker, core: Core) -> None:
                              target=checker.target if strict else None)
         if node.feature.annotation("variant") is not None:
             if type.shape.get("underlying") is not None:
-                vword = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
-                vnum = int(next(v for p, v in zip(node.feature.parameters, node.values)
-                                if p.has("variant") and p.takes == "Number").text)
+                vword, vnum = marked(node, "declares"), int(marked(node, "variant", "Number").text)
                 if vnum in seen_vals:
                     raise CheckError(vword, "E0111",
                                      f"'{vword.text}' has the same value ({vnum}) as '{seen_vals[vnum]}'")
                 seen_vals[vnum] = vword.text
             elif "Function" in node.feature.declares:
-                fn = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
+                fn = marked(node, "declares")
                 fn_word = Word(fn["name"].rpartition(".")[2], node.word.token, node.word.expansion)
                 default_parameters(checker, node, fn, fn_word)
         for parameter, value in zip(node.feature.parameters, node.values):

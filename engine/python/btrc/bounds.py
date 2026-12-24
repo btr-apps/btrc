@@ -7,14 +7,14 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 """
 
 from . import layout, ownership
-from .flow_analysis import ends, every, in_order, variable
+from .flow_analysis import declared, ends, every, in_order, variable
 from .inference import Core
 from .intervals import (
     Env, assigned_locals, call_parts, changes, const_int, drop_local, drop_matching, eval_cond, eval_iv, expr_key,
     guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
     type_iv, unwrap_expr,
 )
-from .releases import runs_code
+from .releases import called, runs_code
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
 
@@ -119,10 +119,7 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
     own = checker.table.own
     env = Env()
     word = checker.declared or declaration.word
-    params = [x for p, v in (zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ())
-              if p.takes == "code" and not p.has("body") for n in every(v)
-              for pp, x in zip(n.feature.parameters, n.values) if pp.has("declares") and isinstance(x, Local)]
-    targets = ([(p.type, f"'{p.text}'", p) for p in params] if fn_node is not None
+    targets = ([(p.type, f"'{p.text}'", p) for p in declared(fn_node)] if fn_node is not None
                else [(t, f"parameter {i}", None) for i, t in enumerate(own.get("parameters", ()))])
     for idx, lo, hi in own.get("param_ranges", ()):
         if idx < len(targets):
@@ -183,11 +180,9 @@ def check(checker, declaration: Core) -> None:
             for p, v in zip(feat.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core):
                     walk_expr(v, cur)
-            fn_v = next((v for p, v in zip(feat.parameters, node.values)
-                         if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
-            if fn_v is not None and fn_v.get("param_ranges"):
+            if (function := called(node)).get("param_ranges"):
                 raise CheckError(node.word, "E0142",
-                                 f"'{fn_v['name']}' has range constraints and can't be used as a function value")
+                                 f"'{function['name']}' has range constraints and can't be used as a function value")
             if may_mutate_props(node, checker):
                 drop_matching(cur, lambda k: isinstance(k, tuple))
             return

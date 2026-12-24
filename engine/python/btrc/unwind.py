@@ -18,17 +18,7 @@ class Control:
         """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            out = []
-            for p, c in zip(feat.parameters, core.values):
-                if p.takes == "code" and not p.has("body") and isinstance(c, list):
-                    for item in c:
-                        while (isinstance(item, Core) and item.values
-                               and (item.feature.closes or item.feature.bounds in ("min", "range"))):
-                            item = item.values[-1]
-                        if isinstance(item, Core) and item.values:
-                            out += [v for pp, v in zip(item.feature.parameters, item.values)
-                                    if pp.has("declares") and isinstance(v, Local)]
-            return out
+            return flow_analysis.declared(core)
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:
@@ -131,7 +121,7 @@ class Control:
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
-        return self.handler_emit() is not None and effects.throws(self.types, core)
+        return self.handler_emit() is not None and releases.throws(self.types, core)
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""

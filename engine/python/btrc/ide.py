@@ -279,16 +279,17 @@ class IdeWorkspace:
         doc = extract_doc(self.prog.read(self.norm(df["path"])), df["line"]) if df is not None else ""
         return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc, "range": [sl, sc, el, ec]}
 
+    def place(self, path: str, source: str, offset: int, symbol: str) -> dict:
+        line, column = location(source, offset)
+        return {"path": self.prog.display(path), "line": line, "column": column, "symbol": symbol}
+
     def definition(self, path: str | Path, line: int, col: int) -> dict | None:
         if (found := self.spot(path, line, col, "defs")) is None:
             return None
         real, source, decl, tokens, (_, _, target) = found
         if target[0] == "local":
-            dsp = tok_span(decl, tokens, target[1])
-            if dsp is None:
-                return None
-            ln, c = location(source, dsp[0])
-            return {"path": self.prog.display(real), "line": ln, "column": c, "symbol": target[2]}
+            span = tok_span(decl, tokens, target[1])
+            return self.place(real, source, span[0], target[2]) if span is not None else None
         _, mod, owner, sym = target
         tpath = self.query(("table",))["names"].get(mod)
         if not tpath:
@@ -306,11 +307,9 @@ class IdeWorkspace:
                 continue
             if sym and owner != sym and iface.get("kind") == "TypeName":
                 if any(fname == sym for fname, *_ in iface.get("fields", ())):
-                    ln, c = location(tsrc, ttokens.starts[min(d["first"], lim)])
-                    return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym}
+                    return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
             tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-            ln, c = location(tsrc, ttokens.starts[min(tok, lim)])
-            return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym or owner}
+            return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
         return None
 
     def completions(self, path: str | Path, line: int, col: int) -> list[dict]:
