@@ -58,13 +58,14 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
 
 
 def settled_default(language: Language, node: list) -> str | None:
-    """What a default value is that no code has to run for: "" for a number or a text, or two names such as
-    `Quality.Full`, which can be a case of an enum. None for any other."""
+    """What a default value is that no code has to run for: "" for a number, also a negative one, or a text, or two
+    names such as `Quality.Full`, which can be a case of an enum. None for any other."""
     first, words = language.grammar.patterns[node[1]][0], node[4]
     if first.callable or first.effects or any(each[0] == MANY for each in words):
         return None
     if {each.takes for each in first.parameters} <= {"value", "Number", "Character", "String"}:
-        return "" if all(each[0] == LEAF or settled_default(language, each) == "" for each in words) else None
+        return "" if len(words) < 2 and all(
+            each[0] == LEAF or settled_default(language, each) == "" for each in words) else None
     names = [each if each[0] == LEAF else each[4][0] for each in words if each[0] == LEAF or len(each[4]) == 1]
     return ".".join(each[2] for each in names) if len(names) == len(words) == 2 and names[0][0] == names[1][0] == LEAF \
         else None

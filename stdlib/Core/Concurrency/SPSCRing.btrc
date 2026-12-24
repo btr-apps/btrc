@@ -30,6 +30,9 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
+///
+/// One thread pushes while another one pops. The compiler doesn't count the threads: if two push at once, or two pop at
+/// once, items are lost or come twice. `MPSCRing` takes items from several threads.
 public class SPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	i64 cap;
@@ -125,9 +128,8 @@ public class SPSCRing<T : plain> {
 		return buf[idx];
 	}
 
-	/// Resets cursors to empty. Caller must ensure no concurrent producer or consumer is active.
-	@dsp public void reset() {
-		self.ends.set(HEAD, 0, MemoryOrder.SequentiallyConsistent);
-		self.ends.set(TAIL, 0, MemoryOrder.SequentiallyConsistent);
+	/// Drops all items that are in the ring. Only the thread that pops can do this, and another can push meanwhile.
+	@dsp @send public void reset() {
+		self.ends.set(HEAD, self.ends.get(TAIL, MemoryOrder.Acquire), MemoryOrder.Release);
 	}
 }

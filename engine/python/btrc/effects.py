@@ -238,8 +238,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         vcalls: list[list] = []
         new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
-        known = limited or checker.has_lambdas or checker.has_exclusive or own.get("constructor") or any(
-            shares(checker, each.type) and not each.borrowed for item in every(node) for each in declared(item))
+        known = limited or checker.has_lambdas or checker.has_exclusive or checker.has_statics or own.get(
+            "constructor") or any(shares(checker, each.type) and not each.borrowed
+                                  for item in every(node) for each in declared(item))
         alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
             node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: shares(checker, name) or types[name].native),
@@ -329,6 +330,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
                     call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
                 return
+            if feat.effects and "Variable" in feat.declares and item is not node:  # a value that is made at its first use
+                nodes.append([f"{own['name']}.{marked(item, 'declares').text}", 0, summary(item, [], False)])
+                return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and isinstance(v, dict))
                 idx_w = next(v for p, v in zip(params, item.values) if p.has("defaultValue") and p.takes == "Number")
@@ -361,7 +365,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if sharing.uncovers(item, partial(shares, checker)):
                 record(box_effs, item.word, feat.label, is_caught, "what this cast finds can be changed by other threads, "
                        f"so give the closure a '{checker.language.spell(groups.present(checker.language, item.type))}'")
-            if (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
+            if layout.made_field(types, item):
+                holder, name = layout.static_name(types, item)
+                calls[target(holder.module, f"{holder.word}.{name}", 0, (), is_caught + OWN)] = origin(item.word)
+            elif (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
             for each, key in [(each, key) for each in ends.get(item, ()) for key in dropped(each)]:

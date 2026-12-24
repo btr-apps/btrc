@@ -32,6 +32,9 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
+///
+/// Any number of threads push while one pops. The compiler doesn't count the threads: if two pop at once, an item can come
+/// twice.
 public class MPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	Storage<AtomicCell<i64>> seqs;
