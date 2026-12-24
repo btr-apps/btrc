@@ -1,8 +1,8 @@
 //! CudaBackend: compute on NVIDIA GPUs through the CUDA driver, on Linux and Windows.
 //!
 //! Slot `n` of a dispatch is parameter `n` of the kernel: a buffer's address, or the bytes of
-//! `setPushConstants` by value, as many as the parameter has. Kernels are PTX or a cubin; `Library.GPU.CudaCompiler` makes PTX from CUDA C
-//! while the program runs. CUDA has no textures, render passes or swapchains, and asking for one is an error.
+//! `setPushConstants` by value, as many as the parameter has. Kernels are PTX, which the driver compiles, or a cubin.
+//! CUDA has no textures, render passes or swapchains, and asking for one is an error.
 
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -334,9 +334,9 @@ public class CudaGpuBackend implements IGpuBackend {
 		if (specializationConstants != null && !specializationConstants.isEmpty) {
 			throw InvalidArgumentError("CUDA kernels have no specialization constants: compile a variant of the kernel or pass a value");
 		}
-		MemoryRange<u8>? code = shader.binaryBytes;
+		MemoryRange<u8>? code = shader.binaryBytes || shader.sourceText?.toBytes();
 		if (code == null || code.isEmpty) {
-			throw InvalidArgumentError("CUDA loads PTX or a cubin: compile CUDA C with compileCudaKernel from Library.GPU.CudaCompiler");
+			throw InvalidArgumentError("a CUDA pipeline needs PTX or a cubin");
 		}
 		// PTX is text and has to end in a zero.
 		MemoryRange<u8> image = MemoryRange.allocate<u8>(code.length + 1);

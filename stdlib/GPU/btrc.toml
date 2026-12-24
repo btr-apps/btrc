@@ -53,7 +53,7 @@ modules = ["D3d12Helpers.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Devi
 
 [[platform.modules]]
 os = ["linux", "windows"]
-modules = ["CudaMemory.btrc", "CudaBackend.btrc", "CudaCompiler.btrc"]
+modules = ["CudaMemory.btrc", "CudaBackend.btrc"]
 
 [[native.bindings]]
 module = "Library.GPU.RawApplePool"
@@ -847,22 +847,3 @@ cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable
 cuStreamCreate = { parameters = { phStream = "out" } }
 cuEventCreate = { parameters = { phEvent = "out" } }
 cuEventQuery = { status = "none" }
-
-[[native.bindings]]
-module = "Library.GPU.RawNvrtc"
-os = ["linux", "windows"]
-conventions = "cuda_gpu"
-conventions-file = "cuda_gpu.btrd"
-sdk-header = ["nvrtc.h"]
-symbols = ["nvrtcCreateProgram", "nvrtcCompileProgram", "nvrtcGetProgramLogSize", "nvrtcGetProgramLog", "nvrtcGetPTXSize", "nvrtcGetPTX", "nvrtcDestroyProgram"]
-handle-arrays = [
-	{ name = "NvrtcProgramArray", handle = "NvrtcProgram", c-type = "nvrtcProgram" },
-]
-
-[native.bindings.overrides]
-nvrtcCreateProgram = { parameters = { prog = "out", headers = "nullable", includeNames = "nullable" } }
-nvrtcCompileProgram = { status = "none", parameters = { options = "nullable" } }
-nvrtcGetProgramLogSize = { parameters = { logSizeRet = "out" } }
-nvrtcGetProgramLog = { parameters = { log = "raw_buffer" } }
-nvrtcGetPTXSize = { parameters = { ptxSizeRet = "out" } }
-nvrtcGetPTX = { parameters = { ptx = "raw_buffer" } }

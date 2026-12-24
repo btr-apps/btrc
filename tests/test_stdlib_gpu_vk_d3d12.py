@@ -1,7 +1,8 @@
-"""Cross-compilation and strict C11 `-pedantic-errors` verification for Vulkan 1.3, D3D12 + DXGI 1.6, and CUDA + NVRTC."""
+"""Cross-compilation and strict C11 `-pedantic-errors` verification for Vulkan 1.3, D3D12 + DXGI 1.6, and CUDA."""
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import os
 import subprocess
@@ -113,7 +114,6 @@ void main() {
 WINDOWS_ALL_BACKENDS_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.CudaBackend;
-import Library.GPU.CudaCompiler;
 import Library.GPU.D3d12Backend;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -207,7 +207,7 @@ void main() {
 \t\tGpuComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
-\t\t\tShaderModule cuMod = compileCudaKernel("saxpy", "extern \\"C\\" __global__ void saxpy(float *a) { a[0] = 1.0f; }", 64, 1, 1);
+\t\t\tShaderModule cuMod = ShaderModule.fromCuda("fill", ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }", 64);
 \t\t\tcPipe = cu.createComputePipelineFromShader(cuMod, "saxpy.cu");
 \t\t\tGpuCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
@@ -281,7 +281,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, f"{cf.name}:\n{proc.stderr}")
 
     def test_windows_d3d12_vulkan_cuda_compile_to_coff_objects_against_real_mingw(self):
-        """D3D12 + DXGI 1.6, Vulkan 1.3, and CUDA + NVRTC compile cleanly for `target=windows` to real x86_64 COFF objects."""
+        """D3D12 + DXGI 1.6, Vulkan 1.3, and CUDA compile cleanly for `target=windows` to real x86_64 COFF objects."""
         zig = find_zig_bin()
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -696,6 +696,19 @@ LBB1_1:
 }
 """
 
+# The same kernels for a toolkit's compiler.
+LIVE_CUDA_C = """extern "C" __global__ void mix(const unsigned int *src, unsigned int *dst, unsigned int count) {
+\tunsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+\tif (i < count) { dst[i] = src[i] * 3 + i; }
+}
+extern "C" __global__ void spin(unsigned int *dst) {
+\tunsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+\tunsigned int x = i;
+\tfor (unsigned int k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; }
+\tdst[i] = x;
+}
+"""
+
 LIVE_CUDA_SRC = """import Library.GPU.CudaBackend;
 import Library.System.Env;
 import Library.System.File;
@@ -743,17 +756,49 @@ LIVE_RESULT = [
 ]
 
 
+def compile_cuda(source: str) -> str | None:
+    """The PTX that NVIDIA's CUDA Toolkit makes from CUDA C, or None without a toolkit. Apps can't rely on one."""
+    toolkit = Path(os.environ.get("CUDA_PATH") or "/usr/local/cuda")
+    library = next((p for sub in ("lib64", "lib") for p in sorted((toolkit / sub).glob("libnvrtc.so*"))), None)
+    if library is None:
+        return None
+    nvrtc = ctypes.CDLL(str(library))
+    program, size = ctypes.c_void_p(), ctypes.c_size_t()
+
+    def call(name: str, *args: object) -> None:
+        status = getattr(nvrtc, name)(*args)
+        if status != 0:
+            raise RuntimeError(f"{name} returned {status}")
+
+    call("nvrtcCreateProgram", ctypes.byref(program), source.encode(), b"live.cu", 0, None, None)
+    call("nvrtcCompileProgram", program, 0, None)
+    call("nvrtcGetPTXSize", program, ctypes.byref(size))
+    ptx = ctypes.create_string_buffer(size.value)
+    call("nvrtcGetPTX", program, ptx)
+    call("nvrtcDestroyProgram", ctypes.byref(program))
+    return ptx.value.decode()
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
     def test_cuda_gpu_agrees_with_the_software_device(self):
         """The compute scenes of the Vulkan test on CUDA, linked with NVIDIA's driver and no Vulkan."""
+        self.check_cuda(LIVE_PTX)
+
+    def test_ptx_of_the_cuda_toolkit_computes_the_same(self):
+        ptx = compile_cuda(LIVE_CUDA_C)
+        if ptx is None:
+            self.skipTest("found no CUDA Toolkit, and this test has never run with one")
+        self.check_cuda(ptx)
+
+    def check_cuda(self, kernels: str) -> None:
         driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)
         if driver is None:
             self.skipTest("found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             ptx = tmp / "live.ptx"
-            ptx.write_text(LIVE_PTX)
+            ptx.write_text(kernels)
             app = make_gpu_app(tmp, "LiveCuda", LIVE_CUDA_SRC)
             with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(driver)}):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
