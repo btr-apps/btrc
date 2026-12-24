@@ -491,6 +491,10 @@ class TileQueue {
 		TileRequests requests = TileRequests(count, slots.noPixels);
 		FlatIntMap keys = FlatIntMap();
 		keys.reserve(count + 1);
+		Vector<Handle<TileJob>> given = Vector<Handle<TileJob>>(count);
+		given.resize(count, Handle<TileJob>());
+		Vector<UploadPart> parts = Vector<UploadPart>(count);
+		parts.resize(count, UploadPart());
 		self.pool = requests;
 		self.slots = slots;
 		self.asked = keys;
@@ -499,11 +503,9 @@ class TileQueue {
 		self.group = group;
 		self.lane = lane;
 		self.generation = group.generation(lane);
-		self.given = Vector<Handle<TileJob>>(count);
-		self.given.resize(count, Handle<TileJob>());
+		self.given = given;
 		self.placedIn = MemoryRange.allocate<i64>(count);
-		self.parts = Vector<UploadPart>(count);
-		self.parts.resize(count, UploadPart());
+		self.parts = parts;
 		// A job whose lane has a new generation keeps its room until its turn comes, so there is some to spare.
 		self.jobs = JobQueue<TileJob>(group, count * 2, (TileJob job, RunningJob running) => {
 			job.requests.run(job.at);
