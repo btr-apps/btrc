@@ -28,7 +28,6 @@ import Library.Crypto.Errors;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X509Identity;
 import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
-import Library.System.Error;
 
 /// A peer that acts whenever the side under test has read everything there is.
 interface IScript {
@@ -58,7 +57,7 @@ class Turns implements ITransport {
 		if (self.pace.dribbles) {
 			self.pauses = !self.pauses;
 			if (self.pauses) {
-				throw SystemError(SystemErrorKind.TimedOut, 0, "Turns.read", "", "nothing yet");
+				throw PlatformError("Turns.read", kind = ErrorKind.TimedOut, detail = "nothing yet");
 			}
 			return self.wire.read(buffer.slice(0, Math.min(buffer.length, 3)));
 		}
@@ -595,7 +594,7 @@ string nameOf(TlsError error) {
 
 CLIENT = """import Library.Crypto.X509Identity;
 import Library.Net.{Tls, TlsConfig, TlsHandshake, TlsKeySchedule, TlsPeers, TlsRecord, TlsServer, TlsWireCodec, TlsWireTable, TlsWireTypes, Transport, TrustStore};
-import Library.System.{Error, File};
+import Library.System.File;
 
 void run(string name, string twist, TlsConfig config, X509Identity identity, string serverName = "localhost") {
 	MemoryTransport mine = MemoryTransport.create();
@@ -661,7 +660,7 @@ void readInParts(TlsConfig config, X509Identity identity) {
 					i64 n = stream.read(data);
 					Console.print(f"read in parts: {string.fromBytes(data.slice(0, n))} after {timeOuts} time-outs");
 					break;
-				} catch (SystemError e) {
+				} catch (PlatformError e) {
 					timeOuts += 1;
 				}
 			}

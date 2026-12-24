@@ -40,7 +40,7 @@ public struct DeviceFormat {
 }
 
 /// What to open: an output, an input, or both when the backend said that they run together.
-public class DeviceRequest {
+public struct DeviceRequest {
 	public AudioDevice? output;
 	public AudioDevice? input;
 	/// The rate for the output, or for the input alone. A backend whose system can't convert an input opens it at its own

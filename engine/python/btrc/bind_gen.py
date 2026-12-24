@@ -22,7 +22,7 @@ from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import finalize_report, validate_override
 from .conventions import ENTRY_KEYS, BindingError
-from .scheduler import Job
+from .scheduler import Again, Job
 from .store import digest, key
 
 LISTS = ("native.bindings", "native.libraries", "platform.modules")  # the tables of a btrc.toml
@@ -305,7 +305,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
-    loaded, read, absent = jobs.language(job), {}, {}
+    loaded, read, absent, conv = jobs.language(job), {}, {}, None
     surf = conventions.load_surface(loaded)
     try:
         conv, unit = read_unit(job, loaded, surf, (read, absent))
@@ -366,6 +366,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     if (entry.get("sdk-header") or entry.get("header")) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
         return {"diagnostics": [["btrc.toml", 0, 0, "E0147", why]], "deps": [], "absent": [], "link_flags": []}
+    run.settle()  # the job runs the compiler
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target_name
     files, convs, absent, res_diags, other = resolve_inputs(root, entry, run.language, target)
@@ -389,12 +390,16 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
                [rel for rel, _ in convs], digests, lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""), other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
-        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
+        reads = {path: run.stamps.get(path) for path in paths}
+        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey, reads=reads)))
         run.stamp([*res["files"], *res["absent"]])
         last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
-        if found in (last, [*res["files"].values(), *(None for _ in res["absent"])]):
+        if found == [*res["files"].values(), *(None for _ in res["absent"])]:
             break
-        bkey = key(bkey, found)
+        if found == last:
+            raise Again(next(path for path, each in zip([*res["files"], *res["absent"]], found)
+                             if each != res["files"].get(path)))
+        bkey, paths = key(bkey, found), sorted({*paths, *res["files"]})
     paths, absent = sorted({*paths, *res["files"]}), sorted({*absent, *res["absent"]})
     out_dir = Path(bind_dir(run, root))
     rep_path = str(out_dir / f"{mod_name}.report.json")
@@ -410,7 +415,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     inc_flags = (["-iquote", root] if quote_dirs else []) + [part for d in custom_inc for part in ("-isystem", d)]
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": paths, "absent": absent,
             "link_flags": res["link_flags"], "diagnostics": [],
-            "local_inc": [inc_flags, found] if entry.get("sdk-header") or quote_dirs else None}
+            "local_inc": [inc_flags, found, [*res["files"]]] if entry.get("sdk-header") or quote_dirs else None}
 
 
 def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None):

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
-from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live
+from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live, verify_spirv
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -317,6 +317,116 @@ const string[1] NAMES = ["a"];
       "Main.btrc:25:23: E0118: this value is stored in the program, and 'f16[2]' can't be",
       "Main.btrc:26:25: E0118: this value is stored in the program, and 'string[1]' can't be"])
 
+    def test_two_elements_in_one_expression_are_each_checked(self):
+        """The first one is found in a statement of its own, since the check of the second can throw."""
+        self.prints("""class Rows { u64[8] stream = [3; 8]; u64 pair(i64 at) { return self.stream[at] ^ self.stream[at + 1]; } }
+void main() { Console.print(Rows().pair(2)); try { Rows().pair(7); } catch (IndexError e) { Console.print(e.index); } }
+""", ["0", "8"])
+
+    def test_a_write_arrives_in_the_array_that_the_program_names(self):
+        """An index that is checked is found in a statement of its own. The array must not be, or a copy is written to."""
+        self.prints("""class Ring {
+	static i64[4] kept = [0; 4];
+	static i64 count = 0;
+	i64[4] own = [0; 4];
+}
+void main() {
+	Ring.kept[Ring.count] = 5;
+	Console.print(Ring.kept[0]);
+	Ring.count = 2;
+	Ring ring = Ring();
+	ring.own[Ring.count] = 8;
+	Console.print(ring.own[2]);
+}
+""", ["5", "8"])
+        self.prints("""import Library.Core.MemoryRange;
+struct Cell { public i64 n = 0; public i64[3] parts = [0; 3]; public @mut void add(i64 by) { self.n += by; } }
+struct Bank { public i64[4] taps = [0; 4]; public Cell[3] cells = [Cell(); 3]; public i64[2][3] rows = [[0; 3]; 2];
+	public @mut void set(i64 at, i64 value) { self.taps[at] = value; self.rows[at - 1][at] = value; self.cells[at].n = value; }
+}
+class Box { public Bank bank = Bank(); public i64[4] own = [0; 4]; public static i64[4] kept = [0; 4]; public static i64 at = 0; public Box() {} }
+class Holder { public Box box = Box(); public Vector<Bank> banks = [Bank(), Bank()]; public Holder() {}
+	public i64 next(i64 by) { Box.at += by; return Box.at; }
+	public i64 replace() { self.box = Box(); self.box.own[3] = 33; return 3; }
+}
+i64 two() { return 2; }
+void put(MemoryRange<i64> range, i64 value) { range[two()] = value; }
+void main() {
+	Holder h = Holder(); Box b = h.box; Box.at = 2;
+	Box.kept[Box.at] = 5; Box.kept[Box.at] += 2; Box.kept[Box.at] *= 10;
+	Console.print(f"static {Box.kept[2]} {Box.kept[two()]}");
+	b.own[Box.at] = 8; b.own[Box.at] += 1; h.box.own[Box.at - 1] = 4;
+	Console.print(f"object {b.own[1]} {b.own[2]}");
+	b.bank.taps[Box.at] = 3; h.box.bank.taps[Box.at] += 4; h.box.bank.set(two(), 6);
+	Console.print(f"struct {b.bank.taps[2]} {b.bank.rows[1][2]} {b.bank.cells[2].n}");
+	b.bank.rows[Box.at - 1][Box.at] = 11; b.bank.rows[Box.at - 1][Box.at - 2] += 12;
+	Console.print(f"rows {b.bank.rows[1][2]} {b.bank.rows[1][0]}");
+	b.bank.cells[Box.at].n = 21; b.bank.cells[two()].add(two()); b.bank.cells[two()].parts[Box.at] = 9;
+	Console.print(f"cells {b.bank.cells[2].n} {b.bank.cells[2].parts[2]}");
+	h.banks[1].taps[Box.at] = 31; h.banks[Box.at - 1].taps[Box.at] += 1; h.banks[1].cells[two()].add(5); h.banks[1].rows[1][two()] = 7;
+	Console.print(f"list {h.banks[1].taps[2]} {h.banks[1].cells[2].n} {h.banks[1].rows[1][2]}");
+	Bank local = Bank(); local.taps[Box.at] = 41; local.taps[Box.at] += 1; local.rows[two() - 1][Box.at] = 2; local.cells[Box.at].n += 3;
+	Console.print(f"local {local.taps[2]} {local.rows[1][2]} {local.cells[2].n}");
+	put(@memoryRange(b.own), 51); MemoryRange<i64> range = @memoryRange(b.own); range[Box.at - 2] = 52;
+	Console.print(f"range {b.own[2]} {b.own[0]}");
+	i64[4] shared = [0; 4]; Function<void()> change = () => { shared[Box.at] = 61; shared[Box.at + 1] += 1; }; change();
+	Console.print(f"closure {shared[2]} {shared[3]}");
+	Box.at = 0; b.own = [1, 2, 3, 4];
+	Console.print(f"order {b.own[h.next(1)] + b.own[h.next(1)] * 10} {Box.at}");
+	Box.at = 0; b.own[h.next(1)] = h.next(1);
+	Console.print(f"order {b.own[1]} {b.own[2]}");
+	Box.at = 0; i64 at = h.next(1); b.own[at] += h.next(1); b.bank.cells[h.next(-2)].add(h.next(2));
+	Console.print(f"order {b.own[1]} {b.bank.cells[0].n}");
+	i64 old = h.box.own[h.replace()]; h.box.own[h.replace()] = 9;
+	Console.print(f"replaced {old} {h.box.own[3]}");
+	try { b.own[Box.at + 7] = 1; } catch (IndexError e) { Console.print(f"caught {e.index}"); }
+}
+""", ["static 70 70", "object 4 9", "struct 6 6 6", "rows 11 12", "cells 23 9", "list 32 5 7", "local 42 2 3",
+      "range 51 52", "closure 61 1", "order 32 2", "order 2 3", "order 4 2", "replaced 4 33", "caught 9"])
+
+    def test_what_a_place_is_found_with_runs_in_the_order_that_it_is_written_in(self):
+        self.prints("""struct Cell { public i64 n = 0; public @mut void add(i64 by) { self.n += by; } }
+class Ring {
+	static i64[4] kept = [0; 4];
+	static i64 count = 0;
+	i64[4] own = [0; 4];
+	i64[2][3] grid = [[0; 3]; 2];
+	Cell[3] cells = [Cell(); 3];
+	Ring? next = null;
+	static i64 step() { Ring.count += 1; return Ring.count; }
+}
+class Box { Ring ring = Ring(); void swap() { self.ring = Ring(); } i64 other() { self.swap(); return 1; } }
+void main() {
+	Ring.kept[Ring.count] = 5;
+	Console.print(Ring.kept[0]);
+	Ring.count = 2;
+	Ring ring = Ring();
+	ring.own[Ring.count] = 8;
+	Console.print(ring.own[2]);
+	ring.own[Ring.count] += 2;
+	Ring.count = 0;
+	i64 at = Ring.step();
+	ring.own[at] += Ring.step();
+	Console.print(f"{ring.own[1]} {ring.own[2]} {Ring.count}");
+	Ring.count = 0;
+	ring.grid[Ring.step()][Ring.step() - 1] = Ring.step();
+	Console.print(f"{ring.grid[1][1]} {Ring.count}");
+	Ring.count = 0;
+	ring.cells[Ring.step()].add(Ring.step());
+	Console.print(f"{ring.cells[1].n} {ring.cells[0].n}");
+	Ring.count = 0;
+	Console.print(ring.own[Ring.step()] + ring.own[Ring.step()]);
+	i64[3] here = [1, 2, 3];
+	Ring.count = 0;
+	here[Ring.step()] = here[Ring.step()];
+	Console.print(f"{here[0]} {here[1]} {here[2]}");
+	Box box = Box();
+	Ring old = box.ring;
+	box.ring.own[box.other()] = 9;
+	Console.print(f"{old.own[1]} {box.ring.own[1]}");
+}
+""", ["5", "8", "2 10 2", "3 3", "2 0", "12", "1 3 3", "9 0"])
+
     def test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu(self):
         package = self.package(STRUCTS + """
 void main() {
@@ -355,8 +465,12 @@ void main() {
         [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
         if made["ir"]:  # a constant is stored once here too
             self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])
-        told = build(kernels, self.folder / "store", target="spirv").diagnostics
-        self.assertIn("Main.btrc:2:15: error E0143: target 'spirv' doesn't support type 'f32[4]'", told)
+        made = build(kernels, self.folder / "store", target="spirv")
+        self.assertEqual(made.diagnostics, [])
+        verify_spirv(Path(made.outputs[0]).read_bytes())
+        if (tool := find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")) and not in_sandbox():
+            done = subprocess.run([tool, "--target-env", "vulkan1.2", made.outputs[0]], capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_package_with_no_prelude_has_arrays_where_one_is_expected(self):
         package = make_package(self.folder, "Bare", {"Main.btrc": """void main() {

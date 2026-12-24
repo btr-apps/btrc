@@ -5,7 +5,6 @@
 
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Win32;
-import Library.System.Error;
 import Library.System.InputBuffer;
 import Library.System.ProcessRun;
 import Library.System.RawWinProc;

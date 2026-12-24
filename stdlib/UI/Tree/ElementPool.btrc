@@ -6,8 +6,10 @@
 //! Taking a slot and giving it back allocate nothing once the slots that a full window needs are mounted.
 
 import Library.Core.Collections.FlatIntMap;
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Pin bit: slot owns keyboard focus and cannot be evicted while scrolled off-screen.
 public const u32 ELEMENT_PIN_FOCUS = 1;
@@ -22,8 +24,8 @@ public const u32 ELEMENT_PIN_IME = 4;
 public class PoolSlot {
 	private u32 tplId;
 	private i64 idx;
-	private u64 root;
-	private Vector<u64> parts;
+	private Handle<View> root;
+	private Vector<Handle<View>> parts;
 	i64 place = -1;
 	i64 itemKey = -1;
 	bool active = false;
@@ -32,16 +34,16 @@ public class PoolSlot {
 	bool unbound = true;
 	u32 pins = 0;
 
-	PoolSlot(u32 templateId, i64 slotIndex, u64 rootHandle) {
+	PoolSlot(u32 templateId, i64 slotIndex, Handle<View> rootHandle) {
 		self.tplId = templateId;
 		self.idx = slotIndex;
 		self.root = rootHandle;
-		self.parts = Vector<u64>();
+		self.parts = Vector<Handle<View>>();
 	}
 
 	/// Creates the next part, a node under the root. Its tag is the root's with `name` at the end.
-	public u64 addPart(ControlHost host, ControlKind kind, string name) {
-		u64 part = host.createChild(self.root, kind, f"{host.tree.tagOf(self.root)}_{name}");
+	public Handle<View> addPart(ControlHost host, ControlKind kind, string name) {
+		Handle<View> part = host.createChild(self.root, kind, f"{host.tree.tagOf(self.root)}_{name}");
 		self.parts.push(part);
 		return part;
 	}
@@ -51,7 +53,7 @@ public class PoolSlot {
 		i64 v = self.idx;
 		return v >= 0 ? v : 0;
 	} }
-	@inline @realtime public u64 rootHandle { get => self.root; }
+	@inline @realtime public Handle<View> rootHandle { get => self.root; }
 	@inline @realtime public i64 boundItemKey { get => self.itemKey; }
 	@inline @realtime public bool inUse { get => self.active; }
 	@inline @realtime public u32 pinMask { get => self.pins; }
@@ -59,7 +61,7 @@ public class PoolSlot {
 	@inline @realtime @range(min = 0) public i64 partCount { get => self.parts.length; }
 
 	/// Returns the retained handle for template child part `index`.
-	public u64 partHandle(i64 index) {
+	public Handle<View> partHandle(i64 index) {
 		if (index < 0 || index >= self.parts.length) {
 			throw IndexError(index, self.parts.length);
 		}
@@ -67,7 +69,7 @@ public class PoolSlot {
 	}
 
 	/// Returns a snapshot copy of the handles of all parts.
-	public Vector<u64> allHandles() {
+	public Vector<Handle<View>> allHandles() {
 		return self.parts.clone();
 	}
 }
@@ -181,7 +183,7 @@ public class ElementPool {
 
 	/// Mounts one more hidden slot, which is then free. `mountParts` and the objects that are made here can run code that
 	/// uses this pool, so nothing in the pool changes before the slot is there.
-	private void addSpare(ControlHost host, u64 containerHandle, CellTemplate template) {
+	private void addSpare(ControlHost host, Handle<View> containerHandle, CellTemplate template) {
 		i64 index = self.nextSlotIdx;
 		self.nextSlotIdx += 1;
 		host.createChild(containerHandle, template.rootKind, f"{template.rootTag}_{index}", (root) => {
@@ -219,7 +221,7 @@ public class ElementPool {
 
 	/// Mounts hidden slots of `templateId` until there are `count`, so that taking that many and giving them back creates
 	/// no nodes and allocates nothing.
-	public void reserve(ControlHost host, u64 containerHandle, u32 templateId, i64 count) {
+	public void reserve(ControlHost host, Handle<View> containerHandle, u32 templateId, i64 count) {
 		CellTemplate template = self.templateOf(templateId);
 		i64 have = 0;
 		for slot in self.allSlots {
@@ -231,7 +233,7 @@ public class ElementPool {
 	}
 
 	/// Makes sure that `acquire` finds a slot for the item without mounting one: the item's own or a free one.
-	public void prepare(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
+	public void prepare(ControlHost host, Handle<View> containerHandle, u32 templateId, i64 itemKey) {
 		// Letting go of a slot and mounting one can run code that takes this item's slot, so look again after either.
 		while (true) {
 			PoolSlot? existing = self.slotForItem(itemKey);
@@ -252,7 +254,7 @@ public class ElementPool {
 
 	/// Acquires an existing, recycled, or freshly mounted `PoolSlot` for `(templateId, itemKey)`.
 	/// Recycled slots are unhided in place with zero OS `addSubview`/`removeFromSuperview` churn.
-	public PoolSlot acquire(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
+	public PoolSlot acquire(ControlHost host, Handle<View> containerHandle, u32 templateId, i64 itemKey) {
 		self.prepare(host, containerHandle, templateId, itemKey);
 		PoolSlot slot = self.slotForItem(itemKey) || self.take(self.freeListOf(templateId), itemKey);
 		self.show(host, slot, true);
@@ -350,12 +352,12 @@ public class ElementPool {
 		return true;
 	}
 
-	private void letGo(ControlHost host, u64 node, bool keepHandlers) {
+	private void letGo(ControlHost host, Handle<View> node, bool keepHandlers) {
 		if (!keepHandlers) {
 			host.clearNodeHandlers(node);
 		}
 		if (host.tree.isValid(node)) {
-			host.tree.clearSubscriptions(node);
+			host.tree.closeBindings(node);
 		}
 	}
 

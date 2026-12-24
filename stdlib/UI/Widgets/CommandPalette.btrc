@@ -1,6 +1,7 @@
 //! CommandPalette: searchable action launcher built from `Popover` + `Surface(Popover)`
 //! + `SearchField` + filtered `ListView` wired directly to `Library.Core.Commands.CommandDispatcher`.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.UI.ControlCatalog;
@@ -9,6 +10,7 @@ import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 import Library.UI.Widgets.ListView;
 
 /// Command entry displayed in `CommandPalette`'s filtered virtual `ListView`.
@@ -29,8 +31,8 @@ public struct PaletteCommandItem {
 
 /// Keyboard-first command palette querying `CommandDispatcher.toolsListValue()` directly.
 public class CommandPalette implements IUiWidget {
-	u64 rootH;
-	u64 searchH;
+	Handle<View> rootH;
+	Handle<View> searchH;
 	f64 palW;
 	f64 palH;
 	ListView<PaletteCommandItem> listView;
@@ -43,16 +45,16 @@ public class CommandPalette implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts a `CommandPalette` under `parentHandle` backed by `commands`.
-	public CommandPalette(ControlHost host, u64? parentHandle, string tagPrefix, CommandDispatcher commands, f64 widthPx = 460.0, f64 heightPx = 320.0) {
+	public CommandPalette(ControlHost host, Handle<View> parentHandle, string tagPrefix, CommandDispatcher commands, f64 widthPx = 460.0, f64 heightPx = 320.0) {
 		self.prefix = tagPrefix;
 		self.dispatcher = commands;
 		self.allCommands = Vector<PaletteCommandItem>();
 		self.matches = Vector<PaletteCommandItem>();
 
-		u64 pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
-		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
-		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
-		u64 search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "search"));
+		Handle<View> pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
+		Handle<View> surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
+		Handle<View> grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		Handle<View> search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "search"));
 
 		f64 w = Math.max(240.0, widthPx);
 		f64 h = Math.max(160.0, heightPx);
@@ -89,7 +91,7 @@ public class CommandPalette implements IUiWidget {
 		self.listView = lv;
 		host.tree.setGridPlacement(lv.rootHandle, 0, 1, 1, 1);
 
-		host.onTextChanged(search, (u64 _h, string txt) => {
+		host.onTextChanged(search, (Handle<View> _h, string txt) => {
 			ControlHost? liveHost = @weak(host);
 			if (liveHost != null) {
 				self.setQuery(liveHost, txt);
@@ -97,14 +99,14 @@ public class CommandPalette implements IUiWidget {
 		});
 
 		self.refreshCommands(host);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, pop);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 searchFieldHandle { get => self.searchH; }
+	@inline @realtime public Handle<View> searchFieldHandle { get => self.searchH; }
 	@inline @realtime public ListView<PaletteCommandItem> resultsList { get => self.listView; }
 	@inline @realtime public bool isOpen { get => self.openFlag; }
 	@inline @realtime @range(min = 0) public i64 matchCount { get => self.matches.length; }

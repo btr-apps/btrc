@@ -1,0 +1,82 @@
+//! AudioParameters: the settings of an audio processor, which any thread reads and sets while others play it.
+//! ```btrc
+//! import Library.Audio.DSP.AudioParameters;
+//! import Library.Core.Math.ParameterRange;
+//!
+//! void main() {
+//! 	AudioParameters filter = AudioParameters([AudioParameter("cutoff", "Hz", ParameterRange(20.0, 20000.0, 1000.0, Taper.Logarithmic))]);
+//! 	filter[0] = 50000.0;
+//! 	Console.print(filter[0]); // => 20000
+//! 	Console.print(filter.parameter(0).unit); // => Hz
+//! }
+//! ```
+
+import Library.Core.Atomic;
+import Library.Core.Math.ParameterRange;
+
+/// A setting of an audio processor: what a knob, a menu, an automation lane and a saved project need to know of it.
+public struct AudioParameter {
+	/// The name in saved projects and commands, such as `cutoff_hz`. It stays the same in every language and version.
+	public string name;
+	/// What the numbers count, such as `Hz`, `dB` or `ms`, or nothing.
+	public string unit;
+	public ParameterRange range;
+
+	public AudioParameter(string name, string unit, ParameterRange range) {
+		self.name = name;
+		self.unit = unit;
+		self.range = range;
+	}
+}
+
+/// The settings of a processor with their values. A setting is known by its place in the list.
+///
+/// Any thread may read and set the values. What plays them looks at `version` to see that one of them changed.
+public class AudioParameters {
+	Vector<AudioParameter> list;
+	Vector<Atomic<f32>> values;
+	Atomic<i64> changes;
+
+	public AudioParameters(Vector<AudioParameter> list) {
+		Vector<Atomic<f32>> values = Vector<Atomic<f32>>(list.length);
+		for parameter in list {
+			values.push(Atomic<f32>(f32(parameter.range.initial)));
+		}
+		self.list = list.clone();
+		self.values = values;
+		self.changes = Atomic<i64>(0);
+	}
+
+	/// How many settings there are.
+	@inline @dsp @range(min = 0) public i64 length { get => self.values.length; }
+
+	/// What setting `index` is, or `null` when there is none.
+	public AudioParameter? parameter(i64 index) {
+		return index >= 0 && index < self.list.length ? self.list[index] : null;
+	}
+
+	/// The value of setting `index`, or 0 when there is none.
+	@dsp public f32 operator [](i64 index) {
+		Vector<Atomic<f32>> all = self.values;
+		return index >= 0 && index < all.length ? all[index].get() : 0.0;
+	}
+
+	/// Sets setting `index` to `value`, moved into its range. A processor that is playing takes it up with its next block.
+	@dsp public void operator []=(i64 index, f32 value) {
+		Vector<AudioParameter> known = self.list;
+		Vector<Atomic<f32>> all = self.values;
+		if (index >= 0 && index < known.length && index < all.length) {
+			f32 inside = f32(known[index].range.clamp(f64(value)));
+			all[index].set(inside);
+			self.noteChange();
+		}
+	}
+
+	/// Differs from the last one that was read when a value has been set since. Read it before the values.
+	@inline @dsp public i64 version { get => self.changes.get(MemoryOrder.Acquire); }
+
+	/// Makes `version` differ, for a setting that isn't in the list.
+	@inline @dsp public void noteChange() {
+		self.changes.add(1, MemoryOrder.Release);
+	}
+}

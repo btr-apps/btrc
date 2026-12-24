@@ -686,12 +686,11 @@ void main() {
 
         ts_code = """
 import Library.Net.TrustStore;
-import Library.System.Error;
 void main() {
 	try {
 		TrustStore s = TrustStore.system();
 		Console.print(f"LOADED:{s.length}");
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		Console.print("FAIL_CLOSED");
 	}
 }

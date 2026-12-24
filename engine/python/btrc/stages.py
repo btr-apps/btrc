@@ -33,7 +33,8 @@ import os
 
 from . import (bind_lazy, captures, effect_graph, interface as decls, jobs, manifest, ownership, reader,
                releases)
-from .build import ENGINE
+from .annotations import Annotations, settle
+from .build import ENGINE, folder_of
 from .constant_rules import Constants
 from .fields import imported, mark
 from .lexer import NAMED, lex, location
@@ -46,13 +47,16 @@ from .store import key
 from .symbol_table import full, members, named, qualified, usable
 
 
-class Stages(Constants, Run):
+class Stages(Annotations, Constants, Run):
     failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
         self.stdlib = manifest.stdlib_packages()
+        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
+        # as the package names it -> which one that is.
+        self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, ".btrd", MANIFEST, "btrc.lock"), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
@@ -68,9 +72,9 @@ class Stages(Constants, Run):
                 uses = manifest.package(file.read(), "", self.stdlib)["uses"]
         except (OSError, reader.LanguageError):
             uses = []
-        for _, path, _ in uses:
-            path = os.path.join(root, path)
-            other = self.places[path] = os.path.realpath(path)
+        self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
+        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
+        for other in self.uses[root]:
             if other not in found:
                 found.append(other)
                 self.packages(other, found)
@@ -79,6 +83,7 @@ class Stages(Constants, Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
+                "annotations": self.annotations, "annotation": self.annotation,
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
@@ -102,7 +107,7 @@ class Stages(Constants, Run):
         return parsed
 
     def package_rule(self, root: str):
-        [files] = yield [("files", root)]
+        files, folders = yield [("files", root), ("uses", root)]
         declared, old = os.path.join(root, MANIFEST), [path for path in files if path.endswith(os.sep + OLD)]
         result = {"name": None, "prelude": False, "native": False, "uses": [], "modules": [], "files": files,
                   "diagnostics": []}
@@ -110,7 +115,7 @@ class Stages(Constants, Run):
             why = f"delete this file: {manifest.FORM}" if old else f"a package needs a {MANIFEST}"
             result["diagnostics"].append([self.display((old or [declared])[0]), 0, 0, "E0004", why])
             return result
-        [_, places] = yield [("file", declared), ("places",)]
+        yield [("file", declared)]
         try:
             found = manifest.package(self.read(declared), self.display(declared), self.stdlib)
         except reader.LanguageError as error:
@@ -134,7 +139,7 @@ class Stages(Constants, Run):
                 else:  # and a file that can't name one is no module
                     result["diagnostics"].append([self.display(path), 0, 0, "E0004", "a module is named with names "
                                                   f"of the language, and '{wrong}' isn't one"])
-        uses = [[other, places[os.path.join(root, path)], where] for other, path, where in found["uses"]]
+        uses = [[other, folder, where] for (other, _, where), folder in zip(found["uses"], folders)]
         result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
 
@@ -154,8 +159,9 @@ class Stages(Constants, Run):
         [parsed] = yield [("parse", path)]
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
-                return {"hash": each["hash"], "mentions": each["mentions"],
-                        "declares": each["declares"], "owner": each["owner"],
+                known = yield from self.meant(path, [each])
+                return {"hash": each["hash"], "mentions": each["mentions"], **({"annotations": known} if known else {}),
+                        "declares": settle(each["declares"], known), "owner": each["owner"],
                         **({"contracts": each["contracts"]} if "contracts" in each else {})}
         return None
 
@@ -167,10 +173,11 @@ class Stages(Constants, Run):
         functions. A second declaration of a name is an error reported elsewhere, and the name
         still refers to the first."""
         [parsed] = yield [("parse", path)]
-        functions, types, variables = {}, {}, {}
-        for each in (parsed or {}).get("declarations", []):
-            interface, owner = each["declares"], split(each["owner"] or "")[0]
-            if (name := interface["name"]) is None:
+        functions, types, variables, declared = {}, {}, {}, (parsed or {}).get("declarations", [])
+        known = yield from self.meant(path, declared)
+        for each in declared:
+            interface, owner = settle(each["declares"], known), split(each["owner"] or "")[0]
+            if (name := interface["name"]) is None or interface["kind"] == "Annotation":
                 continue
             arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
             existing = types[owner]["functions"].get(name, []) if owner in types else []
@@ -410,12 +417,13 @@ class Stages(Constants, Run):
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, **({"generated": True} if gen else {}),
+                   **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *([read] if read else ()), *extra_key))
+                               *([read] if read else ()), *extra_key, *filter(None, [job.get("annotations")])))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values

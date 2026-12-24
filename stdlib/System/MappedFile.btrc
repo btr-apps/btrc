@@ -33,7 +33,7 @@ public class MappedFile {
 		self.unmap();
 	}
 
-	/// Maps the file at `path`. A web page has no files, so there it throws `SystemErrorKind.Unsupported`.
+	/// Maps the file at `path`. A web page has no files, so there it throws `ErrorKind.Unsupported`.
 	public static MappedFile openReadOnly(string path) {
 		return platformMapFile(path);
 	}
