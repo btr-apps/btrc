@@ -380,14 +380,14 @@ GpuPresentMode chooseD3d12PresentMode(IDXGIFactory4 factory, GpuPresentMode want
 	if (wanted != GpuPresentMode.Immediate) {
 		return wanted;
 	}
-	MemoryRange<u8> allowed = MemoryRange.allocate<u8>(4);
+	MemoryRange<i32> allowed = MemoryRange.allocate<i32>(1);
 	try {
-		IDXGIFactory5_CheckFeatureSupport(IDXGIFactory4_QueryInterface(factory, iidIDXGIFactory5()), DXGI_FEATURE_PRESENT_ALLOW_TEARING, allowed, 4);
+		IDXGIFactory5_CheckFeatureSupport(IDXGIFactory4_QueryInterface(factory, iidIDXGIFactory5()), DXGI_FEATURE_PRESENT_ALLOW_TEARING, allowed.asBytes(), 4);
 	} catch (PlatformError older) {
 		// Windows versions without the query have no tearing either.
 		return GpuPresentMode.Mailbox;
 	}
-	return allowed.read<i32>(0) != 0 ? wanted : GpuPresentMode.Mailbox;
+	return allowed[0] != 0 ? wanted : GpuPresentMode.Mailbox;
 }
 
 DxgiChain createDxgiChain(D3d12Objects d3d, SwapchainDesc desc, GpuPresentMode mode, u64 window) {

@@ -789,7 +789,7 @@ IDXGIFactory4_CreateSwapChainForHwnd = { parameters = { arg1 = "handle:ID3D12Com
 IDXGISwapChain1_QueryInterface = { parameters = { arg2 = "out_handle:IDXGISwapChain3" } }
 IDXGISwapChain3_GetBuffer = { parameters = { arg3 = "out_handle:ID3D12Resource" } }
 IDXGISwapChain3_ResizeBuffers = { parameters = { arg4 = "as:u32" } }
-IDXGISwapChain3_GetFrameLatencyWaitableObject = { result = "owned" }
+IDXGISwapChain3_GetFrameLatencyWaitableObject = { result = "handle:WinHandle" }
 IDXGISwapChain3_CheckColorSpaceSupport = { parameters = { arg1 = "as:u32", arg2 = "out" } }
 IDXGISwapChain3_SetColorSpace1 = { parameters = { arg1 = "as:u32" } }
 
@@ -841,6 +841,7 @@ fields = [{ name = "Begin", type = "i64", c-type = "SIZE_T" }, { name = "End", t
 name = "D3d12ResourceBarrier"
 c-type = "D3D12_RESOURCE_BARRIER"
 array = true
+array-handle-pattern = "^const D3D12_RESOURCE_BARRIER \\*$"
 fields = [{ name = "Type", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_TYPE" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_FLAGS" }, { name = "Transition.pResource", btrc = "transResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "Transition.Subresource", btrc = "transSubresource", type = "u32", c-type = "UINT" }, { name = "Transition.StateBefore", btrc = "transBefore", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "Transition.StateAfter", btrc = "transAfter", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "UAV.pResource", btrc = "uavResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }]
 [[native.bindings.records]]
 name = "D3d12TexCopyLocation"
