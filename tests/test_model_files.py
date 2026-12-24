@@ -132,7 +132,6 @@ class SafetensorsRules(_ModelFileTestCase):
         expected["other.safetensors"] = "Safetensors: tensor 't' has type F8, which the format doesn't have"
         self.assertEqual(self.read(files), expected)
 
-    @unittest.expectedFailure  # All but the last two are read.
     def test_what_the_format_forbids_is_refused(self):
         def file(head: str) -> bytes:
             return struct.pack("<Q", len(head)) + head.encode() + bytes(4)
@@ -153,7 +152,6 @@ class SafetensorsRules(_ModelFileTestCase):
         expected["padded.safetensors"] = "read t 4"
         self.assertEqual(self.read(files), expected)
 
-    @unittest.expectedFailure  # The number of tensors has no limit, and 262,144 of them take 12 s of processor time.
     def test_a_header_of_very_many_tensors(self):
         """As many as the reader takes at all, and then one more, which can also be a key of the metadata."""
         many = 262144
@@ -183,7 +181,6 @@ class GgufRules(_ModelFileTestCase):
             expected[f"{kind}.gguf"] = f"GGUF: tensor 't' has type {kind}, which the format doesn't have"
         self.assertEqual(self.read(files), expected)
 
-    @unittest.expectedFailure  # Each of them is read.
     def test_what_the_format_forbids_is_refused(self):
         def key(name: bytes, kind: int, value: bytes) -> bytes:
             return struct.pack("<Q", len(name)) + name + struct.pack("<I", kind) + value
@@ -213,7 +210,6 @@ class GgufRules(_ModelFileTestCase):
         files = {f"{name}.gguf": content for name, (content, _) in cases.items()}
         self.assertEqual(self.read(files), {f"{name}.gguf": f"GGUF: {reason}" for name, (_, reason) in cases.items()})
 
-    @unittest.expectedFailure  # The file is refused.
     def test_the_last_tensor_needs_no_padding(self):
         content = gguf([], [("a", [3], GGML_F32, bytes(12)), ("b", [3], GGML_F32, bytes(12))])
         files = {"padded.gguf": content, "bare.gguf": content[:-20], "partly.gguf": content[:-1], "cut.gguf": content[:-21]}
@@ -222,7 +218,6 @@ class GgufRules(_ModelFileTestCase):
             "partly.gguf": "GGUF: the file ends inside the padding of tensor 'b'",
             "cut.gguf": "GGUF: tensor byte range exceeds file length"})
 
-    @unittest.expectedFailure  # They take 7 s of processor time.
     def test_a_header_of_very_many_tensors_and_keys(self):
         """As many as the reader takes at all."""
         many = 131072
@@ -231,7 +226,6 @@ class GgufRules(_ModelFileTestCase):
         self.write("many.gguf", header(keys, many, infos) + bytes(ALIGNMENT * many))
         self.assertEqual(self.time_header("many.gguf", []), [f"{many} tensors in time"])
 
-    @unittest.expectedFailure  # The fields are public, and `length` can be set to more than there is.
     def test_the_numbers_of_an_array_cannot_be_changed(self):
         source = """
 import Library.ML.Gguf;
