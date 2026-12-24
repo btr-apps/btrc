@@ -21,9 +21,9 @@ What runs no other code, so that everything stays as it is:
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
   type, such as Math.min, since such a package calls no library of the program's.
-- A function that calls nothing, has no effect and is given only numbers, if it is of no type, or of a structure of
-  numbers whose fields are all that it names, and it forbids allocation or can make no object: fields.py. A @mut one
-  changes the fields of those names, in every structure.
+- A function that calls nothing, has no effect and is given only numbers, if it has no object, or a structure of
+  numbers, and names nothing else of the program's than that one's fields, and it forbids allocation or can make no
+  object: fields.py. A @mut one changes the fields of those names, in every structure.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
 - A structure or a case of an enum that is made from its parts.
 

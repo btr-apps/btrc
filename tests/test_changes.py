@@ -251,7 +251,7 @@ class Calls(Changes):
         for code in ("run_kept(0);", "later();", "i32 n = quiet();", "i32 n = Late().n;", "Numbers b = BASE; bool same = b == b;",
                      "Numbers b = BASE; bool same = b.same(b);", "Numbers b = BASE; bool same = b.base();",
                      "Numbers b = BASE; i32 n = b.direct();", "Numbers b = BASE; i32 n = b.through();",
-                     "Numbers b = BASE; i32 n = b.getter;"):
+                     "Numbers b = BASE; i32 n = b.getter;", "bool same = Numbers.based(1);"):
             with self.subTest(code=code):
                 self.assertEqual(["caught"], self.whole("import Inside.Raw;\n" + HOLDER + """
 void later() { run_kept(0); }
@@ -263,6 +263,7 @@ struct Numbers {
     @dsp public bool operator ==(Numbers other) { return run_kept(0) == other.n; }
     @dsp public bool same(Numbers other) { return self == other; }
     @dsp public bool base() { return BASE == BASE; }
+    public static bool based(i64 a) { return BASE == BASE; }
     @dsp public i32 direct() { return self.n + run_kept(0); }
     @dsp public i32 getter { get => run_kept(0); }
     @dsp public i32 through() { return self.getter; }
@@ -279,11 +280,12 @@ void main() {
 
     def test_an_interface_an_operator_a_getter_and_an_iterator(self):
         before = """
-interface IChange { i32 change(); }
+interface IChange { i32 change(); i64 next(i64 a); }
 class Change implements IChange, IFormattable, IHashable {
     Holder holder;
     public Change(Holder holder) { self.holder = holder; }
     public i32 change() { return self.holder.shorten(); }
+    public i64 next(i64 a) { self.holder.shorten(); return a; }
     public i32 value { get => self.holder.shorten(); }
     public string toString() { self.holder.shorten(); return "x"; }
     public u64 hashCode() { self.holder.shorten(); return 1; }
@@ -297,7 +299,8 @@ class Steps implements IIterable<i32> {
 }
 i64 count(IIterable<i32> items) { return items.length; }
 """
-        for code in ("IChange c = Change(h); c.change();", "Change c = Change(h); i32 n = c.value;", "i32 n = h.now;",
+        for code in ("IChange c = Change(h); c.change();", "IChange c = Change(h); i64 n = c.next(1);",
+                     "Change c = Change(h); i32 n = c.value;", "i32 n = h.now;",
                      "Change c = Change(h); bool same = c == c;", "Change c = Change(h); string s = f\"{c}\";",
                      "Change c = Change(h); u64 n = c.hashCode();", "for each in Steps(h) { h.made += 1; }",
                      "Set<Change> s = Set<Change>(); s.add(Change(h));", "i64 n = count(Steps(h));"):
@@ -335,20 +338,20 @@ i64 count(IIterable<i32> items) { return items.length; }
     def test_a_function_of_numbers_that_calls_nothing(self):
         """It needs no restriction of its own. `read` is @noThrow, so it is an error if its index is checked."""
         self.prints(["4"], "Holder h = Holder();", "Console.print(read(h));", corpus="Gallery", before=HOLDER + """
-const i64 MOST = 9;
 i64 twice(i32 a) { return i64(a) * 2; }
-bool small(i64 a) { i64 b = 0; for (i64 i = 0; i < a; i += 1) { b += i; } return b < MOST; }
+bool small(i64 a) { i64 b = 0; for (i64 i = 0; i < a; i += 1) { b += i; } return b < 9; }
 struct Numbers {
     public i64 n = 0;
     public static i64 half(i64 a) { return a >> 1; }
     @mut public void add(i64 a) { self.n += a; }
     public i64 plus(i64 a) { return self.n + a; }
 }
+class Bits { public static i64 low(i64 a) { return a & 7; } }
 @noThrow i32 read(Holder h) {
     Numbers all = Numbers();
     if (h.list.length < 4) { return -1; }
     i64 n = twice(1);
-    if (small(n)) { n = Numbers.half(n); }
+    if (small(n)) { n = Numbers.half(Bits.low(n)); }
     all.add(n);
     n = all.plus(n);
     return h.list[3];
@@ -356,9 +359,9 @@ struct Numbers {
 """)
 
     def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
-        """Only the last two name a function that does."""
-        self.collected(*(f"i64 n = {each}(1);" for each in ("list", "text", "closure", "shared", "named", "calls")),
-                       within=True, before="""
+        """Only `named` and those after it name a function that does."""
+        names = "list", "text", "closure", "shared", "named", "calls", "inside", "Maker.value"
+        self.collected(*(f"i64 n = {each}(1);" for each in names), within=True, before="""
 i64 list(i64 a) { return [a, 1][0]; }
 i64 text(i64 a) { return f"{a}".length; }
 i64 closure(i64 a) { Function<i64()> f = () => a; return 1; }
@@ -366,6 +369,8 @@ i64 shared(i64 a) { i64 k = a; Function<void()> f = () => { k += 1; }; return k;
 void make() { Plain one = Plain(); }
 i64 named(i64 a) { var f = make; f(); return a; }
 i64 calls(i64 a) { make(); return a; }
+i64 inside(i64 a) { return Maker.value(a); }
+class Maker { public static i64 value(i64 a) { make(); return a; } }
 """)
 
     def test_a_method_that_changes_only_its_own_structure(self):

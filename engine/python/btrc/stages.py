@@ -211,7 +211,7 @@ class Stages(Run):
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
-        mark((parsed or {}).get("declarations", []), types, functions)
+        mark(self.language, (parsed or {}).get("declarations", []), types, functions)
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):
