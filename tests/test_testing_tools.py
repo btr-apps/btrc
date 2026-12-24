@@ -659,6 +659,131 @@ void main() {
 }
 """, UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
 
+    # The other virtualized views don't follow a Scroll yet, as ListView does.
+    @unittest.expectedFailure
+    def test_every_virtualized_view_follows_the_scroll(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
+import Library.UI.Widgets.GridView;
+import Library.UI.Widgets.ListView;
+import Library.UI.Widgets.LogView;
+import Library.UI.Widgets.StripView;
+import Library.UI.Widgets.TreeView;
+
+bool shows(UiSession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
+void follow(string name, UiSession session, string tag, bool sideways, string first, string far) {
+	session.sync();
+	u64 view = session.tree.findByTag(tag) || 0;
+	string seen = f"{shows(session, first)} {shows(session, far)}";
+	f64 x = sideways ? 100000.0 : 0.0;
+	f64 y = sideways ? 0.0 : 100000.0;
+	bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, x, y));
+	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
+	session.dispatchEvent(UiSyntheticEvent.Scroll(view, -x, -y));
+	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
+}
+
+void main() {
+	Vector<string> songs = Vector<string>();
+	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	for (i64 i = 0; i < 20000; i += 1) {
+		songs.push(f"Song {i}");
+		nodes.push(TreeNodeItem<i64>(i, -1, f"Song {i}", i));
+	}
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 640.0, 400.0);
+		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+		list.setItems(host, songs, 640.0, 400.0);
+		follow("list", session, "list.root", false, "Song 0", "Song 2502");
+		list.unmount(host);
+		GridView<i64> grid = GridView<i64>(host, root, "grid", 4, 150.0, 92.0, 8.0, 2, (i64 index) => f"Song {index}");
+		grid.setItemCount(host, 20000, 640.0, 400.0);
+		follow("grid", session, "grid.root", false, "Song 0", "Song 4004");
+		grid.unmount(host);
+		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
+		strip.setItems(host, songs, 640.0);
+		follow("strip", session, "strip.root", true, "Song 0", "Song 1002");
+		strip.unmount(host);
+		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
+		tree.setNodes(host, nodes, 640.0, 400.0);
+		follow("tree", session, "tree.root", false, "Song 0", "Song 2502");
+		tree.unmount(host);
+		LogView log = LogView(host, root, "log", 8192, 40.0);
+		log.setFollowTail(host, false);
+		for (i64 i = 0; i < 4000; i += 1) {
+			log.append(host, LogLevel.Info, songs[i]);
+		}
+		follow("log", session, "log.vp", false, "Song 0", "Song 2502");
+		log.unmount(host);
+		Console.print(session.viewRebuildCount);
+	} finally {
+		session.close();
+	}
+}
+""", UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
+
+    # A click on a Label calls only the Label's own handler yet.
+    @unittest.expectedFailure
+    def test_a_click_reaches_the_container_it_is_in(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+import Library.UI.Inspection;
+
+u64 inside(UiSession session, u64 parent, ControlKind kind, string tag) {
+	u64 made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, 60.0, 20.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 640.0, 400.0);
+		u64 card = inside(session, root, ControlKind.Surface, "card");
+		session.tree.setPreferredSize(card, 200.0, 200.0);
+		u64 group = inside(session, card, ControlKind.Grid, "group");
+		u64 title = inside(session, group, ControlKind.Label, "title");
+		u64 cover = inside(session, group, ControlKind.Image, "cover");
+		u64 play = inside(session, group, ControlKind.Button, "play");
+		u64 alone = inside(session, root, ControlKind.Label, "alone");
+		host.onClick(card, (u64 clicked) => { Console.print(f"card {clicked == card}"); });
+		host.onDoubleClick(card, (u64 clicked) => { Console.print(f"card twice {clicked == card}"); });
+		session.sync();
+		for node in [title, cover, card] {
+			Console.print(session.dispatchEvent(UiSyntheticEvent.Click(node)));
+		}
+		session.dispatchEvent(UiSyntheticEvent.DoubleClick(title));
+		UiInspectNode? seen = session.inspectNode(title);
+		if (seen != null) {
+			Rect at = seen.frame;
+			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 2.0, at.y + 2.0, 1));
+			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 2.0, at.y + 2.0, 2));
+		}
+		Console.print("a button keeps its click, and so does a label with a handler");
+		session.dispatchEvent(UiSyntheticEvent.Click(play));
+		session.dispatchEvent(UiSyntheticEvent.Click(alone));
+		host.onClick(title, (u64 clicked) => { Console.print(f"title {clicked == title}"); });
+		session.dispatchEvent(UiSyntheticEvent.Click(title));
+		session.tree.setEnabled(card, false);
+		Console.print(session.dispatchEvent(UiSyntheticEvent.Click(cover)));
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["card true", "true", "card true", "true", "card true", "true", "card twice true", "card true",
+           "a button keeps its click, and so does a label with a handler", "title true", "false"])
+
 
 class Journeys(Programs):
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
