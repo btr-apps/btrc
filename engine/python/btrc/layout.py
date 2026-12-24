@@ -235,6 +235,11 @@ def root_value_local(types, expr) -> Local | None:
     return None
 
 
+def length(types, name: str) -> int:
+    """How many elements the values of a type with a length have."""
+    return int(types[name].arguments[types.generic[types[name].instance_of].layout[0]])
+
+
 def projected(types, core: Core) -> Core | None:
     """The value that this expression is a part of, as `pair` in `pair.left` and in `pair[0]`. None if it is
     a part of an object, or of nothing."""
@@ -476,9 +481,10 @@ def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
         emit = target.emit(core, types)
     except CheckError:
         return False
-    if emit.partial or emit.needs or emit.around or (_needs_init(target, ct) and "init" not in emit.named):
+    init = emit.named.get("init")
+    if emit.partial or ((emit.needs or emit.around or _needs_init(target, ct)) and init is None):
         return False
-    for _, line in emit.template.lines:
+    for _, line in (init or emit.template).lines:
         for i, part in enumerate(line):
             if hasattr(part, "name"):
                 nxt = line[i + 1] if i + 1 < len(line) else ""

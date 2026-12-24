@@ -828,6 +828,24 @@ irreducible staticConstant;
 
 @emit("({FixedArray<T,N>}){{ {{ {items:, } }} }}", init = "{{ {{ {items.init:, } }} }}")
 irreducible arrayLiteral;
+@when(T, referenceCounted)
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade.items[i__] = i__ == 0 ? value : {T.keep}(value);\n\t}}\n\treturn made;\n}}")
+irreducible arrayFill;
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade.items[i__] = value;\n\t}}\n\treturn made;\n}}")
+irreducible arrayFill;
+@when(T, referenceCounted)
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade.items[i__] = i__ == 0 ? value : {T.keep}(value);\n\t}}\n\treturn made;\n}}")
+irreducible namedArrayFill;
+@emit("btrc__fill__{FixedArray<T,N>}({value})",
+	init = "{{ {{ {value.init:, } }} }}",
+	helpers = "static inline {FixedArray<T,N>} btrc__fill__{FixedArray<T,N>}({T} value) {{\n\t{FixedArray<T,N>} made;\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\tmade.items[i__] = value;\n\t}}\n\treturn made;\n}}")
+irreducible namedArrayFill;
 @emit("{values}.items[{index}]")
 irreducible arrayElement;
 @emit("{values}.items[{index}]")

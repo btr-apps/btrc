@@ -88,6 +88,14 @@ Type<FixedArray<T, N>> namedArrayType<T, N : Number>(Type<T> element, Type<N> le
 @irreducible("[items, ...]") @retains
 FixedArray<T, N> arrayLiteral<T, N : Number>(@retains T items, @count(items) Number<N> length);
 
+/// A fixed array whose elements all have one value: `f32[8] taps = [0.0; 8];`. The value is evaluated once.
+@irreducible("[value; length]") @retains
+FixedArray<T, N> arrayFill<T, N : Number>(@retains T value, Number<N> length);
+
+/// The same with a constant as the length: `f32[TAPS] taps = [0.0; TAPS];`.
+@irreducible("[value; length]") @retains
+FixedArray<T, N> namedArrayFill<T, N : Number>(@retains T value, Type<N> length);
+
 /// An element of a fixed array, to read or to assign to: `taps[3]`. An index that isn't proven to be in
 /// range is checked, and one that never is in range is an error.
 @irreducible("values[index]", precedence = 15) @lvalue @proven(index, otherwise = checkedIndex)

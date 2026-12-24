@@ -348,6 +348,63 @@ void main() {}
             "Main.btrc:1:20: error E0133: 'Vector' is needed here, and no prelude of this package declares it",
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
+    def test_one_value_for_each_element(self):
+        self.prints("""class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	Counter counter;
+	public Node(Counter counter) { self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Filter { public f32[8] taps = [0.5; 8]; public i32[2][3] grid = [[7; 3]; 2]; }
+const i32 SIZE = 4;
+
+void nodes(Counter counter) {
+	Node[3] all = [Node(counter); 3];
+	Console.print(f"{counter.live}");
+	all[1] = Node(counter);
+	Console.print(f"{counter.live}");
+}
+
+void main() {
+	f32[8] taps = [0.0; 8];
+	taps[3] = 0.5;
+	i32[SIZE] sizes = [SIZE; SIZE];
+	Filter f = Filter();
+	Console.print(f"{taps[2]} {taps[3]} {taps.length} {f.taps[7]} {f.grid[1][2]} {sizes[3]}");
+	string[2] names = ["a" + "b"; 2];
+	names[0] = "c";
+	Console.print(f"{names[0]} {names[1]}");
+	var counter = Counter();
+	nodes(counter);
+	Console.print(f"{counter.live}");
+}
+""", ["0 0.5 8 0.5 7 4", "c ab", "1", "2", "0"])
+        self.reports("""void other() { i32[4] made = [0; 5]; }
+void text() { i32[4] made = ["s"; 4]; }
+void main() {}
+""", ["Main.btrc:1:30: E0103: expected i32[4], found T[5]", "Main.btrc:2:29: E0103: expected i32[4], found string[4]"])
+
+    def test_a_constant_with_one_value_for_each_element(self):
+        self.prints("""const i32 COUNT = 3;
+struct P { public i32 x; public f32[2] y; }
+const i32[8] ZERO = [0; 8];
+const f32[COUNT] HALF = [0.5; COUNT];
+const P[2] POINTS = [P(4, [0.25; 2]); 2];
+const u8[2][3] ROWS = [[7; 3]; 2];
+class Pool { public static const i32[4] FOURS = [4; 4]; public static i32[2] counts = [COUNT; 2]; }
+void main() {
+	Pool.counts[1] += 1;
+	i32[2] local = [6; 2];
+	Console.print(f"{ZERO[7]} {ZERO.length} {HALF[2]} {POINTS[1].x} {POINTS[1].y[1]} {ROWS[1][2]} {Pool.FOURS[3]} {Pool.counts[0]} {Pool.counts[1]} {local[1]}");
+}
+""", ["0 8 0.5 4 0.25 7 4 3 4 6"])
+        self.reports("""i32 two() { return 2; }
+const i32[2] CALLED = [two(); 2];
+void main() {}
+""", ["Main.btrc:2:24: E0118: the value of a module's constant is made of numbers, operators and other constants"])
+
     def test_a_loop_over_numbers_with_no_type_is_refused(self):
         self.reports("""void main() { for each in [3, 4] { } }
 """, ["Main.btrc:1:27: E0104: can't infer which type this is"])

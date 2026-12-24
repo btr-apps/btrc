@@ -810,7 +810,8 @@ annotation escape;
 /// The target's code for a type or an irreducible feature. The text is a template: {parameter} is what the
 /// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
 /// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
-/// {parameter:separator} writes a repeating parameter with that text
+/// In the template of a fixed array, {parameter:separator} of a parameter that is one expression writes it
+/// once for each element. {parameter:separator} writes a repeating parameter with that text
 /// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
 /// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
 /// parentheses an expression needs where it is written, and keeps a parameter's lines at the

@@ -281,7 +281,8 @@ class Writer(Control):
         parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):
             if slot.named and isinstance(value, Core):
-                return self.named(value, slot.named), 0, ""
+                times = layout.length(self.types, core.type) if slot.separator else 1  # once for each element
+                return slot.separator.join([self.named(value, slot.named)] * times), 0, ""
             if not parameter.has("loop"):
                 return self.value(core, parameter, value, slot)
             self.loops.append((len(self.scopes), len(self.statements), True))
