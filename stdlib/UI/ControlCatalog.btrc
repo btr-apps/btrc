@@ -1,0 +1,690 @@
+//! ControlCatalog: the controls that a view tree is made of, the systems that draw them, and the bits that say which
+//! properties of a control changed.
+
+/// Target UI backend family.
+public enum UiBackendKind : u8 { AppKit = 0, UIKit = 1, WinUI3 = 2, Win32 = 3, Gtk4Adw = 4, Qt6 = 5, AndroidView = 6, WebDom = 7, GpuSdf = 8 }
+
+/// Total number of supported UI backends.
+public const i64 UI_BACKEND_COUNT = 9;
+
+/// Window or control title text.
+public const u64 PROP_BIT_TITLE = u64(1) << 0;
+/// Primary text or label contents.
+public const u64 PROP_BIT_TEXT = u64(1) << 1;
+/// Input placeholder hint text.
+public const u64 PROP_BIT_PLACEHOLDER = u64(1) << 2;
+/// Numeric control value (slider, knob, level).
+public const u64 PROP_BIT_VALUE = u64(1) << 3;
+/// Minimum numeric value bound.
+public const u64 PROP_BIT_MIN_VALUE = u64(1) << 4;
+/// Maximum numeric value bound.
+public const u64 PROP_BIT_MAX_VALUE = u64(1) << 5;
+/// Boolean toggle or switch state.
+public const u64 PROP_BIT_CHECKED = u64(1) << 6;
+/// Active item, tab, or segment index.
+public const u64 PROP_BIT_SELECTED_INDEX = u64(1) << 7;
+/// Normalized progress fraction in [0, 1].
+public const u64 PROP_BIT_PROGRESS = u64(1) << 8;
+/// Whether user interaction is enabled.
+public const u64 PROP_BIT_ENABLED = u64(1) << 9;
+/// Whether the node participates in layout and rendering.
+public const u64 PROP_BIT_VISIBLE = u64(1) << 10;
+/// Keyboard focus ring ownership.
+public const u64 PROP_BIT_FOCUSED = u64(1) << 11;
+/// Node opacity in [0, 1].
+public const u64 PROP_BIT_OPACITY = u64(1) << 12;
+/// Packed RGBA8 background color override.
+public const u64 PROP_BIT_BACKGROUND = u64(1) << 13;
+/// Packed RGBA8 foreground/text color override.
+public const u64 PROP_BIT_FOREGROUND = u64(1) << 14;
+/// Packed RGBA8 border stroke color.
+public const u64 PROP_BIT_BORDER_COLOR = u64(1) << 15;
+/// Border width in logical pixels.
+public const u64 PROP_BIT_BORDER_WIDTH = u64(1) << 16;
+/// Corner radius in logical pixels.
+public const u64 PROP_BIT_CORNER_RADIUS = u64(1) << 17;
+/// Text point size.
+public const u64 PROP_BIT_FONT_SIZE = u64(1) << 18;
+/// Role-based translucent surface material.
+public const u64 PROP_BIT_MATERIAL = u64(1) << 19;
+/// Canonical icon identifier.
+public const u64 PROP_BIT_ICON = u64(1) << 20;
+/// Grid tracks, placement, flex, padding, gap, or viewport camera.
+public const u64 PROP_BIT_LAYOUT = u64(1) << 21;
+/// Child topology or structural attach/detach change.
+public const u64 PROP_BIT_CHILDREN = u64(1) << 22;
+/// Accessibility description or label override.
+public const u64 PROP_BIT_ARIA_LABEL = u64(1) << 23;
+/// Explicit Z-layering order within a shared Grid cell.
+public const u64 PROP_BIT_Z_INDEX = u64(1) << 24;
+/// Attached RGBA8 pixel frame for Image or Canvas.
+public const u64 PROP_BIT_IMAGE = u64(1) << 25;
+/// Selectable string option list for Picker or SegmentedControl.
+public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
+
+/// Irreducible retained UI tree controls (containers and leaves).
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19 }
+
+/// Total number of irreducible tree controls.
+public const i64 CONTROL_KIND_COUNT = 20;
+
+/// Human-readable name of `backend`.
+@noThrow public string uiBackendLabel(UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return "AppKit";
+		case UiBackendKind.UIKit:
+			return "UIKit";
+		case UiBackendKind.WinUI3:
+			return "WinUI 3";
+		case UiBackendKind.Win32:
+			return "Win32";
+		case UiBackendKind.Gtk4Adw:
+			return "GTK 4 / libadwaita";
+		case UiBackendKind.Qt6:
+			return "Qt 6";
+		case UiBackendKind.AndroidView:
+			return "Android View";
+		case UiBackendKind.WebDom:
+			return "Web DOM";
+		case UiBackendKind.GpuSdf:
+			return "GPU SDF";
+	}
+}
+
+/// Canonical ARIA/accessibility role name for `kind`.
+@noThrow public string controlRole(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "window";
+		case ControlKind.Viewport:
+			return "scrollarea";
+		case ControlKind.Grid:
+			return "grid";
+		case ControlKind.Surface:
+			return "region";
+		case ControlKind.Toolbar:
+			return "toolbar";
+		case ControlKind.Popover:
+			return "dialog";
+		case ControlKind.Dialog:
+			return "alertdialog";
+		case ControlKind.Label:
+			return "text";
+		case ControlKind.Button:
+			return "button";
+		case ControlKind.TextField:
+			return "textbox";
+		case ControlKind.SearchField:
+			return "searchbox";
+		case ControlKind.Slider:
+			return "slider";
+		case ControlKind.Switch:
+			return "switch";
+		case ControlKind.Picker:
+			return "combobox";
+		case ControlKind.SegmentedControl:
+			return "radiogroup";
+		case ControlKind.ProgressIndicator:
+			return "progressbar";
+		case ControlKind.LevelIndicator:
+			return "meter";
+		case ControlKind.Image:
+			return "img";
+		case ControlKind.Canvas:
+			return "canvas";
+		case ControlKind.WebView:
+			return "document";
+	}
+}
+
+/// What a control does: whether the keyboard can reach it, whether it takes input, and whether it holds others.
+struct ControlTraits {
+	bool focusable;
+	bool interactive;
+	bool container;
+}
+
+@inline @realtime ControlTraits controlTraits(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return ControlTraits(false, false, true);
+		case ControlKind.Viewport:
+			return ControlTraits(true, true, true);
+		case ControlKind.Grid:
+			return ControlTraits(false, false, true);
+		case ControlKind.Surface:
+			return ControlTraits(false, false, true);
+		case ControlKind.Toolbar:
+			return ControlTraits(false, false, true);
+		case ControlKind.Popover:
+			return ControlTraits(false, false, true);
+		case ControlKind.Dialog:
+			return ControlTraits(false, false, true);
+		case ControlKind.Label:
+			return ControlTraits(false, false, false);
+		case ControlKind.Button:
+			return ControlTraits(true, true, false);
+		case ControlKind.TextField:
+			return ControlTraits(true, true, false);
+		case ControlKind.SearchField:
+			return ControlTraits(true, true, false);
+		case ControlKind.Slider:
+			return ControlTraits(true, true, false);
+		case ControlKind.Switch:
+			return ControlTraits(true, true, false);
+		case ControlKind.Picker:
+			return ControlTraits(true, true, false);
+		case ControlKind.SegmentedControl:
+			return ControlTraits(true, true, false);
+		case ControlKind.ProgressIndicator:
+			return ControlTraits(false, false, false);
+		case ControlKind.LevelIndicator:
+			return ControlTraits(false, false, false);
+		case ControlKind.Image:
+			return ControlTraits(false, false, false);
+		case ControlKind.Canvas:
+			return ControlTraits(true, true, false);
+		case ControlKind.WebView:
+			return ControlTraits(true, true, false);
+	}
+}
+
+/// Whether `kind` can receive keyboard focus in tab traversal.
+@inline @realtime public bool controlIsFocusable(ControlKind kind) {
+	return controlTraits(kind).focusable;
+}
+
+/// Whether `kind` accepts direct pointer or keyboard user input.
+@inline @realtime public bool controlIsInteractive(ControlKind kind) {
+	return controlTraits(kind).interactive;
+}
+
+/// Whether `kind` owns child nodes in the retained view tree.
+@inline @realtime public bool controlIsContainer(ControlKind kind) {
+	return controlTraits(kind).container;
+}
+
+/// Canonical string name of `kind` for diagnostics and inspector snapshots.
+@noThrow public string controlKindName(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "Window";
+		case ControlKind.Viewport:
+			return "Viewport";
+		case ControlKind.Grid:
+			return "Grid";
+		case ControlKind.Surface:
+			return "Surface";
+		case ControlKind.Toolbar:
+			return "Toolbar";
+		case ControlKind.Popover:
+			return "Popover";
+		case ControlKind.Dialog:
+			return "Dialog";
+		case ControlKind.Label:
+			return "Label";
+		case ControlKind.Button:
+			return "Button";
+		case ControlKind.TextField:
+			return "TextField";
+		case ControlKind.SearchField:
+			return "SearchField";
+		case ControlKind.Slider:
+			return "Slider";
+		case ControlKind.Switch:
+			return "Switch";
+		case ControlKind.Picker:
+			return "Picker";
+		case ControlKind.SegmentedControl:
+			return "SegmentedControl";
+		case ControlKind.ProgressIndicator:
+			return "ProgressIndicator";
+		case ControlKind.LevelIndicator:
+			return "LevelIndicator";
+		case ControlKind.Image:
+			return "Image";
+		case ControlKind.Canvas:
+			return "Canvas";
+		case ControlKind.WebView:
+			return "WebView";
+	}
+}
+
+/// The AppKit class of `kind`.
+@noThrow public string appkitControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "NSWindow";
+		case ControlKind.Viewport:
+			return "NSScrollView";
+		case ControlKind.Grid:
+			return "BtrcUiFlippedView";
+		case ControlKind.Surface:
+			return "NSVisualEffectView";
+		case ControlKind.Toolbar:
+			return "NSToolbar";
+		case ControlKind.Popover:
+			return "NSPopover";
+		case ControlKind.Dialog:
+			return "NSAlert";
+		case ControlKind.Label:
+			return "NSTextField";
+		case ControlKind.Button:
+			return "NSButton";
+		case ControlKind.TextField:
+			return "NSTextField";
+		case ControlKind.SearchField:
+			return "NSSearchField";
+		case ControlKind.Slider:
+			return "NSSlider";
+		case ControlKind.Switch:
+			return "NSSwitch";
+		case ControlKind.Picker:
+			return "NSPopUpButton";
+		case ControlKind.SegmentedControl:
+			return "NSSegmentedControl";
+		case ControlKind.ProgressIndicator:
+			return "NSProgressIndicator";
+		case ControlKind.LevelIndicator:
+			return "NSLevelIndicator";
+		case ControlKind.Image:
+			return "NSImageView";
+		case ControlKind.Canvas:
+			return "MTKView";
+		case ControlKind.WebView:
+			return "WKWebView";
+	}
+}
+
+/// The UIKit class of `kind`.
+@noThrow public string uikitControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "UIWindow";
+		case ControlKind.Viewport:
+			return "UIScrollView";
+		case ControlKind.Grid:
+			return "UIView";
+		case ControlKind.Surface:
+			return "UIVisualEffectView";
+		case ControlKind.Toolbar:
+			return "UIToolbar";
+		case ControlKind.Popover:
+			return "UIPopoverPresentationController";
+		case ControlKind.Dialog:
+			return "UIAlertController";
+		case ControlKind.Label:
+			return "UILabel";
+		case ControlKind.Button:
+			return "UIButton";
+		case ControlKind.TextField:
+			return "UITextField";
+		case ControlKind.SearchField:
+			return "UISearchBar";
+		case ControlKind.Slider:
+			return "UISlider";
+		case ControlKind.Switch:
+			return "UISwitch";
+		case ControlKind.Picker:
+			return "UIButton";
+		case ControlKind.SegmentedControl:
+			return "UISegmentedControl";
+		case ControlKind.ProgressIndicator:
+			return "UIProgressView";
+		case ControlKind.LevelIndicator:
+			return "UIProgressView";
+		case ControlKind.Image:
+			return "UIImageView";
+		case ControlKind.Canvas:
+			return "MTKView";
+		case ControlKind.WebView:
+			return "WKWebView";
+	}
+}
+
+/// The WinUI 3 class of `kind`.
+@noThrow public string winui3ControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "Microsoft.UI.Xaml.Window";
+		case ControlKind.Viewport:
+			return "Microsoft.UI.Xaml.Controls.ScrollViewer";
+		case ControlKind.Grid:
+			return "Microsoft.UI.Xaml.Controls.Grid";
+		case ControlKind.Surface:
+			return "Microsoft.UI.Xaml.Media.MicaBackdrop";
+		case ControlKind.Toolbar:
+			return "Microsoft.UI.Xaml.Controls.CommandBar";
+		case ControlKind.Popover:
+			return "Microsoft.UI.Xaml.Controls.Flyout";
+		case ControlKind.Dialog:
+			return "Microsoft.UI.Xaml.Controls.ContentDialog";
+		case ControlKind.Label:
+			return "Microsoft.UI.Xaml.Controls.TextBlock";
+		case ControlKind.Button:
+			return "Microsoft.UI.Xaml.Controls.Button";
+		case ControlKind.TextField:
+			return "Microsoft.UI.Xaml.Controls.TextBox";
+		case ControlKind.SearchField:
+			return "Microsoft.UI.Xaml.Controls.AutoSuggestBox";
+		case ControlKind.Slider:
+			return "Microsoft.UI.Xaml.Controls.Slider";
+		case ControlKind.Switch:
+			return "Microsoft.UI.Xaml.Controls.ToggleSwitch";
+		case ControlKind.Picker:
+			return "Microsoft.UI.Xaml.Controls.ComboBox";
+		case ControlKind.SegmentedControl:
+			return "Microsoft.UI.Xaml.Controls.RadioButtons";
+		case ControlKind.ProgressIndicator:
+			return "Microsoft.UI.Xaml.Controls.ProgressBar";
+		case ControlKind.LevelIndicator:
+			return "Microsoft.UI.Xaml.Controls.ProgressBar";
+		case ControlKind.Image:
+			return "Microsoft.UI.Xaml.Controls.Image";
+		case ControlKind.Canvas:
+			return "Microsoft.UI.Xaml.Controls.SwapChainPanel";
+		case ControlKind.WebView:
+			return "Microsoft.UI.Xaml.Controls.WebView2";
+	}
+}
+
+/// The Win32 class of `kind`.
+@noThrow public string win32ControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "HWND_OVERLAPPED";
+		case ControlKind.Viewport:
+			return "SCROLLBAR";
+		case ControlKind.Grid:
+			return "STATIC";
+		case ControlKind.Surface:
+			return "DWM_BACKDROP";
+		case ControlKind.Toolbar:
+			return "ToolbarWindow32";
+		case ControlKind.Popover:
+			return "HWND_POPUP";
+		case ControlKind.Dialog:
+			return "TaskDialogIndirect";
+		case ControlKind.Label:
+			return "STATIC";
+		case ControlKind.Button:
+			return "BUTTON";
+		case ControlKind.TextField:
+			return "EDIT";
+		case ControlKind.SearchField:
+			return "EDIT";
+		case ControlKind.Slider:
+			return "msctls_trackbar32";
+		case ControlKind.Switch:
+			return "BUTTON_CHECKBOX";
+		case ControlKind.Picker:
+			return "COMBOBOX";
+		case ControlKind.SegmentedControl:
+			return "BUTTON_RADIO";
+		case ControlKind.ProgressIndicator:
+			return "msctls_progress32";
+		case ControlKind.LevelIndicator:
+			return "msctls_progress32";
+		case ControlKind.Image:
+			return "STATIC_BITMAP";
+		case ControlKind.Canvas:
+			return "HWND_DXGI";
+		case ControlKind.WebView:
+			return "ICoreWebView2";
+	}
+}
+
+/// The GTK 4 / libadwaita class of `kind`.
+@noThrow public string gtk4ControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "AdwApplicationWindow";
+		case ControlKind.Viewport:
+			return "GtkScrolledWindow";
+		case ControlKind.Grid:
+			return "GtkFixed";
+		case ControlKind.Surface:
+			return "AdwBin";
+		case ControlKind.Toolbar:
+			return "AdwHeaderBar";
+		case ControlKind.Popover:
+			return "GtkPopover";
+		case ControlKind.Dialog:
+			return "AdwAlertDialog";
+		case ControlKind.Label:
+			return "GtkLabel";
+		case ControlKind.Button:
+			return "GtkButton";
+		case ControlKind.TextField:
+			return "GtkEntry";
+		case ControlKind.SearchField:
+			return "GtkSearchEntry";
+		case ControlKind.Slider:
+			return "GtkScale";
+		case ControlKind.Switch:
+			return "GtkSwitch";
+		case ControlKind.Picker:
+			return "GtkDropDown";
+		case ControlKind.SegmentedControl:
+			return "AdwToggleGroup";
+		case ControlKind.ProgressIndicator:
+			return "GtkProgressBar";
+		case ControlKind.LevelIndicator:
+			return "GtkLevelBar";
+		case ControlKind.Image:
+			return "GtkPicture";
+		case ControlKind.Canvas:
+			return "GtkGLArea";
+		case ControlKind.WebView:
+			return "WebKitWebView";
+	}
+}
+
+/// The Qt 6 class of `kind`.
+@noThrow public string qt6ControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "QMainWindow";
+		case ControlKind.Viewport:
+			return "QScrollArea";
+		case ControlKind.Grid:
+			return "QWidget";
+		case ControlKind.Surface:
+			return "QFrame";
+		case ControlKind.Toolbar:
+			return "QToolBar";
+		case ControlKind.Popover:
+			return "QMenu";
+		case ControlKind.Dialog:
+			return "QMessageBox";
+		case ControlKind.Label:
+			return "QLabel";
+		case ControlKind.Button:
+			return "QPushButton";
+		case ControlKind.TextField:
+			return "QLineEdit";
+		case ControlKind.SearchField:
+			return "QLineEdit";
+		case ControlKind.Slider:
+			return "QSlider";
+		case ControlKind.Switch:
+			return "QCheckBox";
+		case ControlKind.Picker:
+			return "QComboBox";
+		case ControlKind.SegmentedControl:
+			return "QButtonGroup";
+		case ControlKind.ProgressIndicator:
+			return "QProgressBar";
+		case ControlKind.LevelIndicator:
+			return "QProgressBar";
+		case ControlKind.Image:
+			return "QLabel";
+		case ControlKind.Canvas:
+			return "QVulkanWindow";
+		case ControlKind.WebView:
+			return "QWebEngineView";
+	}
+}
+
+/// The Android class of `kind`.
+@noThrow public string androidControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "android.app.Activity";
+		case ControlKind.Viewport:
+			return "android.widget.ScrollView";
+		case ControlKind.Grid:
+			return "android.widget.FrameLayout";
+		case ControlKind.Surface:
+			return "com.google.android.material.card.MaterialCardView";
+		case ControlKind.Toolbar:
+			return "com.google.android.material.appbar.MaterialToolbar";
+		case ControlKind.Popover:
+			return "android.widget.PopupWindow";
+		case ControlKind.Dialog:
+			return "com.google.android.material.dialog.MaterialAlertDialogBuilder";
+		case ControlKind.Label:
+			return "android.widget.TextView";
+		case ControlKind.Button:
+			return "com.google.android.material.button.MaterialButton";
+		case ControlKind.TextField:
+			return "com.google.android.material.textfield.TextInputEditText";
+		case ControlKind.SearchField:
+			return "com.google.android.material.search.SearchBar";
+		case ControlKind.Slider:
+			return "com.google.android.material.slider.Slider";
+		case ControlKind.Switch:
+			return "com.google.android.material.materialswitch.MaterialSwitch";
+		case ControlKind.Picker:
+			return "android.widget.Spinner";
+		case ControlKind.SegmentedControl:
+			return "com.google.android.material.button.MaterialButtonToggleGroup";
+		case ControlKind.ProgressIndicator:
+			return "com.google.android.material.progressindicator.LinearProgressIndicator";
+		case ControlKind.LevelIndicator:
+			return "com.google.android.material.progressindicator.LinearProgressIndicator";
+		case ControlKind.Image:
+			return "android.widget.ImageView";
+		case ControlKind.Canvas:
+			return "android.view.SurfaceView";
+		case ControlKind.WebView:
+			return "android.webkit.WebView";
+	}
+}
+
+/// The HTML class of `kind`.
+@noThrow public string webControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "div[role=application]";
+		case ControlKind.Viewport:
+			return "div.btrc-viewport";
+		case ControlKind.Grid:
+			return "div.btrc-grid";
+		case ControlKind.Surface:
+			return "section.btrc-surface";
+		case ControlKind.Toolbar:
+			return "header[role=toolbar]";
+		case ControlKind.Popover:
+			return "div[popover]";
+		case ControlKind.Dialog:
+			return "dialog";
+		case ControlKind.Label:
+			return "span";
+		case ControlKind.Button:
+			return "button";
+		case ControlKind.TextField:
+			return "input[type=text]";
+		case ControlKind.SearchField:
+			return "input[type=search]";
+		case ControlKind.Slider:
+			return "input[type=range]";
+		case ControlKind.Switch:
+			return "input[type=checkbox][role=switch]";
+		case ControlKind.Picker:
+			return "select";
+		case ControlKind.SegmentedControl:
+			return "fieldset[role=radiogroup]";
+		case ControlKind.ProgressIndicator:
+			return "progress";
+		case ControlKind.LevelIndicator:
+			return "meter";
+		case ControlKind.Image:
+			return "img";
+		case ControlKind.Canvas:
+			return "canvas";
+		case ControlKind.WebView:
+			return "iframe";
+	}
+}
+
+/// The GPU class of `kind`.
+@noThrow public string gpuControlClass(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return "SdfWindow";
+		case ControlKind.Viewport:
+			return "SdfViewport";
+		case ControlKind.Grid:
+			return "SdfGrid";
+		case ControlKind.Surface:
+			return "SdfSurface";
+		case ControlKind.Toolbar:
+			return "SdfToolbar";
+		case ControlKind.Popover:
+			return "SdfPopover";
+		case ControlKind.Dialog:
+			return "SdfDialog";
+		case ControlKind.Label:
+			return "SdfText";
+		case ControlKind.Button:
+			return "SdfButton";
+		case ControlKind.TextField:
+			return "SdfTextField";
+		case ControlKind.SearchField:
+			return "SdfSearchField";
+		case ControlKind.Slider:
+			return "SdfSlider";
+		case ControlKind.Switch:
+			return "SdfSwitch";
+		case ControlKind.Picker:
+			return "SdfPicker";
+		case ControlKind.SegmentedControl:
+			return "SdfSegmented";
+		case ControlKind.ProgressIndicator:
+			return "SdfProgress";
+		case ControlKind.LevelIndicator:
+			return "SdfMeter";
+		case ControlKind.Image:
+			return "SdfImage";
+		case ControlKind.Canvas:
+			return "SdfCanvas";
+		case ControlKind.WebView:
+			return "SdfWebSurface";
+	}
+}
+
+/// Native peer widget/class name for `kind` on `backend`.
+@noThrow public string backendPeerName(ControlKind kind, UiBackendKind backend) {
+	switch (backend) {
+		case UiBackendKind.AppKit:
+			return appkitControlClass(kind);
+		case UiBackendKind.UIKit:
+			return uikitControlClass(kind);
+		case UiBackendKind.WinUI3:
+			return winui3ControlClass(kind);
+		case UiBackendKind.Win32:
+			return win32ControlClass(kind);
+		case UiBackendKind.Gtk4Adw:
+			return gtk4ControlClass(kind);
+		case UiBackendKind.Qt6:
+			return qt6ControlClass(kind);
+		case UiBackendKind.AndroidView:
+			return androidControlClass(kind);
+		case UiBackendKind.WebDom:
+			return webControlClass(kind);
+		case UiBackendKind.GpuSdf:
+			return gpuControlClass(kind);
+	}
+}

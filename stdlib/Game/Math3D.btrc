@@ -1,6 +1,6 @@
 //! Math3D: SIMD `f32x4`/`f32x4x4` quaternions, hierarchical cached transforms, and exact 2D/3D
 //! collision primitives (`Aabb2D`, `Aabb3D`, `Circle`, `Sphere`, `Ray3D`).
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Math3D;
 //!
 //! void main() {

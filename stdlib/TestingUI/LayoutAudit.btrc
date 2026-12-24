@@ -212,8 +212,24 @@ public class LayoutAuditReport {
 	}
 }
 
-/// Static layout, typography-overflow, button name, and WCAG contrast auditor over `UiInspectNode` snapshots.
+/// Checks `UiInspectNode` snapshots for controls that are too small, outside the window, on top of each other or without a
+/// name, for text that is cut off, and for text that is hard to read (WCAG contrast). An app that shows nothing fails, and
+/// so does a text whose colors aren't known, because it can't be checked.
 public class LayoutAudit {
+	/// Whether a screen reader has a name for `node`. `labelled` tells whether there is visible text on it or inside it,
+	/// which names a button. The text of a field and the title of a picker are what it holds, and don't name it.
+	private static bool hasName(UiInspectNode node, bool labelled) {
+		if (!spokenNameOf(node.kind, node.ariaLabel, node.title).trim().isEmpty) {
+			return true;
+		}
+		if (node.kind == ControlKind.Button) {
+			return labelled;
+		}
+		bool isField = node.kind == ControlKind.TextField || node.kind == ControlKind.SearchField;
+		bool needsOne = isField || node.kind == ControlKind.Slider || node.kind == ControlKind.Switch || node.kind == ControlKind.Picker;
+		return !needsOne || isField && !node.placeholder.trim().isEmpty;
+	}
+
 	private static Vector<i64> ancestorChain(i64 idx, Vector<i64?> parentIdx, i64 maxDepth) {
 		Vector<i64> chain = Vector<i64>();
 		i64? cur = idx;
@@ -309,19 +325,20 @@ public class LayoutAudit {
 			parentIdx.push(resolved);
 		}
 
-		Vector<bool> inOverlay = Vector<bool>(n);
+		// The popover or dialog that each node is in, or is itself, and -1 for none.
+		Vector<i64> overlays = Vector<i64>(n);
 		Vector<bool> inChrome = Vector<bool>(n);
 		Vector<bool> inViewportClip = Vector<bool>(n);
 		for (i64 i = 0; i < n; i += 1) {
-			bool ov = false;
+			i64 overlay = -1;
 			bool chr = false;
 			bool vpClip = false;
 			i64? cur = i;
 			i64 steps = 0;
 			while (cur != null && steps <= n) {
 				UiInspectNode anc = nodes[cur];
-				if (isOverlayKind(anc.kind)) {
-					ov = true;
+				if (overlay < 0 && isOverlayKind(anc.kind)) {
+					overlay = cur;
 				}
 				if (isChromeNode(anc)) {
 					chr = true;
@@ -332,7 +349,7 @@ public class LayoutAudit {
 				cur = parentIdx[cur];
 				steps += 1;
 			}
-			inOverlay.push(ov);
+			overlays.push(overlay);
 			inChrome.push(chr);
 			inViewportClip.push(vpClip);
 		}
@@ -357,6 +374,7 @@ public class LayoutAudit {
 		f64 minContrast = themeMinContrast(themeMode);
 		Vector<LayoutViolation> violations = Vector<LayoutViolation>();
 		i64 interactiveCount = 0;
+		i64 shownCount = 0;
 		f64 chromeArea = 0.0;
 
 		for (i64 i = 0; i < n; i += 1) {
@@ -364,6 +382,7 @@ public class LayoutAudit {
 			if (!node.visible) {
 				continue;
 			}
+			shownCount += node.kind != ControlKind.Window ? 1 : 0;
 			Rect r = node.frame;
 			string label = !node.tag.isEmpty ? node.tag : controlKindName(node.kind);
 
@@ -380,7 +399,7 @@ public class LayoutAudit {
 			}
 
 			// 2. Out-of-viewport bounds clipping check (exempt overlays and descendants of clipping Viewports).
-			if (viewportW > 0.0 && viewportH > 0.0 && !inOverlay[i] && !inViewportClip[i] && !r.isEmpty) {
+			if (viewportW > 0.0 && viewportH > 0.0 && overlays[i] < 0 && !inViewportClip[i] && !r.isEmpty) {
 				if (r.x < -LAYOUT_CLIP_EPS || r.y < -LAYOUT_CLIP_EPS || r.right > viewportW + LAYOUT_CLIP_EPS || r.bottom > viewportH + LAYOUT_CLIP_EPS) {
 					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, 0, r));
 				}
@@ -394,33 +413,40 @@ public class LayoutAudit {
 			}
 
 			// 4. Typography text-overflow check using `TextMeasureCache`.
-			if (!r.isEmpty && (node.kind == ControlKind.Label || node.kind == ControlKind.Button)) {
-				string displayed = node.kind == ControlKind.Button ? (!node.title.isEmpty ? node.title : node.text) : (!node.text.isEmpty ? node.text : node.title);
+			// The text of a field scrolls.
+			bool keepsText = node.kind == ControlKind.Label || node.kind == ControlKind.Button || node.kind == ControlKind.Picker || node.kind == ControlKind.SegmentedControl;
+			if (!r.isEmpty && keepsText) {
+				string displayed = node.shownText;
 				if (!displayed.isEmpty) {
 					var (tw, th) = textCache.measure(displayed, node.fontSize);
-					if (tw > r.width + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
+					if (tw > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || th > r.height + LAYOUT_CLIP_EPS) {
 						violations.push(LayoutViolation(QaSeverity.Error, "text_overflow", f"node \"{label}\" text ({tw}x{th}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)", node.handle, node.tag, 0, r));
 					}
 				}
 			}
 
 			// 5. WCAG 2.1 contrast check against active `themeMode` minimum contrast threshold.
-			if (isTextBearingKind(node.kind) && node.fgRgba != 0 && node.bgRgba != 0) {
-				f64 ratio = contrastRatioRgba(colorOver(node.fgRgba, node.bgRgba), node.bgRgba);
-				if (ratio < minContrast) {
+			if (isTextBearingKind(node.kind)) {
+				u32? text = node.fgRgba;
+				u32? behind = node.bgRgba;
+				f64? ratio = text != null && behind != null && (behind & 0xFF) == 0xFF ? contrastRatioRgba(colorOver(text, behind), behind) : null;
+				if (ratio == null) {
+					violations.push(LayoutViolation(QaSeverity.Error, "contrast_not_measured", f"node \"{label}\" doesn't say which color its text has, or which opaque color is behind it", node.handle, node.tag, 0, r));
+				} else if (ratio < minContrast) {
 					violations.push(LayoutViolation(QaSeverity.Error, "low_contrast", f"node \"{label}\" contrast ratio {ratio} is below WCAG minimum {minContrast}", node.handle, node.tag, 0, r));
 				}
 			}
 
-			// 6. A button without a name says nothing to a reader, and nothing at all to a screen reader.
-			if (node.kind == ControlKind.Button && !named[i]) {
-				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"button \"{label}\" has no title, no text and no label inside it", node.handle, node.tag, 0, r));
+			// 6. A control without a name says nothing to a screen reader.
+			if (!LayoutAudit.hasName(node, named[i])) {
+				string missing = node.kind == ControlKind.Button ? "title, no text and no label inside it" : "accessibility label";
+				violations.push(LayoutViolation(QaSeverity.Error, "unnamed_control", f"{controlKindName(node.kind)} \"{label}\" has no {missing}", node.handle, node.tag, 0, r));
 			}
 
 			// 7. Top-level chrome area accumulation (avoid double-counting nested chrome).
 			i64? par = parentIdx[i];
 			bool parChrome = par != null && inChrome[par];
-			if (isChromeNode(node) && !parChrome && !inOverlay[i]) {
+			if (isChromeNode(node) && !parChrome && overlays[i] < 0) {
 				f64 area = r.width * r.height;
 				if (Math.isFinite(area) && area > 0.0) {
 					chromeArea += area;
@@ -428,16 +454,16 @@ public class LayoutAudit {
 			}
 		}
 
-		// 8. Overlapping sibling bounds and same-Z-layer non-overlay leaf controls.
+		// 8. Siblings and leaf controls on the same Z layer that overlap. A popover or dialog may cover what is outside it.
 		for (i64 i = 0; i < n; i += 1) {
 			UiInspectNode a = nodes[i];
-			if (!a.visible || inOverlay[i] || a.frame.isEmpty) {
+			if (!a.visible || a.frame.isEmpty) {
 				continue;
 			}
 			bool aLeaf = !controlIsContainer(a.kind);
 			for (i64 j = i + 1; j < n; j += 1) {
 				UiInspectNode b = nodes[j];
-				if (!b.visible || inOverlay[j] || b.frame.isEmpty) {
+				if (!b.visible || overlays[j] != overlays[i] || b.frame.isEmpty) {
 					continue;
 				}
 				i64? pi = parentIdx[i];
@@ -460,6 +486,10 @@ public class LayoutAudit {
 					violations.push(LayoutViolation(QaSeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {ox1 - ox0}x{oy1 - oy0}px", a.handle, a.tag, b.handle, a.frame));
 				}
 			}
+		}
+
+		if (shownCount == 0) {
+			violations.push(LayoutViolation(QaSeverity.Error, "nothing_to_audit", "the app shows nothing, so nothing was checked"));
 		}
 
 		// 9. Content-to-chrome ratio check.

@@ -1,0 +1,325 @@
+# How CoreAudio, AudioToolbox, AVFAudio and the clock are bound, for Library.Audio.Devices.Apple.
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleClock"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "coreaudio.btrd"
+sdk-header = ["mach/mach_time.h", "time.h"]
+symbols = ["mach_timebase_info", "clock_gettime_nsec_np", "CLOCK_MONOTONIC", "CLOCK_UPTIME_RAW"]
+
+[[native.bindings.records]]
+name = "MachTimebase"
+c-type = "struct mach_timebase_info"
+handle-pattern = "^mach_timebase_info_t$"
+handle-c-type = "mach_timebase_info_t"
+fields = [
+	{ name = "numer", btrc = "numerator", type = "u32", read-only = true },
+	{ name = "denom", btrc = "denominator", type = "u32", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleTime"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["time.h"]
+symbols = ["clock_gettime"]
+
+# POSIX lists it among the functions that a signal handler may call, so it neither locks nor allocates.
+[native.bindings.overrides.clock_gettime]
+status = "none"
+realtime = true
+parameters = { arg1 = "view:AppleTimespecView" }
+
+[[native.bindings.records]]
+name = "AppleTimespec"
+c-type = "struct timespec"
+view = true
+fields = [
+	{ name = "tv_sec", btrc = "seconds", type = "i64", read-only = true },
+	{ name = "tv_nsec", btrc = "nanoseconds", type = "i64", c-type = "long" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAudioUnit"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "coreaudio.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFData.h",
+	"CoreAudioTypes/CoreAudioBaseTypes.h",
+	"AudioToolbox/AudioComponent.h",
+	"AudioToolbox/AUComponent.h",
+	"AudioToolbox/AudioOutputUnit.h",
+	"AudioToolbox/AudioUnitProperties.h",
+]
+symbols = [
+	"CFDataCreate", "CFDataGetBytePtr", "CFDataGetLength",
+	"AudioComponentFindNext", "AudioComponentInstanceNew", "AudioComponentInstanceDispose",
+	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty", "AudioUnitGetProperty",
+	"AudioUnitRender", "AudioOutputUnitStart", "AudioOutputUnitStop",
+]
+
+[native.bindings.overrides.CFDataCreate]
+parameters = { arg0 = "nullable", arg1 = "view:AuRenderCallbackStructView" }
+
+[native.bindings.overrides.CFDataGetBytePtr]
+result = "view:ForeignReadView"
+length = "CFDataGetLength"
+
+[native.bindings.overrides.AudioComponentInstanceNew]
+parameters = { arg1 = "out" }
+
+[native.bindings.overrides.AudioUnitGetProperty]
+parameters = { arg4 = "inout_buffer:arg5" }
+
+# AUComponent.h declares it `CA_REALTIME_API`.
+[native.bindings.overrides.AudioUnitRender]
+status = "none"
+realtime = true
+parameters = { arg1 = "view:ForeignWriteView", arg2 = "view:AudioTimeStampRecView", arg5 = "view:AudioBufferListRecView" }
+
+[[native.bindings.records]]
+name = "AudioComponentDesc"
+c-type = "AudioComponentDescription"
+fields = [
+	{ name = "componentType", btrc = "componentType", type = "u32", c-type = "OSType" },
+	{ name = "componentSubType", btrc = "componentSubType", type = "u32", c-type = "OSType" },
+	{ name = "componentManufacturer", btrc = "componentManufacturer", type = "u32", c-type = "OSType" },
+	{ name = "componentFlags", btrc = "componentFlags", type = "u32", c-type = "UInt32" },
+	{ name = "componentFlagsMask", btrc = "componentFlagsMask", type = "u32", c-type = "UInt32" },
+]
+
+[[native.bindings.records]]
+name = "AudioTimeStampRec"
+c-type = "AudioTimeStamp"
+alloc = false
+view = true
+fields = [
+	{ name = "mSampleTime", btrc = "sampleTime", type = "f64", read-only = true },
+	{ name = "mHostTime", btrc = "hostTime", type = "u64", read-only = true },
+	{ name = "mFlags", btrc = "flags", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "AudioStreamBasicDesc"
+c-type = "AudioStreamBasicDescription"
+alloc = false
+fields = []
+
+[[native.bindings.records]]
+name = "AudioBufferRec"
+c-type = "AudioBuffer"
+alloc = false
+view = true
+fields = [
+	{ name = "mNumberChannels", btrc = "channels", type = "u32", read-only = true },
+	{ name = "mDataByteSize", btrc = "dataByteSize", type = "u32", c-type = "UInt32" },
+	{ name = "mData", btrc = "data", kind = "view", view = "ForeignWriteView", c-type = "void *", length = "mDataByteSize", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "AudioBufferListRec"
+c-type = "AudioBufferList"
+view = true
+fields = [
+	{ name = "mNumberBuffers", btrc = "numBuffers", type = "u32", c-type = "UInt32" },
+	{ name = "mBuffers", btrc = "buffers", kind = "view", view = "AudioBufferRecView", c-type = "AudioBuffer *", length = "mNumberBuffers", read-only = true },
+	{ name = "mBuffers[0].mNumberChannels", btrc = "buf0Channels", type = "u32", c-type = "UInt32" },
+	{ name = "mBuffers[0].mData", btrc = "buf0Data", kind = "bytes_ptr", c-type = "void *", len-field = "mBuffers[0].mDataByteSize", len-c-type = "UInt32" },
+]
+
+[[native.bindings.callbacks]]
+name = "AuRenderCallback"
+c-result = "OSStatus"
+result = "i32"
+closed-value = "0"
+realtime = true
+params = [
+	{ name = "inRefCon", c-type = "void *", role = "context" },
+	{ name = "ioActionFlags", c-type = "AudioUnitRenderActionFlags *", role = "view", view = "ForeignWriteView" },
+	{ name = "inTimeStamp", c-type = "const AudioTimeStamp *", role = "view", view = "AudioTimeStampRecView" },
+	{ name = "inBusNumber", c-type = "UInt32", type = "u32" },
+	{ name = "inNumberFrames", c-type = "UInt32", type = "u32" },
+	{ name = "ioData", c-type = "AudioBufferList *", role = "view", view = "AudioBufferListRecView" },
+]
+
+[[native.bindings.records]]
+name = "AuRenderCallbackStruct"
+c-type = "AURenderCallbackStruct"
+view = true
+fields = [
+	{ name = "inputProc", btrc = "setInputProc", kind = "callback", callback = "AuRenderCallback", ctx-field = "inputProcRefCon", fn-c-type = "AURenderCallback" },
+]
+
+# Whether the user lets this program record. Reading it asks nobody.
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleMicrophone"
+os = ["macos", "ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "coreaudio.btrd"
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "AVFAudio/AVAudioApplication.h"]
+symbols = [
+	"AVAudioApplication.sharedInstance",
+	"AVAudioApplication.recordPermission",
+	"AVAudioApplicationRecordPermissionUndetermined",
+	"AVAudioApplicationRecordPermissionDenied",
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawCoreAudioHal"
+os = ["macos"]
+conventions = "coreaudio"
+conventions-file = "coreaudio.btrd"
+sdk-header = [
+	"CoreAudioTypes/CoreAudioBaseTypes.h",
+	"CoreAudio/AudioHardware.h",
+	"CoreAudio/AudioHardwareBase.h",
+	"CoreAudio/AudioHardwareDeprecated.h",
+]
+symbols = [
+	"AudioObjectHasProperty",
+	"AudioObjectGetPropertyDataSize",
+	"AudioObjectGetPropertyData",
+	"AudioObjectSetPropertyData",
+]
+
+[[native.bindings.callbacks]]
+name = "HalOverloadCallback"
+c-result = "OSStatus"
+result = "i32"
+closed-value = "0"
+realtime = true
+params = [
+	{ name = "inObjectID", c-type = "AudioObjectID", type = "u32" },
+	{ name = "inNumberAddresses", c-type = "UInt32", type = "u32" },
+	{ name = "inAddresses", c-type = "const AudioObjectPropertyAddress *", role = "view", view = "ForeignReadView" },
+	{ name = "inClientData", c-type = "void *", role = "context" },
+]
+calls = [
+	{ name = "addOverloadListener", symbol = "AudioObjectAddPropertyListener", fn = "inListener", ctx = "inClientData" },
+	{ name = "removeOverloadListener", symbol = "AudioObjectRemovePropertyListener", fn = "inListener", ctx = "inClientData" },
+]
+
+[native.bindings.overrides.AudioObjectGetPropertyDataSize]
+parameters = { arg3 = "nullable_raw_buffer", arg4 = "out" }
+
+[native.bindings.overrides.AudioObjectGetPropertyData]
+parameters = { arg3 = "nullable_raw_buffer", arg5 = "inout_buffer:arg4" }
+
+[native.bindings.overrides.AudioObjectSetPropertyData]
+parameters = { arg3 = "nullable_raw_buffer", arg5 = "buffer:arg4" }
+
+[[native.bindings.records]]
+name = "AudioPropertyAddress"
+c-type = "AudioObjectPropertyAddress"
+fields = [
+	{ name = "mSelector", btrc = "selector", type = "u32", c-type = "AudioObjectPropertySelector" },
+	{ name = "mScope", btrc = "scope", type = "u32", c-type = "AudioObjectPropertyScope" },
+	{ name = "mElement", btrc = "element", type = "u32", c-type = "AudioObjectPropertyElement" },
+]
+
+[[native.bindings.records]]
+name = "AudioBufferRec"
+c-type = "AudioBuffer"
+alloc = false
+fields = []
+
+[[native.bindings.records]]
+name = "AudioBufferListRec"
+c-type = "AudioBufferList"
+alloc = false
+fields = []
+
+[[native.bindings.records]]
+name = "AudioChannelLayoutRec"
+c-type = "AudioChannelLayout"
+alloc = false
+fields = []
+
+[[native.bindings.records]]
+name = "AudioChannelDescriptionRec"
+c-type = "AudioChannelDescription"
+alloc = false
+fields = []
+
+# The same function for the properties that are a CFString.
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawCoreAudioText"
+os = ["macos"]
+conventions = "coreaudio_text"
+conventions-file = "coreaudio_text.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreAudio/AudioHardware.h",
+	"Foundation/NSString.h",
+]
+symbols = ["AudioObjectGetPropertyData", "NSString.UTF8String"]
+
+[native.bindings.overrides.AudioObjectGetPropertyData]
+parameters = { arg3 = "nullable_raw_buffer", arg4 = "inout", arg5 = "view:HalObjectView" }
+
+# Room for the CFString that the HAL hands over: the first field is a pointer, and nothing is written past it.
+[[native.bindings.records]]
+name = "HalObject"
+c-type = "AudioValueTranslation"
+view = true
+fields = [
+	{ name = "mInputData", btrc = "text", kind = "handle", handle = "HalString", c-type = "void *", take = true },
+	{ name = "mInputDataSize", btrc = "unused", type = "u32", c-type = "UInt32" },
+]
+
+[[native.bindings.records]]
+name = "HalTextAddress"
+c-type = "AudioObjectPropertyAddress"
+fields = [
+	{ name = "mSelector", btrc = "selector", type = "u32", c-type = "AudioObjectPropertySelector" },
+	{ name = "mScope", btrc = "scope", type = "u32", c-type = "AudioObjectPropertyScope" },
+	{ name = "mElement", btrc = "element", type = "u32", c-type = "AudioObjectPropertyElement" },
+]
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleMobileAudio"
+os = ["ios", "ipados"]
+conventions = "coreaudio"
+conventions-file = "coreaudio.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSString.h",
+	"AVFAudio/AVAudioSession.h",
+]
+symbols = [
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSString.UTF8String",
+	"AVAudioSession.currentRoute",
+	"AVAudioSession.maximumInputNumberOfChannels",
+	"AVAudioSession.maximumOutputNumberOfChannels",
+	"AVAudioSession.setActive:error:",
+	"AVAudioSession.category",
+	"AVAudioSession.categoryOptions",
+	"AVAudioSession.setCategory:mode:options:error:",
+	"AVAudioSession.setPreferredIOBufferDuration:error:",
+	"AVAudioSession.setPreferredInputNumberOfChannels:error:",
+	"AVAudioSession.setPreferredOutputNumberOfChannels:error:",
+	"AVAudioSession.setPreferredSampleRate:error:",
+	"AVAudioSessionCategoryOptionAllowBluetoothA2DP",
+	"AVAudioSessionCategoryOptionDefaultToSpeaker",
+	"AVAudioSession.availableCategories",
+	"AVAudioSession.availableModes",
+	"AVAudioSessionChannelDescription.channelLabel",
+	"AVAudioSessionChannelDescription.channelName",
+	"AVAudioSessionPortDescription.channels",
+	"AVAudioSessionPortDescription.portName",
+	"AVAudioSessionRouteDescription.inputs",
+	"AVAudioSessionRouteDescription.outputs",
+	"AVAudioSession.sharedInstance",
+	"AVAudioSession.sampleRate",
+	"AVAudioSession.IOBufferDuration",
+	"AVAudioSession.inputLatency",
+	"AVAudioSession.outputLatency",
+	"AVAudioSession.outputNumberOfChannels",
+	"AVAudioSession.inputNumberOfChannels",
+]

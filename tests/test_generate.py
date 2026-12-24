@@ -193,10 +193,10 @@ class TestGenerate(unittest.TestCase):
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
 
     def test_stdlib_auto_resolution_and_top_level_only_prelude(self):
-        # 1. Dependency on Interop.Web without @path resolves automatically from stdlib/
-        pkg = self._pkg("StdUse", extra_deps="dependency Interop.Web;\n")
+        # 1. Dependency on Library.Interop.Web without @path resolves automatically from stdlib/
+        pkg = self._pkg("StdUse", extra_deps="dependency Library.Interop.Web;\n")
         _write(pkg, "Main.btrc",
-               'import Interop.Web.WebPlatform;\nvoid main() {\n'
+               'import Library.Interop.Web.WebPlatform;\nvoid main() {\n'
                '\tConsole.print(isSecureOrigin("https://example.com"));\n}\n')
         res = build(pkg, self.store)
         self.assertEqual(res.diagnostics, [])
@@ -250,12 +250,9 @@ void main() {
 \tConsole.print(hashOf(true) != hashOf(false));
 \tConsole.print(hashOf(Color.Red) != hashOf(Color.Blue));
 \tConsole.print(hashOf(Plain.Item(5)) != hashOf(Plain.Item(6)));
-\tAddress<u64>? a = Memory.allocateZeroed<u64>(2);
-\tif (a != null) {
-\t\tAddress<u8> b = @reinterpretAddress<u8>(a);
-\t\tConsole.print(@addressInt(a) == @addressInt(b));
-\t\tMemory.free(a);
-\t}
+\tAddress<u8> a = @bytes("some");
+\tAddress<u64> b = @reinterpretAddress<u64>(a);
+\tConsole.print(@addressInt(a) == @addressInt(b));
 }
 """)
         res = build(nat, self.store)

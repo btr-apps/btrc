@@ -1,0 +1,76 @@
+//! Slot: a value as the engine has it: a number, or the place of an entry in one of the engine's tables.
+
+/// Whether each use of an entry checks that the value still means the same one, see `Slot.generation`.
+const bool SLOT_CHECKS_GENERATIONS = true;
+
+/// What a slot is. The kinds up to `Native` are the types that a script sees. `Cell` is a variable that a function captured,
+/// and `Undefined` a global that has a name and no value.
+enum SlotKind : i32 { Null = 0, Bool = 1, Int = 2, Float = 3, Text = 4, List = 5, Map = 6, Closure = 7, Native = 8, Cell = 9, Undefined = 10 }
+
+/// A value in 16 bytes. Null, bools and numbers are in `bits`. For the other kinds `bits` is the place of an entry in the
+/// table of that kind. A slot counts no references: the collector finds what is in use.
+struct Slot {
+	i64 bits;
+	SlotKind kind;
+
+	/// The generation of the entry that this means. An entry gets a new one when it is freed, so a slot that is still there
+	/// after that, which would be an error of the engine, is found instead of read as another value.
+	i32 generation;
+
+	@inline @noThrow Slot(SlotKind kind, i64 bits, i32 generation = 0) {
+		self.bits = bits;
+		self.kind = kind;
+		self.generation = generation;
+	}
+
+	@inline @noThrow static Slot ofNull() {
+		return Slot(SlotKind.Null, 0);
+	}
+
+	@inline @noThrow static Slot ofBool(bool value) {
+		return Slot(SlotKind.Bool, value ? 1 : 0);
+	}
+
+	@inline @noThrow static Slot ofInt(i64 value) {
+		return Slot(SlotKind.Int, value);
+	}
+
+	@inline @noThrow static Slot ofFloat(f64 value) {
+		return Slot(SlotKind.Float, i64(Math.f64ToBits(value)));
+	}
+
+	/// The number of a slot of the kind `Float`.
+	@inline @noThrow f64 float { get => Math.f64FromBits(u64(self.bits)); }
+
+	/// Whether it is null, a bool, an int or a float.
+	@inline @noThrow bool isSimple { get => i32(self.kind) <= i32(SlotKind.Float); }
+
+	@inline @noThrow bool isNumber { get => self.kind == SlotKind.Int || self.kind == SlotKind.Float; }
+
+	/// The number of an int or a float.
+	@inline @noThrow f64 number { get => self.kind == SlotKind.Int ? f64(self.bits) : self.float; }
+
+	/// The name of the type, as scripts and errors have it.
+	@noThrow string typeName { get {
+		switch (self.kind) {
+			case SlotKind.Bool:
+				return "bool";
+			case SlotKind.Int:
+				return "int";
+			case SlotKind.Float:
+				return "float";
+			case SlotKind.Text:
+				return "string";
+			case SlotKind.List:
+				return "list";
+			case SlotKind.Map:
+				return "map";
+			case SlotKind.Closure:
+				return "function";
+			case SlotKind.Native:
+				return "function";
+			default:
+				return "null";
+		}
+	} }
+}

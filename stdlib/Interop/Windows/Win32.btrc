@@ -1,20 +1,20 @@
 //! Safe Windows Win32, SRWLOCK, QPC, Power, and CNG RNG wrappers.
 
-import Interop.Windows.Raw;
-import Interop.Windows.WideString;
+import Library.Interop.Windows.Raw;
+import Library.Interop.Windows.WidePath;
 
 const u32 FILE_SHARE_READ = 1;
 const u8 AC_LINE_ONLINE = 1;
 
 /// Opens an existing file for reading via `CreateFileW`.
 public WinHandle openRead(string path) {
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	MemoryRange<u16> wide = widePath(path);
 	return CreateFileW(wide, u32(GENERIC_READ()), FILE_SHARE_READ, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
 /// Creates or truncates a file for reading and writing via `CreateFileW`.
 public WinHandle createFile(string path) {
-	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	MemoryRange<u16> wide = widePath(path);
 	return CreateFileW(wide, u32(GENERIC_READ() | GENERIC_WRITE()), 0, null, u32(CREATE_ALWAYS()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
@@ -30,17 +30,17 @@ public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
 
 /// Removes a file at `path`.
 public void removeFile(string path) {
-	DeleteFileW(utf8ToWideNullTerminated(path));
+	DeleteFileW(widePath(path));
 }
 
 /// Creates a directory at `path`.
 public void createDirectory(string path) {
-	CreateDirectoryW(utf8ToWideNullTerminated(path), null);
+	CreateDirectoryW(widePath(path), null);
 }
 
 /// Removes an empty directory at `path`.
 public void removeDirectory(string path) {
-	RemoveDirectoryW(utf8ToWideNullTerminated(path));
+	RemoveDirectoryW(widePath(path));
 }
 
 /// Returns the current Win32 process identifier.
@@ -48,18 +48,31 @@ public u32 processId() {
 	return GetCurrentProcessId();
 }
 
-/// Returns the current high-resolution performance counter ticks.
-public i64 performanceCounter() {
-	LargeInteger li = LargeInteger();
-	QueryPerformanceCounter(li);
-	return li.quadPart();
+/// Returns the current Win32 thread identifier.
+public u32 currentThreadId() {
+	return GetCurrentThreadId();
 }
 
-/// Returns the high-resolution performance counter frequency in ticks per second.
-public i64 performanceFrequency() {
-	LargeInteger li = LargeInteger();
-	QueryPerformanceFrequency(li);
-	return li.quadPart();
+/// Returns the logical processor count reported by `GetSystemInfo`.
+public u32 processorCount() {
+	return GetSystemInfo().processorCount;
+}
+
+/// Waits on a Win32 kernel handle up to `timeoutMs` milliseconds (`WaitForSingleObject`).
+public u32 waitSingleObject(WinHandle handle, u32 timeoutMs) {
+	return WaitForSingleObject(handle, timeoutMs);
+}
+
+/// Returns the current high-resolution performance counter ticks (zero heap allocation).
+@realtime public i64 performanceCounter() {
+	var (_, count) = QueryPerformanceCounter();
+	return count.quadPart;
+}
+
+/// Returns the high-resolution performance counter frequency in ticks per second (zero heap allocation).
+@realtime public i64 performanceFrequency() {
+	var (_, perSecond) = QueryPerformanceFrequency();
+	return perSecond.quadPart;
 }
 
 /// Suspends the calling thread for `millis` milliseconds.
@@ -138,22 +151,30 @@ public class WinCondVar {
 			throw e;
 		}
 	}
+
+	/// Releases `lock`, waits indefinitely until signaled, and re-acquires `lock` (`@send`).
+	@send public void waitInfinite(WinSrwLock lock) {
+		SleepConditionVariableSRW(self.inner, lock.inner, u32(INFINITE()), 0);
+	}
 }
 
-/// Snapshot of Windows AC/battery power status.
-public class PowerSnapshot {
+/// Snapshot of Windows AC/battery power status (2B plain value struct).
+public struct PowerSnapshot {
 	public bool onAcPower;
 	public u8 batteryPercent;
 
-	public PowerSnapshot(bool onAcPower, u8 batteryPercent) {
+	@inline @noThrow public PowerSnapshot(bool onAcPower, u8 batteryPercent) {
 		self.onAcPower = onAcPower;
 		self.batteryPercent = batteryPercent;
+	}
+
+	@inline @realtime public bool operator ==(PowerSnapshot other) {
+		return self.onAcPower == other.onAcPower && self.batteryPercent == other.batteryPercent;
 	}
 }
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.
 public PowerSnapshot powerStatus() {
-	SystemPowerStatus st = SystemPowerStatus();
-	GetSystemPowerStatus(st);
-	return PowerSnapshot(st.acLineStatus() == AC_LINE_ONLINE, st.batteryLifePercent());
+	SystemPowerStatus st = GetSystemPowerStatus();
+	return PowerSnapshot(st.acLineStatus == AC_LINE_ONLINE, st.batteryLifePercent);
 }

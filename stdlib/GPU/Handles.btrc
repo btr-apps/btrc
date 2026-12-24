@@ -3,17 +3,12 @@
 //! An ID says which device made the resource, which slot of that device's table has it, and how often the slot
 //! was used before. So the ID of a closed resource, or of another device's, is an error and never a wrong resource.
 
-import Library.Core.Runtime;
-import Library.System.Clock;
-
 const i32 ID_SLOT_BITS = 20;
 const i32 ID_USE_BITS = 22;
 const i32 ID_DEVICE_BITS = 21;
 const i64 ID_SLOT_MASK = 0xFFFFF;
 const i64 ID_USE_MASK = 0x3FFFFF;
 const i64 ID_DEVICE_MASK = 0x1FFFFF;
-// SplitMix64's step: it spreads times that lie close together over all bits.
-const u64 ID_SPREAD = 0x9E3779B97F4A7C15;
 
 /// The ID of a buffer. Without a value it stands for none.
 public struct GpuBufferId {
@@ -105,15 +100,18 @@ public struct GpuComputePipelineId {
 	@inline @realtime public bool isNone { get => self.bits == 0; }
 }
 
-/// A number for a new device, in the place where its IDs have it.
-///
-/// No counter for the whole process can be changed from every thread, so the number comes from the clock and from
-/// this thread's count of allocations: two devices get the same one once in two million times. Then an ID of the one
-/// can name a resource of the other.
-i64 newIdDevice() {
-	u64 mixed = u64(Clock.monotonicNanos() + Runtime.allocationCount()) * ID_SPREAD;
-	i64 number = i64(mixed >> 43) & ID_DEVICE_MASK;
-	return (number == 0 ? 1 : number) << (ID_SLOT_BITS + ID_USE_BITS);
+/// Numbers the devices of a program, beginning at 1.
+class IdDevices {
+	static i64 opened = 0;
+
+	/// The number of a new device, in the place where its IDs have it.
+	static i64 next() {
+		if (IdDevices.opened == ID_DEVICE_MASK) {
+			throw StateError(f"a program can open {ID_DEVICE_MASK} GPU devices");
+		}
+		IdDevices.opened += 1;
+		return IdDevices.opened << (ID_SLOT_BITS + ID_USE_BITS);
+	}
 }
 
 /// The native objects that a backend keeps for one kind of resource, each at the slot of its ID.

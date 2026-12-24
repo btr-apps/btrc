@@ -1,49 +1,8 @@
-//! Live POSIX process RSS and CPU time sampling via `getrusage(RUSAGE_SELF)` and `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)`.
+//! What this process has used, as every POSIX system tells it.
 
-import Interop.Posix.Raw;
-import Library.Core.Time.Duration;
-import Library.System.Clock;
-import Library.System.Error;
+import Library.Interop.Posix.Process;
 import Library.System.RawPosixMetrics;
 
-/// Samples live `(rssBytes, cpuNanos, wallNanos)` for the current POSIX process with overflow-safe scaling.
-///
-/// `rssScale` normalizes `ru_maxrss` across kernels (`1` on Apple Darwin where `ru_maxrss` is bytes,
-/// `1024` on Linux/Android where `ru_maxrss` is KiB).
-(i64, i64, i64) samplePosixProcessMetrics(i64 rssScale) {
-	if (rssScale <= 0) {
-		throw InvalidArgumentError("rssScale must be positive");
-	}
-	i64 wallNs = Clock.monotonicNanos();
-	Rusage usage = Rusage();
-	try {
-		getrusage(i32(RUSAGE_SELF()), usage);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
-	i64 rssBytes = Math.satMul(Math.max(0, usage.maxRss()), rssScale);
-
-	i64 cpuNs = 0;
-	Timespec ts = Timespec();
-	bool gotCpuClock = false;
-	try {
-		clock_gettime(i32(CLOCK_PROCESS_CPUTIME_ID()), ts);
-		i64 sec = ts.sec();
-		i64 nsec = ts.nsec();
-		if (sec >= 0 && nsec >= 0) {
-			cpuNs = Math.satAdd(Math.satMul(sec, NANOS_PER_SECOND), nsec);
-			gotCpuClock = true;
-		}
-	} catch (PlatformError ignored) {}
-
-	if (!gotCpuClock) {
-		i64 uSec = Math.max(0, usage.userSec());
-		i64 uUsec = Math.max(0, usage.userUsec());
-		i64 sSec = Math.max(0, usage.sysSec());
-		i64 sUsec = Math.max(0, usage.sysUsec());
-		i64 uNs = Math.satAdd(Math.satMul(uSec, NANOS_PER_SECOND), Math.satMul(uUsec, NANOS_PER_MICRO));
-		i64 sNs = Math.satAdd(Math.satMul(sSec, NANOS_PER_SECOND), Math.satMul(sUsec, NANOS_PER_MICRO));
-		cpuNs = Math.satAdd(uNs, sNs);
-	}
-	return (rssBytes, Math.max(0, cpuNs), Math.max(0, wallNs));
+i64 posixCpuNanos() {
+	return clockNanos(i32(CLOCK_PROCESS_CPUTIME_ID()));
 }

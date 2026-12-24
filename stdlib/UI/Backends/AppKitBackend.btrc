@@ -46,14 +46,6 @@ public (f64, f64?) queryMainDisplayMetrics() {
 	return (validScale, refreshHz);
 }
 
-class WeakAppKitBackendRef {
-	@weak AppKitBackend? target;
-
-	WeakAppKitBackendRef(AppKitBackend target) {
-		self.target = target;
-	}
-}
-
 /// Owned macOS `NSWindow` + `UiViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
 	private NSView? win;
@@ -408,6 +400,14 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return v != null ? objcClassNameOf(v) : null;
 	}
 
+	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
+	public string? nativeAccessibilityLabelOf(u64 handle) {
+		self.ensureOpen();
+		NSView? v = self.views[handle];
+		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
+		return spoken != null ? appKitText(spoken) : null;
+	}
+
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
 	public bool? nativeSwitchStateOf(u64 handle) {
 		self.ensureOpen();
@@ -632,13 +632,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			}
 			if (isInteractiveAppKitControl(kind)) {
 				u64 hCopy = handle;
-				WeakAppKitBackendRef weakSelf = WeakAppKitBackendRef(self);
 				UiActionTarget target = UiActionTarget((u64 _sender) => {
 					try {
-						AppKitBackend? b = weakSelf.target;
-						if (b != null) {
-							b.handleNativeAction(hCopy);
-						}
+						@weak(self)?.handleNativeAction(hCopy);
 					} catch (IError ignored) {}
 				});
 				NSView? targetObj = self.actionTargets.attach(handle, target);

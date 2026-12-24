@@ -7,6 +7,7 @@ All generated safe `.btrc` source is rendered exclusively from `@surface` templa
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from . import bind_handles as bhand
 from .bind_com import emit_com_calls
@@ -170,8 +171,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                                   "unify": t_b, "_synthetic": t_b})
     if not extra_handles and not has_valrec and not skip:
         return conv, skip
-    return Convention(conv.name, conv.reader, conv.parent, conv.syntax, tmaps,
-                      [*extra_handles, *conv.handles], conv.rules), skip
+    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *conv.handles]), skip
 
 
 def _enc_map(surf: Surface) -> dict[str, str]:

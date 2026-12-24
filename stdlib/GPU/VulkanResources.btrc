@@ -3,6 +3,7 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -10,6 +11,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
@@ -231,6 +233,32 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension d
 	return view;
 }
 
+/// What `physical` can do with images of `format`.
+GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
+	u32 vkFormat = u32(vulkanFormat(format));
+	VkFormatProperties told = VkFormatProperties();
+	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
+	u32 features = told.optimalTilingFeatures();
+	bool deep = isDepth(format);
+	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_SRC : 0;
+	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_DST : 0;
+	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_SAMPLED : 0;
+	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_STORAGE : 0;
+	u32 samples = 0;
+	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
+		usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
+		VkImageFormatProperties drawn = VkImageFormatProperties();
+		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, toVkImageType(GpuTextureDimension.D2), VK_IMAGE_TILING_OPTIMAL, attachment, 0, drawn) == VK_SUCCESS) {
+			samples = drawn.sampleCounts() & EVERY_SAMPLE_COUNT;
+		}
+	}
+	bool filters = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+	bool blends = (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+	// Vulkan averages the samples of every color attachment that doesn't have whole numbers.
+	return GpuFormatSupport(usages, samples, filters, blends, samples > 1);
+}
+
 /// Creates a device-local image for `desc` after asking the device whether it supports the format,
 /// usage, size and sample count.
 VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysicalDeviceMemoryProperties memProps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
@@ -299,17 +327,36 @@ class VkStageLayout {
 	VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
 	MemoryRange<i32> types;
-	MemoryRange<u8> readOnly;
+	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
+	MemoryRange<i64> sizes;
 	// The binding numbers in use, in order.
 	Vector<i64> bindings;
-	i64 index;
+	// Those of them with a dynamic offset, in the same order.
+	Vector<i64> movable;
+	// Both as one bit for each binding.
+	u64 reads = 0;
+	u64 dynamic = 0;
+	VkSetTable sets;
 
-	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<u8> readOnly, Vector<i64> bindings, i64 index) {
+	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<i64> sizes, Vector<i64> bindings) {
 		self.handle = handle;
 		self.types = types;
-		self.readOnly = readOnly;
+		self.sizes = sizes;
 		self.bindings = bindings;
-		self.index = index;
+		self.movable = Vector<i64>();
+		self.sets = VkSetTable(bindings.length);
+		for b in bindings {
+			self.reads |= u64(1) << u64(b);
+			if (sizes[b] > 0) {
+				self.dynamic |= u64(1) << u64(b);
+				self.movable.push(b);
+			}
+		}
+	}
+
+	/// Whether the offset of buffer `binding` goes with the call that binds a set, and isn't written into the set.
+	@inline bool isDynamic(i64 binding) {
+		return (self.dynamic & (u64(1) << u64(binding))) != 0;
 	}
 }
 

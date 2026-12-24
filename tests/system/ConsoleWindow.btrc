@@ -1,0 +1,11 @@
+//! The console window of this program, which only Windows has.
+
+import SystemChecks.RawConsole;
+
+bool hasConsoleWindow() {
+	return GetConsoleWindow() != null;
+}
+
+void leaveConsole() {
+	FreeConsole();
+}

@@ -1,0 +1,167 @@
+//! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
+
+import Library.Interop.Windows.WideString;
+import Library.System.Error;
+import Library.System.RawStdio;
+import Library.System.RawWinPseudo;
+
+const i32 WIN_STDIN_FD = 0;
+const i32 WIN_STDOUT_FD = 1;
+const i32 WIN_STDERR_FD = 2;
+const i64 WIN_STDIO_MAX_CHUNK = 65536;
+/// The most UTF-16 units in one console call. Older versions refuse more than 64 KB.
+const i64 WIN_CONSOLE_MAX_UNITS = 8192;
+const u16 CTRL_Z = 0x1A;
+const u64 WIN_INVALID_HANDLE_U64 = 0xFFFFFFFFFFFFFFFF;
+const u64 WIN_INVALID_HANDLE_U32 = 0xFFFFFFFF;
+
+WinPseudoHandle? winStdHandleForFd(i32 fd) {
+	WinPseudoHandle? raw = null;
+	if (fd == WIN_STDIN_FD) {
+		raw = GetStdHandle(u32(STD_INPUT_HANDLE()));
+	} else if (fd == WIN_STDOUT_FD) {
+		raw = GetStdHandle(u32(STD_OUTPUT_HANDLE()));
+	} else if (fd == WIN_STDERR_FD) {
+		raw = GetStdHandle(u32(STD_ERROR_HANDLE()));
+	}
+	if (raw == null) {
+		return null;
+	}
+	u64 addr = raw.rawAddress();
+	if (addr == 0 || addr == WIN_INVALID_HANDLE_U64 || addr == WIN_INVALID_HANDLE_U32) {
+		return null;
+	}
+	return raw;
+}
+
+/// The mode of the console behind `h`, or `null` when it's a file, a pipe or another device.
+u32? winConsoleMode(WinPseudoHandle h) {
+	if (GetFileType(h) != u32(FILE_TYPE_CHAR())) {
+		return null;
+	}
+	try {
+		return GetConsoleMode(h);
+	} catch (PlatformError ignored) {
+		return null;
+	}
+}
+
+/// Whether standard stream `fd` (`0/1/2`) is a console.
+bool platformTerminalIsTty(i32 fd) {
+	WinPseudoHandle? h = winStdHandleForFd(fd);
+	return h != null && winConsoleMode(h) != null;
+}
+
+/// Lets out what `Console` has printed, so that it comes before whatever happens next.
+void flushConsole() {
+	try {
+		fflush(null);
+	} catch (PlatformError ignored) {
+		// The streams that failed say so themselves when they are written to.
+	}
+}
+
+@inline bool isHighSurrogate(u16 unit) {
+	return (unit & 0xFC00) == 0xD800;
+}
+
+/// Writes to a console, which acts on the codes of `Terminal` only in a mode of its own. That mode is on for this text alone, so the
+/// console is as it was when the program ends, however it ends.
+void writeWinConsole(WinPseudoHandle h, u32 mode, string text) {
+	MemoryRange<u16> units = utf8ToWideNullTerminated(text.replace(string.fromByte(0), ""));
+	u32 styled = mode | u32(ENABLE_PROCESSED_OUTPUT() | ENABLE_VIRTUAL_TERMINAL_PROCESSING());
+	bool changed = false;
+	try {
+		if (styled != mode) {
+			SetConsoleMode(h, styled);
+			changed = true;
+		}
+	} catch (PlatformError ignored) {
+		// Before Windows 10 a console doesn't know the codes.
+	}
+	try {
+		i64 offset = 0;
+		while (offset < units.length - 1) {
+			i64 step = Math.min(units.length - 1 - offset, WIN_CONSOLE_MAX_UNITS);
+			if (step > 1 && isHighSurrogate(units[offset + step - 1])) {
+				step -= 1;
+			}
+			offset += i64(WriteConsoleW(h, units.slice(offset, step).asBytes(), u32(step), null));
+		}
+	} finally {
+		if (changed) {
+			try {
+				SetConsoleMode(h, mode);
+			} catch (PlatformError ignored) {}
+		}
+	}
+}
+
+void writeWinStdStream(i32 fd, string text, string op) {
+	WinPseudoHandle? h = winStdHandleForFd(fd);
+	if (h == null) {
+		throw SystemError(SystemErrorKind.Other, 0, op, "", "standard stream handle is unavailable");
+	}
+	flushConsole();
+	try {
+		u32? mode = winConsoleMode(h);
+		if (mode != null) {
+			writeWinConsole(h, mode, text);
+			return;
+		}
+		MemoryRange<u8> bytes = text.toBytes();
+		i64 offset = 0;
+		while (offset < bytes.length) {
+			u32 wrote = WriteFile(h, bytes.slice(offset, Math.min(bytes.length - offset, WIN_STDIO_MAX_CHUNK)), null);
+			if (wrote == 0) {
+				throw SystemError(SystemErrorKind.Other, 0, op, "", "short write to Windows stdio");
+			}
+			offset += i64(wrote);
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+void platformStdioWriteStdout(string text) {
+	writeWinStdStream(WIN_STDOUT_FD, text, "Stdio.writeStdout");
+}
+
+void platformStdioWriteStderr(string text) {
+	writeWinStdStream(WIN_STDERR_FD, text, "Stdio.writeStderr");
+}
+
+/// What was typed, up to `maxBytes` as UTF-8, or one character. Ctrl+Z at the start of a line is the end, as it is for a file.
+MemoryRange<u8> readWinConsole(WinPseudoHandle h, i64 maxBytes) {
+	// No unit takes more than three bytes. One place is kept for the second half of a pair.
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(Math.max(1, Math.min(maxBytes / 3, WIN_CONSOLE_MAX_UNITS)) + 1);
+	i64 got = i64(ReadConsoleW(h, units.asBytes(), u32(units.length - 1), null));
+	if (got > 0 && isHighSurrogate(units[got - 1])) {
+		got += i64(ReadConsoleW(h, units.slice(got, 1).asBytes(), 1, null));
+	}
+	if (got == 0 || units[0] == CTRL_Z) {
+		return MemoryRange.allocate<u8>(0);
+	}
+	return wideToUtf8(units.slice(0, got)).toBytes();
+}
+
+/// What is there to read, up to `maxBytes`. Empty at the end.
+MemoryRange<u8> platformStdioRead(i64 maxBytes) {
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(Math.min(maxBytes, WIN_STDIO_MAX_CHUNK));
+	WinPseudoHandle? h = winStdHandleForFd(WIN_STDIN_FD);
+	if (h == null) {
+		return buffer.slice(0, 0);
+	}
+	flushConsole();
+	try {
+		if (winConsoleMode(h) != null) {
+			return readWinConsole(h, maxBytes);
+		}
+		return buffer.slice(0, i64(ReadFile(h, buffer, null)));
+	} catch (PlatformError e) {
+		if (SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.BrokenPipe) {
+			return buffer.slice(0, 0);
+		}
+		throw SystemError.fromPlatformError(e);
+	}
+}

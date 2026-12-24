@@ -25,11 +25,48 @@ struct PushPayload {
 	}
 }
 
+/// The render passes of a command buffer. Each has attachments of its own, in lists that the next frame uses again.
+class PassDescList {
+	Vector<RenderPassDesc> descs;
+	i64 length = 0;
+
+	PassDescList() {
+		self.descs = Vector<RenderPassDesc>();
+	}
+
+	void clear() {
+		self.length = 0;
+	}
+
+	/// Copies `desc` to the end.
+	void push(RenderPassDesc desc) {
+		if (self.length == self.descs.length) {
+			self.descs.push(RenderPassDesc(desc.colors, desc.depthStencil));
+		} else {
+			RenderPassDesc kept = self.descs[self.length];
+			kept.colors.clear();
+			for color in desc.colors {
+				kept.colors.push(color);
+			}
+			kept.depthStencil = desc.depthStencil;
+			self.descs[self.length] = kept;
+		}
+		self.length += 1;
+	}
+
+	void copyFrom(PassDescList other) {
+		self.clear();
+		for (i64 i = 0; i < other.length; i += 1) {
+			self.push(other.descs[i]);
+		}
+	}
+}
+
 /// Recorded sequence of validated `GpuCommand` operations ready for queue submission.
 /// Reusable across frames via `GpuCommandEncoder.finishInto()` with zero steady-state allocations.
 public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	Vector<GpuCommand> ops;
-	Vector<RenderPassDesc> passDescs;
+	PassDescList passDescs;
 	MemoryRange<u8> pushSlab;
 	i64 pushUsed;
 	Vector<i64> pushOffs;
@@ -39,8 +76,10 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	i64 dispatches;
 	i64 copies;
 	i64 barriers;
+	i64 lastTicket = 0;
+	i64 timesSubmitted = 0;
 
-	GpuCommandBuffer(Vector<GpuCommand> ops, Vector<RenderPassDesc> passDescs, MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
+	GpuCommandBuffer(Vector<GpuCommand> ops, PassDescList passDescs, MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops = ops;
 		self.passDescs = passDescs;
 		self.pushSlab = pushSlab;
@@ -56,11 +95,22 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 
 	/// Allocates an empty reusable `GpuCommandBuffer` suitable as the target of `finishInto()`.
 	public static GpuCommandBuffer empty(string label = "") {
-		return GpuCommandBuffer(Vector<GpuCommand>(), Vector<RenderPassDesc>(), MemoryRange.allocate<u8>(INITIAL_PUSH_SLAB_BYTES), 0, Vector<i64>(), Vector<i64>(), label, 0, 0, 0, 0);
+		return GpuCommandBuffer(Vector<GpuCommand>(), PassDescList(), MemoryRange.allocate<u8>(INITIAL_PUSH_SLAB_BYTES), 0, Vector<i64>(), Vector<i64>(), label, 0, 0, 0, 0);
 	}
 
 	/// Diagnostic label assigned when this command buffer was created.
 	@inline @realtime public string label { get => self.nameLabel; }
+
+	/// The queue's ticket of the latest submission since this was recorded, or 0.
+	@inline @realtime public i64 submittedTicket { get => self.lastTicket; }
+
+	/// How often this has been submitted since it was recorded.
+	@inline @realtime public i64 submissionCount { get => self.timesSubmitted; }
+
+	@realtime void markSubmitted(i64 ticket) {
+		self.lastTicket = ticket;
+		self.timesSubmitted += 1;
+	}
 
 	/// Number of recorded commands in this command buffer.
 	@inline @realtime @range(min = 0) public i64 length { get => self.ops.length; }
@@ -106,7 +156,7 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		if (index < 0 || i64(index) >= self.passDescs.length) {
 			throw IndexError(i64(index), self.passDescs.length);
 		}
-		return self.passDescs[i64(index)];
+		return self.passDescs.descs[i64(index)];
 	}
 
 	PushPayload pushPayloadAt(i32 index) {
@@ -116,15 +166,12 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		return PushPayload(self.pushSlab, self.pushOffs[i64(index)], self.pushLens[i64(index)]);
 	}
 
-	void copyFrom(Vector<GpuCommand> srcOps, Vector<RenderPassDesc> srcDescs, MemoryRange<u8> srcSlab, i64 srcUsed, Vector<i64> srcOffs, Vector<i64> srcLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
+	void copyFrom(Vector<GpuCommand> srcOps, PassDescList srcDescs, MemoryRange<u8> srcSlab, i64 srcUsed, Vector<i64> srcOffs, Vector<i64> srcLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops.clear();
 		for cmd in srcOps {
 			self.ops.push(cmd);
 		}
-		self.passDescs.clear();
-		for d in srcDescs {
-			self.passDescs.push(d);
-		}
+		self.passDescs.copyFrom(srcDescs);
 		if (srcUsed > self.pushSlab.length) {
 			i64 nextCap = Math.max(srcUsed, self.pushSlab.length * 2);
 			self.pushSlab = MemoryRange.allocate<u8>(nextCap);
@@ -146,13 +193,15 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		self.dispatches = dispatches;
 		self.copies = copies;
 		self.barriers = barriers;
+		self.lastTicket = 0;
+		self.timesSubmitted = 0;
 	}
 }
 
 /// Stateful command encoder enforcing pass nesting, stage legality, and parameter invariants.
 public class GpuCommandEncoder {
 	Vector<GpuCommand> ops;
-	Vector<RenderPassDesc> passDescs;
+	PassDescList passDescs;
 	MemoryRange<u8> pushSlab;
 	i64 pushUsed = 0;
 	Vector<i64> pushOffs;
@@ -167,7 +216,7 @@ public class GpuCommandEncoder {
 	/// Creates a new open command encoder.
 	public GpuCommandEncoder(string label = "") {
 		self.ops = Vector<GpuCommand>();
-		self.passDescs = Vector<RenderPassDesc>();
+		self.passDescs = PassDescList();
 		self.pushSlab = MemoryRange.allocate<u8>(INITIAL_PUSH_SLAB_BYTES);
 		self.pushOffs = Vector<i64>();
 		self.pushLens = Vector<i64>();
@@ -237,9 +286,10 @@ public class GpuCommandEncoder {
 		if (colorTargetId.isNone) {
 			throw InvalidArgumentError("beginRenderPass requires a colorTargetId");
 		}
+		requireClearColor(clearR, clearG, clearB, clearA);
 		if (!depthTargetId.isNone) {
-			if (!Math.isFinite(f64(clearDepth))) {
-				throw InvalidArgumentError("beginRenderPass clearDepth must be finite");
+			if (!isUnitDepth(clearDepth)) {
+				throw InvalidArgumentError("beginRenderPass clearDepth must be from 0 to 1");
 			}
 			self.ops.push(GpuCommand.BeginRenderPassWithDepth(colorTargetId, loadOp, storeOp, clearR, clearG, clearB, clearA, depthTargetId, depthLoadOp, depthStoreOp, clearDepth));
 		} else {
@@ -248,9 +298,12 @@ public class GpuCommandEncoder {
 		self.state = EncoderPassState.Render;
 	}
 
-	/// Begins an MRT, mip/layer, MSAA-resolve, or depth-only render pass from a `RenderPassDesc`.
+	/// Begins an MRT, mip/layer, MSAA-resolve, or depth-only render pass from a copy of `desc`.
 	public void beginRenderPassWithDesc(RenderPassDesc desc) {
 		self.requireOutside("beginRenderPassWithDesc");
+		if (desc.colors.length > i64(MAX_COLOR_ATTACHMENTS) || (desc.colors.isEmpty && desc.depthStencil == null)) {
+			throw InvalidArgumentError("a render pass needs a depth attachment or up to 8 color attachments");
+		}
 		i32 idx = i32(self.passDescs.length);
 		self.passDescs.push(desc);
 		self.ops.push(GpuCommand.BeginRenderPassDesc(idx));
@@ -296,7 +349,16 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetComputePipeline(pipelineId));
 	}
 
-	/// Binds a uniform or storage buffer at `slot` with a 4-byte-aligned dynamic byte `offset`.
+	/// Binds a uniform or storage buffer at `slot`, from byte `offset` on. The offset is a multiple of 4, and of the
+	/// device's `minUniformBufferOffsetAlignment` or `minStorageBufferOffsetAlignment`.
+	///
+	/// To give each draw its own values, put them into one uniform buffer and bind it with another offset. For the first 4
+	/// uniform blocks of a stage that writes no descriptor, as long as the shader names the places in the block itself. If
+	/// it computes an array index, Direct3D 12 needs a descriptor for each new offset, so that the GPU knows where the
+	/// block ends.
+	///
+	/// A dispatch sees what the one before wrote. The draws of one render pass have no such order: when two of them write
+	/// the same place of a storage buffer, either may be last.
 	public void bindBuffer(i32 slot, GpuBufferId bufferId, i64 offset = 0) {
 		self.requireAnyPass("bindBuffer");
 		if (slot < 0 || bufferId.isNone || offset < 0 || (offset & BIND_BUFFER_OFFSET_MASK) != 0) {
@@ -366,6 +428,7 @@ public class GpuCommandEncoder {
 	}
 
 	/// Sets the render viewport inside an active render pass. Supports standard and reverse-Z (`minDepth > maxDepth`).
+	/// Its sides are up to `maxTextureDimension2D` long, and it lies within twice that around the origin.
 	public void setViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth = 0.0, f32 maxDepth = 1.0) {
 		self.requireRender("setViewport");
 		if (!Math.isFinite(f64(x)) || !Math.isFinite(f64(y)) || !Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || !Math.isFinite(f64(minDepth)) || !Math.isFinite(f64(maxDepth))) {
@@ -377,7 +440,8 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth));
 	}
 
-	/// Sets the scissor clip rectangle inside an active render pass (`width == 0` or `height == 0` clips all pixels).
+	/// Sets the scissor rectangle inside an active render pass (`width == 0` or `height == 0` clips all pixels). It lies
+	/// inside the attachments.
 	public void setScissor(i32 x, i32 y, i32 width, i32 height) {
 		self.requireRender("setScissor");
 		if (x < 0 || y < 0 || width < 0 || height < 0) {
@@ -395,14 +459,17 @@ public class GpuCommandEncoder {
 		self.ops.push(GpuCommand.SetBlendColor(r, g, b, a));
 	}
 
-	/// Sets front and optional back stencil reference values (`0..255`).
+	/// Sets front and optional back stencil reference values (`0..255`). Two different ones need
+	/// `GpuFeatures.stencilReferencePerFace`.
 	public void setStencilReference(u32 frontRef, u32? backRef = null) {
 		self.requireRender("setStencilReference");
 		u32 bRef = backRef || frontRef;
 		self.ops.push(GpuCommand.SetStencilReference(frontRef & STENCIL_MASK_ALL, bRef & STENCIL_MASK_ALL));
 	}
 
-	/// Sets dynamic polygon depth bias, slope scale, and clamp inside an active render pass.
+	/// Sets the depth bias, its slope scale and its clamp for the triangles that follow. A clamp needs
+	/// `GpuFeatures.depthBiasClamp`. Direct3D 12 rounds the bias to whole steps, and makes a variant of the pipeline the
+	/// first time that it draws with a new one.
 	public void setDepthBias(f32 bias, f32 slopeScale = 0.0, f32 clamp = 0.0) {
 		self.requireRender("setDepthBias");
 		if (!Math.isFinite(f64(bias)) || !Math.isFinite(f64(slopeScale)) || !Math.isFinite(f64(clamp))) {
@@ -452,11 +519,15 @@ public class GpuCommandEncoder {
 		self.dispatches += 1;
 	}
 
-	/// Copies `byteCount` bytes from `srcBufferId` to `dstBufferId` outside any pass.
+	/// Copies `byteCount` bytes from `srcBufferId` to `dstBufferId` outside any pass. The offsets and the count are
+	/// multiples of 4.
 	public void copyBufferToBuffer(GpuBufferId srcBufferId, i64 srcOffset, GpuBufferId dstBufferId, i64 dstOffset, i64 byteCount) {
 		self.requireOutside("copyBufferToBuffer");
 		if (srcBufferId.isNone || dstBufferId.isNone || srcOffset < 0 || dstOffset < 0 || byteCount <= 0) {
 			throw InvalidArgumentError("invalid copyBufferToBuffer arguments");
+		}
+		if (((srcOffset | dstOffset | byteCount) & BIND_BUFFER_OFFSET_MASK) != 0) {
+			throw InvalidArgumentError("copyBufferToBuffer needs multiples of 4 for its offsets and its count");
 		}
 		self.ops.push(GpuCommand.CopyBufferToBuffer(srcBufferId, srcOffset, dstBufferId, dstOffset, byteCount));
 		self.copies += 1;
@@ -513,7 +584,8 @@ public class GpuCommandEncoder {
 		self.copies += 1;
 	}
 
-	/// Generates all mip levels (`1..mipLevels-1`) from mip 0 for `textureId` outside any pass.
+	/// Generates all mip levels (`1..mipLevels-1`) from mip 0 for `textureId` outside any pass. It needs
+	/// `GpuFeatures.mipmaps`.
 	public void generateMipmaps(GpuTextureId textureId) {
 		self.requireOutside("generateMipmaps");
 		if (textureId.isNone) {

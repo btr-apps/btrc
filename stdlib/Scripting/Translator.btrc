@@ -1,0 +1,994 @@
+//! Translator: makes the code that the engine runs from the bytecode of a script.
+
+import Library.Scripting.{Bytecode, Code, Error, OpcodeTable, Translation, Value};
+
+/// Translates one function after the other.
+///
+/// The translator follows the bytecode and remembers what each operand on the stack is, so reading a variable or a constant
+/// makes no code: the instruction that uses it names it. A result goes to the variable that gets it. Code after a jump comes
+/// at once if nothing else has put it somewhere, so an iteration of a loop has a single jump.
+///
+/// Each new instruction is made for one instruction of the bytecode that can fail or change something. That one's line and
+/// number in the block go with it.
+class Translator {
+	private Vector<CompiledFunction> script;
+	private TranslatedScript out = TranslatedScript();
+	private Function<i64(string)> globalNumber;
+
+	private CompiledFunction fn;
+	private Vector<ScriptInstruction> bytecode = [];
+	private bool isWide = false;
+	private Vector<bool> captured = [];
+	private Vector<TranslatorLabel> labels = [];
+	private Vector<i64> waiting = [];
+	private Vector<TranslatorJump> jumps = [];
+	private Vector<Operand> stack = [];
+	private i64 deepest = 0;
+
+	/// Where a constant of the function is in the script's table, or -1.
+	private Vector<i64> constants = [];
+
+	/// How many instructions of the bytecode the block has so far.
+	private i64 count = 0;
+
+	private Translator(Vector<CompiledFunction> script, Function<i64(string)> globalNumber) {
+		self.script = script;
+		self.globalNumber = globalNumber;
+		self.fn = script[0];
+	}
+
+	/// Translates a script that `CompiledScript.verify` has accepted. `globalNumber` gives the number of a global's name.
+	static TranslatedScript translate(Vector<CompiledFunction> script, Function<i64(string)> globalNumber) {
+		Translator translator = Translator(script, globalNumber);
+		for fn in script {
+			i64 code = translator.out.code.length;
+			i64 lines = translator.out.lines.length;
+			i64 constants = translator.out.constants.length;
+			i64 sites = translator.out.sites.length;
+			if (!translator.translateFunction(fn, false)) {
+				translator.out.code.resize(code, Code(CodeOp.Data));
+				translator.out.origins.resize(code, Origin(ScriptOpcode.Nop, 0, 0, 0));
+				translator.out.lines.resize(lines, 0);
+				translator.out.constants.resize(constants, ScriptValue.ofNull());
+				translator.out.sites.resize(sites, KeySite(0));
+				translator.translateFunction(fn, true);
+			}
+		}
+		return translator.out;
+	}
+
+	/// Translates `fn`, and says whether 256 registers were enough or `wide` was given.
+	private bool translateFunction(CompiledFunction fn, bool wide) {
+		self.fn = fn;
+		self.bytecode = fn.chunk.code;
+		self.isWide = wide;
+		self.deepest = 0;
+		self.waiting.clear();
+		self.jumps.clear();
+		self.constants.clear();
+		self.constants.resize(fn.chunk.constants.length, -1);
+		self.findCaptured();
+		self.findLabels();
+		i64 code = self.out.code.length;
+		self.begin(0, 0);
+		self.follow(0);
+		i64? next = self.waiting.pop();
+		while (next != null) {
+			if (self.labels[next].place < 0) {
+				self.begin(next, self.labels[next].depth);
+				self.follow(next);
+			}
+			next = self.waiting.pop();
+		}
+		for jump in self.jumps {
+			TranslatorLabel label = self.labels[jump.target];
+			Code there = self.out.code[jump.place];
+			i64 distance = label.place - jump.place - 1;
+			there.d = i32(there.op == CodeOp.PushTry ? distance : Code.jump(distance, jump.count - label.count));
+			self.out.code[jump.place] = there;
+		}
+		i64 registers = self.home(self.deepest + 1);
+		if (!wide && registers > 256) {
+			return false;
+		}
+		self.addFunction(code, registers);
+		return true;
+	}
+
+	private void addFunction(i64 code, i64 registers) {
+		CompiledFunction fn = self.fn;
+		FunctionEntry entry = FunctionEntry();
+		entry.code = i32(code);
+		entry.registers = i32(registers);
+		entry.items = i32(fn.localCount + 1);
+		entry.work = i32(fn.localCount / 16);
+		entry.arity = i32(self.isWide || entry.work > 0 ? -1 : fn.arity);
+		entry.parameters = i32(fn.arity);
+		entry.locals = i32(fn.localCount);
+		entry.variables = i32(self.home(0));
+		entry.operands = i32(Math.min(self.deepest, TRANSLATOR_FREE_OPERANDS));
+		entry.captures = i32(self.out.captures.length);
+		entry.captureCount = i32(fn.captures.length);
+		entry.line = i32(fn.firstLine);
+		for capture in fn.captures {
+			var (slot, isLocal) = capture;
+			self.out.captures.push(slot * 2 + (isLocal ? 1 : 0));
+		}
+		self.out.functions.push(entry);
+	}
+
+	/// Finds the variables that the functions inside this one capture.
+	private void findCaptured() {
+		self.captured.clear();
+		self.captured.resize(self.fn.localCount, false);
+		for instruction in self.bytecode {
+			if (instruction.op == ScriptOpcode.MakeClosure) {
+				for capture in self.script[instruction.a].captures {
+					var (slot, isLocal) = capture;
+					if (isLocal) {
+						self.captured[slot] = true;
+					}
+				}
+			}
+		}
+	}
+
+	private void findLabels() {
+		self.labels.clear();
+		self.labels.resize(self.bytecode.length + 1, TranslatorLabel());
+		for (i64 at = 0; at < self.bytecode.length; at += 1) {
+			ScriptInstruction instruction = self.bytecode[at];
+			if (TranslatorLabel.isJump(instruction.op)) {
+				TranslatorLabel label = self.labels[instruction.a];
+				label.isTarget = true;
+				label.isCounted = label.isCounted || instruction.a <= at || instruction.op == ScriptOpcode.PushTry;
+				self.labels[instruction.a] = label;
+			}
+		}
+	}
+
+	/// Starts at a place that a jump leads to, where every operand is in its own register.
+	private void begin(i64 at, i64 depth) {
+		self.stack.clear();
+		for (i64 i = 0; i < depth; i += 1) {
+			self.stack.push(Operand(OperandKind.Register, self.home(i)));
+		}
+		self.deepest = Math.max(self.deepest, depth);
+		self.count = 0;
+	}
+
+	/// Translates from `start` on, until something ends the way or it comes to a place that has its code already.
+	private void follow(i64 start) {
+		i64 at = start;
+		while (at >= 0) {
+			if (self.count >= CODE_BLOCK_LIMIT) {
+				self.emitCount();
+			}
+			if (self.labels[at].isTarget) {
+				if (self.labels[at].place >= 0) {
+					self.jumpTo(at);
+					return;
+				}
+				self.placeLabel(at);
+			}
+			at = at < self.bytecode.length ? self.step(at) : self.fallOff();
+		}
+	}
+
+	private void placeLabel(i64 at) {
+		self.settle();
+		TranslatorLabel label = self.labels[at];
+		if (label.isCounted && self.count > 0) {
+			self.emitCount();
+		}
+		self.arrive(at);
+		label = self.labels[at];
+		label.isTarget = true;
+		label.place = self.out.code.length;
+		label.count = self.count;
+		self.labels[at] = label;
+	}
+
+	/// Checks that all ways to `at` have the same number of operands.
+	private void arrive(i64 at) {
+		TranslatorLabel label = self.labels[at];
+		if (label.depth >= 0 && label.depth != self.stack.length) {
+			throw ScriptRuntimeError(f"invalid bytecode: instruction {at} of '{self.fn.name}' has {label.depth} operands or {self.stack.length}");
+		}
+		label.depth = self.stack.length;
+		self.labels[at] = label;
+		if (label.place < 0) {
+			self.waiting.push(at);
+		}
+	}
+
+	/// Goes on at `at`, whose code is there already.
+	private void jumpTo(i64 at) {
+		self.settle();
+		self.arrive(at);
+		self.emitJump(CodeOp.Jump, 0, 0, at);
+		self.count = 0;
+	}
+
+	/// Emits a jump to the place `target` of the bytecode.
+	private void emitJump(CodeOp op, i64 a, i64 b, i64 target) {
+		self.jumps.push(TranslatorJump(self.out.code.length, target, self.count));
+		self.emit(op, a, b, self.count, 0);
+	}
+
+	private void emitCount() {
+		self.emit(CodeOp.Count, 0, 0, self.count, 0);
+		self.count = 0;
+	}
+
+	/// Emits an instruction for the last instruction of the bytecode that `consume` took.
+	private void emit(CodeOp op, i64 a = 0, i64 b = 0, i64 c = 0, i64 d = 0) {
+		i64 last = self.out.lines.length - 1;
+		self.out.code.push(Code(op, a, b, c, d));
+		self.out.origins.push(Origin(self.lastOp, last, self.count, self.before | self.operandsInUse()));
+	}
+
+	private ScriptOpcode lastOp = ScriptOpcode.Nop;
+
+	/// Which operands had registers of their own before the instruction that is translated now.
+	private i64 before = 0;
+
+	/// Which operands are in registers of their own: those are the values that the frame has in use besides its variables.
+	private i64 operandsInUse() {
+		u64 bits = 0;
+		for (i64 i = 0; i < self.stack.length; i += 1) {
+			if (self.stack[i].kind == OperandKind.Register) {
+				bits = bits | (u64(1) << u64(Math.min(i, 63)));
+			}
+		}
+		return i64(bits);
+	}
+
+	/// Counts the instruction at `at` as part of the block.
+	private void consume(i64 at) {
+		self.lastOp = self.bytecode[at].op;
+		self.out.lines.push(self.bytecode[at].line);
+		self.count += 1;
+	}
+
+	/// The operation at `at`, or `Nop` if a jump leads there, so it can't become a part of the instruction before.
+	private ScriptOpcode next(i64 at) {
+		return at < self.bytecode.length && !self.labels[at].isTarget ? self.bytecode[at].op : ScriptOpcode.Nop;
+	}
+
+	// Registers.
+
+	/// The register that the operand number `depth` has if it needs one.
+	private i64 home(i64 depth) {
+		return self.fn.localCount + depth + (self.isWide ? TRANSLATOR_SPARE_REGISTERS : 0);
+	}
+
+	private i64 firstSpare { get => Math.min(self.fn.localCount, 256 - 2 * TRANSLATOR_SPARE_REGISTERS); }
+
+	/// The register of a variable. In a function with more than 256 registers four of the first ones are spare.
+	private i64 variable(i64 slot) {
+		return self.isWide && slot >= self.firstSpare ? slot + TRANSLATOR_SPARE_REGISTERS : slot;
+	}
+
+	/// A register that an instruction can name for the value that belongs into `register`: that one or a spare one.
+	private i64 near(i64 register, i64 spare) {
+		return register < 256 ? register : self.firstSpare + spare;
+	}
+
+	/// Puts the value into `register` that an instruction has put into `near`.
+	private void store(i64 register, i64 near) {
+		if (register != near) {
+			self.emit(CodeOp.StoreFar, near, 0, 0, register);
+		}
+	}
+
+	/// Puts an operand into `register`.
+	private void load(Operand operand, i64 register) {
+		i64 to = self.near(register, 0);
+		switch (operand.kind) {
+			case OperandKind.Register:
+				self.copy(operand.value, register);
+				return;
+			case OperandKind.Variable:
+				self.copy(self.variable(operand.value), register);
+				return;
+			case OperandKind.Constant:
+				self.emit(CodeOp.Const, to, 0, 0, self.constant(operand.value));
+			case OperandKind.Int:
+				self.emit(CodeOp.Int, to, 0, 0, operand.value);
+			case OperandKind.Null:
+				self.emit(CodeOp.Null, to);
+			case OperandKind.Bool:
+				self.emit(CodeOp.Bool, to, 0, 0, operand.value);
+		}
+		self.store(register, to);
+	}
+
+	private void copy(i64 from, i64 to) {
+		if (from == to) {
+			return;
+		}
+		i64 source = self.near(from, 1);
+		if (source != from) {
+			source = self.near(to, 1);
+			self.emit(CodeOp.LoadFar, source, 0, 0, from);
+		}
+		if (to >= 256) {
+			self.emit(CodeOp.StoreFar, source, 0, 0, to);
+		} else if (source != to) {
+			self.emit(CodeOp.Move, to, source);
+		}
+	}
+
+	/// A register that an instruction can name with the value of `operand`, which was the operand number `depth`.
+	private i64 use(Operand operand, i64 depth, i64 spare) {
+		i64 register = self.near(self.home(depth), spare);
+		switch (operand.kind) {
+			case OperandKind.Register:
+				if (operand.value < 256) {
+					return operand.value;
+				}
+				self.emit(CodeOp.LoadFar, register, 0, 0, operand.value);
+			case OperandKind.Variable:
+				i64 variable = self.variable(operand.value);
+				if (variable < 256) {
+					return variable;
+				}
+				self.emit(CodeOp.LoadFar, register, 0, 0, variable);
+			default:
+				self.deepest = Math.max(self.deepest, depth + 1);
+				self.load(operand, register);
+		}
+		return register;
+	}
+
+	/// The place of a constant of the function in the table of the script.
+	private i64 constant(i64 number) {
+		if (self.constants[number] < 0) {
+			self.constants[number] = self.out.constants.length;
+			self.out.constants.push(self.fn.chunk.constants[number]);
+		}
+		return self.constants[number];
+	}
+
+	/// Puts every operand from number `first` on into its own register.
+	private void settle(i64 first = 0) {
+		for (i64 depth = first; depth < self.stack.length; depth += 1) {
+			self.settleOne(depth);
+		}
+	}
+
+	private void settleOne(i64 depth) {
+		i64 register = self.home(depth);
+		Operand operand = self.stack[depth];
+		if (operand.kind != OperandKind.Register) {
+			self.load(operand, register);
+			self.stack[depth] = Operand(OperandKind.Register, register);
+		}
+	}
+
+	/// Whether every operand is in its own register, as a place that jumps lead to needs it.
+	private bool isSettled { get {
+		for operand in self.stack {
+			if (operand.kind != OperandKind.Register) {
+				return false;
+			}
+		}
+		return true;
+	} }
+
+	/// Before the variable `slot` changes, gives the operands that are its old value a register.
+	private void keepOld(i64 slot) {
+		for (i64 depth = 0; depth < self.stack.length; depth += 1) {
+			if (self.stack[depth].kind == OperandKind.Variable && self.stack[depth].value == slot) {
+				self.settleOne(depth);
+			}
+		}
+	}
+
+	private void push(Operand operand) {
+		self.stack.push(operand);
+		self.deepest = Math.max(self.deepest, self.stack.length);
+		if (self.stack.length > TRANSLATOR_FREE_OPERANDS) {
+			self.emit(CodeOp.CheckOperands, 0, 0, 0, self.stack.length);
+		}
+	}
+
+	private Operand pop() {
+		return self.stack.pop() || Operand(OperandKind.Null);
+	}
+
+	/// Emits the error of an instruction that needs more operands than there are.
+	private i64 fail(i64 which) {
+		self.emit(CodeOp.Fail, 0, 0, self.count, which);
+		return -1;
+	}
+
+	// Results.
+
+	/// The variable that gets the result of the instruction at `at` right after it, or -1.
+	private i64 receiver(i64 at) {
+		ScriptOpcode op = self.next(at + 1);
+		if (op != ScriptOpcode.SetLocal && op != ScriptOpcode.NewLocal) {
+			return -1;
+		}
+		i64 slot = self.bytecode[at + 1].a;
+		// A new captured variable is a plain value until a function captures it, but only this instruction may use it so.
+		bool isPlain = !self.captured[slot] || (op == ScriptOpcode.NewLocal && self.next(at + 2) == ScriptOpcode.Pop);
+		return isPlain ? slot : -1;
+	}
+
+	/// The register for a result: that of the variable `receiver`, or the one of the next operand.
+	private i64 target(i64 receiver) {
+		if (receiver >= 0) {
+			self.keepOld(receiver);
+			return self.variable(receiver);
+		}
+		self.deepest = Math.max(self.deepest, self.stack.length + 1);
+		return self.home(self.stack.length);
+	}
+
+	/// Goes on after the instruction at `at`, whose result is in `near` and belongs into `register`.
+	private i64 finish(i64 at, i64 receiver, i64 register, i64 near) {
+		self.store(register, near);
+		if (receiver < 0) {
+			self.push(Operand(OperandKind.Register, register));
+			return at + 1;
+		}
+		self.consume(at + 1);
+		if (self.next(at + 2) == ScriptOpcode.Pop) {
+			self.consume(at + 2);
+			return at + 3;
+		}
+		self.push(Operand(OperandKind.Variable, receiver));
+		return at + 2;
+	}
+
+	/// Emits an instruction with a result for the instruction at `at`.
+	private i64 result(i64 at, CodeOp op, i64 b, i64 c, i64 d) {
+		i64 receiver = self.receiver(at);
+		i64 register = self.target(receiver);
+		i64 near = self.near(register, 0);
+		self.emit(op, near, b, c, d);
+		return self.finish(at, receiver, register, near);
+	}
+
+	// Instructions.
+
+	/// Translates the instruction at `at` with those after it that become a part of it, and returns where to go on, or -1.
+	private i64 step(i64 at) {
+		ScriptInstruction instruction = self.bytecode[at];
+		self.before = self.operandsInUse();
+		self.consume(at);
+		i64 depth = self.stack.length;
+		switch (instruction.op) {
+			case ScriptOpcode.Nop:
+				return at + 1;
+			case ScriptOpcode.Const:
+				self.push(self.operandOf(instruction.a));
+				return at + 1;
+			case ScriptOpcode.LoadNull:
+				self.push(Operand(OperandKind.Null));
+				return at + 1;
+			case ScriptOpcode.LoadTrue:
+				self.push(Operand(OperandKind.Bool, 1));
+				return at + 1;
+			case ScriptOpcode.LoadFalse:
+				self.push(Operand(OperandKind.Bool, 0));
+				return at + 1;
+			case ScriptOpcode.Pop:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.pop();
+				return at + 1;
+			case ScriptOpcode.Dup:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				Operand top = self.stack[depth - 1];
+				if (top.kind != OperandKind.Register) {
+					self.push(top);
+					return at + 1;
+				}
+				self.copy(top.value, self.target(-1));
+				self.push(Operand(OperandKind.Register, self.home(depth)));
+				return at + 1;
+			case ScriptOpcode.GetLocal:
+				if (self.captured[instruction.a]) {
+					return self.result(at, CodeOp.GetCell, self.use(Operand(OperandKind.Variable, instruction.a), depth, 1), 0, 0);
+				}
+				self.push(Operand(OperandKind.Variable, instruction.a));
+				return at + 1;
+			case ScriptOpcode.SetLocal:
+				return depth < 1 ? self.fail(FAIL_EMPTY) : self.setVariable(at, instruction.a);
+			case ScriptOpcode.NewLocal:
+				return depth < 1 ? self.fail(FAIL_EMPTY) : self.newVariable(at, instruction.a);
+			case ScriptOpcode.GetUpvalue:
+				return self.result(at, CodeOp.GetCapture, 0, 0, instruction.a);
+			case ScriptOpcode.SetUpvalue:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.emit(CodeOp.SetCapture, self.useTop(), 0, 0, instruction.a);
+				return at + 1;
+			case ScriptOpcode.GetGlobal:
+				return self.result(at, CodeOp.GetGlobal, 0, 0, self.globalOf(instruction.a));
+			case ScriptOpcode.SetGlobal:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.emit(CodeOp.SetGlobal, self.useTop(), 0, 0, self.globalOf(instruction.a));
+				return at + 1;
+			case ScriptOpcode.DefineGlobal:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.emit(CodeOp.DefineGlobal, self.useTop(), 0, 0, self.globalOf(instruction.a));
+				self.pop();
+				return at + 1;
+			case ScriptOpcode.Add:
+				return self.arithmetic(at, CodeOp.Add);
+			case ScriptOpcode.Sub:
+				return self.arithmetic(at, CodeOp.Sub);
+			case ScriptOpcode.Mul:
+				return self.arithmetic(at, CodeOp.Mul);
+			case ScriptOpcode.Div:
+				return self.arithmetic(at, CodeOp.Div);
+			case ScriptOpcode.Mod:
+				return self.arithmetic(at, CodeOp.Mod);
+			case ScriptOpcode.Neg:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				Operand value = self.pop();
+				if (value.kind == OperandKind.Int && value.value != I32_MIN) {
+					self.push(Operand(OperandKind.Int, -value.value));
+					return at + 1;
+				}
+				return self.result(at, CodeOp.Neg, self.use(value, depth - 1, 1), 0, 0);
+			case ScriptOpcode.Not:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				return self.condition(at, CodeOp.JumpIfTrue, CodeOp.JumpIfFalse, self.use(self.pop(), depth - 1, 1), 0, true);
+			case ScriptOpcode.Eq:
+				return self.equality(at, false);
+			case ScriptOpcode.Neq:
+				return self.equality(at, true);
+			case ScriptOpcode.Lt:
+				return self.order(at, false, false);
+			case ScriptOpcode.Le:
+				return self.order(at, false, true);
+			case ScriptOpcode.Gt:
+				return self.order(at, true, false);
+			case ScriptOpcode.Ge:
+				return self.order(at, true, true);
+			case ScriptOpcode.Jump:
+				return self.jump(instruction.a);
+			case ScriptOpcode.JumpIfFalse:
+				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpIfFalse(at, instruction.a);
+			case ScriptOpcode.JumpIfFalsePeek:
+				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpAndKeep(at, instruction.a, false);
+			case ScriptOpcode.JumpIfTruePeek:
+				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpAndKeep(at, instruction.a, true);
+			case ScriptOpcode.MakeList:
+				return instruction.a > depth ? self.fail(FAIL_COLLECTION) : self.collection(at, CodeOp.MakeList, instruction.a, instruction.a);
+			case ScriptOpcode.MakeMap:
+				return instruction.a > depth / 2 ? self.fail(FAIL_COLLECTION) : self.map(at, instruction.a);
+			case ScriptOpcode.GetIndex:
+				return depth < 2 ? self.fail(FAIL_EMPTY) : self.getIndex(at);
+			case ScriptOpcode.SetIndex:
+				return depth < 3 ? self.fail(FAIL_EMPTY) : self.setIndex(at);
+			case ScriptOpcode.Len:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				return self.result(at, CodeOp.Length, self.use(self.pop(), depth - 1, 1), 0, 0);
+			case ScriptOpcode.MakeClosure:
+				return self.result(at, CodeOp.MakeFunction, 0, 0, instruction.a);
+			case ScriptOpcode.Call:
+				if (instruction.a > depth - 1) {
+					return self.fail(FAIL_CALL);
+				}
+				i64 next = self.collection(at, CodeOp.Call, instruction.a, instruction.a + 1);
+				self.count = 0;
+				return next;
+			case ScriptOpcode.Return:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.emit(CodeOp.Return, self.useTop(), 0, self.count);
+				return -1;
+			case ScriptOpcode.PushTry:
+				self.settle();
+				self.arrive(instruction.a);
+				i64 slot = self.variable(instruction.b);
+				self.jumps.push(TranslatorJump(self.out.code.length, instruction.a, 0));
+				self.emit(CodeOp.PushTry, slot & 255, slot >> 8);
+				return at + 1;
+			case ScriptOpcode.PopTry:
+				self.emit(CodeOp.PopTry);
+				return at + 1;
+			case ScriptOpcode.Throw:
+				if (depth < 1) {
+					return self.fail(FAIL_EMPTY);
+				}
+				self.emit(CodeOp.Throw, self.useTop(), 0, self.count);
+				return -1;
+		}
+	}
+
+	/// The end of the code returns null, and counts as an instruction.
+	private i64 fallOff() {
+		self.lastOp = ScriptOpcode.Return;
+		self.out.lines.push(self.out.lines.last() || 0);
+		self.count += 1;
+		i64 register = self.near(self.home(self.stack.length), 0);
+		self.deepest = Math.max(self.deepest, self.stack.length + 1);
+		self.emit(CodeOp.Null, register);
+		self.emit(CodeOp.Return, register, 0, self.count);
+		return -1;
+	}
+
+	private i64 globalOf(i64 constant) {
+		return self.globalNumber(self.fn.chunk.constants[constant].asText());
+	}
+
+	private Operand operandOf(i64 constant) {
+		ScriptValue value = self.fn.chunk.constants[constant];
+		if (value.isInt && value.asInt() >= I32_MIN && value.asInt() <= I32_MAX) {
+			return Operand(OperandKind.Int, value.asInt());
+		}
+		if (value.isNull) {
+			return Operand(OperandKind.Null);
+		}
+		if (value.isBool) {
+			return Operand(OperandKind.Bool, value.asBool() ? 1 : 0);
+		}
+		return Operand(OperandKind.Constant, constant);
+	}
+
+	/// The register of the last operand, which stays.
+	private i64 useTop() {
+		i64 depth = self.stack.length - 1;
+		return self.use(self.stack[depth], depth, 0);
+	}
+
+	/// Goes on after the instruction at `at`, which leaves its operand, and after the one that removes it.
+	private i64 afterStore(i64 at) {
+		if (self.next(at + 1) == ScriptOpcode.Pop) {
+			self.pop();
+			self.consume(at + 1);
+			return at + 2;
+		}
+		return at + 1;
+	}
+
+	private i64 setVariable(i64 at, i64 slot) {
+		if (self.captured[slot]) {
+			i64 variable = self.use(Operand(OperandKind.Variable, slot), self.stack.length, 1);
+			self.emit(CodeOp.SetCell, variable, self.useTop());
+			self.store(self.variable(slot), variable);
+			return self.afterStore(at);
+		}
+		Operand value = self.pop();
+		if (value.kind != OperandKind.Variable || value.value != slot) {
+			self.keepOld(slot);
+			self.load(value, self.variable(slot));
+		}
+		self.stack.push(Operand(OperandKind.Variable, slot));
+		return self.afterStore(at);
+	}
+
+	/// A new variable is a plain value in its register. It gets a cell when a function captures it.
+	private i64 newVariable(i64 at, i64 slot) {
+		if (!self.captured[slot]) {
+			return self.setVariable(at, slot);
+		}
+		self.load(self.stack[self.stack.length - 1], self.variable(slot));
+		return self.afterStore(at);
+	}
+
+	private i64 arithmetic(i64 at, CodeOp op) {
+		i64 depth = self.stack.length;
+		if (depth < 2) {
+			return self.fail(FAIL_EMPTY);
+		}
+		Operand right = self.pop();
+		Operand left = self.pop();
+		i64 b = self.use(left, depth - 2, 1);
+		if (right.kind == OperandKind.Int) {
+			i64 number = right.value;
+			if (op == CodeOp.Add) {
+				return self.result(at, CodeOp.AddInt, b, 0, number);
+			}
+			if (op == CodeOp.Sub && number != I32_MIN) {
+				return self.result(at, CodeOp.AddInt, b, 0, -number);
+			}
+			if (op == CodeOp.Mul) {
+				return self.result(at, CodeOp.MulInt, b, 0, number);
+			}
+			if (op == CodeOp.Mod && number > 0) {
+				return self.result(at, CodeOp.ModInt, b, 0, number);
+			}
+		}
+		return self.result(at, op, b, self.use(right, depth - 1, 2), 0);
+	}
+
+	// Conditions.
+
+	private i64 equality(i64 at, bool negated) {
+		i64 depth = self.stack.length;
+		if (depth < 2) {
+			return self.fail(FAIL_EMPTY);
+		}
+		Operand right = self.pop();
+		Operand left = self.pop();
+		i64 a = self.use(left, depth - 2, 1);
+		if (right.isShort) {
+			return self.condition(at, CodeOp.JumpIfEqualInt, CodeOp.JumpUnlessEqualInt, a, right.value + 128, negated);
+		}
+		return self.condition(at, CodeOp.JumpIfEqual, CodeOp.JumpUnlessEqual, a, self.use(right, depth - 1, 2), negated);
+	}
+
+	/// Compares two operands: `<` or `<=`, or with `greater` the same of the second and the first.
+	private i64 order(i64 at, bool greater, bool orEqual) {
+		i64 depth = self.stack.length;
+		if (depth < 2) {
+			return self.fail(FAIL_EMPTY);
+		}
+		Operand right = self.pop();
+		Operand left = self.pop();
+		i64 a = self.use(left, depth - 2, 1);
+		if (right.isShort && self.jumpsOn(at)) {
+			// `<=` is "not greater", and `>=` is "not less". The engine takes the slow way for other numbers than ints.
+			bool isLess = greater == orEqual;
+			return self.condition(at, isLess ? CodeOp.JumpIfLessInt : CodeOp.JumpIfGreaterInt, isLess ? CodeOp.JumpUnlessLessInt : CodeOp.JumpUnlessGreaterInt, a, right.value + 128, orEqual);
+		}
+		i64 b = self.use(right, depth - 1, 2);
+		return self.condition(at, orEqual ? CodeOp.JumpIfLessEqual : CodeOp.JumpIfLess, orEqual ? CodeOp.JumpUnlessLessEqual : CodeOp.JumpUnlessLess, greater ? b : a, greater ? a : b, false);
+	}
+
+	/// Whether the result of the instruction at `at` goes into a jump and nowhere else.
+	private bool jumpsOn(i64 at) {
+		i64 after = at + 1;
+		while (after <= at + CODE_MAX_NOTS && self.next(after) == ScriptOpcode.Not) {
+			after += 1;
+		}
+		return self.next(after) == ScriptOpcode.JumpIfFalse;
+	}
+
+	/// The condition that `jumpIf` jumps on, or the opposite of it if `negated`, which the instruction at `at` gives. If a jump
+	/// comes next it is a part of the instruction. Otherwise the result is a bool.
+	private i64 condition(i64 at, CodeOp jumpIf, CodeOp jumpUnless, i64 a, i64 b, bool negated) {
+		if (!self.jumpsOn(at)) {
+			return self.boolean(at, jumpIf, a, b, negated);
+		}
+		i64 depth = self.stack.length;
+		i64 line = self.out.lines.length - 1;
+		i64 count = self.count;
+		ScriptOpcode op = self.lastOp;
+		bool wanted = !negated;
+		i64 after = at + 1;
+		while (self.next(after) == ScriptOpcode.Not) {
+			self.consume(after);
+			wanted = !wanted;
+			after += 1;
+		}
+		self.consume(after);
+		i64 next = self.branch(after, self.bytecode[after].a, wanted ? jumpUnless : jumpIf, wanted ? jumpIf : jumpUnless, a, b);
+		// The comparison is what can fail, not the jump.
+		i64 place = self.lastJump;
+		Origin origin = self.out.origins[place];
+		self.out.origins[place] = Origin(op, line, count, origin.operands);
+		return next;
+	}
+
+	private i64 lastJump = 0;
+
+	/// The result of a comparison or of `!` as a bool.
+	private i64 boolean(i64 at, CodeOp jumpIf, i64 a, i64 b, bool negated) {
+		switch (jumpIf) {
+			case CodeOp.JumpIfTrue:
+				return self.result(at, CodeOp.Not, a, 0, 0);
+			case CodeOp.JumpIfLess:
+				return self.result(at, CodeOp.Less, a, b, 0);
+			case CodeOp.JumpIfLessEqual:
+				return self.result(at, CodeOp.LessEqual, a, b, 0);
+			case CodeOp.JumpIfEqualInt:
+				i64 depth = self.stack.length + 1;
+				i64 number = self.use(Operand(OperandKind.Int, b - 128), depth, 2);
+				return self.result(at, negated ? CodeOp.NotEqual : CodeOp.Equal, a, number, 0);
+			default:
+				return self.result(at, negated ? CodeOp.NotEqual : CodeOp.Equal, a, b, 0);
+		}
+	}
+
+	private i64 jumpIfFalse(i64 at, i64 target) {
+		i64 depth = self.stack.length;
+		Operand value = self.pop();
+		bool? known = Translator.truth(value, self.fn);
+		if (known != null) {
+			return known ? (at + 1) : self.jump(target);
+		}
+		return self.branch(at, target, CodeOp.JumpIfFalse, CodeOp.JumpIfTrue, self.use(value, depth - 1, 1), 0);
+	}
+
+	/// Whether a constant counts as true, or `null` if the operand isn't one.
+	private static bool? truth(Operand operand, CompiledFunction fn) {
+		switch (operand.kind) {
+			case OperandKind.Register:
+				return null;
+			case OperandKind.Variable:
+				return null;
+			case OperandKind.Constant:
+				return fn.chunk.constants[operand.value].isTruthy;
+			case OperandKind.Null:
+				return false;
+			default:
+				return operand.value != 0;
+		}
+	}
+
+	/// `&&` and `||`: jumps to `target` if the last operand is `wanted`. It stays an operand both ways.
+	private i64 jumpAndKeep(i64 at, i64 target, bool wanted) {
+		bool? known = Translator.truth(self.stack[self.stack.length - 1], self.fn);
+		if (known != null) {
+			return known == wanted ? self.jump(target) : (at + 1);
+		}
+		self.settle();
+		i64 value = self.useTop();
+		return self.branch(at, target, wanted ? CodeOp.JumpIfTrue : CodeOp.JumpIfFalse, wanted ? CodeOp.JumpIfFalse : CodeOp.JumpIfTrue, value, 0);
+	}
+
+	/// Jumps to `target` with `op`, or goes on after the instruction at `at`. If the code after it is somewhere already, it is
+	/// the other way around: `opposite` jumps there.
+	private i64 branch(i64 at, i64 target, CodeOp op, CodeOp opposite, i64 a, i64 b) {
+		self.settle();
+		bool isTurned = self.labels[at + 1].place >= 0;
+		i64 to = isTurned ? at + 1 : target;
+		self.arrive(to);
+		self.lastJump = self.out.code.length;
+		self.emitJump(isTurned ? opposite : op, a, b, to);
+		self.count = 0;
+		if (isTurned) {
+			return target;
+		}
+		if (!self.labels[at + 1].isTarget) {
+			// A copy of this condition at the end of the loop can jump here.
+			self.placeLabel(at + 1);
+			TranslatorLabel label = self.labels[at + 1];
+			label.isTarget = false;
+			self.labels[at + 1] = label;
+		}
+		return at + 1;
+	}
+
+	/// Goes on at `target`. If its code is there already, and it is a short condition, it is repeated here, so an
+	/// iteration of a loop has one jump.
+	private i64 jump(i64 target) {
+		return self.labels[target].place >= 0 && self.isShortCondition(target) ? self.copyCondition(target) : target;
+	}
+
+	private bool isShortCondition(i64 start) {
+		i64 at = start;
+		while (at < self.bytecode.length && at - start < TRANSLATOR_COPY_LIMIT) {
+			if (at > start && self.labels[at].isTarget) {
+				return false;
+			}
+			ScriptOpcode op = self.bytecode[at].op;
+			if (op == ScriptOpcode.JumpIfFalse) {
+				ScriptOpcode before = at > start ? self.bytecode[at - 1].op : ScriptOpcode.Nop;
+				bool isConstant = before == ScriptOpcode.Nop || before == ScriptOpcode.Const || before == ScriptOpcode.LoadNull || before == ScriptOpcode.LoadTrue || before == ScriptOpcode.LoadFalse || before == ScriptOpcode.Neg;
+				return !isConstant && self.labels[at + 1].place >= 0;
+			}
+			if (TranslatorLabel.isJump(op) || op == ScriptOpcode.Return || op == ScriptOpcode.Throw) {
+				return false;
+			}
+			at += 1;
+		}
+		return false;
+	}
+
+	/// Translates the condition at `start` once more, and returns where it goes on if it doesn't jump back.
+	private i64 copyCondition(i64 start) {
+		i64 at = start;
+		while (true) {
+			if (self.count >= CODE_BLOCK_LIMIT) {
+				self.emitCount();
+			}
+			bool isLast = self.bytecode[at].op == ScriptOpcode.JumpIfFalse;
+			i64 code = self.out.code.length;
+			i64 jumps = self.jumps.length;
+			at = self.step(at);
+			if (at < 0 || isLast || self.jumps.length > jumps) {
+				return at;
+			}
+		}
+		return -1;
+	}
+
+	// Lists, maps and calls.
+
+	/// Emits an instruction that takes the last `taken` operands in registers one after the other, and leaves its result there.
+	private i64 collection(i64 at, CodeOp op, i64 count, i64 taken) {
+		i64 first = self.stack.length - taken;
+		self.settle(first);
+		i64 short = Math.min(count, CODE_MANY);
+		self.deepest = Math.max(self.deepest, first + 1);
+		self.emit(op, short & 255, short >> 8, op == CodeOp.Call ? self.count : 0, self.home(first));
+		if (short == CODE_MANY) {
+			self.emit(CodeOp.Data, 0, 0, 0, count);
+		}
+		self.stack.resize(first, Operand(OperandKind.Null));
+		self.push(Operand(OperandKind.Register, self.home(first)));
+		return at + 1;
+	}
+
+	private i64 map(i64 at, i64 count) {
+		i64 first = self.stack.length - count * 2;
+		bool isKnown = count > 0 && count < CODE_MANY;
+		for (i64 i = 0; i < count; i += 1) {
+			Operand key = self.stack[first + i * 2];
+			isKnown = isKnown && self.isText(key);
+		}
+		if (!isKnown) {
+			return self.collection(at, CodeOp.MakeMap, count, count * 2);
+		}
+		i64 site = self.out.sites.length;
+		for (i64 i = 0; i < count; i += 1) {
+			self.out.sites.push(KeySite(self.constant(self.stack[first + i * 2].value)));
+			self.settleOne(first + i * 2 + 1);
+		}
+		self.emit(CodeOp.MakeRecord, count & 255, count >> 8, 0, self.home(first));
+		self.emit(CodeOp.Data, 0, 0, 0, site);
+		self.stack.resize(first, Operand(OperandKind.Null));
+		self.push(Operand(OperandKind.Register, self.home(first)));
+		return at + 1;
+	}
+
+	private bool isText(Operand operand) {
+		return operand.kind == OperandKind.Constant && self.fn.chunk.constants[operand.value].isText;
+	}
+
+	private i64 newSite(Operand key) {
+		self.out.sites.push(KeySite(self.constant(key.value)));
+		return self.out.sites.length - 1;
+	}
+
+	private i64 getIndex(i64 at) {
+		i64 depth = self.stack.length;
+		Operand key = self.pop();
+		Operand target = self.pop();
+		i64 b = self.use(target, depth - 2, 1);
+		if (self.isText(key)) {
+			return self.result(at, CodeOp.GetField, b, 0, self.newSite(key));
+		}
+		return self.result(at, CodeOp.GetIndex, b, self.use(key, depth - 1, 2), 0);
+	}
+
+	private i64 setIndex(i64 at) {
+		i64 depth = self.stack.length;
+		i64 c = self.use(self.stack[depth - 1], depth - 1, 3);
+		Operand value = self.stack[depth - 1];
+		Operand key = self.stack[depth - 2];
+		i64 a = self.use(self.stack[depth - 3], depth - 3, 1);
+		if (self.isText(key)) {
+			self.emit(CodeOp.SetField, a, 0, c, self.newSite(key));
+		} else {
+			self.emit(CodeOp.SetIndex, a, self.use(key, depth - 2, 2), c);
+		}
+		self.stack.resize(depth - 3, Operand(OperandKind.Null));
+		if (self.next(at + 1) == ScriptOpcode.Pop) {
+			self.consume(at + 1);
+			return at + 2;
+		}
+		if (value.kind == OperandKind.Register) {
+			self.copy(value.value, self.home(depth - 3));
+			value = Operand(OperandKind.Register, self.home(depth - 3));
+		}
+		self.push(value);
+		return at + 1;
+	}
+}

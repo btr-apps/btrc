@@ -4,6 +4,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.MetalBlit;
@@ -155,6 +156,15 @@ public class MetalDriver implements IGpuBackend {
 	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
 	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
 	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		MtlObject dev = self.requireDevice("ask for a format");
+		u32 samples = 0;
+		for (u32 count = 1; count <= EVERY_SAMPLE_COUNT; count *= 2) {
+			samples |= MTLDevice_supportsTextureSampleCount(dev, u64(count)) ? count : 0;
+		}
+		return GpuFormatSupport(everyFormatSupport(format).usages, samples, true, true, true);
+	}
 
 	private MtlObject requireDevice(string what) {
 		MtlObject? dev = self.mtlDevice;

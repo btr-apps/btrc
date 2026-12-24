@@ -1,4 +1,0 @@
-//! Thin Apple CSPRNG dispatch shim (`RandomApple`).
-
-@render("file", body = "//! Generated Apple CSPRNG dispatch shim. Do not edit.\n\nimport Library.Crypto.RandomApple;\n\nvoid fillPlatformRandom(MemoryRange<u8> out) {{ appleFillRandom(out); }}\n")
-render file;

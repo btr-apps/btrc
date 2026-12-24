@@ -1,0 +1,350 @@
+//! Limits: what a running script has used of its instructions, memory and time, and how the host cancels it.
+
+import Library.Core.Time.Duration;
+import Library.Scripting.{Bytecode, Cycles, Error, Permissions, VM, Value};
+
+/// How many bytes of text make one memory item, and one instruction of a builtin's work.
+const i64 LIMITS_BYTES_PER_ITEM = 64;
+
+/// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
+const i64 LIMITS_CHECK_INTERVAL = 256;
+
+/// How many values, variables or instructions the engine copies or compares in a row for the work of one instruction.
+const i64 LIMITS_VALUES_PER_ITEM = 16;
+
+/// How many memory items may be in use before the first search for cycles. After each search the next one waits until twice
+/// as much is in use, so all searches together take time in proportion to what the scripts allocate. If that would be too
+/// close to the limit, it starts with twice the room that a search like the last one takes, or a quarter of the room.
+const i64 LIMITS_FIRST_COLLECTION = 4096;
+
+/// A search goes through this many values in one piece, and waits for this many new memory items before the next one, or for a
+/// quarter of the free room. Each new item pays for as many values as the third number says.
+const i64 LIMITS_SEARCH_PIECE = 16384;
+const i64 LIMITS_SEARCH_WAIT = 512;
+const i64 LIMITS_SEARCH_PACE = 32;
+
+/// Stops a script from any thread. The call that is running ends with a `ScriptCancelledError`, which the script can't catch.
+public class ScriptCanceller {
+	Atomic<bool> flag = Atomic<bool>(false);
+
+	ScriptCanceller() {}
+
+	/// Stops the running call, and every later one until `reset`.
+	@inline @realtime public void cancel() {
+		self.flag.set(true);
+	}
+
+	/// Whether the script is cancelled.
+	@inline @realtime public bool isCancelled { get => self.flag.get(); }
+
+	/// Lets the script run again.
+	@inline @realtime public void reset() {
+		self.flag.set(false);
+	}
+}
+
+/// The counts of one engine: instructions and time since its call began, and memory that is in use now.
+class ScriptUsage {
+	i64 maxInstructions;
+	i64 maxItems;
+	Duration? maxTime;
+	Function<i64()>? clock;
+	ScriptCanceller canceller = ScriptCanceller();
+	i64 instructions = 0;
+	i64 items = 0;
+	i64 startedNanos = 0;
+	i64 untilCheck = 0;
+
+	/// The line that the script is in, for the errors of the limits.
+	i64 line = 0;
+
+	/// The VM whose roots the search for cycles starts from.
+	@weak ScriptVM? vm = null;
+	i64 collections = 0;
+
+	/// The search for cycles that is under way. It can take many calls.
+	private CycleCollector? search = null;
+
+	/// How many values the search may still go through because of what has been allocated. Below 0 it has gone through more.
+	private i64 paid = 0;
+
+	/// How many values this search has gone through, and how many the last one did.
+	private i64 searched = 0;
+	private i64 lastSearched = LIMITS_SEARCH_PIECE;
+
+	/// With more than `collectAt` items in use, a search starts or goes on. That is `wait` items more than at the last time.
+	private i64 collectAt = 0;
+	private i64 wait = 0;
+
+	/// The first of all lists, maps and functions, which are a chain from the newest to the oldest.
+	@weak ScriptAllocation? newest = null;
+
+	ScriptUsage(ScriptPermissions permissions) {
+		self.maxInstructions = permissions.maxInstructions;
+		self.maxItems = permissions.maxMemoryItems;
+		self.maxTime = permissions.maxTime;
+		self.clock = permissions.clock;
+		self.waitForMore(0);
+	}
+
+	/// Starts the counts of a call that the host makes while no script runs.
+	void begin() {
+		self.line = 0;
+		self.restartWork();
+		Function<i64()>? clock = self.clock;
+		if (clock != null) {
+			self.startedNanos = clock();
+		}
+	}
+
+	/// Starts the count of instructions again, and goes on with the time.
+	void restartWork() {
+		self.instructions = 0;
+		self.untilCheck = 0;
+	}
+
+	/// Counts instructions, or the work of a builtin or the compiler as if it were instructions.
+	void work(i64 count) {
+		self.instructions = Math.satAdd(self.instructions, count);
+		if (self.instructions > self.maxInstructions) {
+			throw ScriptBudgetError(f"instruction budget exceeded ({self.maxInstructions})", self.line);
+		}
+		self.untilCheck -= count;
+		if (self.untilCheck <= 0) {
+			self.untilCheck = LIMITS_CHECK_INTERVAL;
+			self.check();
+		}
+	}
+
+	/// Counts the work of going through text. Less than 64 bytes are part of the instruction that does it.
+	@inline void workOnText(i64 bytes) {
+		if (bytes >= LIMITS_BYTES_PER_ITEM) {
+			self.work(bytes / LIMITS_BYTES_PER_ITEM);
+		}
+	}
+
+	/// Counts the work of copying or comparing `count` values, variables or instructions in a row. Less than 16 are part of
+	/// the instruction that does it.
+	@inline void workOnValues(i64 count) {
+		if (count >= LIMITS_VALUES_PER_ITEM) {
+			self.work(count / LIMITS_VALUES_PER_ITEM);
+		}
+	}
+
+	private void check() {
+		if (self.canceller.isCancelled) {
+			throw ScriptCancelledError("the script was cancelled", self.line);
+		}
+		Function<i64()>? clock = self.clock;
+		Duration? limit = self.maxTime;
+		if (clock != null && limit != null && clock() - self.startedNanos > limit.totalNanos) {
+			throw ScriptBudgetError(f"time limit exceeded ({limit})", self.line);
+		}
+	}
+
+	/// Takes memory items before they are allocated.
+	void take(i64 count) {
+		if (count > self.collectAt - self.items) {
+			self.makeRoom(count);
+		}
+		self.items += count;
+	}
+
+	private bool hasRoom(i64 count) {
+		return count <= self.maxItems - self.items;
+	}
+
+	/// Frees values that only refer to each other, and stops the script if there still isn't room for `count` items.
+	///
+	/// A search starts while there is room. What scripts allocate from then on pays for it piece by piece, so it never stops a
+	/// call that has room, and doesn't count as its work. Without room the call has to end the search, and all that isn't paid
+	/// for counts. If that is more than the call may do, the next one goes on with it.
+	private void makeRoom(i64 count) {
+		self.paid = Math.satAdd(self.paid, Math.satMul(self.wait, LIMITS_SEARCH_PACE));
+		self.wait = 0;
+		if (self.hasRoom(count)) {
+			self.goOnSearching(Math.min(self.paid, LIMITS_SEARCH_PIECE), false);
+		}
+		while (!self.hasRoom(count)) {
+			// A search that started before this may have missed what the script let go of since then.
+			bool isNew = self.search == null;
+			self.endSearch();
+			if (isNew && !self.hasRoom(count)) {
+				throw ScriptBudgetError(f"memory item budget exceeded ({self.maxItems})", self.line);
+			}
+		}
+		self.waitForMore(self.items + count);
+	}
+
+	/// Chooses when to look for cycles again, with `used` items in use.
+	private void waitForMore(i64 used) {
+		i64 room = self.maxItems - used;
+		if (self.search == null) {
+			i64 latest = Math.max(room / 4, room - 2 * self.lastSearched / LIMITS_SEARCH_PACE);
+			self.wait = Math.min(Math.max(LIMITS_FIRST_COLLECTION - used, used), latest);
+		} else {
+			self.wait = Math.min(LIMITS_SEARCH_WAIT, room / 4);
+		}
+		self.collectAt = used + self.wait;
+	}
+
+	/// Goes through about `limit` values, in a new search if none is under way. A search that is done frees what it has found,
+	/// if that is paid for or `isUrgent`.
+	private void goOnSearching(i64 limit, bool isUrgent) {
+		ScriptVM? vm = self.vm;
+		if (vm == null) {
+			return;
+		}
+		CycleCollector search = self.search || vm.searchForCycles();
+		self.search = search;
+		i64 passed = search.goOn(limit);
+		if (search.isDone && (isUrgent || search.cost <= self.paid - passed)) {
+			self.search = null;
+			passed += vm.freeCycles(search);
+			self.lastSearched = self.searched + passed;
+			self.searched = 0;
+			self.paid = Math.min(self.paid - passed, 0);
+		} else {
+			self.searched += passed;
+			self.paid -= passed;
+		}
+	}
+
+	/// Goes on until the search has ended. The clock can call the engine, and such a call may end it too.
+	private void endSearch() {
+		bool isDone = false;
+		while (!isDone) {
+			self.goOnSearching(LIMITS_SEARCH_PIECE, true);
+			isDone = self.search == null;
+			if (self.paid < 0) {
+				i64 owed = -self.paid;
+				self.paid = 0;
+				self.workOnValues(owed);
+			} else {
+				self.check();
+			}
+			isDone = isDone || self.search == null;
+		}
+	}
+
+	/// Forgets the search that is under way.
+	void stopSearching() {
+		self.search = null;
+		self.searched = 0;
+	}
+
+	@inline @noThrow void giveBack(i64 count) {
+		self.items -= count;
+	}
+
+	/// Adds a list, map or function to the chain of all of them.
+	void track(ScriptAllocation memory) {
+		ScriptAllocation? second = self.newest;
+		memory.older = second;
+		if (second != null) {
+			second.newer = memory;
+		}
+		self.newest = memory;
+	}
+
+	@noThrow void untrack(ScriptAllocation memory) {
+		ScriptAllocation? newer = memory.newer;
+		ScriptAllocation? older = memory.older;
+		if (newer == null) {
+			self.newest = older;
+		} else {
+			newer.older = older;
+		}
+		if (older != null) {
+			older.newer = newer;
+		}
+	}
+
+	/// A list or map that the host made gets memory in which its length doesn't count, so that what the script adds to it does,
+	/// and so that the search for cycles finds it. Other values stay as they are.
+	ScriptValue adopt(ScriptValue value) {
+		if (!value.isUntracked) {
+			return value;
+		}
+		ScriptAllocation memory = ScriptAllocation(self);
+		memory.hostLength = (value.isList ? value.asList().length : value.asMap().length) + 1;
+		return memory.hold(value.data);
+	}
+}
+
+/// The memory of one list, map, text or function of a script. Every copy of the value refers to it, and with the last copy
+/// the memory is given back.
+class ScriptAllocation {
+	ScriptUsage usage;
+	i64 items = 0;
+
+	/// The length of a list or map that the host made, which doesn't count.
+	i64 hostLength = 0;
+	i64 textBytes = 0;
+
+	/// The list, map or function that this is the memory of. For others it is null, because they don't refer to values.
+	ScriptData data = ScriptData.Null;
+
+	/// What a function runs, or `null` for other values.
+	ScriptClosure? closure = null;
+
+	/// The neighbours in the chain of all lists, maps and functions.
+	@weak ScriptAllocation? newer = null;
+	@weak ScriptAllocation? older = null;
+	bool isTracked = false;
+
+	/// The last search for cycles that saw it, and its number among the candidates of that one, or -1.
+	i64 seen = 0;
+	i64 candidate = -1;
+
+	ScriptAllocation(ScriptUsage usage) {
+		self.usage = usage;
+	}
+
+	~ScriptAllocation() {
+		self.usage.giveBack(self.items);
+		if (self.isTracked) {
+			self.usage.untrack(self);
+		}
+	}
+
+	/// The value of a list, map or function, whose memory this is from now on.
+	ScriptValue hold(ScriptData data, ScriptClosure? closure = null) {
+		self.data = data;
+		self.closure = closure;
+		self.isTracked = true;
+		self.usage.track(self);
+		return ScriptValue.allocated(data, self);
+	}
+
+	/// Counts what the memory that this replaces has counted.
+	void renew(i64 items, i64 hostLength) {
+		self.items = items;
+		self.hostLength = hostLength;
+		self.usage.items += items;
+	}
+
+	void add(i64 count) {
+		self.usage.take(count);
+		self.items += count;
+	}
+
+	/// Adds bytes of text: one item for each 64 of all bytes added so far.
+	void addText(i64 bytes) {
+		i64 before = (self.textBytes + LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+		self.textBytes = Math.satAdd(self.textBytes, bytes);
+		i64 grown = (Math.satAdd(self.textBytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM) - before;
+		if (grown > 0) {
+			self.add(grown);
+			self.usage.work(grown);
+		}
+	}
+
+	/// Makes room for a list of `length` values. A list keeps its memory when it gets shorter, so growing again costs nothing.
+	void growTo(i64 length) {
+		i64 needed = length + 1 - self.hostLength;
+		if (needed > self.items) {
+			self.add(needed - self.items);
+		}
+	}
+}

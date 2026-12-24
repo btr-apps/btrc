@@ -1,0 +1,414 @@
+//! Work on files by name in an open folder, so that a name or a link that changes meanwhile can't lead anywhere else.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.File;
+import Library.System.FileSync;
+import Library.System.Path;
+import Library.System.RawFolder;
+import Library.System.RawPosix;
+
+const u32 GROUP_BITS = 0o070;
+const u32 OTHER_BITS = 0o007;
+const u32 KEEP_OWNER = 0xFFFFFFFF;
+const u32 PRIVATE_FILE_MODE = 0o600;
+const i32 MAX_LINKS = 40;
+const i64 MAX_TEMP_NAMES = 64;
+
+/// An open folder. It stays the same folder when something else renames it or puts a link in its place.
+class PosixFolder {
+	private FileDescriptor fd;
+
+	PosixFolder(@closes FileDescriptor fd) {
+		self.fd = fd;
+	}
+
+	static i32 flags(bool followLink) {
+		return searchFlag() | i32(O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW()));
+	}
+
+	/// This folder opened for reading, which needs the right to read it.
+	private i32 openToRead() {
+		return openat(self.fd.raw(), ".", i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC()), 0);
+	}
+
+	/// Opens the folder at `path` as the system reads it, links included.
+	static PosixFolder at(string path) {
+		return PosixFolder(FileDescriptor(open(path, PosixFolder.flags(true), 0)));
+	}
+
+	/// Opens a folder that `path` names, seen from this one.
+	PosixFolder openFolder(string path, bool followLink) {
+		return PosixFolder(FileDescriptor(openat(self.fd.raw(), path, PosixFolder.flags(followLink), 0)));
+	}
+
+	/// Creates a file that wasn't there before.
+	FileDescriptor createFile(string name, u32 mode) {
+		return FileDescriptor(openat(self.fd.raw(), name, i32(O_RDWR() | O_CREAT() | O_EXCL() | O_CLOEXEC()), mode));
+	}
+
+	/// Fails if this program may not write to the file `name`.
+	void requireWritable(string name) {
+		try {
+			close(openat(self.fd.raw(), name, i32(O_WRONLY() | O_NOFOLLOW() | O_CLOEXEC()), 0));
+		} catch (PlatformError e) {
+			// A program that is running can't be written to, but it can be replaced.
+			if (e.code != i32(ETXTBSY())) {
+				throw e;
+			}
+		}
+	}
+
+	/// What `name` is, without following it when it is a link, or `null` when there is no such name.
+	FileStat? stat(string name) {
+		try {
+			return fstatat(self.fd.raw(), name, i32(AT_SYMLINK_NOFOLLOW()));
+		} catch (PlatformError e) {
+			if (e.code == i32(ENOENT())) {
+				return null;
+			}
+			throw e;
+		}
+	}
+
+	/// The folder's identity, which its name doesn't change.
+	FileId id() {
+		FileStat info = fstat(self.fd.raw());
+		return FileId(info.device, info.file);
+	}
+
+	/// The names in the folder, without `.` and `..`.
+	Vector<string> names() {
+		Vector<string> found = [];
+		// The stream closes the descriptor it reads, so it gets one of its own.
+		for item in readFolder(PosixFolder.streamOf(self.openToRead())) {
+			found.push(item.name);
+		}
+		return found;
+	}
+
+	static DirectoryStream streamOf(i32 fd) {
+		try {
+			return fdopendir(fd);
+		} catch (PlatformError e) {
+			close(fd);
+			throw e;
+		}
+	}
+
+	string readLink(string name) {
+		MemoryRange<u8> target = MemoryRange.allocate<u8>(1024);
+		i64 length = readlinkat(self.fd.raw(), name, target);
+		while (length == target.length) {
+			target = MemoryRange.allocate<u8>(target.length * 2);
+			length = readlinkat(self.fd.raw(), name, target);
+		}
+		return string.fromBytes(target, length);
+	}
+
+	private void unlink(string name, i32 flags) {
+		try {
+			unlinkat(self.fd.raw(), name, flags);
+		} catch (PlatformError e) {
+			if (e.code != i32(ENOENT())) {
+				throw e;
+			}
+		}
+	}
+
+	/// Removes a file or link, if it is still there.
+	void remove(string name) {
+		self.unlink(name, 0);
+	}
+
+	/// Removes a folder with nothing left in it, if it is still there.
+	void removeFolder(string name) {
+		self.unlink(name, i32(AT_REMOVEDIR()));
+	}
+
+	/// Removes `name` if it is an empty folder, which needs no right to look into it.
+	bool removeEmptyFolder(string name) {
+		try {
+			self.removeFolder(name);
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	void rename(string from, string to) {
+		renameat(self.fd.raw(), from, self.fd.raw(), to);
+	}
+
+	/// Makes the names in the folder last through a power cut, where the file system can and this program may read the folder.
+	void sync() {
+		try {
+			FileDescriptor readable = FileDescriptor(self.openToRead());
+			try {
+				syncDescriptor(readable.raw());
+			} finally {
+				readable.close();
+			}
+		} catch (PlatformError e) {
+			if (e.code != i32(EINVAL()) && e.code != i32(EOPNOTSUPP()) && !isRefused(e)) {
+				throw e;
+			}
+		}
+	}
+}
+
+/// The names in the folder at `path`, and what it says that each one is. Without `followLink` a link to a folder isn't one.
+Vector<FolderItem> posixListFolder(string path, bool followLink = true) {
+	try {
+		return readFolder(PosixFolder.streamOf(open(path, i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW())), 0)));
+	} catch (PlatformError e) {
+		if (!followLink && e.code == i32(ELOOP())) {
+			throw SystemError.fromErrno("open", i32(ENOTDIR()), path);
+		}
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+@inline bool isKind(FileStat info, i64 kind) {
+	return (info.mode & u32(S_IFMT())) == u32(kind);
+}
+
+/// Whether this program may not do what it asked for.
+@inline bool isRefused(PlatformError e) {
+	return e.code == i32(EACCES()) || e.code == i32(EPERM()) || e.code == i32(EROFS());
+}
+
+/// A folder that is being emptied, and what is left to remove in it.
+struct FolderLevel {
+	string name;
+	FileId id;
+	Vector<string> left;
+
+	FolderLevel(string name, FileId id, Vector<string> left) {
+		self.name = name;
+		self.id = id;
+		self.left = left;
+	}
+}
+
+/// Removes the file, link or folder at `path`, and everything in the folder. It opens each folder without following links and
+/// removes names from the open folder. Only one folder is open at a time, however deep they go: on the way back up it opens
+/// `..`, and stops if that isn't the folder it came from.
+void platformRemoveTree(string path) {
+	string root = Path.fileName(path);
+	if (root.isEmpty || root == "." || root == ".." || Path.isRootOnly(root)) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.removeAll", path, "the path must end with the name of what to remove");
+	}
+	try {
+		PosixFolder here = PosixFolder.at(Path.parent(path));
+		Vector<FolderLevel> levels = [FolderLevel("", here.id(), [root])];
+		while (true) {
+			FolderLevel level = levels[levels.length - 1];
+			string? name = level.left.pop();
+			if (name != null) {
+				FileStat? info = here.stat(name);
+				if (info == null) {
+					if (levels.length == 1) {
+						throw SystemError.fromErrno("Directory.removeAll", i32(ENOENT()), path);
+					}
+				} else if (!isKind(info, S_IFDIR())) {
+					here.remove(name);
+				} else if (!here.removeEmptyFolder(name)) {
+					PosixFolder inner = here.openFolder(name, false);
+					levels.push(FolderLevel(name, inner.id(), inner.names()));
+					here = inner;
+				}
+				continue;
+			}
+			levels.pop();
+			if (levels.isEmpty) {
+				return;
+			}
+			here = here.openFolder("..", false);
+			if (here.id() != levels[levels.length - 1].id) {
+				throw SystemError(SystemErrorKind.Other, 0, "Directory.removeAll", path, f"the folder '{level.name}' was moved while it was being removed");
+			}
+			here.removeFolder(level.name);
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// A new file under a name of its own in `folder`. It takes another name, or `close` removes it.
+class PosixTempFile {
+	private PosixFolder folder;
+	private string name;
+	private bool placed = false;
+	FileDescriptor file;
+
+	PosixTempFile(PosixFolder folder, string name, @closes FileDescriptor file) {
+		self.folder = folder;
+		self.name = name;
+		self.file = file;
+	}
+
+	static PosixTempFile create(PosixFolder folder, u32 mode) {
+		string stem = f".btrc-{processId()}-{Clock.monotonicNanos()}";
+		for (i64 attempt = 0; attempt < MAX_TEMP_NAMES; attempt += 1) {
+			string name = f"{stem}-{attempt}.tmp";
+			try {
+				return PosixTempFile(folder, name, folder.createFile(name, mode));
+			} catch (PlatformError e) {
+				if (e.code != i32(EEXIST())) {
+					throw e;
+				}
+			}
+		}
+		throw PlatformError("open", i32(EEXIST()));
+	}
+
+	/// Puts the file in the place of `target`, in one step.
+	void takeName(string target) {
+		self.folder.rename(self.name, target);
+		self.placed = true;
+	}
+
+	@closes @noThrow void close() {
+		self.file.close();
+		if (!self.placed) {
+			try {
+				self.folder.remove(self.name);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// The folder and the name that `path` leads to when every link is followed, the last one too. Nothing has to exist there.
+(PosixFolder, string) posixFollowLinks(string path) {
+	PosixFolder folder = PosixFolder.at(Path.parent(path));
+	string name = Path.fileName(path);
+	bool namesFolder = Path.hasTrailingSeparator(path);
+	for (i32 links = 0; links < MAX_LINKS; links += 1) {
+		if (namesFolder) {
+			throw PlatformError("open", i32(EISDIR()));
+		}
+		FileStat? info = folder.stat(name);
+		if (info == null || !isKind(info, S_IFLNK())) {
+			return (folder, name);
+		}
+		string target = folder.readLink(name);
+		folder = folder.openFolder(Path.parent(target), true);
+		name = Path.fileName(target);
+		namesFolder = Path.hasTrailingSeparator(target);
+	}
+	throw PlatformError("open", i32(ELOOP()));
+}
+
+/// Gives a new file the owner, group and permission bits of the file it replaces. Without the right to keep the group, the
+/// group gets what everyone else has, because the bits were meant for other people.
+void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
+	u32 bits = old.mode & PERMISSION_BITS;
+	FileStat own = fstat(fd);
+	if (own.uid != old.uid || own.gid != old.gid) {
+		try {
+			fchown(fd, old.uid, old.gid);
+		} catch (PlatformError noOwner) {
+			try {
+				fchown(fd, KEEP_OWNER, old.gid);
+			} catch (PlatformError noGroup) {
+				bits = (bits & ~GROUP_BITS) | ((bits & OTHER_BITS) << 3);
+			}
+		}
+	}
+	fchmod(fd, mode || bits);
+}
+
+/// A new file beside the one that it's going to replace.
+class PosixReplacement {
+	PosixFolder folder;
+	string name;
+	FileStat? old;
+	PosixTempFile temp;
+
+	PosixReplacement(PosixFolder folder, string name, FileStat? old, @closes PosixTempFile temp) {
+		self.folder = folder;
+		self.name = name;
+		self.old = old;
+		self.temp = temp;
+	}
+
+	/// `null` if this program may not look into the folder or create a file there. It throws if the file is protected against writing.
+	static PosixReplacement? begin(string path, u32 newMode, u32? mode) {
+		try {
+			var (folder, name) = posixFollowLinks(path);
+			FileStat? old = folder.stat(name);
+			if (old != null && isKind(old, S_IFDIR())) {
+				throw SystemError.fromErrno("File.replace", i32(EISDIR()), path);
+			}
+			if (old != null && !isKind(old, S_IFREG())) {
+				throw SystemError(SystemErrorKind.InvalidPath, 0, "File.replace", path, "only a regular file can be replaced");
+			}
+			if (old != null) {
+				// The folder's rights would be enough to replace a file that is protected against writing.
+				try {
+					folder.requireWritable(name);
+				} catch (PlatformError e) {
+					throw SystemError.fromPlatformError(e, path);
+				}
+			}
+			return PosixReplacement(folder, name, old, PosixTempFile.create(folder, old == null && mode == null ? newMode : PRIVATE_FILE_MODE));
+		} catch (PlatformError e) {
+			if (!isRefused(e)) {
+				throw e;
+			}
+			return null;
+		}
+	}
+}
+
+/// Writes the chunks that `next` returns, until it returns `null`, to a new file beside `path`, and then puts that in the
+/// place of `path` in one step. Whatever fails, `path` has either all of the old content or all of the new. Returns `false`, with
+/// nothing done, if this program may not create a file there.
+///
+/// A file that is already there keeps its owner and permission bits, unless `mode` says otherwise. A new one gets `mode`,
+/// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place. A copy of `original` gets
+/// the mark that says where it came from.
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
+	try {
+		PosixReplacement? started = PosixReplacement.begin(path, newMode, mode);
+		if (started == null) {
+			return false;
+		}
+		PosixTempFile temp = started.temp;
+		try {
+			MemoryRange<u8>? chunk = next();
+			while (chunk != null) {
+				temp.file.writeAll(chunk);
+				chunk = next();
+			}
+			i32 fd = temp.file.raw();
+			FileStat? old = started.old;
+			if (old != null) {
+				keepOwnerAndMode(fd, old, mode);
+			} else if (mode != null) {
+				fchmod(fd, mode);
+			}
+			if (original != null) {
+				copyMark(original, fd);
+			}
+			if (durable || old != null) {
+				syncDescriptor(fd);
+			}
+			temp.takeName(started.name);
+			if (durable) {
+				started.folder.sync();
+			}
+		} finally {
+			temp.close();
+		}
+		return true;
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}

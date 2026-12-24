@@ -1,4 +1,0 @@
-//! Thin non-POSIX host environment fallback dispatch shim (`HostEnvFallback`).
-
-@render("file", body = "//! Generated portable host environment fallback shim. Do not edit.\n\nimport Library.System.HostEnvFallback;\n\nstring? lookupHostEnv(string name) {{ return fallbackLookupHostEnv(name); }}\nvoid recordTrackedEnvKey(string key) {{ fallbackRecordTrackedEnvKey(key); }}\nvoid removeTrackedEnvKey(string key) {{ fallbackRemoveTrackedEnvKey(key); }}\nVector<string> readHostEnvironment() {{ return fallbackReadHostEnvironment(); }}\n")
-render file;

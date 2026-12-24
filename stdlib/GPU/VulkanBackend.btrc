@@ -5,6 +5,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -13,6 +14,7 @@ import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
+import Library.GPU.SpirvReflect;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
@@ -42,10 +44,17 @@ public class VulkanGpuBackend implements IGpuBackend {
 		VkObjects objects = VkObjects();
 		VkSubmitQueue queue = VkSubmitQueue(gpu);
 		self.gpu = gpu;
-		self.table = GpuResourceTable();
+		GpuResourceTable table = GpuResourceTable();
+		table.features.depthBiasClamp = gpu.limits.depthBiasClamp;
+		table.features.maxStepRate = gpu.limits.maxVertexDivisor;
+		table.features.independentBlend = gpu.limits.independentBlend;
+		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
+		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
+		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
+		self.table = table;
 		self.objects = objects;
 		self.submits = queue;
-		self.encoder = VkEncoder(gpu, objects, queue.sync);
+		self.encoder = VkEncoder(gpu, objects, queue.sync, table.uses);
 		self.layouts = VkLayoutCache();
 	}
 
@@ -69,6 +78,10 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	@inline public GpuLimits limits { get => self.gpu.promised; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		self.requireOpen();
+		return vkFormatSupport(self.gpu.physical, format);
+	}
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Vulkan; }
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
@@ -238,7 +251,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 	public GpuRenderPipelineId createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
-		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts);
+		VkRenderPipelineEntry entry = buildVkRenderPipeline(self.gpu, self.layouts, desc, facts, self.table.features);
 		GpuRenderPipelineId id = self.table.addRenderPipeline(facts);
 		self.objects.renderPipelines.put(id.bits, entry);
 		return id;
@@ -263,7 +276,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu.device, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts, self.limits, self.table.features);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		self.objects.computePipelines.put(id.bits, entry);
 		return id;

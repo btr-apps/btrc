@@ -79,13 +79,13 @@ public struct StallEvent {
 	private QaPhase phaseVal;
 
 	/// Creates an immutable `StallEvent`.
-	public StallEvent(i64 stallIndex, i64 detectedAtNanos, i64 stallDurationNanos, i64 frameIndex, QaPhase phase, u64 instructionAddress, string symbolName) {
+	public StallEvent(i64 stallIndex, i64 detectedAtNanos, i64 stallDurationNanos, i64 frameIndex, QaPhase phase, u64? instructionAddress, string symbolName) {
 		self.indexVal = Math.max(0, stallIndex);
 		self.detectedAtVal = Math.max(0, detectedAtNanos);
 		self.durationNsVal = Math.max(0, stallDurationNanos);
 		self.frameIdxVal = Math.max(0, frameIndex);
 		self.phaseVal = phase;
-		self.addressVal = instructionAddress;
+		self.addressVal = instructionAddress || 0;
 		self.symbolVal = symbolName;
 	}
 
@@ -116,8 +116,8 @@ public struct StallEvent {
 	/// Last reported QA phase before the stall.
 	@inline @realtime public QaPhase phase { get => self.phaseVal; }
 
-	/// Optional instruction address active at the stall point (`0` if unavailable).
-	@inline @realtime public u64 instructionAddress { get => self.addressVal; }
+	/// The instruction address that the last heartbeat before the stall gave, or `null` when it gave none.
+	@inline @realtime public u64? instructionAddress { get => self.addressVal != 0 ? self.addressVal : null; }
 
 	/// Resolved symbol name if symbols were loaded and `instructionAddress` matched, else `""`.
 	@inline @realtime public string symbolName { get => self.symbolVal; }
@@ -130,7 +130,7 @@ public struct StallEvent {
 		obj["stall_duration_ns"] = JSONValue.Int(self.durationNsVal);
 		obj["frame"] = JSONValue.Int(self.frameIdxVal);
 		obj["phase"] = JSONValue.Text(qaPhaseName(self.phaseVal));
-		obj["address"] = JSONValue.Int(i64(self.addressVal));
+		obj["address"] = Measure.json(self.addressVal != 0 ? i64(self.addressVal) : null);
 		if (!self.symbolVal.isEmpty) {
 			obj["symbol"] = JSONValue.Text(self.symbolVal);
 		}
@@ -579,8 +579,8 @@ public class UiWatchdog implements IUiWatchdog {
 		for (i64 i = 0; i < count; i += 1) {
 			QaPhase ph = qaPhaseFromId(copyPh[i]) || QaPhase.Present;
 			u64 ip = copyIp[i];
-			string sym = self.resolver?.resolve(ip) || "";
-			out.push(StallEvent(copyIdx[i], copyDet[i], copyDur[i], copyFrm[i], ph, ip, sym));
+			string sym = ip != 0 ? self.resolver?.resolve(ip) || "" : "";
+			out.push(StallEvent(copyIdx[i], copyDet[i], copyDur[i], copyFrm[i], ph, ip != 0 ? ip : null, sym));
 		}
 		return out;
 	}

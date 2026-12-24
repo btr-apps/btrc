@@ -1,20 +1,21 @@
 # Safe generated Windows Win32 and BCrypt bindings.
 
 [[native.bindings]]
-module = "Interop.Windows.Raw"
+module = "Library.Interop.Windows.Raw"
 os = ["windows"]
 conventions = "windows"
 sdk-header = ["windows.h", "bcrypt.h"]
 symbols = [
 	"CreateFileW", "ReadFile", "WriteFile",
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
-	"GetCurrentProcessId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+	"GetCurrentProcessId", "GetCurrentThreadId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+	"WaitForSingleObject", "GetSystemInfo",
 	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
 	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
 	"SleepConditionVariableSRW", "GetSystemPowerStatus",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "INFINITE", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -45,6 +46,23 @@ arg4 = "nullable"
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
 
+[native.bindings.overrides.GetSystemInfo.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.GetSystemPowerStatus.parameters]
+arg0 = "out"
+
+# Since Windows XP neither of the two can fail.
+[native.bindings.overrides.QueryPerformanceCounter]
+status = "none"
+realtime = true
+parameters = { arg0 = "out" }
+
+[native.bindings.overrides.QueryPerformanceFrequency]
+status = "none"
+realtime = true
+parameters = { arg0 = "out" }
+
 [[native.bindings.records]]
 name = "SrwLock"
 c-type = "SRWLOCK"
@@ -56,6 +74,7 @@ c-type = "CONDITION_VARIABLE"
 [[native.bindings.records]]
 name = "LargeInteger"
 c-type = "LARGE_INTEGER"
+by-value = true
 fields = [
 	{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" },
 ]
@@ -63,10 +82,19 @@ fields = [
 [[native.bindings.records]]
 name = "SystemPowerStatus"
 c-type = "SYSTEM_POWER_STATUS"
+by-value = true
 fields = [
-	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", read-only = true },
-	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", read-only = true },
-	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", read-only = true },
+	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8" },
+	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8" },
+	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8" },
+]
+
+[[native.bindings.records]]
+name = "SystemInfo"
+c-type = "SYSTEM_INFO"
+by-value = true
+fields = [
+	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32" },
 ]
 
 [[native.bindings.records]]
@@ -79,6 +107,23 @@ name = "Overlapped"
 c-type = "OVERLAPPED"
 alloc = false
 
+[[native.bindings]]
+module = "Library.Interop.Windows.RawPath"
+os = ["windows"]
+conventions = "win_path"
+conventions-file = "win_path.btrd"
+sdk-header = ["windows.h"]
+symbols = ["GetFullPathNameW", "GetSystemDirectoryW", "GetTempPathW"]
+
+[native.bindings.overrides.GetFullPathNameW.parameters]
+arg0 = "wide_text"
+arg2 = "buffer:arg1"
+arg3 = "nullable"
+[native.bindings.overrides.GetSystemDirectoryW.parameters]
+arg0 = "buffer:arg1"
+[native.bindings.overrides.GetTempPathW.parameters]
+arg1 = "buffer:arg0"
+
 [[platform.modules]]
 os = ["windows"]
-modules = ["Win32.btrc"]
+modules = ["WidePath.btrc", "Win32.btrc"]

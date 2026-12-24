@@ -1,7 +1,7 @@
 //! Safe Foundation (`NSString`, `NSProcessInfo`) wrappers over generated ObjC bindings.
 
-import Interop.Apple.RawCore;
 import Library.Core.Text.UTF8;
+import Library.Interop.Apple.RawCore;
 
 const u64 NS_UTF8 = 4;
 

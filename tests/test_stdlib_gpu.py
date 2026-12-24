@@ -1,7 +1,7 @@
 """End-to-end tests for declarative `Library.GPU` (Step 17 Branch A).
 
 Covers 5-backend `Formats` & 4-backend `PipelineState` (including `GpuResourceState` and
-`GpuBackend` profiles) + `E0146` checks, `from-targets` metadata, binary `ContainerHeaders`
+`GpuBackend` profiles), binary `ContainerHeaders`
 codecs, `GpuCommandEncoder` pass state machine + NaN/Inf viewport guards, software reference
 `GpuDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
 propagation, limit/index-buffer enforcement, NaN clear safety), `E0141` `@closes` compile checks,
@@ -15,6 +15,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -30,8 +31,7 @@ from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
@@ -65,7 +65,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 
 class TestStdlibGpu(unittest.TestCase):
-    def test_formats_pipeline_state_and_from_targets_complete(self):
+    def test_formats_and_pipeline_state(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -110,62 +110,41 @@ void main() {
 	bool pipeOk = metalBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 5
 		&& vulkanBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 7
 		&& d3d12BlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 6
-		&& webgpuBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == "one-minus-src-alpha"
-		&& d3d12BlendOp(GpuBlendOp.Add) == 1 && webgpuBlendOp(GpuBlendOp.ReverseSubtract) == "reverse-subtract"
-		&& d3d12CompareOp(GpuCompareOp.LessEqual) == 4 && webgpuCompareOp(GpuCompareOp.GreaterEqual) == "greater-equal"
-		&& vulkanCullMode(GpuCullMode.Back) == 2 && webgpuCullMode(GpuCullMode.Front) == "front"
-		&& d3d12Topology(GpuTopology.TriangleList) == 4 && webgpuTopology(GpuTopology.TriangleStrip) == "triangle-strip"
-		&& vulkanLoadOp(GpuLoadOp.Clear) == 1 && webgpuLoadOp(GpuLoadOp.Load) == "load"
-		&& vulkanStoreOp(GpuStoreOp.Store) == 0 && webgpuStoreOp(GpuStoreOp.DontCare) == "discard"
-		&& metalFilterMode(GpuFilterMode.Linear) == 1 && webgpuFilterMode(GpuFilterMode.Nearest) == "nearest"
-		&& metalAddressMode(GpuAddressMode.MirrorRepeat) == 3 && webgpuAddressMode(GpuAddressMode.ClampToEdge) == "clamp-to-edge"
-		&& vulkanShaderStage(GpuShaderStage.Compute) == 32 && webgpuShaderStage(GpuShaderStage.Pixel) == "fragment"
+		&& d3d12BlendOp(GpuBlendOp.Add) == 1
+		&& d3d12CompareOp(GpuCompareOp.LessEqual) == 4
+		&& vulkanCullMode(GpuCullMode.Back) == 2
+		&& d3d12Topology(GpuTopology.TriangleList) == 4
+		&& vulkanLoadOp(GpuLoadOp.Clear) == 1
+		&& vulkanStoreOp(GpuStoreOp.Store) == 0
+		&& metalFilterMode(GpuFilterMode.Linear) == 1
+		&& metalAddressMode(GpuAddressMode.MirrorRepeat) == 3
+		&& vulkanShaderStage(GpuShaderStage.Compute) == 32
 		&& metalResourceState(GpuResourceState.RenderTarget) == 3
 		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
 		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& webgpuResourceState(GpuResourceState.ShaderRead) == "shader-read"
 		&& cudaBe.shaderTarget == "cuda" && cudaBe.supportsCompute && !cudaBe.supportsGraphics
 		&& metalBe.shaderTarget == "metal" && metalBe.supportsGraphics && metalBe.supportsReadback;
 
-	Vector<GpuTargetInfo> targets = gpuShaderTargets();
-	GpuTargetInfo? m = findGpuTarget("metal");
-	GpuTargetInfo? w = findGpuTarget("wgsl");
-	GpuTargetInfo? cu = findGpuTarget("cuda");
-	GpuTargetInfo? spv = findGpuTarget("spirv");
-	GpuTargetInfo? dx = findGpuTarget("dxil");
-	bool tgtOk = targets.length == 5
-		&& m != null && m.extension == "metal" && m.format == "text" && !m.isBinary
-		&& w != null && w.extension == "wgsl" && !w.isBinary
-		&& cu != null && cu.extension == "cu" && !cu.isBinary
-		&& spv != null && spv.extension == "spv" && spv.format == "words" && spv.isBinary
-		&& dx != null && dx.extension == "dxil" && dx.format == "bitstream" && dx.isBinary
-		&& findGpuTarget("nonexistent") == null;
-
 	Console.print(fmtOk && pitchOk && backendOk);
-	Console.print(pipeOk && tgtOk);
+	Console.print(pipeOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_missing_backend_row_triggers_e0146(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-gpu-e0146-") as raw:
-            td = Path(raw)
-            for name, mod, bad_row in (
-                ("BadGpuFmt", "Formats", ("tables/formats.btrd", "tables/formats_emit.btrd", "", '@row("cuda_format"', "row D24PlusStencil8;", "cuda_format")),
-                ("BadGpuPipe", "PipelineState", ("tables/pipeline_state.btrd", "tables/pipeline_state_emit.btrd", 'from-targets = ["metal", "wgsl", "cuda", "spirv", "dxil"]\n', '@row("d3d12_state", parent = "GpuResourceState"', "row Present;", "d3d12_state")),
-            ):
-                sch, tpl, ft, pat1, pat2, exp = bad_row
-                pkg = td / name
-                shutil.copytree(GPU_STDLIB, pkg)
-                (pkg / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\ndependency Library.System;\n")
-                (pkg / "btrc.toml").write_text(f'[[generate]]\nmodule = "{name}.{mod}"\nschema = ["{sch}"]\ntemplate = "{tpl}"\n{ft}')
-                txt = (pkg / sch).read_text()
-                (pkg / sch).write_text("\n".join(ln for ln in txt.splitlines() if not (pat1 in ln and pat2 in ln)) + "\n")
-                for stray in pkg.glob("*.btrc"):
-                    stray.unlink()
-                (pkg / "Main.btrc").write_text(f"import {name}.{mod};\nvoid main() {{}}\n")
-                res = build(pkg, td / f"store_{name}")
-                self.assertTrue(any("E0146" in d and exp in d for d in res.diagnostics), res.diagnostics)
+    def test_a_switch_that_forgets_a_format_or_a_state_names_it(self):
+        for module, enum, values, forgotten in (
+            ("PipelineState", "GpuCullMode", ("None", "Front"), "Back"),
+            ("Formats", "GpuFormat", tuple(re.findall(r"(\w+) = \d+", re.search(
+                r"enum GpuFormat : u8 \{(.*?)\}", (GPU_STDLIB / "Formats.btrc").read_text())[1]))[:-1], "R32Sint"),
+        ):
+            with self.subTest(enum=enum):
+                cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values)
+                td, res = _build_gpu_prog(f"import Library.GPU.{module};\n\ni32 number({enum} value) {{\n\tswitch (value) {{\n{cases}\t}}\n}}\n\n"
+                                          f"void main() {{ Console.print(number({enum}.{forgotten})); }}\n")
+                try:
+                    self.assertTrue(any(forgotten in d for d in res.diagnostics), res.diagnostics)
+                finally:
+                    td.cleanup()
 
     def test_closes_resources_require_closing_e0141(self):
         cases = (
@@ -243,8 +222,13 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 
+GpuTextureId closedTexture() {
+	GpuDevice dev = GpuDevice.createSoftware();
+	try { GpuTexture t = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try { return t.id; } finally { t.close(); } } finally { dev.close(); }
+}
+
 void main() {
-	GpuBufferId b1 = GpuBufferId.of(1);
+	GpuBufferId b1 = GpuBufferId();
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
 	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
 		&& !requiresComputePass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
@@ -261,8 +245,9 @@ void main() {
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	bad.beginRenderPass(GpuTextureId.of(1));
-	try { bad.beginRenderPass(GpuTextureId.of(1)); encErrs = false; } catch (StateError e) {}
+	try { bad.beginRenderPass(GpuTextureId()); encErrs = false; } catch (InvalidArgumentError e) {}
+	bad.beginRenderPass(closedTexture());
+	try { bad.beginRenderPass(closedTexture()); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
 	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}
@@ -311,16 +296,21 @@ void main() {
 				padCopy.copyBufferToBuffer(padBuf.id, 280, dstBuf.id, 0, 40);
 				try { dev.queue.submit(padCopy.finish()); guardsOk = false; } catch (IndexError e) {}
 
-				// Overlapping same-buffer copy (both forward and backward shift).
+				// A copy that overlaps itself is refused in both directions and writes nothing. One whose ranges only touch runs.
 				MemoryRange<u8> seq = MemoryRange.allocate<u8>(16);
 				for (i64 i = 0; i < 16; i += 1) { seq[i] = u8(i + 1); }
 				padBuf.writeBytes(0, seq);
-				GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
-				ov.copyBufferToBuffer(padBuf.id, 0, padBuf.id, 4, 12);
-				ov.copyBufferToBuffer(padBuf.id, 4, padBuf.id, 2, 12);
-				dev.queue.submit(ov.finish());
+				for (i64 from = 0; from <= 4; from += 4) {
+					GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
+					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, 4 - from, 12);
+					try { dev.queue.submit(ov.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
+				}
+				bool ovOk = padBuf.readBytes(0, 16)[4] == 5 && padBuf.readBytes(0, 16)[0] == 1;
+				GpuCommandEncoder beside = dev.createCommandEncoder("beside");
+				beside.copyBufferToBuffer(padBuf.id, 0, padBuf.id, 8, 8);
+				dev.queue.submit(beside.finish());
 				MemoryRange<u8> ovOut = padBuf.readBytes(0, 16);
-				bool ovOk = ovOut[0] == 1 && ovOut[1] == 2 && ovOut[2] == 1 && ovOut[3] == 2 && ovOut[13] == 12;
+				ovOk = ovOk && ovOut[0] == 1 && ovOut[7] == 8 && ovOut[8] == 1 && ovOut[15] == 8;
 
 				GpuTexture tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
 				try {
@@ -351,9 +341,10 @@ void main() {
 					try {
 					closedCpId = cp.id;
 
-					// NaN / negative / >1.0 clear color must clamp safely without C11 UB.
+					// A clear color that isn't a number is refused, and one outside 0 to 1 is clamped.
 					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
-					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF, -0.5, 2.5, 1.0);
+					try { nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF); guardsOk = false; } catch (InvalidArgumentError e) {}
+					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, -0.5, 2.5, 1.0);
 					nanEnc.endRenderPass();
 					nanEnc.beginRenderPass(r8Tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.0, 0.0, 1.0);
 					nanEnc.endRenderPass();
@@ -391,7 +382,7 @@ void main() {
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
 					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
-						&& dev.queue.fence.waitFor(3, I64_MAX)
+						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
 						&& dev.executedDraws == 2 && dev.executedDispatches == 1
@@ -426,7 +417,7 @@ void main() {
 
 					GpuCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
 					badPitch.copyBufferToTexture(padBuf.id, 0, I64_MAX, tex.id, 0, 0, 0, 2, 2);
-					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (IndexError e) {}
+					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 					} finally { cp.close(); }
 					} finally { rp.close(); }
 					// Closing pipelines unregisters them from backend state.
@@ -835,8 +826,8 @@ void main() {
                 with self.subTest(kernels=tgt):
                     res = build(gfx_pkg, td / "store_gfx", jobs=2, target=tgt)
                     self.assertEqual(res.diagnostics, [], res.diagnostics)
-                    k_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.Kernels")
-                    c_out = next(p for p in res.outputs if Path(p).stem == "Library.GPU.ComputeKernels")
+                    k_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.Kernels"))
+                    c_out = next(p for p in res.outputs if Path(p).stem.startswith("Library.GPU.ComputeKernels"))
                     self.assertGreater(Path(k_out).stat().st_size, 0)
                     self.assertGreater(Path(c_out).stat().st_size, 0)
                     if tgt == "metal":
@@ -868,10 +859,9 @@ void main() {
                                 self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
                         dxil_path = Path(k_out)
-                        for out_p in (k_out, c_out):
-                            raw_b = Path(out_p).read_bytes()
-                            info = verify_dxil(raw_b)
-                            verify_dxil_live(raw_b, info["bc"])
+                        self.assertEqual(set(verify_dxil_files(res.outputs)), {
+                            "fullscreenQuadVert", "premultiplyAlphaCompute", "mipDownsample2x2",
+                            "acesToneMapCompute", "boxBlurHorizontal"})
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
@@ -924,7 +914,7 @@ void main() {{
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 4 && dh.totalSize > 32);
+	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)

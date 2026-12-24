@@ -50,11 +50,21 @@ class FrameRing {
 		}
 	}
 
-	/// Whether a frame is free, or else counts a dropped one. A backend asks before it gets an image from the display,
-	/// which can take a while.
-	bool hasFree(i64 completedFence) {
+	/// The last ticket whose frames are free: `finished`, which the backend just asked its device for. The caller's own
+	/// `completedFence` can be older. Throws if it's newer, because a frame that the device still draws would be free.
+	i64 lastDone(i64 completedFence, i64 finished) {
 		self.requireOpen();
-		self.stream.retireCompleted(completedFence);
+		if (completedFence > finished) {
+			throw InvalidArgumentError(f"the device finished everything up to ticket {finished}, and not {completedFence}");
+		}
+		return finished;
+	}
+
+	/// Whether a frame is free after the ticket `done`, or else counts a dropped one. A backend asks before it gets an
+	/// image from the display, which can take a while.
+	bool hasFree(i64 done) {
+		self.requireOpen();
+		self.stream.retireCompleted(done);
 		if (self.stream.inFlightCount < i64(self.stream.bufferCount)) {
 			return true;
 		}
@@ -62,10 +72,10 @@ class FrameRing {
 		return false;
 	}
 
-	/// The next free frame, or null if the device still works on all of them.
-	SwapchainFrame? acquire(i64 completedFence, i64? nowNs) {
+	/// The next frame that is free after the ticket `done`, or null if the device still works on all of them.
+	SwapchainFrame? acquire(i64 done, i64? nowNs) {
 		self.requireOpen();
-		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, nowNs);
+		FrameSlot? slot = self.stream.acquireNextFrame(done, nowNs);
 		if (slot == null) {
 			return null;
 		}
@@ -101,8 +111,8 @@ class FrameRing {
 	/// Checks what `present` is called with, before the backend shows anything.
 	void requirePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
 		self.required(frame);
-		if (submittedFence <= 0) {
-			throw InvalidArgumentError("submittedFence must be positive");
+		if (submittedFence <= 0 || submittedFence > self.resources.submittedTicket) {
+			throw InvalidArgumentError(f"no submission got the ticket {submittedFence}: the last one got {self.resources.submittedTicket}");
 		}
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("present timestamp must be non-negative");

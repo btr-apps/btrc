@@ -108,21 +108,6 @@ CUresult CUDAAPI cuDeviceTotalMem_v2(size_t *bytes, CUdevice dev);
 #endif
 """
 
-NVRTC_H = """#ifndef BTRC_NVRTC_H
-#define BTRC_NVRTC_H
-#include <stddef.h>
-typedef enum { NVRTC_SUCCESS = 0 } nvrtcResult;
-typedef struct _nvrtcProgram *nvrtcProgram;
-nvrtcResult nvrtcCreateProgram(nvrtcProgram *prog, const char *src, const char *name, int numHeaders, const char * const *headers, const char * const *includeNames);
-nvrtcResult nvrtcCompileProgram(nvrtcProgram prog, int numOptions, const char * const *options);
-nvrtcResult nvrtcGetProgramLogSize(nvrtcProgram prog, size_t *logSizeRet);
-nvrtcResult nvrtcGetProgramLog(nvrtcProgram prog, char *log);
-nvrtcResult nvrtcGetPTXSize(nvrtcProgram prog, size_t *ptxSizeRet);
-nvrtcResult nvrtcGetPTX(nvrtcProgram prog, char *ptx);
-nvrtcResult nvrtcDestroyProgram(nvrtcProgram *prog);
-#endif
-"""
-
 
 def find_mingw_include() -> Path | None:
     """Finds real MinGW-w64 Windows SDK headers (`d3d12.h`, `dxgi1_4.h`) from Zig or nix store."""
@@ -187,7 +172,7 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
         host_inc = next((p for p in (host_sdk / "usr" / "include", host_sdk / "include") if p.is_dir()), host_sdk)
         if host_inc.is_dir():
             for item in host_inc.iterdir():
-                if item.name in ("vulkan", "vk_video", "cuda.h", "nvrtc.h"):
+                if item.name in ("vulkan", "vk_video", "cuda.h"):
                     continue
                 dst = inc / item.name
                 if not dst.exists() and not dst.is_symlink():
@@ -201,7 +186,6 @@ def cross_target_sdkroot(target: str, tmp_dir: Path):
             dst_sub.symlink_to(src_sub)
     if target in ("linux", "windows"):
         (inc / "cuda.h").write_text(CUDA_H)
-        (inc / "nvrtc.h").write_text(NVRTC_H)
     old_sdk = os.environ.get("SDKROOT")
     os.environ["SDKROOT"] = str(sdk_root)
     try:
@@ -481,7 +465,7 @@ void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
 \tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
-\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
+\tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
 \tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
 \t\tcopy.copyBufferToBuffer(busy.id, 0, done.id, 0, 64);
@@ -555,7 +539,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? GpuTextureId() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
-\t\t\tdev.queue.waitFor(f < 19 ? ticket - 2 : ticket);
+\t\t\tdev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
 \t\t}
 \t\treturn Runtime.allocationCount() - before - 20 * readings * clock;
 \t} finally { b.close(); } } finally { a.close(); } } finally { mix.close(); }
@@ -638,8 +622,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
-            "no software shader is registered as 'nowhere'",
-            "no software shader is registered as 'novert'",
+            "no shader is registered as 'nowhere'",
+            "no shader is registered as 'novert'",
             "0 dispatches, 0 draws",
         ])
 
@@ -699,13 +683,21 @@ class GpuXplatTests(unittest.TestCase):
         """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""
         src = (
             "import Library.GPU.Device;\n"
+            "import Library.GPU.Formats;\n"
             "import Library.GPU.Handles;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
+            "GpuTextureId closedTexture() {\n"
+            "\tGpuDevice dev = createForBackend(GpuBackendKind.Software); try {\n"
+            "\tGpuTexture drawn = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
+            "\t\treturn drawn.id;\n"
+            "\t} finally { drawn.close(); } } finally { dev.close(); }\n"
+            "}\n"
             "void main() {\n"
+            "\tGpuTextureId id = closedTexture();\n"
             "\tGpuBackendKind nat = nativeBackendKind();\n"
             "\tbool hasMetal = isBackendAvailable(GpuBackendKind.Metal);\n"
             "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
@@ -720,13 +712,13 @@ class GpuXplatTests(unittest.TestCase):
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
             "\t\t&& (TileKey(2, 3, 4, 1) != TileKey(2, 3, 5, 1))\n"
-            "\t\t&& (ColorAttachmentDesc(GpuTextureId.of(1)) == ColorAttachmentDesc(GpuTextureId.of(1)))\n"
+            "\t\t&& (ColorAttachmentDesc(id) == ColorAttachmentDesc(id))\n"
             "\t\t&& (VertexAttributeDesc(0, 0, 0, VertexFormat.Float4) == VertexAttributeDesc(0, 0, 0, VertexFormat.Float4))\n"
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(GpuTextureId.of(1), GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
-            "\t\tvalEq = valEq && bad.textureId == GpuTextureId.of(1);\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
+            "\t\tvalEq = valEq && bad.textureId == id;\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"
             "\t}\n"

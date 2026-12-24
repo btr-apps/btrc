@@ -286,8 +286,8 @@ public class ImageDiff {
 
 	/// Asserts that at least `minChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
 	public static ImageDiffResult assertVisualChange(ImageBuffer before, ImageBuffer after, f64 minChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
-		if (Math.isNaN(minChangedFraction) || minChangedFraction < 0.0 || minChangedFraction > 1.0) {
-			throw InvalidArgumentError("minChangedFraction must be in 0.0..1.0");
+		if (!(minChangedFraction > 0.0) || minChangedFraction > 1.0) {
+			throw InvalidArgumentError("minChangedFraction must be more than 0.0, which always holds, and at most 1.0");
 		}
 		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
 		if (res.changedFraction < minChangedFraction) {
