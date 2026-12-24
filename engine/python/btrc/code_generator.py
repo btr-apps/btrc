@@ -19,7 +19,6 @@ import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership
-from .changes import holder
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
@@ -52,7 +51,7 @@ class Writer(Control):
         self.includes, self.uses, self.needs, self.entries = set(), set(), {}, {}
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
-        self.skip_weak_id, self.current_word, self.struct_info = 0, None, None
+        self.skip_weak, self.current_word, self.struct_info = None, None, None
         # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
         self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
@@ -188,8 +187,9 @@ class Writer(Control):
         return made
 
     def emit_core(self, core: Core) -> tuple[str, int, str]:
-        if id(core) in self.held:
-            return self.local(self.held[id(core)]), 0, ""
+        core = self.held.get(core, core)
+        if (first := ownership.first(self, core)) is not None:
+            return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -216,8 +216,6 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
-        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
-            return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
@@ -256,7 +254,7 @@ class Writer(Control):
             if core.feature.scoped and self.scopes or ctor_box:
                 self.scopes = [*self.scopes, []]
             text = template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
-            if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
+            if core is not self.skip_weak and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if throws:
                 return self.hoist_call(core, text, self.item_number if flags else "")
@@ -371,6 +369,8 @@ class Writer(Control):
                 return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
+            # Or a node that reads it, where ownership.first found it before the rest of the node.
+            value = self.held.get(value, value).values[0] if isinstance(value, Core) else value
             if (parameter.takes == "Variable" and parameter.has("declares")
                     and core.feature.kind in self.target.language.structural
                     and core.feature.kind != self.target.language.top):
@@ -414,7 +414,7 @@ class Writer(Control):
                 flow_analysis.declared(core))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
-            hoisted = id(source) in self.hoisted or id(value) in self.held
+            hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
             new = False if (hoisted or static_fn) else (
                 owns(source.feature) or is_weak_expr(self.types, source))

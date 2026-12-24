@@ -151,7 +151,7 @@ def format_source(source: str, loaded: Language) -> str:
         ln, col = location(source, tokens.starts[err.token])
         raise FormatError(f"{ln}:{col}: {err.message(tokens)}") from None
     pat_re = build_pat_re(loaded.symbols)
-    spacing_cache = {id(f): pattern_info(f, pat_re) for f in loaded.features}
+    spacing_cache = {f: pattern_info(f, pat_re) for f in loaded.features}
     gap_space: dict[int, str] = {}
     breaks: dict[int, bool] = {}
     blank_before: set[int] = set()
@@ -194,7 +194,7 @@ def format_source(source: str, loaded: Language) -> str:
             return cur, cur_t
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
-        pitems, is_interp = spacing_cache[id(feat)]
+        pitems, is_interp = spacing_cache[feat]
         sp_by_tok: dict[str, list[tuple[bool, bool]]] = {}
         for tok_s, sp_b, sp_a in pitems:
             sp_by_tok.setdefault(tok_s, []).append((sp_b, sp_a))

@@ -72,10 +72,10 @@ class PoolLoop {
 	private i64 largest = 1;
 	/// How many items aren't done yet.
 	private Storage<AtomicCell<i64>> left = LineCells.room(1);
-	AtomicCell<i32> isOver = Memory.cellOf(i32(1));
+	AtomicCell<i32> isOver = @cell(i32(1));
 	/// The first item that ended with an error, or `I64_MAX`. The mutex guards `error`, which belongs to it. It is used
 	/// without a guard, which is an object: there may be no memory for one when an item ends with an error.
-	private AtomicCell<i64> failedAt = Memory.cellOf(I64_MAX);
+	private AtomicCell<i64> failedAt = @cell(I64_MAX);
 	private Mutex<bool> errorLock = Mutex<bool>(false);
 	private IError? error = null;
 
@@ -167,7 +167,7 @@ class Pool {
 	private Storage<i64> levels;
 	private Storage<PoolLoop> loops;
 	private Storage<AtomicCell<i64>> shared = LineCells.room(4);
-	private AtomicCell<i32> bell = Memory.cellOf(i32(0));
+	private AtomicCell<i32> bell = @cell(i32(0));
 	/// The queues of jobs that are open, each at a place, and how many jobs wait there. `users` counts who uses the queue:
 	/// its owner until it is closed, and each thread that looks for a job there or does one.
 	private Storage<IJobSource> sources = Storage.withRoom<IJobSource>(QUEUE_PLACES);

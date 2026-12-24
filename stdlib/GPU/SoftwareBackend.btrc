@@ -134,8 +134,8 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
 	Map<Handle<GpuRenderPipeline>, SoftwareRenderPipelineData> renderPipelines;
 	Map<Handle<GpuComputePipeline>, SoftwareComputePipelineData> computePipelines;
-	Map<string, Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders;
-	Map<string, Function<void(SoftwareFragmentInput)>> pixelShaders;
+	Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders;
+	Map<string, @send Function<void(SoftwareFragmentInput)>> pixelShaders;
 	Map<string, Function<void(SoftwareComputeContext)>> computeShaders;
 	SoftwareResourceTable bindings;
 	SoftwareComputeRunner computeRunner;
@@ -162,8 +162,8 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.samplers = samps;
 		self.renderPipelines = Map<Handle<GpuRenderPipeline>, SoftwareRenderPipelineData>();
 		self.computePipelines = Map<Handle<GpuComputePipeline>, SoftwareComputePipelineData>();
-		self.vertexShaders = Map<string, Function<void(SoftwareVertexInput, SoftwareVertexOutput)>>();
-		self.pixelShaders = Map<string, Function<void(SoftwareFragmentInput)>>();
+		self.vertexShaders = Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>>();
+		self.pixelShaders = Map<string, @send Function<void(SoftwareFragmentInput)>>();
 		self.computeShaders = Map<string, Function<void(SoftwareComputeContext)>>();
 		self.bindings = res;
 		self.computeRunner = SoftwareComputeRunner(res);
@@ -184,7 +184,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
 	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
 
-	public void registerVertexShader(string entryName, Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
+	public void registerVertexShader(string entryName, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
 		self.requireOpen("register vertex shader");
 		if (entryName.isEmpty) {
 			throw InvalidArgumentError("vertex shader entryName must not be empty");
@@ -192,7 +192,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.vertexShaders[entryName] = shader;
 	}
 
-	public void registerPixelShader(string entryName, Function<void(SoftwareFragmentInput)> shader) {
+	public void registerPixelShader(string entryName, @send Function<void(SoftwareFragmentInput)> shader) {
 		self.requireOpen("register pixel shader");
 		if (entryName.isEmpty) {
 			throw InvalidArgumentError("pixel shader entryName must not be empty");
@@ -304,8 +304,8 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
-		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
-		Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = !desc.vertexEntry.isEmpty ? self.vertexShaders[desc.vertexEntry] : null;
+		@send Function<void(SoftwareFragmentInput)>? pfn = !desc.pixelEntry.isEmpty ? self.pixelShaders[desc.pixelEntry] : null;
 		GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 		if (vfn == null && !desc.vertexEntry.isEmpty) {
 			facts.missingShader = desc.vertexEntry;

@@ -11,21 +11,21 @@ public class Atomic<T : scalar> {
 
 	/// Creates an atomic initialized to `initial`.
 	public Atomic(T initial) {
-		self.value = Memory.cellOf(initial);
+		self.value = @cell(initial);
 	}
 
 	/// Atomically reads the current value.
-	@inline @realtime public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime @send public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicLoad(self.value, i32(order));
 	}
 
 	/// Atomically writes `value`.
-	@inline @realtime public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime @send public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		Memory.atomicStore(self.value, value, i32(order));
 	}
 
 	/// Atomically stores `desired` if the current value equals `expected`, returning whether it swapped.
-	@inline @realtime public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime @send public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicCompareExchange(self.value, expected, desired, i32(order));
 	}
 

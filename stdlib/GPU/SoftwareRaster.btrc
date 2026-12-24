@@ -5,11 +5,18 @@
 //! memory they need stays small, and it's kept for the next draw. Two uses of the same index can share one run of the
 //! vertex shader, as on a GPU.
 //!
+//! A large part is drawn by all cores, each one taking bands of 32 rows until there is none left. A band goes through
+//! the shapes in their order, so the picture is the same as from one core. That's why shaders are `@send`: a pixel
+//! shader runs on several threads at once, and can only capture what may be shared between them.
+//!
 //! What a shader gives to the next stage as whole numbers stays that way: `setVaryingU32`, `varyingU32` and `emitU32`
 //! never go through a float. Such a varying isn't interpolated, so `flatVaryingMask` has to name it. The first vertex
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
+import Library.Core.Atomic;
 import Library.Core.Collections.Handle;
+import Library.Core.Parallel;
+import Library.Core.Thread;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
@@ -32,6 +39,8 @@ const i64 SW_MAX_VB_SLOTS = i64(MAX_VERTEX_BUFFER_SLOTS);
 const i64 SW_MAX_LEVEL_SAMPLES = 64;
 /// The vertices and shapes after which a part of a draw is drawn.
 const i64 SW_PART_VERTICES = 16384;
+/// How many pixels a part of a draw covers at least, by the boxes around its shapes, before all cores draw it.
+const i64 SW_SHARED_PIXELS = 1 << 17;
 
 @inline @send void requireVarying(i32 location) {
 	if (location < 0 || location >= i32(SW_MAX_VARYINGS)) {
@@ -482,12 +491,12 @@ public class SoftwareFragmentInput {
 /// A render pipeline: its state, its shaders, and the constants that they are specialized with.
 class SoftwareRenderPipelineData {
 	RenderPipelineDesc desc;
-	Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn;
-	Function<void(SoftwareFragmentInput)>? pixelFn;
+	@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn;
+	@send Function<void(SoftwareFragmentInput)>? pixelFn;
 	Vector<ShaderSpecConstant> vertSpecs;
 	Vector<ShaderSpecConstant> pixSpecs;
 
-	SoftwareRenderPipelineData(RenderPipelineDesc desc, Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, Function<void(SoftwareFragmentInput)>? pixelFn) {
+	SoftwareRenderPipelineData(RenderPipelineDesc desc, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, @send Function<void(SoftwareFragmentInput)>? pixelFn) {
 		ShaderModule? vm = desc.vertexShader;
 		ShaderModule? pm = desc.pixelShader;
 		self.desc = desc;
@@ -505,7 +514,12 @@ class SoftwareRasterizer {
 	SoftwareVertexOutput vertexOut;
 	SoftwareVertexFetch fetch;
 	SoftwareDraw draw;
-	SoftwareRasterWorker worker;
+	/// One worker for the caller's thread, and one for each core once a draw is large enough.
+	Vector<SoftwareRasterWorker> workers;
+	/// The first row that no worker has taken yet.
+	Atomic<i32> nextRow;
+	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
+	@send Function<void(i64)> drawBands;
 	MemoryRange<Handle<GpuBuffer>> vbIds;
 	MemoryRange<i64> vbOffsets;
 	Vector<SoftwareTextureData?> colorTexs;
@@ -541,12 +555,16 @@ class SoftwareRasterizer {
 			ct.push(null);
 		}
 		SoftwareDraw draw = SoftwareDraw();
+		Vector<SoftwareRasterWorker> workers = [SoftwareRasterWorker(draw, resources)];
+		Atomic<i32> next = Atomic<i32>(0);
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
 		self.fetch = SoftwareVertexFetch(SW_MAX_VERTEX_ATTRIBS);
 		self.draw = draw;
-		self.worker = SoftwareRasterWorker(draw, resources);
+		self.workers = workers;
+		self.nextRow = next;
+		self.drawBands = (i64 number) => workers[number].drawBands(next);
 		self.vbIds = MemoryRange.allocate<Handle<GpuBuffer>>(SW_MAX_VB_SLOTS);
 		self.vbOffsets = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
 		self.colorTexs = ct;
@@ -713,12 +731,31 @@ class SoftwareRasterizer {
 		if (draw.shapes.count > 0) {
 			self.resources.setActiveStage(SHADER_STAGE_PIXEL);
 			self.resources.setSpecConstants(pipe.pixSpecs);
-			self.worker.begin();
-			self.worker.drawRows(draw.shapes.top, draw.shapes.bottom);
+			self.drawShapes();
 			self.enterVertexStage(pipe);
 		}
 		draw.shapes.clear();
 		draw.vertices.clear();
+	}
+
+	/// Draws the shapes that there are: large ones on every core, and small ones on this thread, since starting the
+	/// others takes longer than drawing them.
+	private void drawShapes() {
+		SoftwareShapes shapes = self.draw.shapes;
+		i64 pixels = 0;
+		for (i64 s = 0; s < shapes.count && pixels < SW_SHARED_PIXELS; s += 1) {
+			pixels += i64(shapes.all[s].right - shapes.all[s].left) * i64(shapes.bottoms[s] - shapes.tops[s]);
+		}
+		if (pixels < SW_SHARED_PIXELS) {
+			self.workers[0].begin();
+			self.workers[0].drawRows(shapes.top, shapes.bottom);
+			return;
+		}
+		while (self.workers.length < Thread.cpuCount()) {
+			self.workers.push(SoftwareRasterWorker(self.draw, self.resources));
+		}
+		self.nextRow.set(shapes.top & ~1);
+		Parallel.forRange(0, self.workers.length, self.drawBands);
 	}
 
 	/// Makes room for a shape with up to three new vertices.
@@ -745,7 +782,7 @@ class SoftwareRasterizer {
 		input.instanceId = i32(instanceNumber);
 		self.fetch.read(input.attributes, input.attributeBits, number, i64(instance), i64(firstInstance));
 		self.vertexOut.reset();
-		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? shader = pipe.vertexFn;
+		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? shader = pipe.vertexFn;
 		if (shader != null) {
 			shader(input, self.vertexOut);
 		}
