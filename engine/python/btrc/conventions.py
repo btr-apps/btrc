@@ -211,6 +211,7 @@ class RawUnit:
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
+    objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
     statements: dict[str, list[str]] | None = None
 

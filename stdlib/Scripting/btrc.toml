@@ -1,0 +1,4 @@
+# Library.Scripting: pure-btrc sandboxed bytecode scripting compiler and virtual machine.
+[package]
+name = "Library.Scripting"
+stdlib = ["Library.Core"]

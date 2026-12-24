@@ -27,6 +27,7 @@ import test_gpu_math as shared
 from dxil_container import Element, verify_dxil, word
 from test_build import ROOT
 from test_gpu import bitstream, build, find_oracle, in_sandbox, verify_dxil_files
+from manifests import manifest
 
 PIXELS = 256  # of a picture of 16 by 16
 TABLES = {"products": shared.PRODUCTS, "small": {**shared.SMALL, **shared.WHOLE}, "functions": shared.SHARED}
@@ -39,7 +40,7 @@ def compiled(folder: Path, source: str, target: str = "dxil"):
     package.mkdir(exist_ok=True)
     if not (folder / "Core").exists():
         shutil.copytree(ROOT / "stdlib" / "Core", folder / "Core", ignore=shutil.ignore_patterns("build"))
-    (package / "package.btrd").write_text('package Shaders;\n@path("../Core")\ndependency Library.Core;\n')
+    (package / "btrc.toml").write_text(manifest("Shaders", folders={"Library.Core": "../Core"}))
     (package / "Kernels.btrc").write_text(source)
     return build(package, folder / "store", target=target)
 
@@ -48,8 +49,7 @@ def on_the_cpu(folder: Path) -> dict[str, bytes]:
     """The bytes of every input, and of every output that the CPU computes."""
     program = folder / "Hello"
     program.mkdir()
-    (program / "package.btrd").write_text('package Hello;\n@path("../Core")\ndependency Library.Core;\n'
-                                          '@path("../Shaders")\ndependency Shaders;\n')
+    (program / "btrc.toml").write_text(manifest("Hello", folders={"Library.Core": "../Core", "Shaders": "../Shaders"}))
     (program / "Program.btrc").write_text(shaders.driver())
     result = build(program, folder / "store")
     assert not result.diagnostics, result.diagnostics
@@ -102,6 +102,16 @@ class Work:
         late = struct.pack("<256I", *(x + 5 if i % 2 else twisted(x) + 14 for i, x in enumerate(twice)))
         self.dispatch("late", 4, late, bytes(1024), 0, self.bound("b", 1, "late.k", struct.pack("<I", 5)),
                       self.bound("b", 2, "late.tint", struct.pack("<8f", 1, 2, 3, 4, 9, 0, 0, 0)))
+        row = lambda i, weights, counts: struct.pack("<4f 2f2i 2f2i 3HxxI4x", *weights, 1, 2, counts[0], 4, 5, 6, counts[1], 8, 9, 10, 11, i)
+        given, placed = [.5, 1.5, 2.5, 3.5], []
+        for i in range(256):
+            weights, counts = [1, 2, 3, 4], [3, 7]
+            weights[i & 3], counts[i & 1] = given[i >> 2 & 3], counts[i & 1] + 11
+            placed.append(row(i, weights, counts))
+        self.dispatch("placed", 4, b"".join(placed), b"".join(row(i, [1, 2, 3, 4], [3, 7]) for i in range(256)), 0,
+                      self.bound("b", 1, "placed.given", row(0, given, [0, 0])))
+        self.dispatch("nine", 4, struct.pack("<256I", *range(0, 256 * 9, 9)), bytes(1024), 8,
+                      *(self.bound("u", i, f"nine.{i}", bytes(1024)) for i in range(8)))
         inner = struct.Struct("<ffiI")
         before = b"".join(inner.pack(1.0, i, i, i + 1) for i in range(256))
         after = b"".join(inner.pack(1.0, i + (255 - i) / 2, i + 1, 2 * i + 2) for i in range(200)) + before[200 * 16:]
@@ -111,6 +121,7 @@ class Work:
         color, white, none = struct.pack("<4f", .25, .5, .75, 1), struct.pack("<4f", 1, 1, 1, 1), bytes(16)
         self.picture("plain", "plainVert", "plainFrag", 2, color * PIXELS)
         self.picture("holed", "plainVert", "holedFrag", 2, (none * 8 + white * 8) * 16)
+        self.picture("marked", "markedVert", "plainFrag", 2, color * PIXELS, self.bound("u", 0, "marked.seen", bytes(12)))
         # The second triangle covers the right half, and the third instance moves it a quarter of the picture to the left.
         places = [(-1, -1), (3, -1), (-1, 3), (0, 10), (0, -10), (20, 0)]
         pulled = [self.bound("t", 0, "places", b"".join(struct.pack("<4f", *each, 0, 1) for each in places)),
@@ -201,7 +212,7 @@ class Containers(unittest.TestCase):
         cls.found = verify_dxil_files(result.outputs)
 
     def test_each_entry_point_has_a_container_of_its_own(self):
-        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "buffers", "bytes", "plainVert", "pulledVert",
+        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "placed", "nine", "markedVert", "buffers", "bytes", "plainVert", "pulledVert",
                  "plainFrag", "holedFrag", "pictures", "sizes", "halvedFrag", "smoothFrag"}
         self.assertEqual(set(self.found), names)
 

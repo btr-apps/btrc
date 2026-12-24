@@ -58,25 +58,25 @@ The language is btrd files under `spec/language/`: `spec/language/btrc.btrd`, `s
 `spec/language/operators.btrd`, `spec/language/properties.btrd`, `spec/language/tuples.btrd`, `spec/language/enums.btrd`,
 `spec/language/errors.btrd`, `spec/language/effects.btrd`, `spec/language/functions.btrd`, `spec/language/ownership.btrd`,
 `spec/language/concurrency.btrd`, `spec/language/bounds.btrd`, `spec/language/vectors.btrd`, `spec/language/gpu.btrd`, `spec/language/structs.btrd` and `spec/language/bindings.btrd` declare btrc: its nodes, its types
-and its features. Foreign SDK binding conventions live in `spec/conventions/c.btrd`, `spec/conventions/posix.btrd`, `spec/conventions/apple.btrd`, `spec/conventions/windows.btrd`, `spec/conventions/android.btrd`, and `spec/conventions/web.btrd`. An irreducible feature has a template in `spec/targets/c.btrd` (or its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/vectors.btrd`, `spec/targets/c/structs.btrd` and `spec/targets/c/bindings.btrd`), the default C target, extended by the seven OS target overlays (`spec/targets/macos.btrd`, `spec/targets/ios.btrd`, `spec/targets/ipados.btrd`, `spec/targets/linux.btrd`, `spec/targets/windows.btrd`, `spec/targets/android.btrd`, `spec/targets/web.btrd`), or in one of the `@partial` GPU targets (`spec/targets/gpu_clike.btrd`, `spec/targets/metal.btrd`, `spec/targets/wgsl.btrd`, `spec/targets/cuda.btrd`, `spec/targets/spirv.btrd`, `spec/targets/dxil.btrd`). Shared platform interop and standard library packages in safe btrc (with zero hand-written native source files) live under `stdlib/`: `stdlib/Core` (`@prelude @native` runtime prelude plus opt-in `Collections`, `Pools`, `Bytes`, `Text`, `Data`, `Time`, `Math`, `Compression`, `Commands`, and `Reactive` subsystems), `stdlib/Interop/` (`stdlib/Interop/Posix`, `stdlib/Interop/Apple`, `stdlib/Interop/Windows`, `stdlib/Interop/Android`, `stdlib/Interop/Web`), `stdlib/System`, `stdlib/Net`, `stdlib/Crypto`, `stdlib/Scripting`, `stdlib/GPU`, `stdlib/Audio`, `stdlib/Media`, `stdlib/ML`, `stdlib/Hardware`, `stdlib/Game`, `stdlib/UI`, `stdlib/Testing`, and `stdlib/TestingUI` (with the pure-btrc driver CLI in `tools/btrc-drive`). A reducible feature has
+and its features. Foreign SDK binding conventions live in `spec/conventions/c.btrd`, `spec/conventions/posix.btrd`, `spec/conventions/apple.btrd`, `spec/conventions/windows.btrd`, `spec/conventions/android.btrd`, and `spec/conventions/web.btrd`. An irreducible feature has a template in `spec/targets/c.btrd` (or its companion files `spec/targets/c/runtime.btrd`, `spec/targets/c/vectors.btrd`, `spec/targets/c/structs.btrd` and `spec/targets/c/bindings.btrd`), the default C target, extended by the seven OS target overlays (`spec/targets/macos.btrd`, `spec/targets/ios.btrd`, `spec/targets/ipados.btrd`, `spec/targets/linux.btrd`, `spec/targets/windows.btrd`, `spec/targets/android.btrd`, `spec/targets/web.btrd`), or in one of the `@partial` GPU targets (`spec/targets/gpu_clike.btrd`, `spec/targets/metal.btrd`, `spec/targets/wgsl.btrd`, `spec/targets/cuda.btrd`, `spec/targets/spirv.btrd`, `spec/targets/dxil.btrd`). Shared platform interop and standard library packages in safe btrc (with zero hand-written native source files) live under `stdlib/`: `stdlib/Core` (the runtime prelude plus opt-in `Collections`, `Pools`, `Bytes`, `Text`, `Data`, `Time`, `Math`, `Compression`, `Commands`, and `Reactive` subsystems), `stdlib/Interop/` (`stdlib/Interop/Posix`, `stdlib/Interop/Apple`, `stdlib/Interop/Windows`, `stdlib/Interop/Android`, `stdlib/Interop/Web`), `stdlib/System`, `stdlib/Net`, `stdlib/Crypto`, `stdlib/Scripting`, `stdlib/GPU`, `stdlib/Audio`, `stdlib/Media`, `stdlib/ML`, `stdlib/Hardware`, `stdlib/Game`, `stdlib/UI`, `stdlib/Testing`, and `stdlib/TestingUI` (with the pure-btrc driver CLI in `tools/btrc-drive`). A reducible feature has
 a body written in btrc, which lowering puts in its place.
 
 `spec/schema.btrd` declares everything those files can use: each annotation and each built-in
 node, with a doc comment that says what it means. A language file that uses anything
 else is an error.
 
-A package is a folder with a package.btrd and `.btrc` files, like `tests/corpus/Hello`. Each file
-is a module. Its package.btrd names the package, and then each package it depends on with the
-folder that one is in, as `tests/corpus/Gallery` does. A module imports from its own package and
-from the packages its package depends on. A folder inside a package with a package.btrd of its
-own is another package. A build reads the package's modules and the modules those import. A
+A package is a folder with a btrc.toml and `.btrc` files, like `tests/corpus/Hello`. Each file
+is a module. The `[package]` of its btrc.toml has the package's `name`, and in `stdlib` the names of
+the packages that come with btrc and that it uses. Its `[dependencies]` have the folder of each other
+package, as in `tests/corpus/Gallery`. A module imports from its own package and from the packages
+that its package names there. A folder inside a package with a btrc.toml of its own is another package. A build reads the package's modules and the modules those import. A
 module is named by its package, its folders and its file, and each of those is a name of the
 language. A module can't declare the name of a module inside it.
-A package with `@prelude`, as `stdlib/Core` has, needs no `import`: every module of a
+A package with `prelude = true`, as `stdlib/Core` has, needs no `import`: every module of a
 package that depends on it has imported all of its top-level modules (subfolders remain opt-in).
 
-`stdlib/Core` is the standard library's runtime package. It says
-`@native` too, so its modules can declare a function with no code, for the target to supply:
+`stdlib/Core` is the standard library's runtime package. It has
+`native = true` too, so its modules can declare a function with no code, for the target to supply:
 `@native static T read<T>(Address<T> start, i64 index);`. The function's code is a `native`
 template in the target's file, under the function's full name: its module, its class, then its
 own name. A call is written with that template. Only such a package can name `Address<T>`. Every

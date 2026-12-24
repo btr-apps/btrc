@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos, live_session  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
@@ -42,8 +43,7 @@ class TestStdlibUiNative(unittest.TestCase):
         root = Path(td.name)
         pkg = root / "UiNativeApp"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in UI_DEPS)
-        (pkg / "package.btrd").write_text(f"package UiNativeApp;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("UiNativeApp", *UI_DEPS))
         (pkg / "Main.btrc").write_text(code)
         kw: dict[str, object] = {"jobs": 4, "check_only": check_only}
         if target:

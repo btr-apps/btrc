@@ -1,3 +1,8 @@
+# Lightweight testing, assertions, QA state-graph coverage, live-Hz telemetry, stall watchdog, and declarative goals.
+[package]
+name = "Library.Testing"
+stdlib = ["Library.Core", "Library.System"]
+
 # The file of each system for the platform and the watchdog clock, and the clock's bindings, for Library.Testing.
 
 [[platform.modules]]

@@ -381,7 +381,7 @@ class SymbolTable:
         `@extern` in non-generated modules (`E0123`)."""
         if feature.annotation("native") is not None and not self.native and word.expansion.feature is None:
             what = "declare a function with" if "Function" in feature.declares else "use"
-            raise CheckError(word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
+            raise CheckError(word, "E0123", f"only a package with `native = true` can {what} '{feature.label}'")
         if feature.annotation("extern") is not None and not self.generated:
             raise CheckError(word, "E0123", f"only compiler-generated bindings can use '{feature.label}'")
 

@@ -22,6 +22,7 @@ import unittest.mock
 from pathlib import Path
 
 from btrc import build
+from manifests import manifest
 
 TOOL = r"""import Library.System.Directory;
 import Library.System.Error;
@@ -150,8 +151,8 @@ class TestSystemFiles(unittest.TestCase):
         cls.addClassCleanup(cls.shared.cleanup)
         package = Path(cls.shared.name) / "FileTool"
         package.mkdir()
-        (package / "package.btrd").write_text(
-            "package FileTool;\ndependency Library.Core;\ndependency Library.System;\n")
+        (package / "btrc.toml").write_text(
+            manifest("FileTool", "Library.Core", "Library.System"))
         (package / "Main.btrc").write_text(TOOL)
         result = build.build(package, Path(cls.shared.name) / "store", jobs=4)
         if result.diagnostics:

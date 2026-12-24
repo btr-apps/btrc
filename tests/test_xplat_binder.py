@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -32,10 +33,8 @@ LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 def _make_pkg(tmp: Path, name: str, files: dict[str, str], deps: list[tuple[str, Path]] = ()) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
-    dep_lines = [f'@path("{os.path.relpath(CORE.resolve(), pkg)}") dependency Library.Core;']
-    for dname, dpath in deps:
-        dep_lines.append(f'@path("{os.path.relpath(dpath.resolve(), pkg)}") dependency {dname};')
-    (pkg / "package.btrd").write_text(f"package {name};\n" + "\n".join(dep_lines) + "\n")
+    folders = {other: os.path.relpath(path.resolve(), pkg) for other, path in (("Library.Core", CORE), *deps)}
+    files = {**files, "btrc.toml": f"{files.get('btrc.toml', '')}\n" + manifest(name, folders=folders)}
     for rel, text in files.items():
         p = pkg / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -119,7 +118,7 @@ class XplatBinderTests(unittest.TestCase):
 
             # 4. Invalid module name on an UNUSED dependency binding is rejected eagerly.
             (app / "Main.btrc").write_text("import DepLib.UsedOk;\nvoid main() {\n\tConsole.print(f\"{dep_add(1, 2)}\");\n}\n")
-            (dep / "btrc.toml").write_text(
+            tables(dep,
                 dep_toml + '\n[[native.bindings]]\nmodule = "DepLib..Bad"\nconventions = "c"\n'
                 'header = ["dep_ok.h"]\nsymbols = ["dep_add"]\n'
             )
@@ -174,7 +173,7 @@ class XplatBinderTests(unittest.TestCase):
                     (str(outside), "escapes SDKROOT"),
                     ("evil.jar", "escapes SDKROOT"),
                 ):
-                    (pkg / "btrc.toml").write_text(
+                    tables(pkg,
                         f'[[native.bindings]]\nmodule = "JarApp.Power"\nconventions = "android"\n'
                         f'sdk-jar = ["{bad_rel}"]\nsymbols = ["PowerManager.PARTIAL_WAKE_LOCK"]\n'
                     )
@@ -183,7 +182,7 @@ class XplatBinderTests(unittest.TestCase):
 
                 # Unset SDKROOT fails cleanly.
                 os.environ.pop("SDKROOT", None)
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     '[[native.bindings]]\nmodule = "JarApp.Power"\nconventions = "android"\n'
                     'sdk-jar = ["platforms/android-34/android.jar"]\nsymbols = ["PowerManager.PARTIAL_WAKE_LOCK"]\n'
                 )
@@ -192,7 +191,7 @@ class XplatBinderTests(unittest.TestCase):
 
                 # `sdk-jar` rejected on C convention.
                 os.environ["SDKROOT"] = str(sdk1)
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     '[[native.bindings]]\nmodule = "JarApp.Power"\nconventions = "c"\n'
                     'sdk-jar = ["platforms/android-34/android.jar"]\nsymbols = []\n'
                 )
@@ -431,7 +430,7 @@ class XplatBinderTests(unittest.TestCase):
                 '@map(pattern = "^fd_h$", name = "FdH", ownership = "borrowed", rawType = "i32", memory = "readOnly")\n'
                 "handle bad_h;\n"
             )
-            (pkg / "btrc.toml").write_text(
+            tables(pkg,
                 '[[native.bindings]]\nmodule = "MemApp.Raw"\nconventions = "memconv"\n'
                 'conventions-file = "mem.btrd"\nheader = ["mem.h"]\nsymbols = ["mk_fd"]\n'
             )
@@ -644,7 +643,7 @@ class XplatBinderTests(unittest.TestCase):
                  'fields = [{ name = "argv", kind = "str_array", read-only = true }]\n', "cannot be read-only"),
             ]
             for extra_toml, expect in bad_recs:
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     '[[native.bindings]]\nmodule = "RecApp.Raw"\nconventions = "rconv"\n'
                     'conventions-file = "rconv.btrd"\nheader = ["rec.h"]\n'
                     'symbols = ["uniq_new"]\n\n' + extra_toml
@@ -801,7 +800,7 @@ class XplatBinderTests(unittest.TestCase):
                  'params = [{ name = "o", role = "out_handle", handle = "ChildObj", c-type = "child_obj_t **" }]\n',
                  "@closes"),
             ):
-                (pkg / "btrc.toml").write_text(
+                tables(pkg,
                     '[[native.bindings]]\nmodule = "ComApp.Raw"\nconventions = "comconv"\n'
                     'conventions-file = "com.btrd"\nheader = ["com.h"]\nsymbols = ["com_new", "child_tag"]\n\n' + bad_com
                 )
@@ -925,7 +924,7 @@ class XplatBinderTests(unittest.TestCase):
             (pkg / "btrc.lock").write_text(f'[bindings]\n"FfiApp.Raw" = "{dig}"\n')
             res_ok, _ = _run_pkg(pkg, store)
             self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
-            (pkg / "btrc.toml").write_text(toml.replace("realtime = true\nparameters = { dst", "parameters = { dst"))
+            tables(pkg, toml.replace("realtime = true\nparameters = { dst", "parameters = { dst"))
             res_lock, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(res_lock, "E0145", "digest mismatch"), res_lock.diagnostics)
             (pkg / "btrc.lock").unlink()
@@ -947,7 +946,7 @@ class XplatBinderTests(unittest.TestCase):
                  'parameters = { dst = "inout_buffer:io_len" }\n', "throwing length check"),
             ]
             for bad_toml, expect in neg_cases:
-                (pkg / "btrc.toml").write_text(bad_toml)
+                tables(pkg, bad_toml)
                 r_bad, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(r_bad, "E0144", expect), f"{expect}: {r_bad.diagnostics}")
 

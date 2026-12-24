@@ -11,6 +11,7 @@ from test_build import ROOT
 from test_soundness import Programs
 
 from btrc import build
+from manifests import manifest
 
 STATE = """
 struct Point { public i64 x = 0; public i64 y = 0; }
@@ -182,8 +183,8 @@ class Waits(Programs):
             for each in workspace.package.iterdir():
                 if each.name != "Program.btrc":
                     each.unlink()
-            package = "package Gallery;\ndependency Library.Core;\ndependency Library.System;\n"
-            (workspace.package / "package.btrd").write_text(package)
+            package = manifest("Gallery", "Library.Core", "Library.System")
+            (workspace.package / "btrc.toml").write_text(package)
         return workspace
 
     def test_a_wait_ends_at_its_limit_or_with_the_time_that_is_left(self):

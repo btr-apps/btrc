@@ -21,6 +21,7 @@ from pathlib import Path
 
 from btrc.build import build
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
+from manifests import manifest
 
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
@@ -114,9 +115,8 @@ class LimitsTestCase(unittest.TestCase):
         """Builds a program from `main`; `copies` are changed packages to use in place of the ones with these names."""
         package = cls.tmp / name
         package.mkdir()
-        used = "".join(f'@path("{copies[other]}") dependency {other};\n' if other in copies else f"dependency {other};\n"
-                       for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net"))
-        (package / "package.btrd").write_text(f"package {name};\n{used}")
+        used = [other for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net") if other not in copies]
+        (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
         result = build(package, cls.tmp / "store", jobs=4)
         if result.diagnostics:
