@@ -3,7 +3,6 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
@@ -16,15 +15,13 @@ public class SHA1 implements IDigest {
 	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
 	private u32[80] schedule = [0; 80];
 	private u64 totalBytes = 0;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new legacy SHA-1 hasher.
 	public SHA1() {}
 
 	~SHA1() {
-		self.state = [0; 5];
-		self.schedule = [0; 80];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.state);
+		@wipe(self.schedule);
 	}
 
 	/// Resets this hasher to the SHA-1 IV.
@@ -181,7 +178,7 @@ const u32[64] MD5_K = [
 	0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
 	0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
 	0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-	0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+	0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 ];
 
 /// What a digest of MD5 starts from (RFC 1321, 3.3).
@@ -196,15 +193,13 @@ public class MD5 implements IDigest {
 	/// The block. Bytes go straight into its words, the first byte the lowest.
 	private u32[16] schedule = [0; 16];
 	private u64 totalBytes = 0;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new legacy MD5 hasher.
 	public MD5() {}
 
 	~MD5() {
-		self.state = [0; 4];
-		self.schedule = [0; 16];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.state);
+		@wipe(self.schedule);
 	}
 
 	/// Resets this hasher to the MD5 IV.

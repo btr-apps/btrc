@@ -6,8 +6,6 @@ checkout, hooks or submodules. The files are read from these objects, checked, h
 lock. Only then are they written, to a folder of the store with their hash as its name.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
