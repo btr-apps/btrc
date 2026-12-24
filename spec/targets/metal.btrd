@@ -70,6 +70,8 @@ irreducible staticConstant;
 @emit("const device {T}*") type ReadBuffer;
 @emit("device {T}*") type ReadWriteBuffer;
 @emit("device {T}*") type WriteBuffer;
+@when(T, i32) @emit("atomic_int") type GpuAtomic;
+@when(T, u32) @emit("atomic_uint") type GpuAtomic;
 
 @emit("btrc_qvout", layouts = "struct btrc_qvout {{\n\tfloat4 pos [[position]];\n}};")
 helper vout;
@@ -143,7 +145,8 @@ irreducible function;
 	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
-@emit("[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}",
+	sharing = "[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]], uint btrc_qindex [[thread_index_in_threadgroup]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\tconst uint btrc_qthreads = {x:|64} * {y:|1} * {z:|1};\n\t{kept:\n}\n\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\t{body:\n}\n}}")
 irreducible gpuCompute;
 @emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {helper.vout}{{ {name}_qimpl(btrc_q{parameters.name+:, }) }};\n}}")
 irreducible gpuVertex;
@@ -213,7 +216,27 @@ irreducible indexSet;
 @emit("btrc_q.vid") irreducible gpuVertexIndex;
 @emit("btrc_q.iid") irreducible gpuInstanceIndex;
 @emit("btrc_q.fpos") irreducible gpuPixelPosition;
-@emit("threadgroup_barrier(mem_flags::mem_threadgroup)") irreducible workgroupBarrier;
+
+// Shared memory, which the threads of a group clear together before anything else runs.
+@when(T, place)
+@emit("", at = "{name}", declared = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\tatomic_store_explicit(&{name}[i_q], 0, memory_order_relaxed);\n}}")
+irreducible sharedMemory;
+@emit("", at = "{name}", declared = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\t{name}[i_q] = {T}{{}};\n}}")
+irreducible sharedMemory;
+@emit("threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);") irreducible waitForWorkgroup;
+@emit("atomic_load_explicit(&({place}), memory_order_relaxed)") irreducible atomicGet;
+@emit("atomic_store_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicSet;
+@emit("atomic_exchange_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicExchange;
+@emit("atomic_fetch_add_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicAdd;
+@emit("atomic_fetch_min_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicMin;
+@emit("atomic_fetch_max_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicMax;
+@emit("atomic_fetch_and_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicAnd;
+@emit("atomic_fetch_or_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicOr;
+@emit("atomic_fetch_xor_explicit(&({place}), {value}, memory_order_relaxed)") irreducible atomicXor;
+// The one that Metal has can fail though the value is the expected one, so it's tried again then.
+@emit("btrc_qtrySet(&({place}), {values:, })",
+	helpers = "template <typename P, typename V> static inline bool btrc_qtrySet(P place_q, V expected_q, V desired_q) {{\n\tV found_q = expected_q;\n\twhile (!atomic_compare_exchange_weak_explicit(place_q, &found_q, desired_q, memory_order_relaxed, memory_order_relaxed)) {{\n\t\tif (found_q != expected_q) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+irreducible atomicTrySet;
 @emit("discard_fragment()") irreducible discardPixel;
 @emit("((long)sizeof({T}))") irreducible sizeOf;
 @emit("((long)alignof({T}))") irreducible alignOf;

@@ -8,7 +8,7 @@
 }
 
 /// Multiplies the color of `count` pixels by their alpha, which is brought into its range from 0 to 1.
-@gpu(compute ) public void premultiplyAlphaCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count) {
+@gpu(compute) public void premultiplyAlphaCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count) {
 	u32 idx = Gpu.globalId().x;
 	if (idx >= count) {
 		return;

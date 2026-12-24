@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, flow_analysis, layout, loop_reads, ownership
+from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
@@ -235,7 +235,7 @@ class Writer(Control):
                 self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
             self.emit_lines = saved_lines
         with self.within(core):
-            if emit.mutating or flags:
+            if emit.numbered or flags:
                 self.temporaries += 1
                 self.item_number = str(self.temporaries)
             self.put_around(core, emit)
@@ -296,6 +296,8 @@ class Writer(Control):
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
             if slot.name == "result":
                 return self.type(core.type, slot.named), 0, ""
+            if slot.name == "kept":
+                return slot.separator.join(workgroups.keep(self, core)), 0, ""
             return self.cleanup_slot(core, slot), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):

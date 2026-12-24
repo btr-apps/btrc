@@ -101,7 +101,7 @@ public struct QaViolation {
 		Map<string, JSONValue> fields = {
 			"severity": JSONValue.Text(qaSeverityName(self.severity)),
 			"code": JSONValue.Text(self.code),
-			"message": JSONValue.Text(self.message)
+			"message": JSONValue.Text(self.message),
 		};
 		if (!self.stateName.isEmpty) {
 			fields["state"] = JSONValue.Text(self.stateName);
@@ -210,7 +210,7 @@ public struct QaCoverageReport {
 			"executed_steps": JSONValue.Int(self.executedSteps),
 			"unreachable_states": JSONValue.Array(self.statesOutOfReach.map((name) => JSONValue.Text(name))),
 			"unreachable_edges": JSONValue.Array(self.edgesOutOfReach.map((key) => JSONValue.Text(key))),
-			"violations": JSONValue.Array(self.found.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.found.map((violation) => violation.toJSONValue())),
 		});
 	}
 

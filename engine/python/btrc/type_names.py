@@ -7,7 +7,7 @@ from .annotations import settled
 from .lexer import number, unescape
 from .loader import TYPE, TYPE_NAME, Language, Type, renamed, split
 from .parser import LEAF, MANY, NODE, PARAMETER
-from .reader import qualifiers, qualify_type
+from .reader import PLACE, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, Word
 from .type_text import STEPS, worked_out
 
@@ -145,7 +145,8 @@ class TypeCode:
         return qualified
 
     def check_native(self, found: Type | None, word: Word, expansion: Expansion) -> None:
-        """Refuses a type that is @native in code that a package without @native wrote."""
+        """Refuses a type that is @native in code that a package without @native wrote, and notes that there is a place."""
+        self.has_places |= found is not None and PLACE in found.categories
         if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
             raise CheckError(word, "E0123", f"only a package with `native = true` can name '"
                                             f"{found.instance_of or found.name}'")

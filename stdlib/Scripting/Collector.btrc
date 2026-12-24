@@ -34,7 +34,7 @@ class ScriptCollector implements IScriptCollector {
 	/// The list or map that `goOn` goes through now, and where it goes on.
 	private Slot current = Slot.ofNull();
 	private i64 place = 0;
-	private bool allMarked = false;
+	public bool isDone { get; private set; } = false;
 
 	/// Whether `free` or `collectTogether` is under way.
 	bool isFreeing = false;
@@ -54,8 +54,6 @@ class ScriptCollector implements IScriptCollector {
 
 	public bool isUnderWay { get => self.heap.marking != 0; }
 
-	public bool isDone { get => self.allMarked; }
-
 	public i64 entryCount { get => self.heap.entryCount; }
 
 	public i64 costOfFreeing() {
@@ -67,7 +65,7 @@ class ScriptCollector implements IScriptCollector {
 		self.heap.marked.clear();
 		self.heap.marking = 0;
 		self.current = Slot.ofNull();
-		self.allMarked = false;
+		self.isDone = false;
 		self.changes.haveMoved = true;
 	}
 
@@ -108,7 +106,7 @@ class ScriptCollector implements IScriptCollector {
 			if (self.current.kind == SlotKind.Null) {
 				Slot? next = heap.marked.pop();
 				if (next == null) {
-					self.allMarked = true;
+					self.isDone = true;
 					return passed;
 				}
 				self.current = next;
@@ -116,7 +114,7 @@ class ScriptCollector implements IScriptCollector {
 			}
 			passed += 1 + self.goThrough(self.current, limit - passed);
 		}
-		self.allMarked = false;
+		self.isDone = false;
 		return passed;
 	}
 

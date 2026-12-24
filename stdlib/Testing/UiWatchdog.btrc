@@ -47,7 +47,7 @@ public struct StallEvent {
 			"stall_duration_ns": JSONValue.Int(self.stallDurationNanos),
 			"frame": JSONValue.Int(self.frameIndex),
 			"phase": JSONValue.Text(qaPhaseName(self.phase)),
-			"address": Measure.json(address != null ? i64(address) : null)
+			"address": Measure.json(address != null ? i64(address) : null),
 		};
 		if (!self.symbolName.isEmpty) {
 			fields["symbol"] = JSONValue.Text(self.symbolName);
@@ -469,7 +469,7 @@ public class UiWatchdog implements IUiWatchdog {
 			"max_stall_ns": Measure.json(self.isMeasuring ? self.maxStallNanos : null),
 			"threshold_ns": JSONValue.Int(self.stallThresholdNanos),
 			"dropped_events": JSONValue.Int(self.droppedEventCount),
-			"events": JSONValue.Array(self.stallEvents().map((event) => event.toJSONValue()))
+			"events": JSONValue.Array(self.stallEvents().map((event) => event.toJSONValue())),
 		});
 	}
 
