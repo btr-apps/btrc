@@ -5,16 +5,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import select
 import shutil
 import socket
 import struct
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 
-from btrc.build import build
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,9 +124,24 @@ void main() {
 }
 """
 
-# In a copy of the package, a system resolver that takes a second.
-SLOW_RESOLVER = """import Library.Net.{HostLookup, IpAddr, Socket, Tcp, Dns};
+# In a copy of the package, what stands in for the system's resolver: a name is its own answer, one or more addresses joined by `+`.
+RESOLVER = """import Library.Net.{HostLookup, IpAddr, NetDnsPosix, Socket};
 import Library.System.{Clock, Error};
+
+HostAddresses scriptedResolveHost(string host) {
+	if (host == "slow.example") {
+		Clock.sleepMillis(1000);
+		return HostAddresses([SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)]);
+	}
+	if (host.startsWith("code ")) {
+		throw posixLookupError(i32(host.slice(5, host.length).parseI64() || 0), host);
+	}
+	return HostAddresses(host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0")));
+}
+"""
+
+NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
+import Library.System.{Clock, Error, Process, Terminal};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
@@ -136,7 +154,7 @@ string asks(i32 timeoutMs) {
 	return f"{end} {Clock.monotonicMillis() - start < 700 ? "early" : "late"}";
 }
 
-void main() {
+void slow() {
 	Console.print(asks(200));
 	Console.print(asks(5000));
 	Console.print(asks(-1));
@@ -148,6 +166,39 @@ void main() {
 		Console.print(e.message());
 	}
 	Clock.sleepMillis(1500);
+}
+
+/// Connects to `host`, says where that led and how long it took, and stays connected until the peer ends the connection.
+void connects(string host, u16 port, i32 limit) {
+	i64 start = Clock.monotonicMillis();
+	try {
+		TcpStream tcp = TcpStream.connectHost(host, port, limit);
+		try {
+			// Not `Console.print`, whose text stays in this program until it ends.
+			Stdio.writeStdout(f"{tcp.peerAddr()} {Clock.monotonicMillis() - start}\\n");
+			tcp.writeText("hello");
+			tcp.readAll();
+		} finally {
+			tcp.close();
+		}
+	} catch (SystemError e) {
+		Console.print(f"{SystemError.kindLabel(e.kind).replace(" ", "-")} {Clock.monotonicMillis() - start}");
+	}
+}
+
+void main() {
+	string step = Runtime.arg(1);
+	if (step == "slow") {
+		slow();
+	} else if (step == "connect") {
+		connects(Runtime.arg(2), u16(Runtime.arg(3).parseI64() || 0), i32(Runtime.arg(4).parseI64() || 0));
+	} else {
+		try {
+			Dns.resolveEndpoints(step, 80);
+		} catch (SystemError e) {
+			Console.print(f"{SystemError.kindLabel(e.kind)} {e.osCode}");
+		}
+	}
 }
 """
 
@@ -209,22 +260,150 @@ class TestSockets(LimitsTestCase):
             client.sendall(b"!")
             self.assertEqual(process.communicate(timeout=KILL_AFTER)[0].splitlines()[-1], "served")
 
-    def test_a_caller_can_stop_waiting_for_a_name(self) -> None:
-        copy = self.tmp / "Net"
+
+class Listener:
+    """Listens at `address`. With `full` it accepts nobody and its queue is full, so that the system leaves the next connection waiting."""
+
+    def __init__(self, address: str, port: int = 0, full: bool = False) -> None:
+        self.address, self.waiting = address, []
+        self.socket = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
+        self.socket.bind((address, port))
+        self.socket.listen(0 if full else 16)
+        self.socket.settimeout(KILL_AFTER)
+        self.port = self.socket.getsockname()[1]
+        while full and len(self.waiting) < 600:
+            waiting = socket.socket(self.socket.family)
+            waiting.setblocking(False)
+            waiting.connect_ex(self.socket.getsockname())
+            self.waiting.append(waiting)
+            if not select.select([], [waiting], [], 0.3)[1]:
+                break
+
+    def make_room(self) -> None:
+        """Lets everybody in who is waiting, and goes away again."""
+        for waiting in self.waiting:
+            waiting.close()
+        self.socket.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                self.socket.accept()[0].close()
+        self.socket.settimeout(KILL_AFTER)
+
+    def close(self) -> None:
+        for each in (self.socket, *self.waiting):
+            each.close()
+
+
+class TestNames(LimitsTestCase):
+    """What a program does with the resolver's answer, which these tests give themselves."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        copy = cls.tmp / "Net"
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
+        (copy / "Resolver.btrc").write_text(RESOLVER)
         for hooks in (copy / "tables").glob("net_os_*.btrd"):
             text = hooks.read_text()
-            slow = re.sub(r"osResolveHost\(string host\) \{\{ return \w+\(host\); \}\}",
-                          r"osResolveHost(string host) {{ Clock.sleepMillis(1000); return HostAddresses([SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)]); }}", text)
-            self.assertNotEqual(slow, text)
-            hooks.write_text(slow.replace(r"import Library.Net.HostLookup;", r"import Library.Net.HostLookup;\nimport Library.Net.IpAddr;\nimport Library.Net.Socket;\nimport Library.System.Clock;"))
-        (copy / "Main.btrc").write_text(SLOW_RESOLVER)
-        made = build(copy, self.tmp / "store", jobs=4)
-        self.assertEqual(made.diagnostics, [])
-        done = subprocess.run([made.executable], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+            scripted = re.sub(r"osResolveHost\(string host\) \{\{ return \w+\(host\); \}\}", "osResolveHost(string host) {{ return scriptedResolveHost(host); }}", text)
+            assert scripted != text, hooks
+            hooks.write_text(scripted.replace(r"import Library.Net.HostLookup;", r"import Library.Net.HostLookup;\nimport Library.Net.Resolver;"))
+        cls.program = cls.build("Names", NAMES, {"Library.Net": copy})
+
+    def lines(self, *arguments: str) -> list[str]:
+        done = subprocess.run([self.program, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.splitlines()
+
+    def test_a_caller_can_stop_waiting_for_a_name(self) -> None:
         timed_out = "getaddrinfo 'slow.example': looking up the name timed out"
-        self.assertEqual(done.stdout.splitlines(), [f"{timed_out} early", "127.0.0.1:80 late", "127.0.0.1:80 late", timed_out])
+        self.assertEqual(self.lines("slow"), [f"{timed_out} early", "127.0.0.1:80 late", "127.0.0.1:80 late", timed_out])
+
+    # Today only the first of the two codes is "not found", although Android gives the second for a name that doesn't exist.
+    @unittest.expectedFailure
+    def test_a_name_without_addresses_is_not_found(self) -> None:
+        for code in (socket.EAI_NONAME, socket.EAI_NODATA):
+            self.assertEqual(self.lines(f"code {code}"), [f"not found {code}"])
+        self.assertEqual(self.lines(f"code {socket.EAI_AGAIN}"), [f"system error {socket.EAI_AGAIN}"])
+
+    def listen(self, address: str, port: int = 0, full: bool = False) -> Listener:
+        listener = Listener(address, port, full)
+        self.addCleanup(listener.close)
+        return listener
+
+    def connect(self, addresses: list[str], port: int, limit: int) -> tuple[str, int]:
+        """Where connecting to a name with these addresses led, or how it failed, and the milliseconds that took."""
+        process = subprocess.Popen([self.program, "connect", "+".join(addresses), str(port), str(limit)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        self.process = process
+        end, took = process.stdout.readline().split()
+        return end.rsplit(":", 1)[0].strip("[]"), int(took)
+
+    # Today the first address has the whole limit for itself: "timed-out" after 3 s.
+    @unittest.expectedFailure
+    def test_a_silent_address_costs_a_quarter_of_a_second(self) -> None:
+        for silent, working in (("::1", "127.0.0.1"), ("127.0.0.1", "::1")):
+            with self.subTest(silent=silent):
+                server = self.listen(working)
+                self.listen(silent, server.port, full=True)
+                end, took = self.connect([silent, working], server.port, 3000)
+                self.assertEqual(end, working)
+                self.assertIn(took, range(250, 1500))
+                with server.socket.accept()[0] as conn:
+                    self.assertEqual(conn.recv(5), b"hello")
+                    if sys.platform == "linux":
+                        links = [os.readlink(entry) for entry in Path(f"/proc/{self.process.pid}/fd").iterdir()]
+                        self.assertEqual(len([link for link in links if link.startswith("socket:")]), 1, "the attempt that lost is still open")
+
+    @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
+    def test_an_address_that_refuses_costs_nothing(self) -> None:
+        server = self.listen("127.0.0.99")
+        end, took = self.connect([*(f"127.0.0.{i}" for i in range(2, 22)), server.address], server.port, 10000)
+        self.assertEqual(end, server.address)
+        self.assertLess(took, 2500, "waiting a quarter of a second after each of 20 addresses takes 5 s")
+
+    def test_all_addresses_refuse(self) -> None:
+        port = self.listen("127.0.0.1").port
+        for addresses in (["::1"], ["::1"] * 3):
+            for limit in (5000, -1):
+                end, took = self.connect(addresses, port, limit)
+                self.assertEqual(end, "connection-refused")
+                self.assertLess(took, 2500)
+
+    def test_all_addresses_are_silent(self) -> None:
+        first = self.listen("127.0.0.1", full=True)
+        self.listen("::1", first.port, full=True)
+        for addresses in (["127.0.0.1"], ["::1", "127.0.0.1"], ["::1", "127.0.0.1"] * 3):
+            for limit in (100, 700):
+                end, took = self.connect(addresses, first.port, limit)
+                self.assertEqual(end, "timed-out")
+                self.assertIn(took, range(limit, limit + 1000))
+
+    # Today "timed-out" after 4 s.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform == "linux", "needs many addresses of this machine")
+    def test_the_families_take_turns(self) -> None:
+        server = self.listen("::1")
+        silent = [self.listen(f"127.0.0.{i}", server.port, full=True).address for i in range(2, 14)]
+        end, took = self.connect([*silent, "::1"], server.port, 4000)
+        self.assertEqual(end, "::1")
+        self.assertIn(took, range(250, 2500), "after each of 12 addresses it takes 3 s")
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS asks again at other times")
+    def test_an_address_that_answers_late_still_wins(self) -> None:
+        late = self.listen("::1", full=True)
+        self.listen("127.0.0.1", late.port, full=True)
+        # The system asks again after a second, and then there is room.
+        timer = threading.Timer(0.6, late.make_room)
+        timer.start()
+        self.addCleanup(timer.join)
+        end, took = self.connect(["::1", "127.0.0.1"], late.port, 5000)
+        self.assertEqual(end, "::1")
+        self.assertIn(took, range(600, 4000))
+
+    def test_a_name_with_no_address_at_all(self) -> None:
+        self.assertEqual(self.lines("connect", "nothing", "80", "1000")[0].split()[0], "not-found")
 
 
 if __name__ == "__main__":

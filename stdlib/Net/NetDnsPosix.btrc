@@ -8,6 +8,14 @@ import Library.System.Error;
 
 const i64 POSIX_DNS_MAX_RESULTS = 256;
 
+/// The error for a lookup of `host` that `getaddrinfo` ended with `code`.
+SystemError posixLookupError(i32 code, string host) {
+	SystemErrorKind kind = code == i32(EAI_NONAME()) ? SystemErrorKind.NotFound : SystemErrorKind.Other;
+	// Android's header promises a text, and the others don't.
+	string? reason = gai_strerror(code);
+	return SystemError(kind, code, "getaddrinfo", host, reason || "");
+}
+
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
 HostAddresses posixResolveHost(string host) {
 	// One socket type, so the resolver lists each address once.
@@ -34,9 +42,6 @@ HostAddresses posixResolveHost(string host) {
 			freeaddrinfo(found);
 		}
 	} catch (PlatformError e) {
-		SystemErrorKind kind = e.code == i32(EAI_NONAME()) ? SystemErrorKind.NotFound : SystemErrorKind.Other;
-		// Android's header promises a text, and the others don't.
-		string? reason = gai_strerror(e.code);
-		throw SystemError(kind, e.code, "getaddrinfo", host, reason || "");
+		throw posixLookupError(e.code, host);
 	}
 }
