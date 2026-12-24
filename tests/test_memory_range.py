@@ -65,6 +65,17 @@ class Ranges(Case):
         }
         """)
 
+    def test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it(self):
+        """The error's code in each caller made it so large that a C compiler stopped inlining the reads."""
+        workspace = self.prints(["7", "9"], "Vector<i64> list = [5, 7];", "Console.print(at(list, 1));",
+                                "put(list, 1);", "Console.print(at(list, 1));", before="""
+        i64 at(Vector<i64> list, i64 index) { return list[index]; }
+        void put(Vector<i64> list, i64 index) { list[index] = 9; }
+        """)
+        written = workspace.c("Gallery.Program")
+        self.assertGreaterEqual(written.count("throwOutside"), 2)
+        self.assertNotIn("IndexError", written)
+
 
 if __name__ == "__main__":
     unittest.main()
