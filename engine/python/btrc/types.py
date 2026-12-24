@@ -222,6 +222,9 @@ class Checker(Flow):
             functions = owner.shape["constructors"] if owner and owner.shape else []
         elif callee is not None and shadows_callee(self, callee):
             functions = []
+        elif callee is not None and callee.text not in self.table.functions and (
+                made := self.types.get(self.table.type_names.get(callee.text))) and made.shape:  # an alias of a type
+            functions, types = made.shape["constructors"], {**made.arguments, **dict(types)}
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]

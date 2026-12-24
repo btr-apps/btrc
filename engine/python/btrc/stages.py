@@ -170,7 +170,8 @@ class Stages(Annotations, Constants, Run):
         functions. A second declaration of a name is an error reported elsewhere, and the name
         still refers to the first."""
         [parsed] = yield [("parse", path)]
-        functions, types, variables, declared = {}, {}, {}, (parsed or {}).get("declarations", [])
+        functions, types, variables, aliases = {}, {}, {}, {}
+        declared = (parsed or {}).get("declarations", [])
         known = yield from self.meant(path, declared)
         for each in declared:
             interface, owner = settle(each["declares"], known), split(each["owner"] or "")[0]
@@ -183,6 +184,9 @@ class Stages(Annotations, Constants, Run):
             distinct_acc = (each["n"] and acc and owner in types and existing
                             and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
             if each["n"] and not (distinct_op or distinct_acc):
+                continue
+            if interface["kind"] == TYPE:
+                aliases[name] = {"access": each["access"], "alias": interface["result"]}
                 continue
             if interface["kind"] == "Variable":
                 variables[name] = {"access": each["access"], "type": interface["result"], "whole": interface["whole"]}
@@ -222,17 +226,17 @@ class Stages(Annotations, Constants, Run):
             elif owner in types:
                 types[owner]["functions"].setdefault(name, []).append(signature)
         mark(self.language, (parsed or {}).get("declarations", []), types, functions, *(yield from imported(path)))
-        return {"functions": functions, "types": types, "variables": variables}
+        return {"functions": functions, "types": types, "variables": variables, "aliases": aliases}
 
     def exported_types(self, path: str):
-        """What a module declares that a type can name: its types, and its constants that are a whole
-        number, which can be the length of one."""
+        """What a module declares that a type can name: its types, its other names for types, and its constants
+        that are a whole number, which can be the length of one."""
         [sig] = yield [("signatures", path)]
         words = [word for word, each in sig["variables"].items() if each["whole"]]
         values = yield [("const value", path, word) for word in words]
         lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
                    for word, value in zip(words, values) if value is not None}
-        return {**lengths, **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
+        return {**lengths, **sig["aliases"], **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):
         [sig] = yield [("signatures", path)]
@@ -268,16 +272,9 @@ class Stages(Annotations, Constants, Run):
                  "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]
 
     def types(self, path: str):
-        """The types a module can name, each as [the file that declares it, its module, None], and the
-        lengths, each with its number last: its own, and those that the modules it imports export."""
-        scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
-        others = yield [("exported types", other) for other in scope["visible"]]
-        found = {}
-        for other, declared in zip([*scope["visible"], path], [*others, own]):
-            for word, type in declared.items():
-                if usable(table, path, other, type):
-                    found[word] = [other, table["modules"][other], type.get("length")]
-        return found
+        """The types a module can name, each as [the file that declares it, its module, None], and with its number
+        or its type last, the lengths and the aliases: its own, and those that the modules it imports export."""
+        return (yield from self.aliased((yield from self.nameable(path))))
 
     def variables(self, path: str):
         """The variables of modules that a module can name, each with its module and its type: its
@@ -357,7 +354,7 @@ class Stages(Annotations, Constants, Run):
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible
-                      and (visible[word][2] is None or word in mentions.get(TYPE, ()))}
+                      and (not isinstance(visible[word][2], int) or word in mentions.get(TYPE, ()))}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.
         own_word = split(declaration["owner"] or "")[0] or (

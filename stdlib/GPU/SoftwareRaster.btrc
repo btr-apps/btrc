@@ -585,7 +585,7 @@ class SoftwareRasterizer {
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
-		self.fetch = SoftwareVertexFetch(SW_MAX_VERTEX_ATTRIBS);
+		self.fetch = SoftwareVertexFetch(Vector<SoftwareAttributeSource>(SW_MAX_VERTEX_ATTRIBS));
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
