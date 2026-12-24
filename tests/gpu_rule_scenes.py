@@ -558,7 +558,10 @@ void ownLimits(GpuDevice dev, GpuDevice other) {
 }
 
 GpuLimits smallLimits() {
-	return GpuLimits(maxBufferBytes = 4096, maxColorAttachments = 8, maxColorAttachmentBytesPerSample = 16);
+	return GpuLimits(
+		maxBufferBytes = 4096, maxTextureDimension2D = 64,
+		maxColorAttachmentBytesPerSample = 16, maxStorageBufferBindingBytes = 1024
+	);
 }
 
 void wrongBuffers(GpuDevice dev, GpuDevice other, Kernels k) {
@@ -834,6 +837,7 @@ void main() {
 	GpuDevice other = openSoftware(smallLimits()); try {
 		runRules(dev, other, softwareKernels());
 		runCalls(dev, other, softwareKernels());
+		runValues(dev, other, softwareKernels());
 		strideOfNothing(Canvas(dev), softwareKernels());
 	} finally { other.close(); } } finally { dev.close(); }
 }
