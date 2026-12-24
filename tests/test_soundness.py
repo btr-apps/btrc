@@ -987,6 +987,18 @@ class Soundness(Case):
                     "\t\tstop.set(work.total() > 3);", "\t}", "\tsum.add(list.length + work.total());", "});",
                     "task.join();", "Console.print(sum.get());", before=work)
 
+    @unittest.expectedFailure  # what the closure returns counts as something that it was given
+    def test_a_task_can_give_away_an_object_that_it_made(self):
+        work = ("class Work {\n\tpublic Vector<i64> list = [];\n\tpublic void step(i64 n) { self.list.push(n); }\n}\n\n")
+        self.prints(["3", "3", "7"], "i64 count = 3;", "Atomic<i64> done = Atomic<i64>(0);", "Task<Work> task = spawn(() => {",
+                    "\tWork work = Work();", "\tfor (i64 i = 0; i < count; i += 1) { work.step(i); done.add(1); }",
+                    "\treturn work;", "});", "Work work = task.join();", "Console.print(work.list.length);",
+                    "Console.print(done.get());", "work.step(7);", "Console.print(work.list[3]);", before=work)
+        self.reports_code("E0136", "Work work = Work();", "Task<Work> task = spawn(() => { work.step(1); return work; });",
+                          "Console.print(task.join().list.length);", before=work)
+        self.reports_code("E0136", "Task<Work> one = spawn(() => { Work work = Work(); work.step(1); return work; });",
+                          "VoidTask two = spawn(() => { Work work = one.join(); work.step(1); });", "two.join();", before=work)
+
     # Today only the methods that a spawned closure calls are checked, and not the fields that it writes: phase 3.
     @unittest.expectedFailure
     def test_a_spawned_closure_cant_write_a_field_of_an_object_that_it_was_given(self):
