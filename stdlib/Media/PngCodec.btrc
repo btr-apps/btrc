@@ -4,9 +4,6 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.Zlib;
 import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables, PngChunks, PngDecoder};
 
-/// How many bytes the pixels of a PNG may have unless the caller says otherwise (`64` MiB), to block zip-bombs.
-public const i64 PNG_DEFAULT_MAX_DECOMPRESSED = 67108864;
-
 /// Public PNG encoder scanline filter selection strategy.
 public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
 
@@ -155,7 +152,9 @@ public class PngCodec {
 	/// Decodes a PNG of any kind, checking its structure and checksums, into at most `maxDecompressedBytes` bytes of pixels.
 	/// 16 bits per sample give an `RGBA16` image, and fewer an 8-bit one. The image has the colors that the file's `cICP`,
 	/// `iCCP`, `sRGB`, `cHRM` and `gAMA` chunks say.
-	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxDecompressedBytes = PNG_DEFAULT_MAX_DECOMPRESSED) {
+	///
+	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxDecompressedBytes = IMAGE_MAX_DECODED_BYTES) {
 		return PngDecoder(bytes).decode(maxDecompressedBytes);
 	}
 }

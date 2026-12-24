@@ -122,9 +122,8 @@ void main() {
 	Console.print(f"{(more - allocations("plain") + allocations("one")) / 198 <= 2}");
 }
 """.replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["True".lower()])
+        self.assertEqual(lines, ["true"])
 
-    @unittest.expectedFailure  # A QOI and a PNG say InvalidArgumentError, as if the caller had given the size.
     def test_a_size_that_no_image_can_have_is_an_error_of_the_file(self):
         self.path("wide.qoi", b"qoif" + struct.pack(">IIBB", 70000, 1, 4, 0) + bytes(30) + bytes(7) + b"\x01")
         self.path("tall.qoi", b"qoif" + struct.pack(">IIBB", 1, 4000000000, 3, 0) + bytes(30) + bytes(7) + b"\x01")
@@ -149,7 +148,6 @@ void main() {
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, [f"{name}: error in the file" for name in ("wide.qoi", "tall.qoi", "wide.png", "wide.tif")])
 
-    @unittest.expectedFailure  # The limit of PngCodec is 64 MiB, and that of the other decoders 512 MiB.
     def test_a_png_photo_is_read_with_the_default_limit(self):
         self.path("large.png", png(4200, 6, [bytes(4200 * 4)] * 4200))
         lines = self.run_media("""

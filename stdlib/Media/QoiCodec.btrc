@@ -123,7 +123,9 @@ public class QoiCodec {
 		i64 w = i64(hdr.width);
 		i64 h = i64(hdr.height);
 		i64 ch = i64(hdr.channels);
-		ImageBuffer.checkedByteSize(w, h, ch, maxBytes);
+		if (w > IMAGE_MAX_DIM || h > IMAGE_MAX_DIM) {
+			throw FormatError(f"QOI: the image has {w} x {h} pixels, and at most {IMAGE_MAX_DIM} are read in each direction");
+		}
 		PixelFormat fmt = ch == 4 ? PixelFormat.RGBA8 : PixelFormat.RGB8;
 		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
 		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs, maxBytes);

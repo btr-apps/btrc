@@ -302,11 +302,11 @@ class PngDecoder {
 		self.readHeader();
 		i64 bitsPerPixel = self.depth * self.channels;
 		i64 outBpp = pixelFormatBytesPerPixel(self.format);
-		if (self.width > IMAGE_MAX_DIM || self.height > IMAGE_MAX_DIM || self.width > maxBytes / self.height) {
-			throw FormatError("PNG: image dimensions exceed maximum decompressed limit");
+		if (self.width > IMAGE_MAX_DIM || self.height > IMAGE_MAX_DIM) {
+			throw FormatError(f"PNG: the image has {self.width} x {self.height} pixels, and at most {IMAGE_MAX_DIM} are read in each direction");
 		}
 		if (self.width * self.height > maxBytes / outBpp) {
-			throw FormatError("PNG: decompressed image size exceeds maximum limit");
+			throw FormatError(f"PNG: the image has {self.width} x {self.height} pixels of {outBpp} bytes, and at most {maxBytes} bytes are decoded");
 		}
 		Vector<PngPass> passes = [PngPass(0, 0, 1, 1)];
 		if (self.isInterlaced) {
