@@ -1,0 +1,546 @@
+//! SocketWindows: native Windows Winsock2 TCP/UDP/IPv4/IPv6/`WSAPoll`/`SO_ERROR`/`getaddrinfo` backend (`target = "windows"`).
+
+import Library.Net.HostLookup;
+import Library.Net.RawWinNet;
+import Library.Net.Socket;
+import Library.Net.SocketDeadline;
+import Library.System.Error;
+
+const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
+/// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
+const i32 WIN_FIONBIO = -2147195266;
+/// `SIO_UDP_CONNRESET` of `mswsock.h` (`_WSAIOW(IOC_VENDOR, 12)` = `0x9800000C`).
+const i32 WIN_UDP_CONNRESET = -1744830452;
+const i32 WIN_CONNECT_CHECK_MS = 250;
+const i32 WIN_SO_ERROR_BYTES = 4;
+const i64 WIN_DNS_MAX_RESULTS = 256;
+
+/// `addr` as the system takes it. IPv4 and IPv6 share one record, since both start with the family and the port.
+WinSockAddrInet encodeWinSockAddr(SocketAddr addr) {
+	WinSockAddrInet raw = WinSockAddrInet();
+	raw.setPort(addr.portBytes());
+	if (addr.ipv6 == null) {
+		raw.setFamily(u16(AF_INET()));
+		raw.setIpv4(addr.addressBytes());
+	} else {
+		raw.setFamily(u16(AF_INET6()));
+		raw.setIpv6(addr.addressBytes());
+		raw.setScopeId(addr.scopeId);
+	}
+	return raw;
+}
+
+/// How many bytes of the record from `encodeWinSockAddr` belong to `addr`.
+i32 winSockAddrLength(SocketAddr addr) {
+	return i32(addr.ipv6 == null ? WinSockAddrIn.byteSize() : WinSockAddrInet.byteSize());
+}
+
+/// The address that the system wrote into the first `length` bytes of `raw`.
+SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
+	u16 family = raw.family();
+	if (family == u16(AF_INET()) && length >= i32(WinSockAddrIn.byteSize())) {
+		return SocketAddr.fromBytes(raw.ipv4(), raw.port());
+	}
+	if (family == u16(AF_INET6()) && length >= i32(WinSockAddrInet.byteSize())) {
+		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
+	}
+	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
+}
+
+/// As much of `data` as one call takes, whose length has 32 bits.
+MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
+	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
+}
+
+/// Maps a Win32 Winsock2 `WSA*` error code to a portable `SystemErrorKind`.
+@inline @realtime SystemErrorKind winWsaErrorKind(i32 code) {
+	if (code == i32(WSAEINTR())) {
+		return SystemErrorKind.Interrupted;
+	}
+	if (code == i32(WSAEWOULDBLOCK()) || code == i32(WSAEINPROGRESS()) || code == i32(WSAEALREADY())) {
+		return SystemErrorKind.WouldBlock;
+	}
+	if (code == i32(WSAECONNREFUSED())) {
+		return SystemErrorKind.ConnectionRefused;
+	}
+	if (code == i32(WSAETIMEDOUT())) {
+		return SystemErrorKind.TimedOut;
+	}
+	if (code == i32(WSAECONNRESET()) || code == i32(WSAECONNABORTED())) {
+		return SystemErrorKind.BrokenPipe;
+	}
+	return SystemErrorKind.Other;
+}
+
+/// Converts a Winsock2 `PlatformError` or `SO_ERROR` code into a typed `SystemError`.
+SystemError winSocketError(i32 code, string op, string target = "") {
+	return SystemError(winWsaErrorKind(code), code, op, target, f"Winsock2 {op} failed (WSA error {code})");
+}
+
+/// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
+HostAddresses windowsResolveHost(string host) {
+	PlatformRawSocket.startWinsock();
+	try {
+		// One socket type, so the resolver lists each address once.
+		WinAddrInfo hints = WinAddrInfo();
+		hints.setSocktype(i32(SOCK_STREAM()));
+		WinAddrInfoView found = getaddrinfo(host, null, hints);
+		try {
+			Vector<SocketAddr> all = Vector<SocketAddr>();
+			WinAddrInfoView each = found;
+			for (i64 i = 0; !each.isNull() && i < WIN_DNS_MAX_RESULTS; i += 1) {
+				ForeignReadView address = each.addr();
+				bool isIpv6 = each.family() == i32(AF_INET6());
+				i64 size = isIpv6 ? WinSockAddrInet.byteSize() : WinSockAddrIn.byteSize();
+				if (!address.isNull() && (isIpv6 || each.family() == i32(AF_INET())) && each.addrLen() >= size) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+					address.copyBytesAt(0, bytes);
+					addHostAddress(all, bytes, isIpv6);
+				}
+				each = each.next();
+			}
+			return HostAddresses(all);
+		} finally {
+			freeaddrinfo(found);
+		}
+	} catch (PlatformError e) {
+		if (e.code == i32(WSAHOST_NOT_FOUND()) || e.code == i32(WSANO_DATA())) {
+			throw SystemError(SystemErrorKind.NotFound, e.code, "getaddrinfo", host, "no such host");
+		}
+		if (e.code == i32(WSATRY_AGAIN()) || e.code == i32(WSANO_RECOVERY())) {
+			throw SystemError(SystemErrorKind.Other, e.code, "getaddrinfo", host, "the name server gave no answer");
+		}
+		throw winSocketError(e.code, "getaddrinfo", host);
+	} finally {
+		try {
+			WSACleanup();
+		} catch (IError ignored) {}
+	}
+}
+
+/// Package-private owned, deterministically closed Windows Winsock2 TCP/UDP socket (`@closes`).
+///
+/// The socket never blocks: every operation tries at once and then waits with `WSAPoll`, so that a deadline holds whatever the peer does.
+class PlatformRawSocket {
+	private Socket sock;
+	private bool closed = false;
+	private bool wsaActive;
+	/// Whether the last read took all there was, so that the next one waits before it asks.
+	private bool drained = false;
+	/// Whether the last write filled the room there was, so that the next one waits before it asks.
+	private bool full = false;
+	private WinPollFdArray waiting;
+	/// The one entry of `waiting`, kept because asking for it the first time allocates.
+	private WinPollFd awaited;
+
+	PlatformRawSocket(@closes Socket sock, bool wsaActive) {
+		self.sock = sock;
+		self.wsaActive = wsaActive;
+		WinPollFdArray waiting = WinPollFdArray(1);
+		self.waiting = waiting;
+		self.awaited = waiting.at(0);
+	}
+
+	private @noThrow void releaseWsa() {
+		if (self.wsaActive) {
+			self.wsaActive = false;
+			try {
+				WSACleanup();
+			} catch (IError ignored) {}
+		}
+	}
+
+	~PlatformRawSocket() {
+		if (!self.closed) {
+			self.closed = true;
+			self.sock.close();
+			self.releaseWsa();
+		}
+	}
+
+	static void startWinsock() {
+		WsaData wd = WsaData();
+		try {
+			WSAStartup(WIN_WINSOCK_VERSION_2_2, wd);
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "WSAStartup");
+		}
+	}
+
+	/// Takes a new socket and one `WSAStartup` reference, and closes both again if the socket can't be made non-blocking.
+	private static PlatformRawSocket adopt(@closes Socket raw) {
+		PlatformRawSocket? holder = PlatformRawSocket(raw, true);
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
+			}
+			var (_, _) = ioctlsocket(holder.sock, WIN_FIONBIO, 1);
+			PlatformRawSocket sock = holder;
+			holder = null;
+			return sock;
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "ioctlsocket");
+		} finally {
+			holder?.close();
+		}
+	}
+
+	private static PlatformRawSocket openRaw(SocketAddr addr, i32 sockType, i32 protocol) {
+		PlatformRawSocket.startWinsock();
+		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
+		try {
+			return PlatformRawSocket.adopt(socket(domain, sockType, protocol));
+		} catch (PlatformError e) {
+			try {
+				WSACleanup();
+			} catch (IError ignored) {}
+			throw winSocketError(e.code, "socket");
+		}
+	}
+
+	u64 rawSocketId() {
+		if (self.closed) {
+			throw SystemError(SystemErrorKind.Other, 0, "socket", "", "socket already closed");
+		}
+		return self.sock.rawHandleRt();
+	}
+
+	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this Winsock2 TCP socket.
+	void setNoDelay(bool enabled) {
+		Vector<i32> flag = [enabled ? 1 : 0];
+		MemoryRange<i32> view = flag.memoryRange();
+		try {
+			setsockopt(self.sock, i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "setsockopt");
+		}
+	}
+
+	private i32 readSocketError() {
+		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
+		try {
+			var (_, got) = getsockopt(self.sock, i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
+			if (got < WIN_SO_ERROR_BYTES) {
+				throw SystemError(SystemErrorKind.Other, 0, "getsockopt", "", "short SO_ERROR read");
+			}
+			return errBuf[0];
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "getsockopt");
+		}
+	}
+
+	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
+	private i16 waitFor(i16 events, i64? deadlineNs) {
+		WinPollFd pfd = self.awaited;
+		while (true) {
+			pfd.setFd(self.rawSocketId());
+			pfd.setEvents(events);
+			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
+			try {
+				if (WSAPoll(self.waiting, u32(1), waitMs) > 0) {
+					return pfd.revents();
+				}
+				if (waitMs == 0) {
+					return 0;
+				}
+			} catch (PlatformError e) {
+				if (e.code != i32(WSAEINTR())) {
+					throw winSocketError(e.code, "WSAPoll");
+				}
+			}
+		}
+		return 0;
+	}
+
+	/// After a failed call: waits until it is worth trying again. Throws `e` if it never is, and a time-out once the deadline has passed.
+	private void waitToRetry(PlatformError e, i16 events, i64? deadlineNs, string call, string operation, string target = "") {
+		if (e.code == i32(WSAEINTR())) {
+			return;
+		}
+		if (e.code != i32(WSAEWOULDBLOCK())) {
+			throw winSocketError(e.code, call, target);
+		}
+		if (self.waitFor(events, deadlineNs) == 0) {
+			throw SocketDeadline.timeOut(operation, target);
+		}
+	}
+
+	/// Starts to connect to `addr`, without waiting for that. `isConnected` says how it went.
+	static PlatformRawSocket startConnect(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
+			}
+			try {
+				connect(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
+			} catch (PlatformError e) {
+				if (e.code != i32(WSAEWOULDBLOCK()) && e.code != i32(WSAEINPROGRESS()) && e.code != i32(WSAEALREADY()) && e.code != i32(WSAEINTR()) && e.code != i32(WSAEISCONN())) {
+					throw e;
+				}
+			}
+			PlatformRawSocket s = holder;
+			holder = null;
+			return s;
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "connect", addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Whether the connection to `addr` that `startConnect` began is there by now. Throws if it has failed.
+	///
+	/// The socket is asked for its error whatever `WSAPoll` says, since that doesn't report a failure before Windows 10 version 2004.
+	bool isConnected(SocketAddr addr) {
+		i16 rev = self.waitFor(i16(POLLOUT()), SocketDeadline.after(0));
+		i32 soErr = self.readSocketError();
+		if (soErr != 0) {
+			throw winSocketError(soErr, "connect", addr.toString());
+		}
+		if ((rev & i16(POLLNVAL())) != 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "poll says POLLNVAL: the socket isn't open");
+		}
+		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
+			self.peerAddr();
+		}
+		return rev != 0;
+	}
+
+	/// Binds and listens on IPv4 or IPv6 `addr`.
+	static PlatformRawSocket bindTcpListener(SocketAddr addr, i32 backlog) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			// Do not set SO_REUSEADDR on Windows listeners (permits port hijacking by other processes).
+			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
+			listen(holder.sock, backlog);
+			PlatformRawSocket s = holder;
+			holder = null;
+			return s;
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "bind", addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.
+	static PlatformRawSocket bindUdp(SocketAddr addr) {
+		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			// Otherwise a datagram that nobody took makes the next receive fail, although others may have sent something.
+			var (_, _) = ioctlsocket(holder.sock, WIN_UDP_CONNRESET, 0);
+			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
+			PlatformRawSocket s = holder;
+			holder = null;
+			return s;
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "bind", addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
+	PlatformRawSocket accept() {
+		while (true) {
+			try {
+				Socket client = accept(self.sock, null, null);
+				try {
+					PlatformRawSocket.startWinsock();
+				} catch (IError err) {
+					client.close();
+					throw err;
+				}
+				return PlatformRawSocket.adopt(client);
+			} catch (PlatformError e) {
+				if (e.code != i32(WSAECONNRESET())) {
+					self.waitToRetry(e, i16(POLLIN()), null, "accept", "TcpListener.accept");
+				}
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+	}
+
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
+	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		MemoryRange<u8> chunk = winSockChunk(buffer);
+		if (self.drained && self.waitFor(i16(POLLIN()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.read");
+		}
+		while (true) {
+			try {
+				i64 got = i64(recv(self.sock, chunk, 0));
+				self.drained = got < chunk.length;
+				return got;
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLIN()), deadlineNs, "recv", "TcpStream.read");
+			}
+		}
+		return 0;
+	}
+
+	/// Writes as much of `data` as there is room for, waiting for room until `deadlineNs`.
+	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
+		if (data.length == 0) {
+			return 0;
+		}
+		MemoryRange<u8> chunk = winSockChunk(data);
+		if (self.full && self.waitFor(i16(POLLOUT()), deadlineNs) == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		while (true) {
+			try {
+				i64 wrote = i64(send(self.sock, chunk, 0));
+				self.full = wrote < chunk.length;
+				return wrote;
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "send", "TcpStream.write");
+			}
+		}
+		return 0;
+	}
+
+	/// Waits until there is room to write or something to read, and returns whether it is the latter: data, the end or an error.
+	bool waitReadableOrWritable(i64? deadlineNs) {
+		i16 rev = self.waitFor(i16(POLLIN()) | i16(POLLOUT()), deadlineNs);
+		if (rev == 0) {
+			throw SocketDeadline.timeOut("TcpStream.write");
+		}
+		self.full = false;
+		return (rev & ~i16(POLLOUT())) != 0;
+	}
+
+	/// Sends a single UDP datagram to `dest`.
+	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+		MemoryRange<u8> chunk = winSockChunk(data);
+		WinSockAddrInet raw = encodeWinSockAddr(dest);
+		while (true) {
+			try {
+				return i64(sendto(self.sock, chunk, 0, raw, winSockAddrLength(dest)));
+			} catch (PlatformError e) {
+				self.waitToRetry(e, i16(POLLOUT()), null, "sendto", "UdpSocket.sendTo", dest.toString());
+			}
+		}
+		return 0;
+	}
+
+	/// Receives one UDP datagram into `buffer`: its length, or that of `buffer` if the datagram is longer, and its sender.
+	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
+		while (true) {
+			WinSockAddrInet raw = WinSockAddrInet();
+			i32 rawSize = i32(WinSockAddrInet.byteSize());
+			try {
+				var (length, rawLength) = recvfrom(self.sock, buffer, 0, raw, rawSize);
+				return (i64(length), decodeWinSockAddr(raw, rawLength));
+			} catch (PlatformError e) {
+				if (e.code == i32(WSAEMSGSIZE())) {
+					// The datagram was longer: Windows filled `buffer`, wrote the sender, and calls that an error.
+					return (buffer.length, decodeWinSockAddr(raw, rawSize));
+				}
+				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UdpSocket.recvFrom");
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "recvfrom", "", "unreachable");
+	}
+
+	/// Shuts down reading, writing, or both halves of the socket.
+	void shutdown(ShutdownMode mode) {
+		i32 how = i32(SD_BOTH());
+		switch (mode) {
+			case ShutdownMode.Read:
+				how = i32(SD_RECEIVE());
+			case ShutdownMode.Write:
+				how = i32(SD_SEND());
+			case ShutdownMode.Both:
+				how = i32(SD_BOTH());
+		}
+		try {
+			shutdown(self.sock, how);
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "shutdown");
+		}
+	}
+
+	/// Queries the local bound endpoint via `getsockname`.
+	SocketAddr localAddr() {
+		WinSockAddrInet raw = WinSockAddrInet();
+		try {
+			var (_, rawLength) = getsockname(self.sock, raw, i32(WinSockAddrInet.byteSize()));
+			return decodeWinSockAddr(raw, rawLength);
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "getsockname");
+		}
+	}
+
+	/// Queries the connected remote peer endpoint via `getpeername`.
+	SocketAddr peerAddr() {
+		WinSockAddrInet raw = WinSockAddrInet();
+		try {
+			var (_, rawLength) = getpeername(self.sock, raw, i32(WinSockAddrInet.byteSize()));
+			return decodeWinSockAddr(raw, rawLength);
+		} catch (PlatformError e) {
+			throw winSocketError(e.code, "getpeername");
+		}
+	}
+
+	/// Polls for readability up to `timeoutMs` milliseconds.
+	bool pollReadable(i32 timeoutMs) {
+		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
+	}
+
+	/// Whether this socket has been closed.
+	@inline @realtime bool isClosed { get => self.closed; }
+
+	/// Closes the Winsock2 socket handle and releases its `WSAStartup` reference. Safe to call more than once.
+	@closes @noThrow void close() {
+		if (!self.closed) {
+			self.closed = true;
+			self.sock.close();
+			self.releaseWsa();
+		}
+	}
+}
+
+/// Waits for several connections at once.
+class PlatformConnectPoll {
+	private WinPollFdArray all;
+	private i64 count = 0;
+
+	/// For `most` connections at most.
+	PlatformConnectPoll(i64 most) {
+		self.all = WinPollFdArray(most);
+	}
+
+	void clear() {
+		self.count = 0;
+	}
+
+	void add(PlatformRawSocket sock) {
+		WinPollFd next = self.all.at(self.count);
+		next.setFd(sock.rawSocketId());
+		next.setEvents(i16(POLLOUT()));
+		self.count += 1;
+	}
+
+	/// Waits until one of them is there or has failed, or until `deadlineNs`. It returns after `WIN_CONNECT_CHECK_MS` in any case, so that the
+	/// caller looks at each: before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed.
+	void wait(i64? deadlineNs) {
+		try {
+			WSAPoll(self.all, u32(self.count), SocketDeadline.pollMs(SocketDeadline.earlier(deadlineNs, SocketDeadline.after(WIN_CONNECT_CHECK_MS))));
+		} catch (PlatformError e) {
+			if (e.code != i32(WSAEINTR())) {
+				throw winSocketError(e.code, "WSAPoll");
+			}
+		}
+	}
+}

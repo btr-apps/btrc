@@ -11,6 +11,8 @@ public class HMAC {
 	private MemoryRange<u8> ipad;
 	private MemoryRange<u8> opad;
 	private Atomic<u64> wipeFence;
+	/// Whether both digests have taken in their pads, which costs a block each and waits for the message.
+	private bool begun = false;
 
 	/// Initializes a reusable HMAC context with `algo` and `key`.
 	public HMAC(HashAlgorithm algo, MemoryRange<u8> key) {
@@ -37,7 +39,6 @@ public class HMAC {
 		self.ipad = ipadBuf;
 		self.opad = opadBuf;
 		self.wipeFence = Atomic<u64>(0);
-		self.reset();
 	}
 
 	~HMAC() {
@@ -49,17 +50,26 @@ public class HMAC {
 	public void reset() {
 		self.inner.reset();
 		self.outer.reset();
-		self.inner.update(self.ipad);
-		self.outer.update(self.opad);
+		self.begun = false;
+	}
+
+	private void begin() {
+		if (!self.begun) {
+			self.inner.update(self.ipad);
+			self.outer.update(self.opad);
+			self.begun = true;
+		}
 	}
 
 	/// Absorbs `data` into the HMAC calculation.
 	public void update(MemoryRange<u8> data) {
+		self.begin();
 		self.inner.update(data);
 	}
 
 	/// Finalizes and returns the MAC tag, resetting the context for reuse.
 	public MemoryRange<u8> finish() {
+		self.begin();
 		MemoryRange<u8> innerDigest = self.inner.finish();
 		self.outer.update(innerDigest);
 		ConstantTime.wipe(innerDigest);
