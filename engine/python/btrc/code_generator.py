@@ -190,7 +190,7 @@ class Writer(Control):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
-        if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
+        if "hoisted" in emit.named and (core.feature.kind == VALUE or core.feature.loops):
             return self.emit_hoisted(core, emit)
         if emit.needs:
             emit_deps = tuple(sorted({d for t in core.types.values()
@@ -237,7 +237,7 @@ class Writer(Control):
         if scoped:
             self.scopes.append([])
         try:
-            text = template.fill(lambda slot: self.slot(core, slot)[0])
+            text = template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
             if id(core) != self.skip_weak_id and not self.raw_cell and is_weak_expr(self.types, core):
                 return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if self.throws(core):

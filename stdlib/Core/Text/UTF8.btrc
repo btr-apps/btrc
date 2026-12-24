@@ -98,15 +98,33 @@ public class UTF8 {
 
 	/// Strictly validates that `text` contains only valid RFC 3629 UTF-8 sequences.
 	public static bool isValidString(string text) {
-		i64 i = 0;
-		while (i < text.length) {
-			var (cp, step) = UTF8.decodeNextString(text, i);
-			if (cp < 0 || step <= 0) {
-				return false;
+		return UTF8.firstBroken(text) == null;
+	}
+
+	/// The byte where the first part of `text` starts that is no character, or `null` if there is none.
+	public static i64? firstBroken(string text) {
+		i64 at = 0;
+		i64 count = text.length;
+		while (at < count) {
+			i64 end = Math.min(at + 32, count);
+			// Most text is ASCII, so look at 32 bytes together and at single characters only where one isn't.
+			u8 all = 0;
+			for (i64 index = at; index < end; index += 1) {
+				all |= text.byteAtUnchecked(index);
 			}
-			i += step;
+			if (all < 0x80) {
+				at = end;
+				continue;
+			}
+			while (at < end) {
+				var (c, size) = UTF8.decodeNextString(text, at);
+				if (c < 0) {
+					return at;
+				}
+				at += size;
+			}
 		}
-		return true;
+		return null;
 	}
 
 	/// Encodes a Unicode scalar value to UTF-8 bytes, throwing `FormatError` for surrogates or out-of-range values.
