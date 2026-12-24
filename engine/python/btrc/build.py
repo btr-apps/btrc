@@ -279,3 +279,10 @@ def resolve_cc() -> str | None:
     if os.sep in custom:
         return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
     return executable_on_path(custom)
+
+
+if __name__ == "__main__":  # `tool` in tools.py builds with this: it prints where the program is, or what is wrong
+    result = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, profile="release")
+    print(result.executable or "")
+    print("\n".join(result.diagnostics) or result.why, file=sys.stderr)
+    sys.exit(result.executable is None or bool(result.diagnostics))
