@@ -13,7 +13,7 @@
 @partial
 @format(bitstream)
 @separator("_q")
-@file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (term 11 10) (relative val) (base md) (row 16) (rows cb) (lanes 4) (tpl br (ins 11 $dst)) (tpl cbr (ins 11 $t $f $cond)) (tpl ret_void (ins 10)))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
+@file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (term 11 10) (relative val) (base md) (row 16) (rows cb) (lanes 4) (shared 32768) (tpl br (ins 11 $dst)) (tpl cbr (ins 11 $t $f $cond)) (tpl ret_void (ins 10)))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
 	extension = "dxil")
 target dxil;
 
@@ -507,7 +507,7 @@ irreducible conditional;
 @emit("(do barrier 80 (i 11))") irreducible waitForWorkgroup;
 
 @emit("", declarations = "(lazy %v_{enclosing}_qs_{name} (global {SharedArray<T,N>} shared))", at = "{name}",
-	member = "(variable %i %t_i32 (dx flattenedThreadIdInGroup.i32 96))\n\t(rep () (op 28 %i (i {N}) 36) ((st %i (plus %i %threads))) ((st (item {SharedArray<T,N>} %v_{enclosing}_qs_{name} %i) (zero {T}))))")
+	declared = "(variable %i %t_i32 (dx flattenedThreadIdInGroup.i32 96))\n\t(rep () (op 28 %i (i {N}) 36) ((st %i (plus %i %threads))) ((st (item {SharedArray<T,N>} %v_{enclosing}_qs_{name} %i) (zero {T}))))")
 irreducible sharedMemory;
 @when(T, place) @emit("(parts shared (address (item {SharedArray<T,N>} {memory} {index})))") irreducible sharedElement;
 @emit("(item {SharedArray<T,N>} {memory} {index})") irreducible sharedElement;

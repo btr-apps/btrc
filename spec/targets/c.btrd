@@ -624,11 +624,11 @@ irreducible dataEnum;
 
 @emit("{value};")
 irreducible expressionStatement;
-@emit("{type} {name} = {value};", kept = "{name} = {value};", member = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
+@emit("{type} {name} = {value};", kept = "{name} = {value};", declared = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declare;
-@emit("{T} {name} = {value};", kept = "{name} = {value};", member = "{T} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
+@emit("{T} {name} = {value};", kept = "{name} = {value};", declared = "{T} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declareInferred;
-@emit("{type} const {name} = {value};", kept = "{name} = {value};", member = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
+@emit("{type} const {name} = {value};", kept = "{name} = {value};", declared = "{type} {name}[{enclosing}__threads__];", at = "room__->{name}[at__]")
 irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 irreducible tupleLiteral;

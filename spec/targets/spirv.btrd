@@ -621,7 +621,7 @@ irreducible gpuPixelPosition;
 // pointer to its element, reaches the whole device, and orders nothing.
 @emit("", at = "{name}",
 	declarations = "(once pfn_u32 6 (ins 32 %pfn_u32 7 %t_u32))\n(once k_u32_{N} 6 (ins 43 %t_u32 %k_u32_{N} {N}))\n(once wa_{T}_{N} 6 (ins 28 %wa_{T}_{N} {T} %k_u32_{N}))\n(once pwa_{T}_{N} 6 (ins 32 %pwa_{T}_{N} 4 %wa_{T}_{N}))\n(once pw_{T} 6 (ins 32 %pw_{T} 4 {T}))\n(var_glb 8 59 %pwa_{T}_{N} %g_{enclosing}_qs_{name} 4)\n(once pin_u32 6 (ins 32 %pin_u32 1 %t_u32))\n(var_glb 8 59 %pin_u32 %g_lindex 1)\n(once dec_lindex 5 (ins 71 %g_lindex 11 29))",
-	member = "(var_loc %pfn_u32 %v_qi_{name}) (st (ld %t_u32 %v_qi_{name}) (ld %t_u32 %g_lindex))\n\t(rep () (res 176 %t_bool (ld %t_u32 %v_qi_{name}) (kon 43 %t_u32 {N})) ((st (ld %t_u32 %v_qi_{name}) (res 128 %t_u32 (ld %t_u32 %v_qi_{name}) (ld %t_u32 %v_qthreads))))\n\t\t((st (ld {T} (res 65 %pw_{T} %g_{enclosing}_qs_{name} (ld %t_u32 %v_qi_{name}))) (kon 46 {T}))))")
+	declared = "(var_loc %pfn_u32 %v_qi_{name}) (st (ld %t_u32 %v_qi_{name}) (ld %t_u32 %g_lindex))\n\t(rep () (res 176 %t_bool (ld %t_u32 %v_qi_{name}) (kon 43 %t_u32 {N})) ((st (ld %t_u32 %v_qi_{name}) (res 128 %t_u32 (ld %t_u32 %v_qi_{name}) (ld %t_u32 %v_qthreads))))\n\t\t((st (ld {T} (res 65 %pw_{T} %g_{enclosing}_qs_{name} (ld %t_u32 %v_qi_{name}))) (kon 46 {T}))))")
 irreducible sharedMemory;
 @when(T, place) @emit("(res 65 %pw_{T} {memory} {index})") irreducible sharedElement;
 @emit("(ld {T} (res 65 %pw_{T} {memory} {index}))") irreducible sharedElement;

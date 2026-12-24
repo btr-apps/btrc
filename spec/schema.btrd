@@ -569,7 +569,7 @@ annotation scope;
 ///
 /// A template named `sharing` is for a function with such memory. On a target that runs the threads of a workgroup in turn,
 /// `waiting` is for each node with either statement in it, and `kept` for a declaration of a variable that a thread keeps
-/// while the others run. `member` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is
+/// while the others run. `declared` declares such a variable, or a shared one, where the function has `{kept}`, and `at` is
 /// where a thread finds it.
 @on(feature) @takes(0, 1) @words(wait) @named(most)
 annotation workgroup;

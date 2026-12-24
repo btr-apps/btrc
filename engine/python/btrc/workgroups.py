@@ -51,14 +51,14 @@ def check(types, function: Core | None, declaration: Core) -> None:
             raise CheckError(node.word, CODE, f"'{node.feature.label}' is for the body of a compute function"
                                               f"{' or a loop there' * wait}, where every thread of a workgroup comes")
         if not wait:
-            size, align = layout.type_layout(types, node.resolve("T")[1]) or (0, 1)
-            shared += -(-size // align) * align * int(node.resolve("N")[1])
-            if shared > mark.number("most"):
-                raise CheckError(node.word, "E0103", f"a workgroup shares {shared} bytes here, and {mark.number('most')} "
-                                                     "is the most that every target has")
-        for local in reassigned(body(function)) & {*given(function)}:
-            raise CheckError(node.word, CODE, f"a whole workgroup runs this function together, so it can't assign to its "
-                                              f"parameter '{local.text}': copy it into a variable")
+            shared += layout.type_layout(types, node.resolve("T")[1])[0] * int(node.resolve("N")[1])
+            if shared > (most := mark.number("most")):
+                raise CheckError(node.word, "E0103", f"a workgroup shares {shared} bytes here, and {most} is the most "
+                                                     "that every target has")
+        for local in given(function):
+            if local in reassigned(body(function)):
+                raise CheckError(node.word, CODE, f"a whole workgroup has one '{local.text}', so its threads can't "
+                                                  "assign to it: copy it into a variable")
         for loop in loops:
             if escapes(loop.values):
                 raise CheckError(loop.word, CODE, "threads wait for each other in this loop, so none can leave it or "
@@ -66,7 +66,7 @@ def check(types, function: Core | None, declaration: Core) -> None:
         for each in every(body(function)):
             if (left := each.feature.annotation("terminates")) is not None and not (left.values or left.named):
                 raise CheckError(each.word, CODE, "a whole workgroup runs this function together, so no thread can "
-                                                  "return early")
+                                                  "leave it early")
 
 
 def keep(writer, function: Core) -> list[str]:
@@ -77,8 +77,9 @@ def keep(writer, function: Core) -> list[str]:
         if waited or node.feature.annotation("workgroup") is not None:
             for local in declared(node):
                 named = writer.target.emit(node, writer.types).named
-                if "member" in named:
-                    line, place = (named[each].fill(lambda slot: writer.slot(node, slot)[0]) for each in ("member", "at"))
+                if "declared" in named:
+                    line, place = (named[each].fill(lambda slot: writer.slot(node, slot)[0])
+                                   for each in ("declared", "at"))
                     lines.append(line)
                     writer.env_map[local] = place
     return lines

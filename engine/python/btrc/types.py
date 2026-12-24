@@ -356,7 +356,7 @@ class Checker(Flow):
             core.deferred = deferred
         except CheckError as error:
             passed = [each for each in feature.parameters[:index] if not each.has("declares")]
-            error.reached, error.called = index, error.called or any(  # it is what the name means, or `memberOf` says so
+            error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so
                 each.takes == "Function" or each.has("memberOf") and len(each.annotation("memberOf").values) > 1
                 for each in passed)
             return error

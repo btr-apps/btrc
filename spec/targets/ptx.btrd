@@ -428,7 +428,7 @@ irreducible conditional;
 @emit("(eff \"bar.sync 0;\")") irreducible waitForWorkgroup;
 
 @emit("", declarations = "(lazy %v_{enclosing}_qs_{name} (shared {T.align} {T.stride} {N}))", at = "{name}",
-	member = "(clear {T} %v_{enclosing}_qs_{name} {N} {T.stride})")
+	declared = "(clear {T} %v_{enclosing}_qs_{name} {N} {T.stride})")
 irreducible sharedMemory;
 @when(T, place) @emit("(parts shared (address {memory} (offset {index} {T.stride})))") irreducible sharedElement;
 @emit("(within {T} {memory} {index} {T.stride})") irreducible sharedElement;

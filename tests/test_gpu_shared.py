@@ -10,8 +10,7 @@ From the repository root:
 import unittest
 from pathlib import Path
 
-from dxil_container import verify_dxil
-from test_gpu import build, verify_metal_live, verify_spirv
+from test_gpu import build, verify_dxil, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 
 KERNELS = """
@@ -119,7 +118,7 @@ public void mixed(ReadBuffer<Light> lights, WriteBuffer<f32x4> output) {
 """
 
 WIDE = """
-/// Only the CPU and CUDA have these.
+/// Only CUDA has these.
 @gpu(compute)
 public void wide(ReadWriteBuffer<GpuAtomic<u64>> whole, ReadWriteBuffer<GpuAtomic<i64>> signed, ReadWriteBuffer<GpuAtomic<f32>> sums) {
 	@shared GpuAtomic<f32>[2] sum;
@@ -157,12 +156,13 @@ FAULTS = """
 HOST = """
 import Host.Faults;
 import Host.Kernels;
-import Host.Wide;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.Gpu.{CpuShader, GpuArguments};
+import Library.Core.Math;
 import Library.Core.MemoryRange;
+import Library.Core.Vector;
 
 public class Stored { public Stored() {} }
 
@@ -189,16 +189,17 @@ u32 at(MemoryRange<u8> bytes, i64 index) {
 string signs(MemoryRange<u8> bytes, i64 count) {
 	string made = "";
 	for (i64 n = 0; n < count; n += 1) {
-		made += f"{i32.wrap(at(bytes, n))} ";
+		made += f"{i32(at(bytes, n))} ";
 	}
 	return made;
 }
 
-void run(CpuRun cpu, GpuCall call, i32 groups, List<MemoryRange<u8>> slots) {
+void run(CpuRun cpu, GpuCall call, i32 groups, Vector<MemoryRange<u8>> slots) {
 	for (i64 n = 0; n < slots.length; n += 1) {
 		cpu.setMemory(i32(n), slots[n]);
 	}
-	if (let shader = GpuArguments.onCpu(call)) {
+	CpuShader? shader = GpuArguments.onCpu(call);
+	if (shader != null) {
 		cpu.dispatch(shader, groups, 1, 1);
 	}
 }
@@ -211,13 +212,14 @@ bool counts(CpuRun cpu, i64 count, i32 groups) {
 	u32 threads = u32(groups) * 64;
 	run(cpu, Gpu.call(histogram, input, output, u32(count), threads), groups,
 		[values, bins, numbers(1, (i64 n) => u32(count)), numbers(1, (i64 n) => threads)]);
-	List<u32> wanted = List.filled(64, 0);
+	MemoryRange<u8> wanted = numbers(64, (i64 n) => 0);
 	for (i64 n = 0; n < count; n += 1) {
-		wanted[i64(at(values, n) & 63)] += 1;
+		i64 bin = i64(at(values, n) & 63);
+		Bytes.writeU32LE(wanted, bin * 4, at(wanted, bin) + 1);
 	}
 	bool right = true;
 	for (i64 n = 0; n < 64; n += 1) {
-		right = right && at(bins, n) == wanted[n];
+		right = right && at(bins, n) == at(wanted, n);
 	}
 	return right;
 }
@@ -250,7 +252,7 @@ void main() {
 	Console.print(f"{counts(cpu, 100000, 40)} {counts(cpu, 63, 1)} {sums(cpu, 6400)} {sums(cpu, 1000)}");
 
 	MemoryRange<u8> whole = numbers(9, (i64 n) => n == 1 || n == 2 || n == 4 ? U32_MAX : 0);
-	MemoryRange<u8> signed = numbers(6, (i64 n) => n == 1 ? u32.wrap(-1000) : 0);
+	MemoryRange<u8> signed = numbers(6, (i64 n) => n == 1 ? U32_MAX - 999 : 0);
 	ReadWriteBuffer<u32> some = GpuArguments.buffer(Handle<Stored>());
 	run(cpu, Gpu.call(operations, GpuArguments.buffer(Handle<Stored>()), GpuArguments.buffer(Handle<Stored>())), 50, [whole, signed]);
 	bool first = at(whole, 7) >= 1 && at(whole, 7) <= 16;
@@ -270,11 +272,6 @@ void main() {
 	}
 
 	MemoryRange<u8> large = MemoryRange.allocate<u8>(16);
-	MemoryRange<u8> low = MemoryRange.allocate<u8>(8);
-	MemoryRange<u8> parts = MemoryRange.allocate<u8>(4);
-	run(cpu, Gpu.call(wide, GpuArguments.buffer(Handle<Stored>()), GpuArguments.buffer(Handle<Stored>()), GpuArguments.buffer(Handle<Stored>())), 10, [large, low, parts]);
-	Console.print(f"{Bytes.readU64LE(large, 0)} {Bytes.readU64LE(large, 8)} {i64.wrap(Bytes.readU64LE(low, 0))} {Bytes.readF32LE(parts, 0)}");
-
 	Console.print(fault(cpu, Gpu.call(outside, some), large));
 	Console.print(fault(cpu, Gpu.call(apart, some), large));
 	Console.print(fault(cpu, Gpu.call(between, some), large.slice(1, 9)));
@@ -315,15 +312,14 @@ class SharedMemory(GpuCase):
             self.validate("ptx", str(path))
 
     def test_the_cpu_gives_what_plain_loops_give(self):
-        files = {"Kernels.btrc": KERNELS, "Wide.btrc": WIDE, "Faults.btrc": FAULTS, "Main.btrc": HOST}
+        files = {"Kernels.btrc": KERNELS, "Faults.btrc": FAULTS, "Main.btrc": HOST}
         lines = [each.strip() for each in self.printed(self.package("Host", files))]
         self.assertEqual(lines[0], "true true true true")
         ones = 2 ** 16 - 1
         self.assertEqual(lines[1], f"{50 * 120} {2 ** 32 - 1 - 50 * 16} 7 22 {2 ** 32 - 1 - ones} {ones} 0 true 1")
         self.assertEqual(lines[2], f"-15 -85 {50 * 136} {50 * -120} -15 15")
         self.assertEqual(lines[3:7], loop_of_lights())
-        self.assertEqual(lines[7], f"{640 * 5000000000} {63 << 33} {-(63 << 33)} {10 * 1008}")
-        self.assertEqual(lines[8:], [
+        self.assertEqual(lines[7:], [
             "index 10 out of range for length 10",
             "some threads of a workgroup left a loop in which the others wait for them",
             "the memory of a GpuAtomic has to start at a multiple of its size"])
@@ -339,9 +335,9 @@ class SharedMemory(GpuCase):
         wrong = {
             f"if (n > 0) {{ {wait} }}": "E0149: 'Gpu.waitForWorkgroup' is for the body of a compute function or a loop there",
             f"for (u32 i = 0; i < 4; i += 1) {{ {share} }}": "E0149: '@shared' is for the body of a compute function,",
-            f"{share} if (n > 0) {{ return; }}": "E0149: a whole workgroup runs this function together, so no thread can return early",
+            f"{share} if (n > 0) {{ return; }}": "E0149: a whole workgroup runs this function together, so no thread can leave it early",
             f"for (u32 i = 0; i < 4; i += 1) {{ if (i > n) {{ break; }} {wait} }}": "E0149: threads wait for each other in this loop",
-            f"{wait} n += 1;": "E0149: a whole workgroup runs this function together, so it can't assign to its parameter 'n'",
+            f"{wait} n += 1;": "E0149: a whole workgroup has one 'n', so its threads can't assign to it",
             "@shared f32x3[1025] tile;": "E0103: a workgroup shares 16400 bytes here, and 16384 is the most",
             "@shared u32[4000] tile; @shared f32[97] other;": "E0103: a workgroup shares 16388 bytes here",
             "var one = bins[0];": "E0108",

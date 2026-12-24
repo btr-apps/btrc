@@ -1,5 +1,6 @@
 //! ISO C11 companion templates for `@gpu(...)` functions, their buffers and textures, and calls of them.
 
+@when(T, i64, u64, f32) @partial type GpuAtomic;
 @emit("{T}") type GpuAtomic;
 @emit("{T} *") type SharedArray;
 
@@ -84,7 +85,7 @@ irreducible gpuWorkgroupId;
 // The threads of a workgroup run one after another, in a loop. A wait ends that loop and starts the next one, and what a
 // thread keeps from one to the next is in `room__`, which also has the shared memory. The first thread clears that.
 @emit("}}\n{helper.gpuThreads} {{") irreducible waitForWorkgroup;
-@emit("if (at__ == 0U) {{\n\tmemset({name}, 0, sizeof {name});\n}}", member = "{T} {name}[{N}];", at = "room__->{name}")
+@emit("if (at__ == 0U) {{\n\tmemset({name}, 0, sizeof {name});\n}}", declared = "{T} {name}[{N}];", at = "room__->{name}")
 @include("string.h")
 irreducible sharedMemory;
 @when(T, place) @emit("(&{memory}[{helper.gpuWithin}(btrc__gpu_here__, {index}, {N})])") irreducible sharedElement;
@@ -98,11 +99,7 @@ irreducible sharedMemory;
 	helpers = "static inline bool btrc__gpu_try_set_{T}__({T} *place__, {T} expected__, {T} desired__) {{\n\treturn atomic_compare_exchange_strong_explicit((_Atomic({T}) *)place__, &expected__, desired__, memory_order_relaxed, memory_order_relaxed);\n}}")
 @include("stdatomic.h", "stdbool.h")
 irreducible atomicTrySet;
-@when(T, integer) @emit("atomic_fetch_add_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicAdd;
-@emit("btrc__gpu_add_{T}__({place}, {value})",
-	helpers = "static inline {T} btrc__gpu_add_{T}__({T} *place__, {T} value__) {{\n\t{T} seen__ = atomic_load_explicit((_Atomic({T}) *)place__, memory_order_relaxed);\n\twhile (!atomic_compare_exchange_weak_explicit((_Atomic({T}) *)place__, &seen__, seen__ + value__, memory_order_relaxed, memory_order_relaxed)) {{\n\t}}\n\treturn seen__;\n}}")
-@include("stdatomic.h")
-irreducible atomicAdd;
+@emit("atomic_fetch_add_explicit((_Atomic({T}) *){place}, {value}, memory_order_relaxed)") @include("stdatomic.h") irreducible atomicAdd;
 @emit("btrc__gpu_min_{T}__({place}, {value})",
 	helpers = "static inline {T} btrc__gpu_min_{T}__({T} *place__, {T} value__) {{\n\t{T} seen__ = atomic_load_explicit((_Atomic({T}) *)place__, memory_order_relaxed);\n\twhile (value__ < seen__ && !atomic_compare_exchange_weak_explicit((_Atomic({T}) *)place__, &seen__, value__, memory_order_relaxed, memory_order_relaxed)) {{\n\t}}\n\treturn seen__;\n}}")
 @include("stdatomic.h")

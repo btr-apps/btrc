@@ -219,9 +219,9 @@ irreducible indexSet;
 
 // Shared memory, which the threads of a group clear together before anything else runs.
 @when(T, place)
-@emit("", at = "{name}", member = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\tatomic_store_explicit(&{name}[i_q], 0, memory_order_relaxed);\n}}")
+@emit("", at = "{name}", declared = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\tatomic_store_explicit(&{name}[i_q], 0, memory_order_relaxed);\n}}")
 irreducible sharedMemory;
-@emit("", at = "{name}", member = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\t{name}[i_q] = {T}{{}};\n}}")
+@emit("", at = "{name}", declared = "threadgroup {T} {name}[{N}];\nfor (uint i_q = btrc_qindex; i_q < {N}u; i_q += btrc_qthreads) {{\n\t{name}[i_q] = {T}{{}};\n}}")
 irreducible sharedMemory;
 @emit("threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);") irreducible waitForWorkgroup;
 @emit("atomic_load_explicit(&({place}), memory_order_relaxed)") irreducible atomicGet;

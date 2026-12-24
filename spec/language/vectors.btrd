@@ -106,8 +106,8 @@ type WriteBuffer<T : gpuElement>;
 /// changes lost: `bins[at].add(1)`. It has the functions of `Library.Core.Atomic`, and is used by nothing else: a copy
 /// would be another element. In host code its buffer is one of plain numbers.
 ///
-/// Every target has `u32` and `i32`. `i64`, `u64` and `f32` are there on the CPU and with CUDA, and elsewhere they are
-/// an error of the build.
+/// Every target has `u32` and `i32`. `i64`, `u64` and `f32` are there with CUDA, and elsewhere they are an error of the
+/// build.
 @is(place, gpuStored) @layout(1, 1)
 type GpuAtomic<T : gpuAtomic>;
 

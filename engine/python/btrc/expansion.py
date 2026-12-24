@@ -106,7 +106,7 @@ class Expansion(Lowerer):
         self.known, self.name, self.defs = known, name, dict(known["def"])
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
-        self.taken, self.free = [], {}  # slots of this call, and by type and size those of calls that ended
+        self.taken, self.free, self.shared = [], {}, 0  # slots of this call, those of ended calls, and bytes
         self.slots, self.head, self.notes, main = [], [("%_start", [])], {}, self.blocks
         self.start_block("%_main")
         self.place(body)
@@ -266,6 +266,9 @@ class Expansion(Lowerer):
                 return Slots(self.storage(head, "data", data))
             return self.variable(head, *args)
         if h == "global":
+            self.shared += sum(int(self.known["size"][ty][1]) for ty, _ in self.leaves(head))
+            if self.shared > self.cfg["shared"]:
+                raise Unsupported(self.name, f"{self.shared} bytes of shared memory, where a number of 8 bits takes 4")
             return Slots(self.storage(head, *args))
         if h == "noted":
             self.notes |= dict.fromkeys(scalars(args[0]), head)

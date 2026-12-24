@@ -135,6 +135,7 @@ def needed(types: list[tuple[int, list[int]]], records: list[tuple[int, int, lis
 
     used = [operands[0] for operands in functions.values()]  # the types of what the shader calls, converts to and keeps
     used += [operands[1] if code == 3 else operands[0] for where, code, operands in records if where == 12 and code in (3, 19)]
+    used += [operands[0] for where, code, operands in records if where == 8 and code == 7]
     scalars = {each for ty in used for each in inside(ty)}
     long, short = (7, 64) in scalars, bool({(7, 16), (10,)} & scalars)
     many, early = writes > 8, stage == "vs" and writes > 0
