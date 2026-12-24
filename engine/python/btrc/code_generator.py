@@ -48,6 +48,7 @@ class Writer(Control):
                  own: dict | None = None):
         self.target, self.types, self.enclosing = target, types, enclosing
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
+        self.live = emit_lines or bool(profile_tpl)  # its code can be replaced, by a patch from a build with lines
         self.includes, self.uses, self.needs, self.entries = set(), set(), {}, {}
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
@@ -91,7 +92,7 @@ class Writer(Control):
                        self.own)
         inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
         inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
-        inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
+        inner.in_inline, inner.in_weak, inner.current_word, inner.live = self.in_inline, self.in_weak, self.current_word, self.live
         return inner
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
@@ -278,7 +279,7 @@ class Writer(Control):
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""
             if slot.name == "check":  # effect_graph.forward chooses. Live code can be replaced
-                names = ["failed"] if self.profile_tpl else ["failed", "never"] if self.fails else ["never"]
+                names = ["failed"] if self.live else ["failed", "never"] if self.fails else ["never"]
                 return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
                     ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
             if slot.name == "preconditions":

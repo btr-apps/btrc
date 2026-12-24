@@ -43,7 +43,6 @@ its own has to keep to this by itself (externCbNew in bindings.btrd). And live r
 code that still runs, so a class whose fields change, or that starts to assign one, needs a restart.
 """
 
-from collections.abc import Iterator
 
 from . import layout, releases
 from .features import TYPE
