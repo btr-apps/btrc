@@ -2,7 +2,7 @@
 
 import Library.System.RawSpawn;
 
-/// None: every descriptor that this package opens is marked in the same call, so that no child gets it.
+/// None: Linux has no flag that keeps the other descriptors from the child.
 @inline i16 spawnFlags() {
 	return 0;
 }
@@ -12,4 +12,9 @@ import Library.System.RawSpawn;
 
 void startInFolder(SpawnFileActions actions, string cwd) {
 	posix_spawn_file_actions_addchdir_np(actions, cwd);
+}
+
+/// Asks whether a program may be run by the user that this program acts as, not the one who started it.
+@inline i32 accessFlag() {
+	return i32(AT_EACCESS());
 }

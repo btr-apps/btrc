@@ -146,7 +146,7 @@ os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "stdlib.h", "limits.h", "dirent.h", "sys/stat.h"]
 symbols = [
-	"openat", "unlinkat", "readlinkat", "renameat", "linkat", "realpath", "fchmod", "fchown",
+	"openat", "faccessat", "X_OK", "unlinkat", "readlinkat", "renameat", "linkat", "realpath", "fchmod", "fchown",
 	"O_DIRECTORY", "O_NOFOLLOW", "AT_SYMLINK_NOFOLLOW", "AT_REMOVEDIR", "AT_FDCWD", "PATH_MAX", "DT_UNKNOWN", "DT_DIR", "DT_REG", "DT_LNK",
 ]
 
@@ -193,10 +193,10 @@ fields = [
 module = "Library.System.RawSpawn"
 os = ["macos"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
@@ -217,10 +217,10 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["ios", "ipados"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
@@ -240,10 +240,10 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["linux"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
@@ -263,10 +263,10 @@ posix_spawnattr_destroy.status = "none"
 module = "Library.System.RawSpawn"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["spawn.h"]
+sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 ]
 records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 

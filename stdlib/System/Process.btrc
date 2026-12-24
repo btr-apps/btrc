@@ -233,7 +233,7 @@ public class Process {
 	}
 
 	/// The path of the program that `name` stands for, or `null` if there is none. A name with a path separator is looked up as it is,
-	/// any other in the folders of `PATH`. If macOS or Linux has no such variable, those are the usual ones, such as `/usr/bin`. On
+	/// any other in the folders of `PATH`, where a file that this program may not run is passed over. If macOS or Linux has no such variable, those are the usual ones, such as `/usr/bin`. On
 	/// Windows the current folder isn't one of them unless `PATH` names it, `.com`, `.exe`, `.bat` and `.cmd` may be left out, and
 	/// nothing else counts as a program in a folder of `PATH`.
 	public static string? findExecutable(string name) {

@@ -23,3 +23,8 @@ void shareDescriptor(SpawnFileActions actions, i32 fd) {
 void startInFolder(SpawnFileActions actions, string cwd) {
 	posix_spawn_file_actions_addchdir_np(actions, cwd);
 }
+
+/// Asks whether a program may be run by the user that this program acts as, not the one who started it.
+@inline i32 accessFlag() {
+	return i32(AT_EACCESS());
+}
