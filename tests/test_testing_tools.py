@@ -400,6 +400,56 @@ void main() {
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
 
+    def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Widgets.ListView;
+
+UiInspectNode? shown(UiSession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text) {
+			return node;
+		}
+	}
+	return null;
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		u64 root = window(session, 640.0, 400.0);
+		ListView<string> list = ListView<string>(session.host, root, "songs", 40.0, 2, (i64 _index, string song) => song);
+		Vector<string> songs = Vector<string>();
+		for (i64 i = 0; i < 100000; i += 1) {
+			songs.push(f"Song {i}");
+		}
+		list.setItems(session.host, songs, 640.0, 400.0);
+		list.onSelect((i64 index, string song) => { Console.print(f"picked {index} {song}"); });
+		session.sync();
+		Console.print(f"{shown(session, "Song 0") != null} {shown(session, "Song 5000") != null}");
+		Console.print(session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 200000.0)));
+		UiInspectNode? song = shown(session, "Song 5002");
+		Console.print(f"{shown(session, "Song 0") != null} {song != null} {list.view.visibleFirst}");
+		if (song != null) {
+			Rect at = song.frame;
+			session.dispatchEvent(UiSyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
+			session.dispatchEvent(UiSyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
+			session.sync();
+			u32 accent = themeColorRgba(ThemeMode.Dark, ColorToken.Accent);
+			UiInspectNode? picked = shown(session, "Song 5002");
+			UiInspectNode? other = shown(session, "Song 5003");
+			Console.print(f"{picked != null && picked.bgRgba == accent} {other != null && other.bgRgba == accent}");
+		}
+		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, -400.0));
+		session.dispatchEvent(UiSyntheticEvent.Scroll(list.rootHandle, 0.0, 400.0));
+		Console.print(f"{list.selectedIndex} {list.totalRowSlotCount < 20} {session.viewRebuildCount}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["true false", "true", "false true 4998", "picked 5002 Song 5002", "true false", "5002 true 0"])
+
 
 class Journeys(Programs):
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
