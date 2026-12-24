@@ -5,7 +5,7 @@ declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from . import layout
-from .inference import Core, Inference
+from .inference import Core, Inference, wrap_implicit
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import Feature, Parameter
@@ -89,7 +89,7 @@ class Members(Inference):
                       if (field or accessor) and declaring is not type else None)
         if conversion and other is not None and other.takes == "value":
             index = core.feature.parameters.index(other)
-            core.values[index] = self.closures.wrap_implicit(core.values[index], conversion)
+            core.values[index] = wrap_implicit(core.values[index], conversion)
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             for g, cat in member.get("constraints", ()):

@@ -1,0 +1,43 @@
+//! The small files that Linux and Android make up under `/proc`.
+
+import Interop.Posix.Raw;
+import Library.System.RawPosix;
+
+/// Room for `/proc/self/status`. It's longer only for a user in very many groups.
+const i64 STATUS_BYTES = 4096;
+
+/// Reads the file at `path` into `text` and returns its length. The system gives such a file whole to one call, or as much of it as
+/// there is room for.
+i64 readProcFile(string path, MemoryRange<u8> text) {
+	i32 file = open(path, i32(O_RDONLY() | O_CLOEXEC()), 0);
+	try {
+		return read(file, text);
+	} finally {
+		close(file);
+	}
+}
+
+/// The number in the line that starts with `name`, or zero without one: `VmRSS:	    1234 kB`.
+i64 numberAfter(MemoryRange<u8> text, i64 length, string name) {
+	i64 matched = 0;
+	bool inLine = true;
+	i64 number = 0;
+	for (i64 at = 0; at < length; at += 1) {
+		u8 byte = text[at];
+		if (matched == name.length) {
+			if (byte == '\n') {
+				return number;
+			}
+			number = byte >= '0' && byte <= '9' ? number * 10 + i64(byte - '0') : number;
+		} else if (byte == '\n') {
+			matched = 0;
+			inLine = true;
+		} else if (inLine && byte == name.byteAt(matched)) {
+			matched += 1;
+		} else {
+			inLine = false;
+			matched = 0;
+		}
+	}
+	return 0;
+}

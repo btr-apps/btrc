@@ -4,10 +4,10 @@ import Library.System.SyncBackend;
 
 /// Mutual-exclusion lock backed by the active OS platform provider.
 public class Mutex {
-	SyncMutexBackend inner;
+	PlatformMutex inner;
 
 	public Mutex() {
-		self.inner = SyncMutexBackend();
+		self.inner = PlatformMutex();
 	}
 
 	/// Acquires the lock (`@send`).
@@ -28,10 +28,10 @@ public class Mutex {
 
 /// Condition variable backed by the active OS platform provider.
 public class CondVar {
-	SyncCondVarBackend inner;
+	PlatformCondVar inner;
 
 	public CondVar() {
-		self.inner = SyncCondVarBackend();
+		self.inner = PlatformCondVar();
 	}
 
 	/// Wakes one thread waiting on this condition variable (`@send`).
@@ -45,7 +45,7 @@ public class CondVar {
 	}
 
 	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex` (`@send`).
-	/// Throws `StateError` on single-threaded fallback targets that cannot park a thread.
+	/// Throws `StateError` on single-threaded WebAssembly targets that cannot park a thread.
 	@send public void wait(Mutex mutex) {
 		if (!self.inner.wait(mutex.inner)) {
 			throw StateError("CondVar.wait is unsupported without background threads");

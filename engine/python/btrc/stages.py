@@ -198,9 +198,9 @@ class Stages(Run):
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
-                                                      "accessor", "effects", "forbids", "constructor", "closes",
-                                                      "closes_params", "constraints", "param_ranges", "result_range",
-                                                      "proven", "mutating", "memberwise")
+                                                      "accessor", "effects", "forbids", "promises", "constructor",
+                                                      "closes", "closes_params", "constraints", "param_ranges",
+                                                      "result_range", "proven", "mutating", "memberwise")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")

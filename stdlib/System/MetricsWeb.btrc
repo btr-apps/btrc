@@ -1,0 +1,6 @@
+//! A web page can't ask how much memory or CPU time it uses.
+
+/// `-1` for what isn't reported: the resident memory now and at most so far, and the CPU time.
+(i64, i64, i64) platformProcessUsage() {
+	return (-1, -1, -1);
+}

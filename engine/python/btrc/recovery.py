@@ -6,7 +6,7 @@ constructs behave identically to batch builds; only on a syntax error does it re
 declaration with statement/item recovery or skip to the next top-level synchronization token.
 """
 
-from . import effects, interface as declarations, jobs, symbol_table
+from . import effects, jobs, symbol_table
 from .inference import Core
 from .lexer import END, LexError, Tokens, lex, location
 from .loader import LITERAL, REPEAT, split

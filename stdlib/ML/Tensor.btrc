@@ -3,8 +3,8 @@
 import Library.Core.Math.Random;
 import Library.ML.DTypeTables;
 
-/// Maximum single tensor element count (`268435456` floats = 1 GiB).
-public const i64 TENSOR_MAX_ELEMENTS = 268435456;
+/// Maximum single tensor element count (`17179869184` floats = 64 GiB), above the largest tensors of published models.
+public const i64 TENSOR_MAX_ELEMENTS = 17179869184;
 
 /// Saturation threshold for `SiLU` forward/backward asymptotic clamping.
 const f64 SILU_SATURATION_THRESHOLD = 60.0;

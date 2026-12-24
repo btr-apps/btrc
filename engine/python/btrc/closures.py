@@ -190,7 +190,7 @@ def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, 
                 for gen in checker.types.generic.values():
                     wider = f"{gen.name}<{target_type}>"
                     if ov.category in gen.categories and (conv := checker.conversion(target_type, wider, value.word)):
-                        wrapped = wrap_implicit(value, conv)
+                        wrapped = inference.wrap_implicit(value, conv)
                         core.values = [wrapped if e is value else [wrapped if x is value else x for x in e]
                                        if isinstance(e, list) else e for e in core.values]
                         target_type = wider
@@ -259,16 +259,6 @@ def settle(checker, value: Core, type: str) -> tuple | None:
     feature, types, source = found
     checker.infer(value, source)
     return feature, types
-
-
-def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
-    """Wraps `core` in an ordered list of `@coercion` conversion features."""
-    made = core
-    for feat, types in conversion:
-        made = inference.Core(feat, [made], core.word)
-        made.types = types
-        made.type = made.resolve(feat.result)[1]
-    return made
 
 
 def shadows_callee(checker, callee: Word) -> bool:
@@ -399,7 +389,7 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
     elif expr.type != expected_r:
         if (conv := checker.conversion(expr.type, expected_r, expr.word)) is None:
             raise checker.mismatch(expr.word, expected_r, expr.type)
-        expr = wrap_implicit(expr, conv)
+        expr = inference.wrap_implicit(expr, conv)
     return expected_r, expr
 
 
@@ -438,12 +428,12 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
     for rc, v in val_rets:
         if v.pending is not None:
             if through := settle(checker, v, r_type):
-                rc.values = [wrap_implicit(v, [through]) if each is v else each for each in rc.values]
+                rc.values = [inference.wrap_implicit(v, [through]) if each is v else each for each in rc.values]
         elif v.type != r_type:
             conv = checker.conversion(v.type, r_type, v.word)
             if conv is None:
                 raise checker.mismatch(v.word, r_type, v.type)
-            rc.values = [wrap_implicit(v, conv) if each is v else each for each in rc.values]
+            rc.values = [inference.wrap_implicit(v, conv) if each is v else each for each in rc.values]
         rc.types[rc.feature.parameters[0].kind] = r_type
     if not flow_analysis.ends(body_core):
         msg = f"closure returns {checker.language.spell(r_type)}, but it can reach its end without returning"

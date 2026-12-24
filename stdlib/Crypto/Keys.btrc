@@ -12,10 +12,13 @@ import Library.Crypto.SystemRandom;
 public class Ed25519PublicKey {
 	private MemoryRange<u8> raw;
 
-	/// Wraps a copy of a 32-byte Ed25519 public key.
+	/// Wraps a copy of a 32-byte Ed25519 public key, refusing one that can't be anyone's key (`Ed25519.isValidPublicKey`).
 	public Ed25519PublicKey(MemoryRange<u8> bytes) {
 		if (bytes.length != 32) {
 			throw InvalidKeyError("Ed25519PublicKey must be 32 bytes");
+		}
+		if (!Ed25519.isValidPublicKey(bytes)) {
+			throw InvalidKeyError("Ed25519PublicKey is not the canonical encoding of a usable curve point");
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(32);
 		copy.copyFrom(bytes);

@@ -74,10 +74,11 @@ public class string implements IFormattable, IHashable {
 		}
 	}
 
-	/// Copies this string's UTF-8 bytes into `dst` starting at `dstOffset`, throwing `IndexError` if out of bounds.
+	/// Copies this string's UTF-8 bytes into `dst` starting at `dstOffset`, throwing `RangeError` if they don't fit.
 	public void copyIntoRange(MemoryRange<u8> dst, i64 dstOffset = 0) {
 		if (dstOffset < 0 || dstOffset > dst.length || dst.length - dstOffset < self.bytes) {
-			throw IndexError(dstOffset, dst.length);
+			throwOutsideRange<bool>(dstOffset, self.bytes, dst.length);
+			return;
 		}
 		self.copyInto(dst.address, dstOffset);
 	}

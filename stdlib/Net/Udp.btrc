@@ -1,33 +1,35 @@
-//! Safe connectionless UDP datagram sockets (`@closes`).
+//! Safe connectionless UDP datagram sockets (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets).
 
-import Library.Net.IpAddr;
-import Library.Net.RawNet;
+import Library.Core.Text.UTF8;
+import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
-import Library.System.Error;
 
 const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
-public class UdpDatagram {
-	public MemoryRange<u8> data;
+public struct UdpDatagram {
 	public SocketAddr sender;
+	public MemoryRange<u8> data;
+	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
+	public bool truncated;
 
-	public UdpDatagram(MemoryRange<u8> data, SocketAddr sender) {
-		self.data = data;
+	@inline @noThrow public UdpDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
 		self.sender = sender;
+		self.data = data;
+		self.truncated = truncated;
 	}
 
-	/// Decodes the datagram payload as UTF-8 text.
+	/// The payload as text. What isn't UTF-8 becomes U+FFFD, since anyone can send anything.
 	public string bodyText() {
-		return string.fromBytes(self.data);
+		return UTF8.decodeLossy(self.data);
 	}
 }
 
-/// Owned, deterministically closed UDP datagram socket (`@closes`).
+/// Owned, deterministically closed UDP datagram socket (`@closes`, IPv4 + IPv6).
 public class UdpSocket {
-	private RawSocket sock;
+	private PlatformRawSocket sock;
 
-	UdpSocket(@closes RawSocket sock) {
+	UdpSocket(@closes PlatformRawSocket sock) {
 		self.sock = sock;
 	}
 
@@ -35,44 +37,19 @@ public class UdpSocket {
 		self.sock.close();
 	}
 
-	/// Creates and binds a UDP socket to `addr` (pass port `0` for an ephemeral OS port).
+	/// Creates and binds a UDP socket to IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port).
 	public static UdpSocket bind(SocketAddr addr) {
-		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
-		try {
-			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
-			}
-			SockAddr sa = addr.toPosixSockAddr();
-			bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
-			RawSocket sock = holder;
-			holder = null;
-			return UdpSocket(sock);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, addr.toString());
-		} finally {
-			holder?.close();
-		}
+		return UdpSocket(PlatformRawSocket.bindUdp(addr));
 	}
 
-	/// Returns the actual bound local IPv4 address and port.
+	/// Returns the actual bound local address and port.
 	public SocketAddr localAddr() {
 		return self.sock.localAddr();
 	}
 
 	/// Sends `data` as a single datagram to `dest`, returning the number of bytes sent.
 	public i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
-		SockAddr sa = dest.toPosixSockAddr();
-		while (true) {
-			try {
-				return sendto(self.sock.rawFd(), data, 0, sa, SOCKADDR_IN_SIZE);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, dest.toString());
-			}
-		}
-		return 0;
+		return self.sock.sendTo(data, dest);
 	}
 
 	/// Sends UTF-8 `text` as a datagram to `dest`.
@@ -80,34 +57,23 @@ public class UdpSocket {
 		return self.sendTo(text.toBytes(), dest);
 	}
 
-	/// Receives one datagram up to `maxBytes` along with the sender's IPv4 `SocketAddr`.
+	/// Receives one datagram along with the sender's `SocketAddr`. Of a longer one the first `maxBytes` arrive, marked as `truncated`.
 	public UdpDatagram recvFrom(i64 maxBytes = MAX_UDP_DATAGRAM_BYTES) {
 		if (maxBytes <= 0) {
 			throw InvalidArgumentError("recvFrom maxBytes must be positive");
 		}
-		i32 fd = self.sock.rawFd();
-		SockLen slen = self.sock.ipv4SockLen(false, "recvFrom");
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
-		SockAddr senderSa = SockAddr();
-		while (true) {
-			try {
-				i64 n = recvfrom(fd, buf, 0, senderSa, slen);
-				MemoryRange<u8> out = MemoryRange.allocate<u8>(n);
-				out.copyFrom(buf);
-				return UdpDatagram(out, SocketAddr.fromPosixSockAddr(senderSa));
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return UdpDatagram(MemoryRange.allocate<u8>(0), SocketAddr.v4(IPv4Addr.any(), 0));
+		// One byte more than wanted, so that a longer datagram shows on every system.
+		i64 wanted = Math.min(maxBytes, MAX_UDP_DATAGRAM_BYTES);
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(wanted + 1);
+		var (length, sender) = self.sock.recvFrom(buffer);
+		MemoryRange<u8> data = MemoryRange.allocate<u8>(Math.min(length, wanted));
+		data.copyFrom(buffer);
+		return UdpDatagram(data, sender, length > wanted);
 	}
 
 	/// Polls for an incoming datagram up to `timeoutMs` milliseconds.
 	public bool pollReadable(i32 timeoutMs) {
-		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+		return self.sock.pollReadable(timeoutMs);
 	}
 
 	/// Whether this UDP socket has been closed.

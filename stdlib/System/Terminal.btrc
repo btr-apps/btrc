@@ -1,14 +1,14 @@
-//! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and raw stdio helpers.
+//! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and direct stdio helpers.
 
-import Interop.Posix.Raw;
-import Library.System.Error;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
+import Library.System.TerminalBackend;
 import Library.System.TerminalTable;
 
 const u8 ASCII_ESC = 0x1B;
-const i32 STDIN_FD = 0;
 const i32 STDOUT_FD = 1;
-const i32 STDERR_FD = 2;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
+const i64 MAX_CUT_BYTES = 3;
 
 /// Terminal styling, cursor/screen VT100 control sequences, and TTY detection.
 public class Terminal {
@@ -22,21 +22,19 @@ public class Terminal {
 		return Terminal.esc() + "[";
 	}
 
-	/// Returns `true` when file descriptor `fd` (default stdout) refers to a TTY.
+	/// Returns `true` when standard stream `fd` (default stdout) refers to an interactive TTY/console.
 	public static bool isTty(i32 fd = STDOUT_FD) {
-		return isatty(fd) != 0;
+		return platformTerminalIsTty(fd);
 	}
 
 	/// ANSI SGR reset sequence (`ESC[0m`).
 	public static string ansiReset() {
-		string code = vtStyleCode(SgrStyle.Reset);
-		return f"{Terminal.csiPrefix()}{code}m";
+		return f"{Terminal.csiPrefix()}{i32(SgrStyle.Reset)}m";
 	}
 
 	/// Wraps `text` in a typed `SgrStyle` attribute (e.g., `SgrStyle.Bold`, `SgrStyle.Underline`).
 	public static string style(string text, SgrStyle style) {
-		string code = vtStyleCode(style);
-		return f"{Terminal.csiPrefix()}{code}m{text}{Terminal.ansiReset()}";
+		return f"{Terminal.csiPrefix()}{i32(style)}m{text}{Terminal.ansiReset()}";
 	}
 
 	/// Wraps `text` in typed foreground and/or background `AnsiColor` attributes.
@@ -44,24 +42,22 @@ public class Terminal {
 		if (fg == null && bg == null) {
 			return text;
 		}
-		string fgCode = fg != null ? vtFgColorCode(fg) : "";
-		string bgCode = bg != null ? vtBgColorCode(bg) : "";
+		string fgCode = fg != null ? f"{i32(fg)}" : "";
+		string bgCode = bg != null ? f"{i32(bg) + ANSI_BACKGROUND}" : "";
 		string params = !fgCode.isEmpty && !bgCode.isEmpty ? f"{fgCode};{bgCode}" : (!fgCode.isEmpty ? fgCode : bgCode);
 		return f"{Terminal.csiPrefix()}{params}m{text}{Terminal.ansiReset()}";
 	}
 
 	/// Builds a CSI sequence for a typed `CsiCommand` with optional parameters.
 	public static string csi(CsiCommand command, string params = "") {
-		string suffix = vtCsiCode(command);
-		return f"{Terminal.csiPrefix()}{params}{suffix}";
+		return f"{Terminal.csiPrefix()}{params}{csiCode(command)}";
 	}
 
 	/// Returns the VT100 sequence to position the cursor at 1-based `(row, col)`.
 	public static string moveCursor(i64 row, i64 col) {
 		i64 r = Math.max(1, row);
 		i64 c = Math.max(1, col);
-		string suffix = vtCsiCode(CsiCommand.CursorPos);
-		return f"{Terminal.csiPrefix()}{r};{c}{suffix}";
+		return Terminal.csi(CsiCommand.CursorPos, f"{r};{c}");
 	}
 
 	/// Returns the VT100 sequence to clear the screen and move the cursor home.
@@ -85,55 +81,57 @@ public class Terminal {
 	}
 }
 
-/// Low-level direct POSIX standard I/O stream helpers (`stdin=0`, `stdout=1`, `stderr=2`).
-public class Stdio {
-	static void writeAllFd(i32 fd, string text) {
-		MemoryRange<u8> bytes = text.toBytes();
-		i64 offset = 0;
-		while (offset < bytes.length) {
-			try {
-				i64 wrote = write(fd, bytes.slice(offset, bytes.length - offset));
-				if (wrote <= 0) {
-					throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
-				}
-				offset += wrote;
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
+/// The length of the character at the end of `bytes` that isn't complete yet, or 0.
+i64 cutCharacterLength(MemoryRange<u8> bytes) {
+	for (i64 length = 1; length <= Math.min(MAX_CUT_BYTES, bytes.length); length += 1) {
+		u8 first = bytes[bytes.length - length];
+		if (first >= 0xC2 && first <= 0xF4) {
+			var (char, valid) = UTF8.decodeNext(bytes, bytes.length - length);
+			return char < 0 && valid == length ? length : 0;
 		}
 	}
+	return 0;
+}
 
-	/// Writes `text` directly to standard output without adding a trailing newline.
+/// Reading and writing the standard streams as they are, in order with what `Console` prints.
+public class Stdio {
+	/// The bytes of a character that the last read cut off, behind a 1: `0x1C3` is the byte `0xC3`.
+	private static i64 cut = 1;
+
+	/// Writes `text` to standard output without adding a newline.
 	public static void writeStdout(string text) {
-		Stdio.writeAllFd(STDOUT_FD, text);
+		platformStdioWriteStdout(text);
 	}
 
-	/// Writes `text` directly to standard error without adding a trailing newline.
+	/// Writes `text` to standard error without adding a newline.
 	public static void writeStderr(string text) {
-		Stdio.writeAllFd(STDERR_FD, text);
+		platformStdioWriteStderr(text);
 	}
 
-	/// Reads up to `maxBytes` from standard input as UTF-8 text.
+	/// Reads text from standard input: what is there, up to `maxBytes`, and at least one character. Returns an empty text at the end.
+	/// A character that is only partly there yet comes whole with the next call. Bytes that are no UTF-8 become U+FFFD.
 	public static string readStdin(i64 maxBytes = DEFAULT_STDIN_CHUNK) {
 		if (maxBytes <= 0) {
 			return "";
 		}
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
+		ByteBuffer read = ByteBuffer(maxBytes + MAX_CUT_BYTES);
+		for (i64 at = MAX_CUT_BYTES - 1; at >= 0; at -= 1) {
+			if (Stdio.cut >> (at * 8 + 8) != 0) {
+				read.writeU8(u8((Stdio.cut >> (at * 8)) & 0xFF));
+			}
+		}
 		while (true) {
-			try {
-				i64 n = read(STDIN_FD, buf);
-				if (n <= 0) {
-					return "";
+			MemoryRange<u8> more = platformStdioRead(Math.max(1, maxBytes - read.length));
+			read.writeBytes(more);
+			MemoryRange<u8> bytes = read.toMemoryRange();
+			i64 cutLength = more.isEmpty ? 0 : cutCharacterLength(bytes);
+			if (more.isEmpty || cutLength < bytes.length) {
+				i64 rest = 1;
+				for (i64 i = bytes.length - cutLength; i < bytes.length; i += 1) {
+					rest = (rest << 8) | i64(bytes[i]);
 				}
-				return string.fromBytes(buf, n);
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
+				Stdio.cut = rest;
+				return UTF8.decodeLossy(bytes.slice(0, bytes.length - cutLength));
 			}
 		}
 		return "";

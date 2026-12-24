@@ -1,4 +1,0 @@
-//! Thin Apple executable path dispatch shim (`ProcessExecApple`).
-
-@render("file", body = "//! Generated Apple executable path dispatch shim. Do not edit.\n\nimport Library.System.ProcessExecApple;\n\nstring currentExecutablePath() {{\n\treturn appleExecutablePath();\n}}\n")
-render file;

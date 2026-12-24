@@ -25,7 +25,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
 from .reader import LanguageError, Parameter
-from .releases import called as called_function, is_weak_expr, owns, runs_functions
+from .releases import called as called_function, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -135,7 +135,7 @@ class Writer(Control):
         emit = self.target.emit(core, self.types)
         if name.startswith("inline") and self.target.language.error_effect not in self.own.get("forbids", ()):
             name = name.replace("inline", "failing") if name.replace("inline", "failing") in emit.named else name
-        template, main = emit.named.get(name), emit.template
+        template, main = closure_emit.chosen(self, core, emit, name), emit.template
         if template is not None:
             with self.within(core, name):
                 if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
@@ -194,9 +194,7 @@ class Writer(Control):
         elif called and (lit := layout.emit_const_ctor(self, core, called)) is not None:
             return lit, 0, ""
         emit = self.target.emit(core, self.types)
-        template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
-        if "calling" in emit.named and any(map(runs_functions, flow_analysis.every(core))):
-            template = emit.named["calling"]
+        template = closure_emit.chosen(self, core, emit)
         throws, function = self.throws(core), called_function(core)
         if flags := throws and "failing" in emit.named and function.get("inline") and not (
                 function.get("virtual") or function.get("constructor")):
@@ -305,7 +303,7 @@ class Writer(Control):
             self.scopes.append([])
         if parameter.has("body") and self.fn_params:
             texts += closure_emit.box_params(self, self.fn_params)
-        saved_hook_state = self.enter_body_hooks(value, texts) if parameter.has("body") else None
+        saved_hook_state = self.enter_body_hooks(texts) if parameter.has("body") else None
         if parameter.has("body") and self.preconditions and not self.pre_done:
             texts += self.emit_contracts(self.preconditions)
         if branch:
