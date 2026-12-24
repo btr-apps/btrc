@@ -63,11 +63,12 @@ def interface(path: str, language: Path) -> dict[tuple, object]:
     types = {each["label"]: {"extends": None, **each["declares"], "functions": {}} for each in declared
              if each["declares"].get("kind") == "TypeName"}
     found: dict[tuple, object] = {}
+    functions: dict[str, list] = {}
     for each in declared:
         function = found[each["label"], each["n"]] = {**each["declares"], "n": each["n"]}
-        if (owner := split(each["owner"] or "")[0]) in types:
-            types[owner]["functions"].setdefault(function["name"], []).append(function)
-    mark(declared, types)
+        owner = types.get(split(each["owner"] or "")[0], {"functions": functions})
+        owner["functions"].setdefault(function["name"], []).append(function)
+    mark(declared, types, functions)
     return found | {(name,): [type.get("fixed"), type.get("immutable"), *(
         name for name, all in type["functions"].items() if any(each.get("virtual") for each in all))]
         for name, type in types.items()}

@@ -21,6 +21,8 @@ public class Window {
 	public bool wide() { return self.size > 8; }
 }
 public bool open(Window window) { return true; }
+public i64 plain() { return 1; }
+public i64 seven() { return 7; }
 """
 CLOSED = WINDOW.replace("return true;", "return false;")
 COUNTED = "public class Box { public i64 n = 0; }\npublic i64 version() { Box box = Box(); return box.n + %d; }\n"
@@ -71,6 +73,7 @@ class LiveReload(unittest.TestCase):
                 ("a field of another type", "Vector<i32> list", "Vector<i64> list"),
                 ("a field that can change now", "return self.size > 8;", "self.size += 0; return false;"),
                 ("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
+                ("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
             with self.subTest(edit=edit):
                 self.assertEqual(CLOSED.count(old), 1)

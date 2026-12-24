@@ -11,7 +11,8 @@ from .parser import LEAF, MANY, NODE
 
 
 def uses(language: Language, tree: list, found: dict[str, set]) -> None:
-    """Adds to the names that a declaration mentions two kinds about fields. `Assigned` has those that it
+    """Adds to the names that a declaration mentions two kinds about fields, and `Makes` if it can make an object
+    without naming a function: by an effect, a function value or a type of the program's. `Assigned` has those that it
     assigns, without what a constructor assigns to its own object, and with "[]" after one that it only
     assigns a part of. `Self` has the members that it reads of `self`, "" for any other use of `self`, and
     "." for a function that it calls and for a member of anything else."""
@@ -24,10 +25,14 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
             "constructor" if first.annotation("constructor") is not None else "")
         children = [(first.parameters[index], each) for index, child in zip(first.order, node[4])
                     for each in (child[1] if child[0] == MANY else [child])]
+        if first.callable or {*first.effects} - {language.error_effect} or any(
+                each[0] == LEAF and parameter.takes == "TypeName" and each[2] not in language.types
+                for parameter, each in children):
+            found.setdefault("Makes", set()).add("")
         name = next((each[2] for parameter, each in children if each[0] == LEAF and parameter.has("memberOf")), "")
         direct = any(each[0] == NODE and len(each[4]) == 1 and each[4][0][::2] == [LEAF, me] for _, each in children)
         calls = any(each[0] == LEAF and parameter.takes == "Function" and not parameter.has("declares")
-                    for parameter, each in children)
+                    and each[2] not in language.types for parameter, each in children)
         read.update([name if direct else "."] if name or calls else [], [""] if me and own else [])
         if name and place is not None and not (direct and inside == "constructor"):
             assigned.add(name + place)
@@ -42,23 +47,23 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
     visit(tree, "", False, None, "")
 
 
-def mark(declared: list[dict], types: dict[str, dict]) -> None:
+def mark(declared: list[dict], types: dict[str, dict], functions: dict[str, list]) -> None:
     """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too.
     And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
-    object that has no other fields. A function of a structure is alone if it calls nothing and names only its own
-    variables and the structure's fields. A structure is immutable if all its fields are fixed and it has no @mut
-    method, so that only an assignment to its place changes it."""
+    object that has no other fields. A function of a structure, or of no type, is alone if it calls nothing
+    and names only its own variables and the structure's fields: True if it can't make an object either. A structure
+    is immutable if all its fields are fixed and it has no @mut method, so that only an assignment to its place
+    changes it."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     members: dict[str, list] = {}
     for each in declared:
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
-    for word, type in types.items():
+    for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
-        for each, used in own:
+        for each, used in own if type["reference_counted"] is not True else ():
             for function in type["functions"].get(each["declares"]["name"], ()):
-                if not type["reference_counted"] and function["n"] == each["n"] and used <= names and not each[
-                        "mentions"].get("Function"):
-                    function["alone"] = True
+                if used <= names and function["n"] == each["n"]:
+                    function["alone"] = each["mentions"].keys().isdisjoint(("Makes", "Prelude"))
         if type["reference_counted"] is False or type["extends"] or any(
                 each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
             continue

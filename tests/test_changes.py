@@ -332,6 +332,42 @@ i64 count(IIterable<i32> items) { return items.length; }
     def test_a_struct_whose_method_has_the_object(self):
         self.between("Way(h).go();", before="struct Way { Holder h; public void go() { self.h.shorten(); } }")
 
+    def test_a_function_of_numbers_that_calls_nothing(self):
+        """It needs no restriction of its own. `read` is @noThrow, so it is an error if its index is checked."""
+        self.prints(["4"], "Holder h = Holder();", "Console.print(read(h));", corpus="Gallery", before=HOLDER + """
+const i64 MOST = 9;
+i64 twice(i32 a) { return i64(a) * 2; }
+bool small(i64 a) { i64 b = 0; for (i64 i = 0; i < a; i += 1) { b += i; } return b < MOST; }
+struct Numbers {
+    public i64 n = 0;
+    public static i64 half(i64 a) { return a >> 1; }
+    @mut public void add(i64 a) { self.n += a; }
+    public i64 plus(i64 a) { return self.n + a; }
+}
+@noThrow i32 read(Holder h) {
+    Numbers all = Numbers();
+    if (h.list.length < 4) { return -1; }
+    i64 n = twice(1);
+    if (small(n)) { n = Numbers.half(n); }
+    all.add(n);
+    n = all.plus(n);
+    return h.list[3];
+}
+""")
+
+    def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
+        """Only the last two name a function that does."""
+        self.collected(*(f"i64 n = {each}(1);" for each in ("list", "text", "closure", "shared", "named", "calls")),
+                       within=True, before="""
+i64 list(i64 a) { return [a, 1][0]; }
+i64 text(i64 a) { return f"{a}".length; }
+i64 closure(i64 a) { Function<i64()> f = () => a; return 1; }
+i64 shared(i64 a) { i64 k = a; Function<void()> f = () => { k += 1; }; return k; }
+void make() { Plain one = Plain(); }
+i64 named(i64 a) { var f = make; f(); return a; }
+i64 calls(i64 a) { make(); return a; }
+""")
+
     def test_a_method_that_changes_only_its_own_structure(self):
         """It calls nothing and can't allocate. `last` is @realtime, so it is an error if its index is checked."""
         self.assertEqual(["4", "caught", "caught", "caught", "caught"], self.whole("""
