@@ -68,8 +68,8 @@ def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
 
 
 def compile_patch(source_path: Path, output_lib: Path, language: Path = Path(LANGUAGE),
-                  target_name: str = "") -> str | None:
-    """Compiles one generated target module file into a reloadable shared library via `toolchain`."""
+                  target_name: str = "", program: str = "") -> str | None:
+    """Compiles one generated target module file into a library that `program` can load, via `toolchain`."""
     cc = resolve_cc()
     if cc is None:
         custom = os.environ.get("BTRC_CC", "").strip()
@@ -89,7 +89,8 @@ def compile_patch(source_path: Path, output_lib: Path, language: Path = Path(LAN
     if flags is None:
         return f"target '{tgt.name}' has no patch profile"
     output_lib.parent.mkdir(parents=True, exist_ok=True)
-    return toolchain.compile_shared({"cc": cc, "flags": flags, "source": str(source_path), "output": str(output_lib)})
+    return toolchain.compile_shared({"cc": cc, "flags": flags, "source": str(source_path), "output": str(output_lib),
+                                     "program": program})
 
 
 class LiveSession:
@@ -155,7 +156,7 @@ class LiveSession:
         for idx, mod_file in enumerate(changed):
             tag = mod_file.relative_to(self.out_dir).with_suffix("").as_posix().replace("/", "__")
             patch_lib = self.package / "build" / "live" / f"patch_{self.generation}_{idx}_{tag}.lib"
-            err = compile_patch(mod_file, patch_lib, self.language, self.target)
+            err = compile_patch(mod_file, patch_lib, self.language, self.target, self.proc.args[0])
             if err is not None:
                 errors.append(err)
             else:

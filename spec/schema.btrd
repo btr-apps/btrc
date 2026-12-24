@@ -722,7 +722,8 @@ annotation format;
 /// when building with that profile (or with `profile = default` when no profile is selected);
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
-/// replaces the parent's flags for the matching stage and profile instead of appending.
+/// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
 @on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
 annotation flags;
 

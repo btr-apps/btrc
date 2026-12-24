@@ -3,6 +3,7 @@
 @extends(c)
 @flags("-D_DARWIN_C_SOURCE")
 @flags("-lpthread", stage = link)
-@flags("-undefined", "dynamic_lookup", profile = patch)
+@flags("-O0", "-g", "-fPIC", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup", profile = patch,
+	lines, replace)
 @probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_OSX\n#error not macOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target macos;
