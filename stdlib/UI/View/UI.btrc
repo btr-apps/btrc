@@ -339,9 +339,9 @@ public class UI {
 		State<string> typed = State("");
 		State<StateList<Command>> known = State(StateList<Command>());
 		Computed<Filtered<Command>> found = Computed(() => {
-			string wanted = typed.value.toLowerAscii();
+			string wanted = typed.value.toLowerASCII();
 			return known.value.filtered((command) => {
-				return command.label.toLowerAscii().contains(wanted) || command.name.toLowerAscii().contains(wanted) || command.description.toLowerAscii().contains(wanted);
+				return command.label.toLowerASCII().contains(wanted) || command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted);
 			});
 		});
 		View field = UI.searchField(typed, "Type a command").with((host, node) => {
