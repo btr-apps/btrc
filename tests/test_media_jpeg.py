@@ -77,6 +77,75 @@ void main() {
         self.assertEqual([line for line in got.values() if not line.startswith("JPEG: ")], [])
 
 
+class JpegThreads(_MediaTestCase):
+    @unittest.expectedFailure  # JpegCodec.decode has one thread do everything, and no parameter for more.
+    def test_several_threads_give_the_same_pixels_and_errors(self):
+        width, height = 100, 420
+        light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
+        names = []
+        for h, v in ((1, 1), (2, 1), (1, 2), (2, 2)):
+            small = [[[round(128 + sign * 80 * math.sin((x + y) / 7)) for x in range(-(-width // h))] for y in range(-(-height // v))]
+                     for sign in (1, -1)]
+            columns = -(-width // (8 * h))
+            for kind, options in {"plain": {}, "row": {"restart": columns}, "half": {"restart": 5}, "rows": {"restart": 3 * columns},
+                                  "odd": {"restart": 7 * columns + 1}, "progressive": {"progressive": True, "restart": 5}}.items():
+                names.append(f"{h}{v}{kind}")
+                file = dct_jpeg([light, *small], [(h, v), (1, 1), (1, 1)], **options)
+                self.path(f"{names[-1]}.jpg", file)
+                if kind in ("plain", "row"):
+                    # Two thirds of the data, and one restart marker out of order.
+                    self.path(f"{names[-1]}cut.jpg", file[:len(file) * 2 // 3])
+                    self.path(f"{names[-1]}swapped.jpg", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
+                    names += [f"{names[-1]}cut", f"{names[-1]}swapped"]
+        lines = self.run_media("""
+import Library.System.{Clock, WorkScheduler};
+
+string decode(MemoryRange<u8> file, i64 least, WorkScheduler? workers) {
+	try {
+		ImageBuffer image = JpegCodec.decodeScaled(file, least, 1, 1 << 30, workers);
+		u64 sum = 0;
+		for (i64 at = 0; at < image.bytes.length; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
+		return f"{image.width} x {image.height}, {sum}";
+	} catch (FormatError error) {
+		return error.message();
+	}
+}
+
+void main() {
+	WorkScheduler four = WorkScheduler(4);
+	WorkScheduler one = WorkScheduler(1);
+	i64 same = 0;
+	i64 errors = 0;
+	for name in [NAMES] {
+		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
+		Vector<i64> sizes = [1000, 60, 1];
+		for least in sizes {
+			string alone = decode(file, least, null);
+			errors += alone.startsWith("JPEG: ") ? 1 : 0;
+			for (i64 again = 0; again < 5; again += 1) {
+				string together = decode(file, least, again % 2 == 0 ? four : one);
+				if (alone == together) { same += 1; } else { Console.print(f"{name} {least}: {together}, not {alone}"); }
+			}
+		}
+	}
+	// A job that decodes has its own scheduler help it, though every worker may be busy with such jobs.
+	MemoryRange<u8> file = File.readBytes("DIR/22plain.jpg");
+	Atomic<i64> done = Atomic<i64>(0);
+	for (i64 n = 0; n < 6; n += 1) {
+		one.submit(WorkPriority.Visible, () => {
+			JpegCodec.decode(file, 1 << 30, one);
+			done.add(1);
+		});
+	}
+	for (i64 waits = 0; waits < 20000 && done.get() < 6; waits += 1) { Clock.sleepMillis(1); }
+	Console.print(f"{same} the same, {errors} errors, {done.get()} jobs");
+	one.close();
+	four.close();
+}
+""".replace("NAMES", ", ".join(f'"{name}"' for name in names)).replace("DIR", self._tmp.name))
+        self.assertEqual(lines[-1:], [f"{len(names) * 15} the same, 36 errors, 6 jobs"], lines)
+
+
 def smoothed(plane, x: int, y: int) -> float:
     """The value at a pixel of a plane of half the size: three quarters of the nearest sample and one of the next, on each side."""
     def along(row):
