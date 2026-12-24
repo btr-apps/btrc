@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -621,6 +622,57 @@ class Constants(Interop):
         self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
         self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
+
+
+@unittest.skipUnless(shutil.which("wine") and shutil.which("zig") and sys.platform == "linux",
+                     "needs Wine and zig, as a C compiler for Windows")
+class OnWindows(Interop):
+    """What a program for Windows gets from the system, and what it writes to a console, under Wine."""
+
+    def setUp(self):
+        super().setUp()
+        compiler = self.folder / "cc"
+        compiler.write_text(  # zig waits for its input when it is asked for -###
+            '#!/bin/sh\ncase " $* " in *" -### "*) exit 1;; esac\nexec zig cc -target x86_64-windows-gnu "$@"\n')
+        compiler.chmod(0o755)
+        self.wine = {**os.environ, "WINEPREFIX": str(self.folder / "wine"), "WINEDEBUG": "-all", "DISPLAY": "",
+                     "WINEDLLOVERRIDES": "mscoree,mshtml=", "LC_ALL": "C.UTF-8", "TERM": "xterm"}
+        self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
+        with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
+            result = self.package('symbols = ["one"]\n', "static inline int one(void) { return 1; }\n", (
+                "void main() {\n\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+                "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
+                target="windows")
+        self.assertEqual([], result.diagnostics)
+        self.program = str(result.executable)
+
+    # Today `main` gets them in the system's code page, where a letter that it doesn't have is a question mark.
+    @unittest.expectedFailure
+    def test_arguments_are_utf8(self):
+        given = ["é", "日", "😀", "two words", "", "a\"b"]
+        ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines())
+
+    # Today the console shows the bytes in its own code page: é is ├⌐.
+    @unittest.expectedFailure
+    def test_a_console_shows_text_in_any_code_page(self):
+        import pty
+
+        shown, (reader, writer) = b"", pty.openpty()
+        long = "日" * 1000
+        with subprocess.Popen(["wine", "cmd", "/c", f"chcp 437 && {Path(self.program).name} é日 {long}"], stdin=writer,
+                              stdout=writer, stderr=subprocess.DEVNULL, env=self.wine, start_new_session=True,
+                              cwd=Path(self.program).parent) as ran:
+            os.close(writer)
+            try:
+                while part := os.read(reader, 65536):
+                    shown += part
+            except OSError:  # Linux ends a terminal that nobody has open any more with an error
+                pass
+            os.close(reader)
+        self.assertEqual(0, ran.returncode)
+        self.assertIn("5 é日", shown.decode())
+        self.assertEqual(1001, shown.decode().count("日"))
 
 
 if __name__ == "__main__":
