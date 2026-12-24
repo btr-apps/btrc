@@ -1,6 +1,6 @@
-//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough.
+//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough, and a reader of lossless (`SOF3`) samples.
 
-import Library.Media.{ColorTables, Image, JpegDecoder, JpegWriter, PixelTables};
+import Library.Media.{ColorTables, Image, JpegDecoder, JpegLossless, JpegWriter, PixelTables};
 
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
@@ -56,6 +56,7 @@ public class JpegCodec {
 		if (!decoder.nextScan()) {
 			throw FormatError("JPEG: reached EOI before SOS image scan");
 		}
+		decoder.requireImage();
 		return ImageInfo(decoder.width, decoder.height, PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(), decoder.exifPayload);
 	}
 
@@ -68,6 +69,12 @@ public class JpegCodec {
 	/// pixels, for a thumbnail that is then resized to its exact size. The smaller sizes skip most of the work and the memory.
 	public static ImageBuffer decodeScaled(MemoryRange<u8> bytes, i64 minWidth, i64 minHeight, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes);
+	}
+
+	/// Decodes a lossless JPEG (`SOF3`), as the raw files of cameras have them in their tiles, to its samples of 2 to 16 bits.
+	/// They take at most `maxBytes` bytes.
+	public static JpegSamples decodeLossless(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return JpegDecoder(bytes).decodeLossless(maxBytes);
 	}
 
 	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into `(ImageBuffer, JpegMetadata)`,

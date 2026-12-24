@@ -155,11 +155,11 @@ row thumbWidth;
 @row("field", parent = "JpegJfifApp0Header", offset = 17, type = "u8", endian = "be")
 row thumbHeight;
 
-@row("packet", size = 8, doc = "JPEG Baseline DCT SOF0 8-byte fixed segment prefix (length, 8-bit precision check, height, width, component count).")
+@row("packet", size = 8, doc = "The first 8 bytes of a JPEG frame header, SOF0, SOF2 or SOF3 (length, bits per sample, height, width, component count).")
 row JpegSof0Header;
 @row("field", parent = "JpegSof0Header", offset = 0, type = "u16", endian = "be")
 row segmentLength;
-@row("field", parent = "JpegSof0Header", offset = 2, type = "u8", endian = "be", check = "8")
+@row("field", parent = "JpegSof0Header", offset = 2, type = "u8", endian = "be")
 row precision;
 @row("field", parent = "JpegSof0Header", offset = 3, type = "u16", endian = "be")
 row height;

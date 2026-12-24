@@ -1,10 +1,9 @@
-//! JpegDecoder: reads a JPEG's segments, and decodes baseline (`SOF0`) and progressive (`SOF2`) images at full or reduced size.
+//! JpegDecoder: reads a JPEG's segments, and decodes baseline (`SOF0`) and progressive (`SOF2`) images at full or reduced size, and lossless ones (`SOF3`) to their samples.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBits, JpegDct, JpegPixels, JpegProgressive, JpegTables, PixelTables};
+import Library.Media.{ColorProfile, ColorTables, Exif, ExifTables, Image, ImageHeaders, JpegBits, JpegDct, JpegLossless, JpegPixels, JpegProgressive, JpegTables, PixelTables};
 
 const u8 JPEG_SOF1 = 0xC1;
-const u8 JPEG_SOF3 = 0xC3;
 const u8 JPEG_SOF5 = 0xC5;
 const u8 JPEG_SOF7 = 0xC7;
 const u8 JPEG_SOF9 = 0xC9;
@@ -35,6 +34,8 @@ class JpegDecoder {
 	bool isJfif = false;
 	i32 adobeTransform = -1;
 	bool isProgressive = false;
+	bool isLossless = false;
+	i64 precision = 8;
 	i64 width = 0;
 	i64 height = 0;
 	i32 maxH = 1;
@@ -184,11 +185,12 @@ class JpegDecoder {
 					throw FormatError("JPEG: invalid DRI segment length");
 				}
 				self.restartInterval = i64(CodecOps.readU16BE(self.bytes, segStart + 2));
-			} else if (marker == JPEG_SOF0 || marker == JPEG_SOF2) {
-				self.parseFrame(segStart, segLen);
+			} else if (marker == JPEG_SOF0 || marker == JPEG_SOF2 || marker == JPEG_SOF3) {
 				self.isProgressive = marker == JPEG_SOF2;
-			} else if (marker == JPEG_SOF1 || marker == JPEG_SOF3 || (marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
-				throw FormatError("JPEG: unsupported SOF marker (only baseline SOF0 and progressive SOF2 are supported)");
+				self.isLossless = marker == JPEG_SOF3;
+				self.parseFrame(segStart, segLen);
+			} else if (marker == JPEG_SOF1 || (marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
+				throw FormatError("JPEG: unsupported SOF marker (only baseline SOF0, progressive SOF2 and lossless SOF3 are supported)");
 			} else if (marker == JPEG_SOS) {
 				self.parseScan(segStart, segLen);
 				return true;
@@ -209,12 +211,16 @@ class JpegDecoder {
 		JpegSof0Header sof = JpegSof0Header.decode(self.bytes, segStart);
 		self.height = i64(sof.height);
 		self.width = i64(sof.width);
+		self.precision = i64(sof.precision);
 		i64 numComps = i64(sof.componentCount);
+		if (self.isLossless ? (self.precision < 2 || self.precision > 16) : self.precision != 8) {
+			throw FormatError(f"JPEG: samples of {self.precision} bits aren't supported");
+		}
 		if (self.width <= 0 || self.height <= 0) {
 			throw FormatError("JPEG: SOF width and height must be positive");
 		}
-		if (numComps != 1 && numComps != 3) {
-			throw FormatError("JPEG: only 1-component grayscale and 3-component YCbCr are supported");
+		if (self.isLossless ? (numComps < 1 || numComps > 4) : (numComps != 1 && numComps != 3)) {
+			throw FormatError(self.isLossless ? "JPEG: a lossless image has 1 to 4 components" : "JPEG: only 1-component grayscale and 3-component YCbCr are supported");
 		}
 		if (segLen != JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()) {
 			throw FormatError("JPEG: SOF length does not match component count");
@@ -263,7 +269,7 @@ class JpegDecoder {
 		if (ns < 1 || ns > self.comps.length || segLen != 6 + 2 * ns) {
 			throw FormatError("JPEG: invalid SOS component count or length");
 		}
-		if (!self.isProgressive && ns != self.comps.length) {
+		if (!self.isProgressive && !self.isLossless && ns != self.comps.length) {
 			throw FormatError("JPEG: unsupported multi-scan baseline SOS header");
 		}
 		Vector<i64> order = Vector<i64>(ns);
@@ -483,6 +489,45 @@ class JpegDecoder {
 		}
 	}
 
+	/// Decodes a lossless image to its samples, in at most `maxBytes` bytes.
+	JpegSamples decodeLossless(i64 maxBytes) {
+		bool more = self.nextScan();
+		if (!more || !self.isLossless) {
+			throw FormatError("JPEG: not a lossless image (SOF3)");
+		}
+		if (self.maxH > 1 || self.maxV > 1) {
+			throw FormatError("JPEG: lossless images with components of different sizes aren't supported");
+		}
+		if (self.width * self.height > maxBytes / (2 * self.comps.length)) {
+			throw OutOfMemory(self.width * self.height * 2 * self.comps.length);
+		}
+		JpegSamples out = JpegSamples(self.width, self.height, self.comps.length, self.precision);
+		Vector<i64> finished = Vector<i64>(self.comps.length);
+		while (more) {
+			i32 shift = i32(self.ahAl & 0x0F);
+			if (self.ss < 1 || self.ss > 7 || self.se != 0 || self.ahAl > 15 || i64(shift) >= self.precision) {
+				throw FormatError("JPEG: invalid predictor or point transform of a lossless scan");
+			}
+			Vector<JpegHuffDecTable> tables = Vector<JpegHuffDecTable>(self.scanOrder.length);
+			for index in self.scanOrder {
+				JpegHuffDecTable? table = self.dcTables[self.comps[index].dcTableId];
+				if (table == null || finished.contains(index)) {
+					throw FormatError("JPEG: undefined DHT table or repeated component in a lossless scan");
+				}
+				finished.push(index);
+				tables.push(table);
+			}
+			var (marker, after) = out.readScan(self.bytes, self.pos, self.scanOrder, tables, self.ss, shift, self.restartInterval);
+			if (finished.length == self.comps.length) {
+				return out;
+			}
+			self.heldMarker = marker;
+			self.pos = after;
+			more = marker != 0 && self.nextScan();
+		}
+		throw FormatError("JPEG: a component of the lossless image is missing");
+	}
+
 	/// Reads past the current scan without decoding it, and returns the marker after it and the position after that.
 	private (u8, i64) skipScan() {
 		u8 marker = JPEG_RST0;
@@ -495,6 +540,13 @@ class JpegDecoder {
 		return (marker, at);
 	}
 
+	/// Refuses a lossless JPEG, whose samples have no color that the file would say.
+	void requireImage() {
+		if (self.isLossless) {
+			throw FormatError("JPEG: this is a lossless JPEG: read its samples with JpegCodec.decodeLossless");
+		}
+	}
+
 	/// Decodes the image into at most `maxBytes` bytes, at the smallest of its full size, a half, a quarter and an eighth that is
 	/// at least `minWidth` x `minHeight` pixels.
 	ImageBuffer decode(i64 minWidth, i64 minHeight, i64 maxBytes) {
@@ -502,6 +554,7 @@ class JpegDecoder {
 		if (!more) {
 			throw FormatError("JPEG: reached EOI before SOS image scan");
 		}
+		self.requireImage();
 		i64 dim = 1;
 		while (dim < JPEG_BLOCK_DIM && (jpegReducedSize(self.width, dim) < minWidth || jpegReducedSize(self.height, dim) < minHeight)) {
 			dim *= 2;

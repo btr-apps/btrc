@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from random import Random
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -931,6 +932,56 @@ void main() {{
 }}
 """)
         self.assertEqual(lines, ["true", "true", "true", "true"])
+
+    def test_lossless_samples_with_every_predictor(self):
+        """Encoded here from the rules of ISO/IEC 10918-1 annex H: 2 to 16 bits, 1 to 4 components, restarts, two scans."""
+        def seg(marker: int, body: bytes) -> bytes:
+            return struct.pack(">BBH", 0xFF, marker, len(body) + 2) + body
+
+        def lossless(samples, w, h, comps, bits, predictor, shift=0, restart=0, scans=None):
+            out = b"\xFF\xD8" + seg(0xC3, struct.pack(">BHHB", bits, h, w, comps) + b"".join(bytes([c, 0x11, 0]) for c in range(comps)))
+            # 17 codes of 5 bits, one for each size of a difference.
+            out += seg(0xC4, bytes([0, 0, 0, 0, 0, 17] + [0] * 11) + bytes(range(17))) + (seg(0xDD, struct.pack(">H", restart * w)) if restart else b"")
+            at = [v >> shift for v in samples]
+            for scan in scans or [list(range(comps))]:
+                out += seg(0xDA, bytes([len(scan)]) + b"".join(bytes([c, 0]) for c in scan) + bytes([predictor, 0, shift]))
+                step = restart or h
+                for first in range(0, h, step):
+                    text = ""
+                    for y in range(first, min(first + step, h)):
+                        for i in ((y * w + x) * comps + c for x in range(w) for c in scan):
+                            left, up = i % (w * comps) >= comps, y > first
+                            a, b, d = at[i - comps] if left else 0, at[i - w * comps] if up else 0, at[i - (w + 1) * comps] if left and up else 0
+                            guess = [a, b, d, a + b - d, a + ((b - d) >> 1), b + ((a - d) >> 1), (a + b) >> 1][predictor - 1]
+                            guess = guess if left and up else a if left else b if up else 1 << (bits - shift - 1)
+                            diff = (at[i] - guess + 32767) % 65536 - 32767
+                            size = abs(diff).bit_length()
+                            text += format(size, "05b") + (format(diff if diff > 0 else diff + (1 << size) - 1, f"0{size}b") if 0 < size < 16 else "")
+                    data = int(text + "1" * (-len(text) % 8), 2).to_bytes(-(-len(text) // 8), "big").replace(b"\xFF", b"\xFF\0")
+                    out += (bytes([0xFF, 0xD0 + (first // step - 1) % 8]) if first else b"") + data
+            return out + b"\xFF\xD9"
+
+        random = Random(5)
+        cases = [(19, 23, 1, 16, p, 0, 0, None) for p in range(1, 8)] + [(8, 9, 2, 14, 1, 0, 1, None), (7, 5, 4, 12, 6, 2, 0, None),
+                 (5, 6, 3, 2, 4, 0, 2, [[0, 2], [1]]), (3, 40, 1, 16, 7, 0, 3, None)]
+        for n, (w, h, comps, bits, predictor, shift, restart, scans) in enumerate(cases):
+            samples = [random.choice([0, (1 << bits) - 1, random.randrange(1 << bits)]) >> shift << shift for _ in range(w * h * comps)]
+            Path(self._tmp.name, f"{n}.jpg").write_bytes(lossless(samples, w, h, comps, bits, predictor, shift, restart, scans))
+            Path(self._tmp.name, f"{n}.raw").write_bytes(struct.pack(f"<{len(samples)}H", *samples))
+        lines = self._run("""
+import Library.Media.JpegCodec;
+import Library.System.File;
+
+void main() {
+	for (i64 n = 0; n < COUNT; n += 1) {
+		var plane = JpegCodec.decodeLossless(File.readBytes(f"DIR/{n}.jpg"));
+		Console.print(f"{plane.width} {plane.height} {plane.components} {plane.precision} {plane.samples.asBytes() == File.readBytes(f"DIR/{n}.raw")}");
+	}
+	try { JpegCodec.decode(File.readBytes("DIR/0.jpg")); } catch (FormatError e) { Console.print(e.message()); }
+}
+""".replace("COUNT", str(len(cases))).replace("DIR", self._tmp.name), ("Library.System",))
+        self.assertEqual(lines, [f"{w} {h} {comps} {bits} true" for w, h, comps, bits, *_ in cases] + [
+            "JPEG: this is a lossless JPEG: read its samples with JpegCodec.decodeLossless"])
 
 
 if __name__ == "__main__":
