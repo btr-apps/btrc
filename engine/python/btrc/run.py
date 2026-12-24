@@ -41,6 +41,12 @@ class BuildError(RuntimeError):
         self.code = code
 
 
+def leaf(value):
+    """A query that waits for nothing."""
+    return value
+    yield
+
+
 class Run:
     failures: tuple = (BuildError,)  # the errors that stop a whole build and have a code of their own
     flags: list[str] = []  # the arguments the C compiler gets
@@ -131,8 +137,11 @@ class Run:
         raise NotImplementedError
 
     def rules(self) -> dict:
-        return {"file": self.file, "files": self.files, "uses": self.uses_leaf, "compiler": self.compiler_leaf,
-                "sdkroot": self.sdkroot_leaf, "toolchain": self.toolchain, "bindings": self.bindings_rule,
+        return {"file": self.file, "files": lambda root: leaf(self.listing.get(root, [])),
+                # With links resolved: another checkout of the compiler has the standard library somewhere else.
+                "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": lambda: leaf(self.compiler),
+                "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), "toolchain": self.toolchain,
+                "bindings": self.bindings_rule,
                 "bind entry": self.bind_entry_rule, "link flags": self.link_flags_rule,
                 "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
                 "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
@@ -321,24 +330,6 @@ class Run:
         from . import bind_gen
         return (yield from bind_gen.link_flags(self))
 
-    def files(self, root: str):
-        return self.listing.get(root, [])
-        yield
-
-    def uses_leaf(self, root: str):
-        """The folders of the packages that a package depends on, with links resolved: another checkout of the compiler
-        has the standard library somewhere else."""
-        return self.uses.get(root, [])
-        yield
-
-    def compiler_leaf(self):
-        return self.compiler
-        yield
-
-    def sdkroot_leaf(self):
-        return os.environ.get("SDKROOT", "")
-        yield
-
     # Modules
 
     def table(self):
@@ -352,33 +343,27 @@ class Run:
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
                  f"not '{name}'" for package in packages for name, root, where in package["uses"]
                  if packages[self.roots.index(root)]["name"] not in (None, name)]
+
+        def add(path: str, name: str, index: int) -> None:
+            if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
+                wrong.append(f"two modules are named '{name}': {self.display(names[name])} and {self.display(path)}")
+            modules[path], names[name], owner[path] = name, path, index
+
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in package["modules"]:
                 if not (name := bound[index]["names"].get(path, name)):
                     continue  # a file for another system
-                if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
-                    wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
-                                 f"{self.display(path)}")
-                modules[path], names[name], owner[path] = name, path, index
+                add(path, name, index)
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
                 generated.append(gpath)
                 if gname in names and owner[names[gname]] == index and names[gname] not in generated:
-                    comp_name = f"{gname}.Bindings"
-                    if comp_name in names:
-                        wrong.append(f"two modules are named '{comp_name}': {self.display(names[comp_name])} and "
-                                     f"{self.display(gpath)}")
-                    else:
-                        modules[gpath], names[comp_name], owner[gpath] = comp_name, gpath, index
-                        companions.setdefault(names[gname], []).append(gpath)
-                elif gname in names:
-                    wrong.append(f"two modules are named '{gname}': {self.display(names[gname])} and "
-                                 f"{self.display(gpath)}")
-                else:
-                    modules[gpath], names[gname], owner[gpath] = gname, gpath, index
+                    companions.setdefault(names[gname], []).append(gpath)
+                    gname += ".Bindings"
+                add(gpath, gname, index)
         inside: dict[str, list[str]] = {}  # for each module that has modules inside it: their names
         for name in names:
             outer, _, last = name.rpartition(".")
