@@ -230,8 +230,8 @@ class Collections(Case):
                      'var m = {"a": i64(1), "b": true};', before="", corpus="Gallery")
         self.reports("Program.btrc:2:15: error E0001: expected ':', found '1'",
                      'var m = {"a" 1};', before="", corpus="Gallery")
-        self.reports("Program.btrc:2:24: error E0001: expected an expression, found '}'",
-                     'var m = {"a": i64(1), };', before="", corpus="Gallery")
+        self.reports("Program.btrc:2:23: error E0001: expected an expression, found ','",
+                     'var m = {"a": i64(1),, };', before="", corpus="Gallery")
         self.reports("Program.btrc:3:14: error E0103: expected an object, found i64",
                      "i64 n = 5;", "for k, v in n {", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:3:14: error E0119: this may have no value: check it with `!= null` first",
