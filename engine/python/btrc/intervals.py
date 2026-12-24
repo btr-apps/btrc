@@ -98,8 +98,12 @@ def owner(types, fn: dict) -> UserType | None:
 
 def getter_key(types, fn: dict, base, name: str) -> tuple:
     """What a getter gives, read through `base`. Only code of a @native package changes the length that
-    one of its types checks indexes against. Another getter can give something else each time."""
+    one of its types checks indexes against. A getter that gives nothing but fixed fields always gives the
+    same. Another one can give something else each time."""
     found = owner(types, fn)
+    if found is not None and not types.starting and any(
+            each.get("gives") for each in found.functions.get(name, ()) if each.get("accessor") == "get"):
+        return "fixed", base, name
     kept = found is not None and found.shape and found.shape.get("native") and not fn.get("virtual") and any(
         proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ()))
     return "prop" if kept else "computed", base, name
@@ -111,15 +115,27 @@ def expr_key(node, checker):
         return node if node.module is None and not node.boxed and not node.weak else None
     if not isinstance(node, Core) or node.values is None:
         return None
-    cur = unwrap_expr(node)
+    cur, types = unwrap_expr(node), checker.types
     if (loc := variable(cur)) is not None:
         return expr_key(loc, checker)
     if (parts := call_parts(cur)) is not None:
         base = expr_key(parts[2], checker) if parts[1].get("accessor") == "get" and not parts[3] else None
-        return None if base is None else getter_key(checker.types, parts[1], base, parts[1]["name"].rpartition(".")[2])
+        return None if base is None else getter_key(types, parts[1], base, parts[1]["name"].rpartition(".")[2])
     found, name = field(cur)
-    base = None if found is None or releases.is_weak_expr(checker.types, cur) else expr_key(found, checker)
-    return None if base is None else ("stored", base, name)
+    if found is None or releases.is_weak_expr(types, cur) or (base := expr_key(found, checker)) is None:
+        return None
+    whole = None if types.starting else (types[found.type].shape or {}).get("fixed", {}).get(name)
+    fixed = whole is not None and (types[cur.type].heap or whole and steady(types, cur.type))
+    return "fixed" if fixed else "stored", base, name
+
+
+def steady(types, name: str) -> bool:
+    """Whether a value of this type changes only where its variable or field is assigned. A method can change
+    a structure in place."""
+    type = types[name]
+    return type.heap or type.native or not (isinstance(type, UserType) or type.abstract) and all(
+        steady(types, each) for given in type.arguments.values()
+        for each in (given if isinstance(given, tuple) else (given,)))
 
 
 def field(node: Core) -> tuple[Core | None, str]:
@@ -129,10 +145,10 @@ def field(node: Core) -> tuple[Core | None, str]:
     return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
-def rooted(base) -> Callable[[object], bool]:
-    """Whether something is `base` or read through it."""
+def rooted(*bases) -> Callable[[object], bool]:
+    """Whether something is one of these or read through one."""
     def one(key) -> bool:
-        return key == base or isinstance(key, tuple) and one(key[1])
+        return key in bases or isinstance(key, tuple) and one(key[1])
 
     return one
 
@@ -140,7 +156,7 @@ def rooted(base) -> Callable[[object], bool]:
 def among(names: set[str] | None) -> Callable[[object], bool]:
     """Whether something can change with the fields of these names, or with any field."""
     def one(key) -> bool:
-        return isinstance(key, tuple) and (names is None or key[0] == "computed" or (
+        return isinstance(key, tuple) and (names is None and key[0] != "fixed" or key[0] == "computed" or (
             key[0] == "stored" and key[2] in names) or one(key[1]))
 
     return one
@@ -207,7 +223,7 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     parts = call_parts(cur)
     if parts is not None and (rr := parts[1].get("result_range")):
         t_iv = max(t_iv[0], rr[0]), min(t_iv[1], rr[1] if rr[1] is not None else t_iv[1])
-    if (k := expr_key(cur, checker)) is not None and (env.settled or isinstance(k, Local)):
+    if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
         env.types[k] = t_iv
         return only(k)
     role = cur.feature.bounds
@@ -313,8 +329,7 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         first, second = cond.values
         last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
         out = refine(env, first, last, checker)
-        for loc in assigned_locals(second, checker.types):
-            out.drop(rooted(loc))
+        out.drop(rooted(*assigned_locals(second, checker.types)))
         forget(out, changes(second, checker))
         out = refine(out, second, truth, checker)
         return out if truth is last else join([refine(env, first, truth, checker), out])

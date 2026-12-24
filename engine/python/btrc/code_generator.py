@@ -18,7 +18,7 @@ The code generator does three things itself, so that no template has to:
 import contextlib
 import hashlib
 
-from . import closure_emit, flow_analysis, layout, ownership
+from . import closure_emit, flow_analysis, layout, loop_reads, ownership
 from .effects import origin
 from .inference import Core
 from .lexer import unescape
@@ -62,7 +62,7 @@ class Writer(Control):
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
-        self.fn_entered, self.failing = False, False
+        self.fn_entered, self.failing, self.copies = False, False, {}
 
     @contextlib.contextmanager
     def within(self, core: Core, name: str | None = None):
@@ -213,7 +213,8 @@ class Writer(Control):
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
         if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
-            return self.emit_hoisted(core, emit)
+            with loop_reads.copied(self, core):
+                return self.emit_hoisted(core, emit)
         if emit.needs:
             emit_deps = tuple(sorted({d for t in core.types.values()
                                       if isinstance(t, str) and (d := self.value_dep(t))}))
@@ -355,6 +356,8 @@ class Writer(Control):
         function, because the function can assign to that field and still needs the object. A
         node that only passes the value through, as parentheses do, does neither: what takes the
         node's value does."""
+        if self.copies and (copy := loop_reads.copy(self, core, value)):
+            return self.type(value.type, "copyRead", "", copy), 0, ""
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
             if parameter.has("declares"):
@@ -400,9 +403,8 @@ class Writer(Control):
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
         if type is not None and type.reference_counted and not ownership.is_rc_passthrough(self, core, parameter):
-            borrow_decl = (core.feature.kind != VALUE and any(
-                p.has("declares") and isinstance(v, Local) and v in self.borrowed_locals
-                for p, v in zip(core.feature.parameters, core.values)))
+            borrow_decl = core.feature.kind != VALUE and not self.borrowed_locals.isdisjoint(
+                flow_analysis.declared(core))
             source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
             hoisted = id(source) in self.hoisted

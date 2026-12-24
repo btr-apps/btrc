@@ -119,8 +119,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     """Emits a boxed binding declaration (matching unadorned type-declaring generic slots only)."""
     if not any(s.name in core.feature.generics and s.named is None for s in template.slots):
         return None
-    local = next((v for p, v in zip(core.feature.parameters, core.values)
-                  if p.has("declares") and isinstance(v, Local) and v.boxed), None)
+    local = next((each for each in flow_analysis.declared(core) if each.boxed), None)
     if local is None:
         return None
     raw = boxed_name(writer, local)

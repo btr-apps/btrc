@@ -145,7 +145,7 @@ class Types(dict):
 
     def __init__(self, language: Language, shapes: dict):
         super().__init__(language.types)
-        self.language, self.generic = language, dict(language.generic)
+        self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)

@@ -103,7 +103,7 @@ public class StringBuilder {
 			return;
 		}
 		self.reserve(n);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), bytes.rangeAddr, n);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), bytes.address, n);
 		self.storage.count += n;
 	}
 

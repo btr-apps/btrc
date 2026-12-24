@@ -7,6 +7,7 @@ uses from other declarations.
 
 from collections.abc import Callable
 
+from . import fields
 from .lexer import number, unescape
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE
@@ -404,6 +405,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     with their tokens."""
     if scopes is None:
         scopes = [set()]
+        fields.uses(language, node, found)
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
     if language.pattern_members[node[1]]:

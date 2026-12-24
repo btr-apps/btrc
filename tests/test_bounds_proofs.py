@@ -64,7 +64,7 @@ def functions(code: str) -> dict[str, str]:
 
 
 class Bounds(Case):
-    first = CLASSES
+    first, check = CLASSES, CHECK
 
     def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
         """Builds functions, checks what these calls of them print, if there are any, and returns how
@@ -76,7 +76,7 @@ class Bounds(Case):
             c = c.replace(f"if ({name})", f"if ({check})")
         bodies = {name: re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", c, re.S) for name in functions(code)}
         self.assertNotIn(None, bodies.values(), bodies)
-        return {name: len(CHECK.findall(found[0])) for name, found in bodies.items()}
+        return {name: len(self.check.findall(found[0])) for name, found in bodies.items()}
 
     def proves(self, expected: list[str], calls: list[str], code: str) -> None:
         found = self.checks(expected, calls, code)
@@ -903,7 +903,7 @@ i32 scaled(Gain g, i32 v) { return g.of(v); }
         for name in ("unproven", "clamped", "scaled"):
             body = re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", workspace.c("Gallery.Program"), re.S)[0]
             self.assertNotIn("btrc__failed__", body)
-            self.assertIn("if (failed__1)", body)
+            self.assertRegex(body, r"if \(failed__\d\)")
 
     def test_a_body_that_starts_to_throw_changes_its_callers(self):
         part = "public i32 part(i32 v) {{ {} return v * 2; }}\n"

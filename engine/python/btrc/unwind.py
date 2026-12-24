@@ -26,8 +26,7 @@ class Control:
                                and (item.feature.closes or item.feature.bounds in ("min", "range"))):
                             item = item.values[-1]
                         if isinstance(item, Core) and item.values:
-                            out += [v for pp, v in zip(item.feature.parameters, item.values)
-                                    if pp.has("declares") and isinstance(v, Local)]
+                            out += flow_analysis.declared(item)
             return out
         return self.fn_params
 
@@ -220,13 +219,11 @@ class Control:
             return []
         rc = result_name is not None and self.return_type is not None and self.types[self.return_type].reference_counted
         self.statements.append(([], [self.type(self.return_type, "release", result_name)] if rc else []))
-        saved = self.handlers
-        self.handlers = []
-        try:
-            return self.emit_contracts(self.postconditions, result_name)
-        finally:
-            self.handlers = saved
-            self.statements.pop()
+        saved, self.handlers = self.handlers, []
+        lines = self.emit_contracts(self.postconditions, result_name)
+        self.handlers = saved
+        self.statements.pop()
+        return lines
 
     def emit_return(self, core: Core, emit: Emit) -> tuple[str, int, str] | None:
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""

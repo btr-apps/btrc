@@ -33,6 +33,7 @@ import os
 
 from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
+from .fields import mark
 from .lexer import NAMED, lex, location
 from .loader import split
 from .queries import Untracked
@@ -210,6 +211,7 @@ class Stages(Run):
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
+        mark((parsed or {}).get("declarations", []), types)
         return {"functions": functions, "types": types, "variables": variables}
 
     def exported_types(self, path: str):

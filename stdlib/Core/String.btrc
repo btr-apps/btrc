@@ -70,7 +70,7 @@ public class string implements IFormattable, IHashable {
 		if (dstOffset < 0 || dstOffset > dst.length || dst.length - dstOffset < self.bytes) {
 			throw IndexError(dstOffset, dst.length);
 		}
-		self.copyInto(dst.rangeAddr, dstOffset);
+		self.copyInto(dst.address, dstOffset);
 	}
 
 	/// Throws `NulError` if this string has a NUL, since C would take that for its end.
@@ -112,7 +112,7 @@ public class string implements IFormattable, IHashable {
 		}
 		Storage<u8> storage = Storage<u8>(n);
 		if (n > 0) {
-			Memory.move(storage.start, bytes.rangeAddr, n);
+			Memory.move(storage.start, bytes.address, n);
 		}
 		storage.count = n;
 		return string.fromStorage(storage, n);
