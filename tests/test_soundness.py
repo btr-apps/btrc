@@ -254,7 +254,7 @@ class Soundness(Case):
             self.assertIn(via, self.reports_code("E0136", before=f"import Library.Core.Vector;\n{LOUD}\n{function}"))
 
         refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
-        refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
                 "Vector.operator []= > Memory.write > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
