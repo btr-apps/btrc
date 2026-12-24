@@ -263,7 +263,7 @@ public class SoftwareResourceTable implements ICpuTextures {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
-				return sc.asU32;
+				return sc.bits;
 			}
 		}
 		return defaultValue;

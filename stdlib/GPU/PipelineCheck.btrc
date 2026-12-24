@@ -1,6 +1,6 @@
 //! PipelineCheck: the rules for a pipeline, once for every backend.
 //!
-//! `GpuDevice` runs `requirePipeline` before a backend sees the description. A backend that reads its compiled shaders
+//! `GpuDevice` runs `requirePipeline` before a backend sees the description, so a backend checks nothing of it. One that reads its compiled shaders
 //! runs `requireInterfaces` and `requireStages` with what it found there, before it calls the driver.
 
 import Library.GPU.Device;
@@ -15,29 +15,97 @@ import Library.GPU.ShaderModule;
 /// The numbered values that a vertex shader can pass on, which every device has room for.
 const i32 MAX_STAGE_VARIABLES = 16;
 
-/// Checks `desc` against what the device can do.
+/// Checks `desc` against what WebGPU allows and what the device can do.
 void requirePipeline(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
-	if (desc.colorTargets.length > i64(limits.maxColorAttachments)) {
-		throw InvalidArgumentError(f"the render pipeline has {desc.colorTargets.length} color targets, and the device allows {limits.maxColorAttachments}");
+	requireShader(desc.vertexShader, GpuShaderStage.Vertex, "vertexShader");
+	requireShader(desc.pixelShader, GpuShaderStage.Pixel, "pixelShader");
+	if (desc.vertexShader == null) {
+		throw missingVertexShader();
 	}
-	i64 sampleBytes = 0;
-	for target in desc.colorTargets {
-		sampleBytes = addSampleBytes(sampleBytes, target.format);
-		if (!features.independentBlend && !target.blendsLike(desc.colorTargets[0])) {
-			throw InvalidArgumentError("this device needs the same blending and the same write mask for every color target");
-		}
+	if (desc.pixelShader == null && !desc.colorTargets.isEmpty) {
+		throw InvalidArgumentError("a render pipeline with a color target needs a pixelShader");
 	}
-	requireSampleBytes(sampleBytes, limits);
+	if (!isValidSampleCount(desc.sampleCount)) {
+		throw InvalidArgumentError(f"a render pipeline has 1, 2, 4 or 8 samples, and not {desc.sampleCount}");
+	}
+	if (desc.colorTargets.isEmpty && desc.depthStencil == null) {
+		throw InvalidArgumentError("a render pipeline needs a color target or a DepthStencilState");
+	}
+	requireColorTargets(desc.colorTargets, limits, features);
+	requireDepthStencil(desc, features);
 	requireVertexLayout(desc, limits, features);
-	if (desc.depthBiasClamp != 0.0 && !features.depthBiasClamp) {
-		throw InvalidArgumentError("this device can't clamp the depth bias");
-	}
 	requireConstants(desc.specializationConstants, features);
 	requireInterfaces(desc, desc.vertexShader.reflection.inputs, desc.vertexShader.reflection.outputs, desc.pixelShader.reflection.inputs, desc.pixelShader.reflection.outputs);
 }
 
-void requireConstants(Vector<ShaderSpecConstant>? constants, GpuFeatures features) {
-	if (constants != null && !constants.isEmpty && !features.specializationConstants) {
+InvalidArgumentError missingVertexShader() {
+	return InvalidArgumentError("a render pipeline needs a vertexShader");
+}
+
+/// Checks what is known of a shader without compiling it, and that it's one for `stage`.
+void requireShader(ShaderModule? shader, GpuShaderStage stage, string what) {
+	if (shader == null) {
+		return;
+	}
+	if (shader.stage != stage) {
+		throw InvalidArgumentError(f"the {what} of a pipeline is a shader for another stage");
+	}
+	if (shader.entryPoint.isEmpty) {
+		throw InvalidArgumentError(f"the {what} of a pipeline needs an entryPoint");
+	}
+	for binding in shader.reflection.bindings {
+		if (binding.slot < 0 || binding.byteSize < 0) {
+			throw InvalidArgumentError(f"the slots and sizes of a shader's bindings can't be negative: slot {binding.slot} has {binding.byteSize} bytes");
+		}
+	}
+}
+
+void requireColorTargets(Vector<ColorTargetState> targets, GpuLimits limits, GpuFeatures features) {
+	if (targets.length > i64(limits.maxColorAttachments)) {
+		throw InvalidArgumentError(f"the render pipeline has {targets.length} color targets, and the device allows {limits.maxColorAttachments}");
+	}
+	i64 sampleBytes = 0;
+	for target in targets {
+		if (isDepth(target.format)) {
+			throw InvalidArgumentError(f"a color target can't have the depth format {webgpuFormatName(target.format)}");
+		}
+		if (target.writeMask > COLOR_WRITE_ALL) {
+			throw InvalidArgumentError("the writeMask of a color target needs COLOR_WRITE_ flags");
+		}
+		sampleBytes = addSampleBytes(sampleBytes, target.format);
+		if (!features.independentBlend && !target.blendsLike(targets[0])) {
+			throw InvalidArgumentError("this device needs the same blending and the same write mask for every color target");
+		}
+	}
+	requireSampleBytes(sampleBytes, limits);
+}
+
+void requireDepthStencil(RenderPipelineDesc desc, GpuFeatures features) {
+	DepthStencilState? depth = desc.depthStencil;
+	if (depth == null) {
+		return;
+	}
+	if (!isDepth(depth.format)) {
+		throw InvalidArgumentError(f"a DepthStencilState can't have the color format {webgpuFormatName(depth.format)}");
+	}
+	if (depth.testsStencil && !hasStencil(depth.format)) {
+		throw InvalidArgumentError(f"the DepthStencilState has a stencil test, and {webgpuFormatName(depth.format)} no stencil");
+	}
+	DepthBias bias = depth.depthBias;
+	if (!Math.isFinite(f64(bias.amount)) || !Math.isFinite(f64(bias.slopeScale)) || !Math.isFinite(f64(bias.clamp))) {
+		throw InvalidArgumentError("the numbers of a depth bias must be finite");
+	}
+	bool isTriangles = desc.topology == GpuTopology.TriangleList || desc.topology == GpuTopology.TriangleStrip;
+	if (!isTriangles && !bias.isNone) {
+		throw InvalidArgumentError("only triangles can have a depth bias");
+	}
+	if (bias.clamp != 0.0 && !features.depthBiasClamp) {
+		throw InvalidArgumentError("this device can't clamp the depth bias");
+	}
+}
+
+void requireConstants(Vector<ShaderSpecConstant> constants, GpuFeatures features) {
+	if (!constants.isEmpty && !features.specializationConstants) {
 		throw InvalidArgumentError("this device has no specialization constants: compile a variant of the shader or use a uniform buffer");
 	}
 }
@@ -46,26 +114,45 @@ void requireConstants(Vector<ShaderSpecConstant>? constants, GpuFeatures feature
 void requireVertexLayout(RenderPipelineDesc desc, GpuLimits limits, GpuFeatures features) {
 	u32 slots = 0;
 	for layout in desc.vertexLayouts {
-		if (layout.bufferSlot >= limits.maxVertexBuffers) {
-			throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} is beyond the device's {limits.maxVertexBuffers}");
+		if (layout.bufferSlot < 0 || layout.bufferSlot >= limits.maxVertexBuffers) {
+			throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} isn't one of the device's {limits.maxVertexBuffers}");
 		}
-		if (layout.stepRate > features.maxStepRate) {
-			throw InvalidArgumentError(f"vertex buffer {layout.bufferSlot} has a stepRate of {layout.stepRate}, and this device allows {features.maxStepRate}");
+		if (layout.stride < 0 || layout.stride > MAX_VERTEX_BUFFER_STRIDE || layout.stride % VERTEX_ALIGNMENT != 0) {
+			throw InvalidArgumentError(f"vertex buffer {layout.bufferSlot} has a stride of {layout.stride}, and needs a multiple of {VERTEX_ALIGNMENT} up to {MAX_VERTEX_BUFFER_STRIDE}");
+		}
+		if (layout.stepRate < 1 || layout.stepRate > features.maxStepRate) {
+			throw InvalidArgumentError(f"vertex buffer {layout.bufferSlot} has a stepRate of {layout.stepRate}, and this device allows 1 to {features.maxStepRate}");
+		}
+		if (layout.stepMode == VertexStepMode.PerVertex && layout.stepRate != 1) {
+			throw InvalidArgumentError(f"vertex buffer {layout.bufferSlot} has a stepRate of {layout.stepRate}, which only instances can have");
 		}
 		slots = withBit(slots, layout.bufferSlot, "vertex buffer slot");
 	}
 	u32 locations = 0;
 	for attribute in desc.vertexAttributes {
+		if (attribute.location < 0 || attribute.location >= MAX_VERTEX_ATTRIBUTES) {
+			throw InvalidArgumentError(f"a vertex attribute has a location from 0 to {MAX_VERTEX_ATTRIBUTES - 1}, and not {attribute.location}");
+		}
 		locations = withBit(locations, attribute.location, "vertex attribute location");
-		for layout in desc.vertexLayouts {
-			i64 end = attribute.offset + vertexFormatByteSize(attribute.format);
-			// Every vertex gets the same element of a buffer with a stride of 0, so that one can be as long as a stride.
-			i64 room = layout.stride == 0 ? MAX_VERTEX_BUFFER_STRIDE : layout.stride;
-			if (layout.bufferSlot == attribute.bufferSlot && end > room) {
-				throw InvalidArgumentError(f"vertex attribute {attribute.location} ends at byte {end}, and an element of its buffer has {room}");
+		requireInside(attribute, desc.vertexLayouts);
+	}
+}
+
+/// Checks that `attribute` lies inside an element of its buffer.
+void requireInside(VertexAttributeDesc attribute, Vector<VertexBufferLayoutDesc> layouts) {
+	if (attribute.offset < 0 || attribute.offset > MAX_VERTEX_BUFFER_STRIDE || attribute.offset % VERTEX_ALIGNMENT != 0) {
+		throw InvalidArgumentError(f"vertex attribute {attribute.location} starts at byte {attribute.offset}, and needs a multiple of {VERTEX_ALIGNMENT} up to {MAX_VERTEX_BUFFER_STRIDE}");
+	}
+	i64 end = attribute.offset + vertexFormatFacts(attribute.format).bytes;
+	for layout in layouts {
+		if (layout.bufferSlot == attribute.bufferSlot) {
+			if (end > layout.room) {
+				throw InvalidArgumentError(f"vertex attribute {attribute.location} ends at byte {end}, and an element of its buffer has {layout.room}");
 			}
+			return;
 		}
 	}
+	throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
 }
 
 /// `bits` and the bit `at`, which must be new.
@@ -120,7 +207,7 @@ void requireInterfaces(RenderPipelineDesc desc, Vector<ShaderVariable>? vertexIn
 void requireAttribute(RenderPipelineDesc desc, ShaderVariable input) {
 	for attribute in desc.vertexAttributes {
 		if (attribute.location == input.location) {
-			if (vertexNumbers(attribute.format) != input.numbers) {
+			if (vertexFormatFacts(attribute.format).numbers != input.numbers) {
 				throw InvalidArgumentError(f"vertex attribute {input.location} has another kind of number than the vertex shader reads");
 			}
 			return;
@@ -136,15 +223,6 @@ ShaderNumberKind? numbersAt(Vector<ShaderVariable> variables, i32 location) {
 		}
 	}
 	return null;
-}
-
-/// What a shader reads from an attribute of `format`.
-ShaderNumberKind vertexNumbers(VertexFormat format) {
-	if (format == VertexFormat.Int || format == VertexFormat.Int2 || format == VertexFormat.Int3 || format == VertexFormat.Int4) {
-		return ShaderNumberKind.Int;
-	}
-	bool unsigned = format == VertexFormat.Uint || format == VertexFormat.Uint2 || format == VertexFormat.Uint3 || format == VertexFormat.Uint4;
-	return unsigned ? ShaderNumberKind.Uint : ShaderNumberKind.Float;
 }
 
 /// Checks what the shaders of a pipeline name against what the device allows one stage.

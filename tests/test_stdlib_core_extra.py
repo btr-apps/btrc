@@ -288,7 +288,14 @@ void main() {
 	bwm.writeBitsMSB(0x5, 3); bwm.writeBitsMSB(0x1AB, 9); bwm.writeBitsMSB(0x3F, 6);
 	BitReader brm = BitReader(bwm.finishMSB());
 	bool msbOk = brm.readBitsMSB(3) == 0x5 && brm.readBitsMSB(9) == 0x1AB && brm.readBitsMSB(6) == 0x3F;
-	Console.print(f"bitstream:{lsbOk && msbOk}");
+	// From byte 1: 00000000 01 101 1 01, 71 zeros and a one
+	MemoryRange<u8> bits = MemoryRange.allocate<u8>(12);
+	bits[0] = 0xFF; bits[2] = 0x6D; bits[11] = 0x01;
+	BitReader late = BitReader(bits, 1, "too short");
+	bool zerosOk = late.readZerosMSB() == 9 && late.readSignedBitsMSB(3) == -3 && late.readZerosMSB() == 0 && late.readZerosMSB() == 1
+		&& late.bytePosition == 3 && late.peekBitsLSB(0) == 0 && late.readZerosMSB() == 71 && late.isEOF;
+	try { late.readBitsMSB(1); zerosOk = false; } catch (FormatError e) { zerosOk = zerosOk && e.message() == "too short"; }
+	Console.print(f"bitstream:{lsbOk && msbOk && zerosOk}");
 
 	// Strict branchless Base64 + Hex rejection and round-trip
 	bool b64Reject = false;

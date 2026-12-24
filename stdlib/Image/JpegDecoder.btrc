@@ -208,10 +208,10 @@ class JpegDecoder {
 		if (self.frame != null) {
 			throw FormatError("JPEG: duplicate SOF frame header");
 		}
-		if (segLen < JpegSof0Header.byteSize()) {
+		if (segLen < Bytes.sizeOf<JpegFrameHeader>()) {
 			throw FormatError("JPEG: truncated SOF header");
 		}
-		JpegSof0Header sof = JpegSof0Header.decode(self.bytes, segStart);
+		JpegFrameHeader sof = self.bytes.read<JpegFrameHeader>(segStart);
 		i64 height = i64(sof.height);
 		i64 width = i64(sof.width);
 		self.precision = i64(sof.precision);
@@ -225,12 +225,12 @@ class JpegDecoder {
 		if (self.isLossless ? (numComps < 1 || numComps > 4) : (numComps != 1 && numComps != 3 && numComps != 4)) {
 			throw FormatError(f"JPEG: images with {numComps} components aren't supported");
 		}
-		if (segLen != JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()) {
+		if (segLen != Bytes.sizeOf<JpegFrameHeader>() + numComps * Bytes.sizeOf<JpegFrameComponent>()) {
 			throw FormatError("JPEG: SOF length does not match component count");
 		}
 		Vector<JpegComponent> components = Vector<JpegComponent>(numComps);
 		for (i64 c = 0; c < numComps; c += 1) {
-			JpegSofComponent spec = JpegSofComponent.decode(self.bytes, segStart + JpegSof0Header.byteSize() + c * JpegSofComponent.byteSize());
+			JpegFrameComponent spec = self.bytes.read<JpegFrameComponent>(segStart + Bytes.sizeOf<JpegFrameHeader>() + c * Bytes.sizeOf<JpegFrameComponent>());
 			i64 hSamp = i64(spec.samplingFactors >> 4);
 			i64 vSamp = i64(spec.samplingFactors & 0x0F);
 			i64 qId = i64(spec.quantTableId);
@@ -259,18 +259,17 @@ class JpegDecoder {
 		if (segLen < 6) {
 			throw FormatError("JPEG: truncated SOS header");
 		}
-		i64 payloadStart = segStart + 2;
-		i64 ns = i64(self.bytes[payloadStart]);
+		i64 ns = i64(self.bytes[segStart + 2]);
 		if (ns < 1 || ns > frame.components.length || segLen != 6 + 2 * ns) {
 			throw FormatError("JPEG: invalid SOS component count or length");
 		}
 		Vector<JpegScanPart> parts = Vector<JpegScanPart>(ns);
 		i64 blocksPerMcu = 0;
 		for (i64 i = 0; i < ns; i += 1) {
-			u8 cs = self.bytes[payloadStart + 1 + i * 2];
-			u8 tdTa = self.bytes[payloadStart + 2 + i * 2];
-			i32 td = i32((tdTa >> 4) & 0x0F);
-			i32 ta = i32(tdTa & 0x0F);
+			JpegScanComponent chosen = self.bytes.read<JpegScanComponent>(segStart + 3 + i * Bytes.sizeOf<JpegScanComponent>());
+			u8 cs = chosen.componentId;
+			i32 td = i32((chosen.tables >> 4) & 0x0F);
+			i32 ta = i32(chosen.tables & 0x0F);
 			if (td >= i32(JPEG_MAX_TABLE_SLOTS) || ta >= i32(JPEG_MAX_TABLE_SLOTS)) {
 				throw FormatError("JPEG: invalid SOS Huffman table selector");
 			}
@@ -288,9 +287,10 @@ class JpegDecoder {
 		}
 		JpegScanHeader header = JpegScanHeader();
 		header.parts = parts;
-		header.first = i64(self.bytes[payloadStart + 1 + 2 * ns]);
-		header.last = i64(self.bytes[payloadStart + 2 + 2 * ns]);
-		header.approximation = i64(self.bytes[payloadStart + 3 + 2 * ns]);
+		JpegScanRange range = self.bytes.read<JpegScanRange>(segStart + segLen - Bytes.sizeOf<JpegScanRange>());
+		header.first = i64(range.first);
+		header.last = i64(range.last);
+		header.approximation = i64(range.approximation);
 		header.restartInterval = self.restartInterval;
 		self.header = header;
 	}
@@ -312,14 +312,12 @@ class JpegDecoder {
 	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
 	private void parseApplicationData(u8 marker, i64 start, i64 length) {
 		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes, start, length)) {
-			i64 tiffLen = length - JPEG_EXIF_HEADER_LEN;
-			MemoryRange<u8> copy = MemoryRange.allocate<u8>(tiffLen);
-			copy.copyRange(0, self.bytes, start + JPEG_EXIF_HEADER_LEN, tiffLen);
-			self.exifPayload = copy;
-		} else if (marker == JPEG_APP2 && length >= JPEG_ICC_HEADER_LEN && self.startsWith(start, length, "ICC_PROFILE")) {
-			i64 seqNo = i64(self.bytes[start + JPEG_ICC_ID_LEN]);
-			i64 totalChunks = i64(self.bytes[start + JPEG_ICC_ID_LEN + 1]);
-			i64 chunkLen = length - JPEG_ICC_HEADER_LEN;
+			self.exifPayload = self.bytes.slice(start + JPEG_EXIF_HEADER_LEN, length - JPEG_EXIF_HEADER_LEN).clone();
+		} else if (marker == JPEG_APP2 && length + 2 >= Bytes.sizeOf<JpegIccHeader>() && self.startsWith(start, length, "ICC_PROFILE")) {
+			JpegIccHeader header = self.bytes.read<JpegIccHeader>(start - 2);
+			i64 seqNo = i64(header.piece);
+			i64 totalChunks = i64(header.pieces);
+			i64 chunkLen = length + 2 - Bytes.sizeOf<JpegIccHeader>();
 			if (self.iccExpectedTotal == 0) {
 				self.iccExpectedTotal = totalChunks;
 			}
@@ -333,9 +331,7 @@ class JpegDecoder {
 			if (self.iccDamage != null) {
 				return;
 			}
-			MemoryRange<u8> chunk = MemoryRange.allocate<u8>(chunkLen);
-			chunk.copyRange(0, self.bytes, start + JPEG_ICC_HEADER_LEN, chunkLen);
-			self.iccChunks[seqNo] = chunk;
+			self.iccChunks[seqNo] = self.bytes.slice(start + length - chunkLen, chunkLen).clone();
 			self.iccTotalBytes += chunkLen;
 		} else if (marker == JPEG_APP0 && self.startsWith(start, length, "JFIF")) {
 			self.isJfif = true;

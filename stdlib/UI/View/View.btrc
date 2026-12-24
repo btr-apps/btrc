@@ -2,6 +2,7 @@
 //! what read a state that has changed is read again.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.TextBuffer;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -52,6 +53,13 @@ public class View {
 				}
 			});
 		});
+	}
+
+	/// Shows the text that `read` gives with `show`, now and whenever a state that `read` has read changes. An f-string is
+	/// written into the memory of the text before the last one, so a text that changes on every frame needs no new memory.
+	View bindText(Function<string(TextBuffer)> read, Function<void(ControlHost, Handle<View>, string)> show) {
+		TextBuffer buffer = TextBuffer();
+		return self.bind<string>(() => buffer.write(read), show);
 	}
 
 	/// Makes the view `width` points wide. Without it, the view is as wide as its content.
@@ -127,8 +135,8 @@ public class View {
 	}
 
 	/// What a screen reader says for the view. A control with a label has one already.
-	public View describe(@lazy Function<string()> text) {
-		return self.bind<string>(text, (host, node, now) => {
+	public View describe(@lazy Function<string(TextBuffer)> text) {
+		return self.bindText(text, (host, node, now) => {
 			host.tree.setAriaLabel(node, now);
 		});
 	}

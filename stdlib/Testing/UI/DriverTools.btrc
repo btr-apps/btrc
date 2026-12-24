@@ -175,8 +175,7 @@ class DriverTools {
 		made.register(Command("events", description = "Does several of the inputs in their order", parameters = [
 			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments"),
 		]), (args) => {
-			Commands? all = @weak(made);
-			return all == null ? JSONValue.Null : DriverTools.events(all, inputs, args.list("events"));
+			return DriverTools.events(args.commands, inputs, args.list("events"));
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
 		made.register(Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]), (args) => tools.inspect(args));

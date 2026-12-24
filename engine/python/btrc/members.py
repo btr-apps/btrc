@@ -110,11 +110,13 @@ class Members(Inference):
             for g, cat in member.get("constraints", ()):
                 if g in declaring.arguments and cat not in self.types[declaring.arguments[g]].categories:
                     got = self.language.spell(declaring.arguments[g])
-                    err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}")
+                    err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}"
+                                     + self.types.lacks(declaring.arguments[g], cat))
                     err.called = True
                     raise err
             core.types.update(declaring.arguments)
         if field:
+            self.has_statics = self.has_statics or word.text in declaring.static_fields
             is_static = word.text in (declaring.shape.get("variants") or ()) or word.text in declaring.static_fields
             want_static = other is not None and other.takes == "TypeName"
             if is_static != want_static:
