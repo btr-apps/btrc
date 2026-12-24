@@ -7,6 +7,7 @@ objects, and code_generator.py leaves out what an object that owns nothing doesn
 
 from collections.abc import Iterable, Iterator, Sequence
 
+from . import layout
 from .flow_analysis import every, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
@@ -76,9 +77,11 @@ def owner(types: Types, core: Core, index: int, itself: bool = True) -> tuple[st
 
 
 def holder(types: Types, core: Core) -> tuple[str, Core] | None:
-    """The object that an assignment writes to, if finding the value could end it."""
-    if core.feature.setter_for is not None:
-        return owner(types, core, 0) if may_end(core.values[1:]) else None
+    """The object that an assignment writes to, if finding the value could end it, or the one that has the struct that a
+    method changes, which its own code could end."""
+    changed = layout._mut_recv_idx(core)
+    if changed is not None and (layout.is_mutating(core) or core.feature.setter_for is not None):
+        return owner(types, core, changed) if may_end(core if layout.is_mutating(core) else core.values[1:]) else None
     return next((owner(types, core, place, False) for place, value in core.feature.assigns
                  if value is not None and may_end(core.values[value])), None)
 

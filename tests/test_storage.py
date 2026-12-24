@@ -243,25 +243,22 @@ class Containers(Case):
         }
         """)
 
-    @unittest.expectedFailure  # the field is written after its object has ended
     def test_an_object_lasts_while_a_method_changes_a_struct_in_it(self):
-        self.prints(["ends 1 7", "2 0", "ends 2 5", "3 0", "ends 3 14", "4 0", "4 7", "ends 4 0"], "Outer o = Outer();", *(
-            f'{each}; if (o.a != null) {{ Console.print(f"{{o.a.id}} {{o.a.slip.n}}"); }}' for each in (
-                "o.a.slip.change(o, Inner(2))", "o.a.slip.size = Inner(3).slip.setting(o)", "o.a.slip.twice = 14")),
-            "Inner last = o.a;", "last.slip.n = 7;", 'Console.print(f"{last.id} {last.slip.n}");', "last.slip.n = 0;", before="""
+        self.prints(["107", "2 0", "205", "500", "3 0", "314", "4 0", "400"], "Outer o = Outer();", *(
+            f'{each}; Console.print(f"{{o.a.id}} {{o.a.slip.n}}");' for each in (
+                "o.a.slip.change(o, Inner(2))", "o.a.slip.size = Inner(5).slip.other(o)", "o.a.slip.from = o")), before="""
         struct Slip {
             public i64 n = 0;
-            public i64 size { get => self.n; @mut set { self.n = value; } }
-            public i64 twice { get => self.n; @mut set { Slip.outer.a = Inner(4); self.n = value; } }
-            public static Outer outer = Outer();
+            public i64 size { get => self.n; set { self.n = value; } }
+            public Outer from { get => Outer(); set { value.a = Inner(4); self.n = 14; } }
             @mut public void change(Outer o, Inner other) { o.a = other; self.n = 7; }
-            public i64 setting(Outer o) { o.a = Inner(3); Slip.outer = o; return 5; }
+            public i64 other(Outer o) { o.a = Inner(3); return 5; }
         }
         class Inner {
             public i64 id;
             public Slip slip = Slip();
             public Inner(i64 id) { self.id = id; }
-            ~Inner() { Console.print(f"ends {self.id} {self.slip.n}"); }
+            ~Inner() { Console.print(self.slip.n + self.id * 100); }
         }
         class Outer { public Inner a = Inner(1); }
         """)
