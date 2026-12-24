@@ -7,6 +7,9 @@ import Library.Scripting.VM;
 import Library.Scripting.Value;
 
 /// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
+///
+/// Functions of a script share the variables around them. Each turn of a loop has variables of its own, also the one that a
+/// `for` declares, so a function that is made in a loop keeps those of its turn.
 public class ScriptEngine {
 	private ScriptVM vm;
 

@@ -18,7 +18,6 @@ class ScriptLanguage(_SharedStoreTestCase):
         shown = "".join('\tConsole.print(attempt(ScriptEngine(), "' + source.replace('"', '\\"') + '"));\n' for source in sources)
         return self._run(DEPS, HEADER + "\nvoid main() {\n" + shown + "}\n")
 
-    @unittest.expectedFailure  # They share one variable, so each function gives the last value.
     def test_each_turn_of_a_loop_has_its_own_variables(self):
         call = " let r = []; for (let f in fs) { push(r, f()); } str(r)"
         self.assertEqual(self.results([
@@ -35,7 +34,6 @@ class ScriptLanguage(_SharedStoreTestCase):
             "fn made() { let fs = []; for (let i = 0; i < 3; i += 1) { push(fs, () => i); } return fs; } let fs = made();" + call,
         ]), ["[0, 1, 2]", "[a, b, c]", "[0, 10, 20]", "[1, 3, 5]", "[1, 2]", "[e1, e2]", "[1, 2]", "[1, 2]", "[0, 1, 10, 11]", "[0, 1, 2]"])
 
-    @unittest.expectedFailure  # The second turn changes what a function of the first one sees.
     def test_functions_of_one_turn_share_its_variables(self):
         self.assertEqual(self.results([
             # What a function changes, the loop and the other functions of the same turn see.
@@ -49,7 +47,6 @@ class ScriptLanguage(_SharedStoreTestCase):
             "let f = null; let r = []; for (let i = 0; i < 3; i += 1) { if (f != null) { push(r, f()); } f = () => i; } str(r)",
         ]), ["[1, 3, 5]", "[2, 4]", "[2, 2]", "0", "3", "[0, 1]"])
 
-    @unittest.expectedFailure  # "expression or statement nesting too deep (max 64)"
     def test_a_chain_of_branches_is_not_nested(self):
         branches = "if (n == 0) { return 'b0'; }" + "".join(f" else if (n == {i}) {{ return 'b{i}'; }}" for i in range(1, 99))
         choices = "".join(f"n == {i} ? 'c{i}' : " for i in range(100))

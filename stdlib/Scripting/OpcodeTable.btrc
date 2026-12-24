@@ -1,7 +1,7 @@
 //! OpcodeTable: the instructions of the scripting VM.
 
 /// Bytecode VM opcodes for `Library.Scripting`.
-public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, LoadFalse = 4, Pop = 5, Dup = 6, GetLocal = 10, SetLocal = 11, GetUpvalue = 12, SetUpvalue = 13, GetGlobal = 14, SetGlobal = 15, DefineGlobal = 16, Add = 20, Sub = 21, Mul = 22, Div = 23, Mod = 24, Neg = 25, Not = 26, Eq = 30, Neq = 31, Lt = 32, Le = 33, Gt = 34, Ge = 35, Jump = 40, JumpIfFalse = 41, JumpIfFalsePeek = 42, JumpIfTruePeek = 43, MakeList = 50, MakeMap = 51, GetIndex = 52, SetIndex = 53, Len = 54, MakeClosure = 60, Call = 61, Return = 62, PushTry = 70, PopTry = 71, Throw = 72 }
+public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, LoadFalse = 4, Pop = 5, Dup = 6, GetLocal = 10, SetLocal = 11, GetUpvalue = 12, SetUpvalue = 13, GetGlobal = 14, SetGlobal = 15, DefineGlobal = 16, NewLocal = 17, Add = 20, Sub = 21, Mul = 22, Div = 23, Mod = 24, Neg = 25, Not = 26, Eq = 30, Neq = 31, Lt = 32, Le = 33, Gt = 34, Ge = 35, Jump = 40, JumpIfFalse = 41, JumpIfFalsePeek = 42, JumpIfTruePeek = 43, MakeList = 50, MakeMap = 51, GetIndex = 52, SetIndex = 53, Len = 54, MakeClosure = 60, Call = 61, Return = 62, PushTry = 70, PopTry = 71, Throw = 72 }
 
 /// Returns the disassembly mnemonic for `op`.
 @noThrow string opcodeName(ScriptOpcode op) {
@@ -34,6 +34,8 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 			return "SET_GLOBAL";
 		case ScriptOpcode.DefineGlobal:
 			return "DEFINE_GLOBAL";
+		case ScriptOpcode.NewLocal:
+			return "NEW_LOCAL";
 		case ScriptOpcode.Add:
 			return "ADD";
 		case ScriptOpcode.Sub:
@@ -123,6 +125,8 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 		case ScriptOpcode.SetGlobal:
 			return 1;
 		case ScriptOpcode.DefineGlobal:
+			return 1;
+		case ScriptOpcode.NewLocal:
 			return 1;
 		case ScriptOpcode.Add:
 			return 0;

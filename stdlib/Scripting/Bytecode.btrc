@@ -11,6 +11,9 @@ const i64 MAX_FUNCTION_LOCALS = 1024;
 const i64 MAX_FUNCTION_CAPTURES = 256;
 const i64 MAX_COMPILER_NESTING = 64;
 
+/// How many branches one chain of `if` and `else if`, or of `?` and `:`, may have.
+const i64 MAX_CHAIN_BRANCHES = 100;
+
 /// One typed VM bytecode instruction with up to two operands and source line metadata (32B `plain` POD).
 public struct ScriptInstruction {
 	public i64 a;
@@ -82,6 +85,13 @@ public class ScriptChunk {
 	public void patchA(i64 index, i64 value) {
 		ScriptInstruction inst = self.code[index];
 		inst.a = value;
+		self.code[index] = inst;
+	}
+
+	/// Replaces the operation of the instruction at `index`, and keeps its operands.
+	void patchOp(i64 index, ScriptOpcode op) {
+		ScriptInstruction inst = self.code[index];
+		inst.op = op;
 		self.code[index] = inst;
 	}
 
@@ -252,6 +262,10 @@ public class CompiledScript {
 						if (inst.a < 0 || inst.a >= fn.localCount) {
 							throw ScriptRuntimeError("invalid bytecode: SetLocal slot out of range", inst.line);
 						}
+					case ScriptOpcode.NewLocal:
+						if (inst.a < 0 || inst.a >= fn.localCount) {
+							throw ScriptRuntimeError("invalid bytecode: NewLocal slot out of range", inst.line);
+						}
 					case ScriptOpcode.GetUpvalue:
 						if (inst.a < 0 || inst.a >= fn.captures.length) {
 							throw ScriptRuntimeError("invalid bytecode: GetUpvalue slot out of range", inst.line);
@@ -398,6 +412,12 @@ class FuncCompileState {
 	i64 scopeDepth = 0;
 	i64 nextSlot = 0;
 	i64 tryDepth = 0;
+
+	/// The variables that a function inside this one uses.
+	Set<i64> captured = Set<i64>();
+
+	/// The instruction that gives each variable its first value.
+	Map<i64, i64> firstValues = {};
 	Vector<LoopScope> loops;
 
 	FuncCompileState(CompiledFunction fn, FuncCompileState? enclosing) {
@@ -564,6 +584,37 @@ class ScriptCompileState {
 		return slot;
 	}
 
+	/// Emits what gives the variable `slot` its first value, which is on the stack. Every time this runs it makes a new variable
+	/// if a function inside this one uses it, so functions that are made in a loop have the variables of their turn.
+	void emitFirstValue(i64 slot, i64 line) {
+		FuncCompileState current = self.current;
+		current.firstValues[slot] = self.emit(self.isCaptured(slot) ? ScriptOpcode.NewLocal : ScriptOpcode.SetLocal, slot, 0, line);
+		self.emit(ScriptOpcode.Pop, 0, 0, line);
+	}
+
+	/// Whether a function inside the active one uses its variable `slot`.
+	bool isCaptured(i64 slot) {
+		return self.current.captured.has(slot);
+	}
+
+	private void capture(FuncCompileState fnState, i64 slot) {
+		if (fnState.captured.has(slot)) {
+			return;
+		}
+		fnState.captured.add(slot);
+		i64? first = fnState.firstValues[slot];
+		if (first != null) {
+			fnState.fn.chunk.patchOp(first, ScriptOpcode.NewLocal);
+		}
+	}
+
+	/// Checks the number of branches in a chain.
+	void countBranch(i64 count, ScriptToken tok) {
+		if (count > MAX_CHAIN_BRANCHES) {
+			throw ScriptCompileError(f"more than {MAX_CHAIN_BRANCHES} branches in one chain", tok.line, tok.column);
+		}
+	}
+
 	/// Allocates an unnamed compiler temporary slot in the active function.
 	i64 allocTempSlot() {
 		i64 slot = self.current.nextSlot;
@@ -615,6 +666,7 @@ class ScriptCompileState {
 		}
 		i64 localSlot = self.resolveLocal(enc, name);
 		if (localSlot >= 0) {
+			self.capture(enc, localSlot);
 			return self.addUpvalue(fnState, localSlot, true);
 		}
 		i64 upIdx = self.resolveUpvalue(enc, name);

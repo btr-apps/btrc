@@ -239,7 +239,7 @@ public class ScriptVM {
 			self.stack.pop();
 		}
 		CallFrame frame = self.frames[self.frames.length - 1];
-		frame.locals[handler.catchSlot].value = self.text(msg);
+		frame.locals[handler.catchSlot] = ScriptCell(self.text(msg));
 		frame.ip = handler.catchIp;
 	}
 
@@ -632,6 +632,8 @@ public class ScriptVM {
 				self.push(frame.locals[inst.a].value);
 			case ScriptOpcode.SetLocal:
 				frame.locals[inst.a].value = self.peek(0);
+			case ScriptOpcode.NewLocal:
+				frame.locals[inst.a] = ScriptCell(self.peek(0));
 			case ScriptOpcode.GetUpvalue:
 				self.push(frame.closure.upvalues[inst.a].value);
 			case ScriptOpcode.SetUpvalue:
