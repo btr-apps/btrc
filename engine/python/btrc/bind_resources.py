@@ -1,7 +1,5 @@
 """The tables of a binding that speak of C types: whose objects a class holds, and which of their values are errors."""
 
-from __future__ import annotations
-
 import re
 
 from . import bind_rules as br

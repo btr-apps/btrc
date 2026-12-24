@@ -2,7 +2,7 @@
 //! commands.
 
 import Library.Commands.{Commands, MCPServer};
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.System.Env;
 import Library.Testing.Goals;
@@ -102,7 +102,7 @@ public class UiDriver {
 	/// `undo` and `redo`, and those of the driver.
 	public string? answer(string message) {
 		if (message.length > self.maxLineBytes) {
-			return MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
+			return JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
 		}
 		return self.server.answer(message);
 	}
@@ -141,7 +141,7 @@ public class UiDriver {
 				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);
 			} catch (FormatError err) {
 				try {
-					cli.sendLine(MCPServer.refusal(JSONValue.Null, RpcError.InvalidRequest, err.message()));
+					cli.sendLine(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, err.message()));
 				} catch (IError ignored) {}
 				self.closeClient();
 				return true;

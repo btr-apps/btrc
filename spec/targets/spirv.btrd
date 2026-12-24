@@ -729,6 +729,12 @@ type Texture2DArray;
 @emit("%t_{name}", ptrFn = "%puc_{name}", sampled = "%tsi_{name}",
 	layouts = "(once t_{name} 6 (ins 25 %t_{name} {T} 2 0 0 0 1 0))\n(once puc_{name} 6 (ins 32 %puc_{name} 0 %t_{name}))\n(once tsi_{name} 6 (ins 27 %tsi_{name} %t_{name}))")
 type Texture3D;
+@emit("%t_f32", ptrFn = "%pfn_f32", image = "4") type rgba8unorm;
+@emit("%t_f32", ptrFn = "%pfn_f32", image = "2") type rgba16float;
+@emit("%t_f32", ptrFn = "%pfn_f32", image = "1") type rgba32float;
+@emit("%t_{name}", ptrFn = "%puc_{name}",
+	layouts = "(once t_{name} 6 (ins 25 %t_{name} {F} 1 0 0 0 2 {F.image}))\n(once puc_{name} 6 (ins 32 %puc_{name} 0 %t_{name}))")
+type WriteTexture2D;
 @emit("%t_sampler", ptrFn = "%puc_sampler") type Sampler;
 @emit("%puc_sampler", declarations = "(once t_sampler 6 (ins 26 %t_sampler))\n(once puc_sampler 6 (ins 32 %puc_sampler 0 %t_sampler))")
 helper samplerPointer;
@@ -746,12 +752,17 @@ irreducible gpuTexture2DArrayParam;
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuTexture3DParam;
 @emit("",
+	gpuBind = "(var_glb 8 59 {WriteTexture2D<F>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:16+{n}) (ins 71 %g_{enclosing}_qb{n} 25))",
+	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
+irreducible gpuWriteTexture2DParam;
+@emit("",
 	gpuBind = "(var_glb 8 59 {helper.samplerPointer} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 sum:32+{n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
 irreducible gpuSamplerParam;
 @emit("(res 95 {Vec4<T>} (ld {Texture2D<T>} {texture}) {at} 2 {level})") irreducible load2D;
 @emit("(res 95 {Vec4<T>} (ld {Texture2DArray<T>} {texture}) (res 80 {Vec3<u32>} {at} {layer}) 2 {level})") irreducible load2DArray;
 @emit("(res 95 {Vec4<T>} (ld {Texture3D<T>} {texture}) {at} 2 {level})") irreducible load3D;
+@emit("(eff 99 (ld {WriteTexture2D<F>} {texture}) {at} {color})") irreducible store2D;
 @emit("(res 87 {Vec4<f32>} (res 86 {Texture2D<f32>.sampled} (ld {Texture2D<f32>} {texture}) (ld %t_sampler {sampler})) {at})") irreducible sample2D;
 @emit("(res 88 {Vec4<f32>} (res 86 {Texture2D<f32>.sampled} (ld {Texture2D<f32>} {texture}) (ld %t_sampler {sampler})) {at} 2 {level})") irreducible sampleLevel2D;
 @emit("(res 87 {Vec4<f32>} (res 86 {Texture2DArray<f32>.sampled} (ld {Texture2DArray<f32>} {texture}) (ld %t_sampler {sampler})) (res 80 {Vec3<f32>} {at} (res 112 %t_f32 {layer})))") irreducible sample2DArray;
@@ -760,5 +771,6 @@ irreducible gpuSamplerParam;
 @emit("(res 88 {Vec4<f32>} (res 86 {Texture3D<f32>.sampled} (ld {Texture3D<f32>} {texture}) (ld %t_sampler {sampler})) {at} 2 {level})") irreducible sampleLevel3D;
 @emit("{helper.imageQuery}(res 103 {Vec2<u32>} (ld {Texture2D<T>} {texture}) {level})") irreducible size2D;
 @emit("{helper.imageQuery}(res 79 {Vec2<u32>} (res 103 {Vec3<u32>} (ld {Texture2DArray<T>} {texture}) {level}) $dup 0 1)") irreducible size2DArray;
+@emit("{helper.imageQuery}(res 104 {Vec2<u32>} (ld {WriteTexture2D<F>} {texture}))") irreducible sizeWrite2D;
 @emit("{helper.imageQuery}(res 103 {Vec3<u32>} (ld {Texture3D<T>} {texture}) {level})") irreducible size3D;
 @emit("{helper.imageQuery}(res 81 %t_u32 (res 103 {Vec3<u32>} (ld {Texture2DArray<T>} {texture}) (kon 43 %t_u32 0)) 2)") irreducible layers2DArray;
