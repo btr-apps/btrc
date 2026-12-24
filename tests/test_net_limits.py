@@ -24,7 +24,7 @@ from test_stdlib_tls import _find_openssl3, _run_ossl
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
 
-CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsRecord, Transport};
+CLIENT = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, Transport};
 import Library.System.{Clock, Error, Process};
 
 /// Writes 16 MiB, more than any socket buffer holds, and says how it ended and whether it kept to one limit; then writes once more.
@@ -159,7 +159,7 @@ class TestWriteDeadline(LimitsTestCase):
 
 # One step for each program run, with a peer that doesn't do its part.
 DEFAULTS = """import Library.Crypto.Keys;
-import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsRecord, TlsServer, Transport};
+import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer, Transport};
 import Library.System.{Clock, Error, File};
 
 /// Turned on, it leaves no room in the connection's buffer before the next write.
@@ -537,7 +537,7 @@ class TestChannelStream(LimitsTestCase):
 
 # Work that a task does away from the thread that started it. Every call blocks, so a program with a window makes it from a task.
 SPAWN = """import Library.Crypto.{Channel, Keys};
-import Library.Net.{ChannelStream, Dns, HttpClient, IpAddr, Socket, Tcp, Tls, TlsRecord, Udp};
+import Library.Net.{ChannelStream, Dns, HttpClient, IpAddr, Socket, Tcp, Tls, TlsConfig, Udp};
 
 void main() {
 	u16 port = u16(Runtime.arg(1).parseI64() || 0);

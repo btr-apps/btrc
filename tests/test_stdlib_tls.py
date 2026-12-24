@@ -218,7 +218,7 @@ class TestStdlibTls13(unittest.TestCase):
 import Library.Core.Bytes.{Bytes, CodecOps, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
-import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, Transport, TrustStore};
+import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport, TrustStore};
 import Library.System.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
@@ -284,16 +284,19 @@ void main() {
 		peer1.close();
 	}
 
-	// 2. Pre-ServerHello ChangeCipherSpec rejected with UnexpectedMessage!
+	// 2. A ChangeCipherSpec before the ServerHello is dropped (RFC 8446 section 5): the client goes on to the ServerHello and refuses that.
 	bool preCcsOk = false;
 	MemoryTransport peer2 = MemoryTransport.create();
 	try {
 		peer2.writeAll(wrapRecord(20, 0x0303, Hex.decode("01")));
+		MemoryRange<u8> downgraded = MemoryRange.allocate<u8>(32);
+		downgraded.copyRange(24, Hex.decode("444F574E47524401"), 0, 8);
+		peer2.writeAll(makeShRecord(downgraded, MemoryRange.allocate<u8>(0), Hex.decode("002b00020304")));
 		try {
 			TlsStream s = TlsStream.clientOverTransport(peer2.makePeer(), TlsConfig("localhost"));
 			s.close();
 		} catch (TlsError e) {
-			preCcsOk = e.alert == TlsAlertDescription.UnexpectedMessage;
+			preCcsOk = e.alert == TlsAlertDescription.IllegalParameter;
 		}
 	} finally {
 		peer2.close();
@@ -324,7 +327,7 @@ void main() {
 		badExts.writeU16BE(43);
 		badExts.writeU16BE(2);
 		badExts.writeU16BE(0x0304);
-		badExts.writeU16BE(16);
+		badExts.writeU16BE(0x1234);
 		badExts.writeU16BE(0);
 		peer4.writeAll(makeShRecord(okRand, MemoryRange.allocate<u8>(0), badExts.toMemoryRange()));
 		try {
@@ -389,10 +392,10 @@ void main() {
 				pt16k[i] = u8((i * 17 + 3) & 0xFF);
 			}
 			MemoryRange<u8> wire = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
-			i64 wLen = txC.sealRecordInto(TlsContentType.ApplicationData, pt16k, wire, 239);
-			MemoryRange<u8> decOut = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-			var (inType, decLen) = rxC.openRecordInto(wire.slice(0, TLS_RECORD_HEADER_BYTES), wire.slice(TLS_RECORD_HEADER_BYTES, wLen - TLS_RECORD_HEADER_BYTES), decOut);
-			paddedRecOk = wLen == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decLen == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
+			wire.copyRange(TLS_RECORD_HEADER_BYTES, pt16k, 0, pt16k.length);
+			i64 wLen = txC.seal(TlsContentType.ApplicationData, wire, pt16k.length, 239);
+			var (inType, decOut) = rxC.open(wire.slice(0, wLen));
+			paddedRecOk = wLen == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decOut.length == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
 		} finally {
 			rxC.close();
 		}
@@ -537,7 +540,7 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Core.Bytes.{Bytes, CodecOps, Hex};
-import Library.Net.{Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, Transport};
+import Library.Net.{Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, Transport};
 import Library.System.File;
 
 /// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
@@ -697,9 +700,6 @@ void main() {
 	retry("cookie", f"002b00020304{cookie}");
 	retry("other group", "002b00020304003300020017");
 
-	TlsServerConfig forced = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
-	forced.forceHelloRetryRequest = true;
-	serve("server has the share", forced);
 	TlsServerConfig other = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
 	other.supportedGroups = [TlsNamedGroup.Secp384r1];
 	serve("server lacks the share", other);
@@ -713,7 +713,6 @@ void main() {
             "nothing to change: rejected=true",
             "cookie: cookie=0009c00c1ec00c1ec00c1e sameShare=true group=001d",
             "other group: cookie=none sameShare=false group=0017",
-            "server has the share: keyShare=none cookie=true",
             "server lacks the share: keyShare=0018 cookie=true",
         ])
 
@@ -723,8 +722,8 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{ConstantTime, X509};
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, TrustStore};
+import Library.Crypto.{ConstantTime, X509, X509Identity};
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, TrustStore};
 import Library.System.{Error, File};
 
 u16 parsePortArg(string s) {
@@ -763,7 +762,6 @@ void main() {
 		} else if (sc == "s3_chacha_hrr") {
 			cfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
 			cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
-			cfg.forceHelloRetryRequest = true;
 		} else if (sc == "alpn_fail") {
 			cfg.alpnProtocols = ["only-h2"];
 		} else if (sc == "timeout") {
@@ -789,7 +787,7 @@ void main() {
 			if (sc == "alpn_fail") {
 				bool gotNoAlpn = false;
 				try {
-					TlsStream s = srv.accept();
+					TlsStream s = srv.acceptAndHandshake();
 					s.close();
 				} catch (TlsError e) {
 					gotNoAlpn = e.alert == TlsAlertDescription.NoApplicationProtocol;
@@ -797,7 +795,7 @@ void main() {
 				Console.print(gotNoAlpn ? "SRV_OK" : "SRV_FAIL");
 				return;
 			}
-			TlsStream s = srv.accept();
+			TlsStream s = srv.acceptAndHandshake();
 			try {
 				if (sc == "s1_mtls") {
 					MemoryRange<u8> m1 = s.readExact(14);
@@ -849,7 +847,7 @@ void main() {
 	if (sc == "s1_mtls") {
 		MemoryRange<u8> big = makeBigPayload();
 		TlsConfig cCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
-		cCfg.setClientAuthPem(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
+		cCfg.identity = X509Identity.fromPem(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
 		cCfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
 		cCfg.supportedGroups = [TlsNamedGroup.X25519];
 		cCfg.alpnProtocols = ["h2", "http/1.1"];
@@ -883,7 +881,7 @@ void main() {
 	} else if (sc == "s3_chacha_hrr") {
 		TlsConfig cCfg = TlsConfig.withPinnedRootPem("127.0.0.1", rootPem);
 		cCfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-		cCfg.supportedGroups = [TlsNamedGroup.Secp256r1];
+		cCfg.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1];
 		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 		try {
 			cli.writeText("chacha-rsa-ok");
@@ -945,7 +943,7 @@ void main() {
         for code in [
             "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsKeySchedule ks = TlsKeySchedule(TlsCipherSuite.Aes128GcmSha256); Console.print(ks.cipherSuite == TlsCipherSuite.Aes128GcmSha256); }\n",
             "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsRecordCipher c = TlsRecordCipher(TlsCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n",
-            "import Library.Net.{IpAddr, Socket, Tls, TlsRecord};\nvoid main() { TlsStream s = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TlsConfig(\"localhost\")); Console.print(s.isClosed); }\n",
+            "import Library.Net.{IpAddr, Socket, Tls, TlsConfig};\nvoid main() { TlsStream s = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TlsConfig(\"localhost\")); Console.print(s.isClosed); }\n",
         ]:
             diags = self._build_diagnostics(["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], code)
             self.assertTrue(any("E0141" in d for d in diags), diags)

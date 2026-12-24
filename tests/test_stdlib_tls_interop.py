@@ -74,8 +74,8 @@ class TestStdlibTls13Interop(unittest.TestCase):
         btrc_cli_exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
-import Library.Crypto.X509;
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tls, TlsRecord, TlsWireTable};
+import Library.Crypto.{X509, X509Identity};
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tls, TlsConfig, TlsWireTable};
 import Library.System.File;
 
 u16 parsePort(string s) {
@@ -93,7 +93,7 @@ void main() {
 	if (mode == "https_redirect") {
 		X509Certificate rc = X509Certificate.parsePem(rootPem);
 		HttpClientConfig hCfg = HttpClientConfig.withPinnedRootsDer([rc.rawDer]);
-		hCfg.setClientAuthPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+		hCfg.identity = X509Identity.fromPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
 		HttpClient client = HttpClient(hCfg);
 		HttpHeaders hdrs = HttpHeaders();
 		hdrs.set("Authorization", "Bearer top-secret");
@@ -292,7 +292,7 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Crypto.X509;
-import Library.Net.{IpAddr, Socket, Tls, TlsServer, TlsWireTable, TrustStore};
+import Library.Net.{IpAddr, Socket, Tls, TlsConfig, TlsServer, TlsWireTable, TrustStore};
 import Library.System.File;
 
 void main() {
@@ -304,7 +304,7 @@ void main() {
 	TlsServer srv = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 	try {
 		File.atomicWriteText(Runtime.arg(4), f"{srv.localAddr().port}");
-		TlsStream s = srv.accept();
+		TlsStream s = srv.acceptAndHandshake();
 		try {
 			MemoryRange<u8> got = s.readExact(19);
 			s.writeText("btrc-p384-mtls:" + string.fromBytes(got));

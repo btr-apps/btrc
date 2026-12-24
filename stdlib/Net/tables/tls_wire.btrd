@@ -106,34 +106,58 @@ row RsaPssPssSha384;
 @row("tls_sig_scheme", code = 0x080B, iana = "rsa_pss_pss_sha512", cert_verify_ok = "true")
 row RsaPssPssSha512;
 
+/// `messages` says where RFC 8446 section 4.2 lets an extension appear, as the sum of ClientHello 1, ServerHello 2, HelloRetryRequest 4,
+/// EncryptedExtensions 8, Certificate 16, CertificateRequest 32 and NewSessionTicket 64.
 @schema(
-	fields = "code, label",
-	required = "code, label",
-	types = "code:num, label:text"
+	fields = "code, label, messages",
+	required = "code, label, messages",
+	types = "code:num, label:text, messages:num"
 )
 schema tls_extension;
 
-@row("tls_extension", code = 0, label = "server_name")
+@row("tls_extension", code = 0, label = "server_name", messages = 9)
 row ServerName;
-@row("tls_extension", code = 5, label = "status_request")
+@row("tls_extension", code = 1, label = "max_fragment_length", messages = 9)
+row MaxFragmentLength;
+@row("tls_extension", code = 5, label = "status_request", messages = 49)
 row StatusRequest;
-@row("tls_extension", code = 10, label = "supported_groups")
+@row("tls_extension", code = 10, label = "supported_groups", messages = 9)
 row SupportedGroups;
-@row("tls_extension", code = 13, label = "signature_algorithms")
+@row("tls_extension", code = 13, label = "signature_algorithms", messages = 33)
 row SignatureAlgorithms;
-@row("tls_extension", code = 16, label = "application_layer_protocol_negotiation")
+@row("tls_extension", code = 14, label = "use_srtp", messages = 9)
+row UseSrtp;
+@row("tls_extension", code = 15, label = "heartbeat", messages = 9)
+row Heartbeat;
+@row("tls_extension", code = 16, label = "application_layer_protocol_negotiation", messages = 9)
 row Alpn;
-@row("tls_extension", code = 41, label = "pre_shared_key")
+@row("tls_extension", code = 18, label = "signed_certificate_timestamp", messages = 49)
+row SignedCertificateTimestamp;
+@row("tls_extension", code = 19, label = "client_certificate_type", messages = 9)
+row ClientCertificateType;
+@row("tls_extension", code = 20, label = "server_certificate_type", messages = 9)
+row ServerCertificateType;
+@row("tls_extension", code = 21, label = "padding", messages = 1)
+row Padding;
+@row("tls_extension", code = 41, label = "pre_shared_key", messages = 3)
 row PreSharedKey;
-@row("tls_extension", code = 43, label = "supported_versions")
+@row("tls_extension", code = 42, label = "early_data", messages = 73)
+row EarlyData;
+@row("tls_extension", code = 43, label = "supported_versions", messages = 7)
 row SupportedVersions;
-@row("tls_extension", code = 44, label = "cookie")
+@row("tls_extension", code = 44, label = "cookie", messages = 5)
 row Cookie;
-@row("tls_extension", code = 45, label = "psk_key_exchange_modes")
+@row("tls_extension", code = 45, label = "psk_key_exchange_modes", messages = 1)
 row PskKeyExchangeModes;
-@row("tls_extension", code = 50, label = "signature_algorithms_cert")
+@row("tls_extension", code = 47, label = "certificate_authorities", messages = 33)
+row CertificateAuthorities;
+@row("tls_extension", code = 48, label = "oid_filters", messages = 32)
+row OidFilters;
+@row("tls_extension", code = 49, label = "post_handshake_auth", messages = 1)
+row PostHandshakeAuth;
+@row("tls_extension", code = 50, label = "signature_algorithms_cert", messages = 33)
 row SignatureAlgorithmsCert;
-@row("tls_extension", code = 51, label = "key_share")
+@row("tls_extension", code = 51, label = "key_share", messages = 7)
 row KeyShare;
 
 @schema(

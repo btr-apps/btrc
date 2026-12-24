@@ -101,6 +101,8 @@ modules = [
 	"Udp.btrc",
 	"Dns.btrc",
 	"TrustStore.btrc",
+	"TlsConfig.btrc",
+	"TlsHandshake.btrc",
 	"TlsRecord.btrc",
 	"Tls.btrc",
 	"TlsServer.btrc",

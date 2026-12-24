@@ -3,7 +3,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
 import Library.Crypto.X509;
-import Library.Crypto.X509Key;
+import Library.Crypto.X509Identity;
 import Library.Net.Http;
 import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
@@ -73,10 +73,8 @@ public class HttpClientConfig {
 	public Vector<string> alpnProtocols;
 	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
 	public bool requestOcspStapling = false;
-	/// Optional client certificate chain DERs (`[0]` = leaf) for mutual TLS.
-	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
-	/// Optional client private key for mutual TLS.
-	public X509PrivateKey? clientPrivateKey = null;
+	/// The certificate and key shown to a server that asks for one (mutual TLS).
+	public X509Identity? identity = null;
 	/// How long connecting may take, in milliseconds (`< 0` for as long as the system tries).
 	public i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
 	/// How long the whole TLS handshake may take once connected, in milliseconds (`< 0` for no limit).
@@ -112,20 +110,6 @@ public class HttpClientConfig {
 		HttpClientConfig cfg = HttpClientConfig();
 		cfg.pinnedRootsDer = rootsDer;
 		return cfg;
-	}
-
-	/// Configures mutual TLS client credentials from PEM strings.
-	public void setClientAuthPem(string certChainPem, string privateKeyPem) {
-		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(certChainPem);
-		if (parsed.isEmpty) {
-			throw FormatError("no CERTIFICATE blocks found in client auth PEM");
-		}
-		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>(parsed.length);
-		for c in parsed {
-			ders.push(c.rawDer);
-		}
-		self.clientCertChainDer = ders;
-		self.clientPrivateKey = X509PrivateKey.parsePem(privateKeyPem);
 	}
 
 	/// Builds `HttpLimits` reflecting this configuration's header, body, and trailer caps.

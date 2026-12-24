@@ -38,8 +38,7 @@ public class WebHttpTransportSession {
 			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "custom TLS verification timestamps are not supported by browser Fetch API");
 		}
 		if (!stripClientAuth) {
-			Vector<MemoryRange<u8>>? cliCerts = config.clientCertChainDer;
-			if ((cliCerts != null && !cliCerts.isEmpty) || config.clientPrivateKey != null) {
+			if (config.identity != null) {
 				throw SystemError(SystemErrorKind.Unsupported, 0, "HttpTransportWeb", urlStr, "programmatic mutual TLS client certificates are not supported by browser Fetch API");
 			}
 		}

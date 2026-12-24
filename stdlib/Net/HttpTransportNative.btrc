@@ -4,7 +4,7 @@ import Library.Net.Http;
 import Library.Net.HttpFraming;
 import Library.Net.Tcp;
 import Library.Net.Tls;
-import Library.Net.TlsRecord;
+import Library.Net.TlsConfig;
 import Library.Net.TrustStore;
 import Library.Net.Url;
 
@@ -26,8 +26,7 @@ public class NativeHttpTransportSession {
 			tlsCfg.alpnProtocols = config.alpnProtocols;
 			tlsCfg.requestOcspStapling = config.requestOcspStapling;
 			if (!stripClientAuth) {
-				tlsCfg.clientCertChainDer = config.clientCertChainDer;
-				tlsCfg.clientPrivateKey = config.clientPrivateKey;
+				tlsCfg.identity = config.identity;
 			}
 			tlsCfg.connectTimeoutMs = config.connectTimeoutMs;
 			tlsCfg.handshakeTimeoutMs = config.handshakeTimeoutMs;

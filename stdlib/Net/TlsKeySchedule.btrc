@@ -417,7 +417,6 @@ public class TlsRecordCipher {
 	private MemoryRange<u8> keyBytes;
 	private MemoryRange<u8> ivBytes;
 	private MemoryRange<u8> nonceScratch;
-	private MemoryRange<u8> innerScratch;
 	private AESGCMKey? aesKey;
 	private AESGCMScratch? aesScratch;
 	private ChaCha20Poly1305Scratch? chachaScratch;
@@ -441,7 +440,6 @@ public class TlsRecordCipher {
 		self.keyBytes = key;
 		self.ivBytes = iv;
 		self.nonceScratch = MemoryRange.allocate<u8>(TLS_NONCE_BYTES);
-		self.innerScratch = MemoryRange.allocate<u8>(TLS_MAX_INNER_PLAINTEXT_BYTES);
 		self.aesKey = useChaCha ? null : AESGCMKey(key);
 		self.aesScratch = useChaCha ? null : AESGCMScratch();
 		self.chachaScratch = useChaCha ? ChaCha20Poly1305Scratch() : null;
@@ -459,7 +457,6 @@ public class TlsRecordCipher {
 			ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
 			ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
 			ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.innerScratch, self.wipeFence);
 			self.aesScratch?.wipe();
 			self.chachaScratch?.wipe();
 			self.aesKey = null;
@@ -498,7 +495,6 @@ public class TlsRecordCipher {
 		ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.innerScratch, self.wipeFence);
 		self.aesScratch?.wipe();
 		self.chachaScratch?.wipe();
 		self.trafficSecret = nextSec;
@@ -508,133 +504,92 @@ public class TlsRecordCipher {
 		self.seq = 0;
 	}
 
-	/// Encrypts `(contentType, payload)` plus optional RFC 8446 §5.4 trailing `zeroPadBytes` into `outWire` with zero heap allocations.
-	public i64 sealRecordInto(TlsContentType contentType, MemoryRange<u8> payload, MemoryRange<u8> outWire, i64 zeroPadBytes = 0) {
+	/// Encrypts a record in place and returns its length. `buffer` has `length` bytes of content behind the room for the header, and behind
+	/// them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
+	public i64 seal(TlsContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
-		if (payload.length > TLS_MAX_PLAINTEXT_BYTES) {
+		if (length < 0 || length > TLS_MAX_PLAINTEXT_BYTES) {
 			throw TlsError("TLS record plaintext exceeds 16384-byte limit", TlsAlertDescription.RecordOverflow);
 		}
-		if (zeroPadBytes < 0 || payload.length + 1 + zeroPadBytes > TLS_MAX_INNER_PLAINTEXT_BYTES) {
+		if (zeroPadBytes < 0 || length + 1 + zeroPadBytes > TLS_MAX_INNER_PLAINTEXT_BYTES) {
 			throw TlsError("TLS padded inner plaintext exceeds 16624-byte limit", TlsAlertDescription.RecordOverflow);
 		}
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TlsError("TLS record sequence number overflow", TlsAlertDescription.InternalError);
 		}
-		i64 innerLen = payload.length + 1 + zeroPadBytes;
+		i64 innerLen = length + 1 + zeroPadBytes;
 		i64 ctLen = innerLen + TLS_AEAD_TAG_BYTES;
-		if (outWire.length < TLS_RECORD_HEADER_BYTES + ctLen) {
+		if (buffer.length < TLS_RECORD_HEADER_BYTES + ctLen) {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
-		self.innerScratch.copyRange(0, payload, 0, payload.length);
-		self.innerScratch[payload.length] = u8(contentType);
+		buffer[0] = u8(TlsContentType.ApplicationData);
+		CodecOps.writeU16BE(buffer, 1, TLS_LEGACY_VERSION);
+		CodecOps.writeU16BE(buffer, 3, u16(ctLen));
+		buffer[TLS_RECORD_HEADER_BYTES + length] = u8(contentType);
 		if (zeroPadBytes > 0) {
-			self.innerScratch.fillRange(0, payload.length + 1, zeroPadBytes);
+			buffer.fillRange(0, TLS_RECORD_HEADER_BYTES + length + 1, zeroPadBytes);
 		}
-		outWire[0] = u8(TlsContentType.ApplicationData);
-		CodecOps.writeU16BE(outWire, 1, TLS_LEGACY_VERSION);
-		CodecOps.writeU16BE(outWire, 3, u16(ctLen));
-		MemoryRange<u8> aad = outWire.slice(0, TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> ctOut = outWire.slice(TLS_RECORD_HEADER_BYTES, ctLen);
-		MemoryRange<u8> innerView = self.innerScratch.slice(0, innerLen);
+		MemoryRange<u8> aad = buffer.slice(0, TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
 		self.prepareNonce(self.seq);
-		try {
-			if (self.isChaCha) {
-				ChaCha20Poly1305Scratch? csc = self.chachaScratch;
-				if (csc == null) {
-					throw StateError("ChaCha20 scratch unavailable");
-				}
-				ChaCha20Poly1305.sealIntoWithScratch(self.keyBytes, self.nonceScratch, innerView, aad, ctOut, csc);
-			} else {
-				AESGCMKey? ak = self.aesKey;
-				AESGCMScratch? asc = self.aesScratch;
-				if (ak == null || asc == null) {
-					throw StateError("AES-GCM key unavailable");
-				}
-				AESGCM.sealIntoWithScratch(ak, self.nonceScratch, innerView, aad, ctOut, asc);
-			}
-			self.seq += 1;
-			return TLS_RECORD_HEADER_BYTES + ctLen;
-		} finally {
-			ConstantTime.wipe(innerView);
+		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
+		AESGCMKey? ak = self.aesKey;
+		AESGCMScratch? asc = self.aesScratch;
+		if (csc != null) {
+			ChaCha20Poly1305.sealIntoWithScratch(self.keyBytes, self.nonceScratch, sealed.slice(0, innerLen), aad, sealed, csc);
+		} else if (ak != null && asc != null) {
+			AESGCM.sealIntoWithScratch(ak, self.nonceScratch, sealed.slice(0, innerLen), aad, sealed, asc);
+		} else {
+			throw StateError("TLS record key unavailable");
 		}
+		self.seq += 1;
+		return TLS_RECORD_HEADER_BYTES + ctLen;
 	}
 
-	/// Decrypts a TLS 1.3 `TLSCiphertext` into `outPlain` with zero heap allocations, returning `(innerContentType, plainLen)`.
-	public (u8, i64) openRecordInto(MemoryRange<u8> header5, MemoryRange<u8> ciphertext, MemoryRange<u8> outPlain) {
+	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
+	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here.
+	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
-		if (header5.length != TLS_RECORD_HEADER_BYTES) {
-			throw TlsError("invalid TLS record header length", TlsAlertDescription.DecodeError);
-		}
-		if (ciphertext.length > TLS_MAX_CIPHERTEXT_BYTES) {
-			throw TlsError("TLS ciphertext record exceeds 16640 bytes", TlsAlertDescription.RecordOverflow);
-		}
-		if (ciphertext.length < TLS_AEAD_TAG_BYTES + 1) {
+		i64 innerLen = record.length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
+		if (innerLen < 1) {
 			throw TlsError("TLS ciphertext record shorter than minimum authenticated frame", TlsAlertDescription.BadRecordMac);
+		}
+		if (innerLen > TLS_MAX_INNER_PLAINTEXT_BYTES) {
+			throw TlsError("TLS ciphertext record exceeds 16640 bytes", TlsAlertDescription.RecordOverflow);
 		}
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TlsError("TLS receive sequence number overflow", TlsAlertDescription.InternalError);
 		}
-		i64 innerLen = ciphertext.length - TLS_AEAD_TAG_BYTES;
-		if (innerLen > self.innerScratch.length) {
-			throw TlsError("TLS inner plaintext exceeds scratch buffer", TlsAlertDescription.RecordOverflow);
-		}
-		MemoryRange<u8> innerView = self.innerScratch.slice(0, innerLen);
+		MemoryRange<u8> aad = record.slice(0, TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> sealed = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> inner = sealed.slice(0, innerLen);
 		self.prepareNonce(self.seq);
-		try {
-			if (self.isChaCha) {
-				ChaCha20Poly1305Scratch? csc = self.chachaScratch;
-				if (csc == null) {
-					throw StateError("ChaCha20 scratch unavailable");
-				}
-				ChaCha20Poly1305.openIntoWithScratch(self.keyBytes, self.nonceScratch, ciphertext, header5, innerView, csc);
-			} else {
-				AESGCMKey? ak = self.aesKey;
-				AESGCMScratch? asc = self.aesScratch;
-				if (ak == null || asc == null) {
-					throw StateError("AES-GCM key unavailable");
-				}
-				AESGCM.openIntoWithScratch(ak, self.nonceScratch, ciphertext, header5, innerView, asc);
-			}
-			self.seq += 1;
-			i64 end = innerLen - 1;
-			while (end >= 0 && innerView[end] == 0) {
-				end -= 1;
-			}
-			if (end < 0) {
-				throw TlsError("TLSInnerPlaintext missing non-zero content type byte", TlsAlertDescription.UnexpectedMessage);
-			}
-			u8 innerType = innerView[end];
-			if (end > TLS_MAX_PLAINTEXT_BYTES) {
-				throw TlsError("decrypted TLS plaintext exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
-			}
-			if (outPlain.length < end) {
-				throw InvalidArgumentError("TLS plaintext output buffer too small");
-			}
-			if (end > 0) {
-				outPlain.copyRange(0, innerView, 0, end);
-			}
-			return (innerType, end);
-		} catch (AuthenticationError e) {
-			throw TlsError(f"TLS record AEAD authentication failed: {e.message()}", TlsAlertDescription.BadRecordMac);
-		} finally {
-			ConstantTime.wipe(innerView);
+		ChaCha20Poly1305Scratch? csc = self.chachaScratch;
+		AESGCMKey? ak = self.aesKey;
+		AESGCMScratch? asc = self.aesScratch;
+		if (csc != null) {
+			ChaCha20Poly1305.openIntoWithScratch(self.keyBytes, self.nonceScratch, sealed, aad, inner, csc);
+		} else if (ak != null && asc != null) {
+			AESGCM.openIntoWithScratch(ak, self.nonceScratch, sealed, aad, inner, asc);
+		} else {
+			throw StateError("TLS record key unavailable");
 		}
-	}
-
-	/// Convenience wrapper decrypting a TLS 1.3 record into a freshly allocated buffer.
-	public (u8, MemoryRange<u8>) openRecord(MemoryRange<u8> header5, MemoryRange<u8> ciphertext) {
-		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-		var (innerType, plainLen) = self.openRecordInto(header5, ciphertext, tmp);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plainLen);
-		if (plainLen > 0) {
-			out.copyRange(0, tmp, 0, plainLen);
+		self.seq += 1;
+		i64 end = innerLen - 1;
+		while (end >= 0 && inner[end] == 0) {
+			end -= 1;
 		}
-		ConstantTime.wipe(tmp.slice(0, plainLen));
-		return (innerType, out);
+		if (end < 0) {
+			throw TlsError("TLSInnerPlaintext missing non-zero content type byte", TlsAlertDescription.UnexpectedMessage);
+		}
+		if (end > TLS_MAX_PLAINTEXT_BYTES) {
+			throw TlsError("decrypted TLS plaintext exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
+		}
+		return (inner[end], inner.slice(0, end));
 	}
 
 	/// Wipes traffic secret, AEAD key, IV, and scratch buffers deterministically.

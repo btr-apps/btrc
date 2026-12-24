@@ -1,7 +1,7 @@
 //! Render template generating `Library.Net.TlsWireTable` from `tables/tls_wire.btrd`.
 
 @render("file",
-	body = "//! Generated RFC 8446 TLS 1.3 wire enums and protocol metadata. Do not edit.\n\n{@enums}\n\n{@cipher_fns}\n\n{@group_fns}\n\n{@sig_fns}\n\n{@alert_fns}\n")
+	body = "//! Generated RFC 8446 TLS 1.3 wire enums and protocol metadata. Do not edit.\n\n{@enums}\n\n{@cipher_fns}\n\n{@group_fns}\n\n{@sig_fns}\n\n{@fn_ext_msgs}\n\n{@alert_fns}\n")
 render file;
 
 @render("enums",
@@ -187,6 +187,14 @@ render fn_sig_cv;
 @render("sig_cv_cases", each = "tls_sig_scheme", unique = "code", sort = "code", sep = "\n",
 	body = "\t\tcase TlsSignatureScheme.{name}:\n\t\t\treturn {cert_verify_ok};")
 render sig_cv_cases;
+
+@render("fn_ext_msgs",
+	body = "/// The messages that extension `code` may appear in, as a sum of `TlsExtensionMessage` values; all of them for one that isn't known.\n@inline @realtime u8 tlsExtensionMessages(u16 code) {{\n\tswitch (code) {{\n{@ext_msgs_cases}\n\t\tdefault:\n\t\t\treturn 0xFF;\n\t}}\n}}")
+render fn_ext_msgs;
+
+@render("ext_msgs_cases", each = "tls_extension", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn {messages:num};")
+render ext_msgs_cases;
 
 @render("alert_fns",
 	body = "{@fn_al_from}\n\n{@fn_al_name}")
