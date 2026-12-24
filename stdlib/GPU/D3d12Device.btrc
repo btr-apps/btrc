@@ -66,8 +66,9 @@ D3d12OpenDevice openD3d12Device() {
 	D3d12ArchitectureData memory = D3d12ArchitectureData();
 	D3D12Device_checkFeatureSupport(dev, D3D12_FEATURE_ARCHITECTURE, memory, u32(D3d12ArchitectureData.byteSize()));
 	bool unified = memory.unified() != 0;
+	bool isWarp = adapter.vendorId() == WARP_VENDOR_ID && adapter.deviceId() == WARP_DEVICE_ID;
 	i64 total = unified ? adapter.sharedMemory() : adapter.ownMemory();
 	i64 largest = Math.min(Math.max(total / 4, D3D12_MIN_MAX_RESOURCE_BYTES), D3D12_MAX_MAX_RESOURCE_BYTES);
 	f64 ticksPerSecond = f64(D3D12CmdQueue_getTimestampFrequency(queue));
-	return D3d12OpenDevice(dev, queue, factory, UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), unified, (adapter.flags() & DXGI_ADAPTER_FLAG_SOFTWARE) != 0, largest, 1000000000.0 / ticksPerSecond);
+	return D3d12OpenDevice(dev, queue, factory, UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), unified, isWarp || (adapter.flags() & DXGI_ADAPTER_FLAG_SOFTWARE) != 0, largest, 1000000000.0 / ticksPerSecond);
 }
