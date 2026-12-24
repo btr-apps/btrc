@@ -71,7 +71,7 @@ class GgufFiles(_FormatTestCase):
         ])
         path = self.write("hand.gguf", content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 import Library.System.File;
 
 void main() {
@@ -87,7 +87,7 @@ void main() {
     def test_the_encoder_writes_the_bytes_that_the_format_asks_for(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.Bytes;
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 
 void main() {
 	Tensor m = Tensor.zeros([2, 3]);
@@ -117,7 +117,7 @@ void main() {
         ])
         path = self.write("types.gguf", content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 import Library.System.File;
 
 void main() {
@@ -151,7 +151,7 @@ void main() {
             file.seek(len(head) + half)
             file.write(struct.pack("<3f", 1, 2, 3) + bytes(20))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 import Library.System.MappedFile;
 
 void main() {
@@ -180,7 +180,7 @@ void main() {
         rows = [struct.pack("<e", scale) + bytes(16 * (i % 16) + (15 - i % 16) for i in range(16)) for scale in (0.5, 2)]
         path = self.write("quantized.gguf", gguf([], [("w", [32, 2], GGML_Q4_0, b"".join(rows))]))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 import Library.System.MappedFile;
 
 void main() {
@@ -210,7 +210,7 @@ void main() {
         for name, content in files.items():
             (directory / f"{name}.gguf").write_bytes(content)
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Gguf, Tensor};
 import Library.System.File;
 
 void main() {
@@ -240,7 +240,6 @@ void main() {
             f"GGUF: tensor name '{'n' * 64}' is longer than 63 bytes",
         ])
 
-    @unittest.expectedFailure  # Each number takes an object of its own: 1.15 GB and 5 s for an array of 60 MB.
     def test_arrays_of_numbers_stay_as_they_are_in_the_file(self):
         def array(name, kind, count, content):
             return text(name) + struct.pack("<IIQ", ARRAY, kind, count) + content
@@ -252,10 +251,9 @@ void main() {
                 array("f64", 12, 1, struct.pack("<d", 0.1)), array("none", 4, 0, b""), array("words", STRING, 2, text("a") + text("bc")),
                 array("nested", ARRAY, 2, struct.pack("<IQI", 4, 1, 9) + struct.pack("<IQ", STRING, 1) + text("in"))]
         path = self.write("arrays.gguf", gguf(keys, []))
-        # The number that a scalar of the same type has is made in the same place.
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
 import Library.ML.Gguf;
-import Library.System.MappedFile;
+import Library.System.File;
 
 string show(GgufValue value) {
 	switch (value) {
@@ -283,9 +281,7 @@ string show(GgufValue value) {
 }
 
 void main() {
-	MappedFile map = MappedFile.openReadOnly("PATH");
-	GgufFile file = GgufCodec.decodeMapped(map);
-	map.close();
+	GgufFile file = GgufCodec.decode(File.readBytes("PATH"));
 	for name in ["large", "u8", "i8", "u16", "i16", "u32", "i32", "f32", "bool", "u64", "i64", "f64", "none", "words", "nested"] {
 		GgufValue? value = file.metadataValue(name);
 		if (value != null) { Console.print(show(value).trimEnd()); }
@@ -297,7 +293,6 @@ void main() {
             "1 numbers: -2", "2 numbers: 1.5 -2", "2 numbers: true false", "1 numbers: 18446744073709551615", "1 numbers: -5", "1 numbers: 0.1",
             "0 numbers:", "2 items: a bc", "2 items: 1 numbers: 9  1 items: in"])
 
-    @unittest.expectedFailure  # The first file takes 768 MB, and the third one more than 2 GB.
     def test_a_header_of_very_many_values_is_refused(self):
         many = 4194305
         self.write("items.gguf", header([text("a") + struct.pack("<IIQ", ARRAY, STRING, many) + bytes(8 * many)], 0, b""))
@@ -327,7 +322,7 @@ class SafetensorsFiles(_FormatTestCase):
             "plain": {"dtype": "F32", "shape": [1], "data_offsets": [16, 20]},
         }, b"\x01\x00" + struct.pack("<3H", 0x3F80, 0xC040, 0x4049) + struct.pack("<qf", 9, 7.0)))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.{ModelFormats, Tensor};
+import Library.ML.{Safetensors, Tensor};
 import Library.System.{File, MappedFile};
 
 void show(SafetensorsFile file) {
@@ -358,7 +353,7 @@ void main() {
         hole = self.write("hole.safetensors", safetensors({"a": entry}, bytes(8)))
         tail = self.write("tail.safetensors", safetensors({"a": entry | {"data_offsets": [0, 4]}}, bytes(8)))
         lines = self._run(["Library.Core", "Library.ML", "Library.System"], """
-import Library.ML.ModelFormats;
+import Library.ML.Safetensors;
 import Library.System.File;
 
 void main() {

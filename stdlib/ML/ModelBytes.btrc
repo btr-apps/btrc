@@ -4,11 +4,20 @@ import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.ML.{DTypeTables, Quantization, Tensor};
 import Library.System.MappedFile;
 
-/// How much of a mapped file's header is read at once (`1` MiB).
-const i64 HEADER_PIECE_BYTES = 1048576;
-
 /// How many values are converted at once from a mapped file.
 const i64 VALUES_PER_PIECE = 65536;
+
+/// The product of `shape`'s extents, or `null` if it doesn't fit an `i64`.
+i64? elementCountOf(Vector<i64> shape) {
+	i64 count = 1;
+	for extent in shape {
+		if (extent > 0 && count > I64_MAX / extent) {
+			return null;
+		}
+		count *= extent;
+	}
+	return count;
+}
 
 /// The bytes of one model file. Of a mapped file, only the parts that are asked for are copied into memory.
 class ModelBytes {
@@ -89,57 +98,5 @@ class ModelBytes {
 		MemoryRange<f32> values = MemoryRange.allocate<f32>(count);
 		self.loadScalars(dtype, offset, values);
 		return Tensor(shape, strides, values, count);
-	}
-}
-
-/// Reads a header whose length isn't known before its end, from a mapped file one piece at a time.
-class HeaderReader {
-	ModelBytes source;
-	BinaryReader piece;
-	i64 pieceStart = 0;
-	i64 limit;
-
-	/// A header of at most `maxBytes` bytes.
-	HeaderReader(ModelBytes source, i64 maxBytes) {
-		i64 limit = Math.min(source.byteLength, maxBytes);
-		self.source = source;
-		self.limit = limit;
-		self.piece = BinaryReader(source.read(0, source.file == null ? limit : Math.min(limit, HEADER_PIECE_BYTES)));
-	}
-
-	/// How far into the file the next read starts.
-	i64 position { get => self.pieceStart + self.piece.position; }
-
-	/// How many bytes the rest of the header can have.
-	i64 remaining { get => self.limit - self.position; }
-
-	/// The reader, holding at least the next `count` bytes.
-	BinaryReader next(i64 count) {
-		self.require(u64(count), 1);
-		if (count > self.piece.remaining) {
-			i64 start = self.position;
-			i64 length = Math.min(Math.max(count, HEADER_PIECE_BYTES), self.remaining);
-			self.piece = BinaryReader(self.source.read(start, length));
-			self.pieceStart = start;
-		}
-		return self.piece;
-	}
-
-	/// Refuses a list of `count` items, each of at least `itemBytes` bytes, that the rest of the header can't hold.
-	void require(u64 count, i64 itemBytes) {
-		if (count <= u64(self.remaining / itemBytes)) {
-			return;
-		}
-		if (self.limit < self.source.byteLength) {
-			throw FormatError(f"GGUF: the header has more than {self.limit} bytes, the maxHeaderBytes it was read with");
-		}
-		throw FormatError("GGUF: the file ends inside its header");
-	}
-
-	/// A length and that many bytes of text.
-	string text() {
-		u64 count = self.next(8).readU64LE();
-		self.require(count, 1);
-		return self.next(i64(count)).readString(i64(count));
 	}
 }

@@ -1,0 +1,546 @@
+//! Gguf: reads and writes GGUF model files (v2 and v3).
+//!
+//! A model that doesn't fit in memory is read from a `MappedFile`: `decodeMapped` reads only the header, and each
+//! tensor is copied out when it is asked for. Shapes are row-major: a matrix of 2 rows and 3 columns is
+//! `[2, 3]`, though the file stores the row length first.
+
+import Library.Core.Bytes.{Bits, Bytes, CodecOps};
+import Library.ML.{DTypeTables, ModelBytes, ModelHeaders, Tensor};
+import Library.System.MappedFile;
+
+/// How large a GGUF header may be unless the caller says otherwise (`256` MiB). It holds the vocabulary.
+public const i64 GGUF_MAX_HEADER_BYTES = 268435456;
+
+/// The most keys, array items and tensors that a header may have together. Each of them takes an object of its own, unlike the
+/// numbers of an array. The largest vocabularies need about a million.
+const i64 GGUF_MAX_VALUES = 4194304;
+
+/// The least bytes that a text takes, which is its length, and an array, which has a type and a length. A key has an empty
+/// name, a type and one byte, and a tensor an empty name, no dimensions, a type and an offset.
+const i64 GGUF_LEAST_TEXT_BYTES = 8;
+const i64 GGUF_LEAST_ARRAY_BYTES = 12;
+const i64 GGUF_LEAST_KEY_BYTES = 13;
+const i64 GGUF_LEAST_TENSOR_BYTES = 24;
+
+/// How much of a mapped file's header is read at once (`1` MiB).
+const i64 HEADER_PIECE_BYTES = 1048576;
+
+/// The most dimensions ggml reads.
+const i64 GGUF_MAX_DIMENSIONS = 4;
+
+/// The longest tensor name ggml reads, in bytes.
+const i64 GGUF_MAX_NAME_BYTES = 63;
+
+/// Package-private little-endian `"GGUF"` file magic (`0x46554747`).
+const u32 GGUF_MAGIC = 0x46554747;
+
+/// Default GGUF v2/v3 data alignment (`32` bytes).
+const i64 GGUF_DEFAULT_ALIGNMENT = 32;
+
+/// Maximum accepted GGUF alignment (`65536` bytes).
+const i64 GGUF_MAX_ALIGNMENT = 65536;
+
+/// A value of a GGUF header. An array of numbers is `Numbers`, and one of texts or of arrays is `Array`.
+public enum GgufValue { UInt8(u8 v), Int8(i8 v), UInt16(u16 v), Int16(i16 v), UInt32(u32 v), Int32(i32 v), Float32(f32 v), Bool(bool v), String(string v), Array(Vector<GgufValue> items), Numbers(GgufNumbers items), UInt64(u64 v), Int64(i64 v), Float64(f64 v) }
+
+/// The numbers of an array in a GGUF header, as the file has them.
+public class GgufNumbers {
+	/// The type of all of them.
+	public GgufValueType type;
+	/// All of them, with the low byte first.
+	public MemoryRange<u8> bytes;
+	/// How many numbers there are.
+	public i64 length;
+	i64 width;
+
+	GgufNumbers(GgufValueType type, MemoryRange<u8> bytes) {
+		self.type = type;
+		self.bytes = bytes;
+		i64 width = Math.max(ggufValueTypeBytes(type), 1);
+		self.width = width;
+		self.length = bytes.length / width;
+	}
+
+	/// One number, as a value of the array's type.
+	public GgufValue operator [](i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+		return GgufNumbers.read(self.type, self.bytes, index * self.width);
+	}
+
+	/// The number of `type` from byte `at` on.
+	static GgufValue read(GgufValueType type, MemoryRange<u8> bytes, i64 at) {
+		switch (type) {
+			case GgufValueType.UInt8:
+				return GgufValue.UInt8(bytes[at]);
+			case GgufValueType.Int8:
+				return GgufValue.Int8(i8(bytes[at]));
+			case GgufValueType.UInt16:
+				return GgufValue.UInt16(CodecOps.readU16LE(bytes, at));
+			case GgufValueType.Int16:
+				return GgufValue.Int16(CodecOps.readI16LE(bytes, at));
+			case GgufValueType.UInt32:
+				return GgufValue.UInt32(CodecOps.readU32LE(bytes, at));
+			case GgufValueType.Int32:
+				return GgufValue.Int32(CodecOps.readI32LE(bytes, at));
+			case GgufValueType.UInt64:
+				return GgufValue.UInt64(CodecOps.readU64LE(bytes, at));
+			case GgufValueType.Int64:
+				return GgufValue.Int64(CodecOps.readI64LE(bytes, at));
+			case GgufValueType.Float32:
+				return GgufValue.Float32(CodecOps.readF32LE(bytes, at));
+			case GgufValueType.Float64:
+				return GgufValue.Float64(CodecOps.readF64LE(bytes, at));
+			case GgufValueType.Bool:
+				return GgufValue.Bool(bytes[at] != 0);
+			default:
+				throw InvalidArgumentError("this type isn't a number");
+		}
+	}
+}
+
+/// Tensor directory entry inside a GGUF model archive.
+public class GgufTensorInfo {
+	string entryName;
+	Vector<i64> shapeDims;
+	DType? entryDtype;
+	u32 ggufTypeCode;
+	u64 relOffset;
+	i64 byteLen;
+
+	public GgufTensorInfo(string name, Vector<i64> shape, u32 ggufType, u64 offset, i64 byteSize) {
+		self.entryName = name;
+		self.shapeDims = shape.clone();
+		self.entryDtype = dtypeFromGgufType(ggufType);
+		self.ggufTypeCode = ggufType;
+		self.relOffset = offset;
+		self.byteLen = byteSize;
+	}
+
+	/// Tensor key name.
+	@inline @realtime public string name { get => self.entryName; }
+
+	/// Defensive copy of the row-major dimensions, the row length last: the reverse of the order in the file.
+	public Vector<i64> shape { get => self.shapeDims.clone(); }
+
+	/// Tensor element data type, or `null` for one that btrc has no `DType` for: `tensorBytes` still reads it.
+	@inline @realtime public DType? dtype { get => self.entryDtype; }
+
+	/// Raw GGUF `ggml_type` wire code.
+	@inline @realtime public u32 ggufType { get => self.ggufTypeCode; }
+
+	/// Relative byte offset inside the GGUF tensor data section.
+	@inline @realtime public u64 offset { get => self.relOffset; }
+
+	/// Tensor payload byte length. Of a type without a `DType`, all bytes up to the next tensor, padding included.
+	@inline @realtime @range(min = 0) public i64 byteSize { get {
+		i64 v = self.byteLen;
+		return v >= 0 ? v : 0;
+	} }
+}
+
+/// Parsed and bounds-verified GGUF v2/v3 archive.
+public class GgufFile {
+	u32 formatVersion;
+	u64 headerTensorCount;
+	u64 headerKvCount;
+	Map<string, GgufValue> metaMap;
+	Vector<GgufTensorInfo> tensorList;
+	Map<string, i64> tensorIndex;
+	i64 dataStartOffset;
+	i64 alignBytes;
+	ModelBytes source;
+
+	GgufFile(u32 version, u64 tensorCount, u64 metadataKvCount, Map<string, GgufValue> metadata, Vector<GgufTensorInfo> tensors, i64 dataOffset, i64 alignment, ModelBytes source) {
+		Map<string, i64> index = Map<string, i64>();
+		for (i64 i = 0; i < tensors.length; i += 1) {
+			index[tensors[i].entryName] = i;
+		}
+		self.formatVersion = version;
+		self.headerTensorCount = tensorCount;
+		self.headerKvCount = metadataKvCount;
+		self.metaMap = metadata;
+		self.tensorList = tensors;
+		self.tensorIndex = index;
+		self.dataStartOffset = dataOffset;
+		self.alignBytes = alignment;
+		self.source = source;
+	}
+
+	/// GGUF container version (`2` or `3`).
+	@inline @realtime public u32 version { get => self.formatVersion; }
+
+	/// Number of tensors in this GGUF archive.
+	@inline @realtime @range(min = 0) public i64 length { get => self.tensorList.length; }
+
+	/// Number of tensors declared in the GGUF header.
+	@inline @realtime public u64 tensorCount { get => self.headerTensorCount; }
+
+	/// Number of KV metadata records declared in the GGUF header.
+	@inline @realtime public u64 metadataKvCount { get => self.headerKvCount; }
+
+	/// Byte offset where the aligned tensor payload section begins.
+	@inline @realtime public i64 dataOffset { get => self.dataStartOffset; }
+
+	/// Tensor data alignment in bytes.
+	@inline @realtime @range(min = 1) public i64 alignment { get {
+		i64 v = self.alignBytes;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Defensive copy of tensor directory entries.
+	public Vector<GgufTensorInfo> tensors { get => self.tensorList.clone(); }
+
+	/// Defensive copy of the GGUF KV metadata map.
+	public Map<string, GgufValue> metadata { get {
+		Map<string, GgufValue> copy = Map<string, GgufValue>();
+		for k in self.metaMap.keys() {
+			GgufValue? v = self.metaMap[k];
+			if (v != null) {
+				copy[k] = v;
+			}
+		}
+		return copy;
+	} }
+
+	/// Looks up a GGUF metadata value by `key`, or `null` if absent.
+	public GgufValue? metadataValue(string key) {
+		return self.metaMap[key];
+	}
+
+	/// Looks up a tensor descriptor by `name`, or `null` if absent.
+	@noThrow public GgufTensorInfo? findTensor(string name) {
+		for t in self.tensorList {
+			if (t.entryName == name) {
+				return t;
+			}
+		}
+		return null;
+	}
+
+	private GgufTensorInfo info(string name) {
+		i64? at = self.tensorIndex[name];
+		if (at == null) {
+			throw InvalidArgumentError(f"GGUF: tensor '{name}' not found");
+		}
+		return self.tensorList[at];
+	}
+
+	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
+	public MemoryRange<u8> tensorBytes(string name) {
+		GgufTensorInfo info = self.info(name);
+		return self.source.read(self.dataStartOffset + i64(info.relOffset), info.byteLen);
+	}
+
+	/// Loads the tensor named `name` as `f32`, widening `F16` and `BF16` exactly and dequantizing `Q8_0` and `Q4_0`.
+	public Tensor tensorF32(string name) {
+		GgufTensorInfo info = self.info(name);
+		DType? dtype = info.entryDtype;
+		string typeName = dtype == null ? f"{info.ggufTypeCode}" : dtypeName(dtype);
+		return self.source.load(f"GGUF: tensor '{name}'", typeName, dtype, info.shapeDims, self.dataStartOffset + i64(info.relOffset));
+	}
+}
+
+/// Reads the header of a GGUF file, whose length isn't known before its end, from a mapped file one piece at a time.
+class HeaderReader {
+	ModelBytes source;
+	BinaryReader piece;
+	i64 pieceStart = 0;
+	i64 limit;
+	/// How many keys, array items and tensors it has so far.
+	i64 values = 0;
+
+	/// A header of at most `maxBytes` bytes.
+	HeaderReader(ModelBytes source, i64 maxBytes) {
+		i64 limit = Math.min(source.byteLength, maxBytes);
+		self.source = source;
+		self.limit = limit;
+		self.piece = BinaryReader(source.read(0, source.file == null ? limit : Math.min(limit, HEADER_PIECE_BYTES)));
+	}
+
+	/// How far into the file the next read starts.
+	i64 position { get => self.pieceStart + self.piece.position; }
+
+	/// How many bytes the rest of the header can have.
+	i64 remaining { get => self.limit - self.position; }
+
+	/// The reader, holding at least the next `count` bytes.
+	BinaryReader next(i64 count) {
+		self.require(u64(count), 1);
+		if (count > self.piece.remaining) {
+			i64 start = self.position;
+			i64 length = Math.min(Math.max(count, HEADER_PIECE_BYTES), self.remaining);
+			self.piece = BinaryReader(self.source.read(start, length));
+			self.pieceStart = start;
+		}
+		return self.piece;
+	}
+
+	/// Refuses a list of `count` items, each of at least `itemBytes` bytes, that the rest of the header can't hold.
+	void require(u64 count, i64 itemBytes) {
+		if (count <= u64(self.remaining / itemBytes)) {
+			return;
+		}
+		if (self.limit < self.source.byteLength) {
+			throw FormatError(f"GGUF: the header has more than {self.limit} bytes, the maxHeaderBytes it was read with");
+		}
+		throw FormatError("GGUF: the file ends inside its header");
+	}
+
+	/// The same for keys, array items and tensors, of which the header may have at most `GGUF_MAX_VALUES`.
+	void requireValues(u64 count, i64 itemBytes) {
+		if (count > u64(GGUF_MAX_VALUES - self.values)) {
+			throw FormatError(f"GGUF: the header has more than {GGUF_MAX_VALUES} keys, array items and tensors");
+		}
+		self.values += i64(count);
+		self.require(count, itemBytes);
+	}
+
+	/// A length and that many bytes of text.
+	string text() {
+		u64 count = self.next(8).readU64LE();
+		self.require(count, 1);
+		return self.next(i64(count)).readString(i64(count));
+	}
+}
+
+/// Pure-btrc GGUF v2/v3 codec with overflow-safe bounds, duplicate-name, alignment, and non-overlap validation.
+public class GgufCodec {
+	private static GgufValueType readType(HeaderReader header) {
+		GgufValueType? type = ggufValueTypeFromCode(header.next(4).readU32LE());
+		if (type == null) {
+			throw FormatError("GGUF: unknown metadata value type");
+		}
+		return type;
+	}
+
+	/// Reads a value that has `depth` arrays around it.
+	private static GgufValue readValue(HeaderReader header, GgufValueType type, i64 depth) {
+		i64 width = ggufValueTypeBytes(type);
+		if (width > 0) {
+			return GgufNumbers.read(type, header.next(width).readBytes(width), 0);
+		}
+		if (type == GgufValueType.String) {
+			return GgufValue.String(header.text());
+		}
+		if (depth > 8) {
+			throw FormatError("GGUF: nested array depth exceeded");
+		}
+		GgufValueType itemType = GgufCodec.readType(header);
+		u64 count = header.next(8).readU64LE();
+		i64 itemWidth = ggufValueTypeBytes(itemType);
+		if (itemWidth > 0) {
+			header.require(count, itemWidth);
+			i64 length = i64(count) * itemWidth;
+			return GgufValue.Numbers(GgufNumbers(itemType, header.next(length).readBytes(length)));
+		}
+		header.requireValues(count, itemType == GgufValueType.String ? GGUF_LEAST_TEXT_BYTES : GGUF_LEAST_ARRAY_BYTES);
+		Vector<GgufValue> items = Vector<GgufValue>(i64(count));
+		for (i64 i = 0; i < i64(count); i += 1) {
+			items.push(GgufCodec.readValue(header, itemType, depth + 1));
+		}
+		return GgufValue.Array(items);
+	}
+
+	/// Reads a GGUF file whose bytes are in memory. The tensors are slices of `bytes`.
+	public static GgufFile decode(MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
+		return GgufCodec.decodeSource(ModelBytes.inMemory(bytes), maxHeaderBytes);
+	}
+
+	/// Reads the header of a mapped GGUF file, and each tensor when it is asked for: keep `file` open until then.
+	public static GgufFile decodeMapped(MappedFile file, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
+		return GgufCodec.decodeSource(ModelBytes.mapped(file), maxHeaderBytes);
+	}
+
+	private static GgufFile decodeSource(ModelBytes source, i64 maxHeaderBytes) {
+		HeaderReader header = HeaderReader(source, maxHeaderBytes);
+		GgufHeader hdr = GgufHeader.decode(header.next(GgufHeader.byteSize()).readBytes(GgufHeader.byteSize()), 0);
+		if (hdr.version < 2 || hdr.version > 3) {
+			throw FormatError("GGUF: unsupported format version");
+		}
+		header.requireValues(hdr.metadataKvCount, GGUF_LEAST_KEY_BYTES);
+		Map<string, GgufValue> meta = Map<string, GgufValue>();
+		i64 kvCount = i64(hdr.metadataKvCount);
+		i64 alignment = GGUF_DEFAULT_ALIGNMENT;
+		for (i64 i = 0; i < kvCount; i += 1) {
+			string key = header.text();
+			if (meta.has(key)) {
+				throw FormatError(f"GGUF: duplicate metadata key '{key}'");
+			}
+			GgufValue val = GgufCodec.readValue(header, GgufCodec.readType(header), 0);
+			meta[key] = val;
+			if (key == "general.alignment") {
+				switch (val) {
+					case GgufValue.UInt32(a):
+						if (a == 0 || !Bits.isPow2(u64(a)) || a > u32(GGUF_MAX_ALIGNMENT)) {
+							throw FormatError("GGUF: general.alignment must be a power of two in 1..65536");
+						}
+						alignment = i64(a);
+					default:
+						throw FormatError("GGUF: general.alignment must be UInt32");
+				}
+			}
+		}
+
+		header.requireValues(hdr.tensorCount, GGUF_LEAST_TENSOR_BYTES);
+		i64 tCount = i64(hdr.tensorCount);
+		Vector<GgufTensorInfo> tensors = Vector<GgufTensorInfo>(tCount);
+		Set<string> seenNames = Set<string>();
+		for (i64 i = 0; i < tCount; i += 1) {
+			GgufTensorInfo info = GgufCodec.readTensorInfo(header);
+			if (!seenNames.add(info.entryName)) {
+				throw FormatError(f"GGUF: duplicate tensor name '{info.entryName}'");
+			}
+			if (info.relOffset % u64(alignment) != 0) {
+				throw FormatError("GGUF: tensor offset is not aligned to general.alignment");
+			}
+			tensors.push(info);
+		}
+
+		i64 past = header.position % alignment;
+		i64 dataOffset = header.position + (past == 0 ? 0 : alignment - past);
+		if (dataOffset > source.byteLength) {
+			throw FormatError("GGUF: truncated alignment padding before tensor data");
+		}
+		GgufCodec.checkSpans(tensors, source.byteLength - dataOffset, alignment);
+		return GgufFile(hdr.version, hdr.tensorCount, hdr.metadataKvCount, meta, tensors, dataOffset, alignment, source);
+	}
+
+	private static GgufTensorInfo readTensorInfo(HeaderReader header) {
+		string name = header.text();
+		u32 rank = header.next(4).readU32LE();
+		if (rank > 8) {
+			throw FormatError("GGUF: invalid tensor n_dims");
+		}
+		Vector<i64> shape = Vector<i64>(i64(rank));
+		for (i64 d = 0; d < i64(rank); d += 1) {
+			u64 extent = header.next(8).readU64LE();
+			if (extent > u64(I64_MAX)) {
+				throw FormatError("GGUF: invalid tensor dimension");
+			}
+			shape.push(i64(extent));
+		}
+		// The file has the row length first.
+		shape.reverse();
+		i64? elements = elementCountOf(shape);
+		if (elements == null) {
+			throw FormatError("GGUF: tensor element count overflow");
+		}
+		u32 type = header.next(4).readU32LE();
+		u64 offset = header.next(8).readU64LE();
+		DType? dtype = dtypeFromGgufType(type);
+		i64 byteSize = 0;
+		if (dtype != null) {
+			i64 rowLength = shape.length == 0 ? 1 : shape[shape.length - 1];
+			if (rowLength % dtypeBlockElements(dtype) != 0) {
+				throw FormatError(f"GGUF: tensor '{name}' has rows of {rowLength} values, which {dtypeName(dtype)} can't store");
+			}
+			byteSize = dtypeStorageBytes(dtype, elements);
+		}
+		return GgufTensorInfo(name, shape, type, offset, byteSize);
+	}
+
+	/// Checks that no two tensors share a byte and that each ends inside the data, its padding included. Gives the tensors
+	/// of unknown types their sizes.
+	private static void checkSpans(Vector<GgufTensorInfo> tensors, i64 dataLength, i64 alignment) {
+		Vector<GgufTensorInfo> ordered = tensors.clone();
+		ordered.sortBy((a, b) => a.relOffset != b.relOffset ? (a.relOffset < b.relOffset ? -1 : 1) : (a.byteLen < b.byteLen ? -1 : (a.byteLen > b.byteLen ? 1 : 0)));
+		for (i64 i = 0; i < ordered.length; i += 1) {
+			GgufTensorInfo info = ordered[i];
+			if (info.relOffset > u64(dataLength)) {
+				throw FormatError("GGUF: tensor offset exceeds data section");
+			}
+			bool last = i + 1 == ordered.length;
+			u64 end = last ? u64(dataLength) : Math.min(ordered[i + 1].relOffset, u64(dataLength));
+			i64 room = i64(end - info.relOffset);
+			if (info.entryDtype == null) {
+				info.byteLen = room;
+			} else if (info.byteLen > room) {
+				throw FormatError(last ? "GGUF: tensor byte range exceeds file length" : "GGUF: overlapping tensor data offsets");
+			} else if (last && (room - info.byteLen) < (alignment - info.byteLen % alignment) % alignment) {
+				throw FormatError(f"GGUF: the file ends inside the padding of tensor '{info.entryName}'");
+			}
+		}
+	}
+
+	private static void writeGgufString(ByteBuffer out, string s) {
+		out.writeU64LE(u64(s.length));
+		out.writeString(s);
+	}
+
+	/// Encodes a GGUF v3 archive from `F32` `tensors` and optional string `metadata`, emitting `general.alignment` when non-default.
+	public static MemoryRange<u8> encode(Map<string, Tensor> tensors, Map<string, string>? metadata = null, i64 alignment = GGUF_DEFAULT_ALIGNMENT) {
+		if (alignment <= 0 || !Bits.isPow2(u64(alignment)) || alignment > GGUF_MAX_ALIGNMENT) {
+			throw InvalidArgumentError("GGUF alignment must be a power of two in 1..65536");
+		}
+		Vector<string> mKeys = Vector<string>();
+		if (metadata != null) {
+			if (metadata.has("general.alignment")) {
+				throw InvalidArgumentError("GGUF general.alignment must be specified via the alignment parameter");
+			}
+			mKeys = metadata.keys();
+			mKeys.sort();
+		}
+		Vector<string> tKeys = tensors.keys();
+		tKeys.sort();
+		for name in tKeys {
+			Tensor? t = tensors[name];
+			if (name.length > GGUF_MAX_NAME_BYTES) {
+				throw InvalidArgumentError(f"GGUF: tensor name '{name}' is longer than {GGUF_MAX_NAME_BYTES} bytes");
+			}
+			if (t != null && t.rank > GGUF_MAX_DIMENSIONS) {
+				throw InvalidArgumentError(f"GGUF: tensor '{name}' has {t.rank} dimensions, and the format has at most {GGUF_MAX_DIMENSIONS}");
+			}
+		}
+
+		bool emitAlign = alignment != GGUF_DEFAULT_ALIGNMENT;
+		u64 kvTotal = u64(mKeys.length) + (emitAlign ? 1 : 0);
+
+		ByteBuffer out = ByteBuffer();
+		GgufHeader hdr = GgufHeader(GGUF_MAGIC, 3, u64(tKeys.length), kvTotal);
+		out.writeBytes(hdr.encode());
+
+		if (emitAlign) {
+			GgufCodec.writeGgufString(out, "general.alignment");
+			out.writeU32LE(u32(GgufValueType.UInt32));
+			out.writeU32LE(u32(alignment));
+		}
+		if (metadata != null) {
+			for k in mKeys {
+				string? v = metadata[k];
+				GgufCodec.writeGgufString(out, k);
+				out.writeU32LE(u32(GgufValueType.String));
+				GgufCodec.writeGgufString(out, v || "");
+			}
+		}
+
+		ByteBuffer dataBuf = ByteBuffer();
+		for name in tKeys {
+			Tensor? mt = tensors[name];
+			if (mt == null) {
+				continue;
+			}
+			Tensor t = mt;
+			u64 relOff = u64(dataBuf.length);
+			for (i64 j = 0; j < t.elementCount; j += 1) {
+				dataBuf.writeF32LE(t.data[j]);
+			}
+			while (dataBuf.length % alignment != 0) {
+				dataBuf.writeU8(0);
+			}
+			GgufCodec.writeGgufString(out, name);
+			out.writeU32LE(u32(t.rank));
+			for (i64 axis = t.rank - 1; axis >= 0; axis -= 1) {
+				out.writeU64LE(u64(t.dim(axis)));
+			}
+			out.writeU32LE(dtypeGgufType(DType.F32));
+			out.writeU64LE(relOff);
+		}
+		while (out.length % alignment != 0) {
+			out.writeU8(0);
+		}
+		out.writeBytes(dataBuf.toMemoryRange());
+		return out.toMemoryRange();
+	}
+}

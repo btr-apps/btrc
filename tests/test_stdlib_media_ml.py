@@ -884,7 +884,7 @@ void main() {
     def test_safetensors_and_gguf_codecs_and_malformed_rejections(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.Bytes;
-import Library.ML.{DTypeTables, ModelFormats, ModelHeaders, Tensor};
+import Library.ML.{DTypeTables, Gguf, ModelHeaders, Safetensors, Tensor};
 
 const u32 TEST_GGUF_MAGIC = 0x46554747;
 
