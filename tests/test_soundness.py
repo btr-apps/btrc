@@ -303,6 +303,106 @@ class Soundness(Case):
         public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
         """)
 
+    # An empty Vector takes 5 allocations today, an empty Map 10, `text + "x"` 5 and an f-string 10.
+    @unittest.expectedFailure
+    def test_a_container_or_text_takes_one_allocation_until_it_has_values(self):
+        """The object of a container is one allocation, and the memory for its values another. A text is one."""
+        counts = {
+            "Vector<i64> list = Vector<i64>();": 1,
+            "Vector<string> list = [];": 1,
+            "Map<string, i64> map = {};": 1,
+            "Vector<i64> list = [1, 2, 3];": 2,
+            "Vector<i64> list = []; list.push(1); list.push(2);": 2,
+            "Vector<i64> list = []; list.clear(); list.reserve(0); list.reverse(); list.pop();": 1,
+            'Map<string, i64> map = {}; map["a"] = 1; map["b"] = 2; map["a"] = 3; map.remove("b");': 3,
+            'Map<string, i64> map = {"a": 1, "b": 2};': 3,
+            "Atomic<i64> count = Atomic<i64>(1); count.add(1);": 1,
+            "Bag bag = Bag();": 2,
+            'string made = text + "x";': 1,
+            "string made = text.slice(1, 3);": 1,
+            'string made = f"{number}";': 1,
+            'string made = f"n={number} is {number > 1} and {text}, {half} of it";': 1,
+            'string made = f"at {place}";': 2,
+            'StringBuilder out = StringBuilder(40); out.append(text); out.append("x"); string made = out.toString();': 2,
+        }
+        lines = ['string text = "some";', "i64 number = 12;", "Place place = Place();", *(
+            f"{{ i64 before = Runtime.allocationCount(); {{ {code} }} report(before); }}" for code in counts)]
+        self.prints([str(count) for count in counts.values()], *lines, before="""
+        class Bag { public Vector<i64> items = Vector<i64>(); }
+        class Place implements IFormattable { i64 no = 7; public string toString() { return f"no. {self.no}"; } }
+        void report(i64 before) { i64 made = Runtime.allocationCount() - before; Console.print(made); }
+        const f64 half = 0.5;
+        """)
+
+    def test_a_text_never_changes(self):
+        self.prints(["one", "one, two", "three", "one", "ne", "5000 0 5"], """
+        StringBuilder out = StringBuilder();
+        out.append("one");
+        string first = out.toString();
+        out.append(", two");
+        string second = out.toString();
+        out.clear();
+        out.append("three");
+        Console.print(first);
+        Console.print(second);
+        Console.print(out.toString());
+        Console.print(first);
+        string part = "";
+        { string whole = f"{first}"; part = whole.slice(0, 3).slice(1, 3); }
+        Console.print(part);
+        StringBuilder long = StringBuilder(10000);
+        for (i64 i = 0; i < 1000; i += 1) { long.append("12345"); }
+        string all = long.toString();
+        long.clear();
+        i64 empty = long.toString().length;
+        long.append("67890");
+        Console.print(f"{all.length} {empty} {long.length}");
+        """)
+
+    def test_an_open_range_of_an_empty_list_keeps_it_from_growing(self):
+        self.prints(["open", "1 0", "open"], """
+        Vector<i64> list = [];
+        Vector<i64> other = [];
+        {
+            MemoryRange<i64> range = list.memoryRange();
+            MemoryRange<i64> again = list.memoryRange();
+            other.push(1);
+            try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+            Console.print(f"{other.length} {range.length + again.length}");
+            try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
+        }
+        list.push(1);
+        """)
+
+    # A key whose `==` clears the map or adds to it breaks the map today: `has` answers for a slot that is gone.
+    @unittest.expectedFailure
+    def test_a_key_that_changes_the_map_while_it_is_compared(self):
+        self.prints(["true", "100 false", "7", "0"], """
+        Map<Key, i64> map = Map<Key, i64>();
+        map[Key(1)] = 1;
+        Console.print(map.has(Key(1, () => { for (i64 i = 2; i <= 100; i += 1) { map[Key(i)] = i; } })));
+        Console.print(f"{map.length} {map.has(Key(1, () => { map.clear(); }))}");
+        map[Key(1)] = 1;
+        map[Key(1, () => { map.clear(); })] = 7;
+        Console.print(map.valueAt(0));
+        map.remove(Key(1, () => { map.clear(); }));
+        Console.print(map.length);
+        """, before="""
+        class Key implements IHashable {
+            i64 id;
+            Function<void()>? changes;
+            public Key(i64 id, Function<void()>? changes = null) { self.id = id; self.changes = changes; }
+            public u64 hashCode() { return u64(self.id); }
+            public bool operator ==(Key other) {
+                Function<void()>? run = self.changes || other.changes;
+                self.changes = null;
+                other.changes = null;
+                if (run != null) { run(); }
+                return self.id == other.id;
+            }
+        }
+        """)
+
     def test_objects_end_in_the_order_of_their_fields(self):
         named = """
         class Named {
