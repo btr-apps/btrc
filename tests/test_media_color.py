@@ -103,8 +103,9 @@ def fixed(v):
     return struct.pack(">i", round(v * 65536))
 
 
-def icc(name, primaries, curve, version=4, kind=b"RGB "):
-    """A matrix profile: `curve` is a gamma, a tuple of `para` type 3 parameters, or a list of table entries."""
+def icc(name, primaries, curve, version=4, kind=b"RGB ", connection=b"XYZ ", tables=()):
+    """A matrix profile: `curve` is a gamma, a tuple of `para` type 3 parameters, or a list of table entries. `tables` are more
+    tags, as pairs of a name and the content."""
     matrix = multiply(adapt(xyz(D65), D50_XYZ), to_xyz(primaries))
     if version == 4:
         raw = name.encode("utf-16-be")
@@ -125,12 +126,13 @@ def icc(name, primaries, curve, version=4, kind=b"RGB "):
         for j, channel in enumerate((b"r", b"g", b"b")):
             tags.append((channel + b"XYZ", b"XYZ " + bytes(4) + b"".join(fixed(matrix[i][j]) for i in range(3))))
             tags.append((channel + b"TRC", tone))
+    tags += tables
     table, data, start = b"", b"", 132 + 12 * len(tags)
     for signature, content in tags:
         table += signature + struct.pack(">II", start + len(data), len(content))
         data += content + bytes(-len(content) % 4)
     body = struct.pack(">I", len(tags)) + table + data
-    head = struct.pack(">I4sI4s4s4s6H4s", 128 + len(body), bytes(4), version << 24, b"mntr", kind, b"XYZ ",
+    head = struct.pack(">I4sI4s4s4s6H4s", 128 + len(body), bytes(4), version << 24, b"mntr", kind, connection,
                        2026, 1, 1, 0, 0, 0, b"acsp") + bytes(28) + b"".join(fixed(v) for v in D50_XYZ) + bytes(48)
     return head + body
 
