@@ -214,6 +214,23 @@ void checkWalking(Checks check, string top, bool links) {
 	}
 	check.that(shape(seen) == f"a:folder deep:folder x:file b:file left:folder{end}", f"a walk that skips a folder: {shape(seen)}");
 	check.that(seen[0].path == at("a") && File.exists(seen[2].path), f"paths of a walk: {seen[2].path}");
+	seen = [];
+	walk = DirectoryWalk(top);
+	entry = walk.next();
+	while (entry != null) {
+		seen.push(entry);
+		if (entry.name == "a") {
+			// What has taken the folder's place isn't followed, and doesn't end the walk.
+			Directory.removeAll(entry.path);
+			if (links) {
+				File.symlink("left", entry.path);
+			} else {
+				File.writeText(entry.path, "");
+			}
+		}
+		entry = walk.next();
+	}
+	check.that(shape(seen) == f"a:folder b:file left:folder z:file{end}", f"a folder that becomes a link during a walk: {shape(seen)}");
 	check.kind(SystemErrorKind.NotFound, "walk of nothing", () => {
 		Directory.walk(at("missing"), skipUnreadable = true);
 	});

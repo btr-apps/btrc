@@ -92,7 +92,7 @@ class PosixFolder {
 		return found;
 	}
 
-	private static DirectoryStream streamOf(i32 fd) {
+	static DirectoryStream streamOf(i32 fd) {
 		try {
 			return fdopendir(fd);
 		} catch (PlatformError e) {
@@ -162,11 +162,14 @@ class PosixFolder {
 	}
 }
 
-/// The names in the folder at `path`, and what it says that each one is.
-Vector<FolderItem> posixListFolder(string path) {
+/// The names in the folder at `path`, and what it says that each one is. Without `followLink` a link to a folder isn't one.
+Vector<FolderItem> posixListFolder(string path, bool followLink = true) {
 	try {
-		return readFolder(opendir(path));
+		return readFolder(PosixFolder.streamOf(open(path, i32(O_RDONLY() | O_DIRECTORY() | O_CLOEXEC() | (followLink ? 0 : O_NOFOLLOW())), 0)));
 	} catch (PlatformError e) {
+		if (!followLink && e.code == i32(ELOOP())) {
+			throw SystemError.fromErrno("open", i32(ENOTDIR()), path);
+		}
 		throw SystemError.fromPlatformError(e, path);
 	}
 }

@@ -119,7 +119,7 @@ sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h"]
 symbols = [
 	"rename", "fcntl",
 	"F_GETFD", "F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "O_CLOEXEC", "_SC_PAGESIZE",
-	"EPERM", "ENOENT", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
+	"EPERM", "ENOENT", "ENOTDIR", "ENOEXEC", "ESRCH", "EIO", "EACCES", "EEXIST", "EISDIR", "EINVAL", "EROFS", "ETXTBSY", "EPIPE", "ELOOP",
 	"ETIMEDOUT", "EOPNOTSUPP", "EAGAIN", "ECONNREFUSED", "SIGKILL", "SIGPIPE", "SIGCHLD", "SIGSTOP",
 ]
 
@@ -824,7 +824,7 @@ os = ["windows"]
 conventions = "win_find"
 conventions-file = "win_find.btrd"
 sdk-header = ["windows.h"]
-symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND"]
+symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND", "ERROR_DIRECTORY"]
 
 [native.bindings.overrides.FindFirstFileW]
 status = "invalidWin"

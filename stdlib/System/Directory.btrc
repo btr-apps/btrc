@@ -32,7 +32,7 @@ public struct DirEntry {
 
 /// Goes through everything beneath a folder, one entry at a time: the entries of each folder in the order of their names, and
 /// what is in a folder right after the folder itself. Links are not followed. A folder is read when the walk gets into it, so
-/// one that is skipped costs nothing, and one that was removed meanwhile has nothing in it.
+/// one that is skipped costs nothing, and one that was removed meanwhile, or replaced by a file or a link, has nothing in it.
 ///
 /// ```btrc
 /// DirectoryWalk walk = DirectoryWalk("project");
@@ -52,11 +52,11 @@ public class DirectoryWalk {
 
 	/// Starts at `root`, which isn't an entry itself. Throws if it can't be read.
 	public DirectoryWalk(string root) {
-		self.enter(root);
+		self.enter(root, true);
 	}
 
-	private void enter(string path) {
-		Vector<DirEntry> entries = Directory.list(path);
+	private void enter(string path, bool followLink) {
+		Vector<DirEntry> entries = Directory.listSorted(path, followLink);
 		for (i64 i = entries.length - 1; i >= 0; i -= 1) {
 			self.left.push(entries[i]);
 		}
@@ -69,9 +69,9 @@ public class DirectoryWalk {
 		self.folder = null;
 		if (entered != null) {
 			try {
-				self.enter(entered);
+				self.enter(entered, false);
 			} catch (SystemError e) {
-				if (e.kind != SystemErrorKind.NotFound) {
+				if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.NotDirectory) {
 					throw e;
 				}
 			}
@@ -93,7 +93,12 @@ public class DirectoryWalk {
 public class Directory {
 	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
 	public static Vector<DirEntry> list(string path) {
-		Vector<DirEntry> entries = platformListDirectory(path);
+		return Directory.listSorted(path, true);
+	}
+
+	/// What `list` returns. Without `followLink` it throws `NotDirectory` for a link to a folder.
+	static Vector<DirEntry> listSorted(string path, bool followLink) {
+		Vector<DirEntry> entries = platformListDirectory(path, followLink);
 		entries.sortBy((a, b) => a.name < b.name ? -1 : (b.name < a.name ? 1 : 0));
 		return entries;
 	}

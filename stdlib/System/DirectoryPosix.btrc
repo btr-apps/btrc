@@ -15,9 +15,9 @@ import Library.System.RawFolder;
 
 /// The entries of `path`, in the order of the file system. What each one is stands in the folder itself, so this needs no right
 /// to enter it. Only a file system that doesn't say is asked about each entry.
-Vector<DirEntry> platformListDirectory(string path) {
+Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 	Vector<DirEntry> entries = [];
-	for item in posixListFolder(path) {
+	for item in posixListFolder(path, followLink) {
 		string full = Path.join(path, item.name);
 		i64 type = i64(item.type);
 		if (type != DT_UNKNOWN()) {

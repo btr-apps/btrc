@@ -10,6 +10,7 @@ import Library.System.File;
 import Library.System.FileBackend;
 import Library.System.DirectoryBackend;
 import Library.System.Path;
+import Library.System.RawWinFind;
 import Library.System.RawWinFs;
 
 const i64 WIN_MAX_TEMP_NAMES = 64;
@@ -48,6 +49,19 @@ class WinFolder {
 	void remove() {
 		self.handle.close();
 		winRemoveEntry(self.path, self.id);
+	}
+}
+
+/// The entries of the folder at `path`, which nobody can replace meanwhile. A link to a folder isn't one.
+Vector<WinEntry> winListHeldFolder(string path) {
+	try {
+		WinFolder? folder = WinFolder.open(path);
+		if (folder == null) {
+			throw SystemError.fromWin32("CreateFileW", i32(ERROR_DIRECTORY()), path);
+		}
+		return folder.left;
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
 	}
 }
 

@@ -6,6 +6,7 @@ import Interop.Windows.Win32;
 import Library.System.Directory;
 import Library.System.Error;
 import Library.System.FileBackend;
+import Library.System.FolderBackend;
 import Library.System.Path;
 import Library.System.RawWinFind;
 import Library.System.RawWinFs;
@@ -26,10 +27,10 @@ struct WinEntry {
 	}
 }
 
-/// The entries of `path`, in the order of the file system.
-Vector<DirEntry> platformListDirectory(string path) {
+/// The entries of `path`, in the order of the file system. Without `followLink` a link to a folder isn't one.
+Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 	Vector<DirEntry> entries = [];
-	for entry in winListEntries(path) {
+	for entry in followLink ? winListEntries(path) : winListHeldFolder(path) {
 		entries.push(DirEntry(entry.name, Path.join(path, entry.name), entry.isFolder && !entry.isLink, !entry.isFolder && !entry.isLink, entry.isLink));
 	}
 	return entries;
