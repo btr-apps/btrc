@@ -7,7 +7,7 @@ code generation for closures and capture cells lives in closure_emit.py.
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
-from .reader import qualifiers, qualify_type
+from .reader import covers, qualifiers, qualify_type
 from .symbol_table import CheckError, Word, shadows_callee
 
 
@@ -146,7 +146,7 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
             return False
         return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
     avail = value.closure["forbids"] | (checker.language.box_effects if value.closure.get("no_box") else frozenset())
-    if not (forbids <= avail):
+    if not covers(avail, forbids):
         return False
     saved = dict(value.types)
     try:
@@ -251,7 +251,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
     box = checker.language.box_effects if value.closure.get("no_box") else frozenset()
-    if not (forbids <= (value.closure["forbids"] | box)):
+    if not covers(value.closure["forbids"] | box, forbids):
         raise checker.unexpected(value, expected_type)
     try:
         checker.bind(value, value.feature.result, base, value.word)

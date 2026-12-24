@@ -1,6 +1,6 @@
 //! DecodeLimit: how much memory it may take to decode an image.
 
-import Library.Image.{Image, PixelTables};
+import Library.Image.{Image, PixelFormat};
 
 /// An image, or what decoding it takes besides it, has more bytes than are allowed. The message says which of the two.
 class DecodeLimitError extends OutOfMemory {
@@ -30,7 +30,7 @@ class DecodeLimit {
 
 	/// Throws if an image of this size has more bytes than are allowed.
 	void requireImage(i64 width, i64 height, PixelFormat format) {
-		self.requireBytes(Math.satMul(Math.satMul(width, height), pixelFormatBytesPerPixel(format)));
+		self.requireBytes(Math.satMul(Math.satMul(width, height), format.bytesPerPixel));
 	}
 
 	/// The same for an image that takes `needed` bytes.

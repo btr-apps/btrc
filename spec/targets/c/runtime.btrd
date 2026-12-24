@@ -73,6 +73,8 @@ irreducible forbidArena;
 @emit("")
 irreducible forbidBlocking;
 @emit("")
+irreducible forbidBlockingKinds;
+@emit("")
 irreducible forbidNamed;
 @emit("")
 irreducible blockingEffect;
