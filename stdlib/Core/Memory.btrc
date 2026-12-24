@@ -18,15 +18,21 @@ class Memory {
 	@native static T read<T>(Address<T> start, i64 index);
 
 	/// Moves the value out of a slot: nothing is retained or released. A slot for values that hold references is zero
-	/// afterwards, as new memory is, so it can end with the others.
-	@native static T take<T>(Address<T> start, i64 index);
+	/// afterwards if `leaveZero` says so. If not, it still has the old value, and the caller has to fill it at once.
+	@native static T moveOut<T>(Address<T> start, i64 index, bool leaveZero);
+
+	/// Moves the value out of a slot, and leaves one for values that hold references zero, as new memory is, so that it
+	/// can end with the others.
+	@inline @noThrow static T take<T>(Address<T> start, i64 index) {
+		return Memory.moveOut(start, index, true);
+	}
 
 	/// Puts a value in an empty slot: nothing is released.
 	@native static void initialize<T>(Address<T> start, i64 index, T value);
 
 	/// Replaces the value in a full slot, and releases the object that the slot referred to.
 	@inline @noThrow static void write<T>(Address<T> start, i64 index, T value) {
-		T old = Memory.take(start, index);
+		T old = Memory.moveOut(start, index, false);
 		Memory.initialize(start, index, value);
 	}
 

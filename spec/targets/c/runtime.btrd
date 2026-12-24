@@ -286,12 +286,12 @@ native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")
 native Library.Core.Memory.Memory.read;
 @when(T, referenceCounted)
-@emit("btrc__take__{T.drop}({start}, {index})",
-	helpers = "static inline {T} btrc__take__{T.drop}({T} *start__, int64_t index__) {{\n\t{T} value__ = start__[index__];\n\tmemset(&start__[index__], 0, sizeof(value__));\n\treturn value__;\n}}")
-@include("stdint.h", "string.h")
-native Library.Core.Memory.Memory.take;
+@emit("btrc__move_out__{T.drop}({start}, {index}, {leaveZero})",
+	helpers = "static inline {T} btrc__move_out__{T.drop}({T} *start__, int64_t index__, bool zero__) {{\n\t{T} value__ = start__[index__];\n\tif (zero__) {{\n\t\tmemset(&start__[index__], 0, sizeof(value__));\n\t}}\n\treturn value__;\n}}")
+@include("stdbool.h", "stdint.h", "string.h")
+native Library.Core.Memory.Memory.moveOut;
 @emit("{start}[{index}]")
-native Library.Core.Memory.Memory.take;
+native Library.Core.Memory.Memory.moveOut;
 @when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
 native Library.Core.Memory.Memory.initialize;
 @emit("{start}[{index}] = {value}")
