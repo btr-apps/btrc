@@ -4,9 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from __future__ import annotations
-
-from . import closure_emit, flow_analysis, layout, ownership, releases
+from . import closure_emit, effects, flow_analysis, layout, ownership, releases
 from .inference import Core
 from .loader import HELPER, TYPE_NAME, VALUE, Type
 from .symbol_table import Local, value_parts
@@ -133,21 +131,7 @@ class Control:
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
-        err = self.target.language.error_effect
-        if not err or self.handler_emit() is None or core.feature.kind != VALUE or core.feature.callable in (
-                "reference", "bound"):
-            return False
-        if core.feature.callable == "apply":
-            target = next(v for p, v in zip(core.feature.parameters, core.values)
-                          if p.takes == "value" and p.kind != core.feature.variadic)
-            while isinstance(target, Core) and target.feature.cast:
-                target = target.values[0]
-            return err not in self.types[target.type].forbids
-        fn = next((v for p, v in zip(core.feature.parameters, core.values)
-                   if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
-                   and ("tag" not in v or core.feature.default_argument)), None)
-        return fn is not None and err not in fn.get("forbids", ()) and (
-            "names" not in fn or err in fn.get("effects", ()))
+        return self.handler_emit() is not None and effects.throws(self.types, core)
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""
@@ -182,9 +166,13 @@ class Control:
         r_ty = "" if void else self.type(core.type, None)
         self.statements[-1][0].append(self.fill(
             h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, ret=r_ty, unwind=self.unwind(False)))
-        if void:
-            return self.fill(h_emit.named["hoistEmpty"], n=num), 0, ""
-        ref = self.fill(h_emit.named["hoistRef"], n=num)
+        return self.hoisted_value(core, h_emit, n=num)
+
+    def hoisted_value(self, core: Core, emit: Emit, types: dict | None = None, **values) -> tuple[str, int, str]:
+        """The text for the value of a node that was put before its statement, which releases it at its end."""
+        if core.type is None or self.types[core.type].void:
+            return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
+        ref = self.fill(emit.named["hoistRef"], types=types, **values)
         if self.types[core.type].reference_counted:
             self.statements[-1][1].append(self.type(core.type, "release", ref))
             self.hoisted.add(id(core))
@@ -340,13 +328,7 @@ class Control:
             self.statements[-1][0].append(
                 self.fill(emit.named["hoistedVoid" if void and "hoistedVoid" in emit.named else "hoisted"],
                           subs=subs, types=core.types, **vals))
-            if void:
-                return self.fill(emit.named["hoistEmpty"], types=core.types, **vals), 0, ""
-            ref = self.fill(emit.named["hoistRef"], types=core.types, **vals)
-            if self.types[core.type].reference_counted:
-                self.statements[-1][1].append(self.type(core.type, "release", ref))
-                self.hoisted.add(id(core))
-            return ref, 0, ""
+            return self.hoisted_value(core, emit, core.types, **vals)
         texts, subs = {}, {}
         for p in feature.parameters:
             if p.takes == "value":

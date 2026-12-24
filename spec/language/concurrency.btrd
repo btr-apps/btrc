@@ -21,7 +21,9 @@ type VoidTask;
 @prelude(Library.Core.Parallel.Parallel)
 type Parallel;
 
-/// Restricts a closure or function from capturing shared mutable locals across threads.
+/// Marks a closure or function that any thread can run. It can't use what another thread can change:
+/// a captured local that is assigned, a static field that isn't constant, or a method that isn't
+/// `@send` on an object that it was given. It can use and change the objects that it makes.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 

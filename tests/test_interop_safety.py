@@ -224,7 +224,6 @@ class LateCallbacks(Interop):
             "\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n\t\ttick.close();\n\t}\n}\n\n"
             "void main() {\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}\n")
 
-    @unittest.expectedFailure  # until a release counts as a call of the destructor: this builds, and closes there
     def test_realtime_code_cannot_let_go_of_a_callback(self):
         self.let_go("tick")
 

@@ -7,8 +7,6 @@ annotation and every kind of parameter, so a language can use only what the comp
     load(directory)       a language: its kinds, types and features, and its target's templates
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -132,6 +130,7 @@ class Language:
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
         self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter
+        self.texts: frozenset[str] = frozenset()  # the types of string literals, whose objects never change
         self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -403,6 +402,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
     language.box_effects = frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
                                      if (ea := p.annotation("effect")) is not None for v in ea.values)
+    language.texts = frozenset(f.result for f in language.features if any(p.takes == "String" for p in f.parameters))
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
         key=lambda item: (-len(item[0]), item[1]))

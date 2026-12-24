@@ -321,7 +321,7 @@ class Effects(Case):
             "Console.print(same(i64(1), i64(1)));",
             before="@noThrow\nbool same<T : IEquatable>(T a, T b) { return a == b; }\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:6:45: error E0136: 'test' forbids 'throws', reached unguaranteed call via test > same > Bomb.operator ==",
+            "Program.btrc:6:45: error E0136: 'test' forbids 'throws', reached 'throws' via test > same > Bomb.operator ==",
             "Console.print(test(Bomb(), Bomb()));",
             before="class Bomb { public bool operator ==(Bomb o) { throw Error(\"eq\"); } }\n"
                    "bool same<T : IEquatable>(T a, T b) { return a == b; }\n\n\n\n"
