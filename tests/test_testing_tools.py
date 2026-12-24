@@ -279,7 +279,8 @@ void main() {
         "true 2/2 1/1"])
 
     def test_allocations_are_counted_for_each_thread(self):
-        self.assertEqual(self.lines("""import Library.Core.Runtime;
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Testing.Measure;
 
 class Node {
@@ -336,6 +337,71 @@ void main() {
 	}
 }
 """), ["0", "1 2 300000000 300000000", "1", "1 7 true true"])
+
+    def test_a_heartbeat_never_waits(self):
+        """What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted."""
+        self.assertEqual(self.lines("""import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Testing.UiWatchdog;
+
+void beatFromFour(IUiWatchdog shown) {
+	Vector<VoidTask> threads = Vector<VoidTask>();
+	for (i64 t = 0; t < 4; t += 1) {
+		threads.push(spawn(() => {
+			for (i64 i = 0; i < 200000; i += 1) {
+				shown.beat(i);
+			}
+		}));
+	}
+	for thread in threads { thread.join(); }
+}
+
+/// Four threads beat at the same time, while the watchdog's own looks.
+void manyThreads() {
+	UiWatchdog busy = UiWatchdog(200, 1);
+	try {
+		for (i64 round = 0; round < 2; round += 1) {
+			beatFromFour(busy);
+			Console.print(f"{busy.stallCount}");
+			Clock.sleepMillis(400);
+			Console.print(f"{busy.stallCount}");
+		}
+		busy.beat(1);
+		Console.print(f"{busy.stallCount} {busy.stallEvents()[1].stallDurationNanos >= 400000000} {busy.droppedEventCount}");
+	} finally {
+		busy.close();
+	}
+}
+
+void main() {
+	// Only heartbeats, and nobody looks: more stalls end than fit.
+	UiWatchdog dog = UiWatchdog(10, 100000);
+	try {
+		for (i64 i = 0; i < 301; i += 1) {
+			dog.beatAt(1 + i * 100000000, i);
+		}
+		Vector<StallEvent> found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {dog.droppedEventCount} {found.length} {found[0].frameIndex} {found[255].frameIndex} {found[255].stallDurationNanos}");
+		// Now there is room again.
+		dog.beatAt(1 + 301 * 100000000, 301);
+		found = dog.stallEvents();
+		Console.print(f"{dog.stallCount} {found[found.length - 1].frameIndex} {found.length}");
+	} finally {
+		dog.close();
+	}
+	// A look finds the stall, and the heartbeat that ends it gives it its length.
+	UiWatchdog looked = UiWatchdog(10, 100000);
+	try {
+		looked.beatAt(1000, 7);
+		Console.print(f"{looked.pollOnce(20001000)} {looked.pollOnce(30001000)} {looked.stallCount} {looked.maxStallNanos}");
+		looked.beatAt(90001000, 8);
+		Console.print(f"{looked.stallCount} {looked.stallEvents()[0].stallDurationNanos} {looked.stallEvents()[0].frameIndex} {looked.maxStallNanos}");
+	} finally {
+		looked.close();
+	}
+	manyThreads();
+}
+"""), ["300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1", "2", "2 true 0"])
 
     def test_nothing_is_timed_on_a_target_whose_clock_reads_0(self):
         package = self.package("Program", {"Program.btrc": self.SUITE.replace("import Library.Testing.QaSuite;", """import Library.Testing.QaSuite;

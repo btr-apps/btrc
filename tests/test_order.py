@@ -201,18 +201,18 @@ PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old))
      "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
 ]
 PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
-# `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
+# `cut` empties the list, and so does the destructor of what `leave` made, where `work` or `calm` lets go of it.
 CUT = """
-class Ring {
-    public Ring? me = null;
+class Last {
+    public static Last? one = null;
     public Vector<Leaf> v;
-    public Ring(Vector<Leaf> v) { self.v = v; }
-    public ~Ring() { try { cut(self.v); } catch (IError e) { } }
+    public Last(Vector<Leaf> v) { self.v = v; }
+    public ~Last() { try { cut(self.v); } catch (IError e) { } }
 }
-void leave(Vector<Leaf> v) { Ring ring = Ring(v); ring.me = ring; }
+void leave(Vector<Leaf> v) { Last.one = Last(v); }
 i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
-i64 work() { return Runtime.collectCycles() * 0; }
-@noThrow i64 calm() { return Runtime.collectCycles() * 0; }
+i64 work() { Last.one = null; return 0; }
+@noThrow i64 calm() { Last.one = null; return 0; }
 i64 first(i64 a, i64 b) { return a; }
 Key key(i64 n) { return Key(n); }
 """
@@ -378,7 +378,7 @@ class Shaders(unittest.TestCase):
 
 KINDS = """
 import Library.Core.MemoryRange;
-import Library.Core.Mutex;
+import Library.Core.Concurrency.Mutex;
 struct Spot {
 	public i64 n = 0;
 	public Vec2<f32> v = @vec2(0.0, 0.0);
@@ -478,8 +478,8 @@ f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
         shutil.copytree(ROOT / "stdlib/Core", core, ignore=shutil.ignore_patterns("build"))
         (core / "Raised.btrc").write_text("""//! Raised: a flag that threads share.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
 
 /// A flag that any thread can raise.
 public class Raised {

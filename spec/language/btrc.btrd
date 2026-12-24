@@ -97,7 +97,7 @@ type f64;
 type void;
 
 /// A value of type T, or no value: a `T?`. Every other type always has a value.
-@is(optional) @referenceCounted(T) @void(T) @flattens
+@is(optional) @referenceCounted(T) @void(T) @flattens @derives(IEquatable)
 type Optional<T>;
 
 /// The address of a T in memory. Only a package with `native = true` can name it: every other
@@ -411,16 +411,23 @@ Statement ifElseIf(bool condition, @whenTrue(condition) Block then, @whenFalse(c
 
 /// Repeats the body while the condition holds.
 @irreducible("while (condition) body")
-Statement whileLoop(bool condition, @whenTrue(condition) @loop Block body);
+Statement whileLoop(bool condition, @whenTrue(condition) @loop(unboundedLoop) Block body);
 
 /// Runs the body, and repeats it while the condition holds.
 @irreducible("do body while (condition);")
-Statement doWhile(@loop Block body, bool condition);
+Statement doWhile(@loop(unboundedLoop) Block body, bool condition);
 
 /// Repeats the body while the condition holds, and runs `step` after each round, also after a
 /// `continue`.
 @irreducible("for (; condition; step) body")
-Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(condition) @loop Block body);
+Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(condition) @loop(unboundedLoop) Block body);
+
+/// Says why a loop ends that the compiler can't see an end of. Code with `@realtime` or `@dsp` needs a loop that ends: one
+/// that compares a number that each round moves with a limit, one over a collection or a range, or this one.
+///
+///     @proven("some thread always gets ahead") while (!self.head.trySet(seen, seen + 1)) { seen = self.head.get(); }
+@irreducible("@proven(reason) loop") @proven(loop)
+Statement provenLoop(String reason, Statement loop);
 
 /// Leaves the loop it is in.
 @irreducible("break;") @exits
@@ -450,7 +457,7 @@ T numberLiteral<T : number>(Number<T> digits);
 @irreducible("-digits")
 T negativeLiteral<T : number>(@negative Number<T> digits);
 
-/// A character in single quotes is its byte: `'a'` is 97.
+/// A character in single quotes is its byte: `'a'` is 97, and so is `'\u{61}'`.
 @irreducible("character")
 u8 characterLiteral(Character character);
 
@@ -672,6 +679,12 @@ bool notEqual<T : number>(T a, T b);
 
 @irreducible("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
+
+/// Two optionals are equal when neither has a value, or when both have one and those are equal.
+@reducible("a == b", precedence = 6) @overload
+bool equalOptionals<T : IEquatable>(Optional<T> a, Optional<T> b) {
+	a == null ? b == null : b != null && a == b
+}
 
 /// An optional equals a value where it has one, and that one is equal: `current == 42`.
 @reducible("a == b", precedence = 6)

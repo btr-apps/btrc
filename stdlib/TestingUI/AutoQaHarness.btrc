@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Image.Image;
+import Library.Image.{Image, PngCodec};
 import Library.System.File;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
@@ -18,161 +18,108 @@ import Library.Testing.UI.UiMonkey;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 
-/// Named step executed during `AutoQaHarness.captureFilmstripJourney`.
+/// A step of a journey: what the app does, and the name that the filmstrip shows above what it looks like then.
 public struct FilmstripStep {
-	private string nameVal;
-	private Function<void()> actionVal;
+	public const string name;
+	public const Function<void()> action;
 
-	/// Creates a named journey step.
 	public FilmstripStep(string name, Function<void()> action) {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("FilmstripStep name must not be empty");
 		}
-		self.nameVal = name;
-		self.actionVal = action;
-	}
-
-	/// Step label shown on the filmstrip header strip.
-	@inline @realtime public string name { get => self.nameVal; }
-
-	/// Executes this journey step's UI mutation.
-	public void invoke() {
-		self.actionVal();
+		self.name = name;
+		self.action = action;
 	}
 }
 
-/// Immutable stitched filmstrip journey result produced by `AutoQaHarness.captureFilmstripJourney`.
-public class FilmstripJourneyResult {
-	private Image sheetVal;
-	private Vector<string> labelsVal;
-	private Vector<string> hashesVal;
+/// The pictures of a journey, which `AutoQaHarness.captureFilmstripJourney` makes.
+public struct FilmstripJourneyResult {
+	/// All frames on one sheet, each with its label.
+	public const Image sheet;
+	/// The names of the steps, and the SHA-256 digest of the RGBA8 pixels after each.
+	public const Vector<string> labels;
+	public const Vector<string> frameSha256s;
 
-	/// Creates an immutable `FilmstripJourneyResult`.
-	public FilmstripJourneyResult(Image sheet, Vector<string> labels, Vector<string> frameSha256s) {
-		self.sheetVal = sheet;
-		self.labelsVal = labels.clone();
-		self.hashesVal = frameSha256s.clone();
-	}
+	/// How many frames `sheet` shows.
+	@inline @realtime public i64 frameCount { get => self.labels.length; }
 
-	/// Composed RGBA8 filmstrip contact sheet.
-	@inline @realtime public Image sheet { get => self.sheetVal; }
-
-	/// Number of captured journey frames stitched into `sheet`.
-	@inline @realtime @range(min = 0) public i64 frameCount { get => self.labelsVal.length; }
-
-	/// Ordered step labels (defensive copy).
-	public Vector<string> labels { get => self.labelsVal.clone(); }
-
-	/// Lowercase SHA-256 hex digest of each captured RGBA8 frame (defensive copy).
-	public Vector<string> frameSha256s { get => self.hashesVal.clone(); }
-
-	/// Encodes `sheet` to a PNG byte stream via `ImageDiff.encodePng`.
-	public MemoryRange<u8> encodePng() {
-		return ImageDiff.encodePng(self.sheetVal);
-	}
-
-	/// Writes the encoded filmstrip PNG to validated `path`, returning byte count.
+	/// Writes `sheet` as a PNG file and returns how many bytes it has.
 	public i64 writePng(string path) {
 		validateDriverOutputPath(path);
-		MemoryRange<u8> png = self.encodePng();
+		MemoryRange<u8> png = PngCodec.encode(self.sheet);
 		File.writeBytes(path, png);
 		return png.length;
 	}
 
-	/// Serializes filmstrip metadata and per-frame SHA-256 digests into a `JSONValue.Object`.
+	/// Serializes the labels, the digests and the size of the sheet into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
-		Vector<JSONValue> lblArr = Vector<JSONValue>(self.labelsVal.length);
-		for l in self.labelsVal {
-			lblArr.push(JSONValue.Text(l));
-		}
-		Vector<JSONValue> shaArr = Vector<JSONValue>(self.hashesVal.length);
-		for h in self.hashesVal {
-			shaArr.push(JSONValue.Text(h));
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["frame_count"] = JSONValue.Int(self.labelsVal.length);
-		obj["sheet_width"] = JSONValue.Int(self.sheetVal.width);
-		obj["sheet_height"] = JSONValue.Int(self.sheetVal.height);
-		obj["labels"] = JSONValue.Array(lblArr);
-		obj["frame_sha256s"] = JSONValue.Array(shaArr);
-		return JSONValue.Object(obj);
+		return JSONValue.Object({
+			"frame_count": JSONValue.Int(self.frameCount),
+			"sheet_width": JSONValue.Int(self.sheet.width),
+			"sheet_height": JSONValue.Int(self.sheet.height),
+			"labels": JSONValue.Array(self.labels.map((label) => JSONValue.Text(label))),
+			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest)))
+		});
 	}
 
-	/// Serializes filmstrip metadata to JSON text.
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Immutable unified QA report produced by `AutoQaHarness.runHeadlessSuite`.
+/// Everything that `AutoQaHarness.runHeadlessSuite` found.
 public class AutoQaReport {
-	private bool passedVal;
-	private LayoutAuditReport layoutVal;
-	private ResizeSweepReport resizeVal;
-	private MonkeyRunReport monkeyVal;
-	private QaCoverageReport? suiteVal;
-	private GoalReport? goalVal;
-	private TelemetryStats statsVal;
-	private i64? stallCountVal;
-	private i64 viewRebuildsVal;
-	private Vector<QaViolation> violationsVal;
-
-	/// Creates an immutable `AutoQaReport` with defensive copying of `violations`.
-	public AutoQaReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QaCoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64? watchdogStallCount, i64 viewRebuildCount, Vector<QaViolation> violations) {
-		self.passedVal = passed;
-		self.layoutVal = layoutReport;
-		self.resizeVal = resizeReport;
-		self.monkeyVal = monkeyReport;
-		self.suiteVal = suiteReport;
-		self.goalVal = goalReport;
-		self.statsVal = telemetryStats;
-		self.stallCountVal = watchdogStallCount;
-		self.viewRebuildsVal = Math.max(0, viewRebuildCount);
-		self.violationsVal = violations.clone();
-	}
-
-	@inline @realtime public bool passed { get => self.passedVal; }
-	@inline @realtime public LayoutAuditReport layoutReport { get => self.layoutVal; }
-	@inline @realtime public ResizeSweepReport resizeReport { get => self.resizeVal; }
-	@inline @realtime public MonkeyRunReport monkeyReport { get => self.monkeyVal; }
-	@inline @realtime public QaCoverageReport? suiteReport { get => self.suiteVal; }
-	@inline @realtime public GoalReport? goalReport { get => self.goalVal; }
-	@inline @realtime public TelemetryStats telemetryStats { get => self.statsVal; }
+	public const bool passed;
+	public const LayoutAuditReport layoutReport;
+	public const ResizeSweepReport resizeReport;
+	public const MonkeyRunReport monkeyReport;
+	public const QaCoverageReport? suiteReport;
+	public const GoalReport? goalReport;
+	public const TelemetryStats telemetryStats;
 	/// How often the watchdog saw the app stall, or `null` when there was no watchdog or it has no clock.
-	@inline @realtime public i64? watchdogStallCount { get => self.stallCountVal; }
-	@inline @realtime @range(min = 0) public i64 viewRebuildCount { get {
-		i64 v = self.viewRebuildsVal;
-		return v >= 0 ? v : 0;
-	} }
-	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
+	public const i64? watchdogStallCount;
+	public const i64 viewRebuildCount;
+	/// What all parts found, in the order in which they ran.
+	public const Vector<QaViolation> violations;
 
-	/// Serializes this unified QA report into a `JSONValue.Object`.
-	public JSONValue toJSONValue() {
-		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
-		for v in self.violationsVal {
-			viols.push(v.toJSONValue());
-		}
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["layout"] = self.layoutVal.toJSONValue();
-		obj["resize"] = self.resizeVal.toJSONValue();
-		obj["monkey"] = self.monkeyVal.toJSONValue();
-		QaCoverageReport? sr = self.suiteVal;
-		if (sr != null) {
-			obj["suite"] = sr.toJSONValue();
-		}
-		GoalReport? gr = self.goalVal;
-		if (gr != null) {
-			obj["goals"] = gr.toJSONValue();
-		}
-		obj["telemetry"] = self.statsVal.toJSONValue();
-		obj["watchdog_stalls"] = Measure.json(self.stallCountVal);
-		obj["view_rebuilds"] = JSONValue.Int(self.viewRebuildsVal);
-		obj["violations"] = JSONValue.Array(viols);
-		return JSONValue.Object(obj);
+	AutoQaReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QaCoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64? watchdogStallCount, i64 viewRebuildCount, Vector<QaViolation> violations) {
+		self.passed = passed;
+		self.layoutReport = layoutReport;
+		self.resizeReport = resizeReport;
+		self.monkeyReport = monkeyReport;
+		self.suiteReport = suiteReport;
+		self.goalReport = goalReport;
+		self.telemetryStats = telemetryStats;
+		self.watchdogStallCount = watchdogStallCount;
+		self.viewRebuildCount = viewRebuildCount;
+		self.violations = violations;
 	}
 
-	/// Serializes this unified QA report to JSON text.
+	/// Serializes this report into a `JSONValue.Object`.
+	public JSONValue toJSONValue() {
+		Map<string, JSONValue> fields = {
+			"passed": JSONValue.Bool(self.passed),
+			"layout": self.layoutReport.toJSONValue(),
+			"resize": self.resizeReport.toJSONValue(),
+			"monkey": self.monkeyReport.toJSONValue(),
+			"telemetry": self.telemetryStats.toJSONValue(),
+			"watchdog_stalls": Measure.json(self.watchdogStallCount),
+			"view_rebuilds": JSONValue.Int(self.viewRebuildCount),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+		};
+		QaCoverageReport? suite = self.suiteReport;
+		if (suite != null) {
+			fields["suite"] = suite.toJSONValue();
+		}
+		GoalReport? goals = self.goalReport;
+		if (goals != null) {
+			fields["goals"] = goals.toJSONValue();
+		}
+		return JSONValue.Object(fields);
+	}
+
+	/// Serializes this report to JSON text.
 	public string toJSON(bool pretty = false) {
 		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
@@ -273,13 +220,11 @@ public class AutoQaHarness {
 		Vector<string> hashes = Vector<string>(steps.length);
 		FrameBuffer buffer = FrameBuffer();
 		for step in steps {
-			step.invoke();
+			step.action();
 			target.captureFrame(buffer);
-			RgbaFrame raw = buffer.frame;
-			Image frame = ImageDiff.rgbaFrameToImageBuffer(raw);
-			frames.push(frame);
+			frames.push(ImageDiff.imageOf(buffer.frame));
 			labels.push(step.name);
-			hashes.push(SHA256.hashHex(raw.bytes));
+			hashes.push(SHA256.hashHex(buffer.frame.bytes));
 		}
 		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		return FilmstripJourneyResult(sheet, labels, hashes);

@@ -16,6 +16,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
+import Library.Core.Reactive.{Filtered, Outline};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -254,6 +255,12 @@ public class StateList<T> implements IItems<T> {
 		return Filtered<T>(self, isShown);
 	}
 
+	/// The items as the rows of a tree. `numberOf` returns the number of a node, from 0, and `parentOf` that of the node above
+	/// it, or one that no node has. The nodes in `opened` show what is under them.
+	public Outline<T> outline(Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+		return Outline<T>(self, numberOf, parentOf, opened);
+	}
+
 	/// The places of the items that are selected, in rising order.
 	private Vector<i64> placesOf(Selection selection) {
 		Vector<i64> places = [];
@@ -446,63 +453,5 @@ public class StateList<T> implements IItems<T> {
 		self.keys[place] = key;
 		self.revisions[place] = revision;
 		self.placeOfSlot[key.slot] = place;
-	}
-}
-
-/// The items of a list that a function picks, in the order of the list. `StateList.filtered` makes one.
-///
-/// The function runs for every item after a change of the list or of a state that it reads, when somebody reads this.
-public class Filtered<T> implements IItems<T> {
-	private StateList<T> list;
-	private Computed<Vector<i64>> places;
-
-	Filtered(StateList<T> list, Function<bool(T)> isShown) {
-		self.list = list;
-		self.places = Computed(() => {
-			Vector<i64> places = [];
-			for (i64 i = 0; i < list.length; i += 1) {
-				if (isShown(list.items[i])) {
-					places.push(i);
-				}
-			}
-			return places;
-		});
-	}
-
-	/// How many items are picked.
-	@range(min = 0) public i64 length { get => self.places.value.length; }
-
-	public bool isEmpty { get => self.length == 0; }
-
-	public T operator [](i64 index) {
-		return self.get(index);
-	}
-
-	public T get(i64 index) {
-		return self.list.get(self.places.value[index]);
-	}
-
-	public Handle<T> keyAt(i64 index) {
-		return self.list.keyAt(self.places.value[index]);
-	}
-
-	public i64 revisionAt(i64 index) {
-		return self.list.revisionAt(self.places.value[index]);
-	}
-
-	public i64 placeOf(Handle<T> key) {
-		Vector<i64> places = self.places.value;
-		i64 wanted = self.list.placeOf(key);
-		i64 low = 0;
-		i64 high = places.length;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			if (places[middle] < wanted) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
-		return wanted >= 0 && low < places.length && places[low] == wanted ? low : -1;
 	}
 }

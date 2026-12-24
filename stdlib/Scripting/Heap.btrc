@@ -730,9 +730,7 @@ class ScriptHeap {
 					return ScriptValue(data);
 				}
 				return ScriptValue.referring(data, self.referenceTo(slot));
-			case SlotKind.List:
-				return ScriptValue.referring(ScriptData.Null, self.referenceTo(slot));
-			case SlotKind.Map:
+			case SlotKind.List, SlotKind.Map:
 				return ScriptValue.referring(ScriptData.Null, self.referenceTo(slot));
 			default:
 				return ScriptValue.ofNull();

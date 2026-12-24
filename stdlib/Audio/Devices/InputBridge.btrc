@@ -10,7 +10,7 @@ import Library.Audio.Devices.BlockRunner;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.FrameRing;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 
 /// How long the bridge listens to both devices before it lets sound through.
 const f64 LISTEN_SECONDS = 0.05;

@@ -18,7 +18,8 @@ from pathlib import Path
 from manifests import manifest
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = """import Library.Core.Collections.Array;
+PROGRAM = """import Library.Core.Memory.Runtime;
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Bytes.Bytes;

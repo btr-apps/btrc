@@ -3,6 +3,7 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 

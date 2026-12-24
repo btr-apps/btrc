@@ -90,6 +90,17 @@ helper tryAlloc;
 @include("windows.h")
 helper nap;
 
+// Windows looks in its own folders and in the program's, and not in the folder that the program is started from.
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\treturn (void *)LoadLibraryExA(file__, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}}")
+@include("windows.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\treturn (btrc__function__)GetProcAddress((HMODULE)library__, name__);\n}}")
+@include("windows.h")
+helper findFunction;
+
 // `WaitOnAddress` and the exact clock are in no library that all compilers for Windows have, so the first wait asks for their
 // addresses. A wake-up that finds none has nobody to wake: whoever sleeps has stored them before it compared its cell, and
 // the one that wakes changed the cell before it looks for them. So a wake-up never asks for them, which takes a lock.
@@ -158,4 +169,4 @@ helper entryStart;
 @emit("btrc__write_line__({start}, {length}, {toError})",
 	helpers = "static void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tHANDLE console__ = (HANDLE)_get_osfhandle(_fileno(out__));\n\tDWORD count__;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\tif (!GetConsoleMode(console__, &count__)) {{\n\t\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t\t(void)fputc('\\n', out__);\n\t\treturn;\n\t}}\n\t(void)fflush(out__);\n\twchar_t text__[2048];\n\twhile (length__ > 0) {{\n\t\tint size__ = length__ < 2048 ? (int)length__ : 2048;\n\t\tfor (int i__ = 0; i__ < 3 && size__ < length__ && (start__[size__] & 0xC0) == 0x80; i__++) {{\n\t\t\tsize__ -= 1;\n\t\t}}\n\t\tint units__ = MultiByteToWideChar(CP_UTF8, 0, (const char *)start__, size__, text__, 2048);\n\t\tfor (int at__ = 0; at__ < units__; at__ += (int)count__) {{\n\t\t\tif (!WriteConsoleW(console__, text__ + at__, (DWORD)(units__ - at__), &count__, NULL) || count__ == 0) {{\n\t\t\t\treturn;\n\t\t\t}}\n\t\t}}\n\t\tstart__ += size__;\n\t\tlength__ -= size__;\n\t}}\n\t(void)WriteConsoleW(console__, L\"\\r\\n\", 2, &count__, NULL);\n}}")
 @include("io.h", "stdbool.h", "stdint.h", "stdio.h", "windows.h")
-native Library.Core.Memory.Memory.writeLine;
+native Library.Core.Memory.Memory.Memory.writeLine;

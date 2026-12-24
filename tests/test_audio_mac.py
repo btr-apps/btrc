@@ -41,7 +41,7 @@ import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 
 /// Plays 0.25 on the left and 0.5 on the right.
@@ -143,6 +143,7 @@ void main() {
         # A thread of the test stands for the system's, and never stops asking for slices. The unit leads to no device and
         # has no input, so it refuses each one: what counts is when the slice still uses it.
         shown = self.run_inside("""
+import Library.Core.Concurrency.{Atomic, Task};
 AudioUnitHandle unitWithoutDevice() {
 	AudioComponentDesc wanted = AudioComponentDesc();
 	wanted.setComponentType(kAudioUnitType_Output());

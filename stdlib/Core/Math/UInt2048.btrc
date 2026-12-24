@@ -11,11 +11,8 @@ struct UInt2048 {
 	@realtime static UInt2048 shifted(u64 value, i64 bits) {
 		UInt2048 result = UInt2048();
 		result.multiplyAdd(0, value);
-		i64 rest = bits;
-		while (rest > 0) {
-			i64 step = Math.min(rest, 63);
-			result.multiplyAdd(u64(1) << u64(step), 0);
-			rest -= step;
+		for (i64 rest = bits; rest > 0; rest -= 63) {
+			result.multiplyAdd(u64(1) << u64(Math.min(rest, 63)), 0);
 		}
 		return result;
 	}

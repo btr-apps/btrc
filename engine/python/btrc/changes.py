@@ -26,13 +26,12 @@ What runs no other code, so that everything stays as it is:
   has no object, or a structure of numbers, and names nothing else of the program's than that one's fields, and it
   forbids allocation or can make no object: fields.py. A @mut one changes the fields of those names, in every structure.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
-- A structure or a case of an enum that is made from its parts.
+- A structure or a case of an enum that is made from its parts, and a function value, a shared variable or a weak
+  reference that is made: memory is all that they need.
 
 So all of these change everything, and a proof ends there:
 - A call of any other function, method, operator, getter, interface or function value. A function that is
   given nothing, and that forbids every effect, can still call a library that runs a closure it has kept.
-- Where an object, a function value, a shared variable or a weak reference is made: the collector can
-  start there and run the destructor of any object. It starts nowhere else (btrc__make__).
 - The end of a statement, of an operand and of a condition that lets go of an object whose destructor the
   program can have: a new one that nothing keeps, one in a variable of a block, one that is overwritten,
   and one that the statement kept for a call, since the call can have taken it out of its field.
@@ -50,7 +49,7 @@ again after an edit that these rules rest on.
 """
 
 from . import layout, releases
-from .flow_analysis import declared, every, variable
+from .flow_analysis import every, variable
 from .inference import Core
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
@@ -86,10 +85,8 @@ def runs_other_code(types: Types, node: Core) -> bool:
     makes = {*language.cell.effects} if language.cell else set()
     if feature.default_argument:
         return int(node.values[1].text) not in node.values[0].get("settled", ())
-    if (feature.callable == "apply" or {*feature.effects} - {language.error_effect}
-            or feature.callable == "statements" and (node.closure or {}).get("captures")
-            or any(each.boxed for each in declared(node)) or releases.methods(types, node)
-            or any(releases.is_weak_expr(types, node.values[place]) for place, _ in feature.assigns)):
+    if (feature.callable == "apply" or {*feature.effects} - {language.error_effect} - makes
+            or releases.methods(types, node)):
         return True
     if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None:
         return False
@@ -105,7 +102,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
                 for functions in kind.functions.values() for each in functions for proof in each.get("proven", ()))):
         return False
     if "tag" in fn or fn.get("memberwise"):
-        return bool(node.type) and types[node.type].heap
+        return False
     if "names" in fn:
         return bool(fn.get("effects")) or any(
             releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))

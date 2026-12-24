@@ -1,0 +1,64 @@
+//! Filtered: the items of a list that a function picks.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Core.Reactive.StateList;
+import Library.Core.Vector;
+
+/// The items that a function picks, in the order that they have. `StateList.filtered` and `StateRing.filtered` make one.
+///
+/// The function runs for every item after a change of the items or of a state that it reads, when somebody reads this.
+public class Filtered<T> implements IItems<T> {
+	private IItems<T> items;
+	private Computed<Vector<i64>> places;
+
+	Filtered(IItems<T> items, Function<bool(T)> isShown) {
+		self.items = items;
+		self.places = Computed(() => {
+			Vector<i64> places = [];
+			for (i64 i = 0; i < items.length; i += 1) {
+				if (isShown(items.get(i))) {
+					places.push(i);
+				}
+			}
+			return places;
+		});
+	}
+
+	/// How many items are picked.
+	@range(min = 0) public i64 length { get => self.places.value.length; }
+
+	public bool isEmpty { get => self.length == 0; }
+
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	public T get(i64 index) {
+		return self.items.get(self.places.value[index]);
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		return self.items.keyAt(self.places.value[index]);
+	}
+
+	public i64 revisionAt(i64 index) {
+		return self.items.revisionAt(self.places.value[index]);
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		Vector<i64> places = self.places.value;
+		i64 wanted = self.items.placeOf(key);
+		i64 low = 0;
+		i64 high = places.length;
+		while (low < high) {
+			i64 middle = (low + high) / 2;
+			if (places[middle] < wanted) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		return wanted >= 0 && low < places.length && places[low] == wanted ? low : -1;
+	}
+}

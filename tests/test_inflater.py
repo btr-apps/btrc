@@ -21,7 +21,7 @@ from manifests import manifest  # noqa: E402
 PROGRAM = """
 import Library.Core.Bytes.{Bytes, CRC32};
 import Library.Core.Compression.{CompressionError, Deflate, Inflater, Zlib};
-import Library.Core.Runtime;
+import Library.Core.Memory.Runtime;
 import Library.System.File;
 
 /// Reads the whole stream, `step` bytes at a time.
