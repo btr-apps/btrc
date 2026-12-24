@@ -1,6 +1,6 @@
 //! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
 
-import Library.Core.Bytes.{Ascii, ByteWriter};
+import Library.Core.Bytes.{Ascii, ByteReader, ByteWriter};
 import Library.Net.DnsPackets;
 import Library.Net.HostLookup;
 import Library.Net.IpAddr;
@@ -79,8 +79,7 @@ public class Dns {
 	/// Encodes a standard RFC 1035 DNS query packet (default QTYPE `A`, QCLASS `IN`, max 255-byte QNAME).
 	public static MemoryRange<u8> encodeQuery(string domain, u16 id, u16 qtype = DNS_TYPE_A) {
 		ByteWriter pkt = ByteWriter(64);
-		DnsHeader hdr = DnsHeader(id, DNS_FLAG_RD, 1, 0, 0, 0);
-		pkt.writeBytes(hdr.encode());
+		DnsHeader(id, DNS_FLAG_RD, 1, 0, 0, 0).write(pkt);
 		string clean = domain.trim();
 		if (clean.endsWith(".")) {
 			clean = clean.slice(0, clean.length - 1);
@@ -107,87 +106,61 @@ public class Dns {
 		return pkt.toMemoryRange();
 	}
 
-	static i64? skipDnsName(MemoryRange<u8> pkt, i64 start) {
-		i64 pos = start;
-		i64 steps = 0;
-		while (pos < pkt.length && steps < DNS_MAX_NAME_STEPS) {
-			u8 len = pkt[pos];
-			if (len == 0) {
-				return pos + 1;
+	/// Passes over a name, which may end with a pointer to the rest of it (RFC 1035, 4.1.4).
+	private static void skipName(ByteReader packet) {
+		for (i64 step = 0; step < DNS_MAX_NAME_STEPS; step += 1) {
+			u8 length = packet.readU8();
+			u8 tag = length & DNS_LABEL_TAG_MASK;
+			if (length == 0) {
+				return;
 			}
-			u8 tag = len & DNS_LABEL_TAG_MASK;
 			if (tag == DNS_POINTER_TAG) {
-				if (pos + 2 > pkt.length) {
-					return null;
-				}
-				return pos + 2;
+				packet.skip(1);
+				return;
 			}
 			if (tag != 0) {
-				// Reject reserved RFC 1035 label tags (0x40 and 0x80).
-				return null;
+				throw FormatError("DNS: a label of a reserved kind");
 			}
-			i64 adv = 1 + i64(len);
-			if (adv > pkt.length - pos) {
-				return null;
-			}
-			pos += adv;
-			steps += 1;
+			packet.skip(i64(length));
 		}
-		return null;
+		throw FormatError("DNS: a name with too many labels");
 	}
 
-	/// Where the data of each record of `type` with `length` bytes of data starts in an RFC 1035 response, which has to be whole, without an
-	/// error and to `expectedTxId` if that is given.
-	private static Vector<i64> recordsOf(MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
-		Vector<i64> out = Vector<i64>();
-		if (packet.length < DnsHeader.byteSize()) {
-			return out;
-		}
-		DnsHeader hdr = DnsHeader.decode(packet, 0);
-		if ((hdr.flags & DNS_FLAG_QR) == 0 || (hdr.flags & DNS_FLAG_TC) != 0 || (hdr.flags & DNS_RCODE_MASK) != 0) {
-			return out;
-		}
-		if (expectedTxId != null && hdr.id != expectedTxId) {
-			return out;
-		}
-		i64 qdCount = i64(hdr.qdCount);
-		i64 anCount = i64(hdr.anCount);
-		i64 pos = DnsHeader.byteSize();
-		for (i64 q = 0; q < qdCount; q += 1) {
-			i64? nextPos = Dns.skipDnsName(packet, pos);
-			if (nextPos == null || nextPos > packet.length - DNS_QUESTION_TRAILER_BYTES) {
+	/// The data of each record of `type` that has `length` bytes of it, in an RFC 1035 response without an error, and to `expectedTxId` if that
+	/// is given. In a message that is cut off or malformed, only the records before that place count.
+	private static Vector<MemoryRange<u8>> recordsOf(MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
+		Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+		ByteReader reader = ByteReader(packet, "DNS: the message is cut off");
+		try {
+			DnsHeader header = DnsHeader.read(reader);
+			bool isAnswer = (header.flags & (DNS_FLAG_QR | DNS_FLAG_TC | DNS_RCODE_MASK)) == DNS_FLAG_QR;
+			if (!isAnswer || (expectedTxId != null && header.id != expectedTxId)) {
 				return out;
 			}
-			pos = nextPos + DNS_QUESTION_TRAILER_BYTES;
-		}
-		for (i64 a = 0; a < anCount; a += 1) {
-			i64? nextPos = Dns.skipDnsName(packet, pos);
-			if (nextPos == null || nextPos > packet.length - DnsRrFixed.byteSize()) {
-				return out;
+			for (i64 i = 0; i < i64(header.qdCount); i += 1) {
+				Dns.skipName(reader);
+				reader.skip(DNS_QUESTION_TRAILER_BYTES);
 			}
-			pos = nextPos;
-			DnsRrFixed rr = DnsRrFixed.decode(packet, pos);
-			pos += DnsRrFixed.byteSize();
-			i64 rdlen = i64(rr.rdLength);
-			if (rdlen > packet.length - pos) {
-				return out;
+			for (i64 i = 0; i < i64(header.anCount); i += 1) {
+				Dns.skipName(reader);
+				DnsRrFixed record = DnsRrFixed.read(reader);
+				MemoryRange<u8> data = reader.readBytes(i64(record.rdLength));
+				if (record.rtype == type && record.rclass == DNS_CLASS_IN && data.length == length) {
+					out.push(data);
+				}
 			}
-			if (rr.rtype == type && rr.rclass == DNS_CLASS_IN && rdlen == length) {
-				out.push(pos);
-			}
-			pos += rdlen;
-		}
+		} catch (FormatError e) {}
 		return out;
 	}
 
 	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, TC=0, RCODE=0, and optional TXID match.
 	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((at) => IPv4Addr.fromBytes(packet, at));
+		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((data) => IPv4Addr.fromBytes(data));
 	}
 
 	/// Decodes IPv6 `AAAA` records from an RFC 1035 / RFC 3596 DNS response packet.
 	public static Vector<IPv6Addr> decodeAAAARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
-		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((at) => IPv6Addr.fromBytes(packet, at));
+		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((data) => IPv6Addr.fromBytes(data));
 	}
 
 	/// Resolves `host` to its IPv4 addresses, in the order of `resolveAddrs`.
