@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import glob
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -190,6 +192,21 @@ def host_gpu_sdk():
             yield
 
 
+def musl_headers(tmp: Path) -> Path:
+    """An `SDKROOT` with musl's and Linux's own headers, which Zig carries, and nobody else's."""
+    zig = find_zig_bin()
+    if zig is None:
+        raise unittest.SkipTest("found no zig, which carries musl's headers")
+    inc = tmp / "musl" / "usr" / "include"
+    for part in ("any-linux-any", "x86-linux-any", "generic-musl", "x86_64-linux-musl"):
+        folder = zig.parents[1] / "lib" / "zig" / "libc" / "include" / part
+        for header in filter(Path.is_file, folder.rglob("*")):
+            own = inc / header.relative_to(folder)
+            own.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(header, own)
+    return tmp / "musl"
+
+
 def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
@@ -238,6 +255,15 @@ void main() {
 \t}
 \tGpuDevice cpu = GpuDevice.createSoftware(); try {
 \t\tConsole.print(cpu.adapterInfo.isSoftware);
+\t} finally { cpu.close(); }
+}
+"""
+
+SOFTWARE_ONLY_SRC = """import Library.GPU.Device;
+
+void main() {
+\tGpuDevice cpu = GpuDevice.createSoftware(); try {
+\t\tConsole.print(f"on {cpu.adapterInfo.name}");
 \t} finally { cpu.close(); }
 }
 """
@@ -585,6 +611,25 @@ class GpuXplatTests(unittest.TestCase):
             "btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web",
             "true",
         ])
+
+    @unittest.expectedFailure  # E0144 for vulkan/vulkan_core.h: `Library.GPU.Device` imports the system's own backend.
+    def test_a_program_with_only_the_software_device_needs_no_vulkan(self):
+        """It builds with musl's headers and no `vulkan` folder, and links without `libvulkan`."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sdk = musl_headers(tmp)
+            self.assertFalse((sdk / "usr" / "include" / "vulkan").exists())
+            # A compiler that refuses every program makes a build on Linux write its C and link nothing, as on other systems.
+            with mock.patch.dict(os.environ, {"SDKROOT": str(sdk), "BTRC_CC": build.executable_on_path("false")}):
+                res = build.build(make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC), tmp / "store", jobs=4, language=LANGUAGE, target="linux")
+            self.assertEqual(res.diagnostics, [])
+            exe = tmp / "app"
+            link = [str(find_zig_bin()), "cc", "-target", "x86_64-linux-musl", "-std=c11", "-pedantic-errors", "-D_GNU_SOURCE", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)]
+            made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
+            self.assertEqual(made.returncode, 0, made.stderr)
+            if sys.platform.startswith("linux") and platform.machine() == "x86_64":
+                proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
 
     def test_cross_target_check_only_gpu_dispatch(self):
         """`Library.GPU` and `GpuDevice.createNative()` compile cleanly across all 7 OS targets."""
