@@ -8,5 +8,5 @@ i32 linuxUsbBulkIoctl(i32 fd, u8 endpointAddress, u32 timeoutMs, MemoryRange<u8>
 	req.setEp(u32(endpointAddress));
 	req.setTimeout(timeoutMs);
 	req.setData(payload);
-	return ioctl(fd, u64(USBDEVFS_BULK()), req);
+	return ioctl(fd, u32(USBDEVFS_BULK()), req);
 }

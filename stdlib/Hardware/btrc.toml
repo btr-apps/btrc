@@ -474,7 +474,7 @@ status = "errno"
 [native.bindings.overrides.ioctl]
 variadic = ["void *"]
 status = "errno"
-parameters = { arg2 = "raw_buffer" }
+parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
 
 [[native.bindings.records]]
 name = "LinuxDirent"
@@ -505,6 +505,7 @@ symbols = ["ioctl", "USBDEVFS_BULK"]
 [native.bindings.overrides.ioctl]
 variadic = ["struct usbdevfs_bulktransfer *"]
 status = "errno"
+parameters = { arg1 = "as:u32" }
 
 [[native.bindings.records]]
 name = "UsbBulkTransfer"
@@ -721,7 +722,7 @@ status = "errno"
 [native.bindings.overrides.ioctl]
 variadic = ["void *"]
 status = "errno"
-parameters = { arg2 = "raw_buffer" }
+parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
 
 [[native.bindings.records]]
 name = "HidrawReportDesc"
@@ -740,6 +741,7 @@ symbols = ["ioctl", "USBDEVFS_BULK"]
 [native.bindings.overrides.ioctl]
 variadic = ["struct usbdevfs_bulktransfer *"]
 status = "errno"
+parameters = { arg1 = "as:u32" }
 
 [[native.bindings.records]]
 name = "UsbBulkTransfer"

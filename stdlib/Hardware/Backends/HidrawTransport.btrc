@@ -33,11 +33,11 @@ public class HidrawTransport implements IHidTransport {
 	public MemoryRange<u8> readDescriptor() {
 		i32 fd = self.requireFd();
 		MemoryRange<u8> size = MemoryRange.allocate<u8>(4);
-		ioctl(fd, u64(HIDIOCGRDESCSIZE()), size);
+		ioctl(fd, u32(HIDIOCGRDESCSIZE()), size);
 		// `struct hidraw_report_descriptor` is the size followed by room for the longest descriptor.
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(HidrawReportDesc.byteSize());
 		raw.copyRange(0, size, 0, size.length);
-		ioctl(fd, u64(HIDIOCGRDESC()), raw);
+		ioctl(fd, u32(HIDIOCGRDESC()), raw);
 		MemoryRange<u8> descriptor = MemoryRange.allocate<u8>(i64(CodecOps.readU32LE(size, 0)));
 		descriptor.copyRange(0, raw, size.length, descriptor.length);
 		return descriptor;
@@ -111,7 +111,7 @@ public class HidrawProvider implements IHidProvider {
 		try {
 			fd = open(devPath, i32(O_RDONLY() | O_NONBLOCK()), 0);
 			MemoryRange<u8> rawInfo = MemoryRange.allocate<u8>(HidrawDevInfo.byteSize());
-			ioctl(fd, u64(HIDIOCGRAWINFO()), rawInfo);
+			ioctl(fd, u32(HIDIOCGRAWINFO()), rawInfo);
 			u16 vid = CodecOps.readU16LE(rawInfo, 4);
 			u16 pid = CodecOps.readU16LE(rawInfo, 6);
 			string prod = devPath;

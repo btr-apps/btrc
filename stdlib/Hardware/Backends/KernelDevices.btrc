@@ -6,27 +6,27 @@ import Library.Hardware.Usb;
 /// Largest report hidraw accepts in one feature request.
 const i64 HIDRAW_MAX_REPORT_BYTES = 4096;
 
-const u64 IOC_WRITE = 1;
-const u64 IOC_READ = 2;
-const u64 HIDRAW_IOC_TYPE = 0x48;
+const u32 IOC_WRITE = 1;
+const u32 IOC_READ = 2;
+const u32 HIDRAW_IOC_TYPE = 0x48;
 
 /// Encodes `_IOC(direction, 'H', number, length)`, which `linux/hidraw.h` offers only as macros that take a length.
-u64 hidrawRequest(u64 direction, u64 number, i64 length) {
-	return (direction << 30) | (u64(length) << 16) | (HIDRAW_IOC_TYPE << 8) | number;
+u32 hidrawRequest(u32 direction, u32 number, i64 length) {
+	return (direction << 30) | (u32(length) << 16) | (HIDRAW_IOC_TYPE << 8) | number;
 }
 
 /// `HIDIOCGRAWNAME(length)`.
-u64 hidrawNameRequest(i64 length) {
+u32 hidrawNameRequest(i64 length) {
 	return hidrawRequest(IOC_READ, 0x04, length);
 }
 
 /// `HIDIOCSFEATURE(length)`.
-u64 hidrawSetFeatureRequest(i64 length) {
+u32 hidrawSetFeatureRequest(i64 length) {
 	return hidrawRequest(IOC_WRITE | IOC_READ, 0x06, length);
 }
 
 /// `HIDIOCGFEATURE(length)`.
-u64 hidrawGetFeatureRequest(i64 length) {
+u32 hidrawGetFeatureRequest(i64 length) {
 	return hidrawRequest(IOC_WRITE | IOC_READ, 0x07, length);
 }
 

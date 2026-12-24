@@ -48,7 +48,7 @@ public class LinuxUsbTransport implements IUsbTransport {
 		return UsbDescriptorParser.parseConfigurationList(readKernelFile(self.requireFd()), UsbDeviceDescriptor.byteSize());
 	}
 
-	private void ioctlU32(u64 request, u32 value) {
+	private void ioctlU32(u32 request, u32 value) {
 		i32 fd = self.requireFd();
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
 		CodecOps.writeU32LE(raw, 0, value);
@@ -56,15 +56,15 @@ public class LinuxUsbTransport implements IUsbTransport {
 	}
 
 	public void setConfiguration(u8 configValue) {
-		self.ioctlU32(u64(USBDEVFS_SETCONFIGURATION()), u32(configValue));
+		self.ioctlU32(u32(USBDEVFS_SETCONFIGURATION()), u32(configValue));
 	}
 
 	public void claimInterface(u8 interfaceNumber) {
-		self.ioctlU32(u64(USBDEVFS_CLAIMINTERFACE()), u32(interfaceNumber));
+		self.ioctlU32(u32(USBDEVFS_CLAIMINTERFACE()), u32(interfaceNumber));
 	}
 
 	public void releaseInterface(u8 interfaceNumber) {
-		self.ioctlU32(u64(USBDEVFS_RELEASEINTERFACE()), u32(interfaceNumber));
+		self.ioctlU32(u32(USBDEVFS_RELEASEINTERFACE()), u32(interfaceNumber));
 	}
 
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {

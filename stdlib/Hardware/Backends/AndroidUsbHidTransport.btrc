@@ -94,7 +94,7 @@ public class AndroidHidTransport implements IHidTransport {
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		i32 fd = self.requireFd();
 		MemoryRange<u8> framed = frameFeatureReport(reportId, payload);
-		ioctl(fd, u32(hidrawSetFeatureRequest(framed.length)), framed);
+		ioctl(fd, hidrawSetFeatureRequest(framed.length), framed);
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
@@ -102,7 +102,7 @@ public class AndroidHidTransport implements IHidTransport {
 		MemoryRange<u8> framed = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
 		framed[0] = reportId;
 		try {
-			return unframeFeatureReport(framed, i64(ioctl(fd, u32(hidrawGetFeatureRequest(framed.length)), framed)));
+			return unframeFeatureReport(framed, i64(ioctl(fd, hidrawGetFeatureRequest(framed.length), framed)));
 		} catch (PlatformError unavailable) {
 			return null;
 		}
