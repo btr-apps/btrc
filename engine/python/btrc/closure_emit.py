@@ -4,7 +4,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 `@callable` and `@synthesized(cell)` templates.
 """
 
-from . import flow_analysis, layout, releases
+from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
 from .flow_analysis import marked
 from .loader import HELPER
@@ -153,6 +153,12 @@ def chosen(writer, core: Core, emit, name: str = ""):
     form = function.get("inline") and ("entry" if function.get("entry") else "inline")
     if "calling" in emit.named and any(map(releases.runs_functions, flow_analysis.every(core))):
         form = "calling"
+    if "waiting" in emit.named and workgroups.marks(core):
+        form = "waiting"
+    elif "sharing" in emit.named and False in workgroups.marks(core):
+        form = "sharing"
+    elif "kept" in emit.named and not writer.env_map.keys().isdisjoint(flow_analysis.declared(core)):
+        form = "kept"
     return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
 
 

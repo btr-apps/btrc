@@ -52,7 +52,7 @@ public class StereoOutput implements IAudioCallback {
 /// A wait-free ring of sound with any number of channels, from one thread to one other.
 public class AudioRing {
 	i64 channelCount;
-	i64 room;
+	public const i64 capacity;
 	/// The samples of each channel in one piece.
 	MemoryRange<f32> samples;
 	Atomic<i64> written = Atomic<i64>(0);
@@ -65,11 +65,9 @@ public class AudioRing {
 		}
 		self.channelCount = channels;
 		i64 room = i64(Math.nextPow2(u64(frames)));
-		self.room = room;
+		self.capacity = room;
 		self.samples = MemoryRange.allocate<f32>(room * channels);
 	}
-
-	@inline @dsp public i64 capacity { get => self.room; }
 
 	/// Frames that wait to be taken.
 	@inline @dsp public i64 available { get => self.written.get(MemoryOrder.Acquire) - self.read.get(MemoryOrder.Acquire); }
@@ -77,11 +75,11 @@ public class AudioRing {
 	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent.
 	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames) {
 		i64 start = self.written.get(MemoryOrder.Relaxed);
-		i64 count = Math.min(frames, self.room - (start - self.read.get(MemoryOrder.Acquire)));
+		i64 count = Math.min(frames, self.capacity - (start - self.read.get(MemoryOrder.Acquire)));
 		MemoryRange<f32> ring = self.samples;
 		for (i64 c = 0; c < self.channelCount; c += 1) {
 			for (i64 i = 0; i < count; i += 1) {
-				i64 at = c * self.room + ((start + i) & (self.room - 1));
+				i64 at = c * self.capacity + ((start + i) & (self.capacity - 1));
 				f32 sample = 0.0;
 				if (c < channels.length) {
 					MemoryRange<f32> source = channels[c];
@@ -104,7 +102,7 @@ public class AudioRing {
 		for (i64 c = 0; c < channels.length && c < self.channelCount; c += 1) {
 			MemoryRange<f32> target = channels[c];
 			for (i64 i = 0; i < count && i < target.length; i += 1) {
-				i64 at = c * self.room + ((start + i) & (self.room - 1));
+				i64 at = c * self.capacity + ((start + i) & (self.capacity - 1));
 				if (at >= 0 && at < ring.length) {
 					target[i] = ring[at];
 				}

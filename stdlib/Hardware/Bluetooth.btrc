@@ -237,7 +237,7 @@ public class BleCharacteristic {
 		self.uuid = uuid;
 		self.properties = properties;
 		self.valueHandle = valueHandle;
-		self.currentValue = initialValue != null ? copyBytes(initialValue) : MemoryRange.allocate<u8>(0);
+		self.currentValue = initialValue != null ? initialValue.clone() : MemoryRange.allocate<u8>(0);
 	}
 
 	/// Whether notifications/indications are enabled (`@inline @realtime` read; setting `true` requires `canNotify`).
@@ -266,7 +266,7 @@ public class BleCharacteristic {
 		if (!self.canRead) {
 			throw StateError("BLE characteristic does not permit reads");
 		}
-		return copyBytes(self.currentValue);
+		return self.currentValue.clone();
 	}
 
 	/// Updates the characteristic value, enforcing the Write or WriteWithoutResponse property bit.
@@ -274,7 +274,7 @@ public class BleCharacteristic {
 		if (!self.canWrite) {
 			throw StateError("BLE characteristic does not permit writes");
 		}
-		self.currentValue = copyBytes(data);
+		self.currentValue = data.clone();
 	}
 }
 
@@ -315,7 +315,7 @@ public struct BleAdvPacket {
 		}
 		u8 hdrLen = actualLen > 255 ? u8(255) : u8(actualLen);
 		BleAdvPacket pkt = BleAdvPacket(BleAdvHeader(0, hdrLen), null);
-		pkt.readEntries(copyBytes(bytes, offset, actualLen));
+		pkt.readEntries(bytes.slice(offset, actualLen).clone());
 		return pkt;
 	}
 
@@ -330,7 +330,7 @@ public struct BleAdvPacket {
 		u64 addrBits = (u64(Bytes.readU16LE(pdu, bodyStart + 4)) << 32) | u64(Bytes.readU32LE(pdu, bodyStart));
 		BleAddressType addrType = (hdr.pduFlags & BLE_PDU_FLAG_TX_RANDOM) != 0 ? BleAddressType.Random : BleAddressType.Public;
 		BleAdvPacket pkt = BleAdvPacket(hdr, BleAddress(addrBits, addrType));
-		pkt.readEntries(copyBytes(pdu, bodyStart + 6, payloadLen - 6));
+		pkt.readEntries(pdu.slice(bodyStart + 6, payloadLen - 6).clone());
 		return pkt;
 	}
 

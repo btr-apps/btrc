@@ -4,8 +4,6 @@ Separates stateless type-alias resolution, ownership/status rule matching, and n
 constant validation from the `Classifier` orchestration pass.
 """
 
-from __future__ import annotations
-
 import re
 
 from .bind_eval import enum_underlying_kind, parse_const_int
@@ -69,6 +67,17 @@ def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
     if const_tok and raw.startswith(const_tok + " "):
         return f"{const_tok} {c_tag} {raw[len(const_tok) + 1:]}"
     return f"{c_tag} {raw}"
+
+
+def format_declared(ref: RawTypeRef, const_tok: str) -> str:
+    """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of an array's elements,
+    and of a value, whose type can be an array too."""
+    raw = ref.raw
+    if ref.array_len is not None and ref.pointers and ref.top_const:
+        raw = raw.replace(" [", f" {const_tok} [", 1)
+    if ref.is_const and not ref.pointers and not raw.startswith(const_tok + " "):
+        raw = f"{const_tok} {raw}"
+    return format_c_abi(raw, ref.c_tag, const_tok)
 
 
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:

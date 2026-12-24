@@ -1,0 +1,74 @@
+//! Extension: puts the language's words into the grammar of the VS Code extension, and packs the extension.
+
+import BtrcEditor.Engine;
+import Library.Core.Compression.Zip;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{Directory, File, Path, Process};
+
+const string EMPTY_PACKAGE = "[package]\nname = \"Words\"\nstdlib = [\"Library.Core\"]\n";
+const string CONTENT_TYPES = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\".json\" ContentType=\"application/json\"/><Default Extension=\".js\" ContentType=\"application/javascript\"/><Default Extension=\".md\" ContentType=\"text/markdown\"/><Default Extension=\".txt\" ContentType=\"text/plain\"/><Default Extension=\".png\" ContentType=\"image/png\"/><Default Extension=\".vsixmanifest\" ContentType=\"text/xml\"/></Types>\n";
+
+/// Asks the engine for the language's keywords and the names of its own types.
+JSONNode languageWords() {
+	string package = Directory.makeTempDir("btrc_words_");
+	try {
+		File.writeText(Path.join(package, "btrc.toml"), EMPTY_PACKAGE);
+		Vector<string> command = Engine.command(package);
+		ProcessOutput said = Process.run(command[0], command.slice(1, command.length), stdinData = "{\"query\":\"words\"}\n".toBytes());
+		if (said.exitCode != 0) {
+			throw StateError(f"the engine ended with {said.exitCode}: {said.stderr}");
+		}
+		return JSON.read(said.stdout)["result"];
+	} finally {
+		Directory.removeAll(package);
+	}
+}
+
+/// A pattern that finds each of `words`. The words that start with a capital letter are left to the pattern of type names.
+string patternOf(JSONNode words, Vector<string> more, Vector<string> without) {
+	Set<string> found = Set<string>();
+	for word in words.items {
+		if (word.text.toLowerASCII() == word.text) {
+			found.add(word.text);
+		}
+	}
+	for word in more {
+		found.add(word);
+	}
+	for word in without {
+		found.remove(word);
+	}
+	Vector<string> sorted = found.toVector();
+	sorted.sort();
+	return f"\\b(?:{string.join(sorted, "|")})\\b";
+}
+
+/// Writes the patterns for the language's words into `grammar.json` of the extension in `folder`.
+void updateGrammar(string folder) {
+	JSONNode words = languageWords();
+	string path = Path.join(folder, "grammar.json");
+	JSONValue grammar = JSON.parse(File.readText(path));
+	Map<string, JSONValue> repository = JSON.asObject((JSON.asObject(grammar) || Map<string, JSONValue>())["repository"]) || Map<string, JSONValue>();
+	// The first three have a color of their own, and `main` and `print` read like any other function.
+	(JSON.asObject(repository["keywords"]) || Map<string, JSONValue>())["match"] = JSONValue.Text(patternOf(words["keywords"], [], ["true", "false", "null", "main", "print"]));
+	(JSON.asObject(repository["types"]) || Map<string, JSONValue>())["match"] = JSONValue.Text(patternOf(words["types"], ["string"], []));
+	File.writeText(path, f"{JSON.stringify(grammar, indent = 2)}\n");
+}
+
+/// Packs the files of the extension in `folder` into a `.vsix` file in it, and returns the path of that.
+string packExtension(string folder) {
+	JSONNode package = JSON.read(File.readText(Path.join(folder, "package.json")));
+	string name = package["name"].text;
+	string version = package["version"].text;
+	ZipWriter archive = ZipWriter();
+	archive.addText("[Content_Types].xml", CONTENT_TYPES);
+	archive.addText("extension.vsixmanifest", f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">\n<Metadata><Identity Language=\"en-US\" Id=\"{name}\" Version=\"{version}\" Publisher=\"{package["publisher"].text}\"/><DisplayName>{package["displayName"].text}</DisplayName><Description xml:space=\"preserve\">{package["description"].text}</Description><Categories>Programming Languages</Categories><Icon>extension/{package["icon"].text}</Icon><Properties><Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"{package["engines"]["vscode"].text}\"/></Properties></Metadata>\n<Installation><InstallationTarget Id=\"Microsoft.VisualStudio.Code\"/></Installation>\n<Dependencies/>\n<Assets><Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/><Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/></Assets>\n</PackageManifest>\n");
+	for entry in Directory.list(folder) {
+		if (entry.isFile && !entry.name.startsWith(".") && !entry.name.endsWith(".vsix")) {
+			archive.addEntry(f"extension/{entry.name}", File.readBytes(entry.path));
+		}
+	}
+	string path = Path.join(folder, f"{name}-{version}.vsix");
+	File.writeBytes(path, archive.finish());
+	return path;
+}

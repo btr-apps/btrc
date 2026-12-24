@@ -10,7 +10,7 @@ public enum AnsiColor : u8 { Black = 30, Red = 31, Green = 32, Yellow = 33, Blue
 const i32 ANSI_BACKGROUND = 10;
 
 /// ANSI Control Sequence Introducer (CSI) cursor and screen commands.
-public enum CsiCommand : u8 { AltScreenEnter = 0, AltScreenExit = 1, ClearLine = 2, ClearScreen = 3, ClearToEol = 4, ClearToEos = 5, CursorBack = 6, CursorDown = 7, CursorForward = 8, CursorHome = 9, CursorPos = 10, CursorUp = 11, HideCursor = 12, RestoreCursor = 13, SaveCursor = 14, ShowCursor = 15 }
+enum CsiCommand : u8 { AltScreenEnter = 0, AltScreenExit = 1, ClearLine = 2, ClearScreen = 3, ClearToEol = 4, ClearToEos = 5, CursorBack = 6, CursorDown = 7, CursorForward = 8, CursorHome = 9, CursorPos = 10, CursorUp = 11, HideCursor = 12, RestoreCursor = 13, SaveCursor = 14, ShowCursor = 15 }
 
 /// The end of the sequence for `command`.
 @noThrow string csiCode(CsiCommand command) {

@@ -193,6 +193,12 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             hlp_for[sym] = emitted_hlp[(sym, ct)]
     raw_fields = rec.get("fields", ())
     check_bind(not isinstance(raw_fields, (list, tuple)), f"record '{name}' fields must be a list of tables")
+
+    def aux_field(part: str, other: str) -> str:
+        check_bind(other in aux_ctx or other in aux_len or other == fname,
+                   f"record '{owner}' colliding {part}-field '{other}'")
+        return other
+
     for f in raw_fields:
         check_bind(not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", ""))) or bool(set(f) - FIELD_KEYS),
                    f"record '{name}' has invalid field entry")
@@ -208,183 +214,105 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                    f"record '{owner}' conflicting read-only/write-only/take")
         if kind not in ("cstr", "wstr") and (not ro or take):
             wr_fields.add(fname)
+        # What this kind of field has: a member that reads it, one that sets it, a field that keeps the value alive.
+        shape = "".join(part.capitalize() for part in kind.split("_"))
+        gets, sets, getter, member, setter, pinned = not wo, not ro, f"Get{shape}", btrc, f"set{_pascal(btrc)}", ""
+        fct = norm_c_abi(f["c-type"], "field type") if f.get("c-type") else ""
+        given, told = {"max_len": f.get("max-len", 32768)}, {"read_only": ro, "write_only": wo}
         if kind == "scalar":
-            _chk_m(btrc, reserved, used_m, owner)
             bt = check_scalar_type(f.get("type", ""), scalar_types, raw_void, False, f"record '{owner}'")
-            methods.append(cp("recGetScalar").format(type=bt, btrc=btrc, c_type=ct, field=fname))
-            if has_view:
-                v_methods.append(cp("recViewGetScalar").format(
-                    type=bt, btrc=btrc, zero=zero_literal(surf, bt, float_types), c_type=ct, field=fname))
-            fct = ""
-            if not ro:
-                sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                fct = norm_c_abi(f.get("c-type", "") or _reverse_c_type(bt, conv), "field type")
-                if "*" in fct or fct == raw_void:
-                    raise BindingError("E0144", f"invalid C type '{fct}' on scalar '{owner}'")
-                methods.append(cp("recSetScalar").format(setter=sn, type=bt, c_type=ct, field=fname, field_c=fct))
-                if has_view:
-                    v_methods.append(cp("recViewSetScalar").format(setter=sn, type=bt, c_type=ct, field=fname,
-                                                                   field_c=fct))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "read_only": ro, "c_type": fct})
+            gets, fct = True, norm_c_abi(fct or _reverse_c_type(bt, conv), "field type") if sets else ""
+            check_bind("*" in fct or fct == raw_void, f"invalid C type '{fct}' on scalar '{owner}'")
+            given = {"type": bt, "zero": zero_literal(surf, bt, float_types)}
+            told = {"type": bt, "read_only": ro, "c_type": fct}
         elif kind == "cstr":
-            _chk_m(btrc, reserved, used_m, owner)
-            methods.append(cp("recGetCstr").format(btrc=btrc, c_type=ct, field=fname))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind})
+            gets, sets, told = True, False, {}
         elif kind in ("wstr", "bytes"):
-            _chk_m(btrc, reserved, used_m, owner)
-            if not is_pos_int(ml := f.get("max-len")):
-                raise BindingError("E0144", f"record '{owner}' requires positive integer 'max-len'")
-            if kind == "wstr":
-                methods.append(cp("recGetWstr").format(btrc=btrc, c_type=ct, field=fname, max_len=ml, min_bytes=ml * 2))
-            else:
-                methods.append(cp("recGetBytes").format(btrc=btrc, c_type=ct, field=fname, max_len=ml))
-                if not ro:
-                    sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                    methods.append(cp("recSetBytes").format(setter=sn, c_type=ct, field=fname, max_len=ml))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "max_len": ml, "read_only": ro})
+            check_bind(not is_pos_int(ml := f.get("max-len")), f"record '{owner}' requires positive integer 'max-len'")
+            gets, sets, told = True, sets and kind == "bytes", {"max_len": ml, "read_only": ro}
+            given["min_bytes"] = ml * 2
         elif kind == "callback":
             check_bind("read-only" in f or "write-only" in f, f"record '{owner}' callback rejects read/write-only")
-            _chk_m(btrc, reserved, used_m, owner)
-            cb_t, fn_c, ctx_f = f.get("callback", ""), f.get("fn-c-type", ""), f.get("ctx-field", "")
-            check_bind(cb_t not in cb_names or not valid_fnptr(fn_c) or (bool(ctx_f) and not C_FIELD_RE.match(ctx_f))
-                       or (bool(ctx_f) and cb_t not in ctx_cbs), f"record '{owner}' has invalid callback spec")
+            pinned, fn_c, ctx_f = f.get("callback", ""), f.get("fn-c-type", ""), f.get("ctx-field", "")
+            check_bind(pinned not in cb_names or not valid_fnptr(fn_c) or bool(ctx_f) and (
+                not C_FIELD_RE.match(ctx_f) or pinned not in ctx_cbs), f"record '{owner}' has invalid callback spec")
+            gets, setter, fn_c = False, btrc, " ".join(fn_c.split())
             if ctx_f:
-                check_bind(ctx_f in aux_ctx or ctx_f in aux_len or ctx_f == fname,
-                           f"record '{owner}' colliding ctx-field '{ctx_f}'")
-                aux_ctx.add(ctx_f)
-            pid = _pin_id(fname, used_pins, name)
-            pins.append(cp("recPinField").format(cb_type=cb_t, field=pid))
-            ctx_set = cp("recSetCbCtx").format(c_type=ct, ctx_field=ctx_f) if ctx_f else ""
-            methods.append(cp("recSetCb").format(btrc=btrc, cb_type=cb_t, field=pid, c_type=ct,
-                                                 fn_c=" ".join(fn_c.split()), ctx_set=ctx_set))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "callback": cb_t,
-                               "ctx_field": ctx_f, "fn_c_type": " ".join(fn_c.split())})
+                aux_ctx.add(aux_field("ctx", ctx_f))
+            given = {"cb_type": pinned, "fn_c": fn_c,
+                     "ctx_set": cp("recSetCbCtx").format(c_type=ct, ctx_field=ctx_f) if ctx_f else ""}
+            told = {"callback": pinned, "ctx_field": ctx_f, "fn_c_type": fn_c}
         elif kind == "view":
             vn = f.get("view", "")
             check_bind(vn not in valid_views, f"record '{owner}' references unknown view '{vn}'")
             if used_views is not None:
                 used_views.add(vn)
-            fct = norm_c_abi(f["c-type"], "field type") if f.get("c-type") else ""
             if fct:
                 stars, is_c, _, _ = c_ptr_info(fct, conv.first_token("const_tok"))
-                check_bind(stars != 1 or (not wo and valid_views[vn] == "rw" and is_c)
-                           or (not ro and valid_views[vn] == "ro" and not is_c),
+                check_bind(stars != 1 or (gets and valid_views[vn] == "rw" and is_c)
+                           or (sets and valid_views[vn] == "ro" and not is_c),
                            f"record '{owner}' view c-type '{fct}' incompatible with '{vn}'")
+            check_bind(sets and (not fct or fct == raw_void), f"record '{owner}' writable view requires 'c-type'")
             length = field_length(surf, conv, unit, raw_fields, f, ct, tr, fct, vn)
-            if not wo:
-                _chk_m(btrc, reserved, used_m, owner)
-                methods.append(cp("recGetView").format(view=vn, btrc=btrc, c_type=ct, field=fname, length=length,
-                                                       get=cp(f"recGetR{valid_views[vn][1]}")))
-                v_methods += methods[-1:] if has_view else []
-            if not ro:
-                check_bind(not fct or fct == raw_void, f"record '{owner}' writable view requires 'c-type'")
-                sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                methods.append(cp("recSetView").format(setter=sn, view=vn, c_type=ct, field=fname, field_c=fct))
-                if has_view:
-                    v_methods.append(cp("recViewSetView").format(setter=sn, view=vn, c_type=ct, field=fname,
-                                                                 field_c=fct))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "view": vn, "read_only": ro,
-                               "write_only": wo, "c_type": fct, "length": length})
+            given = {"view": vn, "length": length, "get": cp(f"recGetR{valid_views[vn][1]}")}
+            told = {"view": vn, **told, "c_type": fct, "length": length}
         elif kind == "handle":
             hn = f.get("handle", "")
             hm = mat_h(hn) if mat_h is not None else handle_meta.get(hn)
             check_bind(hm is None, f"record '{owner}' references unknown handle '{hn}'")
-            fct = norm_c_abi(f.get("c-type", "") or hm.c_type, "field type")
-            own, z_e = hm.ownership, zero_literal(surf, hm.raw_type, float_types)
-            nc = cp("recNullPtr" if hm.is_ptr else "recNullScalar")
+            fct = fct or norm_c_abi(hm.c_type, "field type")
+            own, zero = hm.ownership, zero_literal(surf, hm.raw_type, float_types)
             check_bind("length" in f and (not hm.memory or wo or take), f"record '{owner}' has a length but no memory")
             length = field_length(surf, conv, unit, raw_fields, f, ct, tr, fct)
+            check_bind(take and (own != "unique" or not hm.is_ptr),
+                       f"record '{owner}' take = true requires unique pointer handle")
+            check_bind(not take and not wo and (own == "unique" or (own == "rc" and not hm.retain)),
+                       f"record '{owner}' sound ownership check failed for '{hn}'")
             if take:
-                check_bind(own != "unique" or not hm.is_ptr,
-                           f"record '{owner}' take = true requires unique pointer handle")
-                tn = _chk_m(f"take{_pascal(btrc)}", reserved, used_m, owner)
-                zc = z_e if hm.is_ptr else cp("castExpr").format(type=hm.raw_type, expr=z_e)
-                methods.append(cp("recTakeHandle").format(handle=hn, taker=tn, raw_type=hm.raw_type, c_type=ct,
-                                                          field=fname, field_c=fct, null_cond=nc, zero=zc))
-            else:
-                check_bind((own == "unique" and not wo) or (own == "rc" and not wo and not hm.retain),
-                           f"record '{owner}' sound ownership check failed for '{hn}'")
-                pid = _pin_id(fname, used_pins, name) if (own == "rec_alloc" or not ro) else ""
-                if pid:
-                    pins.append(cp("recPinField").format(cb_type=hn, field=pid))
-                if not wo:
-                    _chk_m(btrc, reserved, used_m, owner)
-                    if own == "rec_alloc":
-                        methods.append(cp("recGetPin").format(type=hn, btrc=btrc, field=pid))
-                    else:
-                        rs = cp("recHandleRetain").format(retain_fn=hlp_name(hm.retain)) if (
-                            own == "rc" and hm.retain) else ""
-                        methods.append(cp("recGetHandle").format(handle=hn, btrc=btrc, raw_type=hm.raw_type,
-                                                                 c_type=ct, field=fname, null_cond=nc, retain=rs,
-                                                                 length=length))
-                if not ro:
-                    sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                    methods.append(cp("recSetHandle").format(setter=sn, handle=hn, raw_type=hm.raw_type, zero=z_e,
-                                                             pin_id=pid, c_type=ct, field=fname, field_c=fct))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "handle": hn, "c_type": fct,
-                               "read_only": ro, "write_only": wo, "take": take, "length": length})
+                sets, getter, member = False, "TakeHandle", f"take{_pascal(btrc)}"
+            elif own == "rec_alloc":
+                getter = "GetPin"
+            pinned = hn if not take and (own == "rec_alloc" or not ro) else ""
+            given = {"handle": hn, "type": hn, "raw_type": hm.raw_type, "zero": zero, "length": length,
+                     "null_cond": cp("recNullPtr" if hm.is_ptr else "recNullScalar"),
+                     "retain": cp("recHandleRetain").format(retain_fn=hlp_name(hm.retain))
+                     if own == "rc" and hm.retain else ""}
+            told = {"handle": hn, "c_type": fct, **told, "take": take, "length": length}
         elif kind in ("cstr_ptr", "wstr_ptr"):
             is_c = kind == "cstr_ptr"
-            ml = 0 if is_c else f.get("max-len", 32768)
-            check_bind(not is_c and not is_pos_int(ml), f"record '{owner}' requires positive integer 'max-len'")
-            fct = norm_c_abi(f.get("c-type", "") or (cp("cConstCharPtr") if is_c else ""), "field type") if (
-                is_c or f.get("c-type")) else ""
-            check_bind(not ro and (not fct or fct == raw_void), f"record '{owner}' writable {kind} requires 'c-type'")
-            if not wo:
-                _chk_m(btrc, reserved, used_m, owner)
-                methods.append(cp("recGetCstrPtr" if is_c else "recGetWstrPtr").format(
-                    btrc=btrc, c_type=ct, field=fname, max_len=ml))
-            if not ro:
-                pid = _pin_id(fname, used_pins, name)
-                pins.append(cp("recPinField").format(
-                    cb_type=mp("rangeType").format(elem=mp("rawByte" if is_c else "rawU16")), field=pid))
-                sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-                methods.append(cp("recSetCstrPtr" if is_c else "recSetWstrPtr").format(
-                    setter=sn, pin_id=pid, c_type=ct, field=fname, field_c=fct))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "c_type": fct, "read_only": ro,
-                               "write_only": wo, **({"max_len": ml} if not is_c else {})})
-        elif kind == "bytes_ptr":
-            lf, lct = f.get("len-field", ""), f.get("len-c-type", "")
+            check_bind(not is_c and not is_pos_int(given["max_len"]),
+                       f"record '{owner}' requires positive integer 'max-len'")
+            fct = fct or cp("cConstCharPtr") * is_c
+            check_bind(sets and (not fct or fct == raw_void), f"record '{owner}' writable {kind} requires 'c-type'")
+            pinned = mp("rangeType").format(elem=mp("rawByte" if is_c else "rawU16")) if sets else ""
+            told = {"c_type": fct, **told, **({} if is_c else given)}
+        elif kind in ("bytes_ptr", "str_array"):
+            part = "len" if kind == "bytes_ptr" else "count"
+            lf, lct = f.get(f"{part}-field", ""), f.get(f"{part}-c-type", "")
+            check_bind(ro and part == "count", f"record '{owner}' str_array cannot be read-only")
             check_bind(ro and not lf, f"record '{owner}' read-only bytes_ptr requires len-field")
             if lf:
-                check_bind(lf in aux_len or lf in aux_ctx or lf == fname,
-                           f"record '{owner}' colliding len-field '{lf}'")
-                aux_len.add(lf)
-            fct = norm_c_abi(f.get("c-type", "") or cp("cConstVoidPtr"), "field type")
-            rt_b = mp("rangeType").format(elem=mp("rawByte"))
-            pid = "" if ro else _pin_id(fname, used_pins, name)
-            if pid:
-                pins.append(cp("recPinField").format(cb_type=rt_b, field=pid))
-            if not wo:
-                _chk_m(btrc, reserved, used_m, owner)
-                methods.append(cp("recGetBytesPtrLen").format(btrc=btrc, c_type=ct, field=fname, len_field=lf) if lf
-                               else cp("recGetPin").format(type=rt_b, btrc=btrc, field=pid))
-            sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner) if not ro else ""
-            lct_n, lz, lm, ls = _len_parts(cp, ct, lf, lct, sn, conv, tr, owner, raw_void)
-            if not ro:
-                methods.append(cp("recSetBytesPtr").format(
-                    setter=sn, pin_id=pid, c_type=ct, field=fname, field_c=fct, len_zero=lz, len_max=lm, len_set=ls))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "c_type": fct, "read_only": ro,
-                               "write_only": wo, "len_field": lf, "len_c_type": lct_n})
-        elif kind == "str_array":
-            check_bind(ro, f"record '{owner}' str_array cannot be read-only")
-            cf, cct = f.get("count-field", ""), f.get("count-c-type", "")
-            if cf:
-                check_bind(cf in aux_len or cf in aux_ctx or cf == fname,
-                           f"record '{owner}' colliding count-field '{cf}'")
-                aux_len.add(cf)
-            fct = norm_c_abi(f.get("c-type", "") or cp("cStrArrPtr"), "field type")
-            pid = _pin_id(fname, used_pins, name)
-            pins.append(cp("recStrArrPins").format(pin_id=pid))
-            str_arr_pins.append(pid)
-            sn = _chk_m(f"set{_pascal(btrc)}", reserved, used_m, owner)
-            cct_n, cz, cm, cs = _len_parts(cp, ct, cf, cct, sn, conv, tr, owner, raw_void)
-            methods.append(cp("recSetStrArr").format(
-                setter=sn, pin_id=pid, c_type=ct, field=fname, field_c=fct, cnt_zero=cz, cnt_max=cm, cnt_set=cs))
-            rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "c_type": fct,
-                               "count_field": cf, "count_c_type": cct_n})
+                aux_len.add(aux_field(part, lf))
+            fct = fct or cp("cConstVoidPtr" if part == "len" else "cStrArrPtr")
+            pinned = mp("rangeType").format(elem=mp("rawByte")) if sets else ""
+            lct, zero, most, put = _len_parts(cp, ct, lf, lct, setter, conv, tr, owner, raw_void)
+            given = {"type": pinned, "len_field": lf, "len_zero": zero, "len_max": most, "len_set": put}
+            gets, getter = gets and part == "len", getter if lf else "GetPin"
+            told = {"c_type": fct, **(told if part == "len" else {}), f"{part}_field": lf, f"{part}_c_type": lct}
         else:
             raise BindingError("E0144", f"record '{owner}' has unknown kind '{kind}'")
+        pid = _pin_id(fname, used_pins, name) if pinned else ""
+        if pid:
+            pins.append(cp("recStrArrPins" if kind == "str_array" else "recPinField").format(type=pinned, pin_id=pid))
+            str_arr_pins += [pid] * (kind == "str_array")
+        given |= dict(btrc=member, setter=setter, c_type=ct, field=fname, field_c=fct, pin_id=pid)
+        for there, new, made in ((gets, member, getter), (sets, setter, f"Set{shape}")):
+            if there:
+                _chk_m(new, reserved, used_m, owner)
+                methods.append(cp(f"rec{made}").format(**given))
+                if has_view and surf.has_part("cb", f"recView{made}"):
+                    v_methods.append(cp(f"recView{made}").format(**given))
+        rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, **told})
     check_bind(bool(aux_ctx & seen_fields), f"record '{name}' cannot expose callback ctx-field")
     check_bind(bool(aux_len & wr_fields), f"record '{name}' cannot expose writable length/count field")
     if has_arr:

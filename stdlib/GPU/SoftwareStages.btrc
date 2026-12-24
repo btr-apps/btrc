@@ -1,0 +1,117 @@
+//! SoftwareStages: `@gpu(vertex)` and `@gpu(pixel)` functions on the software device, from the body that a GPU runs.
+
+import Library.Core.Gpu.CpuShader;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.GPU.SoftwareRasterSampler;
+import Library.GPU.SoftwareTexOps;
+
+/// Gives a run the buffers and values that are bound for its function.
+@send void bindSoftwareMemory(CpuRun run, Vector<ShaderBindingInfo> bindings, SoftwareResourceTable resources) {
+	for binding in bindings {
+		if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
+			run.setMemory(binding.slot, resources.requireBytes(binding.slot, binding.byteSize));
+		}
+	}
+}
+
+/// The vertex shader of a pipeline: its `@gpu` function, or null if it has none.
+@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? softwareVertexFunction(ShaderModule? shader) {
+	CpuShader? code = shader.cpu;
+	if (code == null) {
+		return null;
+	}
+	return (SoftwareVertexInput input, SoftwareVertexOutput out) => input.run(code, out);
+}
+
+@send Function<void(SoftwareFragmentInput)>? softwarePixelFunction(ShaderModule? shader) {
+	CpuShader? code = shader.cpu;
+	if (code == null) {
+		return null;
+	}
+	return (SoftwareFragmentInput input) => input.run(code);
+}
+
+/// The textures of a pixel shader. It finds the level of detail for a sample from how far the coordinates move from pixel to
+/// pixel, in blocks of 2 by 2.
+class SoftwarePixelTextures implements ICpuTextures {
+	private SoftwareResourceTable resources;
+	/// The samples of this run that need a level of detail, those levels, and the coordinates that they come from, in
+	/// texels, for the four pixels of a block.
+	i64 levelCount = 0;
+	i64 blockPixel = 0;
+	MemoryRange<f32> levels;
+	private MemoryRange<f64> levelU;
+	private MemoryRange<f64> levelV;
+	private MemoryRange<f64> levelW;
+
+	SoftwarePixelTextures(SoftwareResourceTable resources) {
+		self.resources = resources;
+		self.levels = MemoryRange.allocate<f32>(SW_MAX_LEVEL_SAMPLES);
+		self.levelU = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
+		self.levelV = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
+		self.levelW = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
+	}
+
+	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) {
+		return self.resources.texel(slot, kind, at, level);
+	}
+
+	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) {
+		return self.resources.filtered(slot, sampler, at, layer, level);
+	}
+
+	@send public f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer) {
+		SoftwareTextureData tex = self.resources.requireTexture(slot);
+		SamplerDesc filter = self.resources.samplerAt(sampler);
+		f32 level = tex.mipLevels > 1 || filter.minFilter != filter.magFilter ? self.nextLevel(tex, at) : 0.0;
+		return self.resources.filtered(slot, sampler, at, layer, level);
+	}
+
+	@send public u32x3 size(i32 slot, u32 level) {
+		return self.resources.size(slot, level);
+	}
+
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.resources.store(slot, at, color);
+	}
+
+	/// Begins a run for a pixel, which is number `blockPixel` of a block whose levels are looked for.
+	@inline @send void begin(i32 blockPixel) {
+		self.levelCount = 0;
+		self.blockPixel = i64(blockPixel);
+	}
+
+	/// The level of detail for the next sample of this run, and a note of where it is.
+	@send private f32 nextLevel(SoftwareTextureData tex, f32x3 at) {
+		i64 call = self.levelCount;
+		if (call >= SW_MAX_LEVEL_SAMPLES) {
+			throw SoftwareShaderError("a pixel shader can call sampleTexture2D # times: use sampleTexture2DLevel or sampleTexture2DGrad", i32(SW_MAX_LEVEL_SAMPLES));
+		}
+		self.levelCount = call + 1;
+		i64 place = call * 4 + self.blockPixel;
+		self.levelU[place] = f64(at.x) * f64(tex.width);
+		self.levelV[place] = f64(at.y) * f64(tex.height);
+		self.levelW[place] = tex.dimension == GpuTextureDimension.D3 ? f64(at.z) * f64(tex.sliceCountForMip(0)) : 0.0;
+		return self.levels[call];
+	}
+
+	/// Finds the levels of the first `count` samples from the coordinates of a block's four pixels. Returns whether
+	/// any is new.
+	@send bool updateLevels(i64 count) {
+		bool changed = false;
+		for (i64 call = 0; call < count; call += 1) {
+			i64 at = call * 4;
+			f64x3 first = f64x3(self.levelU[at], self.levelV[at], self.levelW[at]);
+			f64x3 right = f64x3(self.levelU[at + 1], self.levelV[at + 1], self.levelW[at + 1]) - first;
+			f64x3 down = f64x3(self.levelU[at + 2], self.levelV[at + 2], self.levelW[at + 2]) - first;
+			f32 level = softwareLevelOfDetail(right.x, right.y, down.x, down.y, right.z, down.z);
+			changed = changed || level != self.levels[call];
+			self.levels[call] = level;
+		}
+		return changed;
+	}
+}

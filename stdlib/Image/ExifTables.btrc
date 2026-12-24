@@ -77,7 +77,7 @@ const ExifTagFacts[42] EXIF_TAGS = [
 }
 
 /// The directory that `tag` belongs to.
-@realtime public ExifDirectory exifTagDirectory(ExifTag tag) {
+@realtime ExifDirectory exifTagDirectory(ExifTag tag) {
 	return exifTagFacts(tag).directory;
 }
 

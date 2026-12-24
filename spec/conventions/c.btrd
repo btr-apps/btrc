@@ -200,10 +200,9 @@ rule c_named_buffer_pair;
 rule c_out_param_names;
 
 // The folders with headers in `$SDKROOT`, for a target whose compiler isn't there. The headers of one processor
-// (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own. The NDK has one for each processor, and the one
-// of 64-bit Arm phones is read.
-@syntax("usr/include", "include", "usr/include/x86_64-linux-gnu", "usr/include/aarch64-linux-gnu",
-	"usr/include/aarch64-linux-android")
+// (`<asm/...>`, and Debian's `<bits/...>`) have a folder of their own, and `{processor}` is the one that the target is
+// built for. The NDK has one for each processor, and the one of 64-bit Arm phones is read.
+@syntax("usr/include", "include", "usr/include/{processor}-linux-gnu", "usr/include/aarch64-linux-android")
 syntax sdk_folders;
 // The systems that a header is for, if only their SDK has it. It says whose headers `$SDKROOT` has.
 @map(kind = "sdk_of", header = "android/api-level.h", systems = "android")

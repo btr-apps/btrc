@@ -10,7 +10,7 @@ import Library.Testing.FrameBudget;
 import Library.Testing.Measure;
 
 /// How many frames `UiTelemetry` remembers. The next one takes the place of the oldest.
-public const i64 TELEMETRY_RING_CAPACITY = 2048;
+const i64 TELEMETRY_RING_CAPACITY = 2048;
 
 /// The times of one frame, in nanoseconds, and its heap allocations.
 public struct FrameMetrics {
@@ -42,7 +42,7 @@ public struct FrameMetrics {
 			"present_ns": JSONValue.Int(self.presentNs),
 			"total_ns": JSONValue.Int(self.totalNs),
 			"alloc_delta": Measure.json(self.allocDelta),
-			"hitch": JSONValue.Bool(self.hitch)
+			"hitch": JSONValue.Bool(self.hitch),
 		});
 	}
 
@@ -94,7 +94,7 @@ public struct TelemetryStats {
 			"mean_ns": Measure.json(timed ? self.meanNs : null),
 			"max_alloc_delta": Measure.json(self.maxAllocDelta),
 			"total_alloc_delta": Measure.json(self.totalAllocDelta),
-			"within_budget": JSONValue.Bool(self.withinBudget)
+			"within_budget": JSONValue.Bool(self.withinBudget),
 		});
 	}
 
@@ -208,7 +208,7 @@ public class UiTelemetry {
 	public JSONValue toJSONValue(bool includeFrames = true) {
 		Map<string, JSONValue> fields = {
 			"summary": self.summarize().toJSONValue(),
-			"hitch_threshold_ns": JSONValue.Int(self.hitchThresholdNs)
+			"hitch_threshold_ns": JSONValue.Int(self.hitchThresholdNs),
 		};
 		if (includeFrames) {
 			Vector<JSONValue> frames = Vector<JSONValue>(self.length);

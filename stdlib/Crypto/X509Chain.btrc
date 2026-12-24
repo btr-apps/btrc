@@ -235,9 +235,7 @@ public class X509Chain {
 				}
 			}
 		}
-		for c in dnHits {
-			skiHits.push(c);
-		}
+		skiHits.extend(dnHits);
 		return skiHits;
 	}
 
@@ -361,10 +359,7 @@ public class X509Chain {
 				return X509VerifyResult.ok();
 			}
 		}
-		Vector<X509Certificate> intermediates = Vector<X509Certificate>(chain.length > 1 ? chain.length - 1 : 0);
-		for (i64 i = 1; i < chain.length; i += 1) {
-			intermediates.push(chain[i]);
-		}
+		Vector<X509Certificate> intermediates = chain.slice(1, chain.length);
 		Vector<X509Certificate> path = [leaf];
 		Vector<i64> sigBudget = [X509_MAX_SIG_VERIFIES];
 		return X509Chain.dfsVerify(leaf, intermediates, trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth, 0, 0, path, sigBudget);

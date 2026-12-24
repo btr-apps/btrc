@@ -51,7 +51,7 @@ public struct ImageDiffResult {
 			"max_channel_delta": JSONValue.Int(i64(self.maxChannelDelta)),
 			"mean_abs_error": JSONValue.Number(self.meanAbsError),
 			"before_sha256": JSONValue.Text(self.beforeSha256),
-			"after_sha256": JSONValue.Text(self.afterSha256)
+			"after_sha256": JSONValue.Text(self.afterSha256),
 		});
 	}
 

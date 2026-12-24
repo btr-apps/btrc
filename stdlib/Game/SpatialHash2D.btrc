@@ -48,14 +48,16 @@ struct HashCells {
 /// A grid of square cells over a plane without borders. Each cell belongs to a bucket, and a bucket knows the boxes in its cells.
 /// Memory for all of them is there from the start, so a game can clear and fill the grid in every frame.
 public class SpatialHash2D {
-	f32 cellDim;
+	public const f32 cellSize;
 	u64 bucketMask;
 
 	/// The first link of each bucket, or -1.
 	MemoryRange<i32> buckets;
 	MemoryRange<HashLink> links;
 	MemoryRange<HashEntry> entries;
-	i64 countEntries = 0;
+
+	/// How many boxes there are.
+	public i64 entryCount { get; private set; } = 0;
 	i64 countLinks = 0;
 	i32 searches = 0;
 
@@ -72,7 +74,7 @@ public class SpatialHash2D {
 			throw InvalidArgumentError("SpatialHash2D maxEntries and maxLinks must be in 1..I32_MAX");
 		}
 		i64 count = i64(Math.nextPow2(u64(bucketCount)));
-		self.cellDim = cellSize;
+		self.cellSize = cellSize;
 		self.bucketMask = u64(count - 1);
 		MemoryRange<i32> buckets = MemoryRange.allocate<i32>(count);
 		buckets.fill(-1);
@@ -81,15 +83,11 @@ public class SpatialHash2D {
 		self.entries = MemoryRange.allocate<HashEntry>(maxEntries);
 	}
 
-	@inline @realtime public f32 cellSize { get => self.cellDim; }
-
-	/// How many boxes there are.
-	@inline @realtime public i64 entryCount { get => self.countEntries; }
 	@inline @realtime @range(min = 0) public i64 bucketCount { get => self.buckets.length; }
 
 	/// The cells that a box is in, or null if it has none or its cells have no exact number.
 	@inline @realtime private HashCells? cellsOf(f32 minX, f32 minY, f32 maxX, f32 maxY) {
-		f64 size = f64(self.cellDim);
+		f64 size = f64(self.cellSize);
 		f64 x0 = Math.floor(f64(minX) / size);
 		f64 y0 = Math.floor(f64(minY) / size);
 		f64 x1 = Math.floor(f64(maxX) / size);
@@ -106,7 +104,7 @@ public class SpatialHash2D {
 
 	/// Takes every box out.
 	@realtime public void clear() {
-		self.countEntries = 0;
+		self.entryCount = 0;
 		self.countLinks = 0;
 		self.buckets.fill(-1);
 	}
@@ -122,12 +120,12 @@ public class SpatialHash2D {
 		MemoryRange<HashEntry> entries = self.entries;
 		MemoryRange<HashLink> links = self.links;
 		MemoryRange<i32> buckets = self.buckets;
-		i64 entry = self.countEntries;
+		i64 entry = self.entryCount;
 		if (cells.columns > MAX_BOX_SPAN || cells.rows > MAX_BOX_SPAN || cells.columns * cells.rows > links.length - self.countLinks || entry < 0 || entry >= entries.length) {
 			return false;
 		}
 		entries[entry] = HashEntry(f32x2(minX, minY), f32x2(maxX, maxY), id, 0);
-		self.countEntries = entry + 1;
+		self.entryCount = entry + 1;
 		i64 link = self.countLinks;
 		for (i64 row = 0; row < cells.rows; row += 1) {
 			for (i64 column = 0; column < cells.columns; column += 1) {
@@ -156,7 +154,7 @@ public class SpatialHash2D {
 			return 0;
 		}
 		MemoryRange<HashEntry> entries = self.entries;
-		i64 count = self.countEntries;
+		i64 count = self.entryCount;
 		i64 written = 0;
 		HashCells? found = self.cellsOf(minX, minY, maxX, maxY);
 		// With more cells than boxes it is faster to look at the boxes.
@@ -220,12 +218,10 @@ public class SpatialHash2D {
 
 	/// The numbers of all boxes that share a point with `box`.
 	public Vector<i64> query(Bounds2D box) {
-		MemoryRange<i64> found = MemoryRange.allocate<i64>(self.countEntries);
+		MemoryRange<i64> found = MemoryRange.allocate<i64>(self.entryCount);
 		i64 count = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, found);
 		Vector<i64> ids = Vector<i64>(count);
-		for (i64 i = 0; i < count; i += 1) {
-			ids.push(found[i]);
-		}
+		ids.extend(found.sliceTo(count));
 		return ids;
 	}
 }
