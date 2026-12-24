@@ -329,8 +329,6 @@ void main() {{
 """)
         self.assertEqual(lines, ["true"] * len(X25519_LOW_ORDER) + [shared for *_, shared in X25519_NON_CANONICAL])
 
-    # Today: true for a key or R of order 1, 2, 4 or 8, so `01 00..` as key and `01 00..` as signature verify for every message.
-    @unittest.expectedFailure
     def test_ed25519_small_order_and_non_canonical_points(self):
         cases = [(key, msg, sig, ok) for msg, key, sig, ok in SPECCHECK]
         cases += [(WYCHEPROOF_ED25519_KEY, msg, sig, False) for msg, sig in WYCHEPROOF_ED25519]
@@ -339,7 +337,25 @@ void main() {{
                 cases += [(encoded, msg, SMALL_ORDER[1] + "00" * 32, False) for msg in ("", "706179203130")]
         calls = "\n".join(f'\tConsole.print(Ed25519.verify(Hex.decode("{key}"), Hex.decode("{msg}"), Hex.decode("{sig}")));'
                           for key, msg, sig, _ in cases)
-        lines = self._run(CRYPTO, f"import Library.Core.Bytes.Hex;\nimport Library.Crypto.Ed25519;\n\nvoid main() {{\n{calls}\n}}\n")
+        keys = "\n".join(f'\tConsole.print(isKey("{key}"));' for key in [*SMALL_ORDER, "02" + "00" * 31, "f0" + "ff" * 31, WYCHEPROOF_ED25519_KEY])
+        lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
+import Library.Crypto.{{Ed25519, Errors, Keys}};
+
+bool isKey(string hex) {{
+	try {{
+		return Ed25519PublicKey.fromHex(hex).toHex() == hex;
+	}} catch (InvalidKeyError e) {{
+		return false;
+	}}
+}}
+
+void main() {{
+{calls}
+{keys}
+}}
+""")
+        self.assertEqual(lines[len(cases):], ["false"] * (len(SMALL_ORDER) + 2) + ["true"])
+        lines = lines[:len(cases)]
         wrong = [(key, msg, sig) for (key, msg, sig, ok), line in zip(cases, lines, strict=True) if line != str(ok).lower()]
         self.assertEqual(wrong, [])
 
