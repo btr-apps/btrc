@@ -77,7 +77,7 @@ import Library.System.SignalTable;
 
 void main() {{
 	for sig in [{", ".join(f"Signal.{name}" for name in signals)}] {{
-		Console.print(f"{{Process.signalName(sig)}} {{Process.signalNumber(sig)}} {{Process.signalNumberForOs(TargetOs.Linux, sig)}} {{Process.signalNumberForOs(TargetOs.MacOS, sig)}}");
+		Console.print(f"{{Process.signalName(sig)}} {{Process.signalNumber(sig)}} {{Process.signalNumberForOs(TargetOS.Linux, sig)}} {{Process.signalNumberForOs(TargetOS.MacOS, sig)}}");
 	}}
 }}
 """)

@@ -17,10 +17,10 @@ const f64 BOUNDS_EPSILON = 1.0e-12;
 /// A ray whose direction along an axis is less than this is parallel to the planes across it.
 const f64 RAY_EPSILON = 1.0e-7;
 
-/// A box in two dimensions with sides along the axes. Its corners are finite, and `min` isn't above `max`.
+/// A box in two dimensions with sides along the axes, from the corner `min` to the corner `max`.
 public struct Bounds2D implements IFormattable {
-	public f32x2 min;
-	public f32x2 max;
+	private f32x2 low;
+	private f32x2 high;
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds2D(f32x2 minPoint, f32x2 maxPoint) {
@@ -30,8 +30,8 @@ public struct Bounds2D implements IFormattable {
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y) {
 			throw InvalidArgumentError("Bounds2D min must be <= max on every axis");
 		}
-		self.min = minPoint;
-		self.max = maxPoint;
+		self.low = minPoint;
+		self.high = maxPoint;
 	}
 
 	/// The box around `center` that goes `halfExtents` to each side.
@@ -42,6 +42,8 @@ public struct Bounds2D implements IFormattable {
 		return Bounds2D(center - halfExtents, center + halfExtents);
 	}
 
+	@inline @realtime public f32x2 min { get => self.low; }
+	@inline @realtime public f32x2 max { get => self.high; }
 	@inline @realtime public f32x2 center { get => (self.min + self.max) * f32(0.5); }
 	@inline @realtime public f32x2 extents { get => (self.max - self.min) * f32(0.5); }
 	@inline @realtime public f32x2 size { get => self.max - self.min; }
@@ -55,6 +57,23 @@ public struct Bounds2D implements IFormattable {
 			return false;
 		}
 		return point.x >= self.min.x && point.x <= self.max.x && point.y >= self.min.y && point.y <= self.max.y;
+	}
+
+	/// The box moved by `offset`.
+	@inline @realtime public Bounds2D moved(f32x2 offset) {
+		Bounds2D there = self;
+		there.low = self.low + offset;
+		there.high = self.high + offset;
+		return there;
+	}
+
+	/// Makes the box as large as it has to be to have `point` in it. A point that isn't finite changes nothing.
+	@mut @inline @realtime public void cover(f32x2 point) {
+		if (!isFiniteVec2(point)) {
+			return;
+		}
+		self.low = f32x2(Math.min(self.low.x, point.x), Math.min(self.low.y, point.y));
+		self.high = f32x2(Math.max(self.high.x, point.x), Math.max(self.high.y, point.y));
 	}
 
 	/// Whether the two share a point. Edges that touch count.
@@ -77,8 +96,8 @@ public struct Bounds2D implements IFormattable {
 
 /// A circle. Its center and radius are finite, and the radius isn't below 0.
 public struct Circle implements IFormattable {
-	public f32x2 center;
-	public f32 radius;
+	public const f32x2 center;
+	public const f32 radius;
 
 	/// A circle, or `InvalidArgumentError` for a center or radius that none has.
 	public Circle(f32x2 center, f32 radius) {
@@ -114,10 +133,10 @@ public struct Circle implements IFormattable {
 	}
 }
 
-/// A box in three dimensions with sides along the axes. Its corners are finite, and `min` isn't above `max`.
+/// A box in three dimensions with sides along the axes, from the corner `min` to the corner `max`.
 public struct Bounds3D implements IFormattable {
-	public f32x3 min;
-	public f32x3 max;
+	private f32x3 low;
+	private f32x3 high;
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds3D(f32x3 minPoint, f32x3 maxPoint) {
@@ -127,8 +146,8 @@ public struct Bounds3D implements IFormattable {
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y || minPoint.z > maxPoint.z) {
 			throw InvalidArgumentError("Bounds3D min must be <= max on every axis");
 		}
-		self.min = minPoint;
-		self.max = maxPoint;
+		self.low = minPoint;
+		self.high = maxPoint;
 	}
 
 	/// The box around `center` that goes `halfExtents` to each side.
@@ -139,6 +158,8 @@ public struct Bounds3D implements IFormattable {
 		return Bounds3D(center - halfExtents, center + halfExtents);
 	}
 
+	@inline @realtime public f32x3 min { get => self.low; }
+	@inline @realtime public f32x3 max { get => self.high; }
 	@inline @realtime public f32x3 center { get => (self.min + self.max) * f32(0.5); }
 	@inline @realtime public f32x3 extents { get => (self.max - self.min) * f32(0.5); }
 	@inline @realtime public f32x3 size { get => self.max - self.min; }
@@ -165,8 +186,8 @@ public struct Bounds3D implements IFormattable {
 		f32x3 z = matrix[2].xyz;
 		f32x3 reach = f32x3(Math.abs(x.x) * half.x + Math.abs(y.x) * half.y + Math.abs(z.x) * half.z, Math.abs(x.y) * half.x + Math.abs(y.y) * half.y + Math.abs(z.y) * half.z, Math.abs(x.z) * half.x + Math.abs(y.z) * half.y + Math.abs(z.z) * half.z);
 		Bounds3D moved = self;
-		moved.min = center - reach;
-		moved.max = center + reach;
+		moved.low = center - reach;
+		moved.high = center + reach;
 		return moved;
 	}
 
@@ -193,7 +214,7 @@ public struct Bounds3D implements IFormattable {
 /// A sphere, in the 16 bytes of one `f32x4`. Its center and radius are finite, and the radius isn't below 0.
 public struct Sphere implements IFormattable {
 	/// The center in `xyz` and the radius in `w`.
-	public f32x4 packed;
+	public const f32x4 packed;
 
 	/// A sphere, or `InvalidArgumentError` for a center or radius that none has.
 	public Sphere(f32x3 center, f32 radius) {
@@ -233,8 +254,8 @@ public struct Sphere implements IFormattable {
 
 /// A ray: where it starts, and its direction, which has the length 1.
 public struct Ray3D implements IFormattable {
-	public f32x3 origin;
-	public f32x3 direction;
+	public const f32x3 origin;
+	public const f32x3 direction;
 
 	/// A ray from `origin` along `direction` of any length, or `InvalidArgumentError` if that isn't finite or has no length.
 	public Ray3D(f32x3 origin, f32x3 direction) {

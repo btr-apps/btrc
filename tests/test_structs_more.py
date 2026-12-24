@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs_more
 """
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,10 +13,10 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
+from ptx_text import verify_ptx_files
 from test_gpu import (
     find_oracle,
     in_sandbox,
-    verify_cuda_syntax,
     verify_dxil_files,
     verify_metal_live,
     verify_spirv,
@@ -269,7 +270,7 @@ class StructsRound1(unittest.TestCase):
             pkg, store = _gpu_pkg(tmp, "GpuR1", src)
             naga = find_oracle("/nix/store/*naga*/bin/naga")
             spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-            for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
                 with self.subTest(gpu_r1=tgt):
                     res = run_build(pkg, store, jobs=1, target=tgt)
                     self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
@@ -287,10 +288,11 @@ class StructsRound1(unittest.TestCase):
                         if naga and not in_sandbox():
                             p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                             self.assertEqual(p.returncode, 0, f"{p.stderr}\n---\n{wgsl}")
-                    elif tgt == "cuda":
-                        cu = Path(out).read_text()
-                        self.assertEqual(cu.count("nextIdx(i)"), 1)
-                        verify_cuda_syntax(out)
+                    elif tgt == "ptx":
+                        [info] = verify_ptx_files(res.outputs).values()
+                        added = re.findall(r"add\.u32 [^;]*, 1;", info["text"])
+                        self.assertEqual(len(added), 2)  # `nextIdx(i)`, written in place once, and `i + 1`
+                        self.assertLessEqual({32, 64}, info["multiplied"])
                     elif tgt == "spirv":
                         info = verify_spirv(Path(out).read_bytes())
                         offs = [ops[3] for op, ops in info["ops"] if op == 72 and len(ops) >= 4 and ops[2] == 35]
@@ -613,7 +615,7 @@ class StructsRound1(unittest.TestCase):
             pkg, store = _gpu_pkg(tmp, "GpuR2", src)
             naga = find_oracle("/nix/store/*naga*/bin/naga")
             spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
-            for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
                 with self.subTest(gpu_r2=tgt):
                     res = run_build(pkg, store, jobs=1, target=tgt)
                     self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
@@ -626,8 +628,9 @@ class StructsRound1(unittest.TestCase):
                         if naga and not in_sandbox():
                             p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
                             self.assertEqual(p.returncode, 0, f"{p.stderr}\n---\n{wgsl}")
-                    elif tgt == "cuda":
-                        verify_cuda_syntax(out)
+                    elif tgt == "ptx":
+                        [info] = verify_ptx_files(res.outputs).values()
+                        self.assertLessEqual({32, 64, 128}, info["multiplied"])
                     elif tgt == "spirv":
                         info = verify_spirv(Path(out).read_bytes())
                         offs = {ops[3] for op, ops in info["ops"] if op == 72 and len(ops) >= 4 and ops[2] == 35}
@@ -644,7 +647,7 @@ class StructsRound1(unittest.TestCase):
                         self.assertIn(64, info["added"])  # OuterAligned has 128 bytes, with its AlignedCell at 64
                         self.assertLessEqual({32, 64, 128}, info["multiplied"])
 
-            # Compare #3: GPU `@sizeOf<T>()` and `@alignOf<T>()` across Metal, CUDA, SPIR-V, DXIL (E0143 on WGSL).
+            # Compare #3: GPU `@sizeOf<T>()` and `@alignOf<T>()` across Metal, PTX, SPIR-V, DXIL (E0143 on WGSL).
             sz_src = (
                 "@align(64) public struct AlignedCell { public f32 a = 0.0; public f32 b = 0.0; }\n"
                 "public struct OuterAligned { public f32 tag = 0.0; public AlignedCell cell = AlignedCell(0.0, 0.0); }\n"
@@ -654,15 +657,16 @@ class StructsRound1(unittest.TestCase):
                 "\tout[2] = @sizeOf<OuterAligned>();\n\tout[3] = @alignOf<OuterAligned>();\n}\n"
             )
             sz_pkg, sz_store = _gpu_pkg(tmp, "GpuSizes", sz_src)
-            for tgt in ("metal", "cuda", "spirv", "dxil"):
+            for tgt in ("metal", "ptx", "spirv", "dxil"):
                 with self.subTest(gpu_sizes=tgt):
                     res = run_build(sz_pkg, sz_store, jobs=1, target=tgt)
                     self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
                     out = res.outputs[0]
                     if tgt == "metal":
                         verify_metal_live(out, ("GpuSizes_qKernels_qsizes",))
-                    elif tgt == "cuda":
-                        verify_cuda_syntax(out)
+                    elif tgt == "ptx":
+                        [info] = verify_ptx_files(res.outputs).values()
+                        self.assertEqual(re.findall(r"st\.global\.b64 [^;]*, (\d+);", info["text"]), ["64", "64", "128", "64"])
                     elif tgt == "spirv":
                         verify_spirv(Path(out).read_bytes())
                         if spv_val and not in_sandbox():

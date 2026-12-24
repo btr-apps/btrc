@@ -1,18 +1,17 @@
 """Binding decision-report serialization, override validation, and view emission helpers.
 
-Split from `conventions.py` and `bind_rules.py` to keep every module compact while hashing every
-handle, record, callback, COM-call, and override capability into `btrc.lock` (`E0145`).
+Split from `conventions.py` and `bind_rules.py` to keep every module compact. The report names every handle, record,
+callback, COM-call, and override capability.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 
 
 class BindingError(RuntimeError):
-    """Error raised when a binding symbol cannot be classified (`E0144`) or lock drifts (`E0145`)."""
+    """Error raised when a binding symbol cannot be classified (`E0144`)."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -254,7 +253,7 @@ def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> lis
 
 
 def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: dict | None = None) -> None:
-    """Attaches declarative link flags, canonical path-free JSON report, and SHA-256 digest."""
+    """Attaches declarative link flags and the canonical path-free JSON report."""
     mod.link_flags = collect_link_flags(conv, mod.headers)
     mod.report = {
         "convention": mod.convention, "module": mod.module, "reader": mod.reader,
@@ -278,4 +277,3 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: di
         **(extra or {}),
     }
     mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
-    mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()

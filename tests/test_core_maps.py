@@ -283,6 +283,43 @@ void run() {
 }
 """)
 
+    def test_keys_that_are_chosen_to_want_the_same_slot(self):
+        # Whoever knows how a hash becomes a slot can send keys that all want the same one, so that each search compares
+        # them all. These hashes did that before the map had a seed. The two texts have the same hashCode.
+        self.prints(["2000 found, few compared true", "true 9625390261332436968 1 2", "first second third fourth"], "", """
+class Key implements IHashable {
+	public static i64 compared = 0;
+	u64 hash;
+	public Key(u64 hash) { self.hash = hash; }
+	public u64 hashCode() { return self.hash; }
+	public bool operator ==(Key other) {
+		Key.compared += 1;
+		return self.hash == other.hash;
+	}
+}
+Key chosen(i64 number) {
+	u64 mixed = u64(number) * 0xF1DE83E19937733D;
+	return Key(mixed ^ (mixed >> 32));
+}
+void run() {
+	Map<Key, i64> map = Map<Key, i64>();
+	for (i64 number = 1; number <= 2000; number += 1) { map[chosen(number)] = number; }
+	Key.compared = 0;
+	i64 found = 0;
+	for (i64 number = 1; number <= 2000; number += 1) { found += map[chosen(number)] == number ? 1 : 0; }
+	Console.print(f"{found} found, few compared {Key.compared < 10000}");
+	string text = "8yn0iYCKYHlIj4-BwPqk";
+	string same = "GReLUrM4wMqfg9yzV3KQ";
+	Map<string, i64> numbers = {text: 1, same: 2};
+	Console.print(f"{text.hashCode() == same.hashCode()} {"foobar".hashCode()} {numbers.getOr(text, 0)} {numbers.getOr(same, 0)}");
+	Set<string> words = Set<string>();
+	for word in ["first", "second", "third", "first", "fourth"] { words.add(word); }
+	string order = "";
+	for word in words { order += word + " "; }
+	Console.print(order.trim());
+}
+""")
+
     def test_every_value_ends_once_in_a_map_with_gaps(self):
         # The collector visits the gaps too, and so does the end of the map.
         self.prints(["structs 33 66 101", "enums 33 66 101", "functions 33 66 101", "objects or null 33 66 101"], "", """

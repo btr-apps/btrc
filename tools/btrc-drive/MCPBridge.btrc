@@ -234,7 +234,9 @@ public class MCPBridge {
 				return null;
 			}
 			id = request != null ? request["id"] || JSONValue.Null : JSONValue.Null;
-			return client.forward(JSON.stringify(parsed));
+			string answer = client.forward(JSON.stringify(parsed));
+			DriverClient.answerTo(id, answer);
+			return answer;
 		} catch (ParseError wrong) {
 			return MCPServer.refusal(id, RpcError.Parse, wrong.message());
 		} catch (IError failed) {

@@ -1,6 +1,5 @@
 //! UnixSocketNone: what `UnixSocket` gets on Windows and the web, where the library has no Unix domain sockets.
 
-
 /// No clock: nothing here waits.
 @inline @realtime i64 unixSocketMonotonicNanos() {
 	return 0;
@@ -60,7 +59,7 @@ class PlatformUnixStream {
 
 /// A listener that is never open.
 class PlatformUnixListener {
-	private string boundPath = "";
+	const string path = "";
 	private bool closed = true;
 
 	PlatformUnixListener() {}
@@ -73,8 +72,6 @@ class PlatformUnixListener {
 	~PlatformUnixListener() {
 		self.closed = true;
 	}
-
-	@inline @realtime string path { get => self.boundPath; }
 
 	@inline @realtime bool isClosed { get => self.closed; }
 

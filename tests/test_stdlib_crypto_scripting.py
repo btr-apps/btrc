@@ -46,7 +46,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], check=True, capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, 60, check=True)
         return proc.stdout.splitlines()
 
     def _build_diagnostics(self, deps: list[str], code: str) -> list[str]:

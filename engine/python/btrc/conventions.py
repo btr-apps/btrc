@@ -110,7 +110,6 @@ class ClassifiedModule:
     used_views: set[str] = field(default_factory=set)
     report: dict = field(default_factory=dict)
     report_json: str = ""
-    digest: str = ""
 
 
 @dataclass
