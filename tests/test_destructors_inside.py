@@ -345,9 +345,16 @@ class Tiles {
 void main() {
 	i64 places = 0;
 	for (i64 slots = 1; slots <= 3; slots += 1) {
-		for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"slots {slots} change {what}", () => run(slots, what)); }
+		for (i64 what = 0; what < 3; what += 1) {
+			places += atEachPlace(f"slots {slots} change {what}", () => run(slots, what));
+			var (call, change, isRight) = run(slots, what);
+			change();
+			call();
+			Places.wrong += isRight() ? 0 : 1;
+		}
 	}
-	tell(places);
+	// A tile gets finer in place without making an object, so there is no place where a destructor could run.
+	tell(places == 0 ? 1 : 0);
 }
 """)
 
