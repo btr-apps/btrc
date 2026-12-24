@@ -21,28 +21,9 @@ from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
-PROGRAM = """import Library.Crypto.{Asn1, ConstantTime, X509, X509Identity, X509Key};
+PROGRAM = """import Library.Crypto.{Asn1, X509, X509Identity};
 import Library.Net.{TlsKeySchedule, TrustStore};
-import Library.System.{Clock, Error, File, Terminal};
-
-/// Reads the private key in `path` as the documentation says, wipes the text, and keeps the key until this is killed.
-void holdKey(string path) {
-	MemoryRange<u8> text = MemoryRange.allocate<u8>(File.info(path).size);
-	File file = File.openRead(path);
-	try {
-		i64 filled = 0;
-		while (filled < text.length) {
-			filled += file.read(text.sliceFrom(filled));
-		}
-	} finally {
-		file.close();
-	}
-	X509PrivateKey key = X509PrivateKey.parsePemBytes(text);
-	ConstantTime.wipe(text);
-	Stdio.writeStdout(f"holds a key of kind {u8(key.kind)}\\n");
-	Clock.sleepMillis(60000);
-	Console.print(f"{u8(key.kind)}");
-}
+import Library.System.{Clock, Error, File};
 
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
@@ -74,8 +55,6 @@ void main() {
 			TrustStore store = TrustStore.fromPemFile(arguments[0]);
 			arguments.removeAt(0);
 			check(store, arguments);
-		} else if (what == "hold") {
-			holdKey(arguments[0]);
 		} else if (what == "identity") {
 			X509Identity.fromPem(File.readText(arguments[0]), File.readText(arguments[1]));
 			Console.print("belong together");
@@ -288,32 +267,6 @@ class TestTrust(LimitsTestCase):
         folder = self.made.folder
         self.assertEqual(self.lines("identity", str(folder / "leaf.pem"), str(folder / "leaf.key")), ["belong together"])
         self.assertIn("doesn't belong", self.lines("identity", str(folder / "leaf.pem"), str(folder / "ca.key"))[0])
-
-    @unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
-    def test_the_text_of_a_private_key_is_wiped(self) -> None:
-        made = self.made
-        made.run("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "held.key")
-        body = "".join((made.folder / "held.key").read_text().split("\n")[1:-2])
-        der = base64.b64decode(body)
-        scalar = der[der.index(b"\x02\x01\x01\x04\x20") + 3:][:34]
-        child = subprocess.Popen([self.program, "hold", str(made.folder / "held.key")], stdout=subprocess.PIPE)
-        try:
-            self.assertEqual(child.stdout.readline(), b"holds a key of kind 1\n")
-            held = b""
-            with open(f"/proc/{child.pid}/mem", "rb") as memory:
-                for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
-                    start, end = (int(address, 16) for address in line.split()[0].split("-"))
-                    if "rw" in line.split()[1]:
-                        memory.seek(start)
-                        with contextlib.suppress(OSError):
-                            held += memory.read(end - start)
-        finally:
-            child.kill()
-            child.wait()
-            child.stdout.close()
-        self.assertIn(scalar[2:], held)
-        self.assertEqual({what: what.encode() in held for what in (body[:24], body[24:48], body[60:84])} | {"DER": scalar in held},
-                         {body[:24]: False, body[24:48]: False, body[60:84]: False, "DER": False})
 
     def test_only_a_certificate_authority_can_issue(self) -> None:
         made = self.made

@@ -145,7 +145,7 @@ public struct IPv4Addr implements IFormattable, IHashable {
 	}
 }
 
-/// Immutable 16-byte inline IPv6 value address with RFC 5952 parsing and formatting (zero heap allocations).
+/// Immutable IPv6 address, a value of 16 bytes. Reading it from text (RFC 4291) and writing it as text (RFC 5952) allocate; the rest doesn't.
 public struct IPv6Addr implements IFormattable, IHashable {
 	u64 hiBits;
 	u64 loBits;

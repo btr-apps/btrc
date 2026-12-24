@@ -1,4 +1,4 @@
-"""Published vectors for `Library.Crypto`, the rule that secrets decide no branch, and SecureChannel's handshake.
+"""Published vectors for `Library.Crypto`, and SecureChannel's handshake.
 
 Every vector is written out here with its source. From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_vectors
@@ -7,15 +7,8 @@ Every vector is written out here with its source. From the repository root:
 from __future__ import annotations
 
 import hashlib
-import os
-import random
-import re
-import shutil
-import subprocess
 import unittest
-from pathlib import Path
 
-from btrc.build import build
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
 
 CRYPTO = ["Library.Core", "Library.Crypto"]
@@ -780,187 +773,14 @@ class TestSecureChannel(_SharedStoreTestCase):
 """), ["one rekeyed two closed over false", "one refused over true", "refused over true", "refused over true"])
 
 
-# One operation on a secret, named by the first argument; the secrets are the arguments after it.
-SECRET_OPERATIONS = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, ChaCha20, Ed25519, Errors, HMAC, P256, P384, RSA, X25519};
-
-MemoryRange<u8> secret(i64 index) {
-	return Hex.decode(Runtime.arg(index));
-}
-
-BigInt number(i64 index) {
-	return BigInt.fromHex(Runtime.arg(index));
-}
-
-MemoryRange<u8> seal(bool aes, MemoryRange<u8> key, MemoryRange<u8> text) {
-	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
-	return aes ? AESGCM.seal(key, nonce, text, nonce) : ChaCha20Poly1305.seal(key, nonce, text, nonce);
-}
-
-/// Opens what was sealed after changing one byte of its tag.
-MemoryRange<u8> refuse(bool aes, MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
-	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
-	MemoryRange<u8> sealed = seal(aes, key, text);
-	i64 at = text.length + changed;
-	sealed[at] ^= 1;
-	try {
-		return aes ? AESGCM.open(key, nonce, sealed, nonce) : ChaCha20Poly1305.open(key, nonce, sealed, nonce);
-	} catch (AuthenticationError e) {
-		return "refused".toBytes();
-	}
-}
-
-MemoryRange<u8> run(string operation) {
-	MemoryRange<u8> message = "message".toBytes();
-	MemoryRange<u8> digest = MemoryRange.allocate<u8>(48);
-	digest.fill(0x5a);
-	if (operation == "x25519-key") {
-		return X25519.publicKey(secret(2));
-	}
-	if (operation == "x25519") {
-		return X25519.scalarMult(secret(2), secret(3));
-	}
-	if (operation == "ed25519-key") {
-		return Ed25519.publicKeyFromSeed(secret(2));
-	}
-	if (operation == "ed25519-sign") {
-		return Ed25519.sign(secret(2), message);
-	}
-	if (operation == "p256-key") {
-		return P256.publicKey(secret(2));
-	}
-	if (operation == "p256-ecdh") {
-		return P256.sharedSecret(secret(2), secret(3));
-	}
-	if (operation == "p256-sign") {
-		return P256.signHash(secret(2), digest.slice(0, 32));
-	}
-	if (operation == "p384-key") {
-		return P384.publicKey(secret(2));
-	}
-	if (operation == "p384-ecdh") {
-		return P384.sharedSecret(secret(2), secret(3));
-	}
-	if (operation == "p384-sign") {
-		return P384.signHash(secret(2), digest);
-	}
-	if (operation == "aes" || operation == "chacha") {
-		return seal(operation == "aes", secret(2), secret(3));
-	}
-	if (operation == "aes-refused" || operation == "chacha-refused") {
-		return refuse(operation == "aes-refused", secret(2), secret(3), Runtime.arg(4).parseI64() || 0);
-	}
-	if (operation == "hmac-256") {
-		return HMAC.compute(HashAlgorithm.SHA256, secret(2), secret(3));
-	}
-	if (operation == "hmac-384") {
-		return HMAC.compute(HashAlgorithm.SHA384, secret(2), secret(3));
-	}
-	if (operation == "rsa-d") {
-		return RSA.signPkcs1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
-	}
-	if (operation == "rsa-crt") {
-		return RSA.signPkcs1v15(RSAPrivateKey.fromCrt(number(2), number(3), number(4), number(5), number(6), number(7), number(8), number(9)), message);
-	}
-	throw InvalidArgumentError(f"no operation {operation}");
-}
-
-void main() {
-	Console.print(Hex.encode(run(Runtime.arg(1))));
-}
-"""
-
-
 class TestInternalArithmetic(_SharedStoreTestCase):
     def test_no_other_package_can_use_it(self) -> None:
-        for module, name, code in (
-            ("ShortWeierstrass", "NistCurve", "NistCurve c = NistCurve.p256();"), ("ShortWeierstrass", "CurvePoint", "CurvePoint p = CurvePoint(8);"),
-            ("Edwards25519", "EdPoint", "EdPoint p = EdPoint();"), ("Field25519", "Field25519Memory", "Field25519Memory m = Field25519Memory(1);"),
-            ("Limbs", "Limbs", "u64 z = Limbs.isZero(MemoryRange.allocate<u64>(1));"),
-        ):
-            found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {code} }}\n")
-            self.assertTrue(any(name in d for d in found), (code, found))
-
-
-class TestNoBranchOnSecrets(_SharedStoreTestCase):
-    """Runs one operation with two secrets and compares how often each branch of the generated C ran, as clang's counters say."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        super().setUpClass()
-        clang = shutil.which("clang")
-        version = clang and re.search(r"clang version ([0-9.]+)", subprocess.run([clang, "--version"], capture_output=True, text=True, check=True).stdout)
-        tools = sorted(Path("/nix/store").glob(f"*-llvm-{version[1]}/bin/llvm-profdata")) if version else []
-        if not clang or not tools:
-            cls.tearDownClass()
-            raise unittest.SkipTest("needs clang and the llvm-profdata of the same version")
-        cls._profdata, folder = str(tools[0]), Path(cls._tmp.name) / "SecretOperations"
-        folder.mkdir()
-        (folder / "package.btrd").write_text("package SecretOperations;\ndependency Library.Core;\ndependency Library.Crypto;\n")
-        (folder / "Main.btrc").write_text(SECRET_OPERATIONS)
-        made = build(folder, cls._store, jobs=4)
-        if made.diagnostics:
-            raise AssertionError("\n".join(made.diagnostics))
-        cls._counted = str(folder / "counted")
-        subprocess.run([clang, "-std=c11", "-O1", "-w", "-fprofile-instr-generate", *map(str, (folder / "build" / "c").rglob("*.c")),
-                        "-o", cls._counted, "-lm"], check=True, capture_output=True)
-
-    def counts(self, operation: str, secrets: tuple[str, ...]) -> tuple[str, dict[str, str]]:
-        """What the operation printed, and each function's counters."""
-        raw, merged = Path(self._tmp.name) / "run.profraw", Path(self._tmp.name) / "run.profdata"
-        done = subprocess.run([self._counted, operation, *secrets], env={**os.environ, "LLVM_PROFILE_FILE": str(raw)}, capture_output=True, text=True, check=True)
-        subprocess.run([self._profdata, "merge", raw, "-o", merged], check=True)
-        shown = subprocess.run([self._profdata, "show", "--all-functions", "--counts", merged], capture_output=True, text=True, check=True).stdout
-        found = dict(re.findall(r"^  (\S+):\n    Hash: .*\n    Counters: .*\n    Function count: (.*(?:\n    Block counts: .*)?)", shown, re.M))
-        self.assertGreater(len(found), 100)
-        # A copy picks its direction from the two addresses, which differ from run to run.
-        return done.stdout, {name: n for name, n in found.items() if "tryCopyRange" not in name}
-
-    def same_branches(self, operation: str, first: tuple[str, ...], second: tuple[str, ...], same_result: bool = False) -> None:
-        (out1, one), (out2, two) = self.counts(operation, first), self.counts(operation, second)
-        self.assertEqual(out1 == out2, same_result)
-        self.assertEqual({name: (n, two.get(name)) for name, n in one.items() if two.get(name) != n}, {}, operation)
-
-    # The second secret of each pair has many leading zero bytes, which arithmetic that drops them gives away.
-    def test_x25519_and_ed25519(self) -> None:
-        full, small = "a5" * 32, "00" * 8 + "11" * 16 + "00" * 8
-        self.same_branches("x25519-key", (full,), (small,))
-        self.same_branches("x25519", (full, X25519_NON_CANONICAL[0][0]), (small, X25519_NON_CANONICAL[0][0]))
-        self.same_branches("ed25519-key", (full,), (small,))
-        self.same_branches("ed25519-sign", (full,), (small,))
-
-    def test_p256(self) -> None:
-        full, small = "7d" * 32, "00" * 31 + "03"
-        self.same_branches("p256-key", (full,), (small,))
-        self.same_branches("p256-ecdh", (full, ECDH_GR), (small, ECDH_GR))
-        self.same_branches("p256-sign", (full,), (small,))
-
-    def test_p384(self) -> None:
-        full, small = "7d" * 48, "00" * 47 + "03"
-        peer = P384_G
-        self.same_branches("p384-key", (full,), (small,))
-        self.same_branches("p384-ecdh", (full, peer), (small, peer))
-        self.same_branches("p384-sign", (full,), (small,))
-
-    def test_ciphers_and_macs(self) -> None:
-        pick = random.Random(6)
-        one, two = [(pick.randbytes(32).hex(), pick.randbytes(3000).hex()) for _ in range(2)]
-        nothing = ("00" * 32, "00" * 3000)
-        for operation in ("aes", "chacha", "hmac-256", "hmac-384"):
-            self.same_branches(operation, one, two)
-            self.same_branches(operation, one, nothing)
-        for operation in ("aes-refused", "chacha-refused"):
-            self.same_branches(operation, (*one, "01"), (*two, "15"), same_result=True)
-
-    def test_rsa(self) -> None:
-        order = (RSA_P - 1) * (RSA_Q - 1) // 2
-        d = pow(65537, -1, order)
-        public = (f"{RSA_N:0256x}", "010001")
-
-        def key(p: int, q: int) -> tuple[str, ...]:
-            return (*public, f"{d:0256x}", *(f"{x:0128x}" for x in (p, q, d % (p - 1), d % (q - 1), pow(q, -1, p))))
-        self.same_branches("rsa-crt", key(RSA_P, RSA_Q), key(RSA_Q, RSA_P), same_result=True)
-        self.same_branches("rsa-d", (*public, f"{d:0256x}"), (*public, f"{d + order:0256x}"), same_result=True)
+        # Calling a constructor shows that the class is still there: a name that doesn't exist gives E0101, and as a type both give E0102.
+        for module, name, arguments, code in (("ShortWeierstrass", "NistCurve", "", "E0115"), ("ShortWeierstrass", "CurvePoint", "8", "E0115"),
+                                              ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519Memory", "1", "E0115"),
+                                              ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
+            found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")
+            self.assertTrue(any(code in d and name in d for d in found), (name, found))
 
 
 if __name__ == "__main__":

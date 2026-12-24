@@ -484,7 +484,8 @@ public class TlsKeySchedule {
 	}
 }
 
-/// Stateful zero-allocation TLS 1.3 AEAD record cipher supporting `KeyUpdate`, RFC 8446 §5.5 rekey limit, and zeroization (`@closes`).
+/// Seals or opens the TLS 1.3 records of one direction, with `KeyUpdate` and the limit of RFC 8446 section 5.5, and wipes its keys when it is
+/// closed. Sealing and opening allocate nothing in a buffer that is kept; a new key does.
 public class TlsRecordCipher {
 	private TlsCipherSuite suite;
 	private HashAlgorithm hashAlgo;
