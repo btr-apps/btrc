@@ -30,6 +30,8 @@ public class NativeHttpTransportSession {
 				tlsCfg.clientPrivateKey = config.clientPrivateKey;
 			}
 			tlsCfg.connectTimeoutMs = config.connectTimeoutMs;
+			tlsCfg.handshakeTimeoutMs = config.handshakeTimeoutMs;
+			tlsCfg.closeTimeoutMs = config.closeTimeoutMs;
 			tlsCfg.readTimeoutMs = config.readTimeoutMs;
 			tlsCfg.writeTimeoutMs = config.writeTimeoutMs;
 			Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;

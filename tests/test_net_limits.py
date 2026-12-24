@@ -1,4 +1,4 @@
-"""The limits that `Library.Net` promises: one deadline for a whole write, over TCP and over TLS, and for a channel's handshake.
+"""The limits that `Library.Net` promises: one deadline each for a whole write, for connecting, for a handshake and for closing.
 
 The peers are plain Python sockets on the loopback interface. From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_net_limits
@@ -157,14 +157,15 @@ class TestWriteDeadline(LimitsTestCase):
             self.assertEqual(self.client("TlsSlowPeer", TLS, port), ["timed out in time", "refused"])
 
 
-# What a program does that sets no time-out at all. Every step has to end by itself.
-DEFAULTS = """import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsRecord, Transport};
-import Library.System.{Clock, Error};
+# One step for each program run, with a peer that doesn't do its part.
+DEFAULTS = """import Library.Crypto.Keys;
+import Library.Net.{ChannelStream, IpAddr, Socket, Tcp, Tls, TlsRecord, TlsServer, Transport};
+import Library.System.{Clock, Error, File};
 
 /// Turned on, it leaves no room in the connection's buffer before the next write.
 class Stuffing {
 	bool on = false;
-	i64 fullNs = 0;
+	i64 startNs = 0;
 }
 
 /// A TCP connection whose buffer can be filled behind the back of the stream above it.
@@ -180,6 +181,7 @@ class StuffedTransport implements ITransport {
 	private void stuff() {
 		if (self.stuffing.on) {
 			self.stuffing.on = false;
+			self.stuffing.startNs = Clock.monotonicNanos();
 			// First as much as fits, then a byte at a time until not even one does.
 			Vector<i64> sizes = [16777216, 1];
 			for size in sizes {
@@ -189,12 +191,19 @@ class StuffedTransport implements ITransport {
 					}
 				} catch (SystemError e) {}
 			}
-			self.stuffing.fullNs = Clock.monotonicNanos();
 		}
 	}
 
 	public i64 read(MemoryRange<u8> buffer) {
 		return self.tcp.read(buffer);
+	}
+
+	public i64? readDeadline() {
+		return self.tcp.readDeadline();
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.tcp.readBefore(buffer, deadlineNs);
 	}
 
 	public i64 write(MemoryRange<u8> data) {
@@ -223,28 +232,72 @@ class StuffedTransport implements ITransport {
 	}
 }
 
+/// Says how `what` ended and whether that took about `limitMs`.
+void report(string what, i64 startNs, i64 limitMs) {
+	i64 tookMs = (Clock.monotonicNanos() - startNs) / 1000000;
+	Console.print(tookMs >= limitMs * 9 / 10 && tookMs < limitMs + 4000 ? f"{what} in time" : f"{what} after {tookMs} ms");
+}
+
 void main() {
 	string step = Runtime.arg(1);
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
+	// What every limit is set to, in milliseconds, or 0 to leave them as they are.
+	i32 limit = i32(Runtime.arg(3).parseI64() || 0);
 	TlsConfig config = TlsConfig("localhost");
 	config.verifyCertificates = false;
+	if (limit > 0) {
+		config.handshakeTimeoutMs = limit;
+		config.closeTimeoutMs = limit;
+	}
+	Ed25519SigningKey own = Ed25519SigningKey.fromSeed(MemoryRange.allocate<u8>(32));
+	TrustedKeys keys = TrustedKeys();
+	keys.add("own", own.publicKey());
+	Stuffing stuffing = Stuffing();
+	i64 start = Clock.monotonicNanos();
 	try {
 		if (step == "connect") {
-			TcpStream.connect(peer).close();
-		} else if (step == "handshake") {
+			TcpStream tcp = limit > 0 ? TcpStream.connect(peer, limit) : TcpStream.connect(peer);
+			tcp.close();
+			report("connected", start, 0);
+		} else if (step == "tls-client") {
 			TlsStream.connect(peer, config).close();
-		} else {
-			Stuffing stuffing = Stuffing();
+			report("shook hands", start, 0);
+		} else if (step == "tls-server") {
+			TlsServerConfig serving = TlsServerConfig.fromPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+			if (limit > 0) {
+				serving.handshakeTimeoutMs = limit;
+			}
+			start = Clock.monotonicNanos();
+			TlsServer.handshakeOverTransport(TcpStream.connect(peer), serving).close();
+			report("shook hands", start, 0);
+		} else if (step == "channel") {
+			ChannelStream channel = limit > 0 ? ChannelStream.client(TcpStream.connect(peer), own, keys, limit) : ChannelStream.client(TcpStream.connect(peer), own, keys);
+			channel.close();
+			report("shook hands", start, 0);
+		} else if (step == "tls-close") {
 			TlsStream tls = TlsStream.clientOverTransport(StuffedTransport(TcpStream.connect(peer), stuffing), config);
 			stuffing.on = true;
 			tls.close();
-			i64 tookMs = (Clock.monotonicNanos() - stuffing.fullNs) / 1000000;
-			Console.print(tookMs < 3500 ? "closed in time" : f"closed after {tookMs} ms");
-			return;
+			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
+		} else if (step == "channel-close") {
+			ChannelStream channel = ChannelStream.client(StuffedTransport(TcpStream.connect(peer), stuffing), own, keys);
+			if (limit > 0) {
+				channel.setCloseTimeout(limit);
+			}
+			stuffing.on = true;
+			channel.close();
+			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
+		} else {
+			// The other side of `channel-close`: after its handshake it waits until it is stopped.
+			ChannelStream channel = ChannelStream.server(TcpStream.connect(peer), own, keys);
+			try {
+				channel.receive();
+			} finally {
+				channel.close();
+			}
 		}
-		Console.print("done");
 	} catch (IError e) {
-		Console.print(e.message().contains("timed out") ? "timed out" : e.message());
+		report(e.message().contains("timed out") ? "timed out" : e.message(), start, limit > 0 ? limit : 10000);
 	}
 }
 """
@@ -277,42 +330,61 @@ def full_backlog() -> Iterator[int]:
 
 
 class TestDefaultDeadlines(LimitsTestCase):
+    """Every step ends by itself: after ten seconds, or two for closing, when the program sets nothing, and after 0.3 when it says so."""
+
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
         cls.executable = cls.build("Defaults", DEFAULTS)
 
-    def ends(self, step: str, port: int) -> str:
-        done = subprocess.run([self.executable, step, str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+    def ends(self, step: str, port: int, limit: int, *files: Path) -> str:
+        done = subprocess.run([self.executable, step, str(port), str(limit), *files], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
-    # Today: `connect` without a time-out waits as long as the system does.
-    @unittest.skipUnless(sys.platform == "linux", "macOS itself ends such a connection attempt before the limit")
-    @unittest.expectedFailure
     def test_connect(self) -> None:
-        with full_backlog() as port:
-            self.assertEqual(self.ends("connect", port), "timed out")
+        # macOS itself ends such a connection attempt before ten seconds are over.
+        for limit in (0, 300) if sys.platform == "linux" else (300,):
+            with self.subTest(limit=limit), full_backlog() as port:
+                self.assertEqual(self.ends("connect", port, limit), "timed out in time")
 
-    # Today: a TLS handshake has no limit, neither with a peer that says nothing nor with one that goes on for ever.
-    @unittest.expectedFailure
-    def test_tls_handshake_with_a_silent_peer(self) -> None:
-        with peer(silent) as port:
-            self.assertEqual(self.ends("handshake", port), "timed out")
+    def test_handshakes_with_a_silent_peer(self) -> None:
+        self.tls(silent)
+        for step in ("tls-client", "tls-server", "channel"):
+            for limit in (0, 300):
+                with self.subTest(step, limit=limit), peer(silent) as port:
+                    self.assertEqual(self.ends(step, port, limit, self.tmp / "cert.pem", self.tmp / "key.pem"), "timed out in time")
 
-    @unittest.expectedFailure
-    def test_tls_handshake_with_a_peer_that_drips(self) -> None:
-        with peer(drips_a_record) as port:
-            self.assertEqual(self.ends("handshake", port), "timed out")
+    def test_tls_handshakes_with_a_peer_that_drips(self) -> None:
+        self.tls(silent)
+        for step in ("tls-client", "tls-server"):
+            for limit in (0, 300):
+                with self.subTest(step, limit=limit), peer(drips_a_record) as port:
+                    self.assertEqual(self.ends(step, port, limit, self.tmp / "cert.pem", self.tmp / "key.pem"), "timed out in time")
 
-    # Today: `close` waits for room for its last record until the system makes some, which Linux never does.
-    @unittest.expectedFailure
     def test_tls_close_with_a_peer_that_stopped_reading(self) -> None:
-        with peer(self.tls(never_reads)) as port:
-            self.assertEqual(self.ends("close", port), "closed in time")
+        for limit in (0, 300):
+            with self.subTest(limit=limit), peer(self.tls(never_reads)) as port:
+                self.assertEqual(self.ends("tls-close", port, limit), "closed in time")
+
+    def test_channel_close_with_a_peer_that_stopped_reading(self) -> None:
+        def shakes_hands_and_stops(conn: socket.socket, done: threading.Event) -> None:
+            with socket.create_server(("127.0.0.1", 0)) as listener:
+                other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
+                with listener.accept()[0] as answering:
+                    for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
+                        while count > 0 and (data := source.recv(count)):
+                            target.sendall(data)
+                            count -= len(data)
+                    done.wait(KILL_AFTER)
+                other.kill()
+                other.wait()
+        for limit in (0, 300):
+            with self.subTest(limit=limit), peer(shakes_hands_and_stops) as port:
+                self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
 
 
-CHANNEL = """import Library.Crypto.{Errors, Keys};
+CHANNEL = """import Library.Crypto.{Channel, Errors, Keys};
 import Library.Net.{ChannelStream, IpAddr, Socket, Tcp};
 import Library.System.{Clock, Error};
 
@@ -343,15 +415,24 @@ void listen(ChannelStream channel) {
 void main() {
 	bool calls = Runtime.arg(1) == "client";
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
-	Ed25519SigningKey own = identity(calls ? 1 : 2);
+	ChannelPairing attempt = ChannelPairing(identity(calls ? 1 : 2));
 	i64 start = Clock.monotonicNanos();
 	try {
 		TcpStream tcp = TcpStream.connect(peer, 5000);
 		tcp.setReadTimeout(10000);
-		ChannelStream channel = calls ? ChannelStream.client(tcp, own, null, 500) : ChannelStream.server(tcp, own, null, 5000);
+		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, 500) : ChannelStream.pairAsServer(tcp, attempt, 5000);
 		try {
 			Console.print(channel.pairingCode);
 			Console.print(channel.peer == identity(calls ? 2 : 1).publicKey());
+			try {
+				channel.send("too early".toBytes());
+				Console.print("sent before the user confirmed");
+			} catch (StateError e) {}
+			try {
+				channel.receive();
+				Console.print("received before the user confirmed");
+			} catch (StateError e) {}
+			channel.confirmPairing();
 			if (calls) {
 				channel.send("hello".toBytes());
 				channel.rekey();

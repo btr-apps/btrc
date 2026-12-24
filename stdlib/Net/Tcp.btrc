@@ -26,19 +26,21 @@ public class TcpStream implements ITransport {
 		self.sock.close();
 	}
 
-	/// Connects a new TCP stream to IPv4 or IPv6 `addr` with optional `connectTimeoutMs` (`< 0` blocks until OS completes).
-	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = -1) {
+	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
+	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		i64? deadlineNs = SocketDeadline.after(connectTimeoutMs);
 		return TcpStream(PlatformRawSocket.connectTcp(addr, deadlineNs, connectTimeoutMs));
 	}
 
-	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, sharing a single `connectTimeoutMs` deadline across all resolved addresses.
-	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = -1) {
+	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, trying all addresses within one `connectTimeoutMs` (`< 0` for no limit).
+	///
+	/// The time the system takes to resolve the name counts, but can't be cut short.
+	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+		i64? deadlineNs = SocketDeadline.after(connectTimeoutMs);
 		Vector<IPAddr> addrs = Dns.resolveAddrs(host);
 		if (addrs.length == 0) {
 			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IP addresses");
 		}
-		i64? deadlineNs = SocketDeadline.after(connectTimeoutMs);
 		IError? lastErr = null;
 		for ip in addrs {
 			if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
@@ -73,7 +75,18 @@ public class TcpStream implements ITransport {
 
 	/// Reads up to `buffer.length` bytes within the read time-out. Returns `0` on EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		return self.sock.read(buffer, SocketDeadline.after(self.readTimeoutMs));
+		return self.sock.read(buffer, self.readDeadline());
+	}
+
+	/// When a read that starts now has to have something, as a time of `Clock.monotonicNanos()`, or null for no limit.
+	public i64? readDeadline() {
+		return SocketDeadline.after(self.readTimeoutMs);
+	}
+
+	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within
+	/// the read time-out. Returns `0` on EOF.
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.sock.read(buffer, deadlineNs);
 	}
 
 	/// Writes as much of `data` as there is room for, and at least one byte, within the write time-out.
@@ -94,23 +107,6 @@ public class TcpStream implements ITransport {
 				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
 			}
 			offset += n;
-		}
-		return out;
-	}
-
-	/// Reads exactly `count` bytes before `deadlineNs`, a time of `Clock.monotonicNanos()`, instead of within a time-out for each read.
-	MemoryRange<u8> readExactBefore(i64 count, i64? deadlineNs) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		i64 offset = 0;
-		while (offset < count) {
-			i64 n = self.sock.read(out.slice(offset, count - offset), deadlineNs);
-			if (n == 0) {
-				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
-			}
-			offset += n;
-			if (offset < count) {
-				SocketDeadline.check(deadlineNs, "TcpStream.read");
-			}
 		}
 		return out;
 	}

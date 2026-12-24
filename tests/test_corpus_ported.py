@@ -322,8 +322,11 @@ import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM,
 
 void main() {
 	// 1. ChannelHandshake rejects replay via a second receive() of the initiator's messages.
-	ChannelHandshake hsA = ChannelHandshake.initiator(Ed25519SigningKey.generate());
-	ChannelHandshake hsB = ChannelHandshake.responder(Ed25519SigningKey.generate());
+	Ed25519SigningKey own = Ed25519SigningKey.generate();
+	TrustedKeys ring = TrustedKeys();
+	ring.add("own", own.publicKey());
+	ChannelHandshake hsA = ChannelHandshake.initiator(own, ring);
+	ChannelHandshake hsB = ChannelHandshake.responder(own, ring);
 	MemoryRange<u8> keyA = hsA.receive(hsB.receive(hsA.start()));
 	hsA.receive(hsB.receive(keyA));
 	SecureChannel a = hsA.finish();

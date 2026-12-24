@@ -11,6 +11,7 @@ import Library.System.Error;
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 /// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
 const i32 WIN_FIONBIO = -2147195266;
+const i32 WIN_CONNECT_CHECK_MS = 250;
 const i64 WIN_SOCKADDR_DATA_BYTES = 14;
 const i32 WIN_SO_ERROR_BYTES = 4;
 const i64 WIN_DNS_MAX_RESULTS = 256;
@@ -184,7 +185,7 @@ class WindowsRawSocket {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
 			}
-			holder.setBlocking(false);
+			var (_, _) = ioctlsocket(holder.sock, WIN_FIONBIO, 1);
 			WindowsRawSocket sock = holder;
 			holder = null;
 			return sock;
@@ -193,10 +194,6 @@ class WindowsRawSocket {
 		} finally {
 			holder?.close();
 		}
-	}
-
-	private void setBlocking(bool enabled) {
-		var (_, _) = ioctlsocket(self.sock, WIN_FIONBIO, enabled ? 0 : 1);
 	}
 
 	private static WindowsRawSocket openRaw(bool ipv6, i32 sockType, i32 protocol) {
@@ -289,16 +286,19 @@ class WindowsRawSocket {
 		}
 	}
 
-	/// Before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed, so the socket's own error is read even after a
-	/// time-out, and a connection without a deadline doesn't come here: it uses the call that blocks.
+	/// Before Windows 10 version 2004, `WSAPoll` doesn't report a connection that failed. The socket knows its own error, so that is read
+	/// every `WIN_CONNECT_CHECK_MS`; from that version on, the first wait already ends with the connection.
 	private void waitForConnectCompletion(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
-		i16 rev = self.waitFor(i16(POLLOUT()), deadlineNs);
-		i32 soErr = self.readSocketError();
-		if (soErr != 0) {
-			throw winSocketError(soErr, "connect", addr.toString());
-		}
-		if (rev == 0) {
-			throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+		i16 rev = 0;
+		while (rev == 0) {
+			rev = self.waitFor(i16(POLLOUT()), SocketDeadline.earlier(deadlineNs, SocketDeadline.after(WIN_CONNECT_CHECK_MS)));
+			i32 soErr = self.readSocketError();
+			if (soErr != 0) {
+				throw winSocketError(soErr, "connect", addr.toString());
+			}
+			if (rev == 0 && SocketDeadline.pollMs(deadlineNs) == 0) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+			}
 		}
 		if ((rev & i16(POLLNVAL())) != 0) {
 			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
@@ -317,9 +317,7 @@ class WindowsRawSocket {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			try {
-				holder.setBlocking(deadlineNs == null);
 				holder.connectOnce(addr);
-				holder.setBlocking(false);
 			} catch (PlatformError e) {
 				if (e.code == i32(WSAEWOULDBLOCK()) || e.code == i32(WSAEINPROGRESS()) || e.code == i32(WSAEALREADY()) || e.code == i32(WSAEINTR())) {
 					holder.waitForConnectCompletion(addr, deadlineNs, timeoutMs);

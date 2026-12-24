@@ -11,8 +11,11 @@
 //! both X25519 keys. A proof is the first frame of its direction: an Ed25519 key and its signature of the role, the transcript and that
 //! key, and for the responder also of the initiator's proof. Every session has fresh keys, so a recorded one opens nowhere else.
 //!
-//! The commitment is what makes a pairing code of six digits enough. Someone in the middle has to choose the X25519 keys for both sides
-//! before seeing the ones to match, so one attempt succeeds once in a million times, and trying many in advance doesn't help.
+//! Two sides that hold each other's keys pass them as `TrustedKeys`. Two that meet for the first time use a `ChannelPairing` each, and
+//! their users compare a code of six digits, which is 19.9 bits. The commitment is what makes so few enough: someone in the middle has to
+//! choose the X25519 keys for both sides before seeing the ones to match, so trying many in advance doesn't help, and one attempt
+//! succeeds once in a million times. That holds for one attempt. Someone in the middle sees the codes before the users do and can break
+//! off every attempt whose codes differ, so a program that tried again by itself would hand them as many attempts as they like.
 
 import Library.Core.Bytes.CodecOps;
 import Library.Crypto.ConstantTime;
@@ -34,7 +37,43 @@ const u64 CHANNEL_PAIRING_CODES = 1000000;
 /// What a frame of a `SecureChannel` said: a message, that the peer changed its key, or that nothing follows.
 public enum ChannelReceive { Message(MemoryRange<u8> payload), Rekeyed, Closed }
 
-/// The messages that make a `SecureChannel`, for any way of carrying bytes. It serves one connection.
+/// One attempt to meet a peer whose key isn't known yet. Make one when the user asks to pair, and no other until they ask again.
+///
+/// The attempt is used up when its handshake is made, whatever becomes of it: a peer that breaks off, a time-out and codes that differ
+/// all end it, and asking it for another handshake throws. The channel it leads to carries nothing until `SecureChannel.confirmPairing`.
+/// Once that is done, keep the peer's key in a `TrustedKeys`: connecting again with it needs no code, and may be tried again freely.
+public class ChannelPairing {
+	private Ed25519SigningKey identity;
+	private bool used = false;
+
+	/// An attempt as `identity`.
+	public ChannelPairing(Ed25519SigningKey identity) {
+		self.identity = identity;
+	}
+
+	/// Whether this attempt has made its handshake, so that the user has to ask for another.
+	@inline @realtime public bool isUsed { get => self.used; }
+
+	/// The handshake of the side that speaks first, with fresh keys.
+	public ChannelHandshake initiator() {
+		return self.begin(true);
+	}
+
+	/// The handshake of the side that answers, with fresh keys.
+	public ChannelHandshake responder() {
+		return self.begin(false);
+	}
+
+	private ChannelHandshake begin(bool isInitiator) {
+		if (self.used) {
+			throw StateError("this attempt to pair is over: make another ChannelPairing when the user asks to try again");
+		}
+		self.used = true;
+		return ChannelHandshake.forPairing(isInitiator, self.identity);
+	}
+}
+
+/// The messages that make a `SecureChannel`, for any way of carrying bytes. It serves one connection, with X25519 keys of its own.
 ///
 /// The initiator names itself first, to whoever answers; the responder only to a peer that has proven who it is.
 ///
@@ -69,14 +108,18 @@ public class ChannelHandshake {
 		self.wipe();
 	}
 
-	/// The side that speaks first, as `identity`. With `trusted`, a peer that isn't in it is refused.
-	public static ChannelHandshake initiator(Ed25519SigningKey identity, TrustedKeys? trusted = null) {
+	/// The side that speaks first, as `identity`. A peer that isn't in `trusted` is refused; `ChannelPairing` is for meeting a new one.
+	public static ChannelHandshake initiator(Ed25519SigningKey identity, TrustedKeys trusted) {
 		return ChannelHandshake(true, identity, trusted);
 	}
 
-	/// The side that answers, as `identity`. With `trusted`, a peer that isn't in it is refused and doesn't learn who `identity` is.
-	public static ChannelHandshake responder(Ed25519SigningKey identity, TrustedKeys? trusted = null) {
+	/// The side that answers, as `identity`. A peer that isn't in `trusted` is refused and doesn't learn who `identity` is.
+	public static ChannelHandshake responder(Ed25519SigningKey identity, TrustedKeys trusted) {
 		return ChannelHandshake(false, identity, trusted);
+	}
+
+	static ChannelHandshake forPairing(bool isInitiator, Ed25519SigningKey identity) {
+		return ChannelHandshake(isInitiator, identity, null);
 	}
 
 	@noThrow private void wipe() {
@@ -280,11 +323,13 @@ public class ChannelHandshake {
 		}
 		self.sender = null;
 		self.receiver = null;
-		return SecureChannel(push, pull, key, self.code);
+		return SecureChannel(push, pull, key, self.code, self.trusted != null);
 	}
 }
 
 /// An encrypted channel to one peer whose identity is proven (`@closes`). `ChannelHandshake` makes it.
+///
+/// A channel made by a `ChannelPairing` sends and opens nothing until `confirmPairing`. One between trusted keys works at once.
 ///
 /// Frames open in the order they were sent, each once. One that was changed, repeated, dropped or reordered closes the channel.
 public class SecureChannel {
@@ -292,15 +337,17 @@ public class SecureChannel {
 	private SecretStreamPull receiver;
 	private Ed25519PublicKey remote;
 	private string code;
+	private bool confirmed;
 	private bool ended = false;
 	private bool peerEnded = false;
 	private bool closed = false;
 
-	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey remote, string code) {
+	SecureChannel(@closes SecretStreamPush sender, @closes SecretStreamPull receiver, Ed25519PublicKey remote, string code, bool confirmed) {
 		self.sender = sender;
 		self.receiver = receiver;
 		self.remote = remote;
 		self.code = code;
+		self.confirmed = confirmed;
 	}
 
 	~SecureChannel() {
@@ -313,19 +360,42 @@ public class SecureChannel {
 		self.receiver.close();
 	}
 
-	/// Who the other side has proven to be. Whether to trust that key is for the caller to decide, unless the handshake had a list.
+	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.
 	@inline public Ed25519PublicKey peer { get => self.remote; }
 
-	/// Six digits that are the same on both sides unless someone is in the middle, for two people to compare before trusting a new key.
+	/// The six digits (19.9 bits) of this attempt, for the user to compare when meeting a new peer.
+	///
+	/// Show them on both sides. The user has to see that all six are the same and say so on both sides, each of which then calls
+	/// `confirmPairing`. If any digit differs, or the other side shows none, someone may be in the middle: `close` the channel. The next
+	/// attempt has new keys and another code, and must wait until the user asks for it.
 	@inline public string pairingCode { get => self.code; }
+
+	/// Whether the peer is known: its key was trusted from the start, or the user has confirmed the pairing code.
+	@inline @realtime public bool isConfirmed { get => self.confirmed; }
+
+	/// Says that the user has compared `pairingCode` on both sides and found it the same. Never call this without asking them.
+	public void confirmPairing() {
+		self.requireOpen();
+		self.confirmed = true;
+	}
+
+	private void requireConfirmed() {
+		if (!self.confirmed) {
+			throw StateError("the user hasn't confirmed the pairing code of this SecureChannel");
+		}
+	}
 
 	/// Whether this channel has been closed, by `close` or by a frame that wasn't authentic.
 	@inline @realtime public bool isClosed { get => self.closed; }
 
-	private MemoryRange<u8> seal(MemoryRange<u8> payload, SecretStreamTag tag) {
+	private void requireOpen() {
 		if (self.closed) {
 			throw StateError("SecureChannel is closed");
 		}
+	}
+
+	private MemoryRange<u8> seal(MemoryRange<u8> payload, SecretStreamTag tag) {
+		self.requireOpen();
 		if (self.ended) {
 			throw StateError("SecureChannel has sent its last frame");
 		}
@@ -334,15 +404,20 @@ public class SecureChannel {
 
 	/// Encrypts `payload` into the next frame.
 	public MemoryRange<u8> send(MemoryRange<u8> payload) {
+		self.requireOpen();
+		self.requireConfirmed();
 		return self.seal(payload, SecretStreamTag.Message);
 	}
 
 	/// Makes a frame that changes this side's key, after which earlier frames can't be read even with the new one.
 	public MemoryRange<u8> sendRekey() {
+		self.requireOpen();
+		self.requireConfirmed();
 		return self.seal(MemoryRange.allocate<u8>(0), SecretStreamTag.Rekey);
 	}
 
-	/// Makes the last frame of this side. Without it the peer can't tell an end from a cut connection.
+	/// Makes the last frame of this side. Without it the peer can't tell an end from a cut connection. It says nothing else, so it needs
+	/// no confirmed peer.
 	public MemoryRange<u8> sendClose() {
 		MemoryRange<u8> frame = self.seal(MemoryRange.allocate<u8>(0), SecretStreamTag.Final);
 		self.ended = true;
@@ -351,9 +426,8 @@ public class SecureChannel {
 
 	/// Opens the peer's next frame. One that isn't throws `AuthenticationError` and closes the channel.
 	public ChannelReceive receive(MemoryRange<u8> frame) {
-		if (self.closed) {
-			throw StateError("SecureChannel is closed");
-		}
+		self.requireOpen();
+		self.requireConfirmed();
 		if (self.peerEnded) {
 			throw StateError("the peer of this SecureChannel has sent its last frame");
 		}

@@ -1,9 +1,25 @@
 //! Transport: portable byte-stream transport abstraction (`ITransport`) and in-process `MemoryTransport`.
 
+/// How long connecting takes at most unless the caller says otherwise, in milliseconds.
+public const i32 DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+
+/// How long a TLS or channel handshake takes at most, from its first byte to its last, unless the caller says otherwise.
+public const i32 DEFAULT_HANDSHAKE_TIMEOUT_MS = 10000;
+
+/// How long closing waits for room for the last message unless the caller says otherwise. The message is a few dozen bytes, so a peer
+/// that makes no room for it in this time has stopped reading.
+public const i32 DEFAULT_CLOSE_TIMEOUT_MS = 2000;
+
 /// Bidirectional byte-stream transport implemented by `TcpStream`, `TlsStream`, and `MemoryTransport`.
 public interface ITransport {
 	/// Reads up to `buffer.length` bytes, returning `0` on clean EOF.
 	i64 read(MemoryRange<u8> buffer);
+
+	/// When a read that starts now has to have something, as a time of the monotonic clock in nanoseconds, or null for no limit.
+	i64? readDeadline();
+
+	/// Like `read`, but waits until `deadlineNs`, so that a message that takes many reads keeps to one limit.
+	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs);
 
 	/// Writes up to `data.length` bytes and returns the number of bytes written.
 	i64 write(MemoryRange<u8> data);
@@ -140,6 +156,16 @@ public class MemoryTransport implements ITransport {
 		}
 		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.slice(0, self.maxChunkSize) : buffer;
 		return self.rx.popInto(dst);
+	}
+
+	/// Null: reads from memory never wait.
+	public i64? readDeadline() {
+		return null;
+	}
+
+	/// Reads what the inbound pipe has, at once.
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.read(buffer);
 	}
 
 	/// Writes `data` into the outbound pipe.

@@ -63,6 +63,16 @@ public class TlsStream implements ITransport {
 		return self.engine.read(buffer);
 	}
 
+	/// When a read that starts now has to have something, as the transport below says, or null for no limit.
+	public i64? readDeadline() {
+		return self.engine.readDeadline();
+	}
+
+	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out. A time-out ends the stream.
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.engine.readBefore(buffer, deadlineNs);
+	}
+
 	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF.
 	public MemoryRange<u8> readExact(i64 count) {
 		return self.engine.readExact(count);
@@ -98,7 +108,8 @@ public class TlsStream implements ITransport {
 		self.engine.writeText(text);
 	}
 
-	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.
+	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport. A peer that has stopped
+	/// reading holds this up for the configuration's `closeTimeoutMs` at most, and then doesn't get the `close_notify`.
 	@closes @noThrow public void close() {
 		self.engine.close();
 	}
@@ -215,7 +226,10 @@ public class TlsStream implements ITransport {
 				throw TlsError("failed to initialize TlsStream", TlsAlertDescription.InternalError);
 			}
 			string targetName = effectiveServerName != null ? effectiveServerName : config.serverName;
+			holder.engine.closeTimeoutMs = config.closeTimeoutMs;
+			holder.engine.startHandshake(config.handshakeTimeoutMs);
 			holder.clientHandshake(config, targetName);
+			holder.engine.endHandshake();
 			TlsStream established = holder;
 			holder = null;
 			return established;

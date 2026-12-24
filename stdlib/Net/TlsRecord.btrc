@@ -48,8 +48,12 @@ public class TlsConfig {
 	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
 	/// Optional client private key matching `clientCertChainDer[0]` for mutual TLS authentication.
 	public X509PrivateKey? clientPrivateKey = null;
-	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
-	public i32 connectTimeoutMs = -1;
+	/// How long connecting may take, in milliseconds (`< 0` for as long as the system tries).
+	public i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+	/// How long the whole TLS handshake may take once connected, in milliseconds (`< 0` for no limit), whatever the peer sends.
+	public i32 handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS;
+	/// How long closing the stream, or reporting an error to the peer, may wait for a peer that isn't reading (`< 0` for no limit).
+	public i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 	/// How long one read waits for data, in milliseconds (`< 0` for no limit).
 	public i32 readTimeoutMs = -1;
 	/// How long one whole write may take, in milliseconds (`< 0` for no limit).
@@ -129,6 +133,10 @@ class TlsRecordEngine {
 	private bool sentCloseNotify = false;
 	bool poisoned = false;
 	private bool writeFailed = false;
+	private i64? handshakeDeadlineNs = null;
+	private i64? readDeadlineNs = null;
+	private bool readsBefore = false;
+	i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 	private bool closed = false;
 	private bool allowCcs = false;
 	private bool allowLegacy10Record = true;
@@ -231,10 +239,31 @@ class TlsRecordEngine {
 		return TlsKeySchedule.exportKeyingMaterial(self.negotiatedHashAlgo, self.exporterSecret, label, ctx, length);
 	}
 
+	/// Gives everything up to `endHandshake`, reads and writes, `timeoutMs` in all (`< 0` for no limit).
+	void startHandshake(i32 timeoutMs) {
+		self.handshakeDeadlineNs = SocketDeadline.after(timeoutMs);
+	}
+
+	void endHandshake() {
+		self.handshakeDeadlineNs = null;
+	}
+
+	/// When a write that starts now has to be done, or null for no limit.
+	i64? writeDeadline() {
+		return SocketDeadline.earlier(self.transport.writeDeadline(), self.handshakeDeadlineNs);
+	}
+
+	/// When a read that starts now has to have something, or null for no limit.
+	i64? readDeadline() {
+		return SocketDeadline.earlier(self.transport.readDeadline(), self.handshakeDeadlineNs);
+	}
+
 	private void readTransportExact(MemoryRange<u8> dst) {
 		i64 off = 0;
 		while (off < dst.length) {
-			i64 n = self.transport.read(dst.slice(off, dst.length - off));
+			// The peer may send for ever, a little at a time, so the time is up between two reads as well.
+			SocketDeadline.check(self.readsBefore ? self.readDeadlineNs : self.handshakeDeadlineNs, "TlsStream.read");
+			i64 n = self.transport.readBefore(dst.slice(off, dst.length - off), self.readsBefore ? self.readDeadlineNs : self.readDeadline());
 			if (n <= 0) {
 				throw TlsError("unexpected EOF on underlying transport", TlsAlertDescription.UnexpectedMessage);
 			}
@@ -259,22 +288,24 @@ class TlsRecordEngine {
 		}
 	}
 
+	/// Tells the peer why the stream ends, if there is room for that before the close time-out.
 	@noThrow void sendAlertBestEffort(TlsAlertDescription desc, bool warning) {
 		try {
+			i64? deadlineNs = SocketDeadline.earlier(self.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs));
 			MemoryRange<u8> body = MemoryRange.allocate<u8>(2);
 			body[0] = warning ? TLS_ALERT_LEVEL_WARNING : TLS_ALERT_LEVEL_FATAL;
 			body[1] = u8(desc);
 			TlsRecordCipher? wc = self.writeCipher;
 			if (wc != null && !wc.isClosed) {
 				i64 wireLen = wc.sealRecordInto(TlsContentType.Alert, body, self.txRecordBuf);
-				self.sendWire(wireLen, self.transport.writeDeadline());
+				self.sendWire(wireLen, deadlineNs);
 			} else {
 				self.txRecordBuf[0] = u8(TlsContentType.Alert);
 				CodecOps.writeU16BE(self.txRecordBuf, 1, TLS_LEGACY_VERSION);
 				CodecOps.writeU16BE(self.txRecordBuf, 3, 2);
 				self.txRecordBuf[5] = body[0];
 				self.txRecordBuf[6] = body[1];
-				self.sendWire(TLS_RECORD_HEADER_BYTES + 2, self.transport.writeDeadline());
+				self.sendWire(TLS_RECORD_HEADER_BYTES + 2, deadlineNs);
 			}
 		} catch (IError ignored) {}
 	}
@@ -288,7 +319,7 @@ class TlsRecordEngine {
 	}
 
 	void sendPlaintextRecord(TlsContentType contentType, MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
-		i64? deadlineNs = self.transport.writeDeadline();
+		i64? deadlineNs = self.writeDeadline();
 		i64 off = 0;
 		while (true) {
 			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
@@ -314,7 +345,7 @@ class TlsRecordEngine {
 
 	/// Sends `payload` in as many records as it takes, all within one write time-out of the transport.
 	void sendProtectedRecord(TlsContentType contentType, MemoryRange<u8> payload) {
-		self.sendProtectedBefore(contentType, payload, self.transport.writeDeadline());
+		self.sendProtectedBefore(contentType, payload, self.writeDeadline());
 	}
 
 	private void sendProtectedBefore(TlsContentType contentType, MemoryRange<u8> payload, i64? deadlineNs) {
@@ -558,7 +589,7 @@ class TlsRecordEngine {
 				self.readCipher?.rekey();
 				self.keyUpdateCount += 1;
 				if (req == TLS_KEY_UPDATE_REQUESTED) {
-					self.sendKeyUpdateInternal(false, self.transport.writeDeadline());
+					self.sendKeyUpdateInternal(false, self.writeDeadline());
 				}
 			} else {
 				throw TlsError(f"unexpected post-handshake message type {msgType}", TlsAlertDescription.UnexpectedMessage);
@@ -584,7 +615,7 @@ class TlsRecordEngine {
 			throw StateError("cannot send KeyUpdate on closed or failed TlsStream");
 		}
 		try {
-			self.sendKeyUpdateInternal(updateRequested, self.transport.writeDeadline());
+			self.sendKeyUpdateInternal(updateRequested, self.writeDeadline());
 		} catch (TlsError e) {
 			self.failAndPoison(e.alert);
 			throw e;
@@ -674,6 +705,17 @@ class TlsRecordEngine {
 		return 0;
 	}
 
+	/// Like `read`, but waits until `deadlineNs` instead of within the transport's read time-out.
+	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		self.readsBefore = true;
+		self.readDeadlineNs = deadlineNs;
+		try {
+			return self.read(buffer);
+		} finally {
+			self.readsBefore = false;
+		}
+	}
+
 	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF.
 	public MemoryRange<u8> readExact(i64 count) {
 		if (count < 0) {
@@ -707,18 +749,13 @@ class TlsRecordEngine {
 
 	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
 	public i64 write(MemoryRange<u8> data) {
-		self.writeAllBefore(data, self.transport.writeDeadline());
+		self.writeAllBefore(data, self.writeDeadline());
 		return data.length;
 	}
 
 	/// Encrypts and writes all bytes in `data`.
 	public void writeAll(MemoryRange<u8> data) {
-		self.writeAllBefore(data, self.transport.writeDeadline());
-	}
-
-	/// When a write that starts now has to be done, or null for no limit.
-	i64? writeDeadline() {
-		return self.transport.writeDeadline();
+		self.writeAllBefore(data, self.writeDeadline());
 	}
 
 	/// Encrypts and writes all bytes in `data` before `deadlineNs`. A time-out ends the stream, because the peer may have half a record.

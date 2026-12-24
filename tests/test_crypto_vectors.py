@@ -437,6 +437,21 @@ class Session {
 	Ed25519SigningKey bob = Ed25519SigningKey.generate();
 	Vector<MemoryRange<u8>> wire = Vector<MemoryRange<u8>>();
 
+	TrustedKeys keys() {
+		TrustedKeys both = TrustedKeys();
+		both.add("alice", self.alice.publicKey());
+		both.add("bob", self.bob.publicKey());
+		return both;
+	}
+
+	ChannelHandshake calls() {
+		return ChannelHandshake.initiator(self.alice, self.keys());
+	}
+
+	ChannelHandshake answers() {
+		return ChannelHandshake.responder(self.bob, self.keys());
+	}
+
 	/// Runs the handshake. Message `changed` arrives with the top bit of byte `at` flipped.
 	void run(ChannelHandshake a, ChannelHandshake b, i64 changed = -1, i64 at = 0) {
 		MemoryRange<u8> message = a.start();
@@ -485,15 +500,15 @@ class TestSecureChannel(_SharedStoreTestCase):
 
     def test_recorded_session_does_not_open_again(self) -> None:
         self.assertEqual(self.channel("""	Session s = Session();
-	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
-	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	ChannelHandshake a = s.calls();
+	ChannelHandshake b = s.answers();
 	s.run(a, b);
 	End from = End(a);
 	MemoryRange<u8> frame = from.channel.send("pay 10".toBytes());
 	End to = End(b);
 	Console.print(say(to.channel, frame));
 	Console.print(say(to.channel, frame));
-	ChannelHandshake again = ChannelHandshake.responder(s.bob);
+	ChannelHandshake again = s.answers();
 	again.receive(s.wire[0]);
 	try {
 		again.receive(s.wire[2]);
@@ -501,7 +516,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 	} catch (AuthenticationError e) {
 		Console.print("responder refused");
 	}
-	ChannelHandshake caller = ChannelHandshake.initiator(s.alice);
+	ChannelHandshake caller = s.calls();
 	caller.start();
 	caller.receive(s.wire[1]);
 	try {
@@ -514,8 +529,8 @@ class TestSecureChannel(_SharedStoreTestCase):
 
     def test_both_sides_know_each_other_and_share_a_pairing_code(self) -> None:
         lines = self.channel("""	Session s = Session();
-	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
-	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	ChannelHandshake a = ChannelPairing(s.alice).initiator();
+	ChannelHandshake b = ChannelPairing(s.bob).responder();
 	s.run(a, b);
 	End atAlice = End(a);
 	End atBob = End(b);
@@ -543,10 +558,10 @@ class TestSecureChannel(_SharedStoreTestCase):
         self.assertEqual(self.channel("""	Session left = Session();
 	Session right = Session();
 	Ed25519SigningKey mallory = Ed25519SigningKey.generate();
-	ChannelHandshake a = ChannelHandshake.initiator(left.alice);
-	ChannelHandshake toAlice = ChannelHandshake.responder(mallory);
-	ChannelHandshake toBob = ChannelHandshake.initiator(mallory);
-	ChannelHandshake b = ChannelHandshake.responder(right.bob);
+	ChannelHandshake a = ChannelPairing(left.alice).initiator();
+	ChannelHandshake toAlice = ChannelPairing(mallory).responder();
+	ChannelHandshake toBob = ChannelPairing(mallory).initiator();
+	ChannelHandshake b = ChannelPairing(right.bob).responder();
 	left.run(a, toAlice);
 	right.run(toBob, b);
 	End atAlice = End(a);
@@ -564,7 +579,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 		for (i64 at = 0; at < lengths[m]; at += 1) {
 			Session s = Session();
 			try {
-				s.run(ChannelHandshake.initiator(s.alice), ChannelHandshake.responder(s.bob), m, at);
+				s.run(s.calls(), s.answers(), m, at);
 				Console.print(f"message {m} opens with byte {at} changed");
 			} catch (AuthenticationError e) {
 				refused += 1;
@@ -578,7 +593,7 @@ class TestSecureChannel(_SharedStoreTestCase):
         self.assertEqual(self.channel("""	Session s = Session();
 	Vector<MemoryRange<u8>> bad = [MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(31), MemoryRange.allocate<u8>(33), MemoryRange.allocate<u8>(0)];
 	for message in bad {
-		ChannelHandshake a = ChannelHandshake.initiator(s.alice);
+		ChannelHandshake a = s.calls();
 		a.start();
 		try {
 			a.receive(message);
@@ -587,7 +602,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 			Console.print(f"refused {a.nextLength} {a.isDone}");
 		}
 		try {
-			a.receive(ChannelHandshake.responder(s.bob).receive(ChannelHandshake.initiator(s.alice).start()));
+			a.receive(s.answers().receive(s.calls().start()));
 			Console.print("went on after a failure");
 		} catch (StateError e) {}
 		try {
@@ -595,12 +610,12 @@ class TestSecureChannel(_SharedStoreTestCase):
 			Console.print("made a channel after a failure");
 		} catch (StateError e) {}
 	}
-	ChannelHandshake b = ChannelHandshake.responder(s.bob);
+	ChannelHandshake b = s.answers();
 	try {
 		b.start();
 		Console.print("the responder started");
 	} catch (StateError e) {}
-	ChannelHandshake twice = ChannelHandshake.initiator(s.alice);
+	ChannelHandshake twice = s.calls();
 	s.run(twice, b);
 	try {
 		twice.start();
@@ -625,40 +640,119 @@ class TestSecureChannel(_SharedStoreTestCase):
 	Console.print(s.wire.length);
 	Session wrongCaller = Session();
 	try {
-		wrongCaller.run(ChannelHandshake.initiator(wrongCaller.alice), ChannelHandshake.responder(s.bob, alice));
+		wrongCaller.run(ChannelHandshake.initiator(wrongCaller.alice, bob), ChannelHandshake.responder(s.bob, alice));
 		Console.print("took a stranger");
 	} catch (AuthenticationError e) {
 		Console.print(wrongCaller.wire.length);
 	}
 	Session wrongAnswer = Session();
 	try {
-		wrongAnswer.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(wrongAnswer.bob));
+		wrongAnswer.run(ChannelHandshake.initiator(s.alice, bob), ChannelHandshake.responder(wrongAnswer.bob, alice));
 		Console.print("took a stranger");
 	} catch (AuthenticationError e) {
 		Console.print(wrongAnswer.wire.length);
 	}
 """), ["4", "3", "4"])
 
-    # Today: a channel to a peer that nobody has vouched for sends at once, whether or not a person compared the codes.
-    @unittest.expectedFailure
     def test_a_stranger_gets_nothing_before_the_user_confirms(self) -> None:
         self.assertEqual(self.channel("""	Session s = Session();
-	ChannelHandshake a = ChannelHandshake.initiator(s.alice);
-	s.run(a, ChannelHandshake.responder(s.bob));
+	ChannelHandshake a = ChannelPairing(s.alice).initiator();
+	ChannelHandshake b = ChannelPairing(s.bob).responder();
+	s.run(a, b);
 	End atAlice = End(a);
-	try {
-		atAlice.channel.send("secret".toBytes());
-		Console.print("sent");
-	} catch (StateError e) {
-		Console.print("refused");
+	End atBob = End(b);
+	for (i64 turn = 0; turn < 2; turn += 1) {
+		string said = "";
+		try {
+			atAlice.channel.send("secret".toBytes());
+			said = "sends";
+		} catch (StateError e) {
+			said = "holds back";
+		}
+		Console.print(f"{atAlice.channel.isConfirmed} {said}");
+		atAlice.channel.confirmPairing();
 	}
-"""), ["refused"])
+	// Bob's user hasn't answered yet, and what arrived waits for them instead of being lost.
+	MemoryRange<u8> first = atAlice.channel.send("hello".toBytes());
+	Console.print(say(atBob.channel, first));
+	atBob.channel.confirmPairing();
+	atAlice.channel.close();
+	try {
+		atAlice.channel.confirmPairing();
+		Console.print("confirmed a closed channel");
+	} catch (StateError e) {}
+	ChannelHandshake known = s.calls();
+	s.run(known, s.answers());
+	End atOnce = End(known);
+	Console.print(atOnce.channel.isConfirmed && atOnce.channel.send("hello".toBytes()).length > 0);
+"""), ["false holds back", "true sends", "over", "true"])
+
+    def test_an_attempt_to_pair_ends_with_its_first_handshake(self) -> None:
+        # Whatever ends an attempt, the same one makes no other handshake: a broken-off one, a failed one, one with codes that differ.
+        self.assertEqual(self.channel("""	for (i64 way = 0; way < 3; way += 1) {
+		Session s = Session();
+		ChannelPairing mine = ChannelPairing(s.alice);
+		ChannelPairing theirs = ChannelPairing(s.bob);
+		bool unused = !mine.isUsed && !theirs.isUsed;
+		string end = "";
+		if (way == 0) {
+			mine.initiator().start();
+			theirs.responder();
+			end = "broken off";
+		} else if (way == 1) {
+			try {
+				s.run(mine.initiator(), theirs.responder(), 2, 40);
+			} catch (AuthenticationError e) {
+				end = "failed";
+			}
+		} else {
+			ChannelHandshake a = mine.initiator();
+			s.run(a, theirs.responder());
+			End refused = End(a);
+			refused.channel.close();
+			end = "not confirmed";
+		}
+		i64 again = 0;
+		for (i64 i = 0; i < 4; i += 1) {
+			try {
+				ChannelPairing attempt = i < 2 ? mine : theirs;
+				ChannelHandshake h = i % 2 == 0 ? attempt.initiator() : attempt.responder();
+				again += h.nextLength + 1;
+			} catch (StateError e) {}
+		}
+		Console.print(f"{end} {unused} {mine.isUsed && theirs.isUsed} {again}");
+	}
+"""), ["broken off true true 0", "failed true true 0", "not confirmed true true 0"])
+
+    def test_the_next_attempt_has_new_keys_and_another_code(self) -> None:
+        lines = self.channel("""	Session s = Session();
+	for (i64 i = 0; i < 3; i += 1) {
+		ChannelHandshake a = ChannelPairing(s.alice).initiator();
+		ChannelHandshake b = ChannelPairing(s.bob).responder();
+		s.wire.clear();
+		s.run(a, b);
+		End atAlice = End(a);
+		End atBob = End(b);
+		Console.print(f"{Hex.encode(s.wire[2].slice(0, 32))} {Hex.encode(s.wire[1])} {atAlice.channel.pairingCode} {atBob.channel.pairingCode}");
+	}
+""")
+        attempts = [line.split() for line in lines]
+        self.assertEqual(len({key for attempt in attempts for key in attempt[:2]}), 6)
+        self.assertTrue(all(ours == theirs for *_, ours, theirs in attempts))
+        # Two of three codes are the same by chance once in 330,000 runs, all three once in a million million.
+        self.assertGreater(len({attempt[2] for attempt in attempts}), 1)
+
+    def test_a_handshake_needs_trusted_keys_or_an_attempt_to_pair(self) -> None:
+        for call in ("ChannelHandshake.initiator(Ed25519SigningKey.generate())", "ChannelHandshake.responder(Ed25519SigningKey.generate())",
+                     "ChannelHandshake.forPairing(true, Ed25519SigningKey.generate())"):
+            code = f"import Library.Crypto.{{Channel, Keys}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
+            self.assertNotEqual(self._build_diagnostics(CRYPTO, code), [], call)
 
     def test_frames_open_once_in_order_until_the_last(self) -> None:
         self.assertEqual(self.channel("""	for (i64 fault = 0; fault < 4; fault += 1) {
 		Session s = Session();
-		ChannelHandshake a = ChannelHandshake.initiator(s.alice);
-		ChannelHandshake b = ChannelHandshake.responder(s.bob);
+		ChannelHandshake a = s.calls();
+		ChannelHandshake b = s.answers();
 		s.run(a, b);
 		End from = End(a);
 		End to = End(b);

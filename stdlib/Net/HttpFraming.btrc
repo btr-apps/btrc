@@ -25,7 +25,6 @@ public const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
 /// Maximum stacked `Content-Encoding` layers decoded automatically.
 public const i64 HTTP_MAX_CONTENT_ENCODINGS = 4;
 
-const i32 HTTP_DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
 const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
@@ -78,8 +77,12 @@ public class HttpClientConfig {
 	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
 	/// Optional client private key for mutual TLS.
 	public X509PrivateKey? clientPrivateKey = null;
-	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
-	public i32 connectTimeoutMs = HTTP_DEFAULT_CONNECT_TIMEOUT_MS;
+	/// How long connecting may take, in milliseconds (`< 0` for as long as the system tries).
+	public i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+	/// How long the whole TLS handshake may take once connected, in milliseconds (`< 0` for no limit).
+	public i32 handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS;
+	/// How long closing a TLS connection may wait for a server that isn't reading, in milliseconds (`< 0` for no limit).
+	public i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 	/// How long one read waits for data, in milliseconds (`< 0` for no limit).
 	public i32 readTimeoutMs = HTTP_DEFAULT_READ_TIMEOUT_MS;
 	/// How long one whole write may take, in milliseconds (`< 0` for no limit).

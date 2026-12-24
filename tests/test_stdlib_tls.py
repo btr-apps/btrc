@@ -591,6 +591,14 @@ class RetryingServer implements ITransport {
 		self.write(data);
 	}
 
+	public i64? readDeadline() {
+		return null;
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.read(buffer);
+	}
+
 	public i64? writeDeadline() {
 		return null;
 	}

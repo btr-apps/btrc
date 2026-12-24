@@ -39,6 +39,10 @@ public class TlsServerConfig {
 	public bool requireClientCert = false;
 	/// Optional verification UTC Unix timestamp override for mTLS client certificates.
 	public i64? verificationTimeUnix = null;
+	/// How long the whole TLS handshake may take once a connection is accepted, in milliseconds (`< 0` for no limit).
+	public i32 handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS;
+	/// How long closing a stream, or reporting an error to the peer, may wait for a peer that isn't reading (`< 0` for no limit).
+	public i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 	/// Optional socket read timeout for accepted connections (`< 0` blocks).
 	public i32 readTimeoutMs = -1;
 	/// Optional socket write timeout for accepted connections (`< 0` blocks).
@@ -131,7 +135,10 @@ public class TlsServer {
 			if (holder == null) {
 				throw TlsError("failed to allocate TlsStream", TlsAlertDescription.InternalError);
 			}
+			holder.engine.closeTimeoutMs = config.closeTimeoutMs;
+			holder.engine.startHandshake(config.handshakeTimeoutMs);
 			TlsServer.runServerHandshake(holder.engine, config);
+			holder.engine.endHandshake();
 			TlsStream established = holder;
 			holder = null;
 			return established;

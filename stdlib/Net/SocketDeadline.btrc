@@ -12,6 +12,14 @@ class SocketDeadline {
 		return timeoutMs < 0 ? null : Clock.monotonicNanos() + i64(timeoutMs) * SOCKET_NANOS_PER_MS;
 	}
 
+	/// Whichever comes first; null counts as never.
+	static i64? earlier(i64? one, i64? other) {
+		if (one == null) {
+			return other;
+		}
+		return other == null ? one : Math.min(one, other);
+	}
+
 	/// Throws a time-out if the time has passed. Between the parts of one write this holds even for a peer that always makes some room.
 	static void check(i64? deadlineNs, string operation) {
 		if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
