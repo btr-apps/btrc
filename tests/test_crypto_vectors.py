@@ -776,7 +776,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 class TestInternalArithmetic(_SharedStoreTestCase):
     def test_no_other_package_can_use_it(self) -> None:
         # Calling a constructor shows that the class is still there: a name that doesn't exist gives E0101, and as a type both give E0102.
-        for module, name, arguments, code in (("NistCurve", "NistCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint", "8", "E0115"),
+        for module, name, arguments, code in (("NistCurve", "NistCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint<4>", "", "E0115"), ("PrimeField", "LimbArray<4>", "", "E0115"),
                                               ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519", "", "E0115"),
                                               ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
             found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")

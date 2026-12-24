@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter, CRC32};
 import Library.Core.Compression.{CompressionError, Zlib};
-import Library.Image.{ColorProfile, ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Image.{ColorProfile, ColorSpace, Image, ImageHeaders, PixelFormat, TransferFunction};
 
 /// Maximum PNG chunk payload length (`2^31 - 1` per PNG spec §5.3).
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
@@ -59,7 +59,7 @@ class PngColor {
 	ColorProfile? codes = null;
 	ColorProfile? embedded = null;
 	bool isSrgb = false;
-	Vector<f64> chromaticities = Vector<f64>();
+	f64[8]? chromaticities = null;
 	f64 gamma = 0.0;
 
 	PngColor() {}
@@ -89,9 +89,11 @@ class PngColor {
 				throw FormatError("PNG: invalid cHRM chunk");
 			}
 			// The chunk has the white point first.
-			for (i64 i = 0; i < 8; i += 1) {
-				self.chromaticities.push(f64(Bytes.readU32BE(content, ((i + 2) % 8) * 4)) / 100000.0);
+			f64[8] points = SRGB_CHROMATICITIES;
+			for (i64 i = 0; i < points.length; i += 1) {
+				points[i] = f64(Bytes.readU32BE(content, ((i + 2) % 8) * 4)) / 100000.0;
 			}
+			self.chromaticities = points;
 		}
 	}
 
@@ -120,16 +122,11 @@ class PngColor {
 		if (embedded != null && (embedded.problem == null || !self.isSrgb)) {
 			return embedded;
 		}
-		if (self.isSrgb || (self.chromaticities.isEmpty && self.gamma == 0.0)) {
+		if (self.isSrgb || (self.chromaticities == null && self.gamma == 0.0)) {
 			return null;
 		}
-		ToneCurve? srgb = ToneCurve.of(TransferFunction.SRGB);
-		ToneCurve curve = self.gamma > 0.0 || srgb == null ? ToneCurve.formula(1.0 / self.gamma) : srgb;
-		Vector<f64> points = self.chromaticities;
-		if (points.isEmpty) {
-			points = srgbChromaticities();
-		}
-		return ColorProfile.fromChromaticities("PNG gamma and chromaticities", points, curve);
+		TransferFunction curve = self.gamma > 0.0 ? TransferFunction.power(1.0 / self.gamma) : TransferFunction.SRGB;
+		return ColorProfile.fromChromaticities("PNG gamma and chromaticities", self.chromaticities || SRGB_CHROMATICITIES, ToneCurve(curve));
 	}
 
 	/// Writes the chunk that says what `img`'s values mean.
