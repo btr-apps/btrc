@@ -176,7 +176,7 @@ void main() {
     def test_pools_all(self):
         lines, _ = _run_prog("""
 import Library.Core.Collections.RingWindow;
-import Library.Core.Memory.{Arena, BufferPool, SlotPool};
+import Library.Core.Memory.{ByteArena, BufferPool, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
@@ -477,11 +477,11 @@ import Library.Core.Time.{DateTime, Duration, Timer};
 void main() {
 	Vector<string> args = Runtime.args();
 	JSONValue parsed = JSON.parse(args[1]);
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = -1, escapeNonAscii = true));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = -1, escapeNonASCII = true));
 	Console.print("IND_UTF8_BEGIN");
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonAscii = false));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonASCII = false));
 	Console.print("IND_ASCII_BEGIN");
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonAscii = true));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonASCII = true));
 	Console.print("IND_END");
 
 	// Strict RFC 8259 rejections + JSONTape.findPath

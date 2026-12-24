@@ -1,6 +1,6 @@
 //! DateTime: Howard Hinnant O(1) proleptic Gregorian civil calendar with pre-1970 Euclidean floor and ISO-8601.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.IFormattable;
@@ -296,7 +296,7 @@ public struct DateTime implements IFormattable, IHashable {
 		i64 acc = 0;
 		for (i64 i = 0; i < count; i += 1) {
 			u8 ch = s.byteAt(start + i);
-			if (!Ascii.isDigit(ch)) {
+			if (!ASCII.isDigit(ch)) {
 				throw FormatError("invalid digit in ISO-8601 date/time");
 			}
 			acc = acc * 10 + i64(ch - '0');
@@ -356,7 +356,7 @@ public struct DateTime implements IFormattable, IHashable {
 			pos += 1;
 			i64 scale = 100000000;
 			i64 fracStart = pos;
-			while (pos < text.length && Ascii.isDigit(text.byteAt(pos))) {
+			while (pos < text.length && ASCII.isDigit(text.byteAt(pos))) {
 				if (scale > 0) {
 					nanos += i32(i64(text.byteAt(pos) - '0') * scale);
 					scale /= 10;

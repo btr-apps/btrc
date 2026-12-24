@@ -1,6 +1,6 @@
 //! Hex: RFC 4648 base16 encoding and decoding with branchless constant-time nibble conversion.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -25,9 +25,9 @@ public class Hex {
 
 	/// Decodes one ASCII hex byte branchlessly, returning `(nibble, validFlag)` where `validFlag` is `1` or `0`.
 	@inline @realtime public static (u8, u8) decodeNibble(u8 ch) {
-		u8 isDigit = Ascii.inRangeU8(ch, '0', '9');
-		u8 isLower = Ascii.inRangeU8(ch, 'a', 'f');
-		u8 isUpper = Ascii.inRangeU8(ch, 'A', 'F');
+		u8 isDigit = ASCII.inRangeU8(ch, '0', '9');
+		u8 isLower = ASCII.inRangeU8(ch, 'a', 'f');
+		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'F');
 		u8 mDigit = 0 - isDigit;
 		u8 mLower = 0 - isLower;
 		u8 mUpper = 0 - isUpper;

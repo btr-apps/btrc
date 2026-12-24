@@ -33,10 +33,10 @@ public class JSON {
 		return JSONTape.pack(value).root;
 	}
 
-	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonAscii)`.
-	public static string stringify(JSONValue value, bool sortKeys = false, i64 indent = -1, bool escapeNonAscii = false) {
+	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonASCII)`.
+	public static string stringify(JSONValue value, bool sortKeys = false, i64 indent = -1, bool escapeNonASCII = false) {
 		StringBuilder sb = StringBuilder();
-		JSON.writeValue(sb, value, sortKeys, indent, escapeNonAscii, 0);
+		JSON.writeValue(sb, value, sortKeys, indent, escapeNonASCII, 0);
 		return sb.toString();
 	}
 
@@ -54,7 +54,7 @@ public class JSON {
 		sb.appendByte(Hex.encodeNibbleLower(u8(codeUnit & 15)));
 	}
 
-	private static void writeString(StringBuilder sb, string text, bool escapeNonAscii) {
+	private static void writeString(StringBuilder sb, string text, bool escapeNonASCII) {
 		sb.appendByte('"');
 		i64 i = 0;
 		while (i < text.length) {
@@ -73,7 +73,7 @@ public class JSON {
 			} else {
 				var (cp, step) = UTF8.decodeNextString(text, i);
 				i += step;
-				if (!escapeNonAscii) {
+				if (!escapeNonASCII) {
 					sb.appendChar(cp);
 				} else if (cp > 0xFFFF) {
 					i32 v = cp - 0x10000;
@@ -100,7 +100,7 @@ public class JSON {
 		}
 	}
 
-	private static void writeValue(StringBuilder sb, JSONValue value, bool sortKeys, i64 indent, bool escapeNonAscii, i64 depth) {
+	private static void writeValue(StringBuilder sb, JSONValue value, bool sortKeys, i64 indent, bool escapeNonASCII, i64 depth) {
 		switch (value) {
 			case JSONValue.Null:
 				sb.append("null");
@@ -111,7 +111,7 @@ public class JSON {
 			case JSONValue.Number(n):
 				JSON.writeFloat(sb, n);
 			case JSONValue.Text(s):
-				JSON.writeString(sb, s, escapeNonAscii);
+				JSON.writeString(sb, s, escapeNonASCII);
 			case JSONValue.Array(items):
 				if (items.length == 0) {
 					sb.append("[]");
@@ -126,7 +126,7 @@ public class JSON {
 						sb.appendByte('\n');
 						JSON.writeIndent(sb, (depth + 1) * indent);
 					}
-					JSON.writeValue(sb, items[idx], sortKeys, indent, escapeNonAscii, depth + 1);
+					JSON.writeValue(sb, items[idx], sortKeys, indent, escapeNonASCII, depth + 1);
 				}
 				if (indent >= 0) {
 					sb.appendByte('\n');
@@ -152,11 +152,11 @@ public class JSON {
 						JSON.writeIndent(sb, (depth + 1) * indent);
 					}
 					string k = keys[idx];
-					JSON.writeString(sb, k, escapeNonAscii);
+					JSON.writeString(sb, k, escapeNonASCII);
 					sb.append(": ");
 					JSONValue? v = fields[k];
 					if (v != null) {
-						JSON.writeValue(sb, v, sortKeys, indent, escapeNonAscii, depth + 1);
+						JSON.writeValue(sb, v, sortKeys, indent, escapeNonASCII, depth + 1);
 					} else {
 						sb.append("null");
 					}
