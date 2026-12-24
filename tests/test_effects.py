@@ -269,7 +269,8 @@ class Effects(Case):
 
     # Containers whose size the program itself chooses: a size, what makes one, and the condition that it breaks.
     WRONG_SIZES = (("Collections.RangeMaximum", "RangeMaximum(size)", "length >= 0"),
-                   ("Collections.Deque", "Deque<i64>(size)", "capacity >= 0"))
+                   ("Collections.Deque", "Deque<i64>(size)", "capacity >= 0"),
+                   ("Pools.RingWindow", "RingWindow<i64>(size)", "capacity > 0"))
 
     def test_a_wrong_size_from_the_caller_ends_the_program(self):
         for module, made, condition in self.WRONG_SIZES:
