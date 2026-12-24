@@ -31,7 +31,20 @@ public enum CameraPreset : u8 { PerspectiveStandard = 0, PerspectiveWide = 1, Pe
 
 /// Whether `shape` is geometrically convex.
 @inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {
-	return shape != ColliderShape.TileGrid;
+	switch (shape) {
+		case ColliderShape.Aabb2D:
+			return true;
+		case ColliderShape.Circle:
+			return true;
+		case ColliderShape.Aabb3D:
+			return true;
+		case ColliderShape.Sphere:
+			return true;
+		case ColliderShape.Capsule3D:
+			return true;
+		case ColliderShape.TileGrid:
+			return false;
+	}
 }
 
 /// Display name for `shape`.

@@ -11,26 +11,27 @@ struct DTypeStorage {
 	i64 bytes;
 	i64 elements;
 	u32 ggufType;
+	bool isFloat;
 }
 
 @inline @realtime DTypeStorage dtypeStorage(DType dt) {
 	switch (dt) {
 		case DType.F32:
-			return DTypeStorage(4, 1, 0);
+			return DTypeStorage(4, 1, 0, true);
 		case DType.F16:
-			return DTypeStorage(2, 1, 1);
+			return DTypeStorage(2, 1, 1, true);
 		case DType.BF16:
-			return DTypeStorage(2, 1, 30);
+			return DTypeStorage(2, 1, 30, true);
 		case DType.I8:
-			return DTypeStorage(1, 1, 24);
+			return DTypeStorage(1, 1, 24, false);
 		case DType.I32:
-			return DTypeStorage(4, 1, 26);
+			return DTypeStorage(4, 1, 26, false);
 		case DType.I64:
-			return DTypeStorage(8, 1, 27);
+			return DTypeStorage(8, 1, 27, false);
 		case DType.Q4_0:
-			return DTypeStorage(18, 32, 2);
+			return DTypeStorage(18, 32, 2, false);
 		case DType.Q8_0:
-			return DTypeStorage(34, 32, 8);
+			return DTypeStorage(34, 32, 8, false);
 	}
 }
 
@@ -51,12 +52,12 @@ struct DTypeStorage {
 
 /// Whether `dt` is a floating-point scalar type (`F32`, `F16`, `BF16`).
 @inline @realtime public bool dtypeIsFloat(DType dt) {
-	return dt == DType.F32 || dt == DType.F16 || dt == DType.BF16;
+	return dtypeStorage(dt).isFloat;
 }
 
 /// Whether `dt` is a block-quantized format (`Q4_0`, `Q8_0`).
 @inline @realtime public bool dtypeIsQuantized(DType dt) {
-	return dt == DType.Q4_0 || dt == DType.Q8_0;
+	return dtypeStorage(dt).elements > 1;
 }
 
 /// Canonical string name of `dt`.

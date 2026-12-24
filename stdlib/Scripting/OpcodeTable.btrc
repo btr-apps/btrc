@@ -96,8 +96,20 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 /// Returns the operand count (`0..2`) for `op`.
 @realtime i64 opcodeOperands(ScriptOpcode op) {
 	switch (op) {
+		case ScriptOpcode.Nop:
+			return 0;
 		case ScriptOpcode.Const:
 			return 1;
+		case ScriptOpcode.LoadNull:
+			return 0;
+		case ScriptOpcode.LoadTrue:
+			return 0;
+		case ScriptOpcode.LoadFalse:
+			return 0;
+		case ScriptOpcode.Pop:
+			return 0;
+		case ScriptOpcode.Dup:
+			return 0;
 		case ScriptOpcode.GetLocal:
 			return 1;
 		case ScriptOpcode.SetLocal:
@@ -112,6 +124,32 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 			return 1;
 		case ScriptOpcode.DefineGlobal:
 			return 1;
+		case ScriptOpcode.Add:
+			return 0;
+		case ScriptOpcode.Sub:
+			return 0;
+		case ScriptOpcode.Mul:
+			return 0;
+		case ScriptOpcode.Div:
+			return 0;
+		case ScriptOpcode.Mod:
+			return 0;
+		case ScriptOpcode.Neg:
+			return 0;
+		case ScriptOpcode.Not:
+			return 0;
+		case ScriptOpcode.Eq:
+			return 0;
+		case ScriptOpcode.Neq:
+			return 0;
+		case ScriptOpcode.Lt:
+			return 0;
+		case ScriptOpcode.Le:
+			return 0;
+		case ScriptOpcode.Gt:
+			return 0;
+		case ScriptOpcode.Ge:
+			return 0;
 		case ScriptOpcode.Jump:
 			return 1;
 		case ScriptOpcode.JumpIfFalse:
@@ -124,13 +162,23 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 			return 1;
 		case ScriptOpcode.MakeMap:
 			return 1;
+		case ScriptOpcode.GetIndex:
+			return 0;
+		case ScriptOpcode.SetIndex:
+			return 0;
+		case ScriptOpcode.Len:
+			return 0;
 		case ScriptOpcode.MakeClosure:
 			return 1;
 		case ScriptOpcode.Call:
 			return 1;
+		case ScriptOpcode.Return:
+			return 0;
 		case ScriptOpcode.PushTry:
 			return 2;
-		default:
+		case ScriptOpcode.PopTry:
+			return 0;
+		case ScriptOpcode.Throw:
 			return 0;
 	}
 }
