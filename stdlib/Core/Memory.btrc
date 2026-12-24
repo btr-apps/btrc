@@ -46,6 +46,11 @@ class Memory {
 	/// references: then the slots they came from still have them.
 	@realtime @native static bool move<T>(Address<T> to, Address<T> from, i64 count);
 
+	/// Whether the values at `start` hold references, so that a copy has to retain what each of them refers to.
+	@realtime @inline @noThrow static bool holdsReferences<T>(Address<T> start) {
+		return !Memory.move(start, start, 0);
+	}
+
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);
 

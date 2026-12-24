@@ -143,8 +143,7 @@ public class MemoryRange<T> implements IIterable<T> {
 		}
 		Address<T> to = Memory.offset(self.rangeAddr, dstOffset);
 		Address<T> from = Memory.offset(source.rangeAddr, srcOffset);
-		// Moving nothing says whether a move is a copy.
-		if (Memory.move(to, from, 0)) {
+		if (!Memory.holdsReferences(to)) {
 			Memory.move(to, from, count);
 			return true;
 		}

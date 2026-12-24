@@ -122,8 +122,7 @@ public class Array<T> implements IIterable<T> {
 		}
 		Address<T> to = Memory.offset(self.storage.start, dstOffset);
 		Address<T> from = Memory.offset(source.storage.start, srcOffset);
-		// Moving nothing says whether a move is a copy.
-		if (Memory.move(to, from, 0)) {
+		if (!Memory.holdsReferences(to)) {
 			Memory.move(to, from, count);
 			return;
 		}
@@ -151,8 +150,7 @@ public class Array<T> implements IIterable<T> {
 		}
 		Storage<T> buf = Storage.withRoom<T>(n);
 		Address<T> from = Memory.offset(self.storage.start, start);
-		// Moving nothing says whether a move is a copy.
-		if (Memory.move(buf.start, from, 0)) {
+		if (!Memory.holdsReferences(from)) {
 			Memory.move(buf.start, from, n);
 		} else {
 			for (i64 i = 0; i < n; i += 1) {
