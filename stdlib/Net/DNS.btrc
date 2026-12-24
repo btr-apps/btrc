@@ -1,6 +1,6 @@
 //! Host resolution through the OS resolver, plus hosts-file and RFC 1035 DNS packet codecs.
 
-import Library.Core.Bytes.{Ascii, ByteReader, ByteWriter};
+import Library.Core.Bytes.{ASCII, ByteReader, ByteWriter};
 import Library.Net.DNSPackets;
 import Library.Net.HostLookup;
 import Library.Net.IPAddr;
@@ -31,11 +31,11 @@ public class DNS {
 		i64 pos = 0;
 		i64 n = line.length;
 		while (pos < n) {
-			while (pos < n && Ascii.isSpace(line.byteAt(pos))) {
+			while (pos < n && ASCII.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			i64 start = pos;
-			while (pos < n && !Ascii.isSpace(line.byteAt(pos))) {
+			while (pos < n && !ASCII.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			if (pos > start) {
@@ -47,7 +47,7 @@ public class DNS {
 
 	/// Parses `/etc/hosts`-formatted text and returns all IP literals matching `hostname`.
 	public static Vector<string> parseHostsContent(string content, string hostname) {
-		string target = hostname.trim().toLowerAscii();
+		string target = hostname.trim().toLowerASCII();
 		Vector<string> out = Vector<string>();
 		if (target.isEmpty) {
 			return out;
@@ -65,7 +65,7 @@ public class DNS {
 			}
 			string ipStr = tokens[0];
 			for (i64 j = 1; j < tokens.length; j += 1) {
-				if (tokens[j].toLowerAscii() == target) {
+				if (tokens[j].toLowerASCII() == target) {
 					if (!out.contains(ipStr)) {
 						out.push(ipStr);
 					}
@@ -219,7 +219,7 @@ public class DNS {
 			// A resolver knows nothing of ports.
 			return lookUpHost(bare, deadlineNs).map((found) => SocketAddr(found.addr, port, found.scopeId));
 		} catch (PlatformError e) {
-			if (bare.toLowerAscii() != "localhost") {
+			if (bare.toLowerASCII() != "localhost") {
 				throw e;
 			}
 			// RFC 6761, 6.3: this name always means the loopback addresses, also where the system doesn't list it.

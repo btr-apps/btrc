@@ -316,7 +316,7 @@ public class MIMEType {
 	static string stripParams(string mime) {
 		i64 semi = mime.indexOf(";");
 		string base = semi >= 0 ? mime.slice(0, semi) : mime;
-		return base.trim().toLowerAscii();
+		return base.trim().toLowerASCII();
 	}
 
 	static string extractExtension(string path) {
@@ -331,7 +331,7 @@ public class MIMEType {
 
 	/// Resolves a file extension (with or without leading `.`) to its canonical MIME type.
 	public static string fromExtension(string ext) {
-		string clean = ext.trim().toLowerAscii();
+		string clean = ext.trim().toLowerASCII();
 		if (clean.startsWith(".")) {
 			clean = clean.slice(1, clean.length);
 		}

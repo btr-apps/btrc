@@ -4,7 +4,7 @@
 //! string/key bytes inside a single `ByteArena`, enabling O(1) subtree skipping and zero-allocation
 //! field lookup (`findField`, `textEquals`).
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Data.JSON;
 import Library.Core.Data.JSONNode;
 import Library.Core.Data.ParseError;
@@ -464,7 +464,7 @@ class JSONTapeParser {
 
 	private void skipWs() {
 		i64 n = self.src.length;
-		while (self.pos < n && Ascii.isSpace(self.src.byteAt(self.pos))) {
+		while (self.pos < n && ASCII.isSpace(self.src.byteAt(self.pos))) {
 			self.pos += 1;
 		}
 	}
@@ -487,7 +487,7 @@ class JSONTapeParser {
 		}
 		i32 val = 0;
 		for (i64 i = 0; i < 4; i += 1) {
-			i32 d = Ascii.hexNibble(self.src.byteAt(self.pos + i));
+			i32 d = ASCII.hexNibble(self.src.byteAt(self.pos + i));
 			if (d < 0) {
 				throw self.error("invalid hex digit in JSON \\uXXXX escape");
 			}
@@ -532,7 +532,7 @@ class JSONTapeParser {
 			self.parseObject(depth + 1);
 			return;
 		}
-		if (c == '-' || Ascii.isDigit(c)) {
+		if (c == '-' || ASCII.isDigit(c)) {
 			self.parseNumber();
 			return;
 		}
@@ -638,11 +638,11 @@ class JSONTapeParser {
 		u8 first = self.src.byteAt(self.pos);
 		if (first == '0') {
 			self.pos += 1;
-			if (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
+			if (self.pos < n && ASCII.isDigit(self.src.byteAt(self.pos))) {
 				throw self.error("leading zero in JSON number");
 			}
 		} else if (first >= '1' && first <= '9') {
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
+			while (self.pos < n && ASCII.isDigit(self.src.byteAt(self.pos))) {
 				self.pos += 1;
 			}
 		} else {
@@ -652,10 +652,10 @@ class JSONTapeParser {
 		if (self.pos < n && self.src.byteAt(self.pos) == '.') {
 			isFloat = true;
 			self.pos += 1;
-			if (self.pos >= n || !Ascii.isDigit(self.src.byteAt(self.pos))) {
+			if (self.pos >= n || !ASCII.isDigit(self.src.byteAt(self.pos))) {
 				throw self.error("missing digits after decimal point in JSON number");
 			}
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
+			while (self.pos < n && ASCII.isDigit(self.src.byteAt(self.pos))) {
 				self.pos += 1;
 			}
 		}
@@ -665,10 +665,10 @@ class JSONTapeParser {
 			if (self.pos < n && (self.src.byteAt(self.pos) == '+' || self.src.byteAt(self.pos) == '-')) {
 				self.pos += 1;
 			}
-			if (self.pos >= n || !Ascii.isDigit(self.src.byteAt(self.pos))) {
+			if (self.pos >= n || !ASCII.isDigit(self.src.byteAt(self.pos))) {
 				throw self.error("missing exponent digits in JSON number");
 			}
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
+			while (self.pos < n && ASCII.isDigit(self.src.byteAt(self.pos))) {
 				self.pos += 1;
 			}
 		}

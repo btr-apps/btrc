@@ -478,11 +478,11 @@ import Library.Core.Time.{DateTime, Duration, Timer};
 void main() {
 	Vector<string> args = Runtime.args();
 	JSONValue parsed = JSON.parse(args[1]);
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = -1, escapeNonAscii = true));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = -1, escapeNonASCII = true));
 	Console.print("IND_UTF8_BEGIN");
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonAscii = false));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonASCII = false));
 	Console.print("IND_ASCII_BEGIN");
-	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonAscii = true));
+	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonASCII = true));
 	Console.print("IND_END");
 
 	// Strict RFC 8259 rejections + JSONTape.findPath

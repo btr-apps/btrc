@@ -610,7 +610,7 @@ void main() {
 
     def test_core_sin_eating_helpers(self):
         lines = _run("""
-import Library.Core.Bytes.{Ascii, Bits};
+import Library.Core.Bytes.{ASCII, Bits};
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 
@@ -623,8 +623,8 @@ void main() {
 	b.copyRange(2, b, 1, 4);
 	bool rangeOk = a[1] == 0 && a[2] == 7 && a[5] == 7 && a[6] == 0
 		&& b[1] == 7 && b[2] == 7 && b[5] == 7 && !b.tryCopyRange(6, a, 0, 4);
-	bool ascOk = Ascii.hexNibble('a') == 10 && Ascii.hexNibble('F') == 15 && Ascii.hexNibble('9') == 9
-		&& Ascii.hexNibble('z') == -1 && Ascii.isSpace('\\t') && Ascii.toLowerByte('Z') == 'z'
+	bool ascOk = ASCII.hexNibble('a') == 10 && ASCII.hexNibble('F') == 15 && ASCII.hexNibble('9') == 9
+		&& ASCII.hexNibble('z') == -1 && ASCII.isSpace('\\t') && ASCII.toLowerByte('Z') == 'z'
 		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
 	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
 	u16 oneH = Bits.f32ToF16Bits(1.5);

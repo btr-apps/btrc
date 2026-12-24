@@ -1,6 +1,6 @@
 //! Splitting, joining and comparing file paths as text, by the rules of the system the program runs on.
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.System.CurrentTarget;
 import Library.System.PlatformTable;
 
@@ -23,7 +23,7 @@ public class Path {
 	}
 
 	@inline static bool hasDrivePrefix(string path, PathStyle style) {
-		return style == PathStyle.Windows && path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
+		return style == PathStyle.Windows && path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
 	}
 
 	@inline static bool isUnc(string path, PathStyle style) {
@@ -309,7 +309,7 @@ public class Path {
 		}
 		bool pDrv = Path.hasDrivePrefix(path, style);
 		bool bDrv = Path.hasDrivePrefix(base, style);
-		if (pDrv != bDrv || (pDrv && Ascii.toLowerByte(path.byteAt(0)) != Ascii.toLowerByte(base.byteAt(0)))) {
+		if (pDrv != bDrv || (pDrv && ASCII.toLowerByte(path.byteAt(0)) != ASCII.toLowerByte(base.byteAt(0)))) {
 			return Path.normalize(path, style);
 		}
 		string normP = Path.normalize(path, style);
@@ -323,12 +323,12 @@ public class Path {
 				if (rawP.length != rawB.length) {
 					return normP;
 				}
-				if (rawP.length == 1 && rawP[0].toLowerAscii() != rawB[0].toLowerAscii()) {
+				if (rawP.length == 1 && rawP[0].toLowerASCII() != rawB[0].toLowerASCII()) {
 					return normP;
 				}
 				return ".";
 			}
-			if (rawP[0].toLowerAscii() != rawB[0].toLowerAscii() || rawP[1].toLowerAscii() != rawB[1].toLowerAscii()) {
+			if (rawP[0].toLowerASCII() != rawB[0].toLowerASCII() || rawP[1].toLowerASCII() != rawB[1].toLowerASCII()) {
 				return normP;
 			}
 			for (i64 i = 2; i < rawP.length; i += 1) {
@@ -368,7 +368,7 @@ public class Path {
 	/// Whether Windows can take `name` for a device instead of a file, whatever comes after its first dot: `NUL`, `con`, `aux.txt`, `COM1`.
 	static bool isDeviceName(string name) {
 		i64 dot = name.indexOf(".");
-		string stem = (dot < 0 ? name : name.slice(0, dot)).trimEnd().toUpperAscii();
+		string stem = (dot < 0 ? name : name.slice(0, dot)).trimEnd().toUpperASCII();
 		if (stem.length < 3 || stem.length > 7) {
 			return false;
 		}

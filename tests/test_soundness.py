@@ -563,7 +563,7 @@ class Soundness(Programs):
         self.prints(["0", "0", "0 1", "0", "0", "0", "0 0", "none", "none", "0 0"], """
         string none = "";
         string made = none + none;
-        Console.print(made.length + none.toLowerAscii().length + none.toUpperAscii().length + none.repeat(3).length);
+        Console.print(made.length + none.toLowerASCII().length + none.toUpperASCII().length + none.repeat(3).length);
         Console.print("ab".slice(1, 1).length + none.trim().length + none.replace("a", "b").length + f"{none}{made}".length);
         StringBuilder builder = StringBuilder();
         Console.print(f"{builder.toString().length} {none.split(",").length}");
