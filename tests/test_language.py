@@ -25,7 +25,9 @@ GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
 void **btrc__error_slot__(void);
 void (**btrc__report_slot__(void))(void *);
 int32_t Hello__Geometry__square(int32_t x);
+#define Hello__Geometry__square__fails__ 0
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
+#define Hello__Geometry__sumOfSquares__fails__ btrc__failed__()
 
 static inline bool btrc__failed__(void) {
 	return (*btrc__error_slot__()) != NULL;
@@ -41,7 +43,7 @@ int32_t Hello__Geometry__sumOfSquares(int32_t n) {
 		int32_t i = 1;
 		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
 			int32_t call__1 = Hello__Geometry__square(i);
-			if (btrc__failed__()) {
+			if (Hello__Geometry__square__fails__) {
 				return (int32_t){ 0 };
 			}
 			total = (int32_t)((uint32_t)total + (uint32_t)call__1);

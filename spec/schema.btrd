@@ -831,8 +831,14 @@ annotation escape;
 ///   `unwindReturn`, `unwindVoid`, `unwindGoto`, `saveRet`, `saveVoid`, `saveBreak`,
 ///   `saveContinue`, `releaseSaved`, `releaseRet`, `dispatchErr`, `dispatchRet`, `dispatchBreak`,
 ///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
+///   The {check} of `hoistVoid` and `hoistValue`, whether the call threw, is one of `failed` (reads
+///   the thread's error), `flagged` (reads the call's own flag, which `flag` declares) and `known`
+///   (what the declaration of the function {expr} says: `failed`, or `never` for one that can't throw).
 ///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
 ///   may use `{preconditions}` to run preconditions before parent construction).
+/// - An inline function that may throw uses `failingDeclarations` and `failingHelpers` in place of
+///   `inlineDeclarations` and `inlineHelpers`, and leaves through `failReturn` or `failVoid` of the
+///   `@handles` feature, which set its caller's flag. A call to it uses the template `failing`.
 /// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.
