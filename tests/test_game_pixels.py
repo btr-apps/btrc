@@ -104,9 +104,6 @@ Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 
 
 class CameraPixels(unittest.TestCase):
-    # Today: the matrices map depth to -w..w, and every GPU here clips to 0..w, so the near half of an orthographic
-    # view and everything just past a perspective near plane is cut away, while project() and the frustum say visible.
-    @unittest.expectedFailure
     def test_a_camera3d_draws_exactly_the_depths_it_calls_visible(self):
         lines = _run_game_prog(IMPORTS + """
 void check(string name, Camera3D cam, f32 near, f32 far) {
@@ -146,8 +143,6 @@ void main() {
 """)
         self.assertEqual(lines, ["isometric true", "perspective true", "switched true"])
 
-    # Today: the matrix puts +y up and worldToScreen puts +y down, so a click lands on the mirror image.
-    @unittest.expectedFailure
     def test_a_camera2d_draws_where_world_to_screen_says(self):
         lines = _run_game_prog(IMPORTS + """
 void check(string name, Camera2D cam, f32x2 at, bool above) {
@@ -172,6 +167,30 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["plain true true true", "moved true true true", "turned true true true"])
+
+    def test_a_turned_camera2d_stays_inside_its_world_bounds(self):
+        lines = _run_game_prog("""import Library.Core.Math;
+import Library.Game.Camera;
+
+void main() {
+	Camera2D cam = Camera2D(800.0, 600.0, 1.0);
+	cam.setWorldBounds(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
+	cam.position = f32x2(0.0, 0.0);
+	Vector<f32> turns = [0.0, 0.785398, 1.5707964, 2.5];
+	for turn in turns {
+		cam.rotation = turn;
+		cam.position = f32x2(0.0, 5000.0);
+		var (lo, hi) = cam.visibleWorldMinMax();
+		Console.print(lo.x > -0.01 && lo.x < 0.01 && hi.y < 2000.01 && hi.y > 1999.99);
+	}
+	cam.rotation = 0.0;
+	cam.position = f32x2(0.0, 0.0);
+	cam.rotation = 0.785398;
+	var (after, _) = cam.visibleWorldMinMax();
+	Console.print(after.x > -0.01 && after.y > -0.01);
+}
+""")
+        self.assertEqual(lines, ["true"] * 5)
 
 
 SCENE = IMPORTS + """
