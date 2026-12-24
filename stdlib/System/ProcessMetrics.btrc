@@ -2,7 +2,6 @@
 
 import Library.Core.Data.JSON;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
@@ -136,13 +135,9 @@ public class ProcessMetrics {
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
 	public static ProcessSnapshot sample(i64? heapAllocs = null) {
-		try {
-			var (rss, peak, cpuNanos) = platformProcessUsage();
-			ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
-			return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		var (rss, peak, cpuNanos) = platformProcessUsage();
+		ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
+		return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
 	}
 
 	/// Computes the `ProcessDelta` from `before` to `after`.

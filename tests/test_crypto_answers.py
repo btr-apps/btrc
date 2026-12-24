@@ -81,7 +81,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Bytes.{CodecOps, Hex};
 import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
-import Library.System.{Error, Terminal};
+import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
 	return Hex.decode(Runtime.arg(index));
@@ -238,7 +238,7 @@ void main() {
 # Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
 BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
 import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
-import Library.System.{Error, File};
+import Library.System.File;
 
 string make(string what) {
 	try {
@@ -520,11 +520,13 @@ class TestBrokenRandomSource(LimitsTestCase):
         for file, old, new in (
             ("Crypto/SystemRandom.btrc", "fillPlatformRandom(out);", 'throw RandomSourceError("broken for a test");'),
             ("Crypto/SystemRandom.btrc", "import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;"),
-            ("Net/package.btrd", "dependency Library.Crypto;", f'@path("{copies["Library.Crypto"]}") dependency Library.Crypto;'),
+            ("Net/btrc.toml", '"Library.Crypto", ', ""),
         ):
             text = (self.tmp / file).read_text()
             self.assertEqual(text.count(old), 1, old)
             (self.tmp / file).write_text(text.replace(old, new))
+        with (self.tmp / "Net" / "btrc.toml").open("a") as file:
+            file.write(f'\n[dependencies]\n"Library.Crypto" = {{ path = "{copies["Library.Crypto"]}" }}\n')
         executable = self.build("Broken", BROKEN_SOURCE, copies)
         certificate, key = self.certificate()
         sent: list[object] = []

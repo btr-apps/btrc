@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run(code: str, deps: tuple[str, ...] = ("Library.Core",)) -> list[str]:
@@ -25,8 +26,7 @@ def _run(code: str, deps: tuple[str, ...] = ("Library.Core",)) -> list[str]:
         td = Path(raw)
         pkg = td / "CorpusPort"
         pkg.mkdir()
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package CorpusPort;\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest("CorpusPort", *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -415,7 +415,7 @@ void main() {
             td = Path(raw)
             pkg = td / "CryptoCross"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package CryptoCross;\ndependency Library.Core;\ndependency Library.Crypto;\n")
+            (pkg / "btrc.toml").write_text(manifest("CryptoCross", "Library.Core", "Library.Crypto"))
             (pkg / "Main.btrc").write_text(
                 "import Library.Crypto.SystemRandom;\n"
                 "void main() {\n"

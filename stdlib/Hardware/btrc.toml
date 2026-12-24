@@ -1,3 +1,8 @@
+# Declarative cross-platform hardware I/O: HID, Gamepads, USB, and Bluetooth LE.
+[package]
+name = "Library.Hardware"
+stdlib = ["Library.Core"]
+
 # How each system's hardware libraries are bound, for Library.Hardware.
 
 [[platform.modules]]
@@ -36,7 +41,7 @@ modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
-modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsTransport.btrc"]
+modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsBulk.btrc", "Backends/UsbfsTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux"]
