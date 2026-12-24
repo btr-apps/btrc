@@ -8,38 +8,51 @@ import Library.Core.Memory;
 /// gives it more: four for each byte.
 const i64 COMPARED_FREELY = 256;
 
-/// The search behind `string.indexOf` and `string.lastIndexOf`. It compares the needle at each place that has its first
-/// byte. In nearly all texts that ends after a byte or two, but where the needle's start is everywhere, it could compare
-/// the whole needle at every place. When it has compared too much, `firstByPeriod` goes on, which never does.
+/// The search behind `string.indexOf` and `string.lastIndexOf`. It looks at eight places at once, and compares the needle
+/// at those that have its first and its last byte. In nearly all texts that ends after a byte or two, but in one that
+/// repeats itself it could compare the whole needle at every place. When it has compared too much, `firstByPeriod` goes
+/// on, which never does.
 class TextSearch {
+	/// The highest bit of each byte that is zero. Bytes above such a one can have it too, so a place that this gives has
+	/// to be looked at.
+	@noThrow @inline private static u64 zeroBytes(u64 word) {
+		return (word - EACH_BYTE_LOW) & ~word & EACH_BYTE_HIGH;
+	}
+
+	/// Which of the eight places from `at` on have the needle's first and last byte, as the highest bit of a byte for each.
+	@noThrow @inline private static u64 placesFrom(Address<u8> text, i64 at, i64 size, u64 starts, u64 ends) {
+		return TextSearch.zeroBytes((CodecOps.load<u64>(text, at) ^ starts) | (CodecOps.load<u64>(text, at + size - 1) ^ ends));
+	}
+
 	/// The index of the first `needle` in `text` at or after `from`, or -1. The needle has at least one byte.
 	@noThrow static i64 first(Address<u8> text, i64 length, Address<u8> needle, i64 size, i64 from) {
 		i64 limit = length - size;
-		u64 starts = u64(Memory.read(needle, 0)) * EACH_BYTE_LOW;
-		u64 ends = u64(Memory.read(needle, size - 1)) * EACH_BYTE_LOW;
-		i64 compared = 0;
+		u8 start = Memory.read(needle, 0);
 		i64 at = from;
-		// Eight places at a time: a byte of `differ` is zero where the text has both the first and the last byte.
-		while (limit - at >= 7) {
-			u64 differ = (CodecOps.load<u64>(text, at) ^ starts) | (CodecOps.load<u64>(text, at + size - 1) ^ ends);
-			u64 places = (differ - EACH_BYTE_LOW) & ~differ & EACH_BYTE_HIGH;
-			while (places != 0) {
-				i64 place = at + Bits.ctz64(places) / 8;
-				i64 same = TextSearch.sameBytes(Memory.offset(text, place), needle, size);
-				if (same == size) {
-					return place;
+		if (limit - at >= 7) {
+			u64 starts = u64(start) * EACH_BYTE_LOW;
+			u64 ends = u64(Memory.read(needle, size - 1)) * EACH_BYTE_LOW;
+			i64 compared = 0;
+			while (limit - at >= 7) {
+				u64 places = TextSearch.placesFrom(text, at, size, starts, ends);
+				while (places != 0) {
+					i64 place = at + Bits.ctz64(places) / 8;
+					i64 same = TextSearch.sameBytes(Memory.offset(text, place), needle, size);
+					if (same == size) {
+						return place;
+					}
+					compared += same;
+					places &= places - 1;
 				}
-				compared += same;
-				places &= places - 1;
-			}
-			at += 8;
-			if (compared > COMPARED_FREELY + (at - from) * 4) {
-				i64 found = TextSearch.firstByPeriod(Memory.offset(text, at), length - at, needle, size, false);
-				return found < 0 ? -1 : at + found;
+				at += 8;
+				if (compared > COMPARED_FREELY + (at - from) * 4) {
+					i64 found = TextSearch.firstByPeriod(Memory.offset(text, at), length - at, needle, size, false);
+					return found < 0 ? -1 : at + found;
+				}
 			}
 		}
 		while (at <= limit) {
-			if (TextSearch.sameBytes(Memory.offset(text, at), needle, size) == size) {
+			if (Memory.read(text, at) == start && TextSearch.sameBytes(Memory.offset(text, at), needle, size) == size) {
 				return at;
 			}
 			at += 1;
@@ -50,16 +63,35 @@ class TextSearch {
 	/// The index of the last `needle` in `text`, or -1. The needle has at least one byte.
 	@noThrow static i64 last(Address<u8> text, i64 length, Address<u8> needle, i64 size) {
 		i64 limit = length - size;
-		i64 compared = 0;
-		for (i64 at = limit; at >= 0; at -= 1) {
-			i64 same = TextSearch.sameBytes(Memory.offset(text, at), needle, size);
-			if (same == size) {
-				return at;
+		u8 start = Memory.read(needle, 0);
+		// The places from `end` on are searched.
+		i64 end = limit + 1;
+		if (end >= 8) {
+			u64 starts = u64(start) * EACH_BYTE_LOW;
+			u64 ends = u64(Memory.read(needle, size - 1)) * EACH_BYTE_LOW;
+			i64 compared = 0;
+			while (end >= 8) {
+				end -= 8;
+				u64 places = TextSearch.placesFrom(text, end, size, starts, ends);
+				while (places != 0) {
+					i64 byte = 7 - Bits.clz64(places) / 8;
+					i64 same = TextSearch.sameBytes(Memory.offset(text, end + byte), needle, size);
+					if (same == size) {
+						return end + byte;
+					}
+					compared += same;
+					places ^= u64(0x80) << u64(byte * 8);
+				}
+				if (compared > COMPARED_FREELY + (limit - end) * 4) {
+					i64 found = TextSearch.firstByPeriod(text, end + size - 1, needle, size, true);
+					return found < 0 ? -1 : end - 1 - found;
+				}
 			}
-			compared += same;
-			if (compared > COMPARED_FREELY + (limit - at) * 4) {
-				i64 found = TextSearch.firstByPeriod(text, at + size - 1, needle, size, true);
-				return found < 0 ? -1 : at - 1 - found;
+		}
+		while (end > 0) {
+			end -= 1;
+			if (Memory.read(text, end) == start && TextSearch.sameBytes(Memory.offset(text, end), needle, size) == size) {
+				return end;
 			}
 		}
 		return -1;
