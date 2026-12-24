@@ -32,13 +32,11 @@ public class ScriptVM {
 	private ScriptPermissions perms;
 	private Map<string, ScriptValue> globalVars;
 	private Map<string, HostFunction> hostFns;
-	private Vector<string> outputLines;
+	private ScriptBuiltins builtins;
 	private ScriptUsage usage;
 
-	/// The memory of `outputLines`, of the names of globals, and of what the script adds to lists inside the host's own.
-	private ScriptAllocation printed;
+	/// The memory of the names of globals.
 	private ScriptAllocation globalNames;
-	private ScriptAllocation hostGrowth;
 	private i64 closureCount = 0;
 	private Vector<ScriptValue> stack;
 	private Vector<CallFrame> frames;
@@ -54,15 +52,14 @@ public class ScriptVM {
 		if (permissions.maxInstructions < 0 || permissions.maxCallDepth < 0 || permissions.maxMemoryItems < 0) {
 			throw InvalidArgumentError("ScriptPermissions quotas must be non-negative");
 		}
-		self.perms = permissions.clone();
+		ScriptPermissions perms = permissions.clone();
+		ScriptUsage usage = ScriptUsage(perms);
+		self.perms = perms;
+		self.usage = usage;
+		self.builtins = ScriptBuiltins(perms, usage);
+		self.globalNames = ScriptAllocation(usage);
 		self.globalVars = Map<string, ScriptValue>();
 		self.hostFns = Map<string, HostFunction>();
-		self.outputLines = Vector<string>();
-		ScriptUsage usage = ScriptUsage(permissions);
-		self.usage = usage;
-		self.printed = ScriptAllocation(usage);
-		self.globalNames = ScriptAllocation(usage);
-		self.hostGrowth = ScriptAllocation(usage);
 		self.stack = Vector<ScriptValue>();
 		self.frames = Vector<CallFrame>();
 		self.tryHandlers = Vector<TryHandler>();
@@ -114,13 +111,12 @@ public class ScriptVM {
 
 	/// Returns a defensive copy of all lines captured from script `print(...)` calls.
 	public Vector<string> output() {
-		return self.outputLines.clone();
+		return self.builtins.output.clone();
 	}
 
 	/// Clears the captured `print(...)` output buffer.
 	public void clearOutput() {
-		self.outputLines.clear();
-		self.printed = ScriptAllocation(self.usage);
+		self.builtins.clearOutput();
 	}
 
 	/// A list or map that the host made, whose length doesn't count, so that what the script adds to it does.
@@ -265,12 +261,14 @@ public class ScriptVM {
 					}
 					return;
 				}
-				if (ScriptBuiltins.isBuiltin(name)) {
-					try {
-						self.push(ScriptBuiltins.invoke(name, args, self.perms, self.outputLines, self.usage, self.printed, self.hostGrowth));
-					} catch (ScriptRuntimeError err) {
-						self.raiseCatchable(err.text, line);
+				try {
+					ScriptValue? result = self.builtins.invoke(name, args);
+					if (result != null) {
+						self.push(result);
+						return;
 					}
+				} catch (ScriptRuntimeError err) {
+					self.raiseCatchable(err.text, line);
 					return;
 				}
 				self.raiseCatchable(f"unknown native function '{name}'", line);
@@ -507,7 +505,7 @@ public class ScriptVM {
 				string k = key.asText();
 				self.usage.workOnText(k.length);
 				if (!entries.has(k)) {
-					ScriptAllocation memory = target.memory || self.hostGrowth;
+					ScriptAllocation memory = target.memory || self.builtins.hostGrowth;
 					memory.add(1);
 					k = self.newKey(key, memory);
 				}
@@ -593,7 +591,7 @@ public class ScriptVM {
 				ScriptValue? g = self.globalVars[name];
 				if (g != null) {
 					self.push(g);
-				} else if (self.hostFns.has(name) || ScriptBuiltins.isBuiltin(name)) {
+				} else if (self.hostFns.has(name) || self.builtins.named.has(name)) {
 					self.push(ScriptValue.ofNative(name));
 				} else {
 					self.raiseCatchable(f"undefined variable '{name}'", inst.line);
