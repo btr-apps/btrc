@@ -1,5 +1,5 @@
-"""The libraries that a package's manifest names, which a program is linked with. What the C compiler takes for each
-kind is `@flags` of the target."""
+"""The libraries that a package's manifest names. A program opens those with `load` when it runs, and is linked with the
+rest. What the C compiler takes for each kind is `@flags` of the target."""
 
 from __future__ import annotations
 
@@ -17,21 +17,21 @@ from .run import BuildError
 from .scheduler import Job
 from .store import digest, key
 
-WAYS = ("system", "framework", "pkg-config", "file", "sources")
+WAYS = ("load", "system", "framework", "pkg-config", "file", "sources")
 ARCHIVE = b"!<arch>\n"
 # How a shared library begins, and what comes before its name in it.
 SHARED = {b"\x7fELF": "", b"\xcf\xfa\xed\xfe": "@rpath/", b"\xca\xfe\xba\xbe": "@rpath/", b"MZ": ""}
 
 
 def libraries(run, root: str):
-    """What a manifest says for this build's system: the folders where the headers of each module are, and the libraries
-    that the program is linked with if it uses one of their modules."""
+    """What a manifest says for this build's system: the files that each module opens, the folders where the headers of
+    each module are, and the libraries that the program is linked with if it uses one of their modules."""
     [found] = yield [("manifest", root)]
     native, system = found["data"].get("native", {}), bind_gen.active_os(conventions.load_surface(run.language),
                                                                          run.target_name)
     bound = {each.get("module"): system in each.get("os", [system]) for each in native.get("bindings", ())}
     file = os.path.join(root, "btrc.toml")
-    out = {"includes": {}, "links": [], "diagnostics": [], "deps": [], "absent": []}
+    out = {"files": {}, "includes": {}, "links": [], "diagnostics": [], "deps": [], "absent": []}
     for n, entry in enumerate(native.get("libraries", ())):
         if system not in entry.get("os", [system]):
             continue
@@ -40,12 +40,12 @@ def libraries(run, root: str):
         modules, way = whole.get("modules", []), ways[0] if ways else ""
         wrong = [("modules", f"no [[native.bindings]] of this package makes '{module}'"
                   if module not in bound else f"two libraries have the functions of '{module}'")
-                 for module in modules if module not in bound or module in out["includes"]]
+                 for module in modules if module not in bound or module in out["files"]]
         if len(ways) != 1 and (ways or not modules or any(map(bound.get, modules))):
             wrong.append((way, f"a library has one of {', '.join(WAYS)}, and this one has "
                                f"{' and '.join(ways) or 'none'} for {system}"))
-        out["includes"] |= {module: [] for module in modules}
-        if ways and not wrong:
+        out["files"] |= dict.fromkeys(modules, whole.get("load", []) if way == "load" else [])
+        if ways and way != "load" and not wrong:
             link = {"modules": modules, "flags": [], "files": [], "beside": [], "sources": []}
             for value in whole[way] if way == "sources" else [whole[way]]:
                 wrong += [(way, why) for why in (yield from linked_with(run, root, way, value, whole, link, out))]

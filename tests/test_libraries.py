@@ -247,7 +247,7 @@ class Libraries(unittest.TestCase):
     def test_what_cannot_be_linked_is_an_error_with_its_line(self):
         shutil.copy(self.library(SHARED), self.package / "native")
         self.write("native/libscript.a", "INPUT(/etc/passwd)\n")
-        ways = "system, framework, pkg-config, file, sources"
+        ways = "load, system, framework, pkg-config, file, sources"
         system = "macos" if MAC else "linux"
         for libraries, line, message in (
                 ('file = "native/libgone.a"\n', 8, "there's no file 'native/libgone.a'"),
@@ -276,7 +276,8 @@ class Libraries(unittest.TestCase):
 
 
 class Stdlib(unittest.TestCase):
-    """A program that uses the stdlib is linked only with what its operating system has itself."""
+    """A program that uses the stdlib is linked only with what its operating system has itself. It opens everything
+    else when it runs, if it's there."""
 
     HAS = {"pthread", "dl", "m", "log", "objc", *(  # the last ones are in every Windows
         "kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi".split())}
@@ -307,7 +308,7 @@ class Stdlib(unittest.TestCase):
             for library in data.get("native", {}).get("libraries", ()):
                 with self.subTest(str(path)):
                     ways = {key for each in (library, *library.get("on", {}).values()) for key in each}
-                    self.assertLessEqual(ways, {"modules", "os", "on"})
+                    self.assertLessEqual(ways, {"modules", "os", "on", "load"})
 
 
 if __name__ == "__main__":

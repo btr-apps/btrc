@@ -44,6 +44,17 @@
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 
+// A web page has no libraries that a program could open.
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\t(void)file__;\n\treturn NULL;\n}}")
+@include("stddef.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\t(void)library__;\n\t(void)name__;\n\treturn NULL;\n}}")
+@include("stddef.h")
+helper findFunction;
+
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tvoid *err__;\n}};",
 	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")

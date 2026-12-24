@@ -13,7 +13,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
+from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_load, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -195,6 +195,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, read: dict | None = 
         c_reader.pp.files, c_reader.pp.missing = read, absent
     for name, is_sdk, real in job["files"]:
         c_reader.read_header(name, Path(real), is_sdk)
+    c_reader.unit.declared = c_reader.pp.declared
     return conv, c_reader.unit
 
 
@@ -218,7 +219,9 @@ def run_bind_job(job: dict) -> bytes:
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
         type_fields(clf, extras_cfg.get("records", ()))
-        classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in job["files"]])
+        tables = extras_cfg.get("tables", ())
+        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
         scalar_types = int_types | native_floats | frozenset({
@@ -235,6 +238,7 @@ def run_bind_job(job: dict) -> bytes:
                    f"generated {classified.digest[:12]}; review build/bindings/{job['module']}.report.json)")
             made["diagnostics"].append(["btrc.lock", 0, 0, "E0145", msg])
         else:
+            bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
             skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
             made["source"] = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
                                                    skip_syn, extra_blocks)
@@ -253,6 +257,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     if not mod_name or run.unnamed(mod_name.split(".")) is not None:
         return {"diagnostics": [["btrc.toml", 0, 0, "E0144", f"invalid binding module name '{mod_name}'"]],
                 "deps": [], "absent": [], "link_flags": []}
+    if "declarations" in entry:
+        entry |= {"header": entry["declarations"], "sdk-header": []}
     if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     files, convs, absent, res_diags = resolve_inputs(root, entry, run.language)
@@ -264,13 +270,13 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
     extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
-                                        "com-sinks", "com-calls") if k in entry}
+                                        "com-sinks", "com-calls", "tables") if k in entry}
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     job = {**run.base, "target": host if host in known else run.target_name, "module": mod_name,
            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
            "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
            "overrides": dict(entry.get("overrides", {})), "extras": extras_cfg, "lock_digest": lock_expected,
-           "flags": run.flags}
+           "flags": run.flags, "load": entry.get("load", [])}
     bkey = key("bind", run.identity, host, run.flags, mod_name, entry_json, [rel for rel, _ in convs], digests,
                lock_expected, custom_inc, quote_dirs, os.environ.get("SDKROOT", ""))
     found, headers = None, paths
@@ -328,6 +334,7 @@ def bindings(run, root: str, lock_path: str, lock_d: str | None):
             continue
         seen_mods.add(mod_name)
         entry["include-dirs"] = [*entry.get("include-dirs", ()), *libraries["includes"].get(mod_name, ())]
+        entry["load"] = libraries["files"].get(mod_name, [])
         unique.append((mod_name, entry, locks.get(mod_name, "")))
     if root != run.package:
         out_dir = Path(bind_dir(run, root))

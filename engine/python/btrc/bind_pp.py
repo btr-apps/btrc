@@ -7,6 +7,7 @@ does. What a compiler defines by itself is data of the target, so a binding is t
 from __future__ import annotations
 
 import re
+import tomllib
 from functools import partial
 from pathlib import Path
 
@@ -213,6 +214,7 @@ class Preprocessor:
                       for word in rule["words"].split(",")}
         self.files, self.missing, self.children, self.parents, self.roots, self.pushed = {}, {}, {}, {}, {}, {}
         self.roles = {word: role for role in ROLES for word in conv.syntax_set(role)}
+        self.declared: list[str] = []
         self.s_once = conv.syntax_set("pp_once")
         self.toks, self.marks, self.counted, self.open = [], [], 0, 0
         self.own = {name: rule["text"] for rule in conv.rules_of("compiler_header")
@@ -243,7 +245,11 @@ class Preprocessor:
         self.roots.setdefault(here, path.parents[:logical.count("/") + 1][-1].resolve())
         outer, self.place = self.place, (logical, here)
         self._edge("enter", self.place)
-        self.text(data.decode(errors="replace"), here, depth)
+        text = data.decode(errors="replace")
+        if here.suffix == ".toml":  # what `btrc-build bind` wrote: the declarations of a library, one for each name
+            self.declared += (rows := [*map(str, tomllib.loads(text).values())])
+            text = "\n".join(rows)
+        self.text(text, here, depth)
         self.text(self.own.get(logical, ""))
         self._edge("leave", None)
         self.place = outer

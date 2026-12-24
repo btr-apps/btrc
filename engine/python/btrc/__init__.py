@@ -40,4 +40,5 @@ The build, which knows no language either:
     manifest.py        a package's btrc.toml and btrc.lock, checked against spec/manifest.toml
     packages.py        the packages that a package uses, from folders, the stdlib and git repositories
     libraries.py       the libraries that a program is linked with, and a package built as one
+    declarations.py    the C declarations that a binding uses, written into the package
 """

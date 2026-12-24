@@ -76,6 +76,17 @@ helper freeObj;
 @include("malloc.h", "stdatomic.h", "stddef.h", "stdlib.h", "string.h")
 helper tryAlloc;
 
+// Windows looks in its own folders and in the program's, and not in the folder that the program is started from.
+@emit("btrc__open_library__",
+	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\treturn (void *)LoadLibraryExA(file__, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}}")
+@include("windows.h")
+helper openLibrary;
+
+@emit("btrc__find_function__",
+	helpers = "static inline btrc__function__ btrc__find_function__(void *library__, const char *name__) {{\n\treturn (btrc__function__)GetProcAddress((HMODULE)library__, name__);\n}}")
+@include("windows.h")
+helper findFunction;
+
 @emit("struct btrc__thread__",
 	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
 	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tif (th__->tid__ != NULL) {{\n\t\tCloseHandle(th__->tid__);\n\t}}\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")

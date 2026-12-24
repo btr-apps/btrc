@@ -82,6 +82,11 @@ class BoundFunc:
     emitted_result: str = ""
     realtime: bool = False
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
+    table: str = ""  # the class that has this function as a method and calls it through a pointer
+
+    @property
+    def raw_name(self) -> str:
+        return "_".join(filter(None, ("raw", self.table, self.safe_name)))
 
 
 @dataclass
@@ -105,6 +110,8 @@ class ClassifiedModule:
     functions: list[BoundFunc] = field(default_factory=list)
     consts: list[BoundConst] = field(default_factory=list)
     enums: list[tuple[str, str, list[tuple[str, int]]]] = field(default_factory=list)
+    load: list[str] = field(default_factory=list)  # the files that the library of the functions can have
+    tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
     link_flags: list[str] = field(default_factory=list)
     used_views: set[str] = field(default_factory=set)
     report: dict = field(default_factory=dict)
@@ -210,6 +217,7 @@ class RawUnit:
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
+    declared: list[str] = field(default_factory=list)  # the declarations that a package's own file has
     # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
     statements: dict[str, list[str]] | None = None
 
