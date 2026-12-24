@@ -409,6 +409,30 @@ c-type = "struct dirent"
 alloc = false
 fields = [{ name = "d_name", btrc = "name", kind = "cstr", read-only = true }]
 
+# `ioctl` once more, with the record that usbfs transfers take in place of plain bytes.
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawUsbfsBulk"
+os = ["linux", "android"]
+conventions = "kernel_hw"
+conventions-file = "Backends/kernel_hw.btrd"
+sdk-header = ["errno.h", "sys/ioctl.h", "linux/ioctl.h", "linux/usbdevice_fs.h"]
+symbols = ["ioctl", "USBDEVFS_BULK", "ETIMEDOUT"]
+
+[native.bindings.overrides.ioctl]
+variadic = ["struct usbdevfs_bulktransfer *"]
+status = "errno"
+parameters = { arg1 = "as:u32" }
+
+[[native.bindings.records]]
+name = "UsbfsBulkTransfer"
+c-type = "struct usbdevfs_bulktransfer"
+fields = [
+	{ name = "ep", btrc = "endpoint", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "len", btrc = "length", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "timeout", btrc = "timeoutMillis", type = "u32", c-type = "unsigned int", write-only = true },
+	{ name = "data", kind = "bytes_ptr", c-type = "void *", write-only = true },
+]
+
 # --- Windows HID & WinUSB (`windows`) ---
 
 [[native.bindings]]
