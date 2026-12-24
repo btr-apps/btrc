@@ -1,6 +1,5 @@
 //! Counts what holds and what doesn't, and prints each check that fails.
 
-
 public class Checks {
 	i32 passed = 0;
 	i32 failed = 0;

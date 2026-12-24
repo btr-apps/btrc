@@ -1,0 +1,137 @@
+//! CommandArguments: the values that a command was given, read by name.
+
+import Library.Commands.Command;
+import Library.Core.Data.JSON;
+
+/// The values that a command was given. Each function reads one by its name, and throws an `InvalidArgumentError` with the
+/// name when there is none and no fallback, or when it's of another kind.
+public class CommandArguments {
+	/// Every value by its name, with the fallbacks of the parameters that weren't given.
+	public Map<string, JSONValue> values;
+
+	public CommandArguments(Map<string, JSONValue>? values = null) {
+		self.values = values || Map<string, JSONValue>();
+	}
+
+	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
+	/// counts as not given.
+	static CommandArguments check(Command command, Map<string, JSONValue>? given) {
+		Map<string, JSONValue> values = Map<string, JSONValue>();
+		if (given != null) {
+			for name in given.keys() {
+				CommandParameter? parameter = command.parameter(name);
+				if (parameter == null) {
+					throw InvalidArgumentError(f"'{command.name}' has no parameter '{name}'");
+				}
+				JSONValue? value = given[name];
+				if (value == null || JSON.isNull(value)) {
+					continue;
+				}
+				if (!parameter.accepts(value)) {
+					throw InvalidArgumentError(f"'{name}' must be of type {CommandParameter.schemaType(parameter.kind)}");
+				}
+				values[name] = value;
+			}
+		}
+		for parameter in command.parameters {
+			if (values.has(parameter.name)) {
+				continue;
+			}
+			JSONValue? fallback = parameter.fallback;
+			if (fallback != null) {
+				values[parameter.name] = fallback;
+			} else if (parameter.required) {
+				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
+			}
+		}
+		return CommandArguments(values);
+	}
+
+	public bool has(string name) {
+		return self.values.has(name);
+	}
+
+	private InvalidArgumentError wrong(string name, ParameterKind kind) {
+		return InvalidArgumentError(self.values.has(name) ? f"'{name}' must be of type {CommandParameter.schemaType(kind)}" : f"'{name}' is missing");
+	}
+
+	public string text(string name, string? fallback = null) {
+		string? found = JSON.asString(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.Text);
+		}
+		return found;
+	}
+
+	public i64 integer(string name, i64? fallback = null) {
+		i64? found = JSON.asInt(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.Integer);
+		}
+		return found;
+	}
+
+	/// A finite number. A whole number is one too.
+	public f64 number(string name, f64? fallback = null) {
+		f64? found = JSON.asNumber(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null || !Math.isFinite(found)) {
+			throw self.wrong(name, ParameterKind.Number);
+		}
+		return found;
+	}
+
+	public bool flag(string name, bool? fallback = null) {
+		bool? found = JSON.asBool(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.Flag);
+		}
+		return found;
+	}
+
+	public Vector<JSONValue> list(string name, Vector<JSONValue>? fallback = null) {
+		Vector<JSONValue>? found = JSON.asArray(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.List);
+		}
+		return found;
+	}
+
+	/// A list of texts.
+	public Vector<string> texts(string name) {
+		Vector<string> made = [];
+		for each in self.list(name) {
+			string? text = JSON.asString(each);
+			if (text == null) {
+				throw InvalidArgumentError(f"'{name}' must be a list of texts");
+			}
+			made.push(text);
+		}
+		return made;
+	}
+
+	public Map<string, JSONValue> object(string name, Map<string, JSONValue>? fallback = null) {
+		Map<string, JSONValue>? found = JSON.asObject(self.values[name]);
+		if (found == null && !self.values.has(name)) {
+			found = fallback;
+		}
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.Object);
+		}
+		return found;
+	}
+}

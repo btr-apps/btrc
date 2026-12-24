@@ -14,8 +14,8 @@ from .symbol_table import Local
 def loses(writer, node: Core, value: Core) -> bool:
     """Whether a node gives a function an object from a place where it can be gone before the function ends. It
     can't from a fixed field that is read through a variable, which keeps the object that has the field."""
-    if node.feature.name in writer.target.supplies:
-        return True
+    if (supplied := writer.target.supplies.get(node.feature.name)) is not None:
+        return not supplied[2]  # one that has a restriction, as @realtime is, runs no code of the program
     if node.feature.callable != "apply" and not any(map(releases.calls, node.feature.parameters)):
         return False
     key = expr_key(value, writer)
