@@ -15,6 +15,7 @@ TARGET_DECL = re.compile(rb"(?:^|[;})\s])target\s+([A-Za-z_]\w*)\s*;")
 DEFAULT_ANN = re.compile(rb'@default\b(?:\s*\(\s*system\s*=\s*"([^"]*)"\s*\))?')
 PLAIN = re.compile(rb'"[^"\\;{}]*"')  # a string that can't be read as code
 EXTENDS_ANN = re.compile(rb"@extends\s*\(\s*([A-Za-z_]\w*)\s*\)")
+FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
@@ -321,43 +322,28 @@ def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
 
-def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]], list[str], dict[str, list[str]],
-                                                   frozenset[str]]:
-    """Splits a target's `@flags` into compile/link base and per-profile flags plus line-emitting profiles."""
-    c_base, c_prof, l_base, l_prof, line_profiles = [], {}, [], {}, set()
+def parse_flags(declaration: Declaration) -> tuple[dict[tuple[str, str], list[str]], frozenset[str]]:
+    """A target's `@flags` by stage and profile, with "*" for every profile, and the profiles that name source lines."""
+    flags, lines = {}, set()
     for each in declaration.all("flags"):
-        stage = str(each.named.get("stage", "compile"))
-        if stage not in ("compile", "link"):
-            raise LanguageError(f"{each.where}: @flags `stage` must be `compile` or `link`, not `{stage}`")
+        stage, profile = str(each.named.get("stage", "compile")), str(each.named.get("profile", "*"))
         words, texts = each.words(), each.texts()
-        is_rep, has_lines = "replace" in words, "lines" in words
-        if stage == "link" and has_lines:
+        if stage not in FLAG_STAGES:
+            raise LanguageError(f"{each.where}: @flags `stage` must be one of {', '.join(FLAG_STAGES)}, not `{stage}`")
+        if stage != "compile" and "lines" in words:
             raise LanguageError(f"{each.where}: @flags `lines` is only valid for `stage = compile`")
-        if not texts and not is_rep and not has_lines:
+        if not texts and "replace" not in words and "lines" not in words:
             raise LanguageError(f"{each.where}: @flags needs at least one flag or `replace`")
-        base, by_prof = (c_base, c_prof) if stage == "compile" else (l_base, l_prof)
-        prof = each.named.get("profile")
-        if prof is None:
-            if is_rep:
-                base.clear()
-                if stage == "compile":
-                    line_profiles.discard("*")
-            base.extend(texts)
-            if has_lines:
-                line_profiles.add("*")
-        else:
-            name = str(prof)
-            if not name:
-                raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
-            if is_rep:
-                by_prof[name] = list(texts)
-                if stage == "compile":
-                    line_profiles.discard(name)
-            else:
-                by_prof.setdefault(name, []).extend(texts)
-            if has_lines:
-                line_profiles.add(name)
-    return c_base, c_prof, l_base, l_prof, frozenset(line_profiles)
+        if not profile:
+            raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
+        if "replace" in words:
+            flags[stage, profile] = []
+            if stage == "compile":
+                lines.discard(profile)
+        flags.setdefault((stage, profile), []).extend(texts)
+        if "lines" in words:
+            lines.add(profile)
+    return flags, frozenset(lines)
 
 
 def validate_line_template(layout: Annotation, name: str) -> str:

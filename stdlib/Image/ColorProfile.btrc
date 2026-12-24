@@ -57,19 +57,18 @@ f32x3 xyzOfChromaticity(f64 x, f64 y) {
 }
 
 /// One channel's way from stored values to linear light: a formula, or a table if there is one.
-class ToneCurve {
-	TransferFunction formula;
-	MemoryRange<u16> table = MemoryRange.allocate<u16>(0);
+struct ToneCurve {
+	const TransferFunction formula;
+	const MemoryRange<u16> table;
 
-	ToneCurve(TransferFunction formula) {
+	ToneCurve(TransferFunction formula, MemoryRange<u16> table = MemoryRange.allocate<u16>(0)) {
 		self.formula = formula;
+		self.table = table;
 	}
 
 	/// A curve through the values of `table`, which are spaced evenly.
 	static ToneCurve through(MemoryRange<u16> table) {
-		ToneCurve curve = ToneCurve(TransferFunction.Linear);
-		curve.table = table;
-		return curve;
+		return ToneCurve(TransferFunction.Linear, table);
 	}
 
 	private static f64 readFixed(MemoryRange<u8> tag, i64 offset) {
@@ -218,21 +217,21 @@ void writeFixed(ByteWriter out, f64 v) {
 /// What an image's stored values mean: a curve per channel and a matrix, or a table, or the reason that btrc can't tell.
 public class ColorProfile {
 	/// The profile's own description, such as `Display P3`.
-	public string name { get; private set; }
+	public const string name;
 	/// Why btrc can't convert colors that have this profile, or `null` if it can.
-	public string? problem { get; private set; }
+	public const string? problem;
 	/// The color space that this profile describes, or `null` if it is none of them.
-	public ColorSpace? colorSpace { get; private set; }
+	public const ColorSpace? colorSpace;
 	/// The profile's table, which gives XYZ. The matrix only goes to daylight then, and the curves aren't used.
 	IccTable? table = null;
 	/// Why the profile's table can't be used, if its matrix and curves are used instead, or `null`.
 	string? tableProblem = null;
-	ToneCurve red;
-	ToneCurve green;
-	ToneCurve blue;
-	f32x3x3 matrix;
-	MemoryRange<u8> fileBytes;
-	bool fileIsGray;
+	const ToneCurve red;
+	const ToneCurve green;
+	const ToneCurve blue;
+	const f32x3x3 matrix;
+	const MemoryRange<u8> fileBytes;
+	const bool fileIsGray;
 
 	private ColorProfile(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> fileBytes, bool fileIsGray, string? reason, ColorSpace? space) {
 		self.name = name;

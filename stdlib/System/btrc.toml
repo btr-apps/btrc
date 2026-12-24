@@ -7,9 +7,6 @@ stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Lib
 [platform]
 modules = [
 	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["PosixMetrics.btrc"] },
-	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockPosix.btrc" },
-	{ module = "Library.System.ClockBackend", os = ["windows"], file = "ClockWindows.btrc" },
-	{ module = "Library.System.ClockBackend", os = ["web"], file = "ClockWeb.btrc" },
 	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
 	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
 	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },
@@ -75,19 +72,18 @@ modules = [
 [[native.bindings]]
 module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
-conventions = "apple_env"
-conventions-file = "apple_env.btrd"
 sdk-header = ["Foundation/NSProcessInfo.h", "Foundation/NSDictionary.h", "Foundation/NSArray.h", "Foundation/NSString.h"]
 symbols = [
 	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSDictionary.allKeys",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
 ]
 
+[native.bindings.resources]
+NSString = { types = ["NSString", "id"] }
+
 [[native.bindings]]
 module = "Library.System.RawMachTask"
 os = ["macos", "ios", "ipados"]
-conventions = "apple_mach"
-conventions-file = "apple_mach.btrd"
 sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/task_info.h"]
 symbols = ["task_self_trap", "mach_port_deallocate", "task_info", "MACH_TASK_BASIC_INFO"]
 
@@ -409,10 +405,11 @@ parameters = { buf = "inout_buffer:bufsize" }
 [[native.bindings]]
 module = "Library.System.RawPosixMmap"
 os = ["macos", "ios", "ipados", "linux", "android"]
-conventions = "posix_mmap"
-conventions-file = "posix_mmap.btrd"
 sdk-header = ["sys/mman.h"]
 symbols = ["mmap", "munmap", "PROT_READ", "MAP_PRIVATE"]
+
+[native.bindings.resources]
+MmapPtr = { types = ["void *"], ownership = "borrowed", memory = "readOnly" }
 
 [native.bindings.overrides.mmap]
 status = "invalidErrno"
@@ -425,8 +422,6 @@ arg0 = "borrowed"
 [[native.bindings]]
 module = "Library.System.RawWinFs"
 os = ["windows"]
-conventions = "win_fs"
-conventions-file = "win_fs.btrd"
 sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h", "winternl.h"]
 symbols = [
 	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
@@ -445,7 +440,7 @@ symbols = [
 	"NtOpenFile", "RtlNtStatusToDosError", "FILE_OPEN_FOR_BACKUP_INTENT", "FILE_OPEN_REPARSE_POINT", "FILE_SYNCHRONOUS_IO_NONALERT",
 	"ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_DIRECTORY",
 	"GetSystemPowerStatus",
-	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
+	"GetEnvironmentVariableW", "SetEnvironmentVariableW",
 	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
 	"GetLastError", "SetLastError",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
@@ -458,6 +453,12 @@ symbols = [
 	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
 	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE",
 ]
+
+[native.bindings.resources]
+WinEnvBlock = { types = ["LPWCH", "PWCH"], release = "FreeEnvironmentStringsW", closes = true, memory = "readOnly" }
+WinSecurityDescriptor = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
+WinSecurityId = { types = ["PSID"], ownership = "borrowed" }
+WinAccessList = { types = ["PACL"], ownership = "borrowed" }
 
 [native.bindings.overrides.GetFileInformationByHandle.parameters]
 arg1 = "out"
@@ -538,9 +539,6 @@ arg1 = "buffer:arg0"
 arg0 = "wide_text"
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
-[native.bindings.overrides.GetSystemTimePreciseAsFileTime]
-realtime = true
-parameters = { arg0 = "out" }
 [native.bindings.overrides.GetEnvironmentVariableW.parameters]
 arg0 = "wide_text"
 [native.bindings.overrides.SetEnvironmentVariableW.parameters]
@@ -674,8 +672,6 @@ fields = [
 [[native.bindings]]
 module = "Library.System.RawWinProc"
 os = ["windows"]
-conventions = "win_proc"
-conventions-file = "win_proc.btrd"
 sdk-header = ["windows.h", "tlhelp32.h"]
 symbols = [
 	"CreateFileW", "CreateNamedPipeW", "CreateEventW", "ReadFile", "WriteFile",
@@ -696,6 +692,9 @@ symbols = [
 	"ERROR_FILE_NOT_FOUND", "ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_NO_DATA",
 	"ERROR_BAD_EXE_FORMAT", "ERROR_DIRECTORY", "ERROR_EXE_MACHINE_TYPE_MISMATCH", "ERROR_TIMEOUT", "ERROR_IO_PENDING", "STATUS_PENDING",
 ]
+
+[native.bindings.resources]
+WinProcHandle = { types = ["HANDLE"], ownership = "borrowed" }
 
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"
@@ -831,14 +830,15 @@ fields = [
 [[native.bindings]]
 module = "Library.System.RawWinMapping"
 os = ["windows"]
-conventions = "win_map"
-conventions-file = "win_map.btrd"
 sdk-header = ["windows.h"]
 symbols = [
 	"CreateFileW", "GetFileInformationByHandle", "CreateFileMappingW", "MapViewOfFile",
 	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING",
 	"FILE_ATTRIBUTE_DIRECTORY", "FILE_FLAG_BACKUP_SEMANTICS", "PAGE_READONLY", "FILE_MAP_READ",
 ]
+
+[native.bindings.resources]
+WinMappedView = { types = ["void *"], release = "UnmapViewOfFile", closes = true, memory = "readOnly" }
 
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"
@@ -896,10 +896,11 @@ arg0 = "nullable"
 [[native.bindings]]
 module = "Library.System.RawStdio"
 os = ["windows"]
-conventions = "win_pseudo"
-conventions-file = "win_pseudo.btrd"
 sdk-header = ["stdio.h"]
 symbols = ["fflush"]
+
+[native.bindings.resources]
+CFile = { types = ["FILE"], ownership = "borrowed" }
 
 [native.bindings.overrides.fflush]
 status = "nonZero"
@@ -909,23 +910,18 @@ arg0 = "nullable"
 [[native.bindings]]
 module = "Library.System.RawWinPseudo"
 os = ["windows"]
-conventions = "win_pseudo"
-conventions-file = "win_pseudo.btrd"
 sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
 symbols = [
 	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
 	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
-	"CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject", "CloseHandle",
-	"CREATE_WAITABLE_TIMER_HIGH_RESOLUTION", "TIMER_MODIFY_STATE", "INFINITE", "WAIT_OBJECT_0",
 ]
 
-[native.bindings.overrides.CreateWaitableTimerExW]
-status = "none"
-parameters = { lpTimerAttributes = "null", lpTimerName = "null" }
-[native.bindings.overrides.SetWaitableTimer]
-parameters = { pfnCompletionRoutine = "null", lpArgToCompletionRoutine = "null" }
+[native.bindings.resources]
+WinPseudoHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
+WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = "borrowed" }
+
 [native.bindings.overrides.GetProcessTimes.parameters]
 arg1 = "out"
 arg2 = "out"
@@ -963,12 +959,6 @@ fields = [
 	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
 	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
 ]
-
-[[native.bindings.records]]
-name = "WinDueTime"
-c-type = "LARGE_INTEGER"
-by-value = true
-fields = [{ name = "QuadPart", btrc = "hundredNanos", type = "i64", c-type = "LONGLONG" }]
 
 [[native.bindings.records]]
 name = "WinProcFileTime"

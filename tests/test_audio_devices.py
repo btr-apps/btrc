@@ -32,7 +32,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudio;
 import Library.Core.Atomic;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 """
 
 # Passes each input channel on to the output channel of the same index, and notes what the blocks say.

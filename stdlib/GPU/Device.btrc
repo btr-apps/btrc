@@ -400,69 +400,53 @@ public class GpuSampler {
 
 /// Immutable legacy render pipeline state configuration descriptor.
 public struct GpuPipelineDesc {
-	string nameLabel;
-	string vertEntry;
-	string pixEntry;
-	GpuFormat? depthFmt;
-	GpuFormat colorFmt;
-	GpuTopology primTopology;
-	GpuCullMode faceCull;
-	GpuBlendFactor srcBlend;
-	GpuBlendFactor dstBlend;
-	GpuBlendOp blendOp;
-	GpuCompareOp depthCmp;
-	bool blendOn;
-	bool depthWr;
+	public string label;
+	public string vertexEntry;
+	public string pixelEntry;
+	public GpuFormat? depthFormat;
+	public GpuFormat colorFormat;
+	public GpuTopology topology;
+	public GpuCullMode cullMode;
+	public GpuBlendFactor srcColorBlend;
+	public GpuBlendFactor dstColorBlend;
+	public GpuBlendOp colorBlendOp;
+	public GpuCompareOp depthCompare;
+	public bool blendEnabled;
+	public bool depthWrite;
 
 	@inline @noThrow public GpuPipelineDesc(string label = "", GpuFormat colorFormat = GpuFormat.RGBA8Unorm, GpuFormat? depthFormat = null, GpuTopology topology = GpuTopology.TriangleList, GpuCullMode cullMode = GpuCullMode.None, bool blendEnabled = false, GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha, GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp colorBlendOp = GpuBlendOp.Add, GpuCompareOp depthCompare = GpuCompareOp.Less, bool depthWrite = false, string vertexEntry = "", string pixelEntry = "") {
-		self.nameLabel = label;
-		self.colorFmt = colorFormat;
-		self.depthFmt = depthFormat;
-		self.primTopology = topology;
-		self.faceCull = cullMode;
-		self.blendOn = blendEnabled;
-		self.srcBlend = srcColorBlend;
-		self.dstBlend = dstColorBlend;
-		self.blendOp = colorBlendOp;
-		self.depthCmp = depthCompare;
-		self.depthWr = depthWrite;
-		self.vertEntry = vertexEntry;
-		self.pixEntry = pixelEntry;
+		self.label = label;
+		self.colorFormat = colorFormat;
+		self.depthFormat = depthFormat;
+		self.topology = topology;
+		self.cullMode = cullMode;
+		self.blendEnabled = blendEnabled;
+		self.srcColorBlend = srcColorBlend;
+		self.dstColorBlend = dstColorBlend;
+		self.colorBlendOp = colorBlendOp;
+		self.depthCompare = depthCompare;
+		self.depthWrite = depthWrite;
+		self.vertexEntry = vertexEntry;
+		self.pixelEntry = pixelEntry;
 	}
 
-	@inline @realtime public string label { get => self.nameLabel; }
-	@inline @realtime public GpuFormat colorFormat { get => self.colorFmt; }
-	@inline @realtime public GpuFormat? depthFormat { get => self.depthFmt; }
-	@inline @realtime public GpuTopology topology { get => self.primTopology; }
-	@inline @realtime public GpuCullMode cullMode { get => self.faceCull; }
-	@inline @realtime public bool blendEnabled { get => self.blendOn; }
-	@inline @realtime public GpuBlendFactor srcColorBlend { get => self.srcBlend; }
-	@inline @realtime public GpuBlendFactor dstColorBlend { get => self.dstBlend; }
-	@inline @realtime public GpuBlendOp colorBlendOp { get => self.blendOp; }
-	@inline @realtime public GpuCompareOp depthCompare { get => self.depthCmp; }
-	@inline @realtime public bool depthWrite { get => self.depthWr; }
-	@inline @realtime public string vertexEntry { get => self.vertEntry; }
-	@inline @realtime public string pixelEntry { get => self.pixEntry; }
 }
 
 /// Compiled render pipeline handle registered with a `GpuDevice` and explicit `@closes` lifecycle.
 public class GpuRenderPipeline {
 	IGpuBackend ownerBackend;
-	Handle<GpuRenderPipeline> resId;
-	GpuPipelineDesc pipelineDesc;
-	RenderPipelineDesc fullDesc;
+	public const Handle<GpuRenderPipeline> id;
+	public const GpuPipelineDesc desc;
+	public const RenderPipelineDesc renderDesc;
 	bool closedFlag = false;
 
 	GpuRenderPipeline(IGpuBackend backend, Handle<GpuRenderPipeline> id, GpuPipelineDesc desc, RenderPipelineDesc renderDesc) {
 		self.ownerBackend = backend;
-		self.resId = id;
-		self.pipelineDesc = desc;
-		self.fullDesc = renderDesc;
+		self.id = id;
+		self.desc = desc;
+		self.renderDesc = renderDesc;
 	}
 
-	@inline @realtime public Handle<GpuRenderPipeline> id { get => self.resId; }
-	@inline @realtime public GpuPipelineDesc desc { get => self.pipelineDesc; }
-	@inline @realtime public RenderPipelineDesc renderDesc { get => self.fullDesc; }
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
 	@noThrow private void closeInternal() {
@@ -470,7 +454,7 @@ public class GpuRenderPipeline {
 			return;
 		}
 		self.closedFlag = true;
-		self.ownerBackend.destroyRenderPipeline(self.resId);
+		self.ownerBackend.destroyRenderPipeline(self.id);
 	}
 
 	@closes @noThrow public void close() {
@@ -525,31 +509,25 @@ public class GpuComputePipeline {
 /// Top-level GPU logical device creating buffers, textures, pipelines, swapchains, and command encoders.
 public class GpuDevice {
 	IGpuBackend gpuImpl;
-	GpuAdapterInfo adapter;
-	GpuBackend gpuBackend;
-	GpuLimits deviceLimits;
-	GpuFeatures deviceFeatures;
-	GpuQueue mainQueue;
+	public const GpuAdapterInfo adapterInfo;
+	public const GpuBackend backend;
+	public const GpuLimits limits;
+	/// What this device can do that others can't.
+	public const GpuFeatures features;
+	public const GpuQueue queue;
 	// The backend's answers so far, by the code of the format.
 	Vector<GpuFormatSupport?> formats;
 	bool closedFlag = false;
 
 	GpuDevice(IGpuBackend backendImpl, GpuAdapterInfo adapterInfo, GpuBackend backendDesc, GpuLimits limits, GpuQueue queue) {
 		self.gpuImpl = backendImpl;
-		self.adapter = adapterInfo;
-		self.gpuBackend = backendDesc;
-		self.deviceLimits = limits;
-		self.deviceFeatures = backendImpl.resources.features;
-		self.mainQueue = queue;
+		self.adapterInfo = adapterInfo;
+		self.backend = backendDesc;
+		self.limits = limits;
+		self.features = backendImpl.resources.features;
+		self.queue = queue;
 		self.formats = Vector<GpuFormatSupport?>();
 	}
-
-	@inline @realtime public GpuAdapterInfo adapterInfo { get => self.adapter; }
-	@inline @realtime public GpuBackend backend { get => self.gpuBackend; }
-	@inline @realtime public GpuLimits limits { get => self.deviceLimits; }
-	@inline @realtime public GpuQueue queue { get => self.mainQueue; }
-	/// What this device can do that others can't.
-	@inline @realtime public GpuFeatures features { get => self.deviceFeatures; }
 
 	/// Creates a device over `backend`. It can do what `adapterInfo` asks for, or less if the backend can't.
 	public static GpuDevice create(IGpuBackend backend, GpuAdapterInfo adapterInfo) {
@@ -583,6 +561,7 @@ public class GpuDevice {
 	@inline @realtime public bool ownsTexture(GpuTexture texture) {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
+
 	@inline @realtime public i64 executedDraws { get => self.gpuImpl.executedDraws; }
 	@inline @realtime public i64 executedDispatches { get => self.gpuImpl.executedDispatches; }
 	@inline @realtime public i64 executedCopies { get => self.gpuImpl.executedCopies; }

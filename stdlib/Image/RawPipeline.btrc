@@ -5,10 +5,10 @@ import Library.Image.{ColorSpace, Image, PixelFormat, RawTables};
 /// Data-driven sensor calibration profile mapping normalized camera RGB into CIE `XYZ_D65`.
 public struct CameraColorProfile {
 	/// What the sensor counts in the dark, and at most.
-	public f32 blackLevel;
-	public f32 whiteLevel;
+	public const f32 blackLevel;
+	public const f32 whiteLevel;
 	/// The way from the camera's red, green and blue to CIE XYZ for daylight (D65).
-	public f32x3x3 cameraToXyz;
+	public const f32x3x3 cameraToXyz;
 
 	/// Creates a validated sensor color profile (`whiteLevel > blackLevel`, finite `cameraToXyz` matrix).
 	public CameraColorProfile(f32 blackLevel, f32 whiteLevel, f32x3x3 cameraToXyz) {
@@ -38,50 +38,38 @@ public struct CameraColorProfile {
 }
 
 /// Raw CFA sensor mosaic buffer ready for black/white normalization, white balance, demosaic, and color matrixing.
-public class RawImage {
-	i64 imgWidth;
-	i64 imgHeight;
+public struct RawImage {
+	/// How many photosites the sensor has in each row, and how many rows.
+	@range(min = 1) public const i64 width;
+	@range(min = 1) public const i64 height;
 	/// How the colors of the photosites follow each other.
-	@send public CfaPattern cfa { get; private set; }
+	public const CfaPattern cfa;
 	/// What each photosite counted, row after row.
-	@send public MemoryRange<u16> samples { get; private set; }
-	@send public CameraColorProfile profile { get; private set; }
+	public const MemoryRange<u16> samples;
+	public const CameraColorProfile profile;
 	/// What red, green and blue are multiplied by, so that white is white.
-	@send public f32x3 whiteBalanceGains { get; private set; }
+	public const f32x3 whiteBalanceGains;
 
 	/// Creates a validated `RawImage` driven by `cfa` and a data-driven `CameraColorProfile`.
 	public RawImage(i64 width, i64 height, CfaPattern cfa, MemoryRange<u16> samples, CameraColorProfile profile, f32x3 whiteBalanceGains = f32x3(1.0, 1.0, 1.0)) {
-		Image.checkedByteSize(width, height, 2);
-		if (samples.length < width * height) {
+		if (width < 1 || height < 1 || samples.length < Image.checkedByteSize(width, height, 2) / 2) {
 			throw InvalidArgumentError("RawImage sample buffer shorter than width * height");
 		}
 		if (!Math.isFinite(f64(whiteBalanceGains.x)) || !Math.isFinite(f64(whiteBalanceGains.y)) || !Math.isFinite(f64(whiteBalanceGains.z)) || whiteBalanceGains.x < 0.0 || whiteBalanceGains.y < 0.0 || whiteBalanceGains.z < 0.0) {
 			throw InvalidArgumentError("RawImage requires finite non-negative whiteBalanceGains");
 		}
-		self.imgWidth = width;
-		self.imgHeight = height;
+		self.width = width;
+		self.height = height;
 		self.cfa = cfa;
 		self.samples = samples;
 		self.profile = profile;
 		self.whiteBalanceGains = whiteBalanceGains;
 	}
 
-	/// Sensor width in photosites.
-	@inline @realtime @range(min = 1) public i64 width { get {
-		i64 v = self.imgWidth;
-		return v >= 1 ? v : 1;
-	} }
-
-	/// Sensor height in photosites.
-	@inline @realtime @range(min = 1) public i64 height { get {
-		i64 v = self.imgHeight;
-		return v >= 1 ? v : 1;
-	} }
-
 	@inline @send private f32 sampleAt(MemoryRange<f32> norm, i64 x, i64 y) {
-		i64 cx = Math.clamp(x, 0, self.imgWidth - 1);
-		i64 cy = Math.clamp(y, 0, self.imgHeight - 1);
-		return norm[cy * self.imgWidth + cx];
+		i64 cx = Math.clamp(x, 0, self.width - 1);
+		i64 cy = Math.clamp(y, 0, self.height - 1);
+		return norm[cy * self.width + cx];
 	}
 
 	@send private f32x3 demosaicBilinearAt(MemoryRange<f32> norm, i64 x, i64 y, i64 radius) {
@@ -93,15 +81,15 @@ public class RawImage {
 		f32 bCnt = 0.0;
 		for (i64 dy = -radius; dy <= radius; dy += 1) {
 			i64 ny = y + dy;
-			if (ny < 0 || ny >= self.imgHeight) {
+			if (ny < 0 || ny >= self.height) {
 				continue;
 			}
 			for (i64 dx = -radius; dx <= radius; dx += 1) {
 				i64 nx = x + dx;
-				if (nx < 0 || nx >= self.imgWidth) {
+				if (nx < 0 || nx >= self.width) {
 					continue;
 				}
-				f32 v = norm[ny * self.imgWidth + nx];
+				f32 v = norm[ny * self.width + nx];
 				switch (cfaChannelAt(self.cfa, nx, ny)) {
 					case CfaChannel.Red:
 						rSum += v;
@@ -116,7 +104,7 @@ public class RawImage {
 			}
 		}
 		CfaChannel centerCh = cfaChannelAt(self.cfa, x, y);
-		f32 centerVal = norm[y * self.imgWidth + x];
+		f32 centerVal = norm[y * self.width + x];
 		f32 r = centerCh == CfaChannel.Red ? centerVal : (rCnt > 0.0 ? (rSum / rCnt) : centerVal);
 		f32 g = centerCh == CfaChannel.Green ? centerVal : (gCnt > 0.0 ? (gSum / gCnt) : centerVal);
 		f32 b = centerCh == CfaChannel.Blue ? centerVal : (bCnt > 0.0 ? (bSum / bCnt) : centerVal);
@@ -163,9 +151,9 @@ public class RawImage {
 		if (!outputSpace.isLinear) {
 			throw InvalidArgumentError("RawImage.demosaic requires a linear output ColorSpace");
 		}
-		Image out = Image.allocate(self.imgWidth, self.imgHeight, PixelFormat.RGBA32F, outputSpace, maxBytes);
-		MemoryRange<f32> light = MemoryRange.allocate<f32>(self.imgWidth * self.imgHeight);
-		Vector<RowBand> bands = RowBand.of(self.imgWidth, self.imgHeight);
+		Image out = Image.allocate(self.width, self.height, PixelFormat.RGBA32F, outputSpace, maxBytes);
+		MemoryRange<f32> light = MemoryRange.allocate<f32>(self.width * self.height);
+		Vector<RowBand> bands = RowBand.of(self.width, self.height);
 		parallel for band in bands {
 			self.normalize(band, light);
 		}
@@ -180,8 +168,8 @@ public class RawImage {
 		f32 black = self.profile.blackLevel;
 		f32 scale = 1.0 / (self.profile.whiteLevel - black);
 		for (i64 y = band.from; y < band.end; y += 1) {
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
-				i64 at = y * self.imgWidth + x;
+			for (i64 x = 0; x < self.width; x += 1) {
+				i64 at = y * self.width + x;
 				f32 gain = 1.0;
 				switch (cfaChannelAt(self.cfa, x, y)) {
 					case CfaChannel.Red:
@@ -204,13 +192,13 @@ public class RawImage {
 			matrix = space.gamut.fromXyz * matrix;
 		}
 		bool isXTrans = self.cfa == CfaPattern.XTrans6x6;
-		MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.imgWidth);
+		MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
 		for (i64 y = band.from; y < band.end; y += 1) {
-			for (i64 x = 0; x < self.imgWidth; x += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
 				f32x3 camera = f32x3(0.0);
 				if (isXTrans) {
 					camera = self.demosaicBilinearAt(light, x, y, 2);
-				} else if (x >= 2 && x < self.imgWidth - 2 && y >= 2 && y < self.imgHeight - 2) {
+				} else if (x >= 2 && x < self.width - 2 && y >= 2 && y < self.height - 2) {
 					camera = self.demosaicMalvarAt(light, x, y);
 				} else {
 					camera = self.demosaicBilinearAt(light, x, y, 1);

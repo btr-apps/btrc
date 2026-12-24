@@ -34,7 +34,7 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Env;
 import Library.System.File;
 

@@ -378,7 +378,7 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 const i32 W = 64;
 const i32 H = 48;

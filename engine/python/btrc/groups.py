@@ -124,7 +124,7 @@ class Groups:
             return set()
         given = [each for _, each in in_order(node)]
         if node.feature.callable == "statements" and node.closure is not None:  # its code is checked by itself
-            values, inner, made = [*node.closure["captures"], *node.closure["param_locals"]], [], set()
+            values, inner, made = [*node.closure["captures"]], [], set()  # its parameters are new in each call
         else:
             pairs = [*zip(node.feature.parameters, node.values)]
             values = [value for parameter, value in pairs if isinstance(value, Local) or parameter.has("binds")]

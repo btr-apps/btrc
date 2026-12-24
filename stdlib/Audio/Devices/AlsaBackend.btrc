@@ -12,7 +12,7 @@ import Library.Audio.Devices.LinuxPriority;
 import Library.Audio.Devices.Linux.RawAlsa;
 import Library.Core.Atomic;
 import Library.Core.Text.UTF8;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// The device that the user's ALSA configuration names, often shared between programs by ALSA's mixer.
 string alsaDefault() {
@@ -227,7 +227,7 @@ class AlsaPump {
 		return done;
 	}
 
-	/// Reads the clock in a realtime function, so that the collector doesn't look at it.
+	/// Now, by the clock that the blocks are timed with.
 	@realtime @send @noThrow private i64 nanoseconds() {
 		return self.clock.nanoseconds();
 	}
@@ -279,8 +279,7 @@ class AlsaPump {
 		try {
 			alive = callback != null && self.begin(callback);
 			if (callback != null) {
-				// The first release of an object outside of a realtime function makes the collector look at it, under a lock.
-				// So the loop borrows the callback and its samples from here.
+				// The loop borrows the callback and its samples from here, so a block changes no counts.
 				MemoryRange<u8> recorded = callback.inputBytes;
 				MemoryRange<u8> played = callback.outputBytes;
 				while (alive && self.running.get(MemoryOrder.Acquire)) {

@@ -7,7 +7,7 @@
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;

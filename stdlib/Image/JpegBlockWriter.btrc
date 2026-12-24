@@ -1,5 +1,6 @@
 //! JpegBlockWriter: writes the blocks of one component of a baseline JPEG.
 
+import Library.Core.Bytes.BitStream;
 import Library.Image.{JpegBits, JpegDct, JpegTables};
 
 const i32 JPEG_BASELINE_DC_MIN = -1024;
@@ -20,8 +21,6 @@ class JpegBlockWriter {
 	i32 lastDc = 0;
 	MemoryRange<f64> work = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 	MemoryRange<f64> frequencies = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-	/// The quantized coefficients in zigzag order.
-	MemoryRange<i32> quantized = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 
 	JpegBlockWriter(bool isLuma, i64 quality) {
 		var (dcBits, dcVals) = jpegStdHuffSpec(isLuma, false);
@@ -32,9 +31,10 @@ class JpegBlockWriter {
 	}
 
 	/// Writes the block of samples `block`, which are around 0.
-	void write(JpegBitWriter bits, MemoryRange<f64> block) {
+	void write(BitWriter bits, MemoryRange<f64> block) {
 		self.dct.forward(block, self.work, self.frequencies);
-		MemoryRange<i32> quantized = self.quantized;
+		// The quantized coefficients in zigzag order.
+		i32[64] quantized = [0; 64];
 		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
 			i64 place = i64(JPEG_ZIGZAG[i]);
 			i64 rounded = i64(Math.round(self.frequencies[place] / f64(self.quant[place])));
@@ -54,24 +54,21 @@ class JpegBlockWriter {
 				continue;
 			}
 			while (run >= i32(JPEG_ZRL_RUN)) {
-				bits.writeBits(self.acTable.codes[i64(JPEG_AC_ZRL)], self.acTable.lengths[i64(JPEG_AC_ZRL)]);
+				self.acTable.write(bits, i64(JPEG_AC_ZRL));
 				run -= i32(JPEG_ZRL_RUN);
 			}
 			JpegBlockWriter.writeNumber(bits, self.acTable, run, number);
 			run = 0;
 		}
 		if (run > 0) {
-			bits.writeBits(self.acTable.codes[i64(JPEG_AC_EOB)], self.acTable.lengths[i64(JPEG_AC_EOB)]);
+			self.acTable.write(bits, i64(JPEG_AC_EOB));
 		}
 	}
 
 	/// Writes the symbol for `run` zeros and the size of `number`, then the number.
-	private static void writeNumber(JpegBitWriter bits, JpegHuffEncTable table, i32 run, i32 number) {
+	private static void writeNumber(BitWriter bits, JpegHuffEncTable table, i32 run, i32 number) {
 		i32 size = jpegCategory(number);
-		i64 symbol = i64((run << 4) | size);
-		bits.writeBits(table.codes[symbol], table.lengths[symbol]);
-		if (size > 0) {
-			bits.writeBits(u32(number < 0 ? (number + (1 << size) - 1) : number), size);
-		}
+		table.write(bits, i64((run << 4) | size));
+		bits.writeBitsMSB(u64(number < 0 ? (number + (1 << size) - 1) : number), i64(size));
 	}
 }

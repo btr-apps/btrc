@@ -703,7 +703,11 @@ class TlsRecordEngine {
 				if (self.nstCount > TLS_MAX_IDLE_RECORDS) {
 					throw TlsError("too many session tickets with no data between them", TlsAlertDescription.UnexpectedMessage);
 				}
-				TlsWireCodec.parseNewSessionTicket(body);
+				try {
+					TlsWireCodec.checkNewSessionTicket(body);
+				} catch (FormatError e) {
+					throw TlsError("a session ticket is cut off", TlsAlertDescription.DecodeError, e);
+				}
 			} else if (msgType == u8(TlsHandshakeType.KeyUpdate)) {
 				if (body.length != 1) {
 					throw TlsError("KeyUpdate message must be exactly 1 byte", TlsAlertDescription.DecodeError);
