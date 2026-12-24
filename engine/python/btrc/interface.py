@@ -8,6 +8,7 @@ uses from other declarations.
 from collections.abc import Callable
 
 from . import fields
+from .fields import settled_default
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
@@ -202,6 +203,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 found.setdefault("param_ranges", []).append([len(found["parameters"]) - 1, rng[0], rng[1]])
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
+                found.setdefault("constants", []).append(settled_default(language, next(
+                    each for one, each in parameters if one.takes == "value")))
             found.get("names", []).append(child[2])
         for k, fn in (("extends", "extends"), ("underlying", "underlying")):
             if parameter.has(fn) and types[parameter.of]:

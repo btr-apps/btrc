@@ -19,5 +19,5 @@ string currentExecutablePath() {
 	while (length < path.length && path[length] != 0) {
 		length += 1;
 	}
-	return string.fromBytes(path, length);
+	return string.fromSystemBytes(path, length);
 }

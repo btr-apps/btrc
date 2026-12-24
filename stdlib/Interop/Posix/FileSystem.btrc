@@ -2,39 +2,6 @@
 
 import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.Raw;
-import Library.Interop.Posix.RawStat;
-
-/// Metadata snapshot of a POSIX filesystem entry.
-public class FileInfo {
-	public i64 size;
-	public u32 mode;
-	public u32 uid;
-	public u32 gid;
-	public u64 links;
-	public i64 modifiedSec;
-
-	public FileInfo(i64 size, u32 mode, u32 uid, u32 gid, u64 links, i64 modifiedSec) {
-		self.size = size;
-		self.mode = mode;
-		self.uid = uid;
-		self.gid = gid;
-		self.links = links;
-		self.modifiedSec = modifiedSec;
-	}
-
-	/// True when the entry is a directory.
-	@inline public bool isDirectory { get => (self.mode & u32(S_IFMT())) == u32(S_IFDIR()); }
-
-	/// True when the entry is a regular file.
-	@inline public bool isFile { get => (self.mode & u32(S_IFMT())) == u32(S_IFREG()); }
-
-	/// True when the entry is a symbolic link.
-	@inline public bool isSymlink { get => (self.mode & u32(S_IFMT())) == u32(S_IFLNK()); }
-}
-
-FileInfo infoFromStat(FileStat buf) {
-	return FileInfo(buf.size, buf.mode, buf.uid, buf.gid, buf.links, buf.modifiedSec);
-}
 
 /// Opens a file with raw POSIX flags and permission mode.
 public FileDescriptor openFile(string path, i32 flags, u32 mode = 0o644) {
@@ -49,21 +16,6 @@ public FileDescriptor openRead(string path) {
 /// Creates or truncates a file for reading and writing.
 public FileDescriptor createFile(string path, u32 mode = 0o644) {
 	return FileDescriptor(open(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode));
-}
-
-/// Reads metadata for `path`, following symbolic links.
-public FileInfo statPath(string path) {
-	return infoFromStat(stat(path));
-}
-
-/// Reads metadata for `path` without following a trailing symbolic link.
-public FileInfo lstatPath(string path) {
-	return infoFromStat(lstat(path));
-}
-
-/// Reads metadata for an open `FileDescriptor`.
-public FileInfo statFd(FileDescriptor file) {
-	return infoFromStat(fstat(file.raw()));
 }
 
 /// Creates a directory at `path` with the given mode (default 0o755).
