@@ -568,7 +568,8 @@ void run() {
     def test_what_a_map_and_a_set_allocate(self):
         # The map itself, its keys and its values. Then more room for both, and from 9 entries on a table too.
         self.prints(["map 1 3 3 5 5 8, with room 1 3 3 3 3 4", "set 1 2 2 3 3 5, with room 1 2 2 2 2 3",
-                     "removing and adding 0", "clearing and filling 0", "a walk after removing 0"], "", """
+                     "removing and adding 0", "clearing and filling 0", "a walk after removing 0", "a full cache 0"],
+                    "Collections.WeightedCache", """
 i64 entries(i64 count, i64 room) {
 	i64 before = Runtime.allocationCount();
 	Map<i64, i64> map = Map<i64, i64>(room);
@@ -611,6 +612,12 @@ void run() {
 	for key, value in map { sum += key - value; }
 	count = Runtime.allocationCount() - before + sum;
 	Console.print(f"a walk after removing {count}");
+	WeightedCache<i64, i64> cache = WeightedCache<i64, i64>(100);
+	for (i64 i = 0; i < 1000; i += 1) { cache.put(i, i); }
+	before = Runtime.allocationCount();
+	for (i64 i = 1000; i < 9000; i += 1) { cache.put(i, i); }
+	count = Runtime.allocationCount() - before;
+	Console.print(f"a full cache {count}");
 }
 """)
 

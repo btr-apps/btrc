@@ -6,24 +6,31 @@ import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Vector;
 
-class CacheEntry<K, V> {
-	public K key;
-	public V value;
-	public i64 weight;
-	public i64 prev = -1;
-	public i64 next = -1;
+struct CacheEntry<K, V> {
+	K key;
+	V value;
 
-	public CacheEntry(K key, V value, i64 weight) {
+	CacheEntry(K key, V value) {
 		self.key = key;
 		self.value = value;
+	}
+}
+
+/// The weight of an entry, and the slots next to it in the order of use, which are -1 at the ends.
+struct CacheLink {
+	i64 weight;
+	i64 prev = -1;
+	i64 next = -1;
+
+	CacheLink(i64 weight) {
 		self.weight = weight;
 	}
 }
 
 /// Least-recently-used cache bounded by total weight.
 ///
-/// The doubly-linked recency list is stored as integer indices inside a flat vector of `CacheEntry`
-/// records, so the cache forms zero reference cycles and releases evicted entries immediately on drop.
+/// The entries and the doubly-linked list of their order of use are in two vectors with the same slots, and the links are
+/// slots. So the cache makes no reference cycles, and once it has had its full number of entries `put` allocates nothing.
 public class WeightedCache<K : IEquatable, V> {
 	i64 budget;
 	i64 usedWeight = 0;
@@ -33,6 +40,7 @@ public class WeightedCache<K : IEquatable, V> {
 	i64 tail = -1;
 	Map<K, i64> keyToSlot;
 	Vector<CacheEntry<K, V>?> entries;
+	Vector<CacheLink> links;
 	Vector<i64> freeSlots;
 	/// Entries that a `put` evicted and that nobody has heard of yet. Empty, with its room kept, between calls.
 	Deque<CacheEntry<K, V>> evicted;
@@ -47,6 +55,7 @@ public class WeightedCache<K : IEquatable, V> {
 		self.budget = maxWeight;
 		self.keyToSlot = Map<K, i64>();
 		self.entries = Vector<CacheEntry<K, V>?>();
+		self.links = Vector<CacheLink>();
 		self.freeSlots = Vector<i64>();
 		self.evicted = Deque<CacheEntry<K, V>>();
 		self.onEvictCallback = onEvict;
@@ -127,28 +136,22 @@ public class WeightedCache<K : IEquatable, V> {
 			if (entry == null) {
 				return false;
 			}
-			self.usedWeight -= entry.weight;
-			entry.weight = 0;
+			self.setWeight(slot, 0);
 			self.moveToFront(slot);
 			self.evictUntilFits(weight, slot);
-			entry.weight = weight;
-			self.usedWeight += weight;
-			entry.value = value;
+			self.setWeight(slot, weight);
+			self.entries[slot] = CacheEntry<K, V>(entry.key, value);
 			self.endEvicted();
 			return true;
 		}
 		if (weight > self.budget) {
 			return false;
 		}
-		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value, weight);
-		if (self.keyToSlot.has(key)) {
-			return self.put(key, value, weight); // a destructor that ran where the entry was made has put the key
-		}
 		self.evictUntilFits(weight, -1);
-		i64 slot = self.takeSlot(entry);
+		i64 slot = self.allocSlot(key, value);
 		self.keyToSlot[key] = slot;
 		self.linkFront(slot);
-		self.usedWeight += weight;
+		self.setWeight(slot, weight);
 		self.liveCount += 1;
 		self.endEvicted();
 		return true;
@@ -174,66 +177,58 @@ public class WeightedCache<K : IEquatable, V> {
 		self.usedWeight = 0;
 		self.liveCount = 0;
 		self.freeSlots.clear();
+		self.links.clear();
 		self.keyToSlot.clear();
 		// The entries hold every key too, so nothing ends before this.
 		self.entries.clear();
 	}
 
-	private i64 takeSlot(CacheEntry<K, V> entry) {
+	private i64 allocSlot(K key, V value) {
+		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value);
 		i64? recycled = self.freeSlots.pop();
 		if (recycled != null) {
-			i64 slot = recycled;
-			self.entries[slot] = entry;
-			return slot;
+			self.entries[recycled] = entry;
+			self.links[recycled] = CacheLink(0);
+			return recycled;
 		}
-		i64 slot = self.entries.length;
 		self.entries.push(entry);
-		return slot;
+		self.links.push(CacheLink(0));
+		return self.entries.length - 1;
+	}
+
+	private void setWeight(i64 slot, i64 weight) {
+		CacheLink link = self.links[slot];
+		self.usedWeight += weight - link.weight;
+		link.weight = weight;
+		self.links[slot] = link;
+	}
+
+	/// Makes `next` come after `prev` in the list. Either can be -1, the end of the list.
+	private void join(i64 prev, i64 next) {
+		if (prev >= 0) {
+			CacheLink link = self.links[prev];
+			link.next = next;
+			self.links[prev] = link;
+		} else {
+			self.head = next;
+		}
+		if (next >= 0) {
+			CacheLink link = self.links[next];
+			link.prev = prev;
+			self.links[next] = link;
+		} else {
+			self.tail = prev;
+		}
 	}
 
 	private void linkFront(i64 slot) {
-		CacheEntry<K, V>? e = self.entries[slot];
-		if (e == null) {
-			return;
-		}
-		e.prev = -1;
-		e.next = self.head;
-		if (self.head >= 0) {
-			CacheEntry<K, V>? headEntry = self.entries[self.head];
-			if (headEntry != null) {
-				headEntry.prev = slot;
-			}
-		} else {
-			self.tail = slot;
-		}
-		self.head = slot;
+		self.join(slot, self.head);
+		self.join(-1, slot);
 	}
 
 	private void unlink(i64 slot) {
-		CacheEntry<K, V>? e = self.entries[slot];
-		if (e == null) {
-			return;
-		}
-		i64 p = e.prev;
-		i64 n = e.next;
-		if (p >= 0) {
-			CacheEntry<K, V>? prevEntry = self.entries[p];
-			if (prevEntry != null) {
-				prevEntry.next = n;
-			}
-		} else {
-			self.head = n;
-		}
-		if (n >= 0) {
-			CacheEntry<K, V>? nextEntry = self.entries[n];
-			if (nextEntry != null) {
-				nextEntry.prev = p;
-			}
-		} else {
-			self.tail = p;
-		}
-		e.prev = -1;
-		e.next = -1;
+		CacheLink link = self.links[slot];
+		self.join(link.prev, link.next);
 	}
 
 	private void moveToFront(i64 slot) {
@@ -251,7 +246,7 @@ public class WeightedCache<K : IEquatable, V> {
 		}
 		self.keyToSlot.remove(e.key);
 		self.unlink(slot);
-		self.usedWeight -= e.weight;
+		self.setWeight(slot, 0);
 		self.liveCount -= 1;
 		self.entries[slot] = null;
 		self.freeSlots.push(slot);
