@@ -19,8 +19,8 @@ const f64 RAY_EPSILON = 1.0e-7;
 
 /// A box in two dimensions with sides along the axes, from the corner `min` to the corner `max`.
 public struct Bounds2D implements IFormattable {
-	private f32x2 low;
-	private f32x2 high;
+	public f32x2 min { get; private set; }
+	public f32x2 max { get; private set; }
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds2D(f32x2 minPoint, f32x2 maxPoint) {
@@ -30,8 +30,8 @@ public struct Bounds2D implements IFormattable {
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y) {
 			throw InvalidArgumentError("Bounds2D min must be <= max on every axis");
 		}
-		self.low = minPoint;
-		self.high = maxPoint;
+		self.min = minPoint;
+		self.max = maxPoint;
 	}
 
 	/// The box around `center` that goes `halfExtents` to each side.
@@ -42,8 +42,6 @@ public struct Bounds2D implements IFormattable {
 		return Bounds2D(center - halfExtents, center + halfExtents);
 	}
 
-	@inline @realtime public f32x2 min { get => self.low; }
-	@inline @realtime public f32x2 max { get => self.high; }
 	@inline @realtime public f32x2 center { get => (self.min + self.max) * f32(0.5); }
 	@inline @realtime public f32x2 extents { get => (self.max - self.min) * f32(0.5); }
 	@inline @realtime public f32x2 size { get => self.max - self.min; }
@@ -62,8 +60,8 @@ public struct Bounds2D implements IFormattable {
 	/// The box moved by `offset`.
 	@inline @realtime public Bounds2D moved(f32x2 offset) {
 		Bounds2D there = self;
-		there.low = self.low + offset;
-		there.high = self.high + offset;
+		there.min = self.min + offset;
+		there.max = self.max + offset;
 		return there;
 	}
 
@@ -72,8 +70,8 @@ public struct Bounds2D implements IFormattable {
 		if (!isFiniteVec2(point)) {
 			return;
 		}
-		self.low = f32x2(Math.min(self.low.x, point.x), Math.min(self.low.y, point.y));
-		self.high = f32x2(Math.max(self.high.x, point.x), Math.max(self.high.y, point.y));
+		self.min = f32x2(Math.min(self.min.x, point.x), Math.min(self.min.y, point.y));
+		self.max = f32x2(Math.max(self.max.x, point.x), Math.max(self.max.y, point.y));
 	}
 
 	/// Whether the two share a point. Edges that touch count.
@@ -135,8 +133,8 @@ public struct Circle implements IFormattable {
 
 /// A box in three dimensions with sides along the axes, from the corner `min` to the corner `max`.
 public struct Bounds3D implements IFormattable {
-	private f32x3 low;
-	private f32x3 high;
+	public f32x3 min { get; private set; }
+	public f32x3 max { get; private set; }
 
 	/// A box from corner to corner, or `InvalidArgumentError` if one isn't finite or `min` is above `max`.
 	public Bounds3D(f32x3 minPoint, f32x3 maxPoint) {
@@ -146,8 +144,8 @@ public struct Bounds3D implements IFormattable {
 		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y || minPoint.z > maxPoint.z) {
 			throw InvalidArgumentError("Bounds3D min must be <= max on every axis");
 		}
-		self.low = minPoint;
-		self.high = maxPoint;
+		self.min = minPoint;
+		self.max = maxPoint;
 	}
 
 	/// The box around `center` that goes `halfExtents` to each side.
@@ -158,8 +156,6 @@ public struct Bounds3D implements IFormattable {
 		return Bounds3D(center - halfExtents, center + halfExtents);
 	}
 
-	@inline @realtime public f32x3 min { get => self.low; }
-	@inline @realtime public f32x3 max { get => self.high; }
 	@inline @realtime public f32x3 center { get => (self.min + self.max) * f32(0.5); }
 	@inline @realtime public f32x3 extents { get => (self.max - self.min) * f32(0.5); }
 	@inline @realtime public f32x3 size { get => self.max - self.min; }
@@ -186,8 +182,8 @@ public struct Bounds3D implements IFormattable {
 		f32x3 z = matrix[2].xyz;
 		f32x3 reach = f32x3(Math.abs(x.x) * half.x + Math.abs(y.x) * half.y + Math.abs(z.x) * half.z, Math.abs(x.y) * half.x + Math.abs(y.y) * half.y + Math.abs(z.y) * half.z, Math.abs(x.z) * half.x + Math.abs(y.z) * half.y + Math.abs(z.z) * half.z);
 		Bounds3D moved = self;
-		moved.low = center - reach;
-		moved.high = center + reach;
+		moved.min = center - reach;
+		moved.max = center + reach;
 		return moved;
 	}
 

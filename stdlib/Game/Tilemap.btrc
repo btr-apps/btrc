@@ -81,7 +81,7 @@ public class TileChunk {
 	public const i32 chunkY;
 	MemoryRange<u32> cells;
 	i32 filledCount = 0;
-	u64 rev = 1;
+	public u64 revision { get; private set; } = 1;
 
 	/// Creates an empty 16x16 chunk at chunk coordinate `(chunkX, chunkY)`.
 	public TileChunk(i32 chunkX, i32 chunkY) {
@@ -95,8 +95,6 @@ public class TileChunk {
 		return v >= 0 ? v : 0;
 	} }
 	@inline @realtime public bool isEmpty { get => self.filledCount == 0; }
-	@inline @realtime public u64 revision { get => self.rev; }
-
 	/// Reads the raw packed `u32` cell at local `(localX, localY)` in `0..15` (`0` if out of range).
 	@inline @realtime public u32 cellAt(i32 localX, i32 localY) {
 		if (localX < 0 || localX >= TILE_CHUNK_SIZE || localY < 0 || localY >= TILE_CHUNK_SIZE) {
@@ -144,7 +142,7 @@ public class TileChunk {
 		if (idx >= 0 && idx < buf.length) {
 			buf[idx] = packedCell;
 		}
-		self.rev += 1;
+		self.revision += 1;
 		return true;
 	}
 }
