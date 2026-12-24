@@ -1,9 +1,14 @@
-//! SoftwareRaster: deterministic pure-btrc CPU reference rasterizer with preallocated
-//! vertex/clip/varying pools (zero per-draw heap allocations), U16/U32 indexed & instanced
-//! fetch, primitive restart, 7-plane 4D homogeneous clipping, MRT, depth-only passes,
-//! stencil test/write, depth bias, reverse-Z viewports, top-left fill, discard, and blending.
+//! SoftwareRaster: what vertex and pixel shaders of the software device get and give, and how it draws.
+//!
+//! A draw runs its vertex shader once for each vertex, turns the points, lines or triangles into shapes
+//! (`SoftwareRasterShapes`), and draws those row by row (`SoftwareRasterWorker`). Long draws do so in parts, so the
+//! memory they need stays small, and it's kept for the next draw. Two uses of the same index can share one run of the
+//! vertex shader, as on a GPU.
+//!
+//! What a shader gives to the next stage as whole numbers stays that way: `setVaryingU32`, `varyingU32` and `emitU32`
+//! never go through a float. Such a varying isn't interpolated, so `flatVaryingMask` has to name it. The first vertex
+//! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
-import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -12,105 +17,163 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRasterOps;
+import Library.GPU.SoftwareRasterSampler;
+import Library.GPU.SoftwareRasterShapes;
+import Library.GPU.SoftwareRasterVertices;
+import Library.GPU.SoftwareRasterWorker;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_VERTEX_ATTRIBS = i64(MAX_VERTEX_ATTRIBUTES);
 const i64 SW_MAX_VARYINGS = 16;
-const i64 SW_MAX_CLIP_VERTS = 16;
 const i64 SW_MAX_VB_SLOTS = i64(MAX_VERTEX_BUFFER_SLOTS);
+/// The calls of `sampleTexture2D` in one pixel shader for which a level of detail is found.
+const i64 SW_MAX_LEVEL_SAMPLES = 64;
+/// The vertices and shapes after which a part of a draw is drawn.
+const i64 SW_PART_VERTICES = 16384;
 
-/// Preallocated reusable vertex shader input holding decoded attributes, vertex/instance IDs, and resource bindings.
+@inline @send void requireVarying(i32 location) {
+	if (location < 0 || location >= i32(SW_MAX_VARYINGS)) {
+		throw IndexError(i64(location), SW_MAX_VARYINGS);
+	}
+}
+
+@inline @send void requireTarget(i32 index) {
+	if (index < 0 || index >= MAX_COLOR_ATTACHMENTS) {
+		throw IndexError(i64(index), i64(MAX_COLOR_ATTACHMENTS));
+	}
+}
+
+@inline @send i32x4 asSigned(u32x4 v) {
+	return i32x4(i32(v.x), i32(v.y), i32(v.z), i32(v.w));
+}
+
+@inline @send u32x4 asUnsigned(i32x4 v) {
+	return u32x4(u32(v.x), u32(v.y), u32(v.z), u32(v.w));
+}
+
+/// What a vertex shader gets: the attributes of its vertex, the numbers of the vertex and the instance, and what's bound.
 public class SoftwareVertexInput {
 	SoftwareResourceTable resources;
-	MemoryRange<f32> attrFloats;
-	i32 vId = 0;
-	i32 instId = 0;
+	MemoryRange<f32x4> attributes;
+	MemoryRange<u32x4> attributeBits;
+	/// The attributes that hold whole numbers, as bits.
+	u32 wholeAttributes = 0;
+	/// The vertex as the draw counts it, after the base vertex is added, and the instance after the first one is.
+	public i32 vertexId = 0;
+	public i32 instanceId = 0;
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
-		MemoryRange<f32> af = MemoryRange.allocate<f32>(SW_MAX_VERTEX_ATTRIBS * 4);
-		af.fill(0.0);
 		self.resources = resources;
-		self.attrFloats = af;
+		self.attributes = MemoryRange.allocate<f32x4>(SW_MAX_VERTEX_ATTRIBS);
+		self.attributeBits = MemoryRange.allocate<u32x4>(SW_MAX_VERTEX_ATTRIBS);
 	}
 
-	@inline @realtime public i32 vertexId { get => self.vId; }
-	@inline @realtime public i32 instanceId { get => self.instId; }
+	/// Forgets the attributes of the last draw.
+	@send void begin(Vector<VertexAttributeDesc> declared) {
+		self.attributes.fill(f32x4(0.0));
+		self.attributeBits.fill(u32x4(0));
+		self.wholeAttributes = 0;
+		for attribute in declared {
+			var (whole, _) = integerAttribute(attribute.format);
+			if (whole && attribute.location >= 0 && attribute.location < MAX_VERTEX_ATTRIBUTES) {
+				self.wholeAttributes |= u32(1) << u32(attribute.location);
+			}
+		}
+	}
 
-	@inline public f32x4 attribute(i32 location) {
+	@inline @send private void requireAttribute(i32 location) {
 		if (location < 0 || location >= i32(SW_MAX_VERTEX_ATTRIBS)) {
 			throw IndexError(i64(location), SW_MAX_VERTEX_ATTRIBS);
 		}
-		i64 b = i64(location) * 4;
-		return f32x4(self.attrFloats[b], self.attrFloats[b + 1], self.attrFloats[b + 2], self.attrFloats[b + 3]);
 	}
 
-	@inline void writeAttribute(i32 location, f32x4 v) {
-		if (location < 0 || location >= i32(SW_MAX_VERTEX_ATTRIBS)) {
-			throw IndexError(i64(location), SW_MAX_VERTEX_ATTRIBS);
+	/// An attribute as floats. One of whole numbers gives the floats nearest to them.
+	@inline @send public f32x4 attribute(i32 location) {
+		self.requireAttribute(location);
+		return self.attributes[i64(location)];
+	}
+
+	/// An attribute whose format holds whole numbers, with all 32 bits of each.
+	@send public u32x4 attributeU32(i32 location) {
+		self.requireAttribute(location);
+		if ((self.wholeAttributes & (u32(1) << u32(location))) == 0) {
+			throw SoftwareShaderError("vertex attribute # doesn't hold whole numbers", location);
 		}
-		i64 b = i64(location) * 4;
-		self.attrFloats[b] = v.x;
-		self.attrFloats[b + 1] = v.y;
-		self.attrFloats[b + 2] = v.z;
-		self.attrFloats[b + 3] = v.w;
+		return self.attributeBits[i64(location)];
 	}
 
-	public bool specConstantBool(u32 id, bool defaultValue = false) {
+	@send public i32x4 attributeI32(i32 location) {
+		return asSigned(self.attributeU32(location));
+	}
+
+	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
 		return self.resources.specConstantBool(id, defaultValue);
 	}
-	public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
+	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
 		return self.resources.specConstantI32(id, defaultValue);
 	}
-	public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
+	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
 		return self.resources.specConstantU32(id, defaultValue);
 	}
-	public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
+	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
 		return self.resources.specConstantF32(id, defaultValue);
 	}
-	public f32 readBufferF32(i32 slot, i64 byteOffset) {
+	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferF32(slot, byteOffset);
 	}
-	public u32 readBufferU32(i32 slot, i64 byteOffset) {
+	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferU32(slot, byteOffset);
 	}
-	public i32 readBufferI32(i32 slot, i64 byteOffset) {
+	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferI32(slot, byteOffset);
 	}
-	public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
+	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferF32x4(slot, byteOffset);
 	}
-	public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
 	}
-	public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
+	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
+	}
+	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
+	}
+	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
 		return self.resources.sampleTexture2D(texSlot, sampSlot, u, v);
 	}
-	public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
+	@send public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
 		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
 	}
-	public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
+	@send public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
+		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
+	}
+	@send public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
 		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
 	}
-	public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
+	@send public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
 		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
 	}
-	public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
+	@send public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
 		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
 	}
-	public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
+	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
 		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
 	}
 }
 
-/// Preallocated reusable vertex shader output holding clip-space `position` and up to 16 `f32x4` varyings.
+/// What a vertex shader gives: the position, before the division by w, and up to 16 varyings.
 public class SoftwareVertexOutput {
 	f32x4 pos = f32x4(0.0, 0.0, 0.0, 1.0);
-	MemoryRange<f32> varFloats;
+	MemoryRange<f32x4> floats;
+	MemoryRange<u32x4> bits;
+	/// The varyings that were set, as bits: as floats, and as whole numbers.
+	u32 floatMask = 0;
+	u32 bitMask = 0;
 
 	SoftwareVertexOutput() {
-		MemoryRange<f32> vf = MemoryRange.allocate<f32>(SW_MAX_VARYINGS * 4);
-		vf.fill(0.0);
-		self.varFloats = vf;
+		self.floats = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
+		self.bits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 	}
 
 	@get @inline @realtime public f32x4 position() {
@@ -120,143 +183,301 @@ public class SoftwareVertexOutput {
 		self.pos = p;
 	}
 
-	@inline public void setVarying(i32 location, f32x4 val) {
-		if (location < 0 || location >= i32(SW_MAX_VARYINGS)) {
-			throw IndexError(i64(location), SW_MAX_VARYINGS);
-		}
-		i64 b = i64(location) * 4;
-		self.varFloats[b] = val.x;
-		self.varFloats[b + 1] = val.y;
-		self.varFloats[b + 2] = val.z;
-		self.varFloats[b + 3] = val.w;
+	@inline @send public void setVarying(i32 location, f32x4 val) {
+		requireVarying(location);
+		self.floats[i64(location)] = val;
+		self.floatMask |= u32(1) << u32(location);
 	}
 
-	@inline public f32x4 varying(i32 location) {
-		if (location < 0 || location >= i32(SW_MAX_VARYINGS)) {
-			throw IndexError(i64(location), SW_MAX_VARYINGS);
-		}
-		i64 b = i64(location) * 4;
-		return f32x4(self.varFloats[b], self.varFloats[b + 1], self.varFloats[b + 2], self.varFloats[b + 3]);
+	/// Sets a varying to whole numbers, which reach the pixel shader as they are. `flatVaryingMask` has to name it.
+	@inline @send public void setVaryingU32(i32 location, u32x4 val) {
+		requireVarying(location);
+		self.bits[i64(location)] = val;
+		self.bitMask |= u32(1) << u32(location);
 	}
 
-	@inline void reset() {
+	@inline @send public void setVaryingI32(i32 location, i32x4 val) {
+		self.setVaryingU32(location, asUnsigned(val));
+	}
+
+	@inline @send public f32x4 varying(i32 location) {
+		requireVarying(location);
+		return (self.floatMask & (u32(1) << u32(location))) != 0 ? self.floats[i64(location)] : f32x4(0.0);
+	}
+
+	@inline @realtime void reset() {
 		self.pos = f32x4(0.0, 0.0, 0.0, 1.0);
-		self.varFloats.fill(0.0);
+		self.floatMask = 0;
+		self.bitMask = 0;
 	}
 }
 
-/// Preallocated reusable pixel shader invocation state supporting up to 16 varyings and 8 MRT color outputs.
+/// What a pixel shader gets and gives: the varyings, the pixel's place, what's bound, and up to 8 colors.
 public class SoftwareFragmentInput {
 	SoftwareResourceTable resources;
-	MemoryRange<f32> varFloats;
-	MemoryRange<f32> mrtColors;
-	f32x4 coord = f32x4(0.0, 0.0, 0.0, 1.0);
-	bool frontFace = true;
-	bool wasDiscarded = false;
+	/// The varyings of the shape: those of its first vertex, and what the other two add to them.
+	MemoryRange<f32x4> base;
+	MemoryRange<f32x4> toSecond;
+	MemoryRange<f32x4> toThird;
+	MemoryRange<u32x4> baseBits;
+	u32 floatMask = 0;
+	u32 bitMask = 0;
+	u32 flat = 0;
+	/// How much the second and the third vertex count at this pixel.
+	f32 second = 0.0;
+	f32 third = 0.0;
+	MemoryRange<f32x4> colors;
+	MemoryRange<u32x4> bits;
+	i64 colorCount = 0;
+	u32 integerTargets = 0;
+	/// The targets that the shader gave whole numbers for.
+	u32 givenBits = 0;
+	/// The center of the pixel, its depth, and 1/w.
+	public f32x4 fragCoord = f32x4(0.0, 0.0, 0.0, 1.0);
+	public bool frontFacing = true;
+	public bool discarded = false;
+	/// The samples of this run that need a level of detail, those levels, and the coordinates that they come from, in
+	/// texels, for the four pixels of a block.
+	i64 levelCount = 0;
+	i64 blockPixel = 0;
+	MemoryRange<f32> levels;
+	MemoryRange<f64> levelU;
+	MemoryRange<f64> levelV;
 
 	SoftwareFragmentInput(SoftwareResourceTable resources) {
-		MemoryRange<f32> vf = MemoryRange.allocate<f32>(SW_MAX_VARYINGS * 4);
-		vf.fill(0.0);
-		MemoryRange<f32> mc = MemoryRange.allocate<f32>(i64(MAX_COLOR_ATTACHMENTS) * 4);
-		mc.fill(0.0);
 		self.resources = resources;
-		self.varFloats = vf;
-		self.mrtColors = mc;
+		self.base = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
+		self.toSecond = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
+		self.toThird = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
+		self.baseBits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
+		self.colors = MemoryRange.allocate<f32x4>(i64(MAX_COLOR_ATTACHMENTS));
+		self.bits = MemoryRange.allocate<u32x4>(i64(MAX_COLOR_ATTACHMENTS));
+		self.levels = MemoryRange.allocate<f32>(SW_MAX_LEVEL_SAMPLES);
+		self.levelU = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
+		self.levelV = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
 	}
 
-	@inline @realtime public f32x4 fragCoord { get => self.coord; }
-	@inline @realtime public bool frontFacing { get => self.frontFace; }
-	@inline @realtime public bool discarded { get => self.wasDiscarded; }
+	@send void beginDraw(i64 colorCount, u32 integerTargets, u32 floatMask, u32 bitMask, u32 flat) {
+		self.colorCount = colorCount;
+		self.integerTargets = integerTargets;
+		self.floatMask = floatMask;
+		self.bitMask = bitMask;
+		self.flat = flat;
+	}
+
+	/// Takes the varyings of a shape's vertices.
+	@send void beginShape(SoftwareVertexPool vertices, SoftwareShape shape) {
+		self.frontFacing = shape.front;
+		i64 first = i64(shape.first) * SW_MAX_VARYINGS;
+		i64 second = i64(shape.second) * SW_MAX_VARYINGS;
+		i64 third = i64(shape.third) * SW_MAX_VARYINGS;
+		for (i64 at = 0; at < SW_MAX_VARYINGS; at += 1) {
+			u32 bit = u32(1) << u32(at);
+			if ((self.floatMask & bit) != 0) {
+				f32x4 value = vertices.floats[first + at];
+				self.base[at] = value;
+				if ((self.flat & bit) == 0) {
+					// A point has one vertex and a line two. What isn't there adds nothing, also to infinity.
+					self.toSecond[at] = second == first ? f32x4(0.0) : vertices.floats[second + at] - value;
+					self.toThird[at] = third == first ? f32x4(0.0) : vertices.floats[third + at] - value;
+				}
+			}
+			if ((self.bitMask & bit) != 0) {
+				self.baseBits[at] = vertices.bits[first + at];
+			}
+		}
+	}
+
+	/// Forgets what the last run gave. `blockPixel` is 0 to 3 for the pixels of a block of 2 x 2 whose levels of
+	/// detail are looked for.
+	@inline @send void beginPixel(i32 blockPixel) {
+		self.discarded = false;
+		self.givenBits = 0;
+		self.levelCount = 0;
+		self.blockPixel = i64(blockPixel);
+		for (i64 t = 0; t < self.colorCount; t += 1) {
+			self.colors[t] = f32x4(0.0, 0.0, 0.0, 1.0);
+		}
+	}
+
 	@inline public f32x4 outColor { get => self.outColorAt(0); }
 
-	@inline public f32x4 varying(i32 location) {
-		if (location < 0 || location >= i32(SW_MAX_VARYINGS)) {
-			throw IndexError(i64(location), SW_MAX_VARYINGS);
+	/// A varying at this pixel. One that the vertex shader didn't set is 0.
+	@inline @send public f32x4 varying(i32 location) {
+		requireVarying(location);
+		u32 bit = u32(1) << u32(location);
+		if ((self.floatMask & bit) == 0) {
+			if ((self.bitMask & bit) != 0) {
+				throw SoftwareShaderError("varying # holds whole numbers: read it with varyingU32 or varyingI32", location);
+			}
+			return f32x4(0.0);
 		}
-		i64 b = i64(location) * 4;
-		return f32x4(self.varFloats[b], self.varFloats[b + 1], self.varFloats[b + 2], self.varFloats[b + 3]);
+		f32x4 value = self.base[i64(location)];
+		return (self.flat & bit) != 0 ? value : value + self.toSecond[i64(location)] * self.second + self.toThird[i64(location)] * self.third;
+	}
+
+	/// A varying that the vertex shader set to whole numbers, as they were.
+	@send public u32x4 varyingU32(i32 location) {
+		requireVarying(location);
+		u32 bit = u32(1) << u32(location);
+		if ((self.bitMask & bit) == 0) {
+			if ((self.floatMask & bit) != 0) {
+				throw SoftwareShaderError("varying # holds floats: read it with varying", location);
+			}
+			return u32x4(0);
+		}
+		return self.baseBits[i64(location)];
+	}
+
+	@send public i32x4 varyingI32(i32 location) {
+		return asSigned(self.varyingU32(location));
 	}
 
 	@inline @realtime public void discard() {
-		self.wasDiscarded = true;
+		self.discarded = true;
 	}
-	@inline public void emit(f32x4 color) {
+
+	@inline @send public void emit(f32x4 color) {
 		self.emitAt(0, color);
 	}
 
-	@inline public void emitAt(i32 targetIndex, f32x4 color) {
-		if (targetIndex < 0 || targetIndex >= MAX_COLOR_ATTACHMENTS) {
-			throw IndexError(i64(targetIndex), i64(MAX_COLOR_ATTACHMENTS));
-		}
-		i64 b = i64(targetIndex) * 4;
-		self.mrtColors[b] = color.x;
-		self.mrtColors[b + 1] = color.y;
-		self.mrtColors[b + 2] = color.z;
-		self.mrtColors[b + 3] = color.w;
+	/// Gives the color of a target. A target of whole numbers takes them rounded towards zero.
+	@inline @send public void emitAt(i32 targetIndex, f32x4 color) {
+		requireTarget(targetIndex);
+		self.colors[i64(targetIndex)] = color;
+		self.givenBits &= ~(u32(1) << u32(targetIndex));
 	}
 
-	@inline public f32x4 outColorAt(i32 targetIndex) {
-		if (targetIndex < 0 || targetIndex >= MAX_COLOR_ATTACHMENTS) {
-			throw IndexError(i64(targetIndex), i64(MAX_COLOR_ATTACHMENTS));
-		}
-		i64 b = i64(targetIndex) * 4;
-		return f32x4(self.mrtColors[b], self.mrtColors[b + 1], self.mrtColors[b + 2], self.mrtColors[b + 3]);
+	@inline @send public void emitU32(u32x4 value) {
+		self.emitU32At(0, value);
 	}
 
-	public bool specConstantBool(u32 id, bool defaultValue = false) {
+	/// Gives the whole numbers that a target of whole numbers stores.
+	@send public void emitU32At(i32 targetIndex, u32x4 value) {
+		requireTarget(targetIndex);
+		u32 bit = u32(1) << u32(targetIndex);
+		if (i64(targetIndex) < self.colorCount && (self.integerTargets & bit) == 0) {
+			throw SoftwareShaderError("color target # doesn't hold whole numbers: give it a color with emitAt", targetIndex);
+		}
+		self.bits[i64(targetIndex)] = value;
+		self.givenBits |= bit;
+	}
+
+	@inline @send public void emitI32(i32x4 value) {
+		self.emitU32At(0, asUnsigned(value));
+	}
+
+	@inline @send public void emitI32At(i32 targetIndex, i32x4 value) {
+		self.emitU32At(targetIndex, asUnsigned(value));
+	}
+
+	@inline @send public f32x4 outColorAt(i32 targetIndex) {
+		requireTarget(targetIndex);
+		return self.colors[i64(targetIndex)];
+	}
+
+	/// The whole numbers for a target: those that were given, or the ones made of its color.
+	@inline @send u32x4 bitsAt(i64 target, bool isSigned) {
+		u32 bit = u32(1) << u32(target);
+		if ((self.integerTargets & bit) == 0) {
+			return u32x4(0);
+		}
+		return (self.givenBits & bit) != 0 ? self.bits[target] : floatToInteger(self.colors[target], isSigned);
+	}
+
+	/// The level of detail for the next sample of this run, and a note of where it is.
+	@send private f32 nextLevel(SoftwareTextureData tex, f32 u, f32 v) {
+		i64 call = self.levelCount;
+		if (call >= SW_MAX_LEVEL_SAMPLES) {
+			throw SoftwareShaderError("a pixel shader can call sampleTexture2D # times: use sampleTexture2DLevel or sampleTexture2DGrad", i32(SW_MAX_LEVEL_SAMPLES));
+		}
+		self.levelCount = call + 1;
+		self.levelU[call * 4 + self.blockPixel] = f64(u) * f64(tex.width);
+		self.levelV[call * 4 + self.blockPixel] = f64(v) * f64(tex.height);
+		return self.levels[call];
+	}
+
+	/// Finds the levels of the first `count` samples from the coordinates of a block's four pixels. Returns whether
+	/// any is new.
+	@send bool updateLevels(i64 count) {
+		bool changed = false;
+		for (i64 call = 0; call < count; call += 1) {
+			i64 at = call * 4;
+			f32 level = softwareLevelOfDetail(self.levelU[at + 1] - self.levelU[at], self.levelV[at + 1] - self.levelV[at], self.levelU[at + 2] - self.levelU[at], self.levelV[at + 2] - self.levelV[at]);
+			changed = changed || level != self.levels[call];
+			self.levels[call] = level;
+		}
+		return changed;
+	}
+
+	/// Samples a texture at the level of detail that follows from how far the coordinates move from pixel to pixel.
+	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
+		SoftwareTextureData tex = self.resources.requireTexture(texSlot);
+		SamplerDesc sampler = self.resources.samplerAt(sampSlot);
+		f32 level = tex.mipLevels > 1 || sampler.minFilter != sampler.magFilter ? self.nextLevel(tex, u, v) : 0.0;
+		return sampleSoftware2D(tex, sampler, u, v, level, 0);
+	}
+
+	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
 		return self.resources.specConstantBool(id, defaultValue);
 	}
-	public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
+	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
 		return self.resources.specConstantI32(id, defaultValue);
 	}
-	public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
+	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
 		return self.resources.specConstantU32(id, defaultValue);
 	}
-	public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
+	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
 		return self.resources.specConstantF32(id, defaultValue);
 	}
-	public f32 readBufferF32(i32 slot, i64 byteOffset) {
+	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferF32(slot, byteOffset);
 	}
-	public u32 readBufferU32(i32 slot, i64 byteOffset) {
+	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferU32(slot, byteOffset);
 	}
-	public i32 readBufferI32(i32 slot, i64 byteOffset) {
+	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferI32(slot, byteOffset);
 	}
-	public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
+	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
 		return self.resources.readBufferF32x4(slot, byteOffset);
 	}
-	@inline @range(min = 1) public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
+	@inline @range(min = 1) @send public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
 		return self.resources.textureWidth(slot, mipLevel);
 	}
-	@inline @range(min = 1) public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
+	@inline @range(min = 1) @send public i32 textureHeight(i32 slot, i32 mipLevel = 0) {
 		return self.resources.textureHeight(slot, mipLevel);
 	}
-	public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		return self.resources.loadTexel2D(slot, x, y, mipLevel, layer);
 	}
-	public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
-		return self.resources.sampleTexture2D(texSlot, sampSlot, u, v);
+	@send public u32x4 loadTexelU32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelU32(slot, x, y, mipLevel, layer);
 	}
-	public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
+	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadTexelI32(slot, x, y, mipLevel, layer);
+	}
+	@send public f32x4 sampleTexture2DLevel(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 lod, i32 layer = 0) {
 		return self.resources.sampleTexture2DLevel(texSlot, sampSlot, u, v, lod, layer);
 	}
-	public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
+	@send public f32x4 sampleTexture2DGrad(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 duDx, f32 dvDx, f32 duDy, f32 dvDy, i32 layer = 0) {
+		return self.resources.sampleTexture2DGrad(texSlot, sampSlot, u, v, duDx, dvDx, duDy, dvDy, layer);
+	}
+	@send public f32 sampleTexture2DCompare(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 refDepth, f32 lod = 0.0, i32 layer = 0) {
 		return self.resources.sampleTexture2DCompare(texSlot, sampSlot, u, v, refDepth, lod, layer);
 	}
-	public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
+	@send public f32x4 sampleTexture1D(i32 texSlot, i32 sampSlot, f32 u, f32 lod = 0.0) {
 		return self.resources.sampleTexture1D(texSlot, sampSlot, u, lod);
 	}
-	public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
+	@send public f32x4 sampleTexture3D(i32 texSlot, i32 sampSlot, f32 u, f32 v, f32 w, f32 lod = 0.0) {
 		return self.resources.sampleTexture3D(texSlot, sampSlot, u, v, w, lod);
 	}
-	public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
+	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
 		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
 	}
 }
 
-/// Registered software render pipeline holding state descriptor, merged specialization constants, and callables.
+/// A render pipeline: its state, its shaders, and the constants that they are specialized with.
 class SoftwareRenderPipelineData {
 	RenderPipelineDesc desc;
 	Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn;
@@ -275,19 +496,14 @@ class SoftwareRenderPipelineData {
 	}
 }
 
-/// Preallocated zero-heap-allocation pure-btrc software rasterizer matching Metal/Vulkan NDC and fill rules.
+/// The state of a render pass, and the draws in it.
 class SoftwareRasterizer {
 	SoftwareResourceTable resources;
-	SoftwareVertexInput vIn;
-	SoftwareVertexOutput vOut0;
-	SoftwareVertexOutput vOut1;
-	SoftwareVertexOutput vOut2;
-	SoftwareFragmentInput fIn;
-	MemoryRange<f32> clipPosA;
-	MemoryRange<f32> clipPosB;
-	MemoryRange<f32> clipVarA;
-	MemoryRange<f32> clipVarB;
-	MemoryRange<f32> provVar;
+	SoftwareVertexInput vertexIn;
+	SoftwareVertexOutput vertexOut;
+	SoftwareVertexFetch fetch;
+	SoftwareDraw draw;
+	SoftwareRasterWorker worker;
 	MemoryRange<i64> vbIds;
 	MemoryRange<i64> vbOffsets;
 	Vector<SoftwareTextureData?> colorTexs;
@@ -322,17 +538,13 @@ class SoftwareRasterizer {
 		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
 			ct.push(null);
 		}
+		SoftwareDraw draw = SoftwareDraw();
 		self.resources = resources;
-		self.vIn = SoftwareVertexInput(resources);
-		self.vOut0 = SoftwareVertexOutput();
-		self.vOut1 = SoftwareVertexOutput();
-		self.vOut2 = SoftwareVertexOutput();
-		self.fIn = SoftwareFragmentInput(resources);
-		self.clipPosA = MemoryRange.allocate<f32>(SW_MAX_CLIP_VERTS * 4);
-		self.clipPosB = MemoryRange.allocate<f32>(SW_MAX_CLIP_VERTS * 4);
-		self.clipVarA = MemoryRange.allocate<f32>(SW_MAX_CLIP_VERTS * SW_MAX_VARYINGS * 4);
-		self.clipVarB = MemoryRange.allocate<f32>(SW_MAX_CLIP_VERTS * SW_MAX_VARYINGS * 4);
-		self.provVar = MemoryRange.allocate<f32>(SW_MAX_VARYINGS * 4);
+		self.vertexIn = SoftwareVertexInput(resources);
+		self.vertexOut = SoftwareVertexOutput();
+		self.fetch = SoftwareVertexFetch(SW_MAX_VERTEX_ATTRIBS);
+		self.draw = draw;
+		self.worker = SoftwareRasterWorker(draw, resources);
 		self.vbIds = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
 		self.vbOffsets = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
 		self.colorTexs = ct;
@@ -446,291 +658,117 @@ class SoftwareRasterizer {
 		self.dynBiasClamp = clamp;
 	}
 
-	@inline @realtime private (i32, i32, i32, i32) computeClipBounds() {
-		i32 scEndX = i32(Math.clamp(i64(self.scX) + i64(self.scW), 0, i64(self.passW)));
-		i32 scEndY = i32(Math.clamp(i64(self.scY) + i64(self.scH), 0, i64(self.passH)));
-		i32 minX = Math.max(0, Math.max(self.scX, clampFiniteToI32(Math.floor(f64(self.vpX)), 0, self.passW)));
-		i32 minY = Math.max(0, Math.max(self.scY, clampFiniteToI32(Math.floor(f64(self.vpY)), 0, self.passH)));
-		i32 maxX = Math.min(self.passW, Math.min(scEndX, clampFiniteToI32(Math.ceil(f64(self.vpX) + f64(self.vpW)), 0, self.passW)));
-		i32 maxY = Math.min(self.passH, Math.min(scEndY, clampFiniteToI32(Math.ceil(f64(self.vpY) + f64(self.vpH)), 0, self.passH)));
-		return (minX, minY, maxX, maxY);
-	}
-
-	private void fetchAndRunVertex(SoftwareRenderPipelineData pipe, i64 vertexId64, i32 instOffset, i32 firstInstance, SoftwareVertexOutput outVert) {
-		SoftwareVertexInput inp = self.vIn;
-		i64 instId64 = i64(firstInstance) + i64(instOffset);
-		if (vertexId64 < i64(I32_MIN) || vertexId64 > i64(I32_MAX) || instId64 < 0 || instId64 > i64(I32_MAX)) {
-			throw InvalidArgumentError("vertex or instance index overflows i32");
-		}
-		inp.vId = i32(vertexId64);
-		inp.instId = i32(instId64);
-		fetchSoftwareVertexAttributes(inp.attrFloats, SW_MAX_VERTEX_ATTRIBS, pipe.desc, self.resources.buffers, self.vbIds, self.vbOffsets, vertexId64, instOffset, firstInstance);
-		outVert.reset();
-		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = pipe.vertexFn;
-		if (vfn != null) {
-			self.resources.setActiveStage(SHADER_STAGE_VERTEX);
-			self.resources.setSpecConstants(pipe.vertSpecs);
-			vfn(inp, outVert);
-		}
-	}
-
-	private void loadClipVertex(i64 dstIdx, SoftwareVertexOutput src) {
-		i64 pb = dstIdx * 4;
-		f32x4 p = src.pos;
-		self.clipPosA[pb] = p.x;
-		self.clipPosA[pb + 1] = p.y;
-		self.clipPosA[pb + 2] = p.z;
-		self.clipPosA[pb + 3] = p.w;
-		i64 vb = dstIdx * SW_MAX_VARYINGS * 4;
-		for (i64 k = 0; k < SW_MAX_VARYINGS * 4; k += 1) {
-			self.clipVarA[vb + k] = src.varFloats[k];
-		}
-	}
-
-	private void shadeAndWritePixel(SoftwareRenderPipelineData pipe, i32 px, i32 py, f32 depthVal, f32 invW, bool frontFacing) {
+	/// Prepares everything that all vertices and pixels of a draw share.
+	private void beginDraw(SoftwareRenderPipelineData pipe) {
 		RenderPipelineDesc desc = pipe.desc;
-		Function<void(SoftwareFragmentInput)>? pfn = pipe.pixelFn;
-		SoftwareFragmentInput fi = self.fIn;
-		fi.coord = f32x4(f32(px) + 0.5, f32(py) + 0.5, depthVal, invW);
-		fi.frontFace = frontFacing;
-		fi.wasDiscarded = false;
-		if (pfn != null) {
+		SoftwareDraw draw = self.draw;
+		SoftwareTextureData? first = self.activeColorCount > 0 ? self.colorTexs[0] : self.depthTex;
+		draw.setTarget(self.passW, first != null ? first.sampleCount : 1);
+		draw.pixel = pipe.pixelFn;
+		draw.flat = desc.flatVaryingMask;
+		draw.colorCount = pipe.pixelFn == null ? 0 : i64(self.activeColorCount);
+		draw.integerTargets = 0;
+		for (i64 t = 0; t < i64(self.activeColorCount); t += 1) {
+			SoftwareColorSlot slot = draw.colors[t];
+			slot.prepare(self.colorTexs[t], self.colorMips[t], self.colorLayers[t], t < desc.colorTargets.length ? desc.colorTargets[t] : null, self.blendColor);
+			if (slot.integers) {
+				draw.integerTargets |= u32(1) << u32(t);
+			}
+		}
+		draw.depth.prepare(self.depthTex, self.depthMip, self.depthLayer, desc, self.stencilFrontRef, self.stencilBackRef);
+		draw.vertices.beginDraw();
+		SoftwareShapes shapes = draw.shapes;
+		shapes.clear();
+		shapes.samples = draw.samples;
+		shapes.cull = desc.cullMode;
+		shapes.winding = desc.frontFace;
+		shapes.setView(f64(self.vpX), f64(self.vpY), f64(self.vpW), f64(self.vpH), f64(self.vpMinD), f64(self.vpMaxD), i64(self.scX), i64(self.scY), i64(self.scW), i64(self.scH), self.passW, self.passH);
+		shapes.setBias(desc.depthFormat, self.hasDynBias ? self.dynBias : desc.depthBias, self.hasDynBias ? self.dynBiasSlope : desc.depthBiasSlopeScale, self.hasDynBias ? self.dynBiasClamp : desc.depthBiasClamp);
+		self.vertexIn.begin(desc.vertexAttributes);
+		self.fetch.prepare(desc, self.resources.buffers, self.vbIds, self.vbOffsets);
+		self.enterVertexStage(pipe);
+	}
+
+	private void enterVertexStage(SoftwareRenderPipelineData pipe) {
+		self.resources.setActiveStage(SHADER_STAGE_VERTEX);
+		self.resources.setSpecConstants(pipe.vertSpecs);
+	}
+
+	/// Draws the shapes that there are so far, and makes their memory free for the next ones.
+	private void drawPart(SoftwareRenderPipelineData pipe) {
+		SoftwareDraw draw = self.draw;
+		u32 floats = draw.vertices.floatMask;
+		u32 bits = draw.vertices.bitMask;
+		for (i32 at = 0; bits != 0 && at < i32(SW_MAX_VARYINGS); at += 1) {
+			u32 bit = u32(1) << u32(at);
+			if ((bits & floats & bit) != 0) {
+				throw StateError(f"varying {at} is set to floats and to whole numbers in one draw");
+			}
+			if ((bits & ~draw.flat & bit) != 0) {
+				throw StateError(f"varying {at} holds whole numbers, which can't be interpolated: name it in flatVaryingMask");
+			}
+		}
+		if (draw.shapes.count > 0) {
 			self.resources.setActiveStage(SHADER_STAGE_PIXEL);
 			self.resources.setSpecConstants(pipe.pixSpecs);
-			for (i32 t = 0; t < self.activeColorCount; t += 1) {
-				fi.emitAt(t, f32x4(0.0, 0.0, 0.0, 1.0));
-			}
-			pfn(fi);
-			if (fi.wasDiscarded) {
-				return;
-			}
+			self.worker.begin();
+			self.worker.drawRows(draw.shapes.top, draw.shapes.bottom);
+			self.enterVertexStage(pipe);
 		}
-		SoftwareTextureData? dTex = self.depthTex;
-		GpuFormat? descDepthFmt = desc.depthFormat;
-		if (dTex != null && descDepthFmt != null) {
-			bool useStencil = hasStencil(descDepthFmt);
-			MipLevelLayout dMip = dTex.mips[i64(self.depthMip)];
-			i64 dOff = dTex.sliceBaseOffset(self.depthMip, self.depthLayer) + i64(py) * dMip.rowPitch + i64(px) * bytesPerPixel(dTex.format);
-			u8 curStencil = 0;
-			u8 refVal = u8(frontFacing ? self.stencilFrontRef : self.stencilBackRef);
-			StencilFaceState? sFace = frontFacing ? desc.stencilFront : desc.stencilBack;
-			u8 sWriteMask = u8(desc.stencilWriteMask & STENCIL_MASK_ALL);
-			if (useStencil && sFace != null) {
-				curStencil = readStencilU8(dTex.bytes, dOff, dTex.format);
-				u8 rMask = u8(desc.stencilReadMask & STENCIL_MASK_ALL);
-				if (!evalStencilCompare(sFace.compareOp, u8(i32(refVal) & i32(rMask)), u8(i32(curStencil) & i32(rMask)))) {
-					applySoftwareStencilUpdate(dTex, dOff, sFace.failOp, curStencil, refVal, sWriteMask);
-					return;
-				}
-			}
-			f32 curDepth = readFormatPixel(dTex.bytes, dOff, dTex.format).x;
-			if (!evalCompareOp(desc.depthCompare, depthVal, curDepth)) {
-				if (useStencil && sFace != null) {
-					applySoftwareStencilUpdate(dTex, dOff, sFace.depthFailOp, curStencil, refVal, sWriteMask);
-				}
-				return;
-			}
-			if (desc.depthWrite) {
-				writeFormatPixel(dTex.bytes, dOff, dTex.format, f32x4(depthVal, depthVal, depthVal, 1.0));
-			}
-			if (useStencil && sFace != null) {
-				applySoftwareStencilUpdate(dTex, dOff, sFace.passOp, curStencil, refVal, sWriteMask);
-			}
-		}
-		writeSoftwareColorTargets(desc, self.activeColorCount, self.colorTexs, self.colorMips, self.colorLayers, fi.mrtColors, self.blendColor, px, py);
+		draw.shapes.clear();
+		draw.vertices.clear();
 	}
 
-	@inline @realtime private f32 computeDepthBiasOffset(RenderPipelineDesc desc, f32 maxSlope) {
-		return computeSoftwareDepthBias(desc.depthFormat, self.hasDynBias ? self.dynBias : desc.depthBias, self.hasDynBias ? self.dynBiasSlope : desc.depthBiasSlopeScale, self.hasDynBias ? self.dynBiasClamp : desc.depthBiasClamp, maxSlope);
+	/// Makes room for a shape with up to three new vertices.
+	@inline private void reserve(SoftwareRenderPipelineData pipe) {
+		if (self.draw.vertices.count + 3 > SW_PART_VERTICES || self.draw.shapes.count >= SW_PART_VERTICES) {
+			self.drawPart(pipe);
+		}
+		self.draw.shapes.reserve();
 	}
 
-	private void rasterizeClippedTri(SoftwareRenderPipelineData pipe, MemoryRange<f32> posBuf, MemoryRange<f32> varBuf, i64 i0, i64 i1, i64 i2) {
-		RenderPipelineDesc desc = pipe.desc;
-		Function<void(SoftwareFragmentInput)>? pfn = pipe.pixelFn;
-		i64 p0 = i0 * 4;
-		i64 p1 = i1 * 4;
-		i64 p2 = i2 * 4;
-		f32 w0 = posBuf[p0 + 3];
-		f32 w1 = posBuf[p1 + 3];
-		f32 w2 = posBuf[p2 + 3];
-		if (!(w0 > 0.0) || !(w1 > 0.0) || !(w2 > 0.0)) {
-			return;
+	/// The slot of a vertex. The shader runs if the vertex isn't there yet.
+	private i32 vertexAt(SoftwareRenderPipelineData pipe, i64 number, i32 instance, i32 firstInstance) {
+		SoftwareVertexPool vertices = self.draw.vertices;
+		i32 slot = vertices.slotOf(number);
+		if (slot >= 0) {
+			return slot;
 		}
-		f32 iw0 = 1.0 / w0;
-		f32 iw1 = 1.0 / w1;
-		f32 iw2 = 1.0 / w2;
-		f32x4 va = f32x4(self.vpX + (posBuf[p0] * iw0 * 0.5 + 0.5) * self.vpW, self.vpY + (0.5 - posBuf[p0 + 1] * iw0 * 0.5) * self.vpH, self.vpMinD + posBuf[p0 + 2] * iw0 * (self.vpMaxD - self.vpMinD), iw0);
-		f32x4 vb = f32x4(self.vpX + (posBuf[p1] * iw1 * 0.5 + 0.5) * self.vpW, self.vpY + (0.5 - posBuf[p1 + 1] * iw1 * 0.5) * self.vpH, self.vpMinD + posBuf[p1 + 2] * iw1 * (self.vpMaxD - self.vpMinD), iw1);
-		f32x4 vc = f32x4(self.vpX + (posBuf[p2] * iw2 * 0.5 + 0.5) * self.vpW, self.vpY + (0.5 - posBuf[p2 + 1] * iw2 * 0.5) * self.vpH, self.vpMinD + posBuf[p2 + 2] * iw2 * (self.vpMaxD - self.vpMinD), iw2);
-		f32 area2 = (vb.x - va.x) * (vc.y - va.y) - (vb.y - va.y) * (vc.x - va.x);
-		if (area2 == 0.0 || !Math.isFinite(f64(area2))) {
-			return;
+		i64 instanceNumber = i64(firstInstance) + i64(instance);
+		if (number < i64(I32_MIN) || number > i64(I32_MAX) || instanceNumber < 0 || instanceNumber > i64(I32_MAX)) {
+			throw InvalidArgumentError("vertex or instance index overflows i32");
 		}
-		bool frontFacing = desc.frontFace == FrontFaceWinding.CounterClockwise ? (area2 < 0.0) : (area2 > 0.0);
-		if ((desc.cullMode == GpuCullMode.Front && frontFacing) || (desc.cullMode == GpuCullMode.Back && !frontFacing)) {
-			return;
+		SoftwareVertexInput input = self.vertexIn;
+		input.vertexId = i32(number);
+		input.instanceId = i32(instanceNumber);
+		self.fetch.read(input.attributes, input.attributeBits, number, i64(instance), i64(firstInstance));
+		self.vertexOut.reset();
+		Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? shader = pipe.vertexFn;
+		if (shader != null) {
+			shader(input, self.vertexOut);
 		}
-		i64 aIdx = i0;
-		i64 bIdx = i1;
-		i64 cIdx = i2;
-		if (area2 < 0.0) {
-			area2 = -area2;
-			bIdx = i2;
-			cIdx = i1;
-			f32x4 tmp = vb;
-			vb = vc;
-			vc = tmp;
-		}
-		var (clipMinX, clipMinY, clipMaxX, clipMaxY) = self.computeClipBounds();
-		if (clipMinX >= clipMaxX || clipMinY >= clipMaxY) {
-			return;
-		}
-		i32 minX = Math.max(clipMinX, clampFiniteToI32(Math.floor(f64(Math.min(va.x, Math.min(vb.x, vc.x)))), clipMinX, clipMaxX));
-		i32 minY = Math.max(clipMinY, clampFiniteToI32(Math.floor(f64(Math.min(va.y, Math.min(vb.y, vc.y)))), clipMinY, clipMaxY));
-		i32 maxX = Math.min(clipMaxX, clampFiniteToI32(Math.ceil(f64(Math.max(va.x, Math.max(vb.x, vc.x)))), clipMinX, clipMaxX));
-		i32 maxY = Math.min(clipMaxY, clampFiniteToI32(Math.ceil(f64(Math.max(va.y, Math.max(vb.y, vc.y)))), clipMinY, clipMaxY));
-		if (minX >= maxX || minY >= maxY) {
-			return;
-		}
-		bool tlAB = isTopLeftEdge(vb.x - va.x, vb.y - va.y);
-		bool tlBC = isTopLeftEdge(vc.x - vb.x, vc.y - vb.y);
-		bool tlCA = isTopLeftEdge(va.x - vc.x, va.y - vc.y);
-		f32 invArea = 1.0 / area2;
-		f32 dzDx = ((vb.y - vc.y) * va.z + (vc.y - va.y) * vb.z + (va.y - vb.y) * vc.z) * invArea;
-		f32 dzDy = ((vc.x - vb.x) * va.z + (va.x - vc.x) * vb.z + (vb.x - va.x) * vc.z) * invArea;
-		f32 depthBiasOff = self.computeDepthBiasOffset(desc, f32(Math.max(Math.absFloat(f64(dzDx)), Math.absFloat(f64(dzDy)))));
-		i64 vaBase = aIdx * SW_MAX_VARYINGS * 4;
-		i64 vbBase = bIdx * SW_MAX_VARYINGS * 4;
-		i64 vcBase = cIdx * SW_MAX_VARYINGS * 4;
-		u32 flatMask = desc.flatVaryingMask;
-
-		for (i32 py = minY; py < maxY; py += 1) {
-			f32 fy = f32(py) + 0.5;
-			for (i32 px = minX; px < maxX; px += 1) {
-				f32 fx = f32(px) + 0.5;
-				f32 eAB = (vb.x - va.x) * (fy - va.y) - (vb.y - va.y) * (fx - va.x);
-				f32 eBC = (vc.x - vb.x) * (fy - vb.y) - (vc.y - vb.y) * (fx - vb.x);
-				f32 eCA = (va.x - vc.x) * (fy - vc.y) - (va.y - vc.y) * (fx - vc.x);
-				if (!(eAB > 0.0 || (eAB == 0.0 && tlAB)) || !(eBC > 0.0 || (eBC == 0.0 && tlBC)) || !(eCA > 0.0 || (eCA == 0.0 && tlCA))) {
-					continue;
-				}
-				f32 lA = eBC * invArea;
-				f32 lB = eCA * invArea;
-				f32 lC = eAB * invArea;
-				f32 z = Math.clamp01(lA * va.z + lB * vb.z + lC * vc.z + depthBiasOff);
-				f32 interpInvW = lA * va.w + lB * vb.w + lC * vc.w;
-				if (!(interpInvW > 0.0)) {
-					continue;
-				}
-				if (pfn != null) {
-					f32 pA = (lA * va.w) / interpInvW;
-					f32 pB = (lB * vb.w) / interpInvW;
-					f32 pC = (lC * vc.w) / interpInvW;
-					MemoryRange<f32> dstVar = self.fIn.varFloats;
-					for (i64 loc = 0; loc < SW_MAX_VARYINGS; loc += 1) {
-						i64 off = loc * 4;
-						if ((flatMask & (u32(1) << u32(loc))) != 0) {
-							dstVar[off] = self.provVar[off];
-							dstVar[off + 1] = self.provVar[off + 1];
-							dstVar[off + 2] = self.provVar[off + 2];
-							dstVar[off + 3] = self.provVar[off + 3];
-						} else {
-							dstVar[off] = pA * varBuf[vaBase + off] + pB * varBuf[vbBase + off] + pC * varBuf[vcBase + off];
-							dstVar[off + 1] = pA * varBuf[vaBase + off + 1] + pB * varBuf[vbBase + off + 1] + pC * varBuf[vcBase + off + 1];
-							dstVar[off + 2] = pA * varBuf[vaBase + off + 2] + pB * varBuf[vbBase + off + 2] + pC * varBuf[vcBase + off + 2];
-							dstVar[off + 3] = pA * varBuf[vaBase + off + 3] + pB * varBuf[vbBase + off + 3] + pC * varBuf[vcBase + off + 3];
-						}
-					}
-				}
-				self.shadeAndWritePixel(pipe, px, py, z, interpInvW, frontFacing);
-			}
-		}
+		return vertices.add(number, self.vertexOut);
 	}
 
-	private void clipAndRasterizeTriangle(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v0, SoftwareVertexOutput v1, SoftwareVertexOutput v2) {
-		for (i64 k = 0; k < SW_MAX_VARYINGS * 4; k += 1) {
-			self.provVar[k] = v0.varFloats[k];
-		}
-		self.loadClipVertex(0, v0);
-		self.loadClipVertex(1, v1);
-		self.loadClipVertex(2, v2);
-		var (count, srcIsA) = clipPolygon7Planes(self.clipPosA, self.clipPosB, self.clipVarA, self.clipVarB, SW_MAX_CLIP_VERTS, SW_MAX_VARYINGS * 4);
-		if (count < 3) {
-			return;
-		}
-		MemoryRange<f32> finalPos = srcIsA ? self.clipPosA : self.clipPosB;
-		MemoryRange<f32> finalVar = srcIsA ? self.clipVarA : self.clipVarB;
-		for (i64 i = 1; i + 1 < count; i += 1) {
-			self.rasterizeClippedTri(pipe, finalPos, finalVar, 0, i, i + 1);
-		}
+	private void addPoint(SoftwareRenderPipelineData pipe, i32 instance, i32 firstInstance, i64 a) {
+		self.reserve(pipe);
+		i32 slot = self.vertexAt(pipe, a, instance, firstInstance);
+		self.draw.shapes.addPoint(self.draw.vertices.positions, slot);
 	}
 
-	private void rasterizePoint(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v) {
-		f32x4 p = v.pos;
-		if (!Math.isFinite(f64(p.x)) || !Math.isFinite(f64(p.y)) || !Math.isFinite(f64(p.z)) || !Math.isFinite(f64(p.w)) || !(p.w >= CLIP_W_EPS) || p.z < 0.0 || p.z > p.w || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w) {
-			return;
-		}
-		f32 invW = 1.0 / p.w;
-		f64 sx = Math.floor(f64(self.vpX) + (f64(p.x * invW) * 0.5 + 0.5) * f64(self.vpW));
-		f64 sy = Math.floor(f64(self.vpY) + (0.5 - f64(p.y * invW) * 0.5) * f64(self.vpH));
-		var (clipMinX, clipMinY, clipMaxX, clipMaxY) = self.computeClipBounds();
-		if (!Math.isFinite(sx) || !Math.isFinite(sy) || sx < f64(clipMinX) || sy < f64(clipMinY) || sx >= f64(clipMaxX) || sy >= f64(clipMaxY)) {
-			return;
-		}
-		for (i64 k = 0; k < SW_MAX_VARYINGS * 4; k += 1) {
-			self.fIn.varFloats[k] = v.varFloats[k];
-		}
-		self.shadeAndWritePixel(pipe, clampFiniteToI32(sx, clipMinX, clipMaxX - 1), clampFiniteToI32(sy, clipMinY, clipMaxY - 1), self.vpMinD + p.z * invW * (self.vpMaxD - self.vpMinD), invW, true);
+	private void addLine(SoftwareRenderPipelineData pipe, i32 instance, i32 firstInstance, i64 a, i64 b) {
+		self.reserve(pipe);
+		i32 first = self.vertexAt(pipe, a, instance, firstInstance);
+		i32 second = self.vertexAt(pipe, b, instance, firstInstance);
+		self.draw.shapes.addLine(self.draw.vertices.positions, first, second);
 	}
 
-	private void rasterizeLine(SoftwareRenderPipelineData pipe, SoftwareVertexOutput v0, SoftwareVertexOutput v1) {
-		var (vis, tMin, tMax) = clipLine4D(v0.pos, v1.pos);
-		if (!vis) {
-			return;
-		}
-		f32x4 cp0 = v0.pos + (v1.pos - v0.pos) * f32x4(tMin);
-		f32x4 cp1 = v0.pos + (v1.pos - v0.pos) * f32x4(tMax);
-		if (!(cp0.w >= CLIP_W_EPS) || !(cp1.w >= CLIP_W_EPS)) {
-			return;
-		}
-		f32 iw0 = 1.0 / cp0.w;
-		f32 iw1 = 1.0 / cp1.w;
-		f32 x0 = self.vpX + (cp0.x * iw0 * 0.5 + 0.5) * self.vpW;
-		f32 y0 = self.vpY + (0.5 - cp0.y * iw0 * 0.5) * self.vpH;
-		f32 z0 = self.vpMinD + cp0.z * iw0 * (self.vpMaxD - self.vpMinD);
-		f32 x1 = self.vpX + (cp1.x * iw1 * 0.5 + 0.5) * self.vpW;
-		f32 y1 = self.vpY + (0.5 - cp1.y * iw1 * 0.5) * self.vpH;
-		f32 z1 = self.vpMinD + cp1.z * iw1 * (self.vpMaxD - self.vpMinD);
-		var (clipMinX, clipMinY, clipMaxX, clipMaxY) = self.computeClipBounds();
-		if (!Math.isFinite(f64(x0)) || !Math.isFinite(f64(y0)) || !Math.isFinite(f64(x1)) || !Math.isFinite(f64(y1)) || clipMinX >= clipMaxX || clipMinY >= clipMaxY) {
-			return;
-		}
-		i32 steps = clampFiniteToI32(Math.ceil(Math.max(Math.absFloat(f64(x1) - f64(x0)), Math.absFloat(f64(y1) - f64(y0)))), 1, Math.max(1, self.passW + self.passH + 2));
-		f32 dLo = Math.min(self.vpMinD, self.vpMaxD);
-		f32 dHi = Math.max(self.vpMinD, self.vpMaxD);
-		u32 flatMask = pipe.desc.flatVaryingMask;
-
-		for (i32 s = 0; s < steps; s += 1) {
-			f32 t = steps > 1 ? (f32(s) / f32(steps)) : 0.0;
-			f64 fx = Math.floor(f64(x0) + (f64(x1) - f64(x0)) * f64(t));
-			f64 fy = Math.floor(f64(y0) + (f64(y1) - f64(y0)) * f64(t));
-			f32 pz = z0 + (z1 - z0) * t;
-			if (!Math.isFinite(fx) || !Math.isFinite(fy) || fx < f64(clipMinX) || fy < f64(clipMinY) || fx >= f64(clipMaxX) || fy >= f64(clipMaxY) || pz < dLo || pz > dHi) {
-				continue;
-			}
-			f32 iw = (1.0 - t) * iw0 + t * iw1;
-			if (!(iw > 0.0)) {
-				continue;
-			}
-			f32 origT = (((1.0 - t) * iw0) / iw) * tMin + ((t * iw1) / iw) * tMax;
-			for (i64 loc = 0; loc < SW_MAX_VARYINGS; loc += 1) {
-				i64 off = loc * 4;
-				for (i64 c = 0; c < 4; c += 1) {
-					self.fIn.varFloats[off + c] = (flatMask & (u32(1) << u32(loc))) != 0 ? v0.varFloats[off + c] : (v0.varFloats[off + c] + (v1.varFloats[off + c] - v0.varFloats[off + c]) * origT);
-				}
-			}
-			self.shadeAndWritePixel(pipe, clampFiniteToI32(fx, clipMinX, clipMaxX - 1), clampFiniteToI32(fy, clipMinY, clipMaxY - 1), pz, iw, true);
-		}
+	private void addTriangle(SoftwareRenderPipelineData pipe, i32 instance, i32 firstInstance, i64 a, i64 b, i64 c) {
+		self.reserve(pipe);
+		i32 first = self.vertexAt(pipe, a, instance, firstInstance);
+		i32 second = self.vertexAt(pipe, b, instance, firstInstance);
+		i32 third = self.vertexAt(pipe, c, instance, firstInstance);
+		self.draw.shapes.addTriangle(self.draw.vertices.positions, first, second, third);
 	}
 
 	void executeDraw(SoftwareRenderPipelineData pipe, SoftwareBufferData? idxBuf, i64 idxOffset, bool index32, i32 count, i32 instanceCount, i32 firstElem, i32 baseVertex, i32 firstInstance) {
@@ -747,83 +785,40 @@ class SoftwareRasterizer {
 		if (pipe.pixelFn == null && !(pipe.desc.isDepthOnly && pipe.desc.pixelEntry.isEmpty)) {
 			throw StateError(f"no software shader is registered as '{pipe.desc.pixelEntry}'");
 		}
-		GpuTopology topo = pipe.desc.topology;
+		self.beginDraw(pipe);
+		GpuTopology topology = pipe.desc.topology;
+		bool strip = topology == GpuTopology.LineStrip || topology == GpuTopology.TriangleStrip;
+		i32 corners = topology == GpuTopology.PointList ? 1 : (topology == GpuTopology.LineList || topology == GpuTopology.LineStrip ? 2 : 3);
 		for (i32 inst = 0; inst < instanceCount; inst += 1) {
-			switch (topo) {
-				case GpuTopology.PointList:
-					for (i32 i = 0; i < count; i += 1) {
-						var (_, vi) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, false);
-						self.fetchAndRunVertex(pipe, vi, inst, firstInstance, self.vOut0);
-						self.rasterizePoint(pipe, self.vOut0);
+			self.draw.vertices.instanceFirst = self.draw.vertices.count;
+			// The last two vertices, and how many there are since the last shape of a list, or in the strip.
+			i64 before = 0;
+			i64 last = 0;
+			i32 run = 0;
+			for (i32 i = 0; i < count; i += 1) {
+				var (restart, number) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, strip);
+				if (restart) {
+					run = 0;
+					continue;
+				}
+				run += 1;
+				if (run >= corners) {
+					if (corners == 1) {
+						self.addPoint(pipe, inst, firstInstance, number);
+					} else if (corners == 2) {
+						self.addLine(pipe, inst, firstInstance, last, number);
+					} else if (!strip || (run & 1) != 0) {
+						self.addTriangle(pipe, inst, firstInstance, before, last, number);
+					} else {
+						// Every second triangle of a strip goes the other way round, and begins with the same vertex.
+						self.addTriangle(pipe, inst, firstInstance, before, number, last);
 					}
-				case GpuTopology.LineList:
-					for (i32 i = 0; i < count - 1; i += 2) {
-						var (_, vi0) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, false);
-						var (_, vi1) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i + 1, firstElem, baseVertex, false);
-						self.fetchAndRunVertex(pipe, vi0, inst, firstInstance, self.vOut0);
-						self.fetchAndRunVertex(pipe, vi1, inst, firstInstance, self.vOut1);
-						self.rasterizeLine(pipe, self.vOut0, self.vOut1);
-					}
-				case GpuTopology.LineStrip:
-					bool hasPrev = false;
-					i64 prevIdx = 0;
-					for (i32 i = 0; i < count; i += 1) {
-						var (restart, vi) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, true);
-						if (restart) {
-							hasPrev = false;
-							continue;
-						}
-						if (hasPrev) {
-							self.fetchAndRunVertex(pipe, prevIdx, inst, firstInstance, self.vOut0);
-							self.fetchAndRunVertex(pipe, vi, inst, firstInstance, self.vOut1);
-							self.rasterizeLine(pipe, self.vOut0, self.vOut1);
-						}
-						prevIdx = vi;
-						hasPrev = true;
-					}
-				case GpuTopology.TriangleList:
-					for (i32 i = 0; i < count - 2; i += 3) {
-						var (_, vi0) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, false);
-						var (_, vi1) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i + 1, firstElem, baseVertex, false);
-						var (_, vi2) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i + 2, firstElem, baseVertex, false);
-						self.fetchAndRunVertex(pipe, vi0, inst, firstInstance, self.vOut0);
-						self.fetchAndRunVertex(pipe, vi1, inst, firstInstance, self.vOut1);
-						self.fetchAndRunVertex(pipe, vi2, inst, firstInstance, self.vOut2);
-						self.clipAndRasterizeTriangle(pipe, self.vOut0, self.vOut1, self.vOut2);
-					}
-				case GpuTopology.TriangleStrip:
-					i32 runLen = 0;
-					i64 s0 = 0;
-					i64 s1 = 0;
-					for (i32 i = 0; i < count; i += 1) {
-						var (restart, vi) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, true);
-						if (restart) {
-							runLen = 0;
-							continue;
-						}
-						if (runLen == 0) {
-							s0 = vi;
-							runLen = 1;
-						} else if (runLen == 1) {
-							s1 = vi;
-							runLen = 2;
-						} else {
-							i32 triIdx = runLen - 2;
-							self.fetchAndRunVertex(pipe, s0, inst, firstInstance, self.vOut0);
-							if ((triIdx & 1) == 0) {
-								self.fetchAndRunVertex(pipe, s1, inst, firstInstance, self.vOut1);
-								self.fetchAndRunVertex(pipe, vi, inst, firstInstance, self.vOut2);
-							} else {
-								self.fetchAndRunVertex(pipe, vi, inst, firstInstance, self.vOut1);
-								self.fetchAndRunVertex(pipe, s1, inst, firstInstance, self.vOut2);
-							}
-							self.clipAndRasterizeTriangle(pipe, self.vOut0, self.vOut1, self.vOut2);
-							s0 = s1;
-							s1 = vi;
-							runLen += 1;
-						}
-					}
+					run = strip ? run : 0;
+				}
+				before = last;
+				last = number;
 			}
 		}
+		self.drawPart(pipe);
 	}
 }
