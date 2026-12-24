@@ -1,7 +1,9 @@
 """Path-sensitive linear resource obligation checker for `@closes` methods and parameters (`E0141`)."""
 
-from . import effects, flow_analysis
-from .flow_analysis import every
+from functools import cache, partial, reduce
+
+from . import flow_analysis, releases
+from .flow_analysis import every, marked, steps
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, Word
@@ -20,128 +22,84 @@ def join_state(a: int, b: int, optional: bool) -> int:
     return MAYBE
 
 
-def join_envs(envs: list, opts: dict[Local, bool]) -> dict[Local, int] | None:
-    live = [e for e in envs if e is not None]
-    if not live:
-        return None
-    out = dict(live[0])
-    for nxt in live[1:]:
-        for loc in list(out):
-            if loc in nxt:
-                out[loc] = join_state(out[loc], nxt[loc], opts.get(loc, False))
-            else:
-                del out[loc]
-    return out
-
-
-def null_facts(cond: Core, truth: bool) -> set[Local]:
-    """Optional locals proven null (ABSENT) when `cond` evaluates to `truth`."""
-    if not isinstance(cond, Core) or cond.values is None:
-        return set()
-    feat = cond.feature
-    if feat.logic == "negation":
-        return null_facts(cond.values[0], not truth)
-    if feat.logic == "conjunction":
-        return null_facts(cond.values[0], True) | null_facts(cond.values[1], True) if truth else set()
-    if feat.logic == "disjunction":
-        return null_facts(cond.values[0], False) | null_facts(cond.values[1], False) if not truth else set()
-    if not truth and (nar := feat.annotation("narrows")) is not None:
-        idx = feat.by_name[str(nar.values[0])]
-        loc = flow_analysis.variable(cond.values[idx], True)
-        return {loc} if loc is not None else set()
-    return set()
-
-
 class ClosesFlow:
     """Path-sensitive linear resource obligation analyzer for `@closes` types (`E0141`)."""
 
     def __init__(self, checker, closes_params: list[Local], info_fn, tag: str):
-        self.checker = checker
-        self.closes_params = closes_params
-        self.info_fn = info_fn
-        self.tag = tag
-        self.opts: dict[Local, bool] = {}
-        self.cache: dict[str, tuple[bool, bool]] = {}
+        self.checker, self.closes_params, self.info_fn, self.tag = checker, closes_params, info_fn, tag
+        self.info = cache(lambda name: info_fn(checker, name) if name else (False, False))
         self.handlers: list[dict] = []
         self.loops: list[dict] = []
-        self.own_closes = bool(checker.table.own.get("closes"))
-        self.self_local = checker.object
-        self.err_eff = checker.language.error_effect
 
-    def info(self, type_name: str | None) -> tuple[bool, bool]:
-        if not type_name:
-            return False, False
-        if type_name not in self.cache:
-            self.cache[type_name] = self.info_fn(self.checker, type_name)
-        return self.cache[type_name]
+    def join(self, envs: list[dict | None]) -> dict[Local, int] | None:
+        live = [each for each in envs if each is not None]
+        return {loc: reduce(partial(join_state, optional=self.info(loc.type)[1]), (each[loc] for each in live))
+                for loc in live[0] if all(loc in each for each in live)} if live else None
 
     def root_local(self, core) -> Local | None:
-        while isinstance(core, Core) and core.values and (
-                core.feature.cast or core.feature in self.checker.language.narrowed
-                or core.feature in self.checker.language.implicit):
+        while isinstance(core, Core) and core.values and self.checker.language.converts(core.feature):
             core = core.values[0]
         return flow_analysis.variable(core, True)
+
+    def refuse(self, word: Word, text: str) -> None:
+        raise CheckError(word, "E0141", text)
+
+    def closes(self, function: dict, receiver) -> bool:
+        """Whether a method closes the object that it is called on."""
+        return bool(function.get("closes"))
 
     def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
         for loc in locs:
             if (st := env.get(loc)) in UNCLOSED:
                 verb = "may not be" if st == MAYBE or tail.startswith(" if") else "must be"
-                raise CheckError(word, "E0141", f"'{loc.text}' {verb} closed{tail}")
+                self.refuse(word, f"'{loc.text}' {verb} closed{tail}")
 
     def check_alive(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
-            raise CheckError(word, "E0141", f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
+            self.refuse(word, f"'{loc.text}' {'may already be' if st == MAYBE else 'was already'} closed")
+
+    def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
+        """A lambda and a @weak variable take no obligation, and could close the object a second time."""
+        self.check_alive(env, loc, word)
+        if env.get(loc) in UNCLOSED:
+            self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
 
     def run(self, declaration: Core) -> None:
         body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
-                          and any(p.has("body") and p.takes == "code" for p in n.feature.parameters)), None)
+                          and marked(n, "body", "code") is not None), None)
         if body_node is None:
             return
-        env: dict[Local, int] = {}
-        for loc in self.closes_params:
-            self.opts[loc] = self.info(loc.type)[1]
-            env[loc] = OPEN
-        body = next(v for p, v in zip(body_node.feature.parameters, body_node.values) if p.has("body"))
-        if (after := self.stmts(body, env, body_node.word)) is not None:
+        after = self.stmts(marked(body_node, "body"), dict.fromkeys(self.closes_params, OPEN), body_node.word)
+        if after is not None:
             self.ensure_closed(after, list(after), body_node.word, " before leaving this function")
 
     def may_throw(self, node: Core) -> bool:
-        return self.checker.language.handler is not None and effects.throws(self.checker.types, node)
+        return self.checker.language.handler is not None and releases.throws(self.checker.types, node)
 
     def emit_exit(self, kind: str, env: dict[Local, int], word: Word) -> None:
-        if kind == "err":
-            if self.handlers:
-                self.handlers[-1]["err"].append((dict(env), word))
-            else:
-                self.ensure_closed(env, list(env), word, " if an error occurs")
-        elif kind == "ret":
-            if fin := next((h for h in reversed(self.handlers) if h["fin"]), None):
-                fin["ret"].append((dict(env), word))
-            else:
-                self.ensure_closed(env, list(env), word, " before exiting")
+        loop = None if kind in ("err", "ret") else self.loops[-1] if kind == "brk" else next(
+            each for each in reversed(self.loops) if each["loop"])
+        outer = next((each for each in reversed(self.handlers) if kind == "err" or each["fin"] and (
+            loop is None or each["loops"] > loop["depth"])), None)
+        if outer is not None:
+            outer[kind].append((dict(env), word))
+        elif loop is not None:
+            self.ensure_closed(env, [each for each in env if each not in loop["outer"]], word, " before leaving")
+            loop[kind].append({each: state for each, state in env.items() if each in loop["outer"]})
         else:
-            tgt = next(f for f in reversed(self.loops) if f["loop"]) if kind == "cont" else self.loops[-1]
-            if fin := next((h for h in reversed(self.handlers) if h["fin"] and h["loops"] > tgt["depth"]), None):
-                fin[kind].append((dict(env), word))
-            else:
-                self.ensure_closed(env, [k for k in env if k not in tgt["outer"]], word, " before leaving")
-                tgt[kind].append({k: v for k, v in env.items() if k in tgt["outer"]})
+            self.ensure_closed(env, [*env], word, " if an error occurs" if kind == "err" else " before exiting")
 
     def apply_truth(self, env: dict[Local, int], cond: Core, truth: bool) -> dict[Local, int]:
-        out = dict(env)
-        for loc in null_facts(cond, truth):
-            if loc in out and self.opts.get(loc):
-                out[loc] = ABSENT
-        return out
+        null = self.checker.facts(cond, truth, True)
+        return {loc: ABSENT if loc in null and self.info(loc.type)[1] else state for loc, state in env.items()}
 
-    def stmts(self, items: list, env: dict[Local, int] | None, word: Word, owned: list[Local] | None = None):
-        scoped = owned is None
-        owned = [] if scoped else owned
+    def stmts(self, items: list, env: dict[Local, int] | None, word: Word) -> dict[Local, int] | None:
+        owned = []
         for item in items:
             if env is None:
                 break
             env = self.stmt(item, env, owned)
-        if env is not None and scoped and owned:
+        if env is not None:
             self.ensure_closed(env, owned, word, " before leaving this scope")
             for loc in owned:
                 env.pop(loc, None)
@@ -151,25 +109,23 @@ class ClosesFlow:
         feat = node.feature
         if feat.handles is not None:
             return self.handles(node, env)
-        if any(p.has("scope") for p in feat.parameters):
-            return self.stmts(next(v for p, v in zip(feat.parameters, node.values) if p.has("scope")), env, node.word)
+        if (scope := marked(node, "scope")) is not None:
+            return self.stmts(scope, env, node.word)
         if len(node.values) == 1 and feat.parameters[0].takes == "code" and isinstance(node.values[0], Core):
             return self.stmt(node.values[0], env, owned)
         if (lv := feat.annotation("exits")) is not None:
             self.emit_exit("cont" if "loop" in lv.words() else "brk", env, node.word)
             return None
         if (end := feat.annotation("terminates")) is not None and not end.values and not end.named:
-            is_err = bool(self.err_eff and self.err_eff in feat.effects)
+            is_err = self.checker.language.error_effect in feat.effects
             self.operands(node, env, False if is_err else "store")
             self.emit_exit("err" if is_err else "ret", env, node.word)
             return None
         if "Variable" in feat.declares and not feat.weak:
-            loc = next(v for p, v in zip(feat.parameters, node.values) if p.has("declares") and isinstance(v, Local))
-            init = next((v for p, v in zip(feat.parameters, node.values)
-                         if p.takes == "value" and isinstance(v, Core)), None)
+            loc = marked(node, "declares")
+            init = next((v for p, v in flow_analysis.operands(node) if p.takes == "value"), None)
             st = self.eval_init(init, env) if init is not None else ABSENT
-            if (ci := self.info(loc.type))[0]:
-                self.opts[loc] = ci[1]
+            if self.info(loc.type)[0]:
                 env[loc] = st
                 owned.append(loc)
             return env
@@ -178,15 +134,17 @@ class ClosesFlow:
         if any(p.has("loop") for p in feat.parameters):
             return self.loop_stmt(node, env)
         if feat.condition is not None:
-            return join_envs([self.stmt(arm, each, []) if isinstance(arm, Core) else each
-                              for arm, each in self.guarded(node, env)], self.opts)
+            return self.join([self.stmt(arm, each, []) if isinstance(arm, Core) else each
+                              for arm, each in self.guarded(node, env)])
         self.operands(node, env)
+        if feat.weak and "Variable" in feat.declares:
+            self.check_kept(env, self.root_local(next(v for p, v in zip(feat.parameters, node.values)
+                                                      if p.takes == "value")), node.word)
         return env
 
     def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
-        for parameter, value in zip(node.feature.parameters, node.values):
-            if parameter.takes == "value" and isinstance(value, Core):
-                self.expr(value, env, consume)
+        for _, value in flow_analysis.in_order(node):
+            self.expr(value, env, consume)
 
     def guarded(self, node: Core, env: dict[Local, int]) -> list[tuple]:
         """The two arms of a condition, each with what is known where it runs."""
@@ -201,59 +159,45 @@ class ClosesFlow:
 
     def switch_stmt(self, node: Core, env: dict[Local, int]) -> dict[Local, int] | None:
         self.expr(node.values[node.feature.scrutinee], env, False)
-        arms = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "code")
         frame = {"loop": False, "depth": len(self.loops), "outer": set(env), "brk": [], "cont": []}
         self.loops.append(frame)
-        try:
-            outs = [self.stmts(next((v for p, v in zip(a.feature.parameters, a.values)
-                                     if p.takes == "code" and not p.has("binds")), []), dict(env), a.word)
-                    for a in arms if a.feature.generated != "unreachable"]
-        finally:
-            self.loops.pop()
-        return join_envs(outs + frame["brk"], self.opts)
+        outs = [self.stmts(steps(a), dict(env), a.word)
+                for a in marked(node, "matches", "code") if a.feature.generated != "unreachable"]
+        self.loops.pop()
+        return self.join(outs + frame["brk"])
 
     def loop_stmt(self, node: Core, env: dict[Local, int]) -> dict[Local, int] | None:
         feat = node.feature
-        body = next(v for p, v in zip(feat.parameters, node.values) if p.has("loop"))
-        cond = next((v for p, v in zip(feat.parameters, node.values)
-                     if p.takes == "value" and p.guard is None and isinstance(v, Core)), None)
-        step = next((v for p, v in zip(feat.parameters, node.values)
-                     if p.takes == "value" and p.guard is True and isinstance(v, Core)), None)
-        cur, exits = dict(env), []
+        body = marked(node, "loop")
+        cond, step = (next((v for p, v in flow_analysis.operands(node) if p.takes == "value" and p.guard is each), None)
+                      for each in (None, True))
+        cur, before, exits = None, dict(env), []
         frame = {"loop": True, "depth": len(self.loops), "outer": set(env), "brk": [], "cont": []}
+
+        def test(state: dict[Local, int]) -> dict[Local, int]:
+            if cond is None:
+                return dict(state)
+            self.expr(cond, state, False)
+            exits.append(self.apply_truth(state, cond, False))
+            return self.apply_truth(state, cond, True)
+
         self.loops.append(frame)
-        try:
-            while True:
-                frame["cont"].clear()
-                if feat.condition is None:
-                    back = join_envs([self.stmt(body, dict(cur), []), *frame["cont"]], self.opts)
-                    if back is not None and cond is not None:
-                        self.expr(cond, back, False)
-                        exits.append(self.apply_truth(back, cond, False))
-                        nxt = join_envs([cur, self.apply_truth(back, cond, True)], self.opts)
-                    else:
-                        nxt = cur
-                else:
-                    if cond is not None:
-                        self.expr(cond, cur, False)
-                        exits.append(self.apply_truth(cur, cond, False))
-                    b_in = self.apply_truth(cur, cond, True) if cond is not None else dict(cur)
-                    back = join_envs([self.stmt(body, b_in, []), *frame["cont"]], self.opts)
-                    if back is not None and step is not None:
-                        self.expr(step, back, False)
-                    nxt = join_envs([cur, back], self.opts) if back is not None else cur
-                if nxt == cur:
-                    break
-                cur = nxt
-        finally:
-            self.loops.pop()
-        return join_envs(exits + frame["brk"], self.opts)
+        while before != cur:
+            cur = before
+            frame["cont"].clear()
+            back = self.stmt(body, dict(cur) if feat.condition is None else test(cur), [])
+            back = self.join([back, *frame["cont"]])
+            if back is not None and feat.condition is None:
+                back = test(back)
+            elif back is not None and step is not None:
+                self.expr(step, back, False)
+            before = self.join([cur, back])
+        self.loops.pop()
+        return self.join(exits + frame["brk"])
 
     def handles(self, node: Core, env: dict[Local, int]) -> dict[Local, int] | None:
-        eff_name, g_idx, h_idx, c_idx = node.feature.handles
-        handlers, cleanup = node.values[h_idx], node.values[c_idx]
-        all_err = any(isinstance(h, Core) and h.resolve(p.of)[1] == p.subtype
-                      for h in handlers for p in h.feature.parameters if p.subtype is not None)
+        _, g_idx, h_idx, c_idx = node.feature.handles
+        handlers, cleanup = node.values[h_idx], node.values[c_idx] or []
         outer = set(env)
         frame = {"err": [], "ret": [], "brk": [], "cont": [], "fin": bool(cleanup), "loops": len(self.loops)}
         self.handlers.append(frame)
@@ -263,19 +207,13 @@ class ClosesFlow:
             self.ensure_closed(e, [k for k in e if k not in outer], w, " if an error occurs")
             caught.append(({k: v for k, v in e.items() if k in outer}, w))
         frame["err"].clear()
-        outs = [norm] if norm is not None else []
+        outs = [norm]
         if handlers:
-            c_in = join_envs([e for e, _ in caught], self.opts) if caught else dict(env)
-            outs += [self.stmt(next(v for p, v in zip(h.feature.parameters, h.values) if p.takes == "code"),
-                               dict(c_in), []) for h in handlers]
-        uncaught = list(frame["err"]) if (eff_name == self.err_eff and all_err) else caught + list(frame["err"])
+            c_in = self.join([e for e, _ in caught]) if caught else dict(env)
+            outs += [self.stmt(steps(h), dict(c_in), []) for h in handlers]
+        uncaught = caught * (not flow_analysis.catches_all(node)) + frame["err"]
         self.handlers.pop()
-        if not cleanup:
-            for e, w in uncaught:
-                self.emit_exit("err", e, w)
-            return join_envs(outs, self.opts)
-        norm_in = join_envs(outs, self.opts)
-        norm_after = self.stmts(cleanup, norm_in, node.word) if norm_in is not None else None
+        norm_after = self.stmts(cleanup, self.join(outs), node.word)
         for kind, items in (("err", uncaught), ("ret", frame["ret"]), ("brk", frame["brk"]), ("cont", frame["cont"])):
             for e, w in items:
                 if (fin_e := self.stmts(cleanup, dict(e), node.word)) is not None:
@@ -286,22 +224,18 @@ class ClosesFlow:
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
             for cap in node.closure["captures"]:
-                self.check_alive(env, cap, node.word)
-                if env.get(cap) in UNCLOSED:
-                    raise CheckError(node.word, "E0141", f"'{cap.text}' must be closed here, not captured while open")
+                self.check_kept(env, cap.source or cap, node.word)
             inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
-            body = next(v for p, v in zip(feat.parameters, node.values) if p.has("body"))
-            if (after := inner.stmt(body, {}, node.word)) is not None:
+            if (after := inner.stmt(marked(node, "body"), {}, [])) is not None:
                 inner.ensure_closed(after, list(after), node.word, " before leaving this closure")
             return STORED
         if feat.generated == "temporary":
             loc, init, res = node.values[0], node.values[1], node.values[2]
-            st, ci = self.eval_init(init, env), self.info(loc.type)
-            if ci[0]:
-                self.opts[loc] = ci[1]
+            st, tracked = self.eval_init(init, env), self.info(loc.type)[0]
+            if tracked:
                 env[loc] = st
             out = self.expr(res, env, consume)
-            if ci[0]:
+            if tracked:
                 self.ensure_closed(env, [loc], node.word, " before leaving this expression")
                 env.pop(loc, None)
             return out
@@ -311,22 +245,20 @@ class ClosesFlow:
         if feat.assigns:
             return self.assign_expr(node, env)
         if feat.setter_for is not None:
-            vals = [v for p, v in zip(feat.parameters, node.values) if p.takes == "value" and isinstance(v, Core)]
-            for v in vals[:-1]:
-                self.expr(v, env, False)
-            if vals:
-                self.expr(vals[-1], env, "store")
+            vals = [v for p, v in flow_analysis.operands(node) if p.takes == "value"]
+            for v in vals:
+                self.expr(v, env, "store" if v is vals[-1] else False)
             if self.may_throw(node):
                 self.emit_exit("err", env, node.word)
             return STORED
         if feat.condition is not None and feat.kind == VALUE:
             arms = self.guarded(node, env)
             t_r, e_r = (self.expr(arm, each, consume) if isinstance(arm, Core) else ABSENT for arm, each in arms)
-            if (merged := join_envs([each for _, each in arms], self.opts)) is not None:
-                env.clear()
-                env.update(merged)
+            merged = self.join([each for _, each in arms])
+            env.clear()
+            env.update(merged)
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
-        if feat.cast or feat in self.checker.language.implicit or feat in self.checker.language.narrowed:
+        if self.checker.language.converts(feat):
             return self.expr(node.values[0], env, consume)
         if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
             loc = node.values[0]
@@ -341,41 +273,37 @@ class ClosesFlow:
         if any(p.takes == "Field" and p.has("memberOf") for p in feat.parameters):
             self.operands(node, env)
             return STORED
-        fn = next((v for p, v in zip(feat.parameters, node.values)
-                   if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
+        fn = releases.called(node)
         if feat.callable in ("reference", "bound"):
             self.operands(node, env)
-            if fn is not None and (fn.get("closes") or fn.get("closes_params")):
-                raise CheckError(node.word, "E0141", f"'{fn['name']}' uses '{self.tag}' and can't be a function value")
+            if fn.get("closes") or fn.get("closes_params"):
+                self.refuse(node.word, f"'{fn['name']}' uses '{self.tag}' and can't be a function value")
             return STORED
-        c_params = set(fn.get("closes_params", ())) if fn is not None else set()
+        closed = []
         for p, v in zip(feat.parameters, node.values):
-            if p.takes == "Arguments" and isinstance(v, list):
-                for idx, arg in enumerate(v):
-                    if isinstance(arg, Core):
-                        self.expr(arg, env, "close" if idx in c_params else False)
+            if p.takes == "Arguments":
+                closed = [v[idx] for idx in fn.get("closes_params", ()) if idx < len(v)]
             elif p.takes == "Variable" and not p.has("declares") and isinstance(v, Local):
                 self.check_alive(env, v, node.word)
-            elif p.takes == "value" and isinstance(v, Core):
-                self.expr(v, env, "recv_close" if (fn and fn.get("closes") and p is feat.parameters[0]) else False)
-        if fn is not None and fn.get("closes"):
-            recv = next((v for p, v in zip(feat.parameters, node.values)
-                         if p.takes in ("value", "Variable") and not p.has("declares")), None)
+        recv = next((v for p, v in zip(feat.parameters, node.values)
+                     if p.takes in ("value", "Variable") and not p.has("declares")), None)
+        ends = self.closes(fn, recv)
+        for p, v in flow_analysis.in_order(node):
+            self.expr(v, env, "close" if v in closed else "recv_close" if ends and p is feat.parameters[0] else False)
+        if ends:
             loc = recv if isinstance(recv, Local) else self.root_local(recv)
-            if loc is not None:
-                if loc.borrowed and loc not in self.closes_params:
-                    if not (loc is self.self_local and self.own_closes):
-                        raise CheckError(node.word, "E0141",
-                                         f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
-                elif loc in env:
-                    self.check_alive(env, loc, node.word)
-                    env[loc] = CLOSED
+            if loc is not None and loc.borrowed and loc not in self.closes_params:
+                if loc is not self.checker.object or not self.checker.table.own.get("closes"):
+                    self.refuse(node.word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
+            elif loc in env:
+                self.check_alive(env, loc, node.word)
+                env[loc] = CLOSED
         if self.may_throw(node):
             self.emit_exit("err", env, node.word)
-        if self.info(node.type)[0] and (fn is not None or feat.callable == "apply") and not feat.accessor:
+        if self.info(node.type)[0] and (fn or feat.callable == "apply") and not feat.accessor:
             if not consume:
-                raise CheckError(node.word, "E0141", f"resource of type '{self.checker.language.spell(node.type)}' "
-                                                     f"must be closed, stored, or returned")
+                self.refuse(node.word, f"resource of type '{self.checker.language.spell(node.type)}' "
+                            f"must be closed, stored, or returned")
             return OPEN
         return STORED
 
@@ -388,11 +316,10 @@ class ClosesFlow:
         if (loc := flow_analysis.variable(left, True)) is not None:
             st = self.eval_init(rhs, env)
             if env.get(loc) in UNCLOSED:
-                raise CheckError(node.word, "E0141", f"'{loc.text}' must be closed before being overwritten")
-            if (ci := self.info(loc.type))[0]:
-                self.opts[loc] = ci[1]
+                self.refuse(node.word, f"'{loc.text}' must be closed before being overwritten")
+            if self.info(loc.type)[0]:
                 env[loc] = st
             return STORED
         self.operands(left, env)
-        self.expr(rhs, env, "store")
+        self.expr(rhs, env, not releases.is_weak_expr(self.checker.types, left) and "store")
         return STORED

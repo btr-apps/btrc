@@ -1,0 +1,66 @@
+//! POSIX terminal TTY and raw stdio provider backing `Library.System.Terminal`.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.System.RawStdio;
+
+const i32 POSIX_STDIN_FD = 0;
+const i32 POSIX_STDOUT_FD = 1;
+const i32 POSIX_STDERR_FD = 2;
+
+bool platformTerminalIsTty(i32 fd) {
+	return isatty(fd) != 0;
+}
+
+/// Lets out what `Console` has printed, so that it comes before whatever happens next.
+void flushConsole() {
+	try {
+		fflush(null);
+	} catch (PlatformError ignored) {
+		// The streams that failed say so themselves when they are written to.
+	}
+}
+
+void writeAllPosixFd(i32 fd, string text) {
+	flushConsole();
+	MemoryRange<u8> bytes = text.toBytes();
+	i64 offset = 0;
+	while (offset < bytes.length) {
+		try {
+			i64 wrote = write(fd, oneTransfer(bytes.sliceFrom(offset)));
+			if (wrote <= 0) {
+				throw PlatformError("write", kind = ErrorKind.Other, detail = "short write to stdio");
+			}
+			offset += wrote;
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR())) {
+				continue;
+			}
+			throw e;
+		}
+	}
+}
+
+void platformStdioWriteStdout(string text) {
+	writeAllPosixFd(POSIX_STDOUT_FD, text);
+}
+
+void platformStdioWriteStderr(string text) {
+	writeAllPosixFd(POSIX_STDERR_FD, text);
+}
+
+/// What is there to read, up to `maxBytes`. Empty at the end.
+MemoryRange<u8> platformStdioRead(i64 maxBytes) {
+	flushConsole();
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(maxBytes);
+	while (true) {
+		try {
+			return buffer.slice(0, read(POSIX_STDIN_FD, oneTransfer(buffer)));
+		} catch (PlatformError e) {
+			if (e.code != i32(EINTR())) {
+				throw e;
+			}
+		}
+	}
+	return buffer;
+}

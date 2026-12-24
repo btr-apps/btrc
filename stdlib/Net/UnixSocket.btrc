@@ -1,6 +1,11 @@
 //! UnixSocket: cross-platform `@closes` `UnixListener` and `UnixStream` facade with `@send`-safe line and length-prefixed framing.
+//!
+//! Only POSIX systems have it: elsewhere connecting and binding throw a `PlatformError` of kind `Unsupported`. Windows has `AF_UNIX` stream
+//! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
+//! loopback interface instead.
 
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Text.UTF8;
 import Library.Core.Time.Duration;
 import Library.Net.UnixSocketBackend;
 
@@ -79,7 +84,7 @@ public class UnixStream {
 		return self.backend.write(data);
 	}
 
-	/// Writes every byte in `data` to the peer (`@send`).
+	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
 	@send public void writeAll(MemoryRange<u8> data) {
 		self.backend.writeAll(data);
 	}
@@ -189,7 +194,11 @@ public class UnixStream {
 					throw FormatError("UnixStream line exceeds maxBytes");
 				}
 				i64 trimLen = (lineLen > 0 && self.rxData[i - 1] == '\r') ? lineLen - 1 : lineLen;
-				string result = string.fromBytes(self.rxData.slice(self.rxPos, trimLen));
+				MemoryRange<u8> line = self.rxData.slice(self.rxPos, trimLen);
+				if (!UTF8.isValid(line)) {
+					throw FormatError("UnixStream line isn't UTF-8");
+				}
+				string result = string.fromBytes(line);
 				self.rxPos = i + 1;
 				self.compactRx();
 				return result;
@@ -236,7 +245,6 @@ public class UnixStream {
 		}
 		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
-		bool triedZeroTimeout = false;
 		while (true) {
 			string? found = self.scanBufferedLine(maxBytes);
 			if (found != null) {
@@ -247,11 +255,8 @@ public class UnixStream {
 				throw FormatError(f"UnixStream line exceeds maxBytes {maxBytes}");
 			}
 			i32 waitMs = unixSocketRemainingMs(deadlineNs);
-			if (waitMs == 0) {
-				if (triedZeroTimeout) {
-					throwUnixSocketTimeout("UnixStream.recvLine", timeoutMs);
-				}
-				triedZeroTimeout = true;
+			if (waitMs == 0 && !self.backend.pollReadable(0)) {
+				throwUnixSocketTimeout("UnixStream.recvLine", timeoutMs);
 			}
 			i64 got = self.backend.read(tmp, waitMs);
 			if (got == 0) {
@@ -292,14 +297,10 @@ public class UnixStream {
 
 	private bool fillBufferedTimed(i64 targetBytes, i64 deadlineNs, i32 timeoutMs) {
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
-		bool triedZeroTimeout = false;
 		while (self.rxLen - self.rxPos < targetBytes) {
 			i32 waitMs = unixSocketRemainingMs(deadlineNs);
-			if (waitMs == 0) {
-				if (triedZeroTimeout) {
-					throwUnixSocketTimeout("UnixStream.recvFrame", timeoutMs);
-				}
-				triedZeroTimeout = true;
+			if (waitMs == 0 && !self.backend.pollReadable(0)) {
+				throwUnixSocketTimeout("UnixStream.recvFrame", timeoutMs);
 			}
 			i64 got = self.backend.read(tmp, waitMs);
 			if (got == 0) {

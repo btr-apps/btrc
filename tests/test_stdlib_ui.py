@@ -1,6 +1,6 @@
 """End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
-Verifies zero `Library.Media` dependency, 9-backend declarative `complete` (`E0146`) catalogs,
+Verifies zero `Library.Image` dependency, catalogs that miss nothing,
 hardware-rate agnosticism, `ElementPool` recycling & focus/pointer/IME pinning, unified Z-layered
 `Grid`, `Viewport(Camera2D)` at 1,000,000 rows + physical-pixel `LodRefinery`, `@realtime`
 `Animator`, nanosecond `GestureRecognizer` + `Keymap` + `CommandDispatcher`, reactive `StateCell`/
@@ -12,7 +12,7 @@ distinct `tagPrefix`es, doc samples, and cross-target ISO C11 `-pedantic-errors`
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,12 +25,15 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import docs  # noqa: E402
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 
 
-class TestStdlibUi(unittest.TestCase):
+class UiProgram(unittest.TestCase):
+    """Builds and runs a program with Library.UI."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls._shared_td = tempfile.TemporaryDirectory(prefix="btrc-ui-store-")
@@ -45,8 +48,7 @@ class TestStdlibUi(unittest.TestCase):
         root = Path(td.name)
         pkg = root / "UiTestApp"
         pkg.mkdir()
-        dep_lines = "\n".join(f"dependency {d};" for d in UI_DEPS)
-        (pkg / "package.btrd").write_text(f"package UiTestApp;\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest("UiTestApp", *UI_DEPS))
         (pkg / "Main.btrc").write_text(code)
         kw = {"jobs": 4, "check_only": check_only}
         if target:
@@ -66,62 +68,47 @@ class TestStdlibUi(unittest.TestCase):
         finally:
             td.cleanup()
 
-    def test_e0146_completeness_matrices(self):
-        """Dropping any joined row or required field from controls, services, materials, theme, or icons fails E0146."""
-        cases = (
-            ("BadControls", "ControlCatalog", "tables/controls.btrd", "tables/controls_emit.btrd",
-             '@row("qt6_control"', "row WebView;", "E0146", "qt6_control", None),
-            ("BadServices", "ServiceCatalog", "tables/services.btrd", "tables/services_emit.btrd",
-             '@row("winui3_service"', "row Clipboard;", "E0146", "winui3_service", None),
-            ("BadMaterialsBackend", "MaterialCatalog", "tables/materials.btrd", "tables/materials_emit.btrd",
-             '@row("android_material"', "row Hud;", "E0146", "android_material", None),
-            ("BadMaterialsTheme", "MaterialCatalog", "tables/materials.btrd", "tables/materials_emit.btrd",
-             '@row("light_material"', "row Popover;", "E0146", "light_material", None),
-            ("BadTheme", "ThemeCatalog", "tables/theme.btrd", "tables/theme_emit.btrd",
-             '@row("high_contrast_color"', "row Accent;", "E0146", "high_contrast_color", None),
-            ("BadIcons", "IconCatalog", "tables/icons.btrd", "tables/icons_emit.btrd",
-             None, None, "E0144", "fluent_glyph", ('fluent_glyph = "E721", ', "")),
-        )
-        with tempfile.TemporaryDirectory(prefix="btrc-ui-e0146-") as raw:
-            td = Path(raw)
-            for name, mod, sch, tpl, pat1, pat2, err_code, exp, replace_pair in cases:
-                with self.subTest(table=name):
-                    pkg = td / name
-                    pkg.mkdir()
-                    shutil.copytree(UI_STDLIB / "tables", pkg / "tables")
-                    (pkg / "package.btrd").write_text(f"package {name};\ndependency Library.Core;\n")
-                    (pkg / "btrc.toml").write_text(
-                        f'[[generate]]\nmodule = "{name}.{mod}"\nschema = ["{sch}"]\ntemplate = "{tpl}"\n'
-                    )
-                    txt = (pkg / sch).read_text()
-                    if replace_pair is not None:
-                        (pkg / sch).write_text(txt.replace(replace_pair[0], replace_pair[1], 1))
-                    else:
-                        (pkg / sch).write_text("\n".join(
-                            ln for ln in txt.splitlines() if not (pat1 in ln and pat2 in ln)
-                        ) + "\n")
-                    (pkg / "Main.btrc").write_text(f"import {name}.{mod};\nvoid main() {{}}\n")
-                    res = build(pkg, self._store, jobs=2, check_only=True)
-                    joined = "\n".join(res.diagnostics)
-                    self.assertIn(err_code, joined, joined)
-                    self.assertIn(exp, joined, joined)
+
+class TestStdlibUi(UiProgram):
+    def test_a_catalog_misses_nothing(self):
+        """A `switch` that forgets a control, material, color or icon is refused, and so is an icon without a glyph."""
+        for module, enum in (("ControlCatalog", "ControlKind"), ("MaterialCatalog", "MaterialKind"),
+                             ("ThemeCatalog", "Ink"), ("IconCatalog", "IconKind")):
+            with self.subTest(enum=enum):
+                source = (UI_STDLIB / f"{module}.btrc").read_text()
+                values = re.findall(r"(\w+) = \d+", re.search(rf"enum {enum} : u8 \{{(.*?)\}}", source, re.S)[1])
+                cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values[:-1])
+                td, res = self._build_ui_prog(f"import Library.UI.{module};\n\n"
+                                              f"i64 one({enum} kind) {{\n\tswitch (kind) {{\n{cases}\t}}\n}}\n\n"
+                                              f"void main() {{ Console.print(one({enum}.{values[0]})); }}\n")
+                td.cleanup()
+                joined = "\n".join(res.diagnostics)
+                self.assertIn(f"E0135: missing: '{enum}.{values[-1]}'", joined)
+        with tempfile.TemporaryDirectory(prefix="btrc-ui-icons-") as raw:
+            pkg = Path(raw) / "BadIcons"
+            pkg.mkdir()
+            (pkg / "btrc.toml").write_text(manifest("BadIcons", "Library.Core"))
+            icons = (UI_STDLIB / "IconCatalog.btrc").read_text()
+            self.assertEqual(icons.count('"E721", '), 1)
+            (pkg / "IconCatalog.btrc").write_text(icons.replace('"E721", ', ""))
+            (pkg / "Main.btrc").write_text("import BadIcons.IconCatalog;\nvoid main() {}\n")
+            joined = "\n".join(build(pkg, self._store, jobs=2, check_only=True).diagnostics)
+            self.assertIn("E0103: 'IconNames.IconNames' takes 5 arguments, not 4", joined)
 
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, RadiusToken, and refresh rate errors."""
+        """Verifies 20x9 controls, 4x9 services, 7x9 materials + Light/Dark tints, WCAG contrast, Corner, and refresh rate errors."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
-import Library.UI.ServiceCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && UI_SERVICE_COUNT == 4 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
+	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool peersOk = backendPeerName(ControlKind.Switch, UiBackendKind.AppKit) == "NSSwitch" && backendPeerName(ControlKind.Viewport, UiBackendKind.AppKit) == "NSScrollView" && serviceNativeApi(UiServiceKind.FilePicker, UiBackendKind.Gtk4Adw).length > 0;
 	bool matOk = materialTintRgba(ThemeMode.Light, MaterialKind.Hud) != materialTintRgba(ThemeMode.Dark, MaterialKind.Hud) && rgbaR(materialTintRgba(ThemeMode.Light, MaterialKind.Popover)) > 200 && rgbaR(materialTintRgba(ThemeMode.Dark, MaterialKind.Popover)) < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(RadiusToken.Sm) == 4 && radiusPx(RadiusToken.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary), themeColorRgba(ThemeMode.Dark, ColorToken.Canvas)) >= 4.5;
+	bool tokensOk = spacingPx(SpacingToken.Md) == 12 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && contrastRatioRgba(themeColorRgba(ThemeMode.Dark, Ink.TextPrimary), themeColorRgba(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -129,10 +116,10 @@ void main() {
 	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
 	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
 	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{countsOk}:{rolesOk}:{peersOk}:{matOk}:{wcagOk}:{tokensOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{countsOk}:{rolesOk}:{matOk}:{wcagOk}:{tokensOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true:true"])
 
     def test_e0141_closes_obligations(self):
         """Enforces E0141 linear resource leak and double-close checks on UiSession and LodRefinery."""
@@ -151,11 +138,9 @@ void main() {
 	ses.close();
 }
 """),
-            ("LodRefineryLeak", """import Library.System.WorkScheduler;
-import Library.UI.Virtual.LodRefinery;
+            ("LodRefineryLeak", """import Library.UI.Virtual.LodRefinery;
 void main() {
-	WorkScheduler ws = WorkScheduler(1, 1);
-	try { LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, ws, 0); } finally { ws.close(); }
+	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
 """),
         )
@@ -181,17 +166,9 @@ void main() {
 	u64 root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
 	i64 resetCalls = 0;
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 slotIdx) => {
-		u64 row = h.createNode(ControlKind.Grid, f"tpl_{slotIdx}");
-		u64 lbl = h.createNode(ControlKind.Label, f"tpl_{slotIdx}_lbl");
-		u64 btn = h.createNode(ControlKind.Button, f"tpl_{slotIdx}_btn");
-		h.appendChild(row, lbl);
-		h.appendChild(row, btn);
-		h.appendChild(parent, row);
-		Vector<u64> parts = Vector<u64>(2);
-		parts.push(lbl);
-		parts.push(btn);
-		return PoolSlot(1, slotIdx, row, parts);
+	pool.registerTemplate(1, ControlKind.Grid, "tpl", (ControlHost h, PoolSlot slot) => {
+		slot.addPart(h, ControlKind.Label, "lbl");
+		slot.addPart(h, ControlKind.Button, "btn");
 	}, (ControlHost h, PoolSlot slot) => {
 		resetCalls += 1;
 		h.tree.setText(slot.partHandle(0), "");
@@ -228,11 +205,7 @@ void main() {
 	pool.pinFocus(2, false);
 	bool releasedPin = pool.release(host, 2) && pool.slotForItem(2) == null;
 	// Acquiring an active pinned item with a DIFFERENT templateId throws StateError.
-	pool.registerTemplate(2, (ControlHost h, u64 parent, i64 idx) => {
-		u64 x = h.createNode(ControlKind.Label, f"t2_{idx}");
-		h.appendChild(parent, x);
-		return PoolSlot(2, idx, x, Vector<u64>());
-	}, (ControlHost _h, PoolSlot _s) => {});
+	pool.registerTemplate(2, ControlKind.Label, "t2", (ControlHost _h, PoolSlot _s) => {}, (ControlHost _h, PoolSlot _s) => {});
 	bool wrongTplThrew = false;
 	try { pool.acquire(host, root, 2, 3); } catch (StateError _e) { wrongTplThrew = true; }
 	Console.print(f"{mountedInitial == 10}:{pinsHeld}:{recycledZeroChurn}:{releasedPin && wrongTplThrew}");
@@ -245,7 +218,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.Core.Reactive.Reactive;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
@@ -357,10 +330,10 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.System.WorkScheduler;
-import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{PanZoom, Point, Rect};
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
@@ -374,11 +347,7 @@ void main() {
 	host.backingScale = 2.0;
 	u64 vpNode = host.createNode(ControlKind.Viewport, "vp1m");
 	ElementPool pool = ElementPool();
-	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 idx) => {
-		u64 row = h.createNode(ControlKind.Label, f"r_{idx}");
-		h.appendChild(parent, row);
-		return PoolSlot(1, idx, row, Vector<u64>());
-	}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
+	pool.registerTemplate(1, ControlKind.Label, "r", (ControlHost _h, PoolSlot _s) => {}, (ControlHost h, PoolSlot slot) => { h.tree.setText(slot.rootHandle, ""); });
 
 	VirtualIndex idx1m = VirtualIndex.uniform(1000000, 32.0);
 	Viewport vp = Viewport(ViewportMode.ScrollY, idx1m, pool, 1, 640.0, 480.0, 2, 2.0, 1, 0.0);
@@ -399,24 +368,23 @@ void main() {
 	bool millionOk = bound > 0 && bound <= 25 && pool.totalMountedCount <= 25 && Math.absFloat(rel999500.y) < 1.0 && rel999500.height == 32.0 && pinMovedOff;
 
 	// PanZoom2D camera anchor invariance + value-struct copy independence & plain POD storage.
-	Camera2D cam = Camera2D(10.0, 20.0, 1.0);
-	Camera2D camCopy = cam;
+	PanZoom cam = PanZoom(10.0, 20.0, 1.0);
+	PanZoom camCopy = cam;
 	camCopy.panBy(99.0, 99.0);
-	var (wbx, wby) = cam.viewportToWorld(200.0, 150.0);
-	cam.zoomAt(2.5, 200.0, 150.0);
-	var (wax, way) = cam.viewportToWorld(200.0, 150.0);
+	Point before = cam.toContent(Point(200.0, 150.0));
+	cam.zoomAt(2.5, Point(200.0, 150.0));
+	Point after = cam.toContent(Point(200.0, 150.0));
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
 	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
-	tcBuf[0] = themeColor(ThemeMode.Dark, ColorToken.Accent);
-	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, ColorToken.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
+	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
-	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
+	// Physical-pixel LodRefinery (LodStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
-	WorkScheduler ws = WorkScheduler(2, 2);
 	bool lodOk = false;
-	try {
-		LodRefinery<i64> ref = LodRefinery<i64>(4, 4, 4, 4, ws, 0);
+	{
+		LodRefinery<i64> ref = LodRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LodStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
@@ -430,7 +398,7 @@ void main() {
 			}
 			ref.cancelStaleWork();
 		} finally { ref.close(); }
-	} finally { ws.close(); }
+	}
 
 	Console.print(f"{millionOk}:{camOk}:{physPx == 480 && lodOk}");
 }
@@ -614,7 +582,7 @@ void main() {
 		ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
 		RgbaFrame light2x = shot(ses);
 		RgbaFrame blank2x = RgbaFrame.allocate(480, 320, 2.0);
-		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, ColorToken.Canvas));
+		blank2x.clearRgba(themeColorRgba(ThemeMode.Light, Ink.Canvas));
 		bool scaleOk = light2x.width == 480 && light2x.height == 320 && light2x.backingScale == 2.0 && ses.backingScale == 2.0 && light2x.diffPixelCount(blank2x) > 5000;
 
 		Vector<UiInspectNode> nodes = ses.inspectTree();
@@ -634,7 +602,7 @@ void main() {
 import Library.Core.Data.JSON;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.IconCatalog;
 import Library.UI.Layouts.AlertDialog;
 import Library.UI.Layouts.ColumnGrid;
@@ -865,7 +833,8 @@ void main() {
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
         lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -941,9 +910,10 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples (zero Library.Media!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
+        """Runs all stdlib/UI doc samples (zero Library.Image!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
+            ("Library.Geometry", ROOT / "stdlib" / "Geometry"),
             ("Library.System", ROOT / "stdlib" / "System"),
             ("Library.UI", UI_STDLIB),
         ]
@@ -959,7 +929,6 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layouts.ThreePaneLayout;
 import Library.UI.MaterialCatalog;
-import Library.UI.ServiceCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -973,14 +942,14 @@ void main() {
 		ses.host.root = ws.rootHandle;
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{serviceNativeApi(UiServiceKind.Menu, bk)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");
+		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}
 }
 """
         lines = self._run_ui_prog(src, target="c")
-        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:QMenuBar/QMenu:24:1000"])
+        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:24:1000"])
         targets = ["windows", "web"]
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])

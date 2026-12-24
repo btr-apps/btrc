@@ -5,11 +5,13 @@ declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from . import layout
-from .inference import Core, Inference
+from .type_text import no_length
+from .inference import Core, Inference, wrap_implicit
+from .lexer import number
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
-from .reader import Feature, Parameter
-from .symbol_table import CheckError, Local, UserType, Word
+from .reader import LENGTH, Feature, Parameter
+from .symbol_table import CheckError, UserType, Word
 
 
 class Members(Inference):
@@ -47,6 +49,11 @@ class Members(Inference):
             self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
             raise CheckError(value, "E0102", f"unknown category '{value.text}'")
+        elif parameter.takes == "Number" and core.generics.get(parameter.of) == LENGTH:
+            text = str(number(value.text)) if value.text.isdecimal() else value.text
+            if (found := self.types.get(text)) is None or LENGTH not in found.categories:
+                raise CheckError(value, "E0102", no_length(text, self.language.spell(text)))
+            self.bind(core, parameter.of, text, value)
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 
@@ -70,25 +77,29 @@ class Members(Inference):
     def member(self, core: Core, parameter: Parameter, word: Word):
         """Member lookup: what a name refers to in the type that @memberOf names, which is the type
         of another parameter or a type parameter: a field's type, a property accessor, or a
-        function. An object is read as the type that declares the member."""
-        named = str(parameter.annotation("memberOf").values[0])
+        function. An object is read as the type that declares the member, and no overload fits worse for that."""
+        named, *known = map(str, parameter.annotation("memberOf").values)
         other = next((each for each in core.feature.parameters if each.name == named), None)
         generic = named if other is None else other.kind if other.takes == "value" else other.of
-        bound = core.types.get(generic)
+        bound = core.resolve(generic)[1] if known else core.types.get(generic)
         if bound is None:
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
         # A generic class by its name has the functions that every instance of it has.
         type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
         field, accessor = parameter.takes == "Field", core.feature.accessor
-        if type is None:
-            raise CheckError(word, "E0102", self.types.instance(bound))
+        if word.text in known:
+            return parameter.of
+        if type is None or known:
+            raise CheckError(word, "E0102", self.types.instance(bound)) if type is None else CheckError(
+                word, "E0101", f"'{type.word}' has no member '{word.text}'")
         if field and core.feature.components:
             return self.table.component(core, type, word)
         declaring, member = self.table.member(type, word, field, parameter.has("super"), accessor=accessor)
         conversion = (self.conversion(type.name, declaring.name, word)
                       if (field or accessor) and declaring is not type else None)
         if conversion and other is not None and other.takes == "value":
-            core.converted += ((core.values[core.feature.parameters.index(other)], conversion),)
+            index = core.feature.parameters.index(other)
+            core.values[index] = wrap_implicit(core.values[index], conversion)
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             for g, cat in member.get("constraints", ()):
@@ -112,6 +123,14 @@ class Members(Inference):
         if not field and not core.feature.callable:
             layout.check_mutating_call(self, core, member, word)
         return member
+
+    def no_member(self, feature: Feature, given: list, found: list) -> None:
+        """The error for a member of a type that has none, as in `4.name`."""
+        name = next((each for i, each in zip(feature.order, given) if feature.parameters[i].has("memberOf")), None)
+        if isinstance(name, Word):
+            owner = (found[0] if isinstance(found[0], Core) else self.table.variable(found[0])).type
+            if owner and not self.types[owner].functions:
+                raise CheckError(name, "E0101", f"'{self.language.spell(owner)}' has no member '{name.text}'")
 
     def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
         """Checks call arguments, reordering named arguments by parameter label and inserting
@@ -282,6 +301,9 @@ class Members(Inference):
                      if not self.in_body and parameter.takes == "Variable" and self.table.own.get("accessor") == "set"
                      else value.text)
             raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
+        if type is not None and parameter.takes in ("Variable", "Field", "Function"):
+            layout.check_size(self, value, type, constructor or parameter.takes == "Field" or (
+                parameter.takes == "Variable" and not self.in_body and feature.kind in self.language.structural))
         if parameter.takes == "Function":
             if feature.annotation("variant") is not None and self.owner is not None:
                 fn = self.types[self.owner].functions[value.text][0]
@@ -371,20 +393,6 @@ class Members(Inference):
             if error.named:
                 raise
             return Word(child[4][0][2], child[4][0][1], expansion), error
-
-    def setup_variadic(self, core: Core) -> None:
-        """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
-        feature = core.feature
-        pack = feature.variadic
-        pack_len = next((
-            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
-            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
-            and (p.kind == pack or p.of == pack
-                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
-        ), 0)
-        names = tuple(f"{pack}${i}" for i in range(pack_len))
-        core.packs = {pack: names}
-        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
 
     def fit_bind_number(self, core: Core, index: int) -> None:
         """Fills an unwritten @binds Number parameter and binds its declared variable's type."""

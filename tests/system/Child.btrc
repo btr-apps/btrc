@@ -1,0 +1,116 @@
+//! The program as a child of itself.
+
+import Library.System.{Clock, Directory, Env, File, Path, Process, Terminal};
+import SystemChecks.ConsoleWindow;
+
+/// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
+const i64 LONGEST_READ_MILLIS = 300000;
+
+/// Reads `path` until a file `stop` appears. Returns 0 if each read found one whole content: 100,000 times the same letter.
+i32 readUntil(string path, string stop) {
+	i32 reads = 0;
+	i32 failed = 0;
+	i64 end = Clock.monotonicMillis() + LONGEST_READ_MILLIS;
+	while (!File.exists(stop) && Clock.monotonicMillis() < end) {
+		reads += 1;
+		try {
+			string text = File.readText(path);
+			if (text != text.slice(0, 1).repeat(100000)) {
+				Console.print(f"{text.length} letters");
+				failed += 1;
+			}
+		} catch (PlatformError e) {
+			Console.print(e.message());
+			failed += 1;
+		}
+	}
+	return reads == 0 || failed > 0 ? 1 : 0;
+}
+
+/// What this program does as a child of itself.
+public i32 child(string mode, Vector<string> args, string own) {
+	if (mode == "code") {
+		return i32(args[0].parseI64() || 0);
+	} else if (mode == "args") {
+		for arg in args {
+			Console.print(f"[{arg}]");
+		}
+	} else if (mode == "cat") {
+		string text = Stdio.readStdin(65536);
+		while (!text.isEmpty) {
+			Stdio.writeStdout(text);
+			text = Stdio.readStdin(65536);
+		}
+	} else if (mode == "flood") {
+		string part = "x".repeat(1000);
+		for (i64 i = 0; i < (args[0].parseI64() || 0); i += 1) {
+			if (args.length > 1) {
+				Stdio.writeStderr(part);
+			} else {
+				Stdio.writeStdout(part);
+			}
+		}
+	} else if (mode == "env") {
+		Console.print(Env.getOr(args[0], "none"));
+	} else if (mode == "folder") {
+		Console.print(Path.fileName(Directory.current()));
+	} else if (mode == "beneath") {
+		Console.print(Directory.walk(args[0]).length);
+	} else if (mode == "removeAll") {
+		Directory.removeAll(args[0]);
+		Console.print("removed");
+	} else if (mode == "sleep") {
+		Clock.sleepNanos(i64(args[0].parseI64() || 0) * 1000000);
+	} else if (mode == "find") {
+		Console.print(Process.findExecutable(args[0]) || "none");
+		try {
+			Console.print(Process.run(args[0], ["code", "0"]).exitCode);
+		} catch (PlatformError e) {
+			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
+		}
+	} else if (mode == "place") {
+		string folder = Path.parent(Path.normalize(Process.executablePath()));
+		Console.print(f"{Path.fileName(folder)} in {Path.fileName(Directory.current())}");
+	} else if (mode == "startIn") {
+		try {
+			Console.print(Process.run(args[1], ["place"], cwd = args[0]).stdout.trim());
+		} catch (PlatformError e) {
+			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
+		}
+	} else if (mode == "spawner") {
+		ChildProcess one = Process.spawn(own, ["args", "from the child"]);
+		try {
+			one.wait();
+		} finally {
+			one.close();
+		}
+	} else if (mode == "readUntil") {
+		return readUntil(args[0], args[1]);
+	} else if (mode == "bytes") {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(3);
+		bytes[0] = 0xFF;
+		bytes[2] = 'z';
+		Stdio.writeStdout(string.fromBytes(bytes, 3));
+	} else if (mode == "mark") {
+		Clock.sleepMillis(args[1].parseI64() || 0);
+		File.writeText(args[0], "here");
+		Console.print("late");
+	} else if (mode == "beat") {
+		string beats = "x";
+		while (true) {
+			File.writeText(args[0], beats);
+			beats += "x";
+			Clock.sleepMillis(20);
+		}
+	} else if (mode == "runs") {
+		Console.print(Process.run(own, args).stdout.trim());
+	} else if (mode == "withoutConsole") {
+		leaveConsole();
+		Console.print(Process.run(own, ["window"]).stdout.trim());
+	} else if (mode == "window") {
+		Console.print(hasConsoleWindow() ? "a window" : "no window");
+	} else if (mode == "sharer") {
+		Console.print(Process.run(own, ["cat"], shareStdin = true).stdout);
+	}
+	return 0;
+}

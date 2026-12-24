@@ -82,6 +82,29 @@ void strideOfNothing(Canvas c, Kernels k) {
 	} finally { pipe.close(); }
 }
 
+/// Three draws of one pass that start elsewhere. The last one takes vertexes 6 to 11 back to 0.
+void drawStarts(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.draw(6, 1, 0, 1);
+		enc.draw(6, 1, 6, 4);
+		enc.setIndexBuffer(indexes.id, 0, true);
+		enc.drawIndexed(6, 1, 0, -6, 6);
+	});
+	Console.print(f"three starts: {picture(c.color)}");
+}
+
+void startNumbers(Canvas c, ShaderModule numbered, ShaderModule shaded) {
+	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("starts", numbered, shaded, [], [], [ColorTargetState()])); try {
+	GpuBuffer indexes = c.dev.createBuffer(24, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST); try {
+		MemoryRange<u8> list = MemoryRange.allocate<u8>(24);
+		for (i64 i = 0; i < 6; i += 1) {
+			CodecOps.writeU32LE(list, i * 4, u32(i + 6));
+		}
+		indexes.writeBytes(0, list);
+		drawStarts(c, pipe, indexes);
+	} finally { indexes.close(); } } finally { pipe.close(); }
+}
+
 ColorAttachmentDesc cleared(GpuTexture to, f32 shade) {
 	return ColorAttachmentDesc(to.id, GpuLoadOp.Clear, GpuStoreOp.Store, shade);
 }
@@ -412,3 +435,4 @@ CALLS_EXPECTED = [
 
 # Drawn on every device but Metal's, which can't make such a pipeline yet.
 STRIDE_EXPECTED = f"stride of 0: {'/'.join(['33333333'] * 8)}"
+STARTS_EXPECTED = f"three starts: {'/'.join(['0600c060'] * 8)}"

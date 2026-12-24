@@ -11,8 +11,9 @@ import unittest
 from pathlib import Path
 
 from btrc import jobs
-from test_build import ROOT, Workspace
+from test_build import ROOT, Workspace, declared
 from test_language import Case
+from manifests import manifest
 
 ADDED = len((ROOT / "spec" / "language" / "btrc.btrd").read_text().splitlines()) + 2
 
@@ -100,7 +101,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @assignTarget names an @lvalue @irreducible",
                  '\n@assignTarget(add)\nvoid bad<T>(T a, T b);\n'),
-                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has an @assignTarget",
+                (f"{declared('operators.btrd', 'indexSet')}: 'indexGet' already has an @assignTarget",
                  '\n@assignTarget(indexGet)\nvoid bad<T>(T a, T b);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': an @assignTarget feature is an expression",
                  '\n@assignTarget(indexGet)\nStatement bad<T>(T a, T b);\n')):
@@ -429,7 +430,7 @@ class LanguageFilesMore(Case):
                 (f"language/btrc.btrd:{ADDED}: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
                  '\n@irreducible("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandWord(Block a, Block b, Block c);\n'),
-                ("language/errors.btrd:67: 'tryStatement': a language has one @handles feature",
+                (f"{declared('errors.btrd', 'tryStatement')}: a language has one @handles feature",
                  '\n@irreducible("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
@@ -640,7 +641,8 @@ class LanguageFilesMore(Case):
         for expected, added in (
                 (f"language/btrc.btrd:{ADDED}: 'badWeakCat': @weak names a declared category",
                  '\n@irreducible("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
+                (f"language/btrc.btrd:{ADDED}: 'badWeakExpr': @weak goes on a wrapper, a variable "
+                 "declaration or a read of a variable",
                  '\n@irreducible("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
                  '\n@irreducible("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
@@ -662,7 +664,7 @@ class LanguageFilesMore(Case):
                  '\n@irreducible("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
                  '\n@irreducible("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
-                ("language/ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
+                (f"{declared('ownership.btrd', 'weakDeclare')}: a language has one @weak variable declaration feature",
                  '\n@irreducible("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -765,7 +767,7 @@ class LanguageFilesMore(Case):
         res = build(ws.package, ws.store, language=ws.language)
         self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
         ws_nat = self.workspace()
-        (ws_nat.package / "package.btrd").write_text("@native\npackage Hello;\n")
+        (ws_nat.package / "btrc.toml").write_text(manifest("Hello", native=True))
         ws_nat.write("Bad.btrc", 'public i32 f() { return @externErrno; }\n')
         res_nat = build(ws_nat.package, ws_nat.store, language=ws_nat.language)
         self.assertTrue(any("E0123" in d for d in res_nat.diagnostics), res_nat.diagnostics)
@@ -793,7 +795,7 @@ class LanguageFilesMore(Case):
         )
         res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
         self.assertEqual(res_ok.diagnostics, [])
-        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
+        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open: no such file or directory (code 2)"])
         # Schema misuse: @surface, @extern, @reader, @syntax, @map, @extends arity, and broken built-in conventions
         # are all rejected at load time (never silently ignored or deferred).
         for fname, snippet in (
@@ -859,42 +861,6 @@ class LanguageFilesMore(Case):
             bad_r.write_text("@extends(c) @reader(java)\nconvention bad_r;\n")
             with self.assertRaisesRegex(LanguageError, "conflicts"):
                 conventions.load_conventions(loaded, [bad_r])
-
-    def test_generate_schema_row_render_meta_misuse_is_refused(self):
-        import json
-        from btrc import gen_btrd
-
-        base = {"language": str(ROOT / "spec"), "identity": "gen-meta-test", "module": "T.M",
-                "data": [], "target_rows": []}
-        ok_tpl = ("t.btrd", '@render("file", body = "public i64 f() {{ return 0; }}\\n")\nrender file;\n')
-        ok_sch = ("s.btrd", '@schema(fields = "v")\nschema s;\n')
-        for label, schemas, tpl, expected in (
-                ("undeclared ann on schema", [("s.btrd", '@bogusAnn\n@schema(fields = "v")\nschema s;\n')],
-                 ok_tpl, "no annotation @bogusAnn"),
-                ("string positional on schema", [("s.btrd", '@schema("junk", fields = "v")\nschema s;\n')],
-                 ok_tpl, "positional argument must be a word"),
-                ("integer positional on schema", [("s.btrd", '@schema(42, fields = "v")\nschema s;\n')],
-                 ok_tpl, "positional argument must be a word"),
-                ("unknown word on schema", [("s.btrd", '@schema(typo, fields = "v")\nschema s;\n')],
-                 ok_tpl, "no word `typo`"),
-                ("unknown named on schema", [("s.btrd", '@schema(fields = "v", badKey = "1")\nschema s;\n')],
-                 ok_tpl, "no value named `badKey`"),
-                ("invalid complete flag", [("s.btrd", '@schema(fields = "v", join = "a", complete = "maybe")\nschema s;\n')],
-                 ok_tpl, "invalid @schema complete"),
-                ("undeclared ann on row", [("s.btrd", '@schema(fields = "v")\nschema s;\n@fake\n@row("s", v = "1")\nrow a;\n')],
-                 ok_tpl, "no annotation @fake"),
-                ("extra pos on row", [("s.btrd", '@schema(fields = "v")\nschema s;\n@row("s", "extra", v = "1")\nrow a;\n')],
-                 ok_tpl, "takes 1 values"),
-                ("undeclared ann on render", [ok_sch],
-                 ("t.btrd", '@fake\n@render("file", body = "")\nrender file;\n'), "no annotation @fake"),
-                ("unknown named on render", [ok_sch],
-                 ("t.btrd", '@render("file", body = "", badOpt = "1")\nrender file;\n'), "no value named `badOpt`"),
-                ("extra pos on render", [ok_sch],
-                 ("t.btrd", '@render("file", "extra", body = "")\nrender file;\n'), "takes 1 values"),
-        ):
-            with self.subTest(label):
-                res = json.loads(gen_btrd.run_gen_job({**base, "schemas": schemas, "template": tpl}))
-                self.assertTrue(any(expected in d[4] for d in res["diagnostics"]), res["diagnostics"])
 
     def test_derives_align_mutating_and_layout_annotations_and_mini_language(self):
         import subprocess
@@ -984,7 +950,7 @@ class LanguageFilesMore(Case):
             )
             pkg = tmp / "MiniApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text("package MiniApp;\n")
+            (pkg / "btrc.toml").write_text(manifest("MiniApp"))
             (pkg / "Main.mini").write_text(
                 "align(16) rec Box { int x; mut void bump() { self.x = self.x + 1; } }\n"
                 "fn main() { let Box b = Box(41); b.bump(); return b.x + alignof(Box); }\n"

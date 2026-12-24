@@ -10,12 +10,11 @@ import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -39,7 +38,7 @@ const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
-	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path)) {
+	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
 		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
@@ -55,7 +54,7 @@ public void validateDriverOutputPath(string path) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
 		}
 	}
-	Vector<string> parts = Path.split(checkPath);
+	Vector<string> parts = Path.split(checkPath, PathStyle.Windows);
 	if (parts.isEmpty) {
 		throw InvalidArgumentError("output path must contain a filename component");
 	}
@@ -291,51 +290,47 @@ public class UiDriver {
 		return parsed;
 	}
 
-	private u64? resolveTargetHandleFor(Map<string, JSONValue> params, ControlKind primary, ControlKind? secondary = null) {
-		u64? explicitHandle = UiDriver.optionalHandleParam(params, "handle");
-		if (explicitHandle != null) {
-			return explicitHandle;
+	/// The node that a request names by `handle` or `tag`, or `null` when it names none.
+	private u64? namedNode(Map<string, JSONValue> params) {
+		u64? handle = UiDriver.optionalHandleParam(params, "handle");
+		string? tag = handle == null ? UiDriver.optionalStringParam(params, "tag") : null;
+		if (tag == null) {
+			return handle;
 		}
-		string? tag = UiDriver.optionalStringParam(params, "tag");
-		Vector<UiInspectNode> nodes = self.target.inspectTree();
-		if (tag != null) {
-			for nd in nodes {
-				if (nd.tag == tag) {
-					return nd.handle;
-				}
-			}
-			throw InvalidArgumentError(f"no node found with tag '{tag}'");
-		}
-		u64? focusedMatch = null;
-		u64? fallbackMatch = null;
-		u64? focusedAny = null;
-		for nd in nodes {
-			bool matches = nd.kind == primary || (secondary != null && nd.kind == secondary);
-			if (nd.focused) {
-				if (focusedAny == null) {
-					focusedAny = nd.handle;
-				}
-				if (matches && focusedMatch == null) {
-					focusedMatch = nd.handle;
-				}
-			}
-			if (matches && fallbackMatch == null) {
-				fallbackMatch = nd.handle;
+		for node in self.target.inspectTree() {
+			if (node.tag == tag) {
+				return node.handle;
 			}
 		}
-		if (focusedMatch != null) {
-			return focusedMatch;
+		throw InvalidArgumentError(f"no node found with tag '{tag}'");
+	}
+
+	/// The node that an input is for: the one the request names, or else the one of `kind` that has the focus, or the only
+	/// one there is. It is an error when that leaves none, or several to guess from.
+	private u64 inputNode(Map<string, JSONValue> params, ControlKind kind, ControlKind? other = null) {
+		u64? named = self.namedNode(params);
+		if (named != null) {
+			return named;
 		}
-		if (fallbackMatch != null) {
-			return fallbackMatch;
+		i64 found = 0;
+		u64 only = 0;
+		for node in self.target.inspectTree() {
+			if (node.kind == kind || (other != null && node.kind == other)) {
+				if (node.focused) {
+					return node.handle;
+				}
+				found += 1;
+				only = node.handle;
+			}
 		}
-		if (focusedAny != null) {
-			return focusedAny;
+		if (found == 0) {
+			string kinds = other != null ? f"{controlKindName(kind)} or {controlKindName(other)}" : controlKindName(kind);
+			throw InvalidArgumentError(f"the app shows no {kinds}");
 		}
-		if (nodes.isEmpty) {
-			return null;
+		if (found > 1) {
+			throw InvalidArgumentError(f"the app shows {found} nodes that this could be for: name one with 'tag' or 'handle'");
 		}
-		return nodes.first().handle;
+		return only;
 	}
 
 	private string unwrapMcpResponse(string rawJson, JSONValue? reqId) {
@@ -432,27 +427,29 @@ public class UiDriver {
 		return UiDriver.okResponse(JSONValue.Object(res), reqId);
 	}
 
-	private JSONValue dispatchClickParams(Map<string, JSONValue> params) {
-		u64? handle = UiDriver.optionalHandleParam(params, "handle");
-		if (handle != null) {
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(handle));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(handle))});
+	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
+	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
+		bool held = self.target.pressedNode != null;
+		bool released = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, timestampNanos));
+		answer["dispatched"] = JSONValue.Bool(released);
+		if (pressed && !released) {
+			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
+			answer["reason"] = JSONValue.Text(held ? "the release was over something else than the press" : wentAway);
 		}
-		string? tag = UiDriver.optionalStringParam(params, "tag");
-		if (tag != null) {
-			u64? resolved = self.resolveTargetHandleFor(params, ControlKind.Button);
-			if (resolved == null) {
-				throw InvalidArgumentError(f"no node found with tag '{tag}'");
-			}
-			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(resolved));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(resolved))});
+		return JSONValue.Object(answer);
+	}
+
+	private JSONValue dispatchClickParams(Map<string, JSONValue> params) {
+		u64? named = self.namedNode(params);
+		if (named != null) {
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(named));
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(named))});
 		}
 		f64 x = UiDriver.requireFiniteParam(params, "x");
 		f64 y = UiDriver.requireFiniteParam(params, "y");
 		i64 ts = platformMonotonicNanos();
-		bool down = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, ts));
-		self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, ts + 1));
-		return JSONValue.Object({"dispatched": JSONValue.Bool(down), "x": JSONValue.Number(x), "y": JSONValue.Number(y)});
+		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, ts));
+		return self.release(pressed, x, y, ts + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
 	private JSONValue dispatchDragParams(Map<string, JSONValue> params) {
@@ -470,14 +467,13 @@ public class UiDriver {
 			steps = parsedSteps;
 		}
 		i64 baseTs = platformMonotonicNanos();
-		bool down = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, baseTs));
+		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, baseTs));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 t = f64(i) / f64(steps);
 			f64 inv = 1.0 - t;
 			self.target.dispatchEvent(UiSyntheticEvent.PointerMove(inv * x0 + t * x1, inv * y0 + t * y1, baseTs + i));
 		}
-		bool up = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1, baseTs + steps + 1));
-		return JSONValue.Object({"dispatched": JSONValue.Bool(down || up), "steps": JSONValue.Int(steps)});
+		return self.release(pressed, x1, y1, baseTs + steps + 1, {"steps": JSONValue.Int(steps)});
 	}
 
 	private JSONValue dispatchSingleEvent(string kind, Map<string, JSONValue> params) {
@@ -502,10 +498,7 @@ public class UiDriver {
 			return self.dispatchDragParams(params);
 		} else if (kind == "textInput" || kind == "text") {
 			string txt = UiDriver.requireStringParam(params, "text");
-			u64? h = self.resolveTargetHandleFor(params, ControlKind.TextField, ControlKind.SearchField);
-			if (h == null) {
-				throw InvalidArgumentError("no target node available for textInput");
-			}
+			u64 h = self.inputNode(params, ControlKind.TextField, ControlKind.SearchField);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.TextInput(h, txt));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
 		} else if (kind == "keyPress" || kind == "key") {
@@ -526,10 +519,7 @@ public class UiDriver {
 		} else if (kind == "scroll") {
 			f64 dx = UiDriver.optionalFiniteParam(params, "deltaX", 0.0);
 			f64 dy = UiDriver.requireFiniteParam(params, "deltaY");
-			u64? h = self.resolveTargetHandleFor(params, ControlKind.Viewport);
-			if (h == null) {
-				throw InvalidArgumentError("no target node available for scroll");
-			}
+			u64 h = self.inputNode(params, ControlKind.Viewport);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dx, dy));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
 		} else if (kind == "setTheme" || kind == "theme") {
@@ -548,21 +538,15 @@ public class UiDriver {
 			f64 val = UiDriver.requireFiniteParam(params, "value");
 			bool? commitOpt = UiDriver.optionalBoolParam(params, "commit");
 			bool commit = commitOpt != false;
-			u64? h = self.resolveTargetHandleFor(params, ControlKind.Slider);
-			if (h == null) {
-				throw InvalidArgumentError("no target node available for setSlider");
-			}
+			u64 h = self.inputNode(params, ControlKind.Slider);
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetSlider(h, val, commit));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "value": JSONValue.Number(val), "commit": JSONValue.Bool(commit)});
 		} else if (kind == "toggleSwitch" || kind == "toggle") {
 			bool? desired = UiDriver.optionalBoolParam(params, "checked");
-			u64? h = self.resolveTargetHandleFor(params, ControlKind.Switch);
-			if (h == null) {
-				throw InvalidArgumentError("no target node available for toggleSwitch");
-			}
+			u64 h = self.inputNode(params, ControlKind.Switch);
 			if (desired != null) {
 				UiInspectNode? cur = self.target.inspectNode(h);
-				if (cur != null && cur.visible && cur.enabled && cur.checked == desired) {
+				if (cur != null && cur.kind == ControlKind.Switch && cur.visible && cur.enabled && cur.checked == desired) {
 					return JSONValue.Object({"dispatched": JSONValue.Bool(true), "handle": JSONValue.Int(i64(h)), "checked": JSONValue.Bool(cur.checked), "toggled": JSONValue.Bool(false)});
 				}
 			}

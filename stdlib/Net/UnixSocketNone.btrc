@@ -1,0 +1,92 @@
+//! UnixSocketNone: what `UnixSocket` gets on Windows and the web, where the library has no Unix domain sockets.
+
+
+/// No clock: nothing here waits.
+@inline @realtime i64 unixSocketMonotonicNanos() {
+	return 0;
+}
+
+/// Says that `op` took longer than `timeoutMs`.
+void throwUnixSocketTimeout(string op, i32 timeoutMs) {
+	throw StateError(f"{op} timed out after {timeoutMs}ms");
+}
+
+/// Says that this target has no `AF_UNIX` sockets here, where one was to be connected or bound.
+void unixSocketUnsupported(string path) {
+	throw PlatformError("UnixSocket", path = path, kind = ErrorKind.Unsupported, detail = "AF_UNIX sockets are not supported on this target");
+}
+
+/// A stream that is never open.
+class PlatformUnixStream {
+	private bool closed = true;
+
+	PlatformUnixStream() {}
+
+	static PlatformUnixStream connect(string path) {
+		unixSocketUnsupported(path);
+		return PlatformUnixStream();
+	}
+
+	~PlatformUnixStream() {
+		self.closed = true;
+	}
+
+	@inline @realtime @send bool isClosed { get => self.closed; }
+
+	@inline @realtime bool pollReadable(i32 timeoutMs) {
+		return false;
+	}
+
+	@send i64 readBlocking(MemoryRange<u8> buffer) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@send i64 write(MemoryRange<u8> data) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@send void writeAll(MemoryRange<u8> data) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@closes @noThrow @send void close() {
+		self.closed = true;
+	}
+}
+
+/// A listener that is never open.
+class PlatformUnixListener {
+	private string boundPath = "";
+	private bool closed = true;
+
+	PlatformUnixListener() {}
+
+	static PlatformUnixListener bind(string path, i32 backlog) {
+		unixSocketUnsupported(path);
+		return PlatformUnixListener();
+	}
+
+	~PlatformUnixListener() {
+		self.closed = true;
+	}
+
+	@inline @realtime string path { get => self.boundPath; }
+
+	@inline @realtime bool isClosed { get => self.closed; }
+
+	@inline @realtime bool pollAcceptable(i32 timeoutMs) {
+		return false;
+	}
+
+	PlatformUnixStream? accept(i32 timeoutMs) {
+		return null;
+	}
+
+	@closes @noThrow void close() {
+		self.closed = true;
+	}
+}

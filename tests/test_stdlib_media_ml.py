@@ -1,4 +1,4 @@
-"""Comprehensive tests for `Library.Media` and `Library.ML` (including GPU kernel verification and semantic purification).
+"""Comprehensive tests for `Library.Image` and `Library.ML` (including GPU kernel verification and semantic purification).
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_stdlib_media_ml.py tests/test_limits.py
@@ -18,15 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
 from test_gpu import (  # noqa: E402
     find_oracle,
     in_sandbox,
     verify_cuda_syntax,
-    verify_dxil,
-    verify_dxil_live,
+    verify_dxil_files,
     verify_metal_live,
     verify_spirv,
 )
+from manifests import manifest
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -48,13 +49,12 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, seconds=60)
         if proc.returncode != 0:
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()
@@ -63,7 +63,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"Gpu_{src_path.stem}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, "Library.Core"))
         (pkg / src_path.name).write_text(src_path.read_text())
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
@@ -71,7 +71,7 @@ class _SharedStoreTestCase(unittest.TestCase):
             with self.subTest(kernel=src_path.name, target=tgt):
                 res = build(pkg, self._store, jobs=2, target=tgt)
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
-                self.assertEqual(len(res.outputs), 1)
+                self.assertEqual(len(res.outputs), len(expect_fns) if tgt == "dxil" else 1)  # a file for each entry point
                 out = res.outputs[0]
                 if tgt == "metal":
                     msl = Path(out).read_text()
@@ -99,16 +99,14 @@ class _SharedStoreTestCase(unittest.TestCase):
                                            capture_output=True, text=True, timeout=20)
                         self.assertEqual(p.returncode, 0, p.stderr)
                 elif tgt == "dxil":
-                    raw = Path(out).read_bytes()
-                    info = verify_dxil(raw)
-                    verify_dxil_live(raw, info["bc"])
+                    self.assertEqual(set(expect_fns), set(verify_dxil_files(res.outputs)))
 
 
 class TestStdlibMedia(_SharedStoreTestCase):
     def test_color_spaces_transfers_native_f32x3x3_oklab_and_icc(self):
-        lines = self._run(["Library.Core", "Library.Media"], """
+        lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.Bytes;
-import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Image.{Color, ColorTables, IccProfile, Image, ImageHeaders, PixelTables};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;
@@ -163,10 +161,10 @@ void main() {
 	f32x3 rgbCol = Color.oklabToRgb(Color.rgbToOklab(f32x3(0.7, 0.25, 0.1)));
 	Console.print(near(f64(labGray.y), 0.0, 1e-5) && near(f64(labGray.z), 0.0, 1e-5) && near(f64(rgbCol.x), 0.7, 1e-5) && near(f64(rgbCol.y), 0.25, 1e-5) && near(f64(rgbCol.z), 0.1, 1e-5));
 
-	// ImageBuffer.convertColorSpace full pipeline round-trip
-	ImageBuffer img = ImageBuffer.allocateRGBA32F(2, 2, ColorSpace.SRGB);
+	// Image.convertColorSpace full pipeline round-trip
+	Image img = Image.allocateRGBA32F(2, 2, ColorSpace.SRGB);
 	img.setPixelF32(0, 0, f32x4(0.8, 0.4, 0.2, 0.75));
-	ImageBuffer conv = Color.convertColorSpace(Color.convertColorSpace(img, ColorSpace.Oklab), ColorSpace.SRGB);
+	Image conv = Color.convertColorSpace(Color.convertColorSpace(img, ColorSpace.Oklab), ColorSpace.SRGB);
 	f32x4 p0 = conv.getPixelF32(0, 0);
 	Console.print(near(f64(p0.r), 0.8, 1e-4) && near(f64(p0.g), 0.4, 1e-4) && near(f64(p0.b), 0.2, 1e-4) && near(f64(p0.a), 0.75, 1e-6));
 
@@ -202,56 +200,56 @@ void main() {
         self.assertEqual(lines, ["true"] * 9)
 
     def test_image_buffer_geometry_resampling_and_mipmaps(self):
-        lines = self._run(["Library.Core", "Library.Media"], """
+        lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.CodecOps;
-import Library.Media.{ColorTables, Image, PixelTables};
+import Library.Image.{ColorTables, Image, PixelTables};
 
 void main() {
 	// Overflow-safe & maxBytes<=0 rejection + unvalidated ctor rejection + fromRGBA8 defensive copy
 	bool caughtOom = false;
-	try { ImageBuffer.checkedByteSize(65536, 65536, 16); } catch (OutOfMemory e) { caughtOom = true; }
+	try { Image.checkedByteSize(65536, 65536, 16); } catch (OutOfMemory e) { caughtOom = true; }
 	bool caughtMaxZero = false;
-	try { ImageBuffer.checkedByteSize(4, 4, 4, 0); } catch (InvalidArgumentError e) { caughtMaxZero = true; }
+	try { Image.checkedByteSize(4, 4, 4, 0); } catch (InvalidArgumentError e) { caughtMaxZero = true; }
 	bool caughtBadCtor = false;
-	try { ImageBuffer(4, 4, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(8), MemoryRange.allocate<f32>(0)); } catch (InvalidArgumentError e) { caughtBadCtor = true; }
+	try { Image(4, 4, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(8), MemoryRange.allocate<f32>(0)); } catch (InvalidArgumentError e) { caughtBadCtor = true; }
 	bool caughtNonEmptyFloats = false;
-	try { ImageBuffer(2, 2, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(16), MemoryRange.allocate<f32>(1)); } catch (InvalidArgumentError e) { caughtNonEmptyFloats = true; }
+	try { Image(2, 2, PixelFormat.RGBA8, ColorSpace.SRGB, MemoryRange.allocate<u8>(16), MemoryRange.allocate<f32>(1)); } catch (InvalidArgumentError e) { caughtNonEmptyFloats = true; }
 	MemoryRange<u8> rawPx = MemoryRange.allocate<u8>(16);
 	rawPx[0] = 42; rawPx[3] = 255;
-	ImageBuffer fromBuf = ImageBuffer.fromRGBA8(2, 2, rawPx);
+	Image fromBuf = Image.fromRGBA8(2, 2, rawPx);
 	rawPx[0] = 99;
 	var (fr0, _, _, fa0) = fromBuf.getPixelRGBA8(0, 0);
 	Console.print(caughtOom && caughtMaxZero && caughtBadCtor && caughtNonEmptyFloats && fr0 == 42 && fa0 == 255 && fromBuf.byteLength == 16);
 
 	// RGBA16F via CodecOps RNE (subnormal check) & BGRA8 switch path
-	ImageBuffer hf = ImageBuffer.allocate(2, 2, PixelFormat.RGBA16F, ColorSpace.LinearSRGB);
+	Image hf = Image.allocate(2, 2, PixelFormat.RGBA16F, ColorSpace.LinearSRGB);
 	hf.setPixelF32(1, 0, f32x4(1.5, 0.25, 0.0, 1.0));
 	f32x4 gotHf = hf.getPixelF32(1, 0);
 	u16 subBits = CodecOps.f32ToF16Bits(f32(Math.pow(2.0, -24.0)));
-	ImageBuffer bgra = ImageBuffer.allocate(2, 1, PixelFormat.BGRA8, ColorSpace.SRGB);
+	Image bgra = Image.allocate(2, 1, PixelFormat.BGRA8, ColorSpace.SRGB);
 	bgra.setPixelRGBA8(1, 0, 11, 22, 33, 240);
 	var (br, bg, bb, ba) = bgra.getPixelRGBA8(1, 0);
 	Console.print(subBits == 1 && br == 11 && bg == 22 && bb == 33 && ba == 240 && Math.absFloat(f64(gotHf.r) - 1.5) < 1e-3 && Math.absFloat(f64(gotHf.g) - 0.25) < 1e-3);
 
 	// Geometry: lossless RGBA16 crop/rotate preserves exact 16-bit samples + RGBA8 checks
-	ImageBuffer g = ImageBuffer.allocateRGBA8(4, 2);
+	Image g = Image.allocateRGBA8(4, 2);
 	g.setPixelRGBA8(0, 0, 10, 20, 30, 255);
 	g.setPixelRGBA8(3, 1, 200, 150, 100, 255);
-	ImageBuffer rot = g.rotate90CW();
+	Image rot = g.rotate90CW();
 	var (r1, g1, b1, _) = rot.getPixelRGBA8(1, 0);
 	var (r2, g2, b2, _) = rot.rotate270CW().getPixelRGBA8(3, 1);
-	ImageBuffer cropped = g.crop(2, 0, 2, 2);
+	Image cropped = g.crop(2, 0, 2, 2);
 	var (cr, _, _, _) = cropped.getPixelRGBA8(1, 1);
-	ImageBuffer u16Img = ImageBuffer.allocate(2, 2, PixelFormat.RGBA16, ColorSpace.SRGB);
+	Image u16Img = Image.allocate(2, 2, PixelFormat.RGBA16, ColorSpace.SRGB);
 	CodecOps.writeU16LE(u16Img.bytes, 0, 1);
 	CodecOps.writeU16LE(u16Img.bytes, 2, 65534);
-	ImageBuffer u16Rot = u16Img.rotate90CW();
+	Image u16Rot = u16Img.rotate90CW();
 	u16 rotR = CodecOps.readU16LE(u16Rot.bytes, 1 * 8);
 	u16 rotG = CodecOps.readU16LE(u16Rot.bytes, 1 * 8 + 2);
 	Console.print(rot.width == 2 && rot.height == 4 && r1 == 10 && g1 == 20 && b1 == 30 && r2 == 200 && g2 == 150 && b2 == 100 && cr == 200 && rotR == 1 && rotG == 65534 && g.pixelCount == 8 && g.strideBytes == 16);
 
 	// Bilinear & Lanczos-3 resampling preserve constant field accurately
-	ImageBuffer solid = ImageBuffer.allocateRGBA32F(8, 8);
+	Image solid = Image.allocateRGBA32F(8, 8);
 	for (i64 y = 0; y < 8; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
 			solid.setPixelF32(x, y, f32x4(0.4, 0.6, 0.8, 1.0));
@@ -262,14 +260,14 @@ void main() {
 	Console.print(Math.absFloat(f64(pb.r) - 0.4) < 1e-5 && Math.absFloat(f64(pl.g) - 0.6) < 1e-4 && Math.absFloat(f64(pl.b) - 0.8) < 1e-4);
 
 	// Mipmaps: 8x4 -> [8x4, 4x2, 2x1, 1x1]
-	ImageBuffer mipSrc = ImageBuffer.allocateRGBA32F(8, 4);
+	Image mipSrc = Image.allocateRGBA32F(8, 4);
 	for (i64 y = 0; y < 4; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
 			f32 v = (x < 4) ? 0.2 : 0.8;
 			mipSrc.setPixelF32(x, y, f32x4(v, v, v, 1.0));
 		}
 	}
-	Vector<ImageBuffer> mips = mipSrc.generateMipmaps();
+	Vector<Image> mips = mipSrc.generateMipmaps();
 	f32x4 top = mips[3].getPixelF32(0, 0);
 	Console.print(mips.length == 4 && mips[3].width == 1 && mips[3].height == 1 && Math.absFloat(f64(top.r) - 0.5) < 1e-5);
 }
@@ -277,10 +275,10 @@ void main() {
         self.assertEqual(lines, ["true"] * 5)
 
     def test_png_codec_all_filters_formats_python_interop_and_security(self):
-        lines = self._run(["Library.Core", "Library.Media"], """
+        lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
 import Library.Core.Compression.Zlib;
-import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables, PngCodec};
+import Library.Image.{ColorTables, Image, ImageHeaders, PixelTables, PngCodec};
 
 const u32 CHUNK_IHDR = 0x49484452;
 const u32 CHUNK_PLTE = 0x504C5445;
@@ -300,7 +298,7 @@ void appendChunk(ByteBuffer out, u32 ctype, MemoryRange<u8> payload) {
 }
 
 void main() {
-	ImageBuffer rgba = ImageBuffer.allocate(11, 9, PixelFormat.RGBA8, ColorSpace.SRGB);
+	Image rgba = Image.allocate(11, 9, PixelFormat.RGBA8, ColorSpace.SRGB);
 	for (i64 y = 0; y < 9; y += 1) {
 		for (i64 x = 0; x < 11; x += 1) {
 			rgba.setPixelRGBA8(x, y, u8((x * 23 + y * 17) & 0xFF), u8((x * 7 + y * 41 + 33) & 0xFF), u8(((x ^ y) * 29 + 11) & 0xFF), u8(200 + ((x + y) % 56)));
@@ -312,23 +310,23 @@ void main() {
 	for fm in filters {
 		MemoryRange<u8> enc = PngCodec.encode(rgba, fm);
 		if (fm == PngFilterMode.Adaptive) { adaptivePng = enc; }
-		ImageBuffer dec = PngCodec.decode(enc);
+		Image dec = PngCodec.decode(enc);
 		if (dec.width != 11 || dec.height != 9 || dec.format != PixelFormat.RGBA8 || dec.bytes != rgba.bytes) {
 			allFiltersOk = false;
 		}
 	}
 	Console.print(allFiltersOk);
 
-	ImageBuffer rgb = ImageBuffer.allocate(7, 5, PixelFormat.RGB8, ColorSpace.SRGB);
-	ImageBuffer gray = ImageBuffer.allocate(7, 5, PixelFormat.Gray8, ColorSpace.SRGB);
+	Image rgb = Image.allocate(7, 5, PixelFormat.RGB8, ColorSpace.SRGB);
+	Image gray = Image.allocate(7, 5, PixelFormat.Gray8, ColorSpace.SRGB);
 	for (i64 y = 0; y < 5; y += 1) {
 		for (i64 x = 0; x < 7; x += 1) {
 			rgb.setPixelRGBA8(x, y, u8(x * 30), u8(y * 50), u8((x + y) * 20), 255);
 			gray.setPixelRGBA8(x, y, u8((x * 19 + y * 37) & 0xFF), 0, 0, 255);
 		}
 	}
-	ImageBuffer rgbDec = PngCodec.decode(PngCodec.encode(rgb, PngFilterMode.Paeth));
-	ImageBuffer grayDec = PngCodec.decode(PngCodec.encode(gray, PngFilterMode.Average));
+	Image rgbDec = PngCodec.decode(PngCodec.encode(rgb, PngFilterMode.Paeth));
+	Image grayDec = PngCodec.decode(PngCodec.encode(gray, PngFilterMode.Average));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.bytes == rgb.bytes && grayDec.format == PixelFormat.Gray8 && grayDec.bytes == gray.bytes);
 
 	// Security checks: bad CRC, truncation, bad Adler-32, zip-bomb
@@ -337,9 +335,9 @@ void main() {
 	badCrc[16] = badCrc[16] ^ 0xFF;
 	bool caughtCrc = false;
 	try { PngCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
-	bool caughtTrunc = false;
-	try { PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10)); } catch (FormatError e) { caughtTrunc = true; }
-	MemoryRange<u8> bigPng = PngCodec.encode(ImageBuffer.allocateRGBA8(64, 64), PngFilterMode.None);
+	Image truncated = PngCodec.decode(adaptivePng.slice(0, adaptivePng.length - 10));
+	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
+	MemoryRange<u8> bigPng = PngCodec.encode(Image.allocateRGBA8(64, 64), PngFilterMode.None);
 	bool caughtBomb = false;
 	try { PngCodec.decode(bigPng, 1024); } catch (FormatError e) { caughtBomb = true; }
 	MemoryRange<u8> badAdler = MemoryRange.allocate<u8>(adaptivePng.length);
@@ -348,9 +346,9 @@ void main() {
 	badAdler[idatCrcOff - 1] = badAdler[idatCrcOff - 1] ^ 1;
 	i64 idatStart = 8 + 25 + 13;
 	CodecOps.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
-	bool caughtAdler = false;
-	try { PngCodec.decode(badAdler); } catch (FormatError e) { caughtAdler = true; }
-	Console.print(caughtCrc && caughtTrunc && caughtBomb && caughtAdler);
+	Image unsure = PngCodec.decode(badAdler);
+	bool toldAdler = unsure.problem != null && unsure.completeRows == 0;
+	Console.print(caughtCrc && toldTrunc && caughtBomb && toldAdler);
 
 	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw FormatError
 	ByteBuffer idxPng = ByteBuffer();
@@ -415,14 +413,14 @@ void main() {
         self.assertEqual(len(zlib.decompress(bytes(idat))), 9 * (1 + 11 * 4))
 
     def test_qoi_codec_and_typed_exif_le_be_parsing(self):
-        lines = self._run(["Library.Core", "Library.Media"], """
+        lines = self._run(["Library.Core", "Library.Image"], """
 import Library.Core.Bytes.Bytes;
-import Library.Media.{ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelTables, QoiCodec};
+import Library.Image.{ColorTables, Exif, ExifTables, Image, ImageHeaders, PixelTables, QoiCodec};
 
 MemoryRange<u8> buildTestExif(bool bigEndian) {
 	ByteBuffer b = ByteBuffer(160);
 	if (bigEndian) {
-		b.writeBytes(TiffHeaderBE(0x4D4D, 42, 8).encode());
+		b.writeBytes(TiffHeader(true, 8).encode());
 		b.writeU16BE(4);
 		b.writeU16BE(0x010F); b.writeU16BE(2); b.writeU32BE(6); b.writeU32BE(64);
 		b.writeU16BE(0x0112); b.writeU16BE(3); b.writeU32BE(1); b.writeU16BE(6); b.writeU16BE(0);
@@ -430,7 +428,7 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16BE(0x8825); b.writeU16BE(4); b.writeU32BE(1); b.writeU32BE(136);
 		b.writeU32BE(0);
 	} else {
-		b.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+		b.writeBytes(TiffHeader(false, 8).encode());
 		b.writeU16LE(4);
 		b.writeU16LE(0x010F); b.writeU16LE(2); b.writeU32LE(6); b.writeU32LE(64);
 		b.writeU16LE(0x0112); b.writeU16LE(3); b.writeU32LE(1); b.writeU16LE(6); b.writeU16LE(0);
@@ -470,7 +468,7 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 }
 
 void main() {
-	ImageBuffer img = ImageBuffer.allocate(16, 12, PixelFormat.RGBA8, ColorSpace.SRGB);
+	Image img = Image.allocate(16, 12, PixelFormat.RGBA8, ColorSpace.SRGB);
 	for (i64 y = 0; y < 12; y += 1) {
 		for (i64 x = 0; x < 16; x += 1) {
 			if (y < 2) {
@@ -483,29 +481,29 @@ void main() {
 		}
 	}
 	MemoryRange<u8> qoiBytes = QoiCodec.encode(img);
-	ImageBuffer qoiDec = QoiCodec.decode(qoiBytes);
+	Image qoiDec = QoiCodec.decode(qoiBytes);
 	Console.print(qoiDec.width == 16 && qoiDec.height == 12 && qoiDec.bytes == img.bytes);
 
-	ImageBuffer rgb = ImageBuffer.allocate(8, 6, PixelFormat.RGB8, ColorSpace.LinearSRGB);
+	Image rgb = Image.allocate(8, 6, PixelFormat.RGB8, ColorSpace.LinearSRGB);
 	for (i64 y = 0; y < 6; y += 1) {
 		for (i64 x = 0; x < 8; x += 1) {
 			rgb.setPixelRGBA8(x, y, u8(x * 31), u8(y * 41), u8((x + y) * 19), 255);
 		}
 	}
-	ImageBuffer rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
+	Image rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
 	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
-	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); reject trailing bytes, overrun, bad magic
+	// QOI_OP_RUN updates hash table slot 53 for (0,0,0,255); trailing bytes are a problem; reject overrun, bad magic
 	ByteBuffer runIdx = ByteBuffer(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
-	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
+	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeU64BE(1);
 	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
 
 	ByteBuffer trailing = ByteBuffer(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
-	bool caughtTrail = false; try { QoiCodec.decode(trailing.toMemoryRange()); } catch (FormatError e) { caughtTrail = true; }
+	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeU64BE(1);
+	bool caughtTrail = QoiCodec.decode(trailing.toMemoryRange()).problem != null;
 
 	ByteBuffer overRun = ByteBuffer(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	overRun.writeU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());
+	overRun.writeU8(0xC2); overRun.writeU64BE(1);
 	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
 	bool badQoi = false; qoiBytes[0] = 0;
@@ -533,11 +531,11 @@ void main() {
 	Console.print(leOk && beOk);
 
 	// Cyclic IFD pointer + sub-IFD offset < 8 rejection
-	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer cyc = ByteBuffer(); cyc.writeBytes(TiffHeader(false, 8).encode());
 	cyc.writeU16LE(1); cyc.writeU16LE(0x8769); cyc.writeU16LE(4); cyc.writeU32LE(1); cyc.writeU32LE(8); cyc.writeU32LE(0);
 	bool caughtCycle = false; try { ExifReader.parse(cyc.toMemoryRange()); } catch (FormatError e) { caughtCycle = true; }
 
-	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeaderLE(0x4949, 42, 8).encode());
+	ByteBuffer badSub = ByteBuffer(); badSub.writeBytes(TiffHeader(false, 8).encode());
 	badSub.writeU16LE(1); badSub.writeU16LE(0x8769); badSub.writeU16LE(4); badSub.writeU32LE(1); badSub.writeU32LE(4); badSub.writeU32LE(0);
 	bool caughtSubLow = false; try { ExifReader.parse(badSub.toMemoryRange()); } catch (FormatError e) { caughtSubLow = true; }
 	Console.print(caughtCycle && caughtSubLow);
@@ -546,8 +544,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 5)
 
     def test_data_driven_raw_demosaic(self):
-        lines = self._run(["Library.Core", "Library.Media"], """
-import Library.Media.{Color, ColorTables, Image, PixelTables, RawPipeline, RawTables};
+        lines = self._run(["Library.Core", "Library.Image"], """
+import Library.Image.{Color, ColorTables, Image, PixelTables, RawPipeline, RawTables};
 
 void main() {
 	// CameraColorProfile & RawImage validation: overflow dims, NaN black/white levels, white<=black, negative WB gains
@@ -564,9 +562,9 @@ void main() {
 	MemoryRange<u16> samples = MemoryRange.allocate<u16>(w * h);
 	samples.fill(32768);
 	RawImage rawGray = RawImage(w, h, CfaPattern.RGGB, samples, linProf);
-	ImageBuffer demGray = rawGray.demosaic();
+	Image demGray = rawGray.demosaic();
 	f32x4 mid = demGray.getPixelF32(6, 6);
-	ImageBuffer demP3 = rawGray.demosaic(ColorSpace.LinearDisplayP3);
+	Image demP3 = rawGray.demosaic(ColorSpace.LinearDisplayP3);
 	bool nonLinearRejected = false;
 	try { rawGray.demosaic(ColorSpace.SRGB); } catch (InvalidArgumentError e) { nonLinearRejected = true; }
 	Console.print(nonLinearRejected && demP3.colorSpace == ColorSpace.LinearDisplayP3 && Math.absFloat(f64(mid.r) - 0.5) < 1e-3 && Math.absFloat(f64(mid.g) - 0.5) < 1e-3 && Math.absFloat(f64(mid.b) - 0.5) < 1e-3);
@@ -591,9 +589,9 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 3)
 
-    def test_media_gpu_kernels_compile_across_targets(self):
+    def test_image_gpu_kernels_compile_across_targets(self):
         self._verify_gpu_kernel_file(
-            ROOT / "stdlib" / "Media" / "ImageKernels.btrc",
+            ROOT / "stdlib" / "Image" / "ImageKernels.btrc",
             ("imageColorMatrix3x3", "imageLinearToSrgb"),
         )
 
@@ -884,7 +882,7 @@ void main() {
     def test_safetensors_and_gguf_codecs_and_malformed_rejections(self):
         lines = self._run(["Library.Core", "Library.ML"], """
 import Library.Core.Bytes.Bytes;
-import Library.ML.{DTypeTables, ModelFormats, ModelHeaders, Tensor};
+import Library.ML.{DTypeTables, Gguf, ModelHeaders, Safetensors, Tensor};
 
 const u32 TEST_GGUF_MAGIC = 0x46554747;
 

@@ -20,9 +20,9 @@ string shown(string? text) { return text == null ? "none" : text.replace("\\0", 
 class AppleText(Programs):
     @live_macos
     def test_a_string_of_foundation_holds_any_text(self):
-        self.assertEqual(self.lines("""import Interop.Apple.CoreFoundation;
-import Interop.Apple.Foundation;
-import Interop.Apple.MacPower;
+        self.assertEqual(self.lines("""import Library.Interop.Apple.CoreFoundation;
+import Library.Interop.Apple.Foundation;
+import Library.Interop.Apple.MacPower;
 """ + BROKEN + """
 void main() {
 	for text in ["plain", "", "a\\0b", half(), "日本 🎧"] {
@@ -32,7 +32,7 @@ void main() {
 	PowerAssertion awake = PowerAssertion.preventDisplaySleep("a\\0b");
 	awake.close();
 }
-""", ("Library.Core", "Interop.Apple")), ["plain 5 5", " 0 0", "a<0>b 3 3", "\ufffdb 2 2", "日本 🎧 5 5"])
+""", ("Library.Core", "Library.Interop.Apple")), ["plain 5 5", " 0 0", "a<0>b 3 3", "\ufffdb 2 2", "日本 🎧 5 5"])
 
     @live_macos
     def test_a_control_shows_any_text(self):

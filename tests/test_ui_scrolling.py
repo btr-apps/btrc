@@ -6,15 +6,16 @@ From the repository root:
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 
 from native_macos import live_macos
-from test_testing_tools import UI, WINDOW, Programs
+from test_testing_tools import UI, WINDOW, Programs, build
 
 
 class Scrolling(Programs):
     def test_a_scroll_goes_on_to_the_nearest_container_that_can_move(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 
 u64 inside(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {
@@ -74,7 +75,7 @@ void main() {
            "plot 1 2", "on a canvas that takes it: true"])
 
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.Widgets.LogView;
 
@@ -154,8 +155,7 @@ void main() {
            "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
 
     def test_a_node_has_no_rect_before_it_is_laid_out(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
-
+        self.assertEqual(self.lines(WINDOW + """
 void main() {
 	UiSession session = UiSession.headless(320, 200, 120.0);
 	try {
@@ -207,50 +207,66 @@ void scrollThrough(string name, UiSession session, string tag, bool sideways, f6
 }
 """
 
+    # A program for each view, all at once: an unoptimized build paints a frame of these in 20 to 60 ms.
     def test_a_scroll_through_a_long_list_allocates_nothing(self):
-        self.assertEqual(self.lines(WINDOW + self.ROWS + """
-void main() {
-	i64 rows = 100000;
+        made = build(self.package("Program", {"Program.btrc": WINDOW + self.ROWS + """
+i32 main(Vector<string> args) {
+	string shown = args[1];
+	i64 rows = shown == "log" ? 1024 : 100000;
 	Vector<string> songs = Vector<string>();
-	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
 	for (i64 i = 0; i < rows; i += 1) {
 		songs.push(f"Song {i}");
-		nodes.push(TreeNodeItem<i64>(i, -1, songs[i], i));
 	}
 	UiSession session = UiSession.headless(320, 200, 120.0);
 	try {
 		ControlHost host = session.host;
 		u64 root = window(session, 320.0, 200.0);
 		FrameBuffer frame = FrameBuffer();
-		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
-		list.setItems(host, songs, 320.0, 200.0);
-		scrollThrough("list", session, "list.root", false, f64(rows) * 40.0, 100, frame);
-		scrollThrough("list by the pixel", session, "list.root", false, 90.0, 90, frame);
-		list.unmount(host);
-		GridView<i64> grid = GridView<i64>(host, root, "grid", 2, 150.0, 92.0, 8.0, 2, (i64 index) => songs[index]);
-		grid.setItemCount(host, rows, 320.0, 200.0);
-		scrollThrough("grid", session, "grid.root", false, f64(rows / 2) * 100.0, 40, frame);
-		grid.unmount(host);
-		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
-		strip.setItems(host, songs, 320.0);
-		scrollThrough("strip", session, "strip.root", true, f64(rows) * 100.0, 40, frame);
-		strip.unmount(host);
-		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
-		tree.setNodes(host, nodes, 320.0, 200.0);
-		scrollThrough("tree", session, "tree.root", false, f64(rows) * 40.0, 40, frame);
-		tree.unmount(host);
-		LogView log = LogView(host, root, "log", 1024, 40.0);
-		for (i64 i = 0; i < 1024; i += 1) {
-			log.append(host, LogLevel.Info, songs[i]);
+		if (shown.startsWith("list")) {
+			ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+			list.setItems(host, songs, 320.0, 200.0);
+			bool slowly = shown == "list by the pixel";
+			scrollThrough(shown, session, "list.root", false, slowly ? 90.0 : f64(rows) * 40.0, slowly ? 90 : 100, frame);
+		} else if (shown == "grid") {
+			GridView<i64> grid = GridView<i64>(host, root, "grid", 2, 150.0, 92.0, 8.0, 2, (i64 index) => songs[index]);
+			grid.setItemCount(host, rows, 320.0, 200.0);
+			scrollThrough(shown, session, "grid.root", false, f64(rows / 2) * 100.0, 40, frame);
+		} else if (shown == "strip") {
+			StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
+			strip.setItems(host, songs, 320.0);
+			scrollThrough(shown, session, "strip.root", true, f64(rows) * 100.0, 40, frame);
+		} else if (shown == "tree") {
+			Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+			for (i64 i = 0; i < rows; i += 1) {
+				nodes.push(TreeNodeItem<i64>(i, -1, songs[i], i));
+			}
+			TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
+			tree.setNodes(host, nodes, 320.0, 200.0);
+			scrollThrough(shown, session, "tree.root", false, f64(rows) * 40.0, 40, frame);
+		} else {
+			LogView log = LogView(host, root, "log", rows, 40.0);
+			for song in songs {
+				log.append(host, LogLevel.Info, song);
+			}
+			scrollThrough(shown, session, "log.vp", false, -1024.0 * 40.0, 40, frame);
 		}
-		scrollThrough("log", session, "log.vp", false, -1024.0 * 40.0, 40, frame);
-		log.unmount(host);
 	} finally {
 		session.close();
 	}
+	return 0;
 }
-""", UI), [f"{name}: true 0 frames allocated, 0 at most"
-           for name in ("list", "list by the pixel", "grid", "strip", "tree", "log")])
+"""}, UI), self.store, jobs=2)
+        self.assertEqual(made.diagnostics, [])
+        views = ("list", "list by the pixel", "grid", "strip", "tree", "log")
+        running = [subprocess.Popen([made.executable, view], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for view in views]
+        try:
+            self.assertEqual([each.communicate(timeout=60)[0] for each in running],
+                             [f"{view}: true 0 frames allocated, 0 at most\n" for view in views])
+        finally:
+            for each in running:
+                each.kill()
+                each.wait()
 
     # Showing a new row makes 7 objects for its native text, and nothing else allocates.
     @live_macos

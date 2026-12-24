@@ -2,11 +2,11 @@
 
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
+import Library.UI.Virtual.ViewportMode;
 
 /// Cross-axis alignment inside container layouts.
 public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
@@ -64,21 +64,31 @@ class NodeSubTable {
 		self.byHandle = Map<u64, BoundSubNode>();
 	}
 
-	void attach(u64 handle, @closes Subscription sub) {
-		BoundSubNode? head = null;
+	/// Puts `node`, which has no next one yet, in front of the subscriptions of `handle`.
+	void attach(u64 handle, BoundSubNode node) {
 		try {
-			head = self.byHandle[handle];
-		} catch (IError err) {
-			sub.close();
-			throw err;
-		}
-		BoundSubNode node = BoundSubNode(sub, head);
-		try {
+			node.next = self.byHandle[handle];
 			self.byHandle[handle] = node;
 		} catch (IError err) {
 			node.sub.close();
 			throw err;
 		}
+	}
+
+	/// Takes the subscriptions of `handle` out, and returns them with `rest` after them.
+	BoundSubNode? takeBefore(BoundSubNode? rest, u64 handle) {
+		BoundSubNode? head = self.byHandle.remove(handle);
+		if (head == null) {
+			return rest;
+		}
+		BoundSubNode last = head;
+		BoundSubNode? next = last.next;
+		while (next != null) {
+			last = next;
+			next = last.next;
+		}
+		last.next = rest;
+		return head;
 	}
 
 	i64 clearHandle(u64 handle) {
@@ -280,88 +290,95 @@ class NodeStorage {
 		}
 	}
 
-	private static MemoryRange<T> growRange<T : scalar>(MemoryRange<T> src, i64 newCap, T fillVal) {
-		MemoryRange<T> dst = MemoryRange.allocate<T>(newCap);
-		dst.copyRange(0, src, 0, src.length);
-		if (fillVal != dst[newCap - 1]) {
-			dst.fillRange(fillVal, src.length, newCap - src.length);
-		}
-		return dst;
+	/// Copies the values of a range to the start of a longer one, and returns that.
+	private static MemoryRange<T> moved<T>(MemoryRange<T> from, MemoryRange<T> to) {
+		to.copyRange(0, from, 0, from.length);
+		return to;
 	}
 
-	/// Doubles the SoA backing arrays while preserving every existing slot value.
-	i64 grow() {
-		if (self.cap > MAX_NODE_STORAGE_CAP / 2) {
-			throw OutOfMemory(self.cap * 2);
+	/// Copies the values of a list to the start of a longer one, and returns that.
+	private static Vector<T> movedList<T>(Vector<T> from, Vector<T> to) {
+		for (i64 slot = 0; slot < from.length; slot += 1) {
+			to[slot] = from[slot];
 		}
-		i64 oldCap = self.cap;
-		i64 nextCap = oldCap * 2;
-		self.slotHandles = NodeStorage.growRange<u64>(self.slotHandles, nextCap, 0);
-		self.dirtyMasks = NodeStorage.growRange<u64>(self.dirtyMasks, nextCap, 0);
-		self.inDirty = NodeStorage.growRange<u8>(self.inDirty, nextCap, 0);
-		self.dirtyQueue = NodeStorage.growRange<i64>(self.dirtyQueue, nextCap, 0);
-		self.flushQueue = NodeStorage.growRange<i64>(self.flushQueue, nextCap, 0);
-		self.parentSlots = NodeStorage.growRange<i64>(self.parentSlots, nextCap, -1);
-		self.firstChildren = NodeStorage.growRange<i64>(self.firstChildren, nextCap, -1);
-		self.lastChildren = NodeStorage.growRange<i64>(self.lastChildren, nextCap, -1);
-		self.prevSiblings = NodeStorage.growRange<i64>(self.prevSiblings, nextCap, -1);
-		self.nextSiblings = NodeStorage.growRange<i64>(self.nextSiblings, nextCap, -1);
-		self.childCounts = NodeStorage.growRange<i64>(self.childCounts, nextCap, 0);
-		self.flags = NodeStorage.growRange<u32>(self.flags, nextCap, 0);
-		self.values = NodeStorage.growRange<f64>(self.values, nextCap, 0.0);
-		self.minVals = NodeStorage.growRange<f64>(self.minVals, nextCap, 0.0);
-		self.maxVals = NodeStorage.growRange<f64>(self.maxVals, nextCap, 1.0);
-		self.progresses = NodeStorage.growRange<f64>(self.progresses, nextCap, 0.0);
-		self.opacities = NodeStorage.growRange<f64>(self.opacities, nextCap, 1.0);
-		self.borderWidths = NodeStorage.growRange<f64>(self.borderWidths, nextCap, 0.0);
-		self.cornerRadii = NodeStorage.growRange<f64>(self.cornerRadii, nextCap, 0.0);
-		self.fontSizes = NodeStorage.growRange<f64>(self.fontSizes, nextCap, DEFAULT_FONT_SIZE);
-		self.selectedIndices = NodeStorage.growRange<i64>(self.selectedIndices, nextCap, 0);
-		self.bgColors = NodeStorage.growRange<u32>(self.bgColors, nextCap, 0);
-		self.fgColors = NodeStorage.growRange<u32>(self.fgColors, nextCap, 0);
-		self.borderColors = NodeStorage.growRange<u32>(self.borderColors, nextCap, 0);
-		self.prefW = NodeStorage.growRange<f64>(self.prefW, nextCap, 0.0);
-		self.prefH = NodeStorage.growRange<f64>(self.prefH, nextCap, 0.0);
-		self.minW = NodeStorage.growRange<f64>(self.minW, nextCap, 0.0);
-		self.minH = NodeStorage.growRange<f64>(self.minH, nextCap, 0.0);
-		self.maxW = NodeStorage.growRange<f64>(self.maxW, nextCap, DEFAULT_MAX_EXTENT);
-		self.maxH = NodeStorage.growRange<f64>(self.maxH, nextCap, DEFAULT_MAX_EXTENT);
-		self.flexGrows = NodeStorage.growRange<f64>(self.flexGrows, nextCap, 0.0);
-		self.padL = NodeStorage.growRange<f64>(self.padL, nextCap, 0.0);
-		self.padT = NodeStorage.growRange<f64>(self.padT, nextCap, 0.0);
-		self.padR = NodeStorage.growRange<f64>(self.padR, nextCap, 0.0);
-		self.padB = NodeStorage.growRange<f64>(self.padB, nextCap, 0.0);
-		self.gaps = NodeStorage.growRange<f64>(self.gaps, nextCap, 0.0);
-		self.gridCols = NodeStorage.growRange<i64>(self.gridCols, nextCap, 1);
-		self.gridCol = NodeStorage.growRange<i64>(self.gridCol, nextCap, -1);
-		self.gridRow = NodeStorage.growRange<i64>(self.gridRow, nextCap, -1);
-		self.gridColSpan = NodeStorage.growRange<i64>(self.gridColSpan, nextCap, 1);
-		self.gridRowSpan = NodeStorage.growRange<i64>(self.gridRowSpan, nextCap, 1);
-		self.zIndices = NodeStorage.growRange<i64>(self.zIndices, nextCap, 0);
-		self.scrollX = NodeStorage.growRange<f64>(self.scrollX, nextCap, 0.0);
-		self.scrollY = NodeStorage.growRange<f64>(self.scrollY, nextCap, 0.0);
-		self.zoomVals = NodeStorage.growRange<f64>(self.zoomVals, nextCap, 1.0);
-		self.contentW = NodeStorage.growRange<f64>(self.contentW, nextCap, 0.0);
-		self.contentH = NodeStorage.growRange<f64>(self.contentH, nextCap, 0.0);
-		self.posX = NodeStorage.growRange<f64>(self.posX, nextCap, 0.0);
-		self.posY = NodeStorage.growRange<f64>(self.posY, nextCap, 0.0);
-		for (i64 i = oldCap; i < nextCap; i += 1) {
-			self.kinds.push(ControlKind.Grid);
-			self.materials.push(MaterialKind.None);
-			self.icons.push(IconKind.None);
-			self.viewportModes.push(ViewportMode.Fixed);
-			self.alignments.push(LayoutAlign.Stretch);
-			self.selfAligns.push(LayoutAlign.Stretch);
-			self.gridConfigs.push(null);
-			self.tags.push("");
-			self.titles.push("");
-			self.texts.push("");
-			self.placeholders.push("");
-			self.ariaLabels.push("");
-			self.optionLists.push(null);
+		return to;
+	}
+
+	/// Makes room for twice as many nodes as `capacity`, and returns whether it did. Each array is an object, and making
+	/// one can run a destructor that uses the tree. So all of them are made before the first one is stored, and when the
+	/// storage has another capacity by then, it stays as it is.
+	bool grow(i64 capacity) {
+		if (capacity > MAX_NODE_STORAGE_CAP / 2) {
+			throw OutOfMemory(capacity * 2);
 		}
-		self.cap = nextCap;
-		return nextCap;
+		NodeStorage larger = NodeStorage(capacity * 2);
+		if (self.cap != capacity) {
+			return false;
+		}
+		self.slotHandles = NodeStorage.moved(self.slotHandles, larger.slotHandles);
+		self.kinds = NodeStorage.movedList(self.kinds, larger.kinds);
+		self.dirtyMasks = NodeStorage.moved(self.dirtyMasks, larger.dirtyMasks);
+		self.inDirty = NodeStorage.moved(self.inDirty, larger.inDirty);
+		self.dirtyQueue = NodeStorage.moved(self.dirtyQueue, larger.dirtyQueue);
+		self.flushQueue = NodeStorage.moved(self.flushQueue, larger.flushQueue);
+		self.parentSlots = NodeStorage.moved(self.parentSlots, larger.parentSlots);
+		self.firstChildren = NodeStorage.moved(self.firstChildren, larger.firstChildren);
+		self.lastChildren = NodeStorage.moved(self.lastChildren, larger.lastChildren);
+		self.prevSiblings = NodeStorage.moved(self.prevSiblings, larger.prevSiblings);
+		self.nextSiblings = NodeStorage.moved(self.nextSiblings, larger.nextSiblings);
+		self.childCounts = NodeStorage.moved(self.childCounts, larger.childCounts);
+		self.flags = NodeStorage.moved(self.flags, larger.flags);
+		self.values = NodeStorage.moved(self.values, larger.values);
+		self.minVals = NodeStorage.moved(self.minVals, larger.minVals);
+		self.maxVals = NodeStorage.moved(self.maxVals, larger.maxVals);
+		self.progresses = NodeStorage.moved(self.progresses, larger.progresses);
+		self.opacities = NodeStorage.moved(self.opacities, larger.opacities);
+		self.borderWidths = NodeStorage.moved(self.borderWidths, larger.borderWidths);
+		self.cornerRadii = NodeStorage.moved(self.cornerRadii, larger.cornerRadii);
+		self.fontSizes = NodeStorage.moved(self.fontSizes, larger.fontSizes);
+		self.selectedIndices = NodeStorage.moved(self.selectedIndices, larger.selectedIndices);
+		self.bgColors = NodeStorage.moved(self.bgColors, larger.bgColors);
+		self.fgColors = NodeStorage.moved(self.fgColors, larger.fgColors);
+		self.borderColors = NodeStorage.moved(self.borderColors, larger.borderColors);
+		self.materials = NodeStorage.movedList(self.materials, larger.materials);
+		self.icons = NodeStorage.movedList(self.icons, larger.icons);
+		self.prefW = NodeStorage.moved(self.prefW, larger.prefW);
+		self.prefH = NodeStorage.moved(self.prefH, larger.prefH);
+		self.minW = NodeStorage.moved(self.minW, larger.minW);
+		self.minH = NodeStorage.moved(self.minH, larger.minH);
+		self.maxW = NodeStorage.moved(self.maxW, larger.maxW);
+		self.maxH = NodeStorage.moved(self.maxH, larger.maxH);
+		self.flexGrows = NodeStorage.moved(self.flexGrows, larger.flexGrows);
+		self.padL = NodeStorage.moved(self.padL, larger.padL);
+		self.padT = NodeStorage.moved(self.padT, larger.padT);
+		self.padR = NodeStorage.moved(self.padR, larger.padR);
+		self.padB = NodeStorage.moved(self.padB, larger.padB);
+		self.gaps = NodeStorage.moved(self.gaps, larger.gaps);
+		self.gridCols = NodeStorage.moved(self.gridCols, larger.gridCols);
+		self.gridCol = NodeStorage.moved(self.gridCol, larger.gridCol);
+		self.gridRow = NodeStorage.moved(self.gridRow, larger.gridRow);
+		self.gridColSpan = NodeStorage.moved(self.gridColSpan, larger.gridColSpan);
+		self.gridRowSpan = NodeStorage.moved(self.gridRowSpan, larger.gridRowSpan);
+		self.zIndices = NodeStorage.moved(self.zIndices, larger.zIndices);
+		self.scrollX = NodeStorage.moved(self.scrollX, larger.scrollX);
+		self.scrollY = NodeStorage.moved(self.scrollY, larger.scrollY);
+		self.zoomVals = NodeStorage.moved(self.zoomVals, larger.zoomVals);
+		self.contentW = NodeStorage.moved(self.contentW, larger.contentW);
+		self.contentH = NodeStorage.moved(self.contentH, larger.contentH);
+		self.posX = NodeStorage.moved(self.posX, larger.posX);
+		self.posY = NodeStorage.moved(self.posY, larger.posY);
+		self.viewportModes = NodeStorage.movedList(self.viewportModes, larger.viewportModes);
+		self.alignments = NodeStorage.movedList(self.alignments, larger.alignments);
+		self.selfAligns = NodeStorage.movedList(self.selfAligns, larger.selfAligns);
+		self.gridConfigs = NodeStorage.movedList(self.gridConfigs, larger.gridConfigs);
+		self.tags = NodeStorage.movedList(self.tags, larger.tags);
+		self.titles = NodeStorage.movedList(self.titles, larger.titles);
+		self.texts = NodeStorage.movedList(self.texts, larger.texts);
+		self.placeholders = NodeStorage.movedList(self.placeholders, larger.placeholders);
+		self.ariaLabels = NodeStorage.movedList(self.ariaLabels, larger.ariaLabels);
+		self.optionLists = NodeStorage.movedList(self.optionLists, larger.optionLists);
+		self.cap = larger.cap;
+		return true;
 	}
 
 	/// Resets a newly allocated or recycled slot `s` to canonical defaults (preserves `inDirty` queue invariant).

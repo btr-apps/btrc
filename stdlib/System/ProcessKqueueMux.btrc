@@ -1,139 +1,118 @@
-//! Apple `kqueue` event multiplexer and `F_SETNOSIGPIPE` stdin pipe helpers for `Process.run`.
+//! macOS, iOS and iPadOS: the pipes of a child, and one wait for all of them and for its end.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
-import Library.System.Error;
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Raw;
+import Library.System.ProcessRun;
+import Library.System.RawAppleFcntl;
 import Library.System.RawAppleKqueue;
-import Library.System.RawApplePipe;
 import Library.System.RawPosix;
 
-/// Creates a `(readFd, writeFd)` pipe pair for child stdin on Apple platforms.
-(i32, i32) appleCreateStdinFdPair() {
+/// The two ends of a new pipe. Apple has no `pipe2`. A child that another thread starts in the same moment doesn't get them, because
+/// `spawnFlags` gives it only what it's meant to have, but a program that something else starts may.
+(i32, i32) createPipeFds() {
 	return pipe();
 }
 
-/// Suppresses `SIGPIPE` on stdin pipe write-end `fd` via Apple `F_SETNOSIGPIPE`.
-void appleConfigureStdinNoSigpipe(i32 fd) {
-	try {
+/// Writes to a pipe. If nobody reads it any more, that's an error and never the signal `SIGPIPE`, which would end this program.
+class QuietPipeWriter {
+	private i32 fd = -1;
+
+	/// To be called before the first `write`, with the end of the pipe to write to.
+	void open(i32 fd) {
 		fcntl(fd, i32(F_SETNOSIGPIPE()), 1);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
+		self.fd = fd;
+	}
+
+	i64 write(MemoryRange<u8> data) {
+		return write(self.fd, data);
 	}
 }
 
-/// Writes `data` to `fd` without raising `SIGPIPE` (`F_SETNOSIGPIPE` enabled on `fd`).
-@send i64 appleWriteStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
-	return write(fd, data);
-}
+/// Waits for several pipes and for the end of one child at once.
+class ProcessMux {
+	private FileDescriptor queue;
+	private Kevent change = Kevent();
+	private Kevent event = Kevent();
+	private KqTimespec time = KqTimespec();
+	/// Whether the child had ended before anybody could wait for it.
+	private bool hasChildEnded = false;
 
-/// Kernel `kqueue` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
-class ProcessKqueueMux {
-	FileDescriptor kqFd;
-	Kevent changeEv;
-	Kevent outEv;
-	KqTimespec timeoutSpec;
-
-	ProcessKqueueMux(@closes FileDescriptor kqFd) {
-		self.kqFd = kqFd;
-		self.changeEv = Kevent();
-		self.outEv = Kevent();
-		self.timeoutSpec = KqTimespec();
+	ProcessMux() {
+		self.queue = FileDescriptor(kqueue());
+		fcntl(self.queue.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
 	}
 
-	static ProcessKqueueMux create() {
-		i32 raw = -1;
-		try {
-			raw = kqueue();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-		FileDescriptor? owned = FileDescriptor(raw);
-		try {
-			try {
-				fcntl(owned.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e);
-			}
-			FileDescriptor fd = owned;
-			owned = null;
-			return ProcessKqueueMux(fd);
-		} finally {
-			owned?.close();
-		}
-	}
-
-	private void registerFilter(i32 fd, i16 filter, u16 flags) {
-		self.changeEv.setIdent(u64(fd));
-		self.changeEv.setFilter(filter);
-		self.changeEv.setFlags(flags);
-		self.changeEv.setFflags(0);
-		self.changeEv.setData(0);
-		try {
-			kevent(self.kqFd.raw(), self.changeEv, 1, null, 0, null);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	@noThrow private void deleteFilter(i32 fd, i16 filter) {
-		try {
-			self.changeEv.setIdent(u64(fd));
-			self.changeEv.setFilter(filter);
-			self.changeEv.setFlags(u16(EV_DELETE()));
-			self.changeEv.setFflags(0);
-			self.changeEv.setData(0);
-			kevent(self.kqFd.raw(), self.changeEv, 1, null, 0, null);
-		} catch (IError ignored) {}
+	private void apply(i64 what, i16 filter, u16 flags, u32 details) {
+		self.change.setIdent(u64(what));
+		self.change.setFilter(filter);
+		self.change.setFlags(flags);
+		self.change.setFflags(details);
+		self.change.setData(0);
+		kevent(self.queue.raw(), self.change, 1, null, 0, null);
 	}
 
 	void addRead(i32 fd) {
-		self.registerFilter(fd, i16(EVFILT_READ()), u16(EV_ADD()));
-	}
-
-	@noThrow void removeRead(i32 fd) {
-		self.deleteFilter(fd, i16(EVFILT_READ()));
+		self.apply(i64(fd), i16(EVFILT_READ()), u16(EV_ADD()), 0);
 	}
 
 	void addWrite(i32 fd) {
-		self.registerFilter(fd, i16(EVFILT_WRITE()), u16(EV_ADD()));
+		self.apply(i64(fd), i16(EVFILT_WRITE()), u16(EV_ADD()), 0);
 	}
 
-	@noThrow void removeWrite(i32 fd) {
-		self.deleteFilter(fd, i16(EVFILT_WRITE()));
-	}
-
-	/// Waits up to `timeoutNs` (`< 0` for infinite), returning `(fd, isWrite, isEofOrErr)` or `(-1, false, false)` on timeout/`EINTR`.
-	(i32, bool, bool) waitOne(i64 timeoutNs) {
-		i32 ready = 0;
+	/// Of the two filters only one is there.
+	@noThrow void remove(i32 fd) {
 		try {
-			if (timeoutNs < 0) {
-				ready = kevent(self.kqFd.raw(), null, 0, self.outEv, 1, null);
-			} else {
-				self.timeoutSpec.setSec(timeoutNs / NANOS_PER_SECOND);
-				self.timeoutSpec.setNsec(timeoutNs % NANOS_PER_SECOND);
-				ready = kevent(self.kqFd.raw(), null, 0, self.outEv, 1, self.timeoutSpec);
+			self.apply(i64(fd), i16(EVFILT_READ()), u16(EV_DELETE()), 0);
+		} catch (IError ignored) {}
+		try {
+			self.apply(i64(fd), i16(EVFILT_WRITE()), u16(EV_DELETE()), 0);
+		} catch (IError ignored) {}
+	}
+
+	/// Waits for the end of the child `pid` too.
+	void addChild(i32 pid) {
+		try {
+			self.apply(i64(pid), i16(EVFILT_PROC()), u16(EV_ADD() | EV_ONESHOT()), u32(NOTE_EXIT()));
+		} catch (PlatformError e) {
+			if (e.code != i32(ESRCH())) {
+				throw e;
+			}
+			self.hasChildEnded = true;
+		}
+	}
+
+	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention. Returns its descriptor,
+	/// `CHILD_ENDED`, or `NOTHING_READY` when the time is up or a signal came, and whether a pipe is broken.
+	(i32, bool) waitOne(i64 nanos) {
+		if (self.hasChildEnded) {
+			self.hasChildEnded = false;
+			return (CHILD_ENDED, false);
+		}
+		self.time.setSec(nanos / NANOS_PER_SECOND);
+		self.time.setNsec(nanos % NANOS_PER_SECOND);
+		try {
+			if (kevent(self.queue.raw(), null, 0, self.event, 1, nanos < 0 ? null : self.time) == 0) {
+				return (NOTHING_READY, false);
 			}
 		} catch (PlatformError e) {
-			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-				return (-1, false, false);
+			if (e.code == i32(EINTR())) {
+				return (NOTHING_READY, false);
 			}
-			throw SystemError.fromPlatformError(e);
+			throw e;
 		}
-		if (ready <= 0) {
-			return (-1, false, false);
+		if (self.event.filter() == i16(EVFILT_PROC())) {
+			return (CHILD_ENDED, false);
 		}
-		i32 readyFd = i32(self.outEv.ident());
-		bool isWrite = self.outEv.filter() == i16(EVFILT_WRITE());
-		bool isEof = (self.outEv.flags() & u16(EV_EOF() | EV_ERROR())) != 0;
-		return (readyFd, isWrite, isEof);
+		bool isBroken = self.event.filter() == i16(EVFILT_WRITE()) && (self.event.flags() & u16(EV_EOF() | EV_ERROR())) != 0;
+		return (i32(self.event.ident()), isBroken);
 	}
 
 	@closes @noThrow void close() {
-		self.kqFd.close();
+		self.queue.close();
 	}
 
-	~ProcessKqueueMux() {
-		self.kqFd.close();
+	~ProcessMux() {
+		self.queue.close();
 	}
 }

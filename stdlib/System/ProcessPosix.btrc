@@ -1,0 +1,466 @@
+//! Children on POSIX systems.
+//!
+//! A run owns its pipes and gives the child only its own ends. One wait covers the child's output, its input, its end and the time
+//! limit, and nothing here ever sleeps between two looks. The child stays in the process group of this program, so that a terminal
+//! treats both alike. Only when a limit is exceeded does the run look for the processes that the child started, to end them.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.System.Clock;
+import Library.System.Directory;
+import Library.System.Env;
+import Library.System.File;
+import Library.System.HostEnvBackend;
+import Library.System.InputBuffer;
+import Library.System.Path;
+import Library.System.ProcessMux;
+import Library.System.ProcessRun;
+import Library.System.ProcessSpawn;
+import Library.System.ProcessTable;
+import Library.System.ProcessTree;
+import Library.System.RawPosix;
+import Library.System.SignalTable;
+
+const i64 PIPE_CHUNK = 65536;
+/// Reading fewer bytes than this at once isn't worth a call.
+const i64 PIPE_LEAST_ROOM = 4096;
+/// So many chunks one stream moves before the others and the deadline have their turn.
+const i64 PIPE_MAX_CHUNKS = 16;
+/// How long a child that was sent `SIGKILL` may take to end before nobody waits for it any more.
+const i64 CHILD_END_NANOS = 1000000000;
+const i32 FIRST_PRIVATE_FD = 3;
+const i32 WAIT_SIGNAL_MASK = 127;
+const i32 WAIT_EXIT_SHIFT = 8;
+const i32 WAIT_EXIT_MASK = 255;
+const i32 SIGNAL_EXIT_BASE = 128;
+
+/// The folders of programs if the variable `PATH` isn't there.
+@inline string defaultPath() {
+	return "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+}
+
+@inline i32 posixWaitNoHangFlag() {
+	return i32(WNOHANG());
+}
+
+/// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
+class PlatformChildProcess {
+	private i32 childPid;
+	private bool waited = false;
+	private i32 cachedExit = 0;
+	private i32 cachedSignal = 0;
+
+	PlatformChildProcess(i32 pid) {
+		self.childPid = pid;
+	}
+
+	@noThrow private void reapInternal() {
+		if (!self.waited) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.waited = true;
+			}
+		}
+	}
+
+	~PlatformChildProcess() {
+		self.reapInternal();
+	}
+
+	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
+		i32 sig = rawStatus & WAIT_SIGNAL_MASK;
+		if (sig == 0) {
+			return ((rawStatus >> WAIT_EXIT_SHIFT) & WAIT_EXIT_MASK, 0);
+		}
+		return (SIGNAL_EXIT_BASE + sig, sig);
+	}
+
+	@inline @realtime i32 pid { get => self.childPid; }
+
+	@inline @realtime bool isClosed { get => self.waited; }
+
+	@inline @realtime i32 terminationSignal { get => self.cachedSignal; }
+
+	i32 wait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(self.childPid));
+		self.cachedExit = code;
+		self.cachedSignal = sig;
+		self.waited = true;
+		return self.cachedExit;
+	}
+
+	i32? tryWait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		var (wpid, rawStatus) = waitProcess(self.childPid, posixWaitNoHangFlag());
+		if (wpid == 0) {
+			return null;
+		}
+		var (code, sig) = PlatformChildProcess.decodeWaitStatus(rawStatus);
+		self.cachedExit = code;
+		self.cachedSignal = sig;
+		self.waited = true;
+		return code;
+	}
+
+	void kill(Signal sig) {
+		if (self.waited) {
+			return;
+		}
+		sendSignal(self.childPid, hostSignalNumber(sig));
+	}
+
+	@closes @noThrow void close() {
+		self.reapInternal();
+	}
+}
+
+i32 platformProcessPid() {
+	return processId();
+}
+
+i32 platformProcessParentPid() {
+	return parentProcessId();
+}
+
+u32 platformProcessUid() {
+	return uid();
+}
+
+u32 platformProcessEffectiveUid() {
+	return effectiveUid();
+}
+
+/// Whether `path` is a file that this program may run. Its mode alone doesn't tell for whom.
+bool isPosixProgram(string path) {
+	try {
+		return mayRunOrEnter(path) && File.info(path).isFile;
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
+string? platformFindExecutable(string name) {
+	if (name.contains("/")) {
+		return isPosixProgram(name) ? name : null;
+	}
+	for folder in (Env.get("PATH") || defaultPath()).split(":") {
+		string candidate = f"{folder.isEmpty ? "." : folder}/{name}";
+		if (isPosixProgram(candidate)) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
+/// The variables of a child as `NAME=value`: with `isInherited` those of this program, and then those of `changes` in their place.
+Vector<string> posixChildEnv(Map<string, string>? changes, bool isInherited) {
+	Vector<string> own = isInherited ? readHostEnvironment() : [];
+	if (changes == null) {
+		return own;
+	}
+	Vector<string> all = Vector<string>(own.length + changes.length);
+	for entry in own {
+		i64 end = entry.indexOf("=");
+		if (end < 0 || !changes.has(entry.slice(0, end))) {
+			all.push(entry);
+		}
+	}
+	for name in changes.keys() {
+		all.push(f"{name}={changes[name] || ""}");
+	}
+	return all;
+}
+
+/// The path of the program to start for `program`. For a child that starts in another folder, the system would look for a relative
+/// path there, so it's completed here with the folder of this program.
+string posixProgramPath(string program, string? cwd) {
+	string? found = program.contains("/") ? program : platformFindExecutable(program);
+	if (found == null || found.isEmpty) {
+		throw PlatformError("posix_spawn", i32(ENOENT()), program);
+	}
+	return cwd == null || Path.isAbsolute(found) ? found : Path.join(Directory.current(), found);
+}
+
+/// A program may look for its own files by the path in its first argument, so that has to be right in the child's folder too.
+Vector<string> posixBuildArgv(string program, string path, Vector<string> args) {
+	Vector<string> argv = Vector<string>(args.length + 1);
+	argv.push(program.contains("/") ? path : program);
+	argv.extend(args);
+	return argv;
+}
+
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+	string path = posixProgramPath(program, cwd);
+	ChildStreams streams = ChildStreams(SHARED_STREAM, SHARED_STREAM, SHARED_STREAM);
+	return PlatformChildProcess(startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams));
+}
+
+/// `fd` under a number that is none of the three standard streams, which this program may have closed, and that no other program inherits.
+FileDescriptor movedAboveStdio(i32 fd) {
+	return FileDescriptor(fcntl(fd, i32(F_DUPFD_CLOEXEC()), FIRST_PRIVATE_FD));
+}
+
+/// A new pipe that a child gets only by name.
+PipePair privatePipe() {
+	var (readFd, writeFd) = createPipeFds();
+	PipePair first = PipePair(FileDescriptor(readFd), FileDescriptor(writeFd));
+	try {
+		return PipePair(movedAboveStdio(readFd), movedAboveStdio(writeFd));
+	} finally {
+		first.close();
+	}
+}
+
+void setNonBlocking(FileDescriptor file) {
+	fcntl(file.raw(), i32(F_SETFL()), fcntl(file.raw(), i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+}
+
+/// Waits for `pid`, takes its number back and returns its raw status.
+i32 waitPosixPid(i32 pid) {
+	while (true) {
+		try {
+			var (_, rawStatus) = waitProcess(pid);
+			return rawStatus;
+		} catch (PlatformError e) {
+			if (e.code != i32(EINTR())) {
+				throw e;
+			}
+		}
+	}
+	return 0;
+}
+
+/// Reads one output stream of a child.
+class PosixOutputReader {
+	private PipePair pipe = privatePipe();
+	private InputBuffer kept = InputBuffer(PIPE_CHUNK);
+	bool isAtEnd = false;
+
+	~PosixOutputReader() {
+		self.pipe.close();
+	}
+
+	i32 fd { get => self.pipe.reader.raw(); }
+
+	/// The end that the child writes to.
+	i32 childFd() {
+		return self.pipe.writer.raw();
+	}
+
+	/// To be called once the child has its own copy of `childFd`, so that the stream ends when the child closes that.
+	void watch(ProcessMux mux) {
+		self.pipe.closeWriter();
+		setNonBlocking(self.pipe.reader);
+		mux.addRead(self.fd);
+	}
+
+	/// Reads what the pipe holds now. The limit keeps a child that never stops writing from holding up the deadline.
+	void step(ProcessRun run, ProcessMux mux) {
+		for (i64 n = 0; n < PIPE_MAX_CHUNKS && !self.isAtEnd; n += 1) {
+			try {
+				i64 got = self.pipe.reader.readBytes(self.kept.room(PIPE_LEAST_ROOM));
+				run.keep(self.kept, got);
+				self.isAtEnd = got == 0;
+			} catch (PlatformError e) {
+				ErrorKind kind = e.kind;
+				if (kind == ErrorKind.WouldBlock) {
+					return;
+				}
+				if (kind != ErrorKind.Interrupted) {
+					throw e;
+				}
+			}
+		}
+		if (self.isAtEnd) {
+			mux.remove(self.fd);
+		}
+	}
+
+	MemoryRange<u8> bytes() {
+		return self.kept.bytes();
+	}
+
+	@closes @noThrow void close() {
+		self.pipe.close();
+	}
+}
+
+/// Writes a child's input without ever waiting for it.
+class PosixInputWriter {
+	private PipePair pipe = privatePipe();
+	private MemoryRange<u8> data;
+	private QuietPipeWriter writer = QuietPipeWriter();
+	private i64 sent = 0;
+
+	PosixInputWriter(MemoryRange<u8> data) {
+		self.data = data;
+	}
+
+	~PosixInputWriter() {
+		self.pipe.close();
+	}
+
+	i32 fd { get => self.pipe.writer.raw(); }
+
+	/// The end that the child reads.
+	i32 childFd() {
+		return self.pipe.reader.raw();
+	}
+
+	/// To be called once the child has its own copy of `childFd`, so that writing fails when the child no longer reads.
+	void watch(ProcessMux mux) {
+		self.pipe.closeReader();
+		setNonBlocking(self.pipe.writer);
+		self.writer.open(self.fd);
+		mux.addWrite(self.fd);
+	}
+
+	/// Writes what the child takes now and returns whether there is more to write. There isn't when the child no longer reads: its
+	/// exit code then tells more than an error here.
+	private bool write() {
+		for (i64 n = 0; n < PIPE_MAX_CHUNKS && self.sent < self.data.length; n += 1) {
+			try {
+				self.sent += self.writer.write(self.data.slice(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
+			} catch (PlatformError e) {
+				ErrorKind kind = e.kind;
+				if (kind != ErrorKind.Interrupted) {
+					return kind == ErrorKind.WouldBlock;
+				}
+			}
+		}
+		return self.sent < self.data.length;
+	}
+
+	/// Goes on writing, and tells the child when nothing more comes.
+	void step(ProcessMux mux, bool isBroken) {
+		if (isBroken || !self.write()) {
+			mux.remove(self.fd);
+			self.pipe.closeWriter();
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.pipe.close();
+	}
+}
+
+/// One run of a child. The child stays unreaped until the run is over, so its process id is still its own when it's ended: once a child
+/// is reaped, the system may give the number to another process.
+class PosixRun {
+	private ProcessRun run;
+	private PosixOutputReader output = PosixOutputReader();
+	private PosixOutputReader errors = PosixOutputReader();
+	private PosixInputWriter? input = null;
+	private ProcessMux mux = ProcessMux();
+	/// 0 before the child has started and after it was reaped.
+	private i32 pid = 0;
+	/// Whether the child has ended. The system reports that only once.
+	private bool hasEnded = false;
+
+	PosixRun(ProcessRun run) {
+		self.run = run;
+		MemoryRange<u8>? data = run.stdinData;
+		if (data != null) {
+			self.input = PosixInputWriter(data);
+		}
+	}
+
+	~PosixRun() {
+		self.closeInternal();
+	}
+
+	void start(string path) {
+		Vector<string> argv = posixBuildArgv(self.run.program, path, self.run.args);
+		Vector<string> envp = posixChildEnv(self.run.env, self.run.inheritEnv);
+		i32 childInput = self.input?.childFd() || (self.run.shareStdin ? SHARED_STREAM : NO_INPUT);
+		self.pid = startPosixChild(path, argv, envp, self.run.cwd, ChildStreams(childInput, self.output.childFd(), self.errors.childFd()));
+		self.output.watch(self.mux);
+		self.errors.watch(self.mux);
+		self.input?.watch(self.mux);
+		self.mux.addChild(self.pid);
+	}
+
+	/// Moves bytes until the child has ended and both of its output streams are at their end. Returns the exit code, the signal and the
+	/// two outputs.
+	(i32, i32, MemoryRange<u8>, MemoryRange<u8>) toEnd() {
+		i32 outputFd = self.output.fd;
+		i32 errorsFd = self.errors.fd;
+		while (!self.hasEnded || !self.output.isAtEnd || !self.errors.isAtEnd) {
+			i64 left = self.run.nanosLeft();
+			if (left == 0) {
+				throw self.run.timedOut(i32(ETIMEDOUT()));
+			}
+			var (ready, isBroken) = self.mux.waitOne(left);
+			if (ready == CHILD_ENDED) {
+				self.hasEnded = true;
+			} else if (ready == outputFd) {
+				self.output.step(self.run, self.mux);
+			} else if (ready == errorsFd) {
+				self.errors.step(self.run, self.mux);
+			} else if (ready != NOTHING_READY) {
+				self.input?.step(self.mux, isBroken);
+			}
+		}
+		i32 ended = self.pid;
+		self.pid = 0;
+		var (exitCode, signal) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(ended));
+		return (exitCode, signal, self.output.bytes(), self.errors.bytes());
+	}
+
+	/// Ends a run that has reached a limit, with the child and what it started. A child that this program may not end, such as `sudo`, is
+	/// left to itself, so that no run lasts longer than its limit.
+	private void breakOff() {
+		endProcessTree(self.pid, [self.output.fd, self.errors.fd]);
+		self.mux.remove(self.output.fd);
+		self.mux.remove(self.errors.fd);
+		i64 deadline = Clock.monotonicNanos() + CHILD_END_NANOS;
+		i64 left = CHILD_END_NANOS;
+		while (!self.hasEnded && left > 0) {
+			var (ready, _) = self.mux.waitOne(left);
+			self.hasEnded = ready == CHILD_ENDED;
+			left = deadline - Clock.monotonicNanos();
+		}
+		if (self.hasEnded) {
+			waitPosixPid(self.pid);
+		}
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.pid != 0) {
+			try {
+				self.breakOff();
+			} catch (IError ignored) {}
+			self.pid = 0;
+		}
+		self.mux.close();
+		self.input?.close();
+		self.output.close();
+		self.errors.close();
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
+(i32, i32, MemoryRange<u8>, MemoryRange<u8>) platformRunProcess(ProcessRun run) {
+	string path = posixProgramPath(run.program, run.cwd);
+	try {
+		PosixRun child = PosixRun(run);
+		try {
+			child.start(path);
+			return child.toEnd();
+		} finally {
+			child.close();
+		}
+	} catch (PlatformError e) {
+		throw e.at(run.program);
+	}
+}

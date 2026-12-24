@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
 
@@ -29,8 +30,9 @@ DEFAULT_UI_TEST_DEPS = (
     "Library.Core",
     "Library.System",
     "Library.Net",
-    "Library.Media",
+    "Library.Image",
     "Library.Crypto",
+    "Library.Geometry",
     "Library.UI",
     "Library.Testing",
     "Library.Testing.UI",
@@ -80,8 +82,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}\n")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
 
@@ -106,7 +107,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
 
     def test_image_diff_and_rgba_frame_bridge(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Media.Image;
+import Library.Image.Image;
 import Library.Testing.Expect;
 import Library.Testing.UI.ImageDiff;
 import Library.UI.PixelSurface;
@@ -117,7 +118,7 @@ void main() {
 	fA.clearRgba(0x285078FF);
 	fB.clearRgba(0x285078FF);
 
-	// 1. RgbaFrame -> ImageBuffer & PNG round-trip
+	// 1. RgbaFrame -> Image & PNG round-trip
 	MemoryRange<u8> pngA = ImageDiff.encodeRgbaFramePng(fA);
 	MemoryRange<u8> pngB0 = ImageDiff.encodeRgbaFramePng(fB);
 	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
@@ -125,8 +126,8 @@ void main() {
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
 	Expect.equalText(same.beforeSha256, same.afterSha256);
-	ImageBuffer imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
-	ImageBuffer imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
+	Image imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);
 	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
 	Console.print(true);
@@ -152,15 +153,15 @@ void main() {
 	Console.print(true);
 
 	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
-	ImageBuffer imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
-	ImageBuffer z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
+	Image imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
 	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
 	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
 	Expect.isTrue(r00 == 140 && r22 == 40);
-	ImageBuffer sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
-	ImageBuffer decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
+	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
 	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
@@ -178,7 +179,7 @@ void main() {
 		}
 	}
 	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
-	Expect.throws(() => { ImageDiff.compare(imgA, ImageBuffer.allocateRGBA8(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocateRGBA8(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
 	Console.print(true);
@@ -191,7 +192,7 @@ void main() {
 import Library.Testing.Expect;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.Layouts.OverlayLayout;
 import Library.UI.MaterialCatalog;
@@ -219,7 +220,7 @@ void main() {
 		ses.tree.setTitle(playBtn, "Play");
 		ses.tree.setPreferredSize(playBtn, 84.0, 30.0);
 		u64 searchBox = ses.host.createNode(ControlKind.TextField, "search_box");
-		ses.tree.setPreferredSize(searchBox, 180.0, 28.0);
+		ses.tree.setPreferredSize(searchBox, 180.0, 28.0); ses.tree.setPlaceholder(searchBox, "Search");
 		ses.host.appendChild(bar, hiddenBtn);
 		ses.host.appendChild(bar, playBtn);
 		ses.host.appendChild(bar, searchBox);
@@ -248,8 +249,8 @@ void main() {
 	}
 
 	// 2. Unified synthetic audit: overlap, clip, zero-area interactive & leaf, tiny hit, ellipsis, TextMeasureCache overflow, WCAG low contrast, excessive chrome, Popover/Dialog overlay exemption
-	u32 darkBg = themeColorRgba(ThemeMode.Dark, ColorToken.Surface);
-	u32 goodFg = themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary);
+	u32 darkBg = themeColorRgba(ThemeMode.Dark, Ink.Surface);
+	u32 goodFg = themeColorRgba(ThemeMode.Dark, Ink.TextPrimary);
 	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
 	Vector<UiInspectNode> defective = [
 		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
@@ -310,8 +311,8 @@ void main() {
 
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
-import Library.Media.Image;
-import Library.Media.PngCodec;
+import Library.Image.Image;
+import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
 import Library.Testing.Expect;
@@ -349,7 +350,7 @@ UiSession buildSampleSession(f64 refreshHz) {
 		ses.tree.setTitle(btn, "Start");
 		ses.tree.setPreferredSize(btn, 96.0, 30.0);
 		u64 tf = ses.host.createNode(ControlKind.TextField, "box");
-		ses.tree.setPreferredSize(tf, 160.0, 28.0);
+		ses.tree.setPreferredSize(tf, 160.0, 28.0); ses.tree.setPlaceholder(tf, "Search");
 		u64 stage = ses.host.createNode(ControlKind.Surface, "stage");
 		ses.tree.setFlexGrow(stage, 1.0);
 		ses.tree.setBackground(stage, 0x203040FF);
@@ -447,25 +448,25 @@ void main() {
 				Expect.equalText(film.frameSha256s[0], film.frameSha256s[2]);
 				string stripPath = td.path("journey.png");
 				Expect.greaterThan(film.writePng(stripPath), 100);
-				ImageBuffer dec = PngCodec.decode(File.readBytes(stripPath));
+				Image dec = PngCodec.decode(File.readBytes(stripPath));
 				Expect.equal(dec.width, film.sheet.width);
 
 				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
 				OverlayLayout hudLayer = OverlayLayout(ses.host, stage, "dev_ov", MaterialKind.Overlay, LayoutAlign.End, 360.0, 280.0);
 				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudLayer.hudHandle, "tel_hud", "Perf HUD", ThemeMode.Dark);
-				Expect.equalText(tree.textOf(hud.fpsLabelHandle), "FPS --");
+				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
 				hud.updateFromTelemetry(ses.host, liveTel, true);
-				Expect.contains(tree.textOf(hud.fpsLabelHandle), "144.0Hz");
+				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
 				hud.setThemeMode(ses.host, ThemeMode.Light);
 				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Light, Ink.Success));
 				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
 				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
-				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Danger));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba || 0, themeColorRgba(ThemeMode.Dark, Ink.Warning));
 
 				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
 				GoalReport gr = Expect.notNull(rep.goalReport);
@@ -522,14 +523,15 @@ void main() {
             self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Core.Commands.Commands;
+        lines = self._run("""import Library.Geometry.Rect;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Net.UnixSocket;
 import Library.System.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
-import Library.UI.{ControlCatalog, Geometry, Inspection, PixelSurface, ThemeCatalog};
+import Library.UI.{ControlCatalog, Inspection, PixelSurface, ThemeCatalog};
 
 class Rpc2DriverTarget implements IUiDriverTarget {
 	public CommandDispatcher disp;
@@ -563,14 +565,14 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 			case UiSyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
 			case UiSyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
 			case UiSyntheticEvent.ToggleSwitch(t):
-				if (self.rejectToggle) { return false; }
-				self.lastTargetHandle = t; self.toggleCount += 1; return true;
+				if (!self.rejectToggle) { self.lastTargetHandle = t; self.toggleCount += 1; } return !self.rejectToggle;
 			default: return false;
 		}
 	}
 	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
 	public void captureFrame(FrameBuffer into) { into.resize(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
+	public u64? pressedNode { get => null; }
 	public f64 displayRefreshHz { get => 120.0; }
 	public f64 backingScale { get => self.activeScale; }
 	public ThemeMode themeMode { get => self.activeTheme; }
@@ -660,9 +662,9 @@ void main() {
 		u64 b = ses.host.createNode(ControlKind.Button, "b");
 		ses.tree.setTitle(b, "OK");
 		ses.tree.setPreferredSize(b, 64.0, 28.0);
-		ses.host.appendChild(w, b);
+		ses.host.appendChild(w, b); ses.host.onClick(b, (u64 clicked) => {});
 		ses.sync();
-		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 4);
+		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 20);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
 		Expect.isFalse(UiDriver.isBackgroundMode());
 		Console.print("testing-ui-cross-ok");
@@ -706,7 +708,7 @@ void main() {
             ["filmstrip", "out.png", "--bogus", "a.png"],
         ):
             r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
-            self.assertEqual(r.returncode, 1, f"expected rc=1 for {bad_args}: {r.stdout}")
+            self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
 
         # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
         app_pkg = self._pkg("""import Library.Core.Commands.Commands;
@@ -715,7 +717,7 @@ import Library.Testing.Goals;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UI.AutoQaHarness;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
@@ -746,11 +748,11 @@ i32 main(Vector<string> args) {
 		tree.setPreferredSize(btn, 120.0, 30.0);
 		u64 tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
-		tree.setPreferredSize(tf, 140.0, 28.0);
+		tree.setPreferredSize(tf, 140.0, 28.0); tree.setAriaLabel(tf, "Note");
 		u64 sl = host.createNode(ControlKind.Slider, "gain_slider");
-		tree.setPreferredSize(sl, 90.0, 26.0);
+		tree.setPreferredSize(sl, 90.0, 26.0); tree.setAriaLabel(sl, "Gain");
 		u64 sw = host.createNode(ControlKind.Switch, "mute_switch");
-		tree.setPreferredSize(sw, 44.0, 26.0);
+		tree.setPreferredSize(sw, 44.0, 26.0); tree.setAriaLabel(sw, "Mute");
 		u64 vp = host.createNode(ControlKind.Viewport, "main_viewport");
 		tree.setViewportMode(vp, ViewportMode.ScrollY);
 		tree.setFlexGrow(vp, 1.0);
@@ -861,7 +863,7 @@ i32 main(Vector<string> args) {
                 self.assertEqual(json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)["dispatched"], 2)
                 self.assertTrue(json.loads(drive("text", "--tag", "note_field", "--", "--help").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]["text"], "--help")
-                self.assertTrue(json.loads(drive("drag", "20", "20", "120", "80", "4").stdout)["dispatched"])
+                self.assertTrue(json.loads(drive("drag", "300", "32", "340", "32", "4").stdout)["dispatched"])
                 self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "40").stdout)["dispatched"])
                 self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "-120").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("set-theme", "light").stdout)["mode"], "light")
@@ -875,7 +877,7 @@ i32 main(Vector<string> args) {
                 self.assertTrue(sw1["checked"] and sw1["toggled"] and sw2["checked"] and not sw2["toggled"])
                 resz = json.loads(drive("resize", "640", "400").stdout)
                 self.assertTrue(resz["dispatched"] and resz["view_rebuilds"] == 0)
-                drive("key", "Primary+Z")
+                self.assertTrue(json.loads(drive("redo").stdout) and json.loads(drive("key", "Primary+Z").stdout)["dispatched"])
                 crop_out = json.loads(drive("crop2x", str(after_png), "0", "0", "40", "30", str(crop_png)).stdout)
                 self.assertEqual((crop_out["width"], crop_out["height"]), (80, 60))
                 eq_dir = td / "k=v"
@@ -943,7 +945,7 @@ i32 main(Vector<string> args) {
                 self.assertTrue(cl_msgs[7]["result"]["result"]["passed"])
                 self.assertTrue(cl_msgs[8]["result"]["result"])
                 for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
-                    drive(*bad_conn, expect_rc=1)
+                    drive(*bad_conn, expect_rc=2)
 
                 # Mock driver: (a) response missing 'result' fails McpServer (-32603); (b) failing goals fails CUJ (passed=False, rc=1)
                 for mname, reply, run_fn in (

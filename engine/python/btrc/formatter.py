@@ -11,9 +11,9 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
-from .loader import LITERAL, ONE, REPEAT, Language
-from .parser import LEAF, MANY, NODE, ParseError, Parser
+from .lexer import NAME, STRING, SYMBOL, LexError, Listed, Tokens, lex, location
+from .loader import LITERAL, ONE, Language
+from .parser import LEAF, MANY, ParseError, Parser
 
 class FormatError(RuntimeError):
     """Raised when source fails to lex or parse, so broken code is never rewritten."""
@@ -151,7 +151,7 @@ def format_source(source: str, loaded: Language) -> str:
         ln, col = location(source, tokens.starts[err.token])
         raise FormatError(f"{ln}:{col}: {err.message(tokens)}") from None
     pat_re = build_pat_re(loaded.symbols)
-    spacing_cache = {id(f): pattern_info(f, pat_re) for f in loaded.features}
+    spacing_cache = {f: pattern_info(f, pat_re) for f in loaded.features}
     gap_space: dict[int, str] = {}
     breaks: dict[int, bool] = {}
     blank_before: set[int] = set()
@@ -169,6 +169,9 @@ def format_source(source: str, loaded: Language) -> str:
     def set_break(idx: int) -> None:
         if 0 < idx < n and idx not in raw_gaps:
             breaks[idx] = True
+
+    def starts_line(idx: int) -> bool:
+        return 0 < idx < n and "\n" in source[tokens.ends[idx - 1]:tokens.starts[idx]]
 
     def walk_node(node: list, base: int, bound_end: int, taken: int = 0) -> tuple[int, int]:
         """Annotates gaps inside `node`, returning `(token_index, taken)` immediately after `node`."""
@@ -191,7 +194,7 @@ def format_source(source: str, loaded: Language) -> str:
             return cur, cur_t
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
-        pitems, is_interp = spacing_cache[id(feat)]
+        pitems, is_interp = spacing_cache[feat]
         sp_by_tok: dict[str, list[tuple[bool, bool]]] = {}
         for tok_s, sp_b, sp_a in pitems:
             sp_by_tok.setdefault(tok_s, []).append((sp_b, sp_a))
@@ -320,7 +323,11 @@ def format_source(source: str, loaded: Language) -> str:
                 child_i += 1
                 p_idx += 1
                 continue
-            # Inline repeating sequence (possibly with separator or group literals).
+            # Inline repeating sequence (possibly with separator or group literals). A list keeps the lines of
+            # its items where the source has a line break after the literal that opens it.
+            rows = p_idx == 1 and sep is not None and count > 0 and starts_line(pos)
+            if rows:
+                ind_after[pos - 1] = ind_after.get(pos - 1, 0) + 1
             for item_i in range(count):
                 if item_i > 0 and sep is not None:
                     s_tok, s_taken = find_lit(tokens, sep, pos, taken, bound_end)
@@ -329,6 +336,8 @@ def format_source(source: str, loaded: Language) -> str:
                             set_space(s_tok, False)
                         pos, taken = (s_tok, s_taken) if s_taken > 0 else (s_tok + 1, 0)
                         prev_sp, skipped_opt = True, False
+                if rows and starts_line(pos):
+                    set_break(pos)
                 slot = 0
                 for s_kind, s_val in steps:
                     if s_kind == LITERAL:
@@ -344,6 +353,9 @@ def format_source(source: str, loaded: Language) -> str:
                         pos, taken = walk_node(children[child_i + slot][1][item_i], base, bound_end, taken)
                         prev_sp = sp_a
                         slot += 1
+            if rows:
+                set_break(pos)
+                ind_before[pos] = ind_before.get(pos, 0) - 1
             child_i += len(param_steps)
             prev_sp, skipped_opt = None, True
             p_idx += 1
@@ -360,18 +372,27 @@ def format_source(source: str, loaded: Language) -> str:
             if prev_multi or cur_multi:
                 blank_before.add(base)
 
+    if isinstance(tokens, Listed):  # each list is printed as the program has it
+        places, tokens = tokens.places, tokens.written
+        n = len(tokens.kinds) - 1
+        for rule in (gap_space, breaks, ind_after, ind_before):
+            moved = {places[index]: value for index, value in rule.items()}
+            rule.clear()
+            rule.update(moved)
+        blank_before, raw_gaps = {places[index] for index in blank_before}, {places[index] for index in raw_gaps}
+        for place in sorted({*range(n)} - {*places}):
+            if tokens.text(place) in (",", ")"):
+                gap_space[place] = ""
+                gap_space.update({place + 1: " "} if tokens.text(place) == "," else {})
+                continue
+            for rule in (gap_space, breaks, ind_before):  # what comes before a list's first item comes before the list
+                rule.update({place: rule.pop(place + 1)} if place + 1 in rule else {})
+            blank_before = {place if index == place + 1 else index for index in blank_before}
+            gap_space[place + 1] = ""
+
     # Render tokens + comments + normalized indentation.
     out: list[str] = []
-    lead_comments: list[tuple[bool, str]] = []
-    lead_blank = False
-    for line in source[:tokens.starts[0]].split("\n")[:-1]:
-        s = line.strip()
-        if not s:
-            if lead_comments:
-                lead_blank = True
-        elif s.startswith("//"):
-            lead_comments.append((lead_blank, s))
-            lead_blank = False
+    _, lead_comments, lead_blank = parse_gap_comments("\n" + source[:tokens.starts[0]])
     for ci, (had_b, text) in enumerate(lead_comments):
         if ci > 0 and had_b:
             out.append("\n")

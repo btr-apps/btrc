@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
@@ -229,12 +230,7 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
     rel_sys = os.path.relpath((ROOT / "stdlib" / "System").resolve(), pkg)
     rel_gpu = os.path.relpath(STDLIB_GPU.resolve(), pkg)
-    (pkg / "package.btrd").write_text(
-        f"package {name};\n"
-        f'@path("{rel_core}") dependency Library.Core;\n'
-        f'@path("{rel_sys}") dependency Library.System;\n'
-        f'@path("{rel_gpu}") dependency Library.GPU;\n'
-    )
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 
@@ -379,7 +375,6 @@ import Library.GPU.ReadbackRing;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
-import Library.System.WorkScheduler;
 
 MemoryRange<u8> filled(i64 length, u8 first) {
 \tMemoryRange<u8> out = MemoryRange.allocate<u8>(length);
@@ -410,9 +405,13 @@ void buffers(GpuDevice dev) {
 }
 
 void tiles(GpuDevice dev) {
-\tWorkScheduler sched = WorkScheduler(1, 4); try {
-\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, 2560, 2); try {
-\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, sched); try {
+\tJobGroup jobs = JobGroup(1, 4);
+\t// Devices pad rows to different lengths. A frame has room for a small and a full tile, and a byte too little for one more.
+\ti64 row = dev.limits.textureRowPitchAlignment;
+\ti64 smallTile = (8 + row - 1) / row * row * 2;
+\ti64 fullTile = (32 + row - 1) / row * row * 8;
+\tTileStore store = TileStore(dev, 8, 8, GpuFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, 2); try {
+\tTilePyramidCache cache = TilePyramidCache.inStore(store, 65536, 65536, jobs); try {
 \t\tTileKey a = TileKey(0, 1, 2, 3);
 \t\tTileKey b = TileKey(0, 1, 2, 4);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("tiles");
@@ -436,7 +435,7 @@ void tiles(GpuDevice dev) {
 \t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
 \t\tConsole.print(cache.refineTileSync(a, TileLodState.FullRes, filled(256, 2), next));
 \t\tstore.endFrame(dev.queue.submit(next.finish()));
-\t} finally { cache.close(); } } finally { store.close(); } } finally { sched.close(); }
+\t} finally { cache.close(); } } finally { store.close(); }
 }
 
 void main() {
@@ -690,7 +689,14 @@ class GpuXplatTests(unittest.TestCase):
             "import Library.GPU.PipelineState;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
+            "GpuTextureId closedTexture() {\n"
+            "\tGpuDevice dev = createForBackend(GpuBackendKind.Software); try {\n"
+            "\tGpuTexture drawn = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
+            "\t\treturn drawn.id;\n"
+            "\t} finally { drawn.close(); } } finally { dev.close(); }\n"
+            "}\n"
             "void main() {\n"
+            "\tGpuTextureId id = closedTexture();\n"
             "\tGpuBackendKind nat = nativeBackendKind();\n"
             "\tbool hasMetal = isBackendAvailable(GpuBackendKind.Metal);\n"
             "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
@@ -701,9 +707,6 @@ class GpuXplatTests(unittest.TestCase):
             "\thw.close();\n"
             "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
             "\tGpuBackendKind swKind = sw.backend.kind;\n"
-            "\tGpuTexture drawn = sw.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);\n"
-            "\tGpuTextureId id = drawn.id;\n"
-            "\tdrawn.close();\n"
             "\tsw.close();\n"
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"

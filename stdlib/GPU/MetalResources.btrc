@@ -1,5 +1,6 @@
 //! MetalResources: the Metal objects of a device's open resources, and what Metal tells of a pipeline's bindings.
 
+import Library.GPU.BindingSets;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
@@ -36,6 +37,7 @@ const u64 MTL_STORAGE_MODE_PRIVATE = 2;
 /// Vertex buffer slot `s` is Metal's buffer index `30 - s`, so the indexes below 23 are free for the shaders' buffers.
 const u64 MTL_VB_BASE_INDEX = 30;
 const u64 MTL_FIRST_VERTEX_BUFFER_INDEX = 23;
+const i64 MTL_VERTEX_BUFFERS = 8;
 
 // `MTLGPUFamily`: Apple's families follow this number. Metal 3 and the Macs without an Apple GPU have others.
 const u64 MTL_FAMILY_APPLE = 1000;
@@ -104,7 +106,7 @@ const i32 NO_FAMILY = 1000;
 }
 
 /// What a GPU can do, by its family or by its own answer. To make one, Metal needs an autorelease pool.
-class MetalGpuFacts {
+struct MetalGpuFacts {
 	i32 family;
 	bool filtersFloats;
 	bool samples32Bits;
@@ -222,30 +224,85 @@ class MetalTextureEntry {
 	}
 }
 
-class MetalRenderPipelineEntry {
-	MtlObject pso;
-	MtlObject? depthStencilState;
-	RenderPipelineDesc desc;
+/// The binding numbers that a function of a pipeline reads, one bit for each. `facts` has what Metal found in it.
+u64 metalReads(GpuPipelineFacts facts, i32 stage) {
+	u64 reads = 0;
+	for need in facts.needs {
+		// A command can't bind anything past the slots, so a draw that reads there was refused.
+		if (need.stage == stage && i64(need.slot) < GPU_BIND_SLOTS) {
+			i32 space = bindingSpace(need.kind);
+			reads |= bindingBit(i64(need.slot) + (space == SPACE_BUFFER ? 0 : (space == SPACE_TEXTURE ? GPU_BIND_TEXTURES : GPU_BIND_SAMPLERS)));
+		}
+	}
+	return reads;
+}
 
-	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc) {
-		self.pso = pso;
-		self.depthStencilState = depthStencilState;
-		self.desc = desc;
+/// How far the depths of a pass's triangles are moved.
+struct MetalDepthBias {
+	f32 amount;
+	f32 slopeScale;
+	f32 clamp;
+
+	@inline @noThrow MetalDepthBias(f32 amount, f32 slopeScale, f32 clamp) {
+		self.amount = amount;
+		self.slopeScale = slopeScale;
+		self.clamp = clamp;
 	}
 }
 
-/// A compute pipeline and the size of its workgroups, which Metal wants with each dispatch.
-class MetalComputePipelineEntry {
-	MtlObject pso;
-	i32 workgroupX;
-	i32 workgroupY;
-	i32 workgroupZ;
+/// What a draw needs to know of its pipeline.
+struct MetalDrawFacts {
+	// The bindings that the vertex function and the pixel function read.
+	u64 firstReads;
+	u64 pixelReads;
+	u64 primitive;
 
-	MetalComputePipelineEntry(MtlObject pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+	@inline @noThrow MetalDrawFacts(u64 firstReads, u64 pixelReads, u64 primitive) {
+		self.firstReads = firstReads;
+		self.pixelReads = pixelReads;
+		self.primitive = primitive;
+	}
+}
+
+/// A render pipeline, and what Metal wants to be told apart from it.
+struct MetalRenderPipelineEntry {
+	MtlObject pso;
+	MtlObject? depthStencilState;
+	MetalDrawFacts draw;
+	u64 cullMode;
+	u64 winding;
+	MetalDepthBias depthBias;
+
+	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc, GpuPipelineFacts facts) {
 		self.pso = pso;
-		self.workgroupX = workgroupX;
-		self.workgroupY = workgroupY;
-		self.workgroupZ = workgroupZ;
+		self.depthStencilState = depthStencilState;
+		self.draw = MetalDrawFacts(metalReads(facts, STAGE_FIRST), metalReads(facts, STAGE_PIXEL), u64(metalTopology(desc.topology)));
+		self.cullMode = u64(metalCullMode(desc.cullMode));
+		self.winding = u64(metalFrontFaceWinding(desc.frontFace));
+		self.depthBias = MetalDepthBias(desc.depthBias, desc.depthBiasSlopeScale, desc.depthBiasClamp);
+	}
+}
+
+/// What a dispatch needs to know of its pipeline: the bindings that the kernel reads, and the size of its workgroups,
+/// which Metal wants with each dispatch.
+struct MetalKernelFacts {
+	u64 reads;
+	MtlSize workgroup;
+
+	@inline @noThrow MetalKernelFacts(u64 reads, MtlSize workgroup) {
+		self.reads = reads;
+		self.workgroup = workgroup;
+	}
+}
+
+/// A compute pipeline.
+struct MetalComputePipelineEntry {
+	MtlObject pso;
+	MetalKernelFacts kernel;
+
+	MetalComputePipelineEntry(MtlObject pso, GpuPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+		self.pso = pso;
+		self.kernel = MetalKernelFacts(metalReads(facts, STAGE_FIRST), MtlSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
 	}
 }
 

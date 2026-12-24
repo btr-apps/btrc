@@ -1,5 +1,0 @@
-//! Library.ML: declarative dtypes, GGUF/Safetensors codecs, tensors, reverse-mode autograd, layers, optimizers, and GPU ML kernels.
-
-package Library.ML;
-
-dependency Library.Core;

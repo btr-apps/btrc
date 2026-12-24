@@ -1,6 +1,7 @@
 //! ProcessMetrics: cross-platform live process RSS, CPU time and wall time, with the allocations the caller counted.
 
 import Library.Core.Data.JSON;
+import Library.System.Clock;
 import Library.System.MetricsBackend;
 
 const i64 BYTES_PER_KIB = 1024;
@@ -15,21 +16,34 @@ const i64 BYTES_PER_KIB = 1024;
 /// Immutable snapshot of current process memory, CPU, wall-clock time, and allocations if someone counted them.
 public struct ProcessSnapshot {
 	private i64 rssBytesVal;
+	private i64 peakRssBytesVal;
 	private i64 cpuNanosVal;
 	private i64 wallNanosVal;
 	private i64? heapAllocsVal;
 
-	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero.
-	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null) {
+	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes`, `peakRssBytes` and `cpuNanos` are then 0.
+	public bool hasUsage;
+
+	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero. A negative `rssBytes` or `cpuNanos` means not reported.
+	/// `peakRssBytes` is at least `rssBytes`.
+	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRssBytes = 0) {
+		self.hasUsage = rssBytes >= 0 && cpuNanos >= 0;
 		self.rssBytesVal = Math.max(0, rssBytes);
+		self.peakRssBytesVal = Math.max(Math.max(0, rssBytes), peakRssBytes);
 		self.cpuNanosVal = Math.max(0, cpuNanos);
 		self.wallNanosVal = Math.max(0, wallNanos);
 		self.heapAllocsVal = heapAllocs != null ? Math.max(0, heapAllocs) : null;
 	}
 
-	/// Resident set size (peak or current) normalized to bytes.
+	/// The memory of the process that is in RAM now, in bytes.
 	@inline @realtime @range(min = 0) public i64 rssBytes { get {
 		i64 v = self.rssBytesVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// The most memory of the process that was in RAM at any time so far, in bytes.
+	@inline @realtime @range(min = 0) public i64 peakRssBytes { get {
+		i64 v = self.peakRssBytesVal;
 		return v >= 0 ? v : 0;
 	} }
 
@@ -50,14 +64,15 @@ public struct ProcessSnapshot {
 
 	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
 	@inline @realtime public bool operator ==(ProcessSnapshot other) {
-		return self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
+		return self.hasUsage == other.hasUsage && self.rssBytesVal == other.rssBytesVal && self.peakRssBytesVal == other.peakRssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
 	}
 
-	/// Serializes this snapshot to a `JSONValue.Object`.
+	/// Serializes this snapshot to a `JSONValue.Object`, writing `null` for usage the platform did not report.
 	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["rss_bytes"] = JSONValue.Int(self.rssBytesVal);
-		obj["cpu_ns"] = JSONValue.Int(self.cpuNanosVal);
+		obj["rss_bytes"] = self.hasUsage ? JSONValue.Int(self.rssBytesVal) : JSONValue.Null;
+		obj["peak_rss_bytes"] = self.hasUsage ? JSONValue.Int(self.peakRssBytesVal) : JSONValue.Null;
+		obj["cpu_ns"] = self.hasUsage ? JSONValue.Int(self.cpuNanosVal) : JSONValue.Null;
 		obj["wall_ns"] = JSONValue.Int(self.wallNanosVal);
 		i64? counted = self.heapAllocsVal;
 		obj["heap_allocs"] = counted != null ? JSONValue.Int(counted) : JSONValue.Null;
@@ -112,13 +127,17 @@ public struct ProcessDelta {
 	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaVal > 0 ? f64(self.cpuDeltaVal) / f64(self.wallDeltaVal) : 0.0; }
 }
 
-/// Cross-platform process metrics sampler backed by live `getrusage` + `clock_gettime` on POSIX.
+/// What this process uses: memory, CPU time and wall time. A web page only knows the wall time.
 public class ProcessMetrics {
+	/// The most memory of all samples so far. Linux only estimates the peak, so it can be a little under what an earlier sample saw.
+	private static i64 highest = 0;
+
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
 	public static ProcessSnapshot sample(i64? heapAllocs = null) {
-		var (rss, cpuNs, wallNs) = samplePlatformProcessMetrics();
-		return ProcessSnapshot(rss, cpuNs, wallNs, heapAllocs);
+		var (rss, peak, cpuNanos) = platformProcessUsage();
+		ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
+		return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
 	}
 
 	/// Computes the `ProcessDelta` from `before` to `after`.

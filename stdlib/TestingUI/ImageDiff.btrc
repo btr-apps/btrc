@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Media.{ColorTables, Image, PixelTables, PngCodec};
+import Library.Image.{ColorTables, Image, PixelTables, PngCodec};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
 import Library.UI.PixelSurface;
@@ -54,7 +54,7 @@ public struct ImageRegion {
 	}
 
 	/// Returns an `ImageRegion` covering the entire dimensions of `img`.
-	public static ImageRegion full(ImageBuffer img) {
+	public static ImageRegion full(Image img) {
 		return ImageRegion(0, 0, img.width, img.height);
 	}
 
@@ -111,10 +111,10 @@ public class ImageDiffResult {
 	private f64 meanAbsErrorVal;
 	private string beforeShaVal;
 	private string afterShaVal;
-	private ImageBuffer diffImgVal;
+	private Image diffImgVal;
 
 	/// Creates an immutable `ImageDiffResult`.
-	public ImageDiffResult(i64 changedPixels, i64 totalPixels, i32 maxChannelDelta, f64 meanAbsError, string beforeSha256, string afterSha256, ImageBuffer diffImage) {
+	public ImageDiffResult(i64 changedPixels, i64 totalPixels, i32 maxChannelDelta, f64 meanAbsError, string beforeSha256, string afterSha256, Image diffImage) {
 		self.changedPixelsVal = Math.max(0, changedPixels);
 		self.totalPixelsVal = Math.max(1, totalPixels);
 		self.maxChannelDeltaVal = Math.max(i32(0), maxChannelDelta);
@@ -155,7 +155,7 @@ public class ImageDiffResult {
 	@inline @realtime public string afterSha256 { get => self.afterShaVal; }
 
 	/// Visual diff image (`RGBA8`) highlighting changed pixels in magenta over the dimmed original.
-	@inline @realtime public ImageBuffer diffImage { get => self.diffImgVal; }
+	@inline @realtime public Image diffImage { get => self.diffImgVal; }
 
 	/// Serializes numeric diff metrics and SHA-256 hashes into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
@@ -176,9 +176,9 @@ public class ImageDiffResult {
 	}
 }
 
-/// Pure-btrc visual verification engine bridging `Library.UI.PixelSurface.RgbaFrame`, `Library.Media`, and `Library.Crypto.SHA256`.
+/// Pure-btrc visual verification engine bridging `Library.UI.PixelSurface.RgbaFrame`, `Library.Image`, and `Library.Crypto.SHA256`.
 public class ImageDiff {
-	private static ImageBuffer ensureRgba8(ImageBuffer img) {
+	private static Image ensureRgba8(Image img) {
 		return img.format == PixelFormat.RGBA8 ? img : img.toRGBA8();
 	}
 
@@ -188,9 +188,9 @@ public class ImageDiff {
 		}
 	}
 
-	/// Converts a lightweight `Library.UI.PixelSurface.RgbaFrame` into a `Library.Media.Image.ImageBuffer` (`RGBA8`, `SRGB`).
-	public static ImageBuffer rgbaFrameToImageBuffer(RgbaFrame frame) {
-		return ImageBuffer.fromRGBA8(frame.width, frame.height, frame.bytes, ColorSpace.SRGB);
+	/// Converts a lightweight `Library.UI.PixelSurface.RgbaFrame` into a `Library.Image.Image.Image` (`RGBA8`, `SRGB`).
+	public static Image rgbaFrameToImageBuffer(RgbaFrame frame) {
+		return Image.fromRGBA8(frame.width, frame.height, frame.bytes, ColorSpace.SRGB);
 	}
 
 	/// Encodes a `Library.UI.PixelSurface.RgbaFrame` directly to a PNG byte stream via `PngCodec`.
@@ -199,17 +199,17 @@ public class ImageDiff {
 	}
 
 	/// Encodes `img` to a PNG byte stream via `PngCodec`.
-	public static MemoryRange<u8> encodePng(ImageBuffer img) {
+	public static MemoryRange<u8> encodePng(Image img) {
 		return PngCodec.encode(img);
 	}
 
-	/// Decodes a PNG byte stream into an `ImageBuffer` via `PngCodec`.
-	public static ImageBuffer decodePng(MemoryRange<u8> pngBytes) {
+	/// Decodes a PNG byte stream into an `Image` via `PngCodec`.
+	public static Image decodePng(MemoryRange<u8> pngBytes) {
 		return PngCodec.decode(pngBytes);
 	}
 
 	/// Compares `before` and `after` over `roi` (default full image) with per-channel tolerance `channelTolerance` (`0..255`).
-	public static ImageDiffResult compare(ImageBuffer before, ImageBuffer after, ImageRegion? roi = null, i32 channelTolerance = 0) {
+	public static ImageDiffResult compare(Image before, Image after, ImageRegion? roi = null, i32 channelTolerance = 0) {
 		if (before.width != after.width || before.height != after.height) {
 			throw InvalidArgumentError(f"image dimension mismatch: {before.width}x{before.height} vs {after.width}x{after.height}");
 		}
@@ -219,14 +219,14 @@ public class ImageDiff {
 		ImageRegion activeRoi = roi || ImageRegion.full(before);
 		ImageDiff.validateRegion(activeRoi, before.width, before.height);
 
-		ImageBuffer a = ImageDiff.ensureRgba8(before);
-		ImageBuffer b = ImageDiff.ensureRgba8(after);
+		Image a = ImageDiff.ensureRgba8(before);
+		Image b = ImageDiff.ensureRgba8(after);
 		string shaBefore = SHA256.hashHex(a.bytes);
 		string shaAfter = SHA256.hashHex(b.bytes);
 
 		i64 w = a.width;
 		i64 h = a.height;
-		ImageBuffer diff = ImageBuffer.allocateRGBA8(w, h, a.colorSpace);
+		Image diff = Image.allocateRGBA8(w, h, a.colorSpace);
 		i64 rx0 = activeRoi.x;
 		i64 ry0 = activeRoi.y;
 		i64 rx1 = rx0 + activeRoi.width;
@@ -285,9 +285,9 @@ public class ImageDiff {
 	}
 
 	/// Asserts that at least `minChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertVisualChange(ImageBuffer before, ImageBuffer after, f64 minChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
-		if (Math.isNaN(minChangedFraction) || minChangedFraction < 0.0 || minChangedFraction > 1.0) {
-			throw InvalidArgumentError("minChangedFraction must be in 0.0..1.0");
+	public static ImageDiffResult assertVisualChange(Image before, Image after, f64 minChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
+		if (!(minChangedFraction > 0.0) || minChangedFraction > 1.0) {
+			throw InvalidArgumentError("minChangedFraction must be more than 0.0, which always holds, and at most 1.0");
 		}
 		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
 		if (res.changedFraction < minChangedFraction) {
@@ -297,7 +297,7 @@ public class ImageDiff {
 	}
 
 	/// Asserts that at most `maxChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertNoJump(ImageBuffer before, ImageBuffer after, f64 maxChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
+	public static ImageDiffResult assertNoJump(Image before, Image after, f64 maxChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
 		if (Math.isNaN(maxChangedFraction) || maxChangedFraction < 0.0 || maxChangedFraction > 1.0) {
 			throw InvalidArgumentError("maxChangedFraction must be in 0.0..1.0");
 		}
@@ -309,17 +309,17 @@ public class ImageDiff {
 	}
 
 	/// Crops `(x, y, w, h)` and scales it by exact 2x nearest-neighbor magnification for crisp pixel inspection.
-	public static ImageBuffer crop2x(ImageBuffer img, i64 x, i64 y, i64 w, i64 h) {
+	public static Image crop2x(Image img, i64 x, i64 y, i64 w, i64 h) {
 		if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > img.width || h > img.height || x > img.width - w || y > img.height - h) {
 			throw InvalidArgumentError("crop2x rectangle out of image bounds");
 		}
 		if (w > IMAGE_MAX_DIM / 2 || h > IMAGE_MAX_DIM / 2) {
 			throw InvalidArgumentError("crop2x output dimensions exceed IMAGE_MAX_DIM");
 		}
-		ImageBuffer src = ImageDiff.ensureRgba8(img);
+		Image src = ImageDiff.ensureRgba8(img);
 		i64 outW = w * 2;
 		i64 outH = h * 2;
-		ImageBuffer out = ImageBuffer.allocateRGBA8(outW, outH, src.colorSpace);
+		Image out = Image.allocateRGBA8(outW, outH, src.colorSpace);
 		i64 pairStride = DIFF_RGBA_CHANNELS * 2;
 		for (i64 sy = 0; sy < h; sy += 1) {
 			i64 srcRow = (y + sy) * src.width * DIFF_RGBA_CHANNELS;
@@ -354,7 +354,7 @@ public class ImageDiff {
 		return out;
 	}
 
-	private static void fillRectRgba8(ImageBuffer dst, i64 x0, i64 y0, i64 rw, i64 rh, u8 r, u8 g, u8 b, u8 a) {
+	private static void fillRectRgba8(Image dst, i64 x0, i64 y0, i64 rw, i64 rh, u8 r, u8 g, u8 b, u8 a) {
 		i64 xEnd = Math.min(dst.width, x0 + rw);
 		i64 yEnd = Math.min(dst.height, y0 + rh);
 		for (i64 y = Math.max(0, y0); y < yEnd; y += 1) {
@@ -369,7 +369,7 @@ public class ImageDiff {
 		}
 	}
 
-	private static void drawAsciiText5x7(ImageBuffer dst, string text, i64 x0, i64 y0, i64 maxW, u8 r, u8 g, u8 b, u8 a) {
+	private static void drawAsciiText5x7(Image dst, string text, i64 x0, i64 y0, i64 maxW, u8 r, u8 g, u8 b, u8 a) {
 		i64 availW = Math.min(dst.width, x0 + maxW) - x0;
 		if (text.isEmpty || availW < BITMAP_FONT_WIDTH) {
 			return;
@@ -379,7 +379,7 @@ public class ImageDiff {
 	}
 
 	/// Composes `frames` into a grid contact sheet (`cols` wide, each tile `thumbW x thumbH`) for filmstrip inspection.
-	public static ImageBuffer composeFilmstrip(Vector<ImageBuffer> frames, Vector<string> labels, i64 cols, i64 thumbW, i64 thumbH) {
+	public static Image composeFilmstrip(Vector<Image> frames, Vector<string> labels, i64 cols, i64 thumbW, i64 thumbH) {
 		if (frames.isEmpty) {
 			throw InvalidArgumentError("composeFilmstrip requires at least one frame");
 		}
@@ -401,7 +401,7 @@ public class ImageDiff {
 		}
 		i64 sheetW = pad + effCols * (cellW + pad);
 		i64 sheetH = pad + rows * (cellH + pad);
-		ImageBuffer sheet = ImageBuffer.allocateRGBA8(sheetW, sheetH, ColorSpace.SRGB);
+		Image sheet = Image.allocateRGBA8(sheetW, sheetH, ColorSpace.SRGB);
 		ImageDiff.fillRectRgba8(sheet, 0, 0, sheetW, sheetH, FILMSTRIP_BG_R, FILMSTRIP_BG_G, FILMSTRIP_BG_B, DIFF_OPAQUE_A);
 
 		for (i64 idx = 0; idx < frames.length; idx += 1) {
@@ -417,8 +417,8 @@ public class ImageDiff {
 					ImageDiff.drawAsciiText5x7(sheet, labels[idx], cx + FILMSTRIP_TEXT_PAD_X, cy + FILMSTRIP_TEXT_PAD_Y, maxTextW, FILMSTRIP_TEXT_R, FILMSTRIP_TEXT_G, FILMSTRIP_TEXT_B, DIFF_OPAQUE_A);
 				}
 			}
-			ImageBuffer src = ImageDiff.ensureRgba8(frames[idx]);
-			ImageBuffer thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resizeBilinear(thumbW, thumbH);
+			Image src = ImageDiff.ensureRgba8(frames[idx]);
+			Image thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resizeBilinear(thumbW, thumbH);
 			i64 dstX = cx + border;
 			i64 dstY = cy + labelH + border;
 			i64 rowBytes = thumbW * DIFF_RGBA_CHANNELS;

@@ -1,34 +1,13 @@
-//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and concurrently drained piped execution.
+//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and cross-platform captured execution.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Process;
-import Library.Core.Bytes.{Ascii, Bytes};
-import Library.Core.Time.Duration;
-import Library.System.Clock;
-import Library.System.Env;
-import Library.System.Error;
-import Library.System.ErrorTable;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Text.UTF8;
+import Library.System.CurrentTarget;
 import Library.System.ExecPathBackend;
-import Library.System.File;
-import Library.System.HostEnvBackend;
-import Library.System.Path;
 import Library.System.PlatformTable;
-import Library.System.PosixHostTables;
-import Library.System.ProcessOsHooks;
-import Library.System.RawPosix;
+import Library.System.ProcessBackend;
+import Library.System.ProcessRun;
 import Library.System.SignalTable;
-
-const i64 PIPE_READ_CHUNK = 8192;
-const i64 STDIN_WRITE_CHUNK = 4096;
-const u8 EVENT_CHILD_EXITED = 1;
-const i64 WAKE_EVENT_BUF_BYTES = 4;
-const i32 WAIT_SIGNAL_MASK = 127;
-const i32 WAIT_EXIT_SHIFT = 8;
-const i32 WAIT_EXIT_MASK = 255;
-const i32 SIGNAL_EXIT_BASE = 128;
-const i64 WAIT_PACK_CODE_SHIFT = 32;
-const i64 WAIT_PACK_SIG_MASK = 0xFFFFFFFF;
-const i32 MIN_SAFE_PIPE_FD = 3;
 
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
 public class ShellWords {
@@ -163,201 +142,102 @@ public class ShellWords {
 	}
 }
 
-/// Captured exit status and standard output/error streams of a completed child process.
+/// How a child ended, and what it wrote.
 public struct ProcessOutput {
 	public i32 exitCode;
 	public i32 signal;
-	public string stdout;
-	public string stderr;
+	/// What the child wrote to its two output streams, byte by byte.
+	public MemoryRange<u8> stdoutBytes;
+	public MemoryRange<u8> stderrBytes;
 
-	public ProcessOutput(i32 exitCode, i32 signal, string stdout, string stderr) {
+	public ProcessOutput(i32 exitCode, i32 signal, MemoryRange<u8> stdoutBytes, MemoryRange<u8> stderrBytes) {
 		self.exitCode = exitCode;
 		self.signal = signal;
-		self.stdout = stdout;
-		self.stderr = stderr;
+		self.stdoutBytes = stdoutBytes;
+		self.stderrBytes = stderrBytes;
 	}
+
+	/// The standard output as text. Each call reads the bytes again, and those that aren't UTF-8 become U+FFFD.
+	public string stdout { get => UTF8.decodeLossy(self.stdoutBytes); }
+
+	/// The errors as text, like `stdout`.
+	public string stderr { get => UTF8.decodeLossy(self.stderrBytes); }
 
 	/// True when the child exited normally with exit status 0.
 	@inline @realtime public bool isSuccess { get => self.exitCode == 0 && self.signal == 0; }
-
-	@inline @noThrow public bool operator ==(ProcessOutput other) {
-		return self.exitCode == other.exitCode && self.signal == other.signal && self.stdout == other.stdout && self.stderr == other.stderr;
-	}
-}
-
-@inline i32 hostSignalNumber(Signal sig) {
-	return generatedHostSignalNumber(sig);
 }
 
 /// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 public class ChildProcess {
-	private i32 childPid;
-	private bool waited = false;
-	private i32 cachedExit = 0;
-	private i32 cachedSignal = 0;
+	private PlatformChildProcess inner;
 
-	ChildProcess(i32 pid) {
-		self.childPid = pid;
-	}
-
-	@noThrow private void reapInternal() {
-		if (!self.waited) {
-			try {
-				self.wait();
-			} catch (IError ignored) {
-				self.waited = true;
-			}
-		}
+	ChildProcess(@closes PlatformChildProcess inner) {
+		self.inner = inner;
 	}
 
 	~ChildProcess() {
-		self.reapInternal();
-	}
-
-	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
-		i32 sig = rawStatus & WAIT_SIGNAL_MASK;
-		if (sig == 0) {
-			return ((rawStatus >> WAIT_EXIT_SHIFT) & WAIT_EXIT_MASK, 0);
-		}
-		return (SIGNAL_EXIT_BASE + sig, sig);
+		self.inner.close();
 	}
 
 	/// OS process ID of the spawned child.
-	@inline @realtime public i32 pid { get => self.childPid; }
+	@inline @realtime public i32 pid { get => self.inner.pid; }
 
 	/// Whether this child handle has been reaped/closed.
-	@inline @realtime public bool isClosed { get => self.waited; }
+	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Termination signal if killed by signal, or `0` if exited normally.
-	@inline @realtime public i32 terminationSignal { get => self.cachedSignal; }
+	@inline @realtime public i32 terminationSignal { get => self.inner.terminationSignal; }
 
 	/// Blocks until the child process exits and returns its exit code.
 	public i32 wait() {
-		if (self.waited) {
-			return self.cachedExit;
-		}
-		while (true) {
-			try {
-				var (wpid, rawStatus) = waitProcess(self.childPid, 0);
-				if (wpid == self.childPid) {
-					var (code, sig) = ChildProcess.decodeWaitStatus(rawStatus);
-					self.cachedExit = code;
-					self.cachedSignal = sig;
-					self.waited = true;
-					return code;
-				}
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return self.cachedExit;
+		return self.inner.wait();
 	}
 
 	/// Polls the child without blocking, returning its exit code if finished or `null` if still running.
 	public i32? tryWait() {
-		if (self.waited) {
-			return self.cachedExit;
-		}
-		try {
-			var (wpid, rawStatus) = waitProcess(self.childPid, waitNoHangFlag());
-			if (wpid == 0) {
-				return null;
-			}
-			var (code, sig) = ChildProcess.decodeWaitStatus(rawStatus);
-			self.cachedExit = code;
-			self.cachedSignal = sig;
-			self.waited = true;
-			return code;
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		return self.inner.tryWait();
 	}
 
-	/// Sends typed POSIX signal `sig` (default `Signal.SIGTERM`) resolved against the live host `<signal.h>`.
+	/// Sends typed signal `sig` (default `Signal.SIGTERM`). Windows ends the process for a signal that ends one by default,
+	/// and throws `ErrorKind.Unsupported` for any other.
 	public void kill(Signal sig = Signal.SIGTERM) {
-		if (self.waited) {
-			return;
-		}
-		try {
-			sendSignal(self.childPid, hostSignalNumber(sig));
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		self.inner.kill(sig);
 	}
 
 	/// Releases child resources, waiting if not yet reaped. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.reapInternal();
+		self.inner.close();
 	}
 }
 
-/// Process identity, signal metadata, spawning, and captured execution over `posix_spawnp` and `FD_CLOEXEC` pipes.
+/// Cross-platform process identity, signal metadata, spawning, and captured execution.
 public class Process {
-	/// Process ID of the current process.
+	/// Process ID of the current process. Throws `ErrorKind.Unsupported` on Web.
 	public static i32 pid() {
-		return processId();
+		return platformProcessPid();
 	}
 
-	/// Parent process ID of the current process.
+	/// Parent process ID of the current process. Throws `ErrorKind.Unsupported` on Web.
 	public static i32 parentPid() {
-		return parentProcessId();
+		return platformProcessParentPid();
 	}
 
-	/// Real user ID of the current process.
+	/// Real user ID of the current process. Throws `ErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 uid() {
-		return uid();
+		return platformProcessUid();
 	}
 
-	/// Effective user ID of the current process.
+	/// Effective user ID of the current process. Throws `ErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 effectiveUid() {
-		return effectiveUid();
+		return platformProcessEffectiveUid();
 	}
 
-	private static bool hasNulByte(string text) {
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (text.byteAt(i) == 0) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static bool isExecutableFile(string candidate) {
-		if (candidate.isEmpty || Process.hasNulByte(candidate)) {
-			return false;
-		}
-		try {
-			FileInfo info = File.info(candidate);
-			return info.isFile && (info.mode & 0o111) != 0;
-		} catch (IError ignored) {
-			return false;
-		}
-	}
-
-	/// Resolves an executable path directly (when `name` contains `/`) or by searching `PATH`
-	/// for an existing regular file with executable mode bits (`0o111`), returning `null` if not found.
+	/// The path of the program that `name` stands for, or `null` if there is none. A name with a path separator is looked up as it is,
+	/// any other in the folders of `PATH`, where a file that this program may not run is passed over. If macOS or Linux has no such
+	/// variable, those are the usual ones, such as `/usr/bin`. On Windows the current folder isn't one of them unless `PATH` names it,
+	/// `.com`, `.exe`, `.bat` and `.cmd` may be left out, and nothing else counts as a program in a folder of `PATH`.
 	public static string? findExecutable(string name) {
-		if (name.isEmpty || Process.hasNulByte(name)) {
-			return null;
-		}
-		if (name.contains("/")) {
-			return Process.isExecutableFile(name) ? name : null;
-		}
-		string? pathEnv = Env.get("PATH");
-		if (pathEnv == null || pathEnv.isEmpty) {
-			return null;
-		}
-		for entry in pathEnv.split(":") {
-			string dir = entry.isEmpty ? "." : entry;
-			string candidate = Path.join(dir, name);
-			if (Process.isExecutableFile(candidate)) {
-				return candidate;
-			}
-		}
-		return null;
+		return name.isEmpty || name.contains("\0") ? null : platformFindExecutable(name);
 	}
 
 	/// Returns the filesystem path of the currently running executable.
@@ -377,507 +257,71 @@ public class Process {
 
 	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
 	@inline @noThrow public static string signalName(Signal sig) {
-		return signalName(sig);
+		return signalFacts(sig).name;
 	}
 
 	/// Returns the default OS disposition for `sig`.
 	@inline @realtime public static SignalAction signalDefaultAction(Signal sig) {
-		return signalDefaultAction(sig);
+		return signalFacts(sig).action;
 	}
 
 	/// Whether user code can install a handler for `sig` (`false` for `SIGKILL`/`SIGSTOP`).
 	@inline @realtime public static bool signalIsCatchable(Signal sig) {
-		return signalIsCatchable(sig);
+		return signalFacts(sig).catchable;
 	}
 
 	/// Human-readable description of `sig`.
 	@inline @noThrow public static string signalDescription(Signal sig) {
-		return signalDescription(sig);
+		return signalFacts(sig).description;
 	}
 
-	static Vector<string> defaultEnv() {
-		Vector<string> out = readHostEnvironment();
-		bool sawPath = false;
-		for entry in out {
-			if (entry.startsWith("PATH=")) {
-				sawPath = true;
-				break;
-			}
-		}
-		if (!sawPath) {
-			string? p = Env.get("PATH");
-			out.push(p != null ? f"PATH={p}" : "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-		}
-		return out;
+	/// Starts `program`, which shares the three standard streams of this program, and doesn't wait for it. The program is looked up, and
+	/// `env`, `cwd` and `inheritEnv` are taken, as in `run`. As there, the child gets nothing else that this program has open.
+	public static ChildProcess spawn(string program, Vector<string> args, Map<string, string>? env = null, string? cwd = null, bool inheritEnv = true) {
+		checkChildEnv(env);
+		checkChildFolder("Process.spawn", cwd);
+		return ChildProcess(platformSpawnProcess(program, args, env, cwd, inheritEnv));
 	}
 
-	static Vector<string> buildEnv(Map<string, string>? overrides) {
-		Vector<string> base = Process.defaultEnv();
-		if (overrides == null) {
-			return base;
-		}
-		Vector<string> ovKeys = overrides.keys();
-		for k in ovKeys {
-			if (k.isEmpty || k.contains("=")) {
-				throw InvalidArgumentError("Process.run environment variable names must be non-empty and must not contain '='");
-			}
-			for (i64 i = 0; i < k.length; i += 1) {
-				if (k.byteAt(i) == 0) {
-					throw InvalidArgumentError("Process.run environment variable names must not contain NUL bytes");
-				}
-			}
-		}
-		Map<string, string> merged = Map<string, string>();
-		for entry in base {
-			i64 eq = entry.indexOf("=");
-			if (eq > 0) {
-				merged[entry.slice(0, eq)] = entry.slice(eq + 1, entry.length);
-			}
-		}
-		for k in ovKeys {
-			string? val = overrides[k];
-			if (val != null) {
-				merged[k] = val;
-			}
-		}
-		Vector<string> out = Vector<string>(merged.length);
-		Vector<string> allKeys = merged.keys();
-		for k in allKeys {
-			string? val = merged[k];
-			if (val != null) {
-				out.push(f"{k}={val}");
-			}
-		}
-		return out;
+	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from
+	/// the folder of this program, not from `cwd`, and so does a relative folder in `PATH`. `args` don't include the program itself.
+	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `ErrorKind.Unsupported` there. Windows
+	/// starts none in a folder whose full path is longer than 258 characters. The error for a folder that the child can't start in names
+	/// that folder.
+	///
+	/// The child gets this program's variables with those of `env` added or in their place. With `inheritEnv = false` it gets only `env`;
+	/// so to leave one out, take it from a copy of `Env.all()`. Many programs for Windows don't start without `SystemRoot`.
+	///
+	/// The child reads `stdinData`, or nothing without it. With `shareStdin` it reads the input of this program instead. It belongs to
+	/// the same terminal as this program: it can ask there for a password, and Ctrl-C ends both.
+	///
+	/// The child gets no other file, pipe or connection that this program has open, not even one that is marked to be inherited. Linux
+	/// and Android have two limits there. One gets through if other code opens it, marked so, just while the child starts, or if there
+	/// is no `/proc`. And a program that has no descriptor left to read `/proc` with can't start a child: this throws. There is no way
+	/// yet to hand the child one on purpose, as `make` does for its job server.
+	///
+	/// This returns when the child has ended and both of its output streams are at their end. A process that the child leaves behind
+	/// in the background may hold those open for longer than the child itself. On Windows one that `cmd` started always does.
+	///
+	/// After `timeoutMs` this throws `ErrorKind.TimedOut`, and `ErrorKind.TooMuchOutput` when the child writes more than
+	/// `maxOutputBytes` to one of its two output streams: 64 MiB (67,108,864 bytes) unless you say otherwise. Either one ends the child
+	/// and the processes that it started. The search for those takes a second at most, even if they keep starting others.
+	///
+	/// A process survives it if its own parent has ended and it has also left the child's group or session, as a daemon does, or no
+	/// longer holds the output; on Windows if it has asked to leave the child's job. So does everything that this program may not end,
+	/// such as `sudo`, and on iOS and iPadOS everything but the child. Where this program is process 1 or adopts processes that have
+	/// lost their parent, so does one of those that runs the same program with the same arguments as this.
+	///
+	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
+	/// break, and for a path that contains `%`, because `cmd.exe` would take part of it for a variable or a command.
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
+		var (exitCode, sig, output, errors) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
+		return ProcessOutput(exitCode, sig, output, errors);
 	}
 
-	static Vector<string> buildArgv(string program, Vector<string> args) {
-		Vector<string> argv = Vector<string>(args.length + 1);
-		argv.push(program);
-		argv.extend(args);
-		return argv;
-	}
-
-	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 0/1/2 collisions).
-	static FileDescriptor dupSafePipeEnd(i32 raw) {
-		try {
-			i32 moved = fcntl(raw, i32(F_DUPFD_CLOEXEC()), MIN_SAFE_PIPE_FD);
-			return FileDescriptor(moved);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Enables `O_NONBLOCK` on descriptor `fd`.
-	static void setNonBlocking(i32 fd) {
-		try {
-			i32 flags = fcntl(fd, i32(F_GETFL()), 0);
-			fcntl(fd, i32(F_SETFL()), flags | i32(O_NONBLOCK()));
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Sends `SIGKILL` to the child's entire process group (`-childPid`) plus `childPid` fallback.
-	@noThrow static void killChildGroup(i32 childPid) {
-		try {
-			i32 sigKill = hostSignalNumber(Signal.SIGKILL);
-			try {
-				sendSignal(-childPid, sigKill);
-			} catch (IError ignored) {}
-			try {
-				sendSignal(childPid, sigKill);
-			} catch (IError ignored) {}
-		} catch (IError ignored) {}
-	}
-
-	/// Reaps `childPid` synchronously, retrying on `EINTR` (safety net when waiter task was not spawned).
-	@noThrow static void waitPidRetryNoThrow(i32 childPid) {
-		while (true) {
-			try {
-				waitProcess(childPid, 0);
-				return;
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				return;
-			} catch (IError ignored) {
-				return;
-			}
-		}
-	}
-
-	/// Non-blocking drain step for one child output pipe; returns `true` when EOF (`read == 0`) is reached.
-	static bool drainPipeNonBlocking(FileDescriptor reader, ByteBuffer acc, MemoryRange<u8> chunk, string program) {
-		while (true) {
-			try {
-				i64 n = reader.readBytes(chunk);
-				if (n == 0) {
-					return true;
-				}
-				if (n > 0) {
-					acc.writeBytes(chunk.slice(0, n));
-				}
-			} catch (PlatformError e) {
-				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
-				if (kind == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				if (kind == SystemErrorKind.WouldBlock) {
-					return false;
-				}
-				throw SystemError.fromPlatformError(e, program);
-			}
-		}
-		return false;
-	}
-
-	/// Non-blocking write step for child stdin; returns `(nextOffset, finished)`.
-	static (i64, bool) feedStdinNonBlocking(i32 inFd, MemoryRange<u8> data, i64 offset) {
-		i64 off = offset;
-		while (off < data.length) {
-			i64 chunkLen = Math.min(STDIN_WRITE_CHUNK, data.length - off);
-			try {
-				i64 wrote = writeStdinNoSigpipe(inFd, data.slice(off, chunkLen));
-				if (wrote <= 0) {
-					return (off, true);
-				}
-				off += wrote;
-			} catch (PlatformError e) {
-				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
-				if (kind == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				if (kind == SystemErrorKind.WouldBlock) {
-					return (off, false);
-				}
-				return (off, true);
-			}
-		}
-		return (off, true);
-	}
-
-	@send static void postWakeEvent(FileDescriptor writer, u8 code) {
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(1);
-		buf[0] = code;
-		while (true) {
-			try {
-				writer.writeBytes(buf);
-				return;
-			} catch (PlatformError e) {
-				if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				return;
-			} catch (IError ignored) {
-				return;
-			}
-		}
-	}
-
-	@send static i64 waitChildPidAndNotify(i32 childPid, FileDescriptor eventWriter) {
-		i32 code = 0;
-		i32 sig = 0;
-		try {
-			while (true) {
-				try {
-					var (wpid, rawStatus) = waitPidBlocking(childPid);
-					if (wpid == childPid) {
-						sig = rawStatus & WAIT_SIGNAL_MASK;
-						code = sig == 0 ? ((rawStatus >> WAIT_EXIT_SHIFT) & WAIT_EXIT_MASK) : (SIGNAL_EXIT_BASE + sig);
-						break;
-					}
-				} catch (PlatformError e) {
-					if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
-						continue;
-					}
-					code = -1;
-					sig = e.code;
-					break;
-				}
-			}
-		} finally {
-			Process.postWakeEvent(eventWriter, EVENT_CHILD_EXITED);
-		}
-		return (i64(code) << WAIT_PACK_CODE_SHIFT) | (i64(sig) & WAIT_PACK_SIG_MASK);
-	}
-
-	static ProcessOutput executePipes(FileDescriptor outReader, FileDescriptor errReader, @closes FileDescriptor? inWriter, FileDescriptor evReader, FileDescriptor evWriter, i32 childPid, string program, MemoryRange<u8>? stdinData, i32? timeoutMs) {
-		FileDescriptor? activeIn = inWriter;
-		Task<i64>? waitTask = null;
-		bool waitJoined = false;
-		bool childDone = false;
-		bool timedOut = false;
-		i64 packedStatus = 0;
-		try {
-			Process.setNonBlocking(outReader.raw());
-			Process.setNonBlocking(errReader.raw());
-			Process.setNonBlocking(evReader.raw());
-			if (activeIn != null) {
-				Process.setNonBlocking(activeIn.raw());
-			}
-			ProcessMux mux = ProcessMux.create();
-			try {
-				i32 outFd = outReader.raw();
-				i32 errFd = errReader.raw();
-				i32 evFd = evReader.raw();
-				i32 inFd = -1;
-				i64 stdinOff = 0;
-				mux.addRead(outFd);
-				mux.addRead(errFd);
-				mux.addRead(evFd);
-				if (stdinData != null && activeIn != null) {
-					if (stdinData.isEmpty) {
-						activeIn.close();
-						activeIn = null;
-					} else {
-						inFd = activeIn.raw();
-						mux.addWrite(inFd);
-					}
-				}
-
-				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, evWriter));
-
-				bool hasDeadline = timeoutMs != null;
-				i64 deadlineNs = 0;
-				if (timeoutMs != null) {
-					deadlineNs = Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs), NANOS_PER_MILLI));
-				}
-
-				ByteBuffer outBuf = ByteBuffer();
-				ByteBuffer errBuf = ByteBuffer();
-				MemoryRange<u8> ioChunk = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
-				MemoryRange<u8> evBuf = MemoryRange.allocate<u8>(WAKE_EVENT_BUF_BYTES);
-				bool outEof = false;
-				bool errEof = false;
-				bool evRemoved = false;
-
-				while (!childDone || !outEof || !errEof) {
-					i64 remNs = -1;
-					if (hasDeadline) {
-						i64 nowNs = Clock.monotonicNanos();
-						if (nowNs >= deadlineNs) {
-							timedOut = true;
-							break;
-						}
-						remNs = deadlineNs - nowNs;
-					}
-					var (readyFd, isWrite, isEofOrErr) = mux.waitOne(remNs);
-					if (readyFd < 0) {
-						continue;
-					}
-					if (readyFd == evFd && !evRemoved) {
-						while (true) {
-							try {
-								i64 got = evReader.readBytes(evBuf);
-								if (got <= 0) {
-									break;
-								}
-								childDone = true;
-							} catch (PlatformError e) {
-								SystemErrorKind kind = SystemError.kindFromErrno(e.code);
-								if (kind == SystemErrorKind.Interrupted) {
-									continue;
-								}
-								if (kind == SystemErrorKind.WouldBlock) {
-									break;
-								}
-								childDone = true;
-								break;
-							}
-						}
-						if (childDone) {
-							mux.removeRead(evFd);
-							evRemoved = true;
-						}
-					} else if (readyFd == outFd && !outEof) {
-						if (Process.drainPipeNonBlocking(outReader, outBuf, ioChunk, program)) {
-							outEof = true;
-							mux.removeRead(outFd);
-						}
-					} else if (readyFd == errFd && !errEof) {
-						if (Process.drainPipeNonBlocking(errReader, errBuf, ioChunk, program)) {
-							errEof = true;
-							mux.removeRead(errFd);
-						}
-					} else if ((isWrite || isEofOrErr) && readyFd == inFd && activeIn != null && stdinData != null) {
-						if (isEofOrErr) {
-							mux.removeWrite(inFd);
-							activeIn.close();
-							activeIn = null;
-							inFd = -1;
-						} else {
-							var (nextOff, done) = Process.feedStdinNonBlocking(inFd, stdinData, stdinOff);
-							stdinOff = nextOff;
-							if (done) {
-								mux.removeWrite(inFd);
-								activeIn.close();
-								activeIn = null;
-								inFd = -1;
-							}
-						}
-					}
-				}
-
-				if (activeIn != null) {
-					if (inFd >= 0) {
-						mux.removeWrite(inFd);
-					}
-					activeIn.close();
-					activeIn = null;
-				}
-				if (timedOut) {
-					Process.killChildGroup(childPid);
-				}
-				if (!waitJoined && waitTask != null) {
-					waitJoined = true;
-					packedStatus = waitTask.join();
-					childDone = true;
-				}
-				if (timedOut) {
-					i32 limitVal = timeoutMs || 0;
-					throw SystemError(SystemErrorKind.TimedOut, i32(ETIMEDOUT()), "Process.run", program, f"process timed out after {limitVal} ms");
-				}
-				i32 exitCode = i32(packedStatus >> WAIT_PACK_CODE_SHIFT);
-				i32 termSig = i32(packedStatus & WAIT_PACK_SIG_MASK);
-				if (exitCode < 0) {
-					throw SystemError.fromPlatformError(PlatformError("waitpid", termSig), program);
-				}
-				MemoryRange<u8> outBytes = outBuf.toMemoryRange();
-				MemoryRange<u8> errBytes = errBuf.toMemoryRange();
-				return ProcessOutput(exitCode, termSig, string.fromBytes(outBytes, outBytes.length), string.fromBytes(errBytes, errBytes.length));
-			} finally {
-				mux.close();
-			}
-		} finally {
-			activeIn?.close();
-			activeIn = null;
-			if (!childDone) {
-				Process.killChildGroup(childPid);
-			}
-			if (!waitJoined && waitTask != null) {
-				waitJoined = true;
-				try {
-					waitTask.join();
-				} catch (IError ignored) {}
-			}
-			if (!childDone && waitTask == null) {
-				Process.waitPidRetryNoThrow(childPid);
-			}
-		}
-	}
-
-	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio and full parent environment unless `env` is given.
-	public static ChildProcess spawn(string program, Vector<string> args, Vector<string>? env = null) {
-		Vector<string> argv = Process.buildArgv(program, args);
-		Vector<string> envp = env || Process.defaultEnv();
-		try {
-			i32 childPid = spawnProcessPath(program, argv, envp);
-			return ChildProcess(childPid);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, program);
-		}
-	}
-
-	/// Runs `program` with optional `args`, `env` overrides, working directory `cwd`, piped `stdinData`, and `timeoutMs` deadline.
-	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
-		if (timeoutMs != null && timeoutMs < 0) {
-			throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
-		}
-		if (cwd != null) {
-			if (cwd.isEmpty) {
-				throw InvalidArgumentError("Process.run cwd must not be empty");
-			}
-			FileInfo cwdInfo = File.info(cwd);
-			if (!cwdInfo.isDirectory) {
-				throw SystemError(SystemErrorKind.NotDirectory, i32(ENOTDIR()), "Process.run", cwd, "working directory is not a directory");
-			}
-		}
-		Vector<string> argv = Process.buildArgv(program, args || Vector<string>());
-		Vector<string> envp = Process.buildEnv(env);
-		FileDescriptor? inReader = null;
-		FileDescriptor? inWriter = null;
-		FileDescriptor? outReader = null;
-		FileDescriptor? outWriter = null;
-		FileDescriptor? errReader = null;
-		FileDescriptor? errWriter = null;
-		FileDescriptor? evReader = null;
-		FileDescriptor? evWriter = null;
-		try {
-			try {
-				if (stdinData != null) {
-					var (rawInR, rawInW) = createStdinFdPair();
-					FileDescriptor? rawR = FileDescriptor(rawInR);
-					FileDescriptor? rawW = null;
-					try {
-						rawW = FileDescriptor(rawInW);
-						inReader = Process.dupSafePipeEnd(rawR.raw());
-						inWriter = Process.dupSafePipeEnd(rawW.raw());
-						if (inWriter != null) {
-							configureStdinNoSigpipe(inWriter.raw());
-						}
-					} finally {
-						rawW?.close();
-						rawR?.close();
-					}
-				}
-				PipePair rawOut = PipePair.create();
-				try {
-					outReader = Process.dupSafePipeEnd(rawOut.reader.raw());
-					outWriter = Process.dupSafePipeEnd(rawOut.writer.raw());
-				} finally {
-					rawOut.close();
-				}
-				PipePair rawErr = PipePair.create();
-				try {
-					errReader = Process.dupSafePipeEnd(rawErr.reader.raw());
-					errWriter = Process.dupSafePipeEnd(rawErr.writer.raw());
-				} finally {
-					rawErr.close();
-				}
-				PipePair rawEv = PipePair.create();
-				try {
-					evReader = Process.dupSafePipeEnd(rawEv.reader.raw());
-					evWriter = Process.dupSafePipeEnd(rawEv.writer.raw());
-				} finally {
-					rawEv.close();
-				}
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, program);
-			}
-			if (outReader == null || outWriter == null || errReader == null || errWriter == null || evReader == null || evWriter == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "pipe", program, "failed to create process pipes");
-			}
-
-			i32 irFd = inReader != null ? inReader.raw() : -1;
-			i32 iwFd = inWriter != null ? inWriter.raw() : -1;
-			i32 childPid = spawnChildProcessWithPipes(program, argv, envp, irFd, iwFd, outReader.raw(), outWriter.raw(), errReader.raw(), errWriter.raw(), cwd);
-
-			inReader?.close();
-			inReader = null;
-			outWriter.close();
-			outWriter = null;
-			errWriter.close();
-			errWriter = null;
-
-			FileDescriptor? inWr = inWriter;
-			inWriter = null;
-			return Process.executePipes(outReader, errReader, inWr, evReader, evWriter, childPid, program, stdinData, timeoutMs);
-		} finally {
-			evWriter?.close();
-			evReader?.close();
-			inWriter?.close();
-			inReader?.close();
-			errWriter?.close();
-			errReader?.close();
-			outWriter?.close();
-			outReader?.close();
-		}
-	}
-
-	/// Runs `program` with optional `args`, `env`, `cwd`, `stdinData`, and `timeoutMs`, returning its exit status code.
-	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
-		return Process.run(program, args, env, cwd, stdinData, timeoutMs).exitCode;
+	/// Like `run`, but returns only the exit code. What the child writes is dropped, however much it is.
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
+		var (exitCode, _, _, _) = platformRunProcess(ProcessRun(program, args || Vector<string>(), env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, null));
+		return exitCode;
 	}
 }

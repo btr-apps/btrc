@@ -77,6 +77,21 @@ class FormatterTests(unittest.TestCase):
                 self.assertEqual(ast_of(once, self.loaded), ast_of(original, self.loaded),
                                  f"formatter changed AST on {path.name}")
 
+    def test_a_list_keeps_the_lines_of_its_items(self):
+        """Where its first item starts on a line of its own. Any other list goes on one line, and so do arguments."""
+        table = "Vector<i32> codes() {\n\treturn [\n\t\t1, 2, 3, // three\n\t\t4, 5\n\t];\n}\n"
+        rows = ("void show() {\n\tVector<Vector<i32>> rows = [\n\t\t[1, 2], [3], // end\n\t\t[\n\t\t\t4,\n\t\t\t5\n\t\t]\n"
+                "\t];\n}\n")
+        names = 'void show() {\n\tMap<string, i32> names = {\n\t\t"a": 1,\n\t\t"b": 2\n\t};\n}\n'
+        for source, expected in (
+                (table, table), (rows, rows), (names, names),
+                ("Vector<i32> codes() {\nreturn [\n1,2,  3, // three\n   4,5];\n}\n", table),
+                ("Vector<i32> codes() { return [1,\n2]; }\n", "Vector<i32> codes() {\n\treturn [1, 2];\n}\n"),
+                ("void show() { f(\n1,\n2); Vector<i32> none = [\n]; }\n",
+                 "void show() {\n\tf(1, 2);\n\tVector<i32> none = [];\n}\n")):
+            with self.subTest(source=source):
+                self.assertEqual(formatter.format_source(source, self.loaded), expected)
+
     def test_invalid_syntax_raises_format_error(self):
         with self.assertRaises(formatter.FormatError):
             formatter.format_source("public i64 broken( {", self.loaded)
@@ -171,7 +186,7 @@ class FormatterTests(unittest.TestCase):
         core = ROOT / "stdlib" / "Core"
         self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Parallel.btrc").read_text(), self.loaded))
         self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
-        self.assertIn("\tStorage(i64 capacity) {\n\t\tif (capacity < 0) {",
+        self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
                       formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
                       formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))

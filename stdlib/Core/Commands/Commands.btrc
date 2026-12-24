@@ -8,6 +8,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
+import Library.Core.Math;
 import Library.Core.Pools.RingWindow;
 import Library.Core.String;
 import Library.Core.Vector;
@@ -272,6 +273,13 @@ public class CommandRecord {
 		self.recSealed = true;
 	}
 
+	/// Says which transaction this step was, once it has ended.
+	void nameStep(i64 id, string name, i64 timestampNanos) {
+		self.recId = id;
+		self.recName = name;
+		self.recTimestampNanos = timestampNanos;
+	}
+
 	void coalesceWith(CommandRecord next) {
 		self.recRedoAction = next.recRedoAction;
 		self.recParamsJson = next.recParamsJson;
@@ -452,11 +460,14 @@ public class CommandHistory {
 		self.beginTransaction(name);
 		try {
 			body();
+			self.commitTransaction();
 		} catch (IError err) {
-			self.rollbackTransaction();
+			// `body` can have ended the transaction itself.
+			if (self.inTransaction) {
+				self.rollbackTransaction();
+			}
 			throw err;
 		}
-		self.commitTransaction();
 	}
 
 	/// Starts an atomic transaction grouping all pushed commands into a single undo/redo entry on commit.
@@ -469,19 +480,13 @@ public class CommandHistory {
 		self.txBuffer.clear();
 	}
 
-	/// Commits the open transaction as a single compound undo/redo record.
+	/// Commits the open transaction as a single compound undo/redo record. When there is no memory for the record, the
+	/// transaction stays open and can be rolled back.
 	public void commitTransaction() {
-		if (!self.inTransaction) {
-			throw StateError("no open transaction to commit");
-		}
-		self.inTransaction = false;
-		if (self.txBuffer.isEmpty) {
-			return;
-		}
-		Vector<CommandRecord> steps = self.txBuffer.clone();
-		self.txBuffer.clear();
-		string label = self.txName;
-		CommandRecord compound = CommandRecord(self.allocateId(), label, () => {
+		// Making the step can run a destructor that uses this history. So it's made while the transaction is open, and gets
+		// the commands after that.
+		Vector<CommandRecord> steps = Vector<CommandRecord>();
+		CommandRecord compound = CommandRecord(0, "", () => {
 			for (i64 i = steps.length - 1; i >= 0; i -= 1) {
 				steps[i].undoAction();
 			}
@@ -489,22 +494,35 @@ public class CommandHistory {
 			for step in steps {
 				step.redoAction();
 			}
-		}, "{}", "", steps[steps.length - 1].timestampNanos);
+		});
+		if (!self.inTransaction) {
+			throw StateError("no open transaction to commit");
+		}
+		if (self.txBuffer.isEmpty) {
+			self.inTransaction = false;
+			return;
+		}
+		steps.extend(self.txBuffer);
+		self.undoStack.reserve(self.undoStack.length + 1);
+		// All the room is there, so nothing fails from here on.
+		self.inTransaction = false;
+		self.txBuffer.clear();
+		compound.nameStep(self.allocateId(), self.txName, steps[steps.length - 1].timestampNanos);
 		self.pushCommitted(compound);
 	}
 
 	/// Rolls back the open transaction, undoing every command already buffered in reverse order.
 	public void rollbackTransaction() {
+		// An undo action is the program's code and can begin the next transaction, so that one has a list of its own.
+		Vector<CommandRecord> next = Vector<CommandRecord>();
 		if (!self.inTransaction) {
 			throw StateError("no open transaction to roll back");
 		}
 		self.inTransaction = false;
-		try {
-			for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
-				self.txBuffer[i].undoAction();
-			}
-		} finally {
-			self.txBuffer.clear();
+		Vector<CommandRecord> steps = self.txBuffer;
+		self.txBuffer = next;
+		for (i64 i = steps.length - 1; i >= 0; i -= 1) {
+			steps[i].undoAction();
 		}
 	}
 
@@ -517,8 +535,9 @@ public class CommandHistory {
 		self.pushCommitted(record);
 	}
 
+	/// The steps that could be redone end last: that can run a destructor that uses this history, and when there is no
+	/// memory for the new step, they're still there.
 	private void pushCommitted(CommandRecord record) {
-		self.redoStack.clear();
 		if (!self.undoStack.isEmpty && !record.coalesceKey.isEmpty) {
 			CommandRecord? top = self.undoStack.peekBack();
 			if (top != null) {
@@ -527,11 +546,13 @@ public class CommandHistory {
 				bool withinWindow = record.timestampNanos > 0 && top.timestampNanos > 0 && record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
 				if (sameKey && (inGesture || withinWindow)) {
 					top.coalesceWith(record);
+					self.redoStack.clear();
 					return;
 				}
 			}
 		}
 		self.undoStack.pushBack(record);
+		self.redoStack.clear();
 		if (self.maxDepth > 0 && self.undoStack.length > self.maxDepth) {
 			self.undoStack.popFront();
 		}
@@ -545,6 +566,10 @@ public class CommandHistory {
 		CommandRecord? rec = self.undoStack.peekBack();
 		if (rec == null) {
 			return false;
+		}
+		// There is room for the step on the other stack before anything is undone.
+		if (self.redoStack.length == self.redoStack.capacity) {
+			self.redoStack.reserve(Math.max(8, self.redoStack.length * 2));
 		}
 		rec.undoAction();
 		self.undoStack.popBack();
@@ -561,6 +586,7 @@ public class CommandHistory {
 			return false;
 		}
 		CommandRecord rec = self.redoStack[self.redoStack.length - 1];
+		self.undoStack.reserve(self.undoStack.length + 1);
 		rec.redoAction();
 		self.redoStack.pop();
 		self.undoStack.pushBack(rec);
@@ -593,7 +619,7 @@ public struct CommandOutcome {
 	}
 }
 
-class RegisteredCommand {
+struct RegisteredCommand {
 	CommandSpec spec;
 	Function<CommandOutcome(JSONValue)> handler;
 
@@ -673,10 +699,11 @@ public class CommandDispatcher {
 
 	/// Registers a command specification and its handler.
 	public void register(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+		RegisteredCommand command = RegisteredCommand(spec, handler);
 		if (!self.commands.has(spec.name)) {
 			self.orderedNames.push(spec.name);
 		}
-		self.commands[spec.name] = RegisteredCommand(spec, handler);
+		self.commands[spec.name] = command;
 	}
 
 	/// Whether a command named `name` is registered.

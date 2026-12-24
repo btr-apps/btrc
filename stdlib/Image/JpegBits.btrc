@@ -1,0 +1,92 @@
+//! JpegBits: the markers and sizes of the JPEG format, and the writer of a scan's bits (`0xFF -> 0xFF 0x00` byte stuffing).
+
+import Library.Core.Bytes.Bytes;
+
+const i64 JPEG_BLOCK_DIM = 8;
+const i64 JPEG_BLOCK_SIZE = 64;
+/// The most pixels that an image has on a side.
+const i64 JPEG_MAX_SIDE = 65535;
+const i64 JPEG_MAX_HUFF_BITS = 16;
+
+const u8 JPEG_MARKER_PREFIX = 0xFF;
+const u8 JPEG_STUFF_ZERO = 0x00;
+const u8 JPEG_TEM = 0x01;
+const u8 JPEG_SOF0 = 0xC0;
+const u8 JPEG_SOF2 = 0xC2;
+const u8 JPEG_DHT = 0xC4;
+const u8 JPEG_RST0 = 0xD0;
+const u8 JPEG_RST7 = 0xD7;
+const u8 JPEG_SOI = 0xD8;
+const u8 JPEG_EOI = 0xD9;
+const u8 JPEG_SOS = 0xDA;
+const u8 JPEG_DQT = 0xDB;
+const u8 JPEG_DRI = 0xDD;
+const u8 JPEG_APP0 = 0xE0;
+const u8 JPEG_APP1 = 0xE1;
+const u8 JPEG_APP2 = 0xE2;
+const u8 JPEG_APP14 = 0xEE;
+const u8 JPEG_APP15 = 0xEF;
+const u8 JPEG_COM = 0xFE;
+const u16 JPEG_JFIF_MARKER = 0xFFE0;
+const u32 JPEG_JFIF_MAGIC = 0x4A464946;
+const i64 JPEG_EXIF_HEADER_LEN = 6;
+const u8 JPEG_AC_EOB = 0x00;
+const u8 JPEG_AC_ZRL = 0xF0;
+const u8 JPEG_SPECTRAL_END = 63;
+const i64 JPEG_ZRL_RUN = 16;
+const i64 JPEG_ICC_ID_LEN = 12;
+const i64 JPEG_ICC_HEADER_LEN = 14;
+const i64 JPEG_MAX_ICC_BYTES = 16707345;
+
+/// Returns whether `bytes[offset .. offset + length)` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
+@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
+	return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
+}
+
+/// MSB-first JPEG entropy bit writer with automatic `0xFF -> 0xFF 0x00` byte stuffing.
+class JpegBitWriter {
+	ByteBuffer out;
+	u64 bitBuf = 0;
+	i32 bitCount = 0;
+
+	JpegBitWriter(ByteBuffer out) {
+		self.out = out;
+	}
+
+	private void emitByteStuffed(u8 b) {
+		self.out.writeU8(b);
+		if (b == JPEG_MARKER_PREFIX) {
+			self.out.writeU8(JPEG_STUFF_ZERO);
+		}
+	}
+
+	void writeBits(u32 bits, i32 count) {
+		if (count <= 0) {
+			return;
+		}
+		if (count > 32) {
+			throw InvalidArgumentError("JPEG: bit write count exceeds 32");
+		}
+		u64 mask = count == 32 ? u64(0xFFFFFFFF) : ((u64(1) << u64(count)) - 1);
+		self.bitBuf = (self.bitBuf << u64(count)) | (u64(bits) & mask);
+		self.bitCount += count;
+		while (self.bitCount >= 8) {
+			self.bitCount -= 8;
+			u8 byteOut = u8((self.bitBuf >> u64(self.bitCount)) & 0xFF);
+			self.emitByteStuffed(byteOut);
+		}
+		if (self.bitCount == 0) {
+			self.bitBuf = 0;
+		} else {
+			self.bitBuf &= (u64(1) << u64(self.bitCount)) - 1;
+		}
+	}
+
+	void flush() {
+		if (self.bitCount > 0) {
+			i32 pad = 8 - self.bitCount;
+			u32 padBits = (u32(1) << u32(pad)) - 1;
+			self.writeBits(padBits, pad);
+		}
+	}
+}

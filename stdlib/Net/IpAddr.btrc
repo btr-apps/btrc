@@ -1,6 +1,6 @@
 //! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
 
-import Library.Core.Bytes.{Ascii, Hex};
+import Library.Core.Bytes.{Ascii, CodecOps, Hex};
 
 const i64 MAX_PORT_DIGITS = 5;
 const i32 MAX_PORT = 65535;
@@ -10,6 +10,9 @@ const i64 IPV4_MAX_OCTET_DIGITS = 3;
 const i64 MAX_IPV4_OCTET = 255;
 const i64 IPV6_GROUPS = 8;
 const i64 IPV6_MAX_GROUP_DIGITS = 4;
+const u64 IP_HASH_GAMMA = 0x9E3779B97F4A7C15;
+const u64 IP_SPLITMIX_MUL1 = 0xBF58476D1CE4E5B9;
+const u64 IP_SPLITMIX_MUL2 = 0x94D049BB133111EB;
 
 /// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
 u16? tryParsePortStrict(string portStr) {
@@ -46,14 +49,14 @@ string formatHexTrimmed(u64 val) {
 	return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
 }
 
-/// Immutable IPv4 address (`a.b.c.d`).
-public class IPv4Addr implements IFormattable {
+/// Immutable 4-byte IPv4 value address (`a.b.c.d`).
+public struct IPv4Addr implements IFormattable, IHashable {
 	public u8 a;
 	public u8 b;
 	public u8 c;
 	public u8 d;
 
-	public IPv4Addr(u8 a, u8 b, u8 c, u8 d) {
+	@inline @noThrow public IPv4Addr(u8 a, u8 b, u8 c, u8 d) {
 		self.a = a;
 		self.b = b;
 		self.c = c;
@@ -61,13 +64,28 @@ public class IPv4Addr implements IFormattable {
 	}
 
 	/// Loopback address `127.0.0.1`.
-	public static IPv4Addr localhost() {
+	@inline @realtime public static IPv4Addr localhost() {
 		return IPv4Addr(127, 0, 0, 1);
 	}
 
 	/// Unspecified bind-all address `0.0.0.0`.
-	public static IPv4Addr any() {
+	@inline @realtime public static IPv4Addr any() {
 		return IPv4Addr(0, 0, 0, 0);
+	}
+
+	/// Reads the 4 bytes at `offset` in network order.
+	public static IPv4Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		return IPv4Addr(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+	}
+
+	/// Writes the 4 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		CodecOps.writeU32BE(bytes, offset, self.toU32());
+	}
+
+	/// Packs this IPv4 address into a big-endian 32-bit unsigned integer.
+	@inline @realtime public u32 toU32() {
+		return (u32(self.a) << 24) | (u32(self.b) << 16) | (u32(self.c) << 8) | u32(self.d);
 	}
 
 	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), returning `null` if invalid.
@@ -114,37 +132,65 @@ public class IPv4Addr implements IFormattable {
 		return f"{self.a}.{self.b}.{self.c}.{self.d}";
 	}
 
-	public bool operator ==(IPv4Addr other) {
+	@inline @realtime public bool operator ==(IPv4Addr other) {
 		return self.a == other.a && self.b == other.b && self.c == other.c && self.d == other.d;
+	}
+
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		u64 h = u64(self.toU32()) + IP_HASH_GAMMA;
+		h = (h ^ (h >> 30)) * IP_SPLITMIX_MUL1;
+		h = (h ^ (h >> 27)) * IP_SPLITMIX_MUL2;
+		return h ^ (h >> 31);
 	}
 }
 
-/// Immutable IPv6 address consisting of eight 16-bit groups with RFC 5952 parsing and formatting.
-public class IPv6Addr implements IFormattable {
-	Vector<u16> segs;
+/// Immutable IPv6 address, a value of 16 bytes. Reading it from text (RFC 4291) and writing it as text (RFC 5952) allocate; the rest doesn't.
+public struct IPv6Addr implements IFormattable, IHashable {
+	u64 hiBits;
+	u64 loBits;
 
-	public IPv6Addr(u16 g0, u16 g1, u16 g2, u16 g3, u16 g4, u16 g5, u16 g6, u16 g7) {
-		self.segs = [g0, g1, g2, g3, g4, g5, g6, g7];
+	@inline @noThrow public IPv6Addr(u16 g0, u16 g1, u16 g2, u16 g3, u16 g4, u16 g5, u16 g6, u16 g7) {
+		self.hiBits = (u64(g0) << 48) | (u64(g1) << 32) | (u64(g2) << 16) | u64(g3);
+		self.loBits = (u64(g4) << 48) | (u64(g5) << 32) | (u64(g6) << 16) | u64(g7);
 	}
 
 	/// Loopback address `::1`.
-	public static IPv6Addr localhost() {
+	@inline @realtime public static IPv6Addr localhost() {
 		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
 	}
 
 	/// Unspecified bind-all address `::`.
-	public static IPv6Addr any() {
+	@inline @realtime public static IPv6Addr any() {
 		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
 	}
 
-	/// Reads the 16-bit group at `index` (`0..7`).
-	@inline public u16 operator [](i64 index) {
-		return self.segs[index];
+	/// Reads the 16 bytes at `offset` in network order.
+	public static IPv6Addr fromBytes(MemoryRange<u8> bytes, i64 offset = 0) {
+		u64 hi = CodecOps.readU64BE(bytes, offset);
+		u64 lo = CodecOps.readU64BE(bytes, offset + 8);
+		return IPv6Addr(u16(hi >> 48), u16((hi >> 32) & 0xFFFF), u16((hi >> 16) & 0xFFFF), u16(hi & 0xFFFF), u16(lo >> 48), u16((lo >> 32) & 0xFFFF), u16((lo >> 16) & 0xFFFF), u16(lo & 0xFFFF));
+	}
+
+	/// Writes the 16 bytes at `offset` in network order.
+	public void writeTo(MemoryRange<u8> bytes, i64 offset = 0) {
+		CodecOps.writeU64BE(bytes, offset, self.hiBits);
+		CodecOps.writeU64BE(bytes, offset + 8, self.loBits);
 	}
 
 	/// Reads the 16-bit group at `index` (`0..7`).
 	@inline public u16 group(i64 index) {
-		return self.segs[index];
+		if (index < 0 || index >= IPV6_GROUPS) {
+			throw IndexError(index, IPV6_GROUPS);
+		}
+		u64 word = index < 4 ? self.hiBits : self.loBits;
+		u64 shift = u64((3 - (index & 3)) * 16);
+		return u16((word >> shift) & 0xFFFF);
+	}
+
+	/// Reads the 16-bit group at `index` (`0..7`).
+	@inline public u16 operator [](i64 index) {
+		return self.group(index);
 	}
 
 	static u16? parseHexGroup(string s) {
@@ -207,11 +253,12 @@ public class IPv6Addr implements IFormattable {
 			if (left.length + right.length >= IPV6_GROUPS) {
 				return null;
 			}
-			Vector<u16> full = Vector<u16>(IPV6_GROUPS);
-			full.extend(left);
-			full.resize(IPV6_GROUPS - right.length, 0);
-			full.extend(right);
-			return IPv6Addr(full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7]);
+			i64 rightStart = IPV6_GROUPS - right.length;
+			left.resize(IPV6_GROUPS, 0);
+			for (i64 i = 0; i < right.length; i += 1) {
+				left[rightStart + i] = right[i];
+			}
+			return IPv6Addr(left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7]);
 		}
 		Vector<u16> groups = Vector<u16>();
 		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != IPV6_GROUPS) {
@@ -236,7 +283,7 @@ public class IPv6Addr implements IFormattable {
 		i64 curStart = -1;
 		i64 curLen = 0;
 		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
-			if (self.segs[i] == 0) {
+			if (self.group(i) == 0) {
 				if (curStart < 0) {
 					curStart = i;
 					curLen = 1;
@@ -267,19 +314,22 @@ public class IPv6Addr implements IFormattable {
 			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
 				sb.append(":");
 			}
-			sb.append(formatHexTrimmed(u64(self.segs[i])));
+			sb.append(formatHexTrimmed(u64(self.group(i))));
 			i += 1;
 		}
 		return sb.toString();
 	}
 
-	public bool operator ==(IPv6Addr other) {
-		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
-			if (self.segs[i] != other.segs[i]) {
-				return false;
-			}
-		}
-		return true;
+	@inline @realtime public bool operator ==(IPv6Addr other) {
+		return self.hiBits == other.hiBits && self.loBits == other.loBits;
+	}
+
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		u64 h = self.hiBits ^ (self.loBits + IP_HASH_GAMMA + (self.hiBits << 6) + (self.hiBits >> 2));
+		h = (h ^ (h >> 30)) * IP_SPLITMIX_MUL1;
+		h = (h ^ (h >> 27)) * IP_SPLITMIX_MUL2;
+		return h ^ (h >> 31);
 	}
 }
 

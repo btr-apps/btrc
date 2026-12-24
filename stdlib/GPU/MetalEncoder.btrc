@@ -1,8 +1,11 @@
 //! MetalEncoder: translates checked commands into Metal's render, compute and blit encoders.
 //!
-//! `GpuCommandCheck` has let the commands through, so nothing is checked again here. A binding goes straight to the
-//! open encoder, which keeps it until its pass ends, so a draw or a dispatch sends only itself.
+//! `GpuCommandCheck` has let the commands through, so nothing is checked again here. Metal's encoder keeps what it got
+//! until its pass ends. So a draw or a dispatch sends only the bindings that changed and that its functions read.
+//! Metal finds by itself which commands wait for each other, so there are no barriers to send.
 
+import Library.Core.Bytes.Bits;
+import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.FormatMath;
@@ -21,6 +24,8 @@ import Library.GPU.RenderPassDesc;
 const u64 MTL_INDEX_TYPE_UINT16 = 0;
 const u64 MTL_INDEX_TYPE_UINT32 = 1;
 
+enum MetalFunctionKind { Vertex, Pixel, Kernel }
+
 /// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
@@ -30,12 +35,21 @@ class MetalEncoder {
 	MetalObjects objects;
 	MetalCommandBatch batch;
 	MetalPassTargets targets;
-	// The encoder of the open render pass, and the size of its targets.
+	// The encoder of the open render pass.
 	MtlObject? pass = null;
-	i32 passWidth = 0;
-	i32 passHeight = 0;
-	u64 primitive = 0;
-	MetalComputePipelineEntry? kernel = null;
+	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
+	GpuStageBinds first;
+	GpuStageBinds pixel;
+	// The encoder has the rest already: the ID and offset of the vertex buffer in each slot, the ID of the pipeline or
+	// 0, and what can also be set apart from it.
+	MemoryRange<i64> vertexIds;
+	MemoryRange<i64> vertexOffsets;
+	i64 pipelineId = 0;
+	MetalDrawFacts? pipeline = null;
+	MetalKernelFacts? kernel = null;
+	u64 cullMode = 0;
+	u64 winding = 0;
+	MetalDepthBias depthBias;
 	MetalBufferEntry? indexes = null;
 	i64 indexOffset = 0;
 	bool index32 = true;
@@ -52,6 +66,11 @@ class MetalEncoder {
 		self.objects = objects;
 		self.batch = batch;
 		self.targets = MetalPassTargets();
+		self.first = GpuStageBinds();
+		self.pixel = GpuStageBinds();
+		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
+		self.vertexIds = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
+		self.vertexOffsets = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 	}
 
 	/// Encodes all commands of `cmdBuf`. The batch commits them, or drops them if this throws.
@@ -71,6 +90,8 @@ class MetalEncoder {
 
 	private void forget() {
 		self.pass = null;
+		self.pipelineId = 0;
+		self.pipeline = null;
 		self.kernel = null;
 		self.indexes = null;
 		self.targets.clear();
@@ -106,6 +127,7 @@ class MetalEncoder {
 				self.forget();
 			case GpuCommand.BeginComputePass:
 				self.batch.endActiveEncoder();
+				self.first.reset();
 			case GpuCommand.EndComputePass:
 				self.batch.endActiveEncoder();
 				self.forget();
@@ -113,36 +135,30 @@ class MetalEncoder {
 				self.setRenderPipeline(id);
 			case GpuCommand.SetComputePipeline(id):
 				MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(id.bits);
-				if (pipe != null) {
-					self.kernel = pipe;
+				if (pipe != null && self.pipelineId != id.bits) {
+					self.pipelineId = id.bits;
+					self.kernel = pipe.kernel;
 					MTLComputeCommandEncoder_setComputePipelineState(self.batch.computeEncoder(), pipe.pso);
 				}
 			case GpuCommand.BindBuffer(slot, id, offset):
-				self.bindBuffer(u64(slot), self.objects.buffer(id), u64(offset));
+				self.first.bindBuffer(i64(slot), id.bits, offset);
+				self.pixel.bindBuffer(i64(slot), id.bits, offset);
 			case GpuCommand.SetPushConstants(slot, stages, index):
-				self.setPushConstants(u64(slot), stages, cmdBuf.pushPayloadAt(index));
+				i64 length = cmdBuf.pushPayloadAt(index).length;
+				if ((stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0) {
+					self.first.bindPushed(i64(slot), i64(index), 0, length);
+				}
+				if ((stages & SHADER_STAGE_PIXEL) != 0) {
+					self.pixel.bindPushed(i64(slot), i64(index), 0, length);
+				}
 			case GpuCommand.BindTexture(slot, id):
-				MtlObject texture = self.objects.texture(id).live();
-				MtlObject? enc = self.pass;
-				if (enc != null) {
-					MTLRenderCommandEncoder_setVertexTexture_atIndex(enc, texture, u64(slot));
-					MTLRenderCommandEncoder_setFragmentTexture_atIndex(enc, texture, u64(slot));
-				} else {
-					MTLComputeCommandEncoder_setTexture_atIndex(self.batch.computeEncoder(), texture, u64(slot));
-				}
+				self.first.bind(GPU_BIND_TEXTURES + i64(slot), id.bits);
+				self.pixel.bind(GPU_BIND_TEXTURES + i64(slot), id.bits);
 			case GpuCommand.BindSampler(slot, id):
-				MtlObject sampler = self.objects.sampler(id);
-				MtlObject? enc = self.pass;
-				if (enc != null) {
-					MTLRenderCommandEncoder_setVertexSamplerState_atIndex(enc, sampler, u64(slot));
-					MTLRenderCommandEncoder_setFragmentSamplerState_atIndex(enc, sampler, u64(slot));
-				} else {
-					MTLComputeCommandEncoder_setSamplerState_atIndex(self.batch.computeEncoder(), sampler, u64(slot));
-				}
+				self.first.bind(GPU_BIND_SAMPLERS + i64(slot), id.bits);
+				self.pixel.bind(GPU_BIND_SAMPLERS + i64(slot), id.bits);
 			case GpuCommand.SetVertexBuffer(slot, id, offset):
-				MetalBufferEntry buffer = self.objects.buffer(id);
-				self.batch.use(buffer);
-				MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(self.encoder(), buffer.buffer, u64(offset), metalVertexBufferIndex(slot));
+				self.setVertexBuffer(slot, id, offset);
 			case GpuCommand.SetIndexBuffer(id, offset, index32):
 				MetalBufferEntry buffer = self.objects.buffer(id);
 				self.batch.use(buffer);
@@ -150,26 +166,24 @@ class MetalEncoder {
 				self.indexOffset = offset;
 				self.index32 = index32;
 			case GpuCommand.SetViewport(x, y, width, height, near, far):
-				self.bridge.invokeSetViewport(self.encoder(), f64(x), f64(y), f64(width), f64(height), f64(near), f64(far));
+				MTLRenderCommandEncoder_setViewport(self.encoder(), MtlViewport(f64(x), f64(y), f64(width), f64(height), f64(near), f64(far)));
 			case GpuCommand.SetScissor(x, y, width, height):
-				self.setScissor(x, y, width, height);
+				MTLRenderCommandEncoder_setScissorRect(self.encoder(), MtlScissorRect(u64(x), u64(y), u64(width), u64(height)));
 			case GpuCommand.SetBlendColor(r, g, b, a):
 				MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(self.encoder(), r, g, b, a);
 			case GpuCommand.SetStencilReference(front, back):
 				MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(self.encoder(), front & STENCIL_MASK_ALL, back & STENCIL_MASK_ALL);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(self.encoder(), bias, slopeScale, clamp);
+				self.setDepthBias(self.encoder(), MetalDepthBias(bias, slopeScale, clamp));
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
-				MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(self.encoder(), self.primitive, u64(firstVertex), u64(vertices), u64(instances), u64(firstInstance));
+				MtlObject enc = self.encoder();
+				u64 primitive = self.prepareDraw(enc, cmdBuf);
+				MTLRenderCommandEncoder_drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(enc, primitive, u64(firstVertex), u64(vertices), u64(instances), u64(firstInstance));
 				self.draws += 1;
 			case GpuCommand.DrawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance):
-				self.drawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance);
+				self.drawIndexed(cmdBuf, indexes, instances, firstIndex, baseVertex, firstInstance);
 			case GpuCommand.Dispatch(x, y, z):
-				MetalComputePipelineEntry? pipe = self.kernel;
-				if (pipe != null) {
-					self.bridge.invokeDispatchThreadgroups(self.batch.computeEncoder(), u64(x), u64(y), u64(z), u64(pipe.workgroupX), u64(pipe.workgroupY), u64(pipe.workgroupZ));
-					self.dispatches += 1;
-				}
+				self.dispatch(cmdBuf, x, y, z);
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
 				self.copies += 1;
@@ -182,7 +196,7 @@ class MetalEncoder {
 			case GpuCommand.CopyTextureToBufferLayer(texture, mip, layer, x, y, width, height, buffer, offset, pitch):
 				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, false);
 			case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, width, height):
-				encodeMetalTextureCopy(self.bridge, self.batch, self.objects.texture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.objects.texture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
+				encodeMetalTextureCopy(self.batch, self.objects.texture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.objects.texture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
 				self.copies += 1;
 			case GpuCommand.GenerateMipmaps(id):
 				MetalTextureEntry entry = self.objects.texture(id);
@@ -191,7 +205,6 @@ class MetalEncoder {
 				}
 				self.copies += 1;
 			case GpuCommand.TextureBarrier(_, _, _):
-				// Metal tracks by itself which commands depend on each other.
 				self.barriers += 1;
 			case GpuCommand.BufferBarrier(_, _, _):
 				self.barriers += 1;
@@ -213,27 +226,24 @@ class MetalEncoder {
 	}
 
 	private void color(GpuTextureId id, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
-		MetalTextureEntry entry = self.objects.texture(id);
-		self.targets.color(self.bridge, entry, mipLevel, layer, loadOp, storeOp, r, g, b, a);
-		self.noteSize(entry, mipLevel);
+		self.targets.color(self.objects.texture(id), mipLevel, layer, loadOp, storeOp, r, g, b, a);
 	}
 
 	private void depth(DepthStencilAttachmentDesc desc) {
-		MetalTextureEntry entry = self.objects.texture(desc.textureId);
-		self.targets.depthStencil(entry, desc);
-		self.noteSize(entry, desc.mipLevel);
-	}
-
-	/// All attachments have the same size.
-	private void noteSize(MetalTextureEntry entry, i32 mipLevel) {
-		self.passWidth = textureMipExtent(entry.desc.width, mipLevel);
-		self.passHeight = textureMipExtent(entry.desc.height, mipLevel);
+		self.targets.depthStencil(self.objects.texture(desc.textureId), desc);
 	}
 
 	private void startPass() {
 		MtlObject enc = self.batch.beginRenderEncoder(self.targets.pass);
 		self.targets.clear();
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(enc, 0.0, 0.0, 0.0, 0.0);
+		// Nothing is bound to a new encoder, and the rest starts with 0.
+		self.first.reset();
+		self.pixel.reset();
+		self.vertexIds.fill(0);
+		self.cullMode = 0;
+		self.winding = 0;
+		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
 		self.pass = enc;
 	}
 
@@ -243,64 +253,166 @@ class MetalEncoder {
 			throw StateError("the render pipeline is closed");
 		}
 		MtlObject enc = self.encoder();
-		RenderPipelineDesc desc = pipe.desc;
+		// A pipeline brings its own depth bias, also after a command that set another.
+		self.setDepthBias(enc, pipe.depthBias);
+		if (self.pipelineId == id.bits) {
+			return;
+		}
+		self.pipelineId = id.bits;
+		self.pipeline = pipe.draw;
 		MTLRenderCommandEncoder_setRenderPipelineState(enc, pipe.pso);
 		MtlObject? depthStencil = pipe.depthStencilState;
 		if (depthStencil != null) {
 			MTLRenderCommandEncoder_setDepthStencilState(enc, depthStencil);
 		}
-		MTLRenderCommandEncoder_setCullMode(enc, u64(metalCullMode(desc.cullMode)));
-		MTLRenderCommandEncoder_setFrontFacingWinding(enc, u64(metalFrontFaceWinding(desc.frontFace)));
-		MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(enc, desc.depthBias, desc.depthBiasSlopeScale, desc.depthBiasClamp);
-		self.primitive = u64(metalTopology(desc.topology));
-	}
-
-	private void bindBuffer(u64 slot, MetalBufferEntry buffer, u64 offset) {
-		self.batch.use(buffer);
-		MtlObject? enc = self.pass;
-		if (enc != null) {
-			MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(enc, buffer.buffer, offset, slot);
-			MTLRenderCommandEncoder_setFragmentBuffer_offset_atIndex(enc, buffer.buffer, offset, slot);
-		} else {
-			MTLComputeCommandEncoder_setBuffer_offset_atIndex(self.batch.computeEncoder(), buffer.buffer, offset, slot);
+		if (self.cullMode != pipe.cullMode) {
+			self.cullMode = pipe.cullMode;
+			MTLRenderCommandEncoder_setCullMode(enc, pipe.cullMode);
+		}
+		if (self.winding != pipe.winding) {
+			self.winding = pipe.winding;
+			MTLRenderCommandEncoder_setFrontFacingWinding(enc, pipe.winding);
 		}
 	}
 
-	private void setPushConstants(u64 slot, u32 stages, PushPayload payload) {
-		MemoryRange<u8> bytes = self.batch.stagePush(payload);
-		u64 length = u64(payload.length);
-		MtlObject? enc = self.pass;
-		if (enc == null) {
-			if ((stages & SHADER_STAGE_COMPUTE) != 0) {
-				MTLComputeCommandEncoder_setBytes_length_atIndex(self.batch.computeEncoder(), bytes, length, slot);
-			}
+	private void setDepthBias(MtlObject enc, MetalDepthBias bias) {
+		if (self.depthBias != bias) {
+			self.depthBias = bias;
+			MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(enc, bias.amount, bias.slopeScale, bias.clamp);
+		}
+	}
+
+	private void setVertexBuffer(i32 slot, GpuBufferId id, i64 offset) {
+		i64 at = i64(slot);
+		if (self.vertexIds[at] == id.bits && self.vertexOffsets[at] == offset) {
 			return;
 		}
-		if ((stages & SHADER_STAGE_VERTEX) != 0) {
-			MTLRenderCommandEncoder_setVertexBytes_length_atIndex(enc, bytes, length, slot);
+		MetalBufferEntry buffer = self.objects.buffer(id);
+		self.batch.use(buffer);
+		MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(self.encoder(), buffer.buffer, u64(offset), metalVertexBufferIndex(slot));
+		self.vertexIds[at] = id.bits;
+		self.vertexOffsets[at] = offset;
+	}
+
+	/// Sends what the next draw reads. Returns how its vertices make triangles, lines or points.
+	private u64 prepareDraw(MtlObject enc, GpuCommandBuffer cmdBuf) {
+		MetalDrawFacts? pipe = self.pipeline;
+		if (pipe == null) {
+			throw StateError("the draw needs a render pipeline");
 		}
-		if ((stages & SHADER_STAGE_PIXEL) != 0) {
-			MTLRenderCommandEncoder_setFragmentBytes_length_atIndex(enc, bytes, length, slot);
+		if (self.first.needBinding(pipe.firstReads)) {
+			self.send(enc, MetalFunctionKind.Vertex, self.first, pipe.firstReads, cmdBuf);
+		}
+		if (self.pixel.needBinding(pipe.pixelReads)) {
+			self.send(enc, MetalFunctionKind.Pixel, self.pixel, pipe.pixelReads, cmdBuf);
+		}
+		return pipe.primitive;
+	}
+
+	private void dispatch(GpuCommandBuffer cmdBuf, i32 x, i32 y, i32 z) {
+		MetalKernelFacts? pipe = self.kernel;
+		if (pipe == null) {
+			throw StateError("the dispatch needs a compute pipeline");
+		}
+		MtlObject enc = self.batch.computeEncoder();
+		if (self.first.needBinding(pipe.reads)) {
+			self.send(enc, MetalFunctionKind.Kernel, self.first, pipe.reads, cmdBuf);
+		}
+		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MtlSize(u64(x), u64(y), u64(z)), pipe.workgroup);
+		self.dispatches += 1;
+	}
+
+	/// Sends `enc` the bindings among `reads` that changed since it got them.
+	private void send(MtlObject enc, MetalFunctionKind kind, GpuStageBinds binds, u64 reads, GpuCommandBuffer cmdBuf) {
+		u64 left = (binds.changed | binds.moved) & reads;
+		u64 changed = binds.changed;
+		binds.bound(left);
+		while (left != 0) {
+			i64 binding = Bits.ctz64(left);
+			left &= left - 1;
+			i64 id = binds.ids[binding];
+			if (binding >= GPU_BIND_SAMPLERS) {
+				MetalEncoder.sendSampler(enc, kind, self.objects.sampler(GpuSamplerId.of(id)), u64(binding - GPU_BIND_SAMPLERS));
+			} else if (binding >= GPU_BIND_TEXTURES) {
+				MetalEncoder.sendTexture(enc, kind, self.objects.texture(GpuTextureId.of(id)).live(), u64(binding - GPU_BIND_TEXTURES));
+			} else if (binds.pushMemory(binding) >= 0) {
+				self.sendBytes(enc, kind, cmdBuf.pushPayloadAt(i32(binds.pushMemory(binding))), u64(binding));
+			} else if ((changed & bindingBit(binding)) == 0) {
+				MetalEncoder.sendOffset(enc, kind, u64(binds.offsets[binding]), u64(binding));
+			} else {
+				MetalBufferEntry buffer = self.objects.buffer(GpuBufferId.of(id));
+				self.batch.use(buffer);
+				MetalEncoder.sendBuffer(enc, kind, buffer.buffer, u64(binds.offsets[binding]), u64(binding));
+			}
 		}
 	}
 
-	/// Sets the part of the rectangle that lies inside the targets, which is all that Metal allows.
-	private void setScissor(i32 x, i32 y, i32 width, i32 height) {
-		i64 left = Math.clamp(i64(x), 0, i64(self.passWidth));
-		i64 top = Math.clamp(i64(y), 0, i64(self.passHeight));
-		i64 right = Math.clamp(i64(x) + i64(width), left, i64(self.passWidth));
-		i64 bottom = Math.clamp(i64(y) + i64(height), top, i64(self.passHeight));
-		bool empty = right == left || bottom == top;
-		self.bridge.invokeSetScissorRect(self.encoder(), empty ? 0 : u64(left), empty ? 0 : u64(top), empty ? 0 : u64(right - left), empty ? 0 : u64(bottom - top));
+	private static void sendBuffer(MtlObject enc, MetalFunctionKind kind, MtlObject buffer, u64 offset, u64 slot) {
+		switch (kind) {
+			case MetalFunctionKind.Vertex:
+				MTLRenderCommandEncoder_setVertexBuffer_offset_atIndex(enc, buffer, offset, slot);
+			case MetalFunctionKind.Pixel:
+				MTLRenderCommandEncoder_setFragmentBuffer_offset_atIndex(enc, buffer, offset, slot);
+			case MetalFunctionKind.Kernel:
+				MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buffer, offset, slot);
+		}
 	}
 
-	private void drawIndexed(i32 indexes, i32 instances, i32 firstIndex, i32 baseVertex, i32 firstInstance) {
+	private static void sendOffset(MtlObject enc, MetalFunctionKind kind, u64 offset, u64 slot) {
+		switch (kind) {
+			case MetalFunctionKind.Vertex:
+				MTLRenderCommandEncoder_setVertexBufferOffset_atIndex(enc, offset, slot);
+			case MetalFunctionKind.Pixel:
+				MTLRenderCommandEncoder_setFragmentBufferOffset_atIndex(enc, offset, slot);
+			case MetalFunctionKind.Kernel:
+				MTLComputeCommandEncoder_setBufferOffset_atIndex(enc, offset, slot);
+		}
+	}
+
+	private void sendBytes(MtlObject enc, MetalFunctionKind kind, PushPayload payload, u64 slot) {
+		MemoryRange<u8> bytes = self.batch.stagePush(payload);
+		u64 length = u64(payload.length);
+		switch (kind) {
+			case MetalFunctionKind.Vertex:
+				MTLRenderCommandEncoder_setVertexBytes_length_atIndex(enc, bytes, length, slot);
+			case MetalFunctionKind.Pixel:
+				MTLRenderCommandEncoder_setFragmentBytes_length_atIndex(enc, bytes, length, slot);
+			case MetalFunctionKind.Kernel:
+				MTLComputeCommandEncoder_setBytes_length_atIndex(enc, bytes, length, slot);
+		}
+	}
+
+	private static void sendTexture(MtlObject enc, MetalFunctionKind kind, MtlObject texture, u64 slot) {
+		switch (kind) {
+			case MetalFunctionKind.Vertex:
+				MTLRenderCommandEncoder_setVertexTexture_atIndex(enc, texture, slot);
+			case MetalFunctionKind.Pixel:
+				MTLRenderCommandEncoder_setFragmentTexture_atIndex(enc, texture, slot);
+			case MetalFunctionKind.Kernel:
+				MTLComputeCommandEncoder_setTexture_atIndex(enc, texture, slot);
+		}
+	}
+
+	private static void sendSampler(MtlObject enc, MetalFunctionKind kind, MtlObject sampler, u64 slot) {
+		switch (kind) {
+			case MetalFunctionKind.Vertex:
+				MTLRenderCommandEncoder_setVertexSamplerState_atIndex(enc, sampler, slot);
+			case MetalFunctionKind.Pixel:
+				MTLRenderCommandEncoder_setFragmentSamplerState_atIndex(enc, sampler, slot);
+			case MetalFunctionKind.Kernel:
+				MTLComputeCommandEncoder_setSamplerState_atIndex(enc, sampler, slot);
+		}
+	}
+
+	private void drawIndexed(GpuCommandBuffer cmdBuf, i32 indexes, i32 instances, i32 firstIndex, i32 baseVertex, i32 firstInstance) {
 		MetalBufferEntry? buffer = self.indexes;
 		if (buffer == null) {
 			throw StateError("DrawIndexed needs a bound index buffer");
 		}
+		MtlObject enc = self.encoder();
+		u64 primitive = self.prepareDraw(enc, cmdBuf);
 		u64 offset = u64(self.indexOffset + i64(firstIndex) * (self.index32 ? 4 : 2));
-		MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(self.encoder(), self.primitive, u64(indexes), self.index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16, buffer.buffer, offset, u64(instances), i64(baseVertex), u64(firstInstance));
+		MTLRenderCommandEncoder_drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(enc, primitive, u64(indexes), self.index32 ? MTL_INDEX_TYPE_UINT32 : MTL_INDEX_TYPE_UINT16, buffer.buffer, offset, u64(instances), i64(baseVertex), u64(firstInstance));
 		self.draws += 1;
 	}
 
@@ -311,7 +423,7 @@ class MetalEncoder {
 	}
 
 	private void copyBufferTexture(GpuBufferId buffer, i64 offset, i64 pitch, GpuTextureId texture, TextureRegion region, i32 width, i32 height, bool upload) {
-		encodeMetalBufferTextureCopy(self.bridge, self.batch, self.objects.buffer(buffer), offset, pitch, self.objects.texture(texture), region, width, height, upload);
+		encodeMetalBufferTextureCopy(self.batch, self.objects.buffer(buffer), offset, pitch, self.objects.texture(texture), region, width, height, upload);
 		self.copies += 1;
 	}
 }

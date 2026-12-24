@@ -4,9 +4,9 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_effects.py
 """
 
-import subprocess
 import unittest
 
+from test_build import run_program
 from test_language import Case
 
 
@@ -17,7 +17,7 @@ class Effects(Case):
         workspace = self.program(lines, before, corpus, modules)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
-        proc = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10)
+        proc = run_program(result.executable)
         return workspace, proc
 
     def test_valid_effects_and_contextual_words(self):
@@ -71,7 +71,7 @@ class Effects(Case):
             "bad();",
             before='@noThrow\nvoid bad() {\n\tthrow Error("x");\n}\n\n', corpus="Gallery")
         self.reports(
-            "Program.btrc:3:11: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned",
+            "Program.btrc:3:11: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned > divisionByZero",
             "Console.print(bad(4, 2));",
             before="@noThrow\ni64 bad(i64 a, i64 b) {\n\treturn a / b;\n}\n\n", corpus="Gallery")
         self.reports(
@@ -80,7 +80,7 @@ class Effects(Case):
             before='@noThrow\nvoid bad() {\n\ttry {\n\t\tthrow Error("x");\n\t} catch (ArithmeticError e) {\n\t}\n}\n\n',
             corpus="Gallery")
         self.reports(
-            "Program.btrc:7:10: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > Bad.Bad > Bad > ArithmeticError.divideSigned",
+            "Program.btrc:7:10: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > Bad.Bad > Bad > ArithmeticError.divideSigned > divisionByZero",
             "bad();",
             before="class Bad {\n\tpublic i64 x = i64(1) / i64(1);\n}\n\n@noThrow\nvoid bad() {\n\tBad b = Bad();\n}\n\n",
             corpus="Gallery")
@@ -186,6 +186,13 @@ class Effects(Case):
             "Console.print(i64(1));",
             before="interface IFast { @realtime i64 f(); }\n"
                    "class Slow implements IFast { public i64 f() { return 1; } }\n\n",
+            corpus="Gallery")
+        # E0137: what forbids the same as @realtime isn't realtime code.
+        self.reports(
+            "Program.btrc:2:7: error E0137: 'f' must be '@realtime', as in 'IFast'",
+            "Console.print(i64(1));",
+            before="interface IFast { @realtime i64 f(); }\n"
+                   "class Slow implements IFast { @noThrow @alloc(none) @ui public i64 f() { return 1; } }\n\n",
             corpus="Gallery")
         self.reports(
             "Program.btrc:3:7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'",
@@ -338,7 +345,7 @@ class Effects(Case):
                            "@realtime bool fast(i64 a, i64 b) { return same(a, b); }\n\n", corpus="Gallery")
         # 3. Data enum payload variant defaults checked per-variant.
         self.reports(
-            "Program.btrc:3:27: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > E.Bad > ArithmeticError.divideSigned",
+            "Program.btrc:3:27: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > E.Bad > ArithmeticError.divideSigned > divisionByZero",
             "E e = bad();",
             before="enum E { Bad(i64 x = i64(10) / i64(0)), Good(i64 y = 1) }\n\n"
                    "@noThrow E bad() { return E.Bad(); }\n\n", corpus="Gallery")
@@ -371,7 +378,7 @@ class Effects(Case):
         ws_tr.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(i64 d) {\n\ti64 x = i64(1) / d;\n}\n")
         self.assertEqual(ws_tr.build().diagnostics, [
             "Program.btrc:4:17: error E0136: 'bad' forbids 'throws', reached 'throws' via "
-            "bad > ArithmeticError.divideSigned"])
+            "bad > ArithmeticError.divideSigned > divisionByZero"])
         # 6. Entry point self-conflict names 'main', not ''.
         ws_main = self.workspace("Gallery")
         ws_main.write("Program.btrc", "@ui\n@blocking(io)\nvoid main() {}\n")
@@ -379,7 +386,7 @@ class Effects(Case):
             "Program.btrc:1:1: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'main'"])
         # 7. Transitive effects in default arguments of @forbids declarations are caught.
         self.reports(
-            "Program.btrc:2:25: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned",
+            "Program.btrc:2:25: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned > divisionByZero",
             "Console.print(bad());",
             before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
         self.reports(

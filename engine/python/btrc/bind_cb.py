@@ -7,6 +7,7 @@ All generated safe `.btrc` source is rendered exclusively from `@surface` templa
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from . import bind_handles as bhand
 from .bind_com import emit_com_calls
@@ -170,8 +171,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                                   "unify": t_b, "_synthetic": t_b})
     if not extra_handles and not has_valrec and not skip:
         return conv, skip
-    return Convention(conv.name, conv.reader, conv.parent, conv.syntax, tmaps,
-                      [*extra_handles, *conv.handles], conv.rules), skip
+    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *conv.handles]), skip
 
 
 def _enc_map(surf: Surface) -> dict[str, str]:
@@ -185,8 +185,8 @@ def _objc_encoding(ret_t: str, params: list[dict], enc: dict[str, str], raw_ptr:
 
 
 def _eff_prefix(surf: Surface, realtime: bool, thread: str) -> str:
-    return (surf.part("cb", "effRealtime") if realtime
-            else (surf.part("cb", "effUi") if thread == "ui" else surf.part("cb", "effNoThrow")))
+    runs = {"ui": "effUi", "worker": "effWorker"}.get(thread, "effNoThrow")
+    return surf.part("cb", "effRealtime" if realtime else runs)
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:

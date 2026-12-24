@@ -37,9 +37,7 @@ public class SlotPool<T> {
 		self.keys = Storage.filled<i64>(capacity, -1);
 		self.states = Storage.filled<SlotResidency>(capacity, SlotResidency.Empty);
 		self.generations = Storage.filled<u32>(capacity, u32(1));
-		Storage<bool> tch = Storage<bool>(capacity);
-		tch.count = capacity;
-		self.touched = tch;
+		self.touched = Storage.zeroed<bool>(capacity);
 		self.keyToSlot = FlatIntMap(capacity * 2);
 	}
 
@@ -175,6 +173,15 @@ public class SlotPool<T> {
 		self.bumpGeneration(slot);
 		self.active -= 1;
 		Memory.write(self.payloads.start, slot, null);
+	}
+
+	/// Releases `slot` if it still has the token `generation`, so what took it since then keeps it. Returns whether it did.
+	public bool releaseSlotIfCurrent(i64 slot, u32 generation) {
+		if (self.generationOf(slot) != generation || self.stateOf(slot) == SlotResidency.Empty) {
+			return false;
+		}
+		self.releaseSlot(slot);
+		return true;
 	}
 
 	/// Evicts every non-empty slot outside the pinned visibility window.

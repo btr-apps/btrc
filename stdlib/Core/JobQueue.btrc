@@ -1,0 +1,489 @@
+//! JobQueue: jobs that the pool's threads do in the background, the most urgent first.
+
+import Library.Core.Atomic;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Mutex;
+import Library.Core.Pool;
+import Library.Core.Pools.LineCells;
+import Library.Core.Storage;
+import Library.Core.Thread;
+
+/// What a group counts: jobs that run, that were done, that ended with an error, that were dropped because they were
+/// stale, and that wait.
+const i64 RUNNING = 0;
+const i64 DONE = 1;
+const i64 FAILED = 2;
+const i64 DROPPED = 3;
+const i64 WAITING = 4;
+const i64 GROUP_COUNTS = 5;
+
+/// How soon a job is needed. A job runs before all of a later kind, whatever queues the two are in.
+public enum JobPriority : u8 {
+/// Something waits for it now, such as the answer to a click.
+Critical = 0,
+/// It is for what is on the screen.
+Visible = 1,
+/// It is for what comes onto the screen soon.
+Prefetch = 2,
+/// Nobody looks for it, such as an index that is kept up to date.
+Background = 3 }
+
+/// The distances of two priorities are this far apart in the score of a job.
+const i64 PRIORITY_DISTANCES = 4294967296;
+
+/// What queues of jobs can have in common: how many of their jobs may run at once, and lanes. A lane is a set of jobs that
+/// go stale together, such as all that belong to one view.
+public class JobGroup {
+	private i64 limit;
+	private Storage<AtomicCell<i64>> generations;
+	private Storage<AtomicCell<i64>> countWords = LineCells.room(GROUP_COUNTS);
+
+	/// At most `limit` jobs run at the same time, however many threads the pool has.
+	public JobGroup(i64 limit = I64_MAX, i64 laneCount = 1) {
+		if (limit < 1 || laneCount < 1) {
+			throw InvalidArgumentError("a group of jobs needs a limit and a number of lanes of at least 1");
+		}
+		self.limit = limit;
+		self.generations = Storage.zeroed<AtomicCell<i64>>(laneCount);
+	}
+
+	@inline @noThrow @realtime @send private LineCells counts { get => LineCells(self.countWords.start); }
+
+	@inline @noThrow @realtime @send void count(i64 what, i64 more) {
+		self.counts.add(what, more, MemoryOrder.AcquireRelease);
+	}
+
+	@inline @noThrow @realtime @send private i64 counted(i64 what) {
+		return self.counts.get(what, MemoryOrder.Acquire);
+	}
+
+	/// How many jobs may run at the same time.
+	@noThrow @realtime @send public i64 jobLimit { get => self.limit; }
+
+	/// How many lanes there are.
+	@noThrow @realtime @send @range(min = 0) public i64 laneCount { get => Math.max(0, self.generations.count); }
+
+	/// How many jobs wait for a thread. Stale ones count until their turn comes.
+	@noThrow @realtime @send @range(min = 0) public i64 waitingCount { get => Math.max(0, self.counted(WAITING)); }
+
+	/// How many jobs have ended, with an error or without.
+	@noThrow @realtime @send @range(min = 0) public i64 doneCount { get => Math.max(0, self.counted(DONE)); }
+
+	/// How many jobs have ended with an error.
+	@noThrow @realtime @send @range(min = 0) public i64 failedCount { get => Math.max(0, self.counted(FAILED)); }
+
+	/// How many jobs didn't start because they were stale.
+	@noThrow @realtime @send @range(min = 0) public i64 droppedCount { get => Math.max(0, self.counted(DROPPED)); }
+
+	/// The generation that a lane is in. The first one is 1. A lane that isn't there is in none, which is 0.
+	@noThrow @realtime @send public i64 generation(i64 lane) {
+		if (lane < 0 || lane >= self.generations.count) {
+			return 0;
+		}
+		return Memory.atomicLoad(Memory.read(self.generations.start, lane), i32(MemoryOrder.Acquire)) + 1;
+	}
+
+	/// Makes every job stale that a lane has so far, and returns its new generation. A stale job that waits is dropped when
+	/// its turn comes, and one that runs can ask whether it is stale.
+	@noThrow @realtime @send public i64 startGeneration(i64 lane) {
+		if (lane < 0 || lane >= self.generations.count) {
+			return 0;
+		}
+		return Memory.atomicFetchAdd(Memory.read(self.generations.start, lane), 1, i32(MemoryOrder.AcquireRelease)) + 2;
+	}
+
+	/// Whether one more job may run now.
+	@inline @noThrow @realtime @send bool hasRoom { get => self.counted(RUNNING) < self.limit; }
+
+	/// Counts one more job that runs, unless there are as many as may run.
+	@noThrow @realtime @send bool tryStart() {
+		i64 now = self.counted(RUNNING);
+		while (now < self.limit) {
+			if (self.counts.trySet(RUNNING, now, now + 1, MemoryOrder.AcquireRelease)) {
+				return true;
+			}
+			now = self.counted(RUNNING);
+		}
+		return false;
+	}
+}
+
+/// What a job can ask about itself while it runs.
+public struct RunningJob {
+	private JobGroup group;
+	private i64 lane;
+	private i64 generation;
+
+	RunningJob(JobGroup group, i64 lane, i64 generation) {
+		self.group = group;
+		self.lane = lane;
+		self.generation = generation;
+	}
+
+	/// Whether its lane has started a newer generation, so that nobody needs the result any more. A long job asks this now
+	/// and then, and ends early.
+	@noThrow @realtime @send public bool isStale { get => self.group.generation(self.lane) != self.generation; }
+}
+
+/// The words of a job in its slot. `LEFT` and `RIGHT` are the slots below it in the heap.
+const i64 SCORE = 0;
+const i64 ORDER = 1;
+const i64 LANE = 2;
+const i64 GENERATION = 3;
+const i64 LEFT = 4;
+const i64 RIGHT = 5;
+const i64 JOB_WORDS = 6;
+
+/// Stands for no slot. The lists use the number of a slot plus one, so there it is 0.
+const i64 NO_SLOT = -1;
+
+/// The ends of the lists: slots that were used and are free, how many slots were never used, jobs that have just come, and
+/// how many have come so far.
+const i64 FREE = 0;
+const i64 FRESH = 1;
+const i64 ARRIVED = 2;
+const i64 ORDERS = 3;
+
+/// The end of the free list has the slot in its low half, and in the other half a number that every change counts up. So a
+/// thread that was held up between reading the end and changing it sees that the list has changed, even if the same slot is
+/// at its end again.
+const i64 SLOT_MASK = 4294967295;
+const i64 CHANGE = 4294967296;
+
+/// Whether a queue takes jobs, takes none any more, or is closed and has no job that runs.
+const i32 QUEUE_OPEN = 0;
+const i32 QUEUE_CLOSING = 1;
+const i32 QUEUE_ENDED = 2;
+
+/// The jobs of a queue. The pool has this and not the queue, so a queue that nobody uses any more ends and closes this.
+///
+/// Giving a job never waits for another thread: the slot goes on a list with one atomic exchange. The threads that do the
+/// jobs move it from there into a heap, which only they lock.
+class JobSlots<T> implements IJobSource {
+	private JobGroup group;
+	private @send Function<void(T, RunningJob)> handler;
+	private i64 capacity;
+	private i64 place = -1;
+	private Storage<T> values;
+	private Storage<i64> words;
+	private Storage<AtomicCell<i64>> links;
+	private Storage<AtomicCell<i64>> endWords = LineCells.room(4);
+	/// The slot of the most urgent job. Only a thread that has locked this uses the heap.
+	private Mutex<i64> first = Mutex<i64>(NO_SLOT);
+	private AtomicCell<i32> state = @cell(QUEUE_OPEN);
+
+	JobSlots(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
+		if (capacity < 1 || capacity >= SLOT_MASK) {
+			throw InvalidArgumentError("a queue needs room for at least 1 job");
+		}
+		self.group = group;
+		self.handler = handler;
+		self.capacity = capacity;
+		self.values = Storage.withRoom<T>(capacity);
+		self.words = Storage.withRoom<i64>(capacity * JOB_WORDS);
+		self.links = Storage.withRoom<AtomicCell<i64>>(capacity);
+	}
+
+	/// A job can come while another thread closes the queue. It stays until here.
+	~JobSlots() {
+		self.dropAll();
+	}
+
+	/// Lets the pool's threads take jobs from here until this is closed.
+	@blocking(spawn, threadWait) @allocates @send void open() {
+		self.place = Pool.ofProgram().open(self);
+	}
+
+	@inline @noThrow @realtime @send private LineCells ends { get => LineCells(self.endWords.start); }
+
+	@inline @noThrow @realtime @send private i64 wordOf(i64 slot, i64 word) {
+		return Memory.read(self.words.start, slot * JOB_WORDS + word);
+	}
+
+	@inline @noThrow @realtime @send private void setWord(i64 slot, i64 word, i64 value) {
+		Memory.initialize(self.words.start, slot * JOB_WORDS + word, value);
+	}
+
+	/// A slot that no other thread has, or `NO_SLOT`.
+	@noThrow @realtime @send private i64 takeSlot() {
+		i64 end = self.ends.get(FREE, MemoryOrder.Acquire);
+		while ((end & SLOT_MASK) != 0) {
+			i64 slot = (end & SLOT_MASK) - 1;
+			i64 next = Memory.atomicLoad(Memory.read(self.links.start, slot), i32(MemoryOrder.Relaxed));
+			if (self.ends.trySet(FREE, end, (end & ~SLOT_MASK) + CHANGE + next, MemoryOrder.AcquireRelease)) {
+				return slot;
+			}
+			end = self.ends.get(FREE, MemoryOrder.Acquire);
+		}
+		i64 fresh = self.ends.get(FRESH, MemoryOrder.Relaxed);
+		while (fresh < self.capacity) {
+			if (self.ends.trySet(FRESH, fresh, fresh + 1, MemoryOrder.Relaxed)) {
+				return fresh;
+			}
+			fresh = self.ends.get(FRESH, MemoryOrder.Relaxed);
+		}
+		return NO_SLOT;
+	}
+
+	@noThrow @realtime @send private void giveSlot(i64 slot) {
+		while (true) {
+			i64 end = self.ends.get(FREE, MemoryOrder.Relaxed);
+			Memory.atomicStore(Memory.read(self.links.start, slot), end & SLOT_MASK, i32(MemoryOrder.Relaxed));
+			if (self.ends.trySet(FREE, end, (end & ~SLOT_MASK) + CHANGE + slot + 1, MemoryOrder.AcquireRelease)) {
+				return;
+			}
+		}
+	}
+
+	@noThrow @realtime @send bool add(T job, i64 score, i64 lane, i64 generation) {
+		if (generation != self.group.generation(lane) || generation == 0) {
+			self.group.count(DROPPED, 1);
+			return false;
+		}
+		if (Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) != QUEUE_OPEN) {
+			return false;
+		}
+		i64 slot = self.takeSlot();
+		if (slot == NO_SLOT) {
+			return false;
+		}
+		Memory.initialize(self.values.start, slot, job);
+		self.setWord(slot, SCORE, score);
+		self.setWord(slot, ORDER, self.ends.add(ORDERS, 1, MemoryOrder.Relaxed));
+		self.setWord(slot, LANE, lane);
+		self.setWord(slot, GENERATION, generation);
+		Pool.countThreads(1);
+		self.countWaiting(1);
+		self.arrive(slot);
+		Pool.ready().wakeOne();
+		return true;
+	}
+
+	/// A job counts before it is on the list, so a thread that sees no job here has none to miss.
+	@inline @noThrow @realtime @send private void countWaiting(i64 more) {
+		Pool.ready().countWaiting(self.place, more);
+		self.group.count(WAITING, more);
+	}
+
+	@noThrow @realtime @send private void arrive(i64 slot) {
+		while (true) {
+			i64 end = self.ends.get(ARRIVED, MemoryOrder.Relaxed);
+			Memory.atomicStore(Memory.read(self.links.start, slot), end, i32(MemoryOrder.Relaxed));
+			if (self.ends.trySet(ARRIVED, end, slot + 1, MemoryOrder.SequentiallyConsistent)) {
+				return;
+			}
+		}
+	}
+
+	/// Puts the jobs that have come into the heap. The caller has locked it.
+	@noThrow @realtime @send private void sortIn() {
+		i64 end = self.ends.get(ARRIVED, MemoryOrder.SequentiallyConsistent);
+		while (end != 0 && !self.ends.trySet(ARRIVED, end, 0, MemoryOrder.SequentiallyConsistent)) {
+			end = self.ends.get(ARRIVED, MemoryOrder.SequentiallyConsistent);
+		}
+		while (end != 0) {
+			i64 slot = end - 1;
+			end = Memory.atomicLoad(Memory.read(self.links.start, slot), i32(MemoryOrder.Relaxed));
+			self.setWord(slot, LEFT, NO_SLOT);
+			self.setWord(slot, RIGHT, NO_SLOT);
+			self.first.held = self.merged(self.first.held, slot);
+		}
+	}
+
+	@noThrow @realtime @send private bool comesBefore(i64 a, i64 b) {
+		i64 scoreA = self.wordOf(a, SCORE);
+		i64 scoreB = self.wordOf(b, SCORE);
+		return scoreA != scoreB ? scoreA < scoreB : self.wordOf(a, ORDER) < self.wordOf(b, ORDER);
+	}
+
+	/// One heap from two, after Sleator and Tarjan's skew heap (1986): the right sides are merged, and the two sides change
+	/// places on the way. So a heap needs no balance and no memory of its own.
+	@noThrow @realtime @send private i64 merged(i64 a, i64 b) {
+		if (a == NO_SLOT) {
+			return b;
+		}
+		if (b == NO_SLOT) {
+			return a;
+		}
+		bool inOrder = self.comesBefore(a, b);
+		i64 top = inOrder ? a : b;
+		i64 at = top;
+		i64 other = inOrder ? b : a;
+		i64 right = self.turn(at);
+		while (right != NO_SLOT) {
+			bool isRightFirst = self.comesBefore(right, other);
+			i64 next = isRightFirst ? right : other;
+			other = isRightFirst ? other : right;
+			self.setWord(at, LEFT, next);
+			at = next;
+			right = self.turn(at);
+		}
+		self.setWord(at, LEFT, other);
+		return top;
+	}
+
+	/// Moves the left side of a slot to the right, and returns what was there.
+	@inline @noThrow @realtime @send private i64 turn(i64 slot) {
+		i64 right = self.wordOf(slot, RIGHT);
+		self.setWord(slot, RIGHT, self.wordOf(slot, LEFT));
+		return right;
+	}
+
+	/// The slot of the most urgent job, which is out of the heap from now on, or `NO_SLOT`.
+	@noThrow @blocking(threadWait) @send private i64 takeFirst() {
+		self.first.acquire();
+		self.sortIn();
+		i64 slot = self.first.held;
+		if (slot != NO_SLOT) {
+			self.first.held = self.merged(self.wordOf(slot, LEFT), self.wordOf(slot, RIGHT));
+			self.countWaiting(-1);
+		}
+		self.first.release();
+		return slot;
+	}
+
+	@noThrow @blocking(threadWait) @send public i64 urgency() {
+		if (!self.group.hasRoom) {
+			return NOT_URGENT;
+		}
+		self.first.acquire();
+		self.sortIn();
+		i64 slot = self.first.held;
+		i64 score = slot == NO_SLOT ? NOT_URGENT : Math.min(self.wordOf(slot, SCORE), NOT_URGENT - 1);
+		self.first.release();
+		return score;
+	}
+
+	@noThrow @blocking(threadWait) @send public bool runFirst() {
+		if (!self.group.tryStart()) {
+			return false;
+		}
+		i64 slot = self.takeFirst();
+		if (slot != NO_SLOT) {
+			self.runSlot(slot);
+		}
+		self.group.count(RUNNING, -1);
+		return slot != NO_SLOT;
+	}
+
+	/// The slot is free again before the job runs, so a job can give new ones even if the queue was full.
+	@noThrow @blocking(threadWait) @send private void runSlot(i64 slot) {
+		T job = Memory.take(self.values.start, slot);
+		RunningJob running = RunningJob(self.group, self.wordOf(slot, LANE), self.wordOf(slot, GENERATION));
+		self.giveSlot(slot);
+		if (running.isStale) {
+			self.group.count(DROPPED, 1);
+			return;
+		}
+		try {
+			self.handler(job, running);
+		} catch (IError ignored) {
+			self.group.count(FAILED, 1);
+		}
+		self.group.count(DONE, 1);
+	}
+
+	/// Takes no more jobs and drops those that wait.
+	@noThrow @blocking(threadWait) @send void close() {
+		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.AcquireRelease))) {
+			self.dropAll();
+			Pool.ready().leave(self.place);
+		}
+	}
+
+	@noThrow @send public void end() {
+		Memory.atomicStore(self.state, QUEUE_ENDED, i32(MemoryOrder.Release));
+		Thread.wake(self.state, true);
+	}
+
+	/// Waits until no job of the closed queue runs, unless this thread is in one.
+	@noThrow @blocking(threadWait) @send void waitForEnd() {
+		while (Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) == QUEUE_CLOSING && !Pool.ready().isInJobOf(self.place)) {
+			Thread.wait(self.state, QUEUE_CLOSING, I64_MAX);
+		}
+	}
+
+	@noThrow @blocking(threadWait) @send private void dropAll() {
+		i64 slot = self.takeFirst();
+		while (slot != NO_SLOT) {
+			self.drop(slot);
+			Pool.countThreads(-1);
+			slot = self.takeFirst();
+		}
+	}
+
+	@noThrow @send private void drop(i64 slot) {
+		T unused = Memory.take(self.values.start, slot);
+		self.giveSlot(slot);
+	}
+}
+
+/// Jobs that are values of one type, and the function that does one. The program's threads do them in the background, the most
+/// urgent first.
+///
+/// ```btrc
+/// void main() {
+/// 	JobGroup group = JobGroup();
+/// 	Atomic<i64> sum = Atomic<i64>(0);
+/// 	JobQueue<i64> squares = JobQueue<i64>(group, 16, (i64 number, RunningJob job) => {
+/// 		sum.add(number * number);
+/// 	});
+/// 	squares.add(3);
+/// 	squares.add(4, JobPriority.Background);
+/// 	while (group.doneCount < 2) {
+/// 		runNextJob();
+/// 	}
+/// 	Console.print(sum.get()); // => 25
+/// }
+/// ```
+///
+/// The memory for all of them is taken at the start, and what was never used costs nothing: the system gives a page of
+/// memory only when it is written. Giving a job never waits for another thread, so code that draws a frame can do it.
+///
+/// All queues of a program share its threads, one for each processor. An error in a job ends that job, and its group counts it.
+/// The queue ends with its last user: it drops the jobs that wait, and one that runs goes on to its end.
+public class JobQueue<T> {
+	private JobGroup group;
+	private JobSlots<T> slots;
+
+	/// A queue with room for `capacity` jobs that wait.
+	public JobQueue(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
+		JobSlots<T> slots = JobSlots<T>(group, capacity, handler);
+		slots.open();
+		self.group = group;
+		self.slots = slots;
+	}
+
+	public ~JobQueue() {
+		self.slots.close();
+	}
+
+	/// Gives a job. Of two with the same priority the one with the smaller `distance` runs first, such as the picture that is
+	/// closer to the middle of the window, and of two with the same distance the one that came first. A job that belongs to a
+	/// lane and one of its generations is dropped as soon as the lane has a newer one. Without a generation it belongs to the
+	/// one that the lane has now.
+	///
+	/// Returns false if the job won't run: its generation is over, there is no room, or the queue is closed.
+	@noThrow @realtime @send public bool add(T job, JobPriority priority = JobPriority.Visible, i64 distance = 0, i64 lane = 0, i64 generation = 0) {
+		i64 score = i64(priority) * PRIORITY_DISTANCES + Math.min(Math.max(distance, 0), PRIORITY_DISTANCES - 1);
+		return self.slots.add(job, score, lane, generation == 0 ? self.group.generation(lane) : generation);
+	}
+
+	/// Takes no more jobs, drops those that wait, and waits until those that run have ended. A job that closes its own queue
+	/// doesn't wait.
+	@noThrow @blocking(threadWait) @send public void close() {
+		self.slots.close();
+		self.slots.waitForEnd();
+	}
+}
+
+/// Does the most urgent job of all queues on the calling thread, and returns false if there is none.
+///
+/// On a system without threads nobody else does it, so a program calls this when it has time, such as after a frame.
+/// Elsewhere it is there for a thread that has nothing better to do.
+@blocking(threadWait) @allocates public bool runNextJob() {
+	return Pool.ofProgram().runNext();
+}

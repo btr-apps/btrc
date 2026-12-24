@@ -1,0 +1,192 @@
+//! GHASH: the authenticator of GCM (NIST SP 800-38D), eight blocks at once, with integer multiplications and no table.
+//!
+//! A product of polynomials over bits is the product of integers without its carries. If only every fourth bit of both factors can be set,
+//! the carries of a column stay in the three columns between it and the next, so four times four such products, masked, give the result.
+//! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
+//! which is so on x86-64 and arm64.
+
+import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Crypto.Errors;
+
+/// How many blocks are multiplied before the sum is reduced.
+const i64 GHASH_LANES = 8;
+/// A factor is two words, their sum, and the three with their bits in reverse, each split in four.
+const i64 GHASH_PARTS = 6;
+const i64 GHASH_POWER_WORDS = 24;
+const u64 GHASH_EVERY_FOURTH = 0x1111111111111111;
+
+/// The powers `H` to `H^8` of a key's `H`, split for the multiplication.
+class GHASHKey {
+	u64[GHASH_LANES * GHASH_POWER_WORDS] powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
+
+	GHASHKey(u64 high, u64 low) {
+		GHASH hash = GHASH();
+		u64 powerHigh = high;
+		u64 powerLow = low;
+		for (i64 lane = 0; lane < GHASH_LANES; lane += 1) {
+			if (lane > 0) {
+				hash.setFactor(0, powerHigh, powerLow);
+				var (nextHigh, nextLow) = hash.multiply(self, 1);
+				powerHigh = nextHigh;
+				powerLow = nextLow;
+			}
+			hash.setFactor(0, powerHigh, powerLow);
+			for (i64 i = 0; i < GHASH_POWER_WORDS; i += 1) {
+				self.powers[lane * GHASH_POWER_WORDS + i] = hash.factors[(i >> 2) * GHASH_LANES] & (GHASH_EVERY_FOURTH << u64(i & 3));
+			}
+		}
+	}
+
+	~GHASHKey() {
+		self.powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+	}
+}
+
+/// The running hash, and working memory for eight blocks.
+class GHASH {
+	private u64 high = 0;
+	private u64 low = 0;
+	/// Part `p` of the factor in lane `b` is `factors[p * 8 + b]`.
+	u64[GHASH_PARTS * GHASH_LANES] factors = [0; GHASH_PARTS * GHASH_LANES];
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
+
+	~GHASH() {
+		self.wipe();
+	}
+
+	@noThrow void wipe() {
+		self.high = 0;
+		self.low = 0;
+		self.factors = [0; GHASH_PARTS * GHASH_LANES];
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Starts a new hash.
+	void reset() {
+		self.high = 0;
+		self.low = 0;
+	}
+
+	/// The bits of a word in reverse.
+	@inline private static u64 reverse(u64 x) {
+		u64 a = ((x >> 1) & 0x5555555555555555) | ((x & 0x5555555555555555) << 1);
+		u64 b = ((a >> 2) & 0x3333333333333333) | ((a & 0x3333333333333333) << 2);
+		return Bits.bswap64(((b >> 4) & 0x0F0F0F0F0F0F0F0F) | ((b & 0x0F0F0F0F0F0F0F0F) << 4));
+	}
+
+	/// Puts a factor in a lane.
+	@inline void setFactor(i64 lane, u64 high, u64 low) {
+		if (lane < 0 || lane >= GHASH_LANES) {
+			throw InvalidArgumentError("GHASH has eight lanes");
+		}
+		u64 highBack = GHASH.reverse(high);
+		u64 lowBack = GHASH.reverse(low);
+		self.factors[lane] = low;
+		self.factors[8 + lane] = high;
+		self.factors[16 + lane] = low ^ high;
+		self.factors[24 + lane] = lowBack;
+		self.factors[32 + lane] = highBack;
+		self.factors[40 + lane] = lowBack ^ highBack;
+	}
+
+	/// The sum of the low 64 bits of the products of one part of the factors in the first `count` lanes with the powers from `H^count` down.
+	private u64 sum(GHASHKey key, i64 part, i64 count) {
+		if (part < 0 || part >= GHASH_PARTS || count < 0 || count > GHASH_LANES) {
+			throw InvalidArgumentError("GHASH has eight lanes");
+		}
+		u64 z0 = 0;
+		u64 z1 = 0;
+		u64 z2 = 0;
+		u64 z3 = 0;
+		for (i64 b = 0; b < count; b += 1) {
+			u64 x = self.factors[part * GHASH_LANES + b];
+			u64 x0 = x & GHASH_EVERY_FOURTH;
+			u64 x1 = x & (GHASH_EVERY_FOURTH << 1);
+			u64 x2 = x & (GHASH_EVERY_FOURTH << 2);
+			u64 x3 = x & (GHASH_EVERY_FOURTH << 3);
+			i64 power = (count - 1 - b) * GHASH_POWER_WORDS + part * 4;
+			u64 y0 = key.powers[power];
+			u64 y1 = key.powers[power + 1];
+			u64 y2 = key.powers[power + 2];
+			u64 y3 = key.powers[power + 3];
+			z0 ^= (x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1);
+			z1 ^= (x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2);
+			z2 ^= (x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3);
+			z3 ^= (x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0);
+		}
+		u64 even = (z0 & GHASH_EVERY_FOURTH) | (z2 & (GHASH_EVERY_FOURTH << 2));
+		return even | (z1 & (GHASH_EVERY_FOURTH << 1)) | (z3 & (GHASH_EVERY_FOURTH << 3));
+	}
+
+	/// The sum of the products of the first `count` factors with the powers from `H^count` down, reduced.
+	(u64, u64) multiply(GHASHKey key, i64 count) {
+		u64 lowLow = self.sum(key, 0, count);
+		u64 highLow = self.sum(key, 1, count);
+		u64 midLow = self.sum(key, 2, count) ^ lowLow ^ highLow;
+		u64 lowBack = self.sum(key, 3, count);
+		u64 highBack = self.sum(key, 4, count);
+		u64 midBack = self.sum(key, 5, count) ^ lowBack ^ highBack;
+		// The high half of a product is the low half of the product of the reversed factors, reversed, and one bit further down.
+		u64 v0 = lowLow;
+		u64 v1 = (GHASH.reverse(lowBack) >> 1) ^ midLow;
+		u64 v2 = highLow ^ (GHASH.reverse(midBack) >> 1);
+		u64 v3 = GHASH.reverse(highBack) >> 1;
+		// GCM numbers its bits from the other end, which moves the product by one bit. Then it is reduced by x^128 + x^7 + x^2 + x + 1.
+		v3 = (v3 << 1) | (v2 >> 63);
+		v2 = (v2 << 1) | (v1 >> 63);
+		v1 = (v1 << 1) | (v0 >> 63);
+		v0 <<= 1;
+		v2 ^= v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7);
+		v1 ^= (v0 << 63) ^ (v0 << 62) ^ (v0 << 57);
+		v3 ^= v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7);
+		v2 ^= (v1 << 63) ^ (v1 << 62) ^ (v1 << 57);
+		return (v3, v2);
+	}
+
+	/// Hashes one block, given as two words.
+	void updateBlock(GHASHKey key, u64 high, u64 low) {
+		self.setFactor(0, self.high ^ high, self.low ^ low);
+		var (nextHigh, nextLow) = self.multiply(key, 1);
+		self.high = nextHigh;
+		self.low = nextLow;
+	}
+
+	/// Hashes `length` bytes of `data` from `at` on, with zeros up to the end of the last block.
+	void updateRange(GHASHKey key, MemoryRange<u8> data, i64 at, i64 length) {
+		if (at < 0 || length < 0 || at > data.length - length) {
+			throw InvalidArgumentError("GHASH data is outside its buffer");
+		}
+		i64 end = at + length;
+		i64 pos = at;
+		while (pos <= end - 16) {
+			// What was hashed before goes into the first block.
+			u64 high = self.high;
+			u64 low = self.low;
+			i64 count = 0;
+			while (count < GHASH_LANES && pos <= end - 16) {
+				self.setFactor(count, high ^ CodecOps.readU64BE(data, pos), low ^ CodecOps.readU64BE(data, pos + 8));
+				high = 0;
+				low = 0;
+				count += 1;
+				pos += 16;
+			}
+			var (nextHigh, nextLow) = self.multiply(key, count);
+			self.high = nextHigh;
+			self.low = nextLow;
+		}
+		if (pos < end) {
+			u64[2] last = [0, 0];
+			for (i64 i = 0; pos + i < end; i += 1) {
+				last[(i >> 3) & 1] |= u64(data[pos + i]) << u64((7 - (i & 7)) * 8);
+			}
+			self.updateBlock(key, last[0], last[1]);
+		}
+	}
+
+	/// The hash of what was given so far, as two words with the first byte the highest.
+	(u64, u64) value() {
+		return (self.high, self.low);
+	}
+}

@@ -1,0 +1,32 @@
+//! Package-local Apple Security.framework convention extending `apple`.
+//!
+//! Unifies toll-free bridged CoreFoundation, Security, and Foundation object references onto one
+//! RC `SecRef` (`CFRetain`/`CFRelease`) so `SecTrust`, `SecCertificate`, `SecPolicy`, `NSArray`,
+//! `NSMutableArray`, and `NSData` interoperate without unsafe casts.
+
+@extends(apple) @reader(c)
+convention apple_sec;
+
+@map(foreign = "char", to = "u8")
+typeMap a_char_bytes;
+
+@map(foreign = "CFAbsoluteTime", to = "f64")
+typeMap a_cfabsolutetime;
+
+@map(pattern = "^(CFTypeRef|CFArrayRef|CFDictionaryRef|CFDataRef|CFDateRef|CFStringRef|CFErrorRef|SecCertificateRef|SecPolicyRef|SecTrustRef)$",
+	name = "SecRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle apple_cf_ref;
+
+@map(pattern = "^(NSArray|NSMutableArray|NSData|NSDictionary|NSNumber)\\s*\\*$",
+	name = "SecRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle apple_objc_obj;
+
+@map(pattern = "^(ObjectType|KeyType|id)$",
+	name = "SecRef", ownership = "rc", retain = "CFRetain", release = "CFRelease",
+	noAggregate = "true", rawType = "Address<u8>", cType = "CFTypeRef", unify = "true")
+handle apple_objc_id;
+
+@map(kind = "infallible", symbols = "CFStringCreateWithCString,CFDataCreate,CFDateCreate,SecCertificateCreateWithData,SecCertificateCopyData,SecPolicyCreateSSL")
+rule apple_sec_infallible;

@@ -1,0 +1,124 @@
+//! WebAssembly filesystem provider honestly reporting unsupported synchronous host filesystem calls.
+
+import Library.System.File;
+
+/// Placeholder `@closes` handle on WebAssembly where synchronous OS file handles are unavailable.
+class PlatformFileHandle {
+	private bool closedFlag = true;
+
+	PlatformFileHandle() {}
+
+	static PlatformFileHandle openRead(string path) {
+		throw PlatformError("File.openRead", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	static PlatformFileHandle openReadWrite(string path) {
+		throw PlatformError("File.openReadWrite", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	static PlatformFileHandle openWrite(string path, u32 mode) {
+		throw PlatformError("File.openWrite", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	static PlatformFileHandle openAppend(string path, u32 mode) {
+		throw PlatformError("File.openAppend", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	static PlatformFileHandle create(string path, u32 mode) {
+		throw PlatformError("File.create", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	static PlatformFileHandle createNew(string path, u32 mode) {
+		throw PlatformError("File.createNew", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	@inline @realtime bool isClosed { get => self.closedFlag; }
+
+	i64 read(MemoryRange<u8> buffer) {
+		throw PlatformError("File.read", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		throw PlatformError("File.readAt", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+		throw PlatformError("File.writeAt", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	i64 write(MemoryRange<u8> data) {
+		throw PlatformError("File.write", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	i64 seek(i64 offset, i32 origin) {
+		throw PlatformError("File.seek", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	void sync() {
+		throw PlatformError("File.sync", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	void truncate(i64 length) {
+		throw PlatformError("File.truncate", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	FileInfo fileInfo() {
+		throw PlatformError("File.fileInfo", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	FileId fileId() {
+		throw PlatformError("File.fileId", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	}
+
+	@closes @noThrow void close() {
+		self.closedFlag = true;
+	}
+}
+
+void platformCopyMark(string from, PlatformFileHandle to) {
+	throw PlatformError("File.copy", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+bool platformFileExists(string path) {
+	return false;
+}
+
+FileInfo platformFileInfo(string path) {
+	throw PlatformError("File.info", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+FileInfo platformFileLinkInfo(string path) {
+	throw PlatformError("File.linkInfo", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileRemove(string path) {
+	throw PlatformError("File.remove", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileRename(string from, string to) {
+	throw PlatformError("File.rename", path = to, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileSetPermissions(string path, u32 mode) {
+	throw PlatformError("File.setPermissions", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileHardLink(string path, string newName) {
+	throw PlatformError("File.hardLink", path = newName, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+void platformFileSymlink(string target, string linkPath) {
+	throw PlatformError("File.symlink", path = linkPath, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+string platformFileReadLink(string path) {
+	throw PlatformError("File.readLink", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+string platformFileRealPath(string path) {
+	throw PlatformError("File.realPath", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}
+
+FileId platformFileId(string path) {
+	throw PlatformError("File.id", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+}

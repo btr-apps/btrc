@@ -5,6 +5,8 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,11 +17,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import Result, build  # noqa: E402
+from btrc.build import Result, build, kept, state_path  # noqa: E402
+from btrc.manifest import FORM  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
+
+
+def run_program(executable, seconds: int = 40, **options) -> subprocess.CompletedProcess:
+    """Runs a program that a test built. One that never ends is stopped by the processor time that it used, not by
+    the clock, so a busy machine doesn't stop a program that is right."""
+    return subprocess.run(["sh", "-c", f'ulimit -S -t {seconds}; exec "$0"', str(executable)], capture_output=True, text=True,
+                          timeout=600, **options)
+
+
+def declared(file: str, name: str) -> str:
+    """Where the language declares a feature, as an error says it: the file, the line of its first annotation and its
+    name."""
+    lines = (ROOT / "spec" / "language" / file).read_text().splitlines()
+    [line] = [at for at, text in enumerate(lines) if re.match(rf"\w.* {name}[<(]", text)]
+    while lines[line - 1].startswith("@"):
+        line -= 1
+    return f"language/{file}:{line + 1}: '{name}'"
 
 
 class Workspace:
@@ -54,7 +75,7 @@ class Workspace:
         file and these modules."""
         folder = self.root / name
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "package.btrd").write_text(declared)
+        (folder / "btrc.toml").write_text(declared)
         for module, text in modules.items():
             (folder / f"{module}.btrc").write_text(text)
 
@@ -75,8 +96,7 @@ class Workspace:
         return (self.package / "build" / "c" / ("instances" if instances else "") / f"{module}.c").read_text()
 
     def output(self, result: Result) -> list[str]:
-        process = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10, check=True)
-        return process.stdout.splitlines()
+        return run_program(result.executable, check=True).stdout.splitlines()
 
 
 class Incremental(unittest.TestCase):
@@ -209,9 +229,8 @@ class Incremental(unittest.TestCase):
         third = self.workspace.build()
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
-        # Valid cross-module builds record zero `has private` edges in build/graph.
-        import marshal
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
+        # Valid cross-module builds record zero `has private` edges in the graph.
+        graph, _ = kept(state_path(str(self.workspace.package), "c", ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
@@ -224,7 +243,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
+        graph, _ = kept(state_path(str(self.workspace.package), "c", ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")
@@ -273,14 +292,13 @@ class Incremental(unittest.TestCase):
     def test_a_package_file_that_breaks_is_reported(self):
         # The package has no modules any more, and nothing asks about the ones it had: a rule asks again
         # only for what it read on the strength of what is still true.
-        self.workspace.write("package.btrd", "package Hello;\npackage Other;\n")
+        self.workspace.write("btrc.toml", "[package]\n")
         self.assertEqual(self.workspace.build().diagnostics,
-                         ["error E0004: package.btrd: a package file is `package Name;`, and then a "
-                          "`dependency Name;` for each package it uses"])
-        (self.workspace.package / "package.btrd").unlink()
+                         [f"error E0004: btrc.toml: {FORM}"])
+        (self.workspace.package / "btrc.toml").unlink()
         self.assertEqual(self.workspace.build().diagnostics,
-                         ["package.btrd: error E0004: a package needs a package.btrd"])
-        self.workspace.write("package.btrd", "package Hello;\n")
+                         ["btrc.toml: error E0004: a package needs a btrc.toml"])
+        self.workspace.write("btrc.toml", manifest("Hello"))
         result = self.workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(self.workspace.output(result), HELLO)
@@ -381,6 +399,18 @@ class Parallel(unittest.TestCase):
         self.assertGreater(result.in_workers, 0)
         for path in sorted((serial.package / "build" / "c").iterdir()):
             self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
+
+    def test_a_program_gives_the_same_c_wherever_its_nodes_are_in_memory(self):
+        code = ("import sys; from btrc.build import build; used = [bytes(each % 400) for each in range(int(sys.argv[3]))]; "
+                "del used[::2]; print(*build(sys.argv[1], sys.argv[2], jobs=1).diagnostics)")
+        made = []
+        for used in (0, 7919):
+            workspace = Workspace(self, "Objects")
+            ran = subprocess.run([sys.executable, "-c", code, workspace.package, workspace.store, str(used)], text=True,
+                                 capture_output=True, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""))
+            made.append({path.name: path.read_text() for path in sorted((workspace.package / "build" / "c").rglob("*.c"))})
+        self.assertEqual(*made)
 
     def test_step8_incremental_invalidation_and_parallel_determinism(self):
         # Editing a plain enum (adding variant / losing spare), data enum payload, or const used in switch

@@ -3,17 +3,18 @@
 
 import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
+import Library.Geometry.Rect;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
-import Library.UI.Inspection;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.Virtual.ViewportMode;
 
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
@@ -183,6 +184,90 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return taken;
 	}
 
+	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
+	/// a node that takes a click.
+	private bool press(f64 x, f64 y, i64 timestampNanos) {
+		ControlHost host = self.uiHost;
+		u64? hit = host.hitTest(x, y);
+		if (hit == null || !host.isInteractable(hit)) {
+			return false;
+		}
+		host.setFocus(hit);
+		if (host.pressedBy(hit) == null) {
+			return false;
+		}
+		host.capturedHandle = hit;
+		if (host.tree.kindOf(hit) == ControlKind.Slider) {
+			f64 low = host.tree.minValueOf(hit);
+			f64 high = host.tree.maxValueOf(hit);
+			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			self.gestureMachine.pointerDown(hit, x, y, timestampNanos, host.tree.valueOf(hit), low, high, perPixel);
+			return host.beginSliderGesture(hit);
+		}
+		self.gestureMachine.pointerDown(hit, x, y, timestampNanos);
+		return true;
+	}
+
+	/// The node that is pressed now, or `null`.
+	public u64? pressedNode { get {
+		u64 pressed = self.gestureMachine.isActive ? self.gestureMachine.activeTarget : 0;
+		return self.uiHost.capturedHandle == pressed && self.uiHost.pressedBy(pressed) != null ? pressed : null;
+	} }
+
+	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
+	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click. A press ends early,
+	/// without one, when its node is removed, hidden or disabled.
+	private bool release(f64 x, f64 y, i64 timestampNanos) {
+		ControlHost host = self.uiHost;
+		u64? pressed = self.pressedNode;
+		GestureActionKind ended = self.gestureMachine.pointerUp(x, y, timestampNanos);
+		host.capturedHandle = null;
+		if (pressed == null) {
+			host.endSliderGesture();
+			return false;
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
+			if (ended == GestureActionKind.DragCommit) {
+				bool committed = host.dispatchSlider(pressed, self.gestureMachine.previewValue, true);
+				host.endSliderGesture();
+				return committed;
+			}
+			host.endSliderGesture();
+			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
+		}
+		u64? taker = host.pressedBy(pressed);
+		u64? over = host.hitTest(x, y);
+		if (taker == null || over == null || host.pressedBy(over) != taker) {
+			return false;
+		}
+		bool clicked = host.dispatchClick(pressed);
+		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
+		return clicked || twice;
+	}
+
+	/// Clicks the node that has the focus, as Space and Return do. A field keeps them for its text.
+	private bool activateFocused() {
+		u64? focused = self.uiHost.focusedHandle;
+		if (focused == null) {
+			return false;
+		}
+		ControlKind kind = self.uiHost.tree.kindOf(focused);
+		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Canvas;
+		return clicks && self.uiHost.dispatchClick(focused);
+	}
+
+	/// Whether `chord` types a character into the field that has the focus.
+	private bool typesInField(KeyChord chord) {
+		u64? focused = self.uiHost.focusedHandle;
+		if (focused == null || !chord.isCharacter) {
+			return false;
+		}
+		ControlKind kind = self.uiHost.tree.kindOf(focused);
+		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	}
+
 	public bool dispatchEvent(UiSyntheticEvent ev) {
 		self.ensureOpen();
 		switch (ev) {
@@ -194,7 +279,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return self.uiHost.dispatchDoubleClick(target);
 			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
-				if (!self.uiHost.tree.isValid(target)) {
+				if (!self.uiHost.isSlider(target)) {
 					return false;
 				}
 				f64 lo = self.uiHost.tree.minValueOf(target);
@@ -210,56 +295,25 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return self.uiHost.dispatchSlider(target, self.gestureMachine.previewValue, false);
 			case UiSyntheticEvent.PointerDown(x, y, ts):
-				u64? hit = self.uiHost.hitTest(x, y);
-				if (hit != null) {
-					if (!self.uiHost.isInteractable(hit)) {
-						return false;
-					}
-					self.uiHost.capturedHandle = hit;
-					if (self.uiHost.tree.kindOf(hit) == ControlKind.Slider) {
-						f64 lo = self.uiHost.tree.minValueOf(hit);
-						f64 hi = self.uiHost.tree.maxValueOf(hit);
-						f64 cur = self.uiHost.tree.valueOf(hit);
-						f64 span = hi - lo;
-						Rect? solved = self.uiHost.layout.frame.rectOf(self.uiHost.tree, hit);
-						f64 sweep = (solved != null && solved.width > 0.0) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
-						f64 vpp = span > 0.0 ? (span / sweep) : DEFAULT_VALUE_PER_PIXEL;
-						self.gestureMachine.pointerDown(hit, x, y, ts, cur, lo, hi, vpp);
-						self.uiHost.setFocus(hit);
-						return self.uiHost.beginSliderGesture(hit);
-					}
-					self.gestureMachine.pointerDown(hit, x, y, ts);
-					return self.uiHost.dispatchClick(hit);
-				}
-				return false;
+				return self.press(x, y, ts);
 			case UiSyntheticEvent.PointerMove(x, y, ts):
-				if (self.gestureMachine.isActive) {
-					GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
-					u64 active = self.gestureMachine.activeTarget;
-					if (moveAct == GestureActionKind.DragPreview && active != 0 && self.uiHost.tree.isValid(active) && self.uiHost.tree.kindOf(active) == ControlKind.Slider) {
-						return self.uiHost.dispatchSlider(active, self.gestureMachine.previewValue, false);
-					}
-					return true;
+				u64? active = self.pressedNode;
+				if (active == null) {
+					return false;
 				}
-				return self.uiHost.hitTest(x, y) != null;
-			case UiSyntheticEvent.PointerUp(x, y, ts):
-				u64 upTarget = self.gestureMachine.activeTarget;
-				GestureActionKind upAct = self.gestureMachine.pointerUp(x, y, ts);
-				self.uiHost.capturedHandle = null;
-				if (upAct == GestureActionKind.DragCommit && upTarget != 0 && self.uiHost.tree.isValid(upTarget) && self.uiHost.tree.kindOf(upTarget) == ControlKind.Slider) {
-					bool committed = self.uiHost.dispatchSlider(upTarget, self.gestureMachine.previewValue, true);
-					if (!committed) {
-						self.uiHost.endSliderGesture();
-					}
-					return committed;
-				}
-				self.uiHost.endSliderGesture();
-				if (upAct == GestureActionKind.DoubleClick && upTarget != 0 && self.uiHost.tree.isValid(upTarget)) {
-					return self.uiHost.dispatchDoubleClick(upTarget);
+				GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
+				if (moveAct == GestureActionKind.DragPreview && self.uiHost.tree.kindOf(active) == ControlKind.Slider) {
+					return self.uiHost.dispatchSlider(active, self.gestureMachine.previewValue, false);
 				}
 				return true;
+			case UiSyntheticEvent.PointerUp(x, y, ts):
+				return self.release(x, y, ts);
 			case UiSyntheticEvent.KeyPress(chord):
-				KeyDispatchOutcome res = self.keyMap.dispatch(chord, self.cmdDispatcher, self.appleShortcuts);
+				KeyChord? pressed = KeyChord.parse(chord);
+				if (pressed == null || self.typesInField(pressed)) {
+					return false;
+				}
+				KeyDispatchOutcome res = self.keyMap.press(pressed, self.cmdDispatcher, self.appleShortcuts);
 				switch (res) {
 					case KeyDispatchOutcome.FocusNext:
 						return self.uiHost.focusNext() != null;
@@ -274,6 +328,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 						return true;
 					case KeyDispatchOutcome.Redo:
 						return true;
+					case KeyDispatchOutcome.Activate:
+						return self.activateFocused();
 					case KeyDispatchOutcome.Unhandled:
 						return false;
 				}
@@ -297,10 +353,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.Focus(target):
 				return self.uiHost.setFocus(target);
 			case UiSyntheticEvent.Blur(target):
-				if (self.uiHost.focusedHandle == target) {
-					return self.uiHost.setFocus(null);
-				}
-				return true;
+				return self.uiHost.focusedHandle == target && self.uiHost.setFocus(null);
 			case UiSyntheticEvent.SetTheme(themeMode):
 				self.uiBackend.setThemeMode(themeMode);
 				self.mode = themeMode;

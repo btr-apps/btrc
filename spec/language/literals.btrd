@@ -5,9 +5,9 @@
 @prelude(Library.Core.String.string)
 type string;
 
-/// Builds text in one buffer, supplied by the prelude.
-@prelude(Library.Core.StringBuilder.StringBuilder)
-type StringBuilder;
+/// Writes one text into the memory of the string that it becomes, supplied by the prelude.
+@prelude(Library.Core.TextWriter.TextWriter)
+type TextWriter;
 
 /// A type that formats itself as text, supplied by the prelude.
 @prelude(Library.Core.IFormattable.IFormattable)
@@ -29,7 +29,7 @@ type Map<K, V>;
 @prelude(Library.Core.Runtime.Runtime)
 type Runtime;
 
-/// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
+/// The UTF-8 bytes of a string in static storage. Only a package with `native = true` and the language's
 /// own reducible features can use it.
 @irreducible("@bytes(text)")
 Address<u8> stringBytes(String text);
@@ -80,7 +80,7 @@ void printString(string value) {
 
 /// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.
 @reducible("[items, ...]")
-Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
+Vector<T> vectorLiteral<T>(@retains T items, @count(items) Number count) {
 	var vector = Vector<T>(count);
 	vector.push(items);
 	return vector;
@@ -125,39 +125,39 @@ node FormatPart;
 
 /// Literal text inside an f-string.
 @reducible("text")
-FormatPart formatText(@context StringBuilder builder, String text) {
-	builder.append(text)
+FormatPart formatText(@context TextWriter writer, String text) {
+	writer.append(text)
 }
 
 /// A string interpolated into an f-string.
 @reducible("{value}")
-FormatPart formatStringValue(@context StringBuilder builder, string value) {
-	builder.append(value)
+FormatPart formatStringValue(@context TextWriter writer, string value) {
+	writer.append(value)
 }
 
 /// A number interpolated into an f-string.
 @reducible("{value}")
-FormatPart formatNumber<T : number>(@context StringBuilder builder, T value) {
-	builder.appendNumber(value)
+FormatPart formatNumber<T : number>(@context TextWriter writer, T value) {
+	writer.appendNumber(value)
 }
 
 /// A boolean interpolated into an f-string.
 @reducible("{value}")
-FormatPart formatBool(@context StringBuilder builder, bool value) {
-	builder.appendBool(value)
+FormatPart formatBool(@context TextWriter writer, bool value) {
+	writer.appendBool(value)
 }
 
 /// Any object implementing `IFormattable`, interpolated into an f-string.
 @reducible("{value}")
-FormatPart formatObject(@context StringBuilder builder, IFormattable value) {
-	builder.append(value.toString())
+FormatPart formatObject(@context TextWriter writer, IFormattable value) {
+	writer.append(value.toString())
 }
 
-/// An interpolated string: `f"{count} clips, {total} plays"`. The builder starts with room for most texts, so it
-/// doesn't grow while they are written.
+/// An interpolated string: `f"{count} clips, {total} plays"`. It is written into the memory of the new string, which
+/// has room for most texts from the start. Then the string is the one allocation.
 @reducible("f\"parts ...\"")
 string formatString(FormatPart parts, @count(parts) Number count) {
-	var builder = StringBuilder(count * 32);
+	var writer = TextWriter(count * 16 + 16);
 	parts;
-	return builder.toString();
+	return writer.finish();
 }

@@ -2,6 +2,7 @@
 //! shader modules and their specialization constants.
 
 import Library.Core.Bytes.CodecOps;
+import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.Features;
 import Library.GPU.Formats;
@@ -18,13 +19,13 @@ import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
 
 /// One shader stage of a pipeline being built: its code, its entry point and its bindings.
-class VkStageSource {
+struct VkStageSource {
 	MemoryRange<u8> code;
 	string entryPoint;
 	SpirvInterface declared;
 
-	/// Reads `shader`'s SPIR-V. `entry` replaces the module's own entry point unless it is empty.
-	VkStageSource(ShaderModule shader, string entry, string what) {
+	/// Reads `shader`'s SPIR-V for a device with `limits`. `entry` replaces the module's own entry point unless it is empty.
+	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string entry, string what) {
 		if (shader.format != ShaderFormat.Spirv) {
 			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.Spirv ShaderModule");
 		}
@@ -35,7 +36,9 @@ class VkStageSource {
 		string name = entry.isEmpty ? shader.entryPoint : entry;
 		self.code = bytes;
 		self.entryPoint = name;
-		self.declared = reflectSpirv(bytes, name);
+		SpirvInterface declared = reflectSpirv(bytes, name);
+		requireFloatModes(declared.floatModes, limits.floatModes, name);
+		self.declared = declared;
 	}
 
 	/// Compiles the stage with its bindings in descriptor set `number`.
@@ -63,7 +66,7 @@ class VkStageSource {
 /// The Vulkan binding number of slot 0 of `kind`.
 i64 vkFirstBinding(ShaderBindingKind kind) {
 	i32 space = bindingSpace(kind);
-	return space == SPACE_BUFFER ? 0 : (space == SPACE_TEXTURE ? VK_BIND_TEXTURES : VK_BIND_SAMPLERS);
+	return space == SPACE_BUFFER ? 0 : (space == SPACE_TEXTURE ? GPU_BIND_TEXTURES : GPU_BIND_SAMPLERS);
 }
 
 /// Packs `ShaderSpecConstant` overrides into a `VkSpecializationInfo` (returns `null` when empty).
@@ -158,48 +161,59 @@ class VkLayoutCache {
 	}
 
 	/// The descriptor set layout for exactly the bindings `source` declares, or an empty one for `null`.
-	private VkStageLayout stageFor(VkDevice dev, VkStageSource? source) {
-		MemoryRange<i32> types = MemoryRange.allocate<i32>(VK_BINDING_COUNT);
+	private VkStageLayout stageFor(VkOpenDevice gpu, VkStageSource? source) {
+		MemoryRange<i32> types = MemoryRange.allocate<i32>(GPU_BINDING_COUNT);
 		types.fill(-1);
-		MemoryRange<u8> readOnly = MemoryRange.allocate<u8>(VK_BINDING_COUNT);
-		readOnly.fill(1);
+		MemoryRange<i64> sizes = MemoryRange.allocate<i64>(GPU_BINDING_COUNT);
+		sizes.fill(0);
 		if (source != null) {
+			i32 uniforms = 0;
 			for b in source.declared.bindings {
 				i64 at = i64(b.slot);
 				i64 first = vkFirstBinding(b.kind);
-				if (at < first || at >= first + VK_BIND_TEXTURES) {
+				if (at < first || at >= first + GPU_BIND_SLOTS) {
 					throw InvalidArgumentError(f"SPIR-V entry point '{source.entryPoint}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
 				}
 				types[at] = i32(vkDescriptorType(b.kind));
-				readOnly[at] = b.readOnly ? 1 : 0;
+				if (b.byteSize == 0) {
+					continue;
+				}
+				if (b.slot == source.declared.pushSlot) {
+					types[at] = i32(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+					sizes[at] = b.byteSize;
+				} else if (b.kind == ShaderBindingKind.UniformBuffer && uniforms < gpu.limits.dynamicUniforms && b.byteSize <= gpu.limits.maxUniformRange) {
+					types[at] = i32(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+					sizes[at] = b.byteSize;
+					uniforms += 1;
+				}
 			}
 		}
 		for known in self.stages {
-			if (known.types == types && known.readOnly == readOnly) {
+			if (known.types == types && known.sizes == sizes) {
 				return known;
 			}
 		}
 		Vector<i64> bindings = Vector<i64>();
-		for (i64 b = 0; b < VK_BINDING_COUNT; b += 1) {
+		for (i64 b = 0; b < GPU_BINDING_COUNT; b += 1) {
 			if (types[b] >= 0) {
 				bindings.push(b);
 			}
 		}
-		VkStageLayout made = VkStageLayout(createVkSetLayout(dev, types, bindings), types, readOnly, bindings, self.stages.length);
+		VkStageLayout made = VkStageLayout(createVkSetLayout(gpu.device, types, bindings), types, sizes, bindings);
 		self.stages.push(made);
 		return made;
 	}
 
 	/// The pipeline layout for a vertex or compute stage and an optional pixel stage.
-	VkLayoutEntry layoutFor(VkDevice dev, VkStageSource first, VkStageSource? pixel) {
-		VkStageLayout firstLayout = self.stageFor(dev, first);
-		VkStageLayout pixelLayout = self.stageFor(dev, pixel);
+	VkLayoutEntry layoutFor(VkOpenDevice gpu, VkStageSource first, VkStageSource? pixel) {
+		VkStageLayout firstLayout = self.stageFor(gpu, first);
+		VkStageLayout pixelLayout = self.stageFor(gpu, pixel);
 		for known in self.pipelines {
 			if (known.first === firstLayout && known.pixel === pixelLayout) {
 				return known;
 			}
 		}
-		VkLayoutEntry made = VkLayoutEntry(createVkPipelineLayout(dev, firstLayout, pixelLayout), firstLayout, pixelLayout);
+		VkLayoutEntry made = VkLayoutEntry(createVkPipelineLayout(gpu.device, firstLayout, pixelLayout), firstLayout, pixelLayout);
 		self.pipelines.push(made);
 		return made;
 	}
@@ -210,6 +224,7 @@ class VkLayoutCache {
 		}
 		self.pipelines.clear();
 		for s in self.stages {
+			s.sets.destroyAll(dev);
 			vkDestroyDescriptorSetLayout(dev, s.handle, null);
 		}
 		self.stages.clear();
@@ -284,11 +299,11 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	if (vMod == null) {
 		throw InvalidArgumentError("Vulkan createRenderPipeline requires a SPIR-V vertexShader");
 	}
-	VkStageSource vertex = VkStageSource(vMod, desc.vertexEntry, "vertex shader");
+	VkStageSource vertex = VkStageSource(gpu.limits, vMod, desc.vertexEntry, "vertex shader");
 	VkStageSource? pixel = null;
 	ShaderModule? pMod = desc.pixelShader;
 	if (pMod != null) {
-		pixel = VkStageSource(pMod, desc.pixelEntry, "pixel shader");
+		pixel = VkStageSource(gpu.limits, pMod, desc.pixelEntry, "pixel shader");
 	}
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	vertex.addNeeds(found, STAGE_FIRST);
@@ -297,7 +312,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	requireStages(facts, gpu.promised, features);
 	requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
 	VkPipelineVertexInputDivisorStateCreateInfoEXT? divisors = buildVkDivisors(desc, facts);
-	VkLayoutEntry layout = layouts.layoutFor(dev, vertex, pixel);
+	VkLayoutEntry layout = layouts.layoutFor(gpu, vertex, pixel);
 	VkShaderModule vShader = vertex.compile(dev, 0);
 	VkShaderModule? pShader = null;
 	try {
@@ -481,13 +496,14 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 }
 
 /// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
-VkComputePipelineEntry buildVkComputePipeline(VkDevice dev, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
-	VkStageSource source = VkStageSource(shader, "", "compute shader");
+VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
+	VkDevice dev = gpu.device;
+	VkStageSource source = VkStageSource(gpu.limits, shader, "", "compute shader");
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);
 	requireStages(facts, limits, features);
-	VkLayoutEntry layout = layouts.layoutFor(dev, source, null);
+	VkLayoutEntry layout = layouts.layoutFor(gpu, source, null);
 	VkShaderModule cShader = source.compile(dev, 0);
 	try {
 		VkComputePipelineCreateInfo cpi = VkComputePipelineCreateInfo();

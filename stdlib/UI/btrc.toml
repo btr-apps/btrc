@@ -1,66 +1,24 @@
-# Declarative UI completeness matrices (no `os` filter so 9-backend E0146 checks run on every host),
-# OS-dispatched services & LOD fallbacks, platform module filtering, and macOS AppKit SDK bindings.
+# Mount-once reactive retained cross-platform native UI foundation:
+# catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
+# `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
+# unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
+# `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# 20 thin composed layouts & widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
+[package]
+name = "Library.UI"
+stdlib = ["Library.Core", "Library.Geometry", "Library.System"]
 
-[[generate]]
-module = "Library.UI.ControlCatalog"
-schema = ["tables/controls.btrd"]
-template = "tables/controls_emit.btrd"
+# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
-[[generate]]
-module = "Library.UI.ServiceCatalog"
-schema = ["tables/services.btrd"]
-template = "tables/services_emit.btrd"
-
-[[generate]]
-module = "Library.UI.ThemeCatalog"
-schema = ["tables/theme.btrd"]
-template = "tables/theme_emit.btrd"
-
-[[generate]]
-module = "Library.UI.MaterialCatalog"
-schema = ["tables/materials.btrd"]
-template = "tables/materials_emit.btrd"
-
-[[generate]]
-module = "Library.UI.IconCatalog"
-schema = ["tables/icons.btrd"]
-template = "tables/icons_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Virtual.LodRefinery"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/lod_worker_posix.btrd"]
-template = "tables/lod_refinery_emit.btrd"
-
-[[generate]]
-module = "Library.UI.Virtual.LodRefinery"
-os = ["windows", "web"]
-schema = ["tables/lod_worker_fallback.btrd"]
-template = "tables/lod_refinery_emit.btrd"
-
-[[generate]]
+[[platform.modules]]
 module = "Library.UI.Services.PlatformServices"
 os = ["macos"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_macos.btrd"
+file = "Services/AppKitServices.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.UI.Services.PlatformServices"
 os = ["ios", "ipados", "linux", "windows", "android", "web"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/services_fallback.btrd"
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android"]
-modules = ["Virtual/LodWorkerPosix.btrc"]
-
-[[platform.modules]]
-os = ["windows", "web"]
-modules = ["Virtual/LodWorkerFallback.btrc"]
-
-[[platform.modules]]
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
-modules = ["Services/FallbackServices.btrc"]
+file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
 os = ["macos"]
@@ -68,14 +26,12 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
-	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
 module = "Library.UI.RawCoreAnimation"
 os = ["macos"]
-conventions = "ca_ui"
-conventions-file = "ca_ui.btrd"
+conventions = "apple"
 sdk-header = [
 	"QuartzCore/CATransaction.h",
 ]
@@ -99,7 +55,7 @@ sdk-header = [
 	"Foundation/NSGeometry.h", "Foundation/NSValue.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
-	"AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
+	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
@@ -131,6 +87,7 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.flipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded",
+	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
@@ -146,7 +103,7 @@ symbols = [
 	"NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.init", "NSImage.addRepresentation:", "NSImage.setSize:",
+	"NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
 	"NSBitmapImageRep.initWithCGImage:", "NSBitmapImageRep.CGImage",

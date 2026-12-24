@@ -13,12 +13,12 @@ const i64 PREFIX_CODE_TABLE_SIZE = 512;
 
 /// A canonical prefix code (RFC 1951, section 3.2.2): shorter codes first, and symbols in order among those of one length.
 class PrefixCode {
-	/// For every value of the next 9 bits, the symbol times 16 plus the length of its code, or 0 if the code is longer.
+	/// For every value of the next `PREFIX_CODE_TABLE_BITS` bits, the symbol times 16 plus the length of its code, or 0 if the code is longer.
 	MemoryRange<u16> table = MemoryRange.allocate<u16>(PREFIX_CODE_TABLE_SIZE);
 	/// How many codes there are of each length.
 	MemoryRange<i64> counts = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
 	/// The symbols in the order of their codes, the first `symbolCount` of these.
-	MemoryRange<u16> symbols;
+	private MemoryRange<u16> symbols;
 	i64 symbolCount = 0;
 	/// The next code of each length, and its place among the symbols.
 	private MemoryRange<i64> codes = MemoryRange.allocate<i64>(PREFIX_CODE_MAX_LENGTH + 1);
@@ -105,14 +105,16 @@ class PrefixCode {
 
 	/// The symbol times 16 plus the length of its code, for the code that `next` starts with and `table` doesn't have.
 	i64 findLong(u64 next) {
+		MemoryRange<i64> counts = self.counts;
+		MemoryRange<u16> symbols = self.symbols;
 		i64 code = 0;
 		i64 first = 0;
 		i64 place = 0;
 		for (i64 length = 1; length <= PREFIX_CODE_MAX_LENGTH; length += 1) {
 			code = (code << 1) | (i64(next >> u64(length - 1)) & 1);
-			i64 count = self.counts[length];
+			i64 count = counts[length];
 			if (code < first + count) {
-				return (i64(self.symbols[place + code - first]) << 4) | length;
+				return (i64(symbols[place + code - first]) << 4) | length;
 			}
 			place += count;
 			first = (first + count) << 1;

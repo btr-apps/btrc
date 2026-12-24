@@ -1,8 +1,0 @@
-@schema(fields = "code, label", required = "code, label", types = "code:num, label:text")
-schema color;
-
-@row("color", code = 1, label = "red")
-row Red;
-
-@row("color", code = 2, label = "blue")
-row Blue;

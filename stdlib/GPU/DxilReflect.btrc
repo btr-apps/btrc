@@ -2,7 +2,8 @@
 //! signature matches what the shader declares.
 //!
 //! Register `n` is slot `n`: `bn` and byte address buffers take the buffer bound there, `tn` and `un`
-//! textures the texture, and `sn` the sampler. The register space only tells same-numbered registers apart.
+//! textures the texture, and `sn` the sampler. The register space only tells same-numbered registers apart, but space 1 is
+//! btrc's own: `b0` there has the first vertex and the first instance of a draw.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.PipelineState;
@@ -27,9 +28,12 @@ const u32 COMPONENT_INT = 2;
 const i64 DXBC_PART_COUNT_AT = 28;
 const i64 DXBC_PART_OFFSETS_AT = 32;
 const u32 SHADER_MODEL_5_1 = 0x51;
+// The register space for what btrc itself passes to a shader.
+const u32 DXIL_OWN_SPACE = 1;
 const u32 OPCODE_CUSTOM_DATA = 53;
 const u32 OPCODE_DECLARE_RESOURCE = 88;
 const u32 OPCODE_DECLARE_CONSTANT_BUFFER = 89;
+const u32 DECLARED_AS_INDEXED = 0x800;
 const u32 OPCODE_DECLARE_SAMPLER = 90;
 const u32 OPCODE_DECLARE_UAV_TYPED = 156;
 const u32 OPCODE_DECLARE_UAV_RAW = 157;
@@ -59,14 +63,23 @@ struct DxilBinding {
 	bool readOnly;
 	// What a texture has to be.
 	ShaderTextureShape? texture;
+	// The bytes that the shader declares for a constant buffer, or 0 if the container doesn't say.
+	i64 byteSize;
+	// Whether the shader computes where in a constant buffer it reads.
+	bool indexed;
 
-	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, ShaderTextureShape? texture = null) {
+	@inline @noThrow DxilBinding(i32 slot, u32 space, ShaderBindingKind kind, bool readOnly, ShaderTextureShape? texture = null, i64 byteSize = 0, bool indexed = true) {
 		self.slot = slot;
 		self.space = space;
 		self.kind = kind;
 		self.readOnly = readOnly;
 		self.texture = texture;
+		self.byteSize = byteSize;
+		self.indexed = indexed;
 	}
+
+	/// Whether everything that the shader reads through this binding lies in the bytes that it declares.
+	@inline @realtime bool hasFixedReads { get => self.byteSize > 0 && !self.indexed; }
 }
 
 /// What a compiled shader says of itself.
@@ -75,6 +88,8 @@ class DxilShader {
 	// Whether its inputs include `SV_VertexID` and `SV_InstanceID`.
 	bool hasVertexId = false;
 	bool hasInstanceId = false;
+	// Whether it has a constant buffer in register b0 of space 1, for the first vertex and the first instance of a draw.
+	bool readsStart = false;
 	// The inputs named `TEXCOORD`, which are the vertex attributes, and the outputs named `SV_Target`.
 	Vector<ShaderVariable> inputs;
 	Vector<ShaderVariable> outputs;
@@ -83,6 +98,21 @@ class DxilShader {
 		self.bindings = Vector<DxilBinding>();
 		self.inputs = Vector<ShaderVariable>();
 		self.outputs = Vector<ShaderVariable>();
+	}
+
+	/// Takes the buffer for the numbers that a draw starts from out of the bindings, which are what the program binds.
+	void takeStart(string entry) {
+		Vector<DxilBinding> found = Vector<DxilBinding>();
+		for b in self.bindings {
+			if (b.space != DXIL_OWN_SPACE) {
+				found.push(b);
+			} else if (b.slot == 0 && b.kind == ShaderBindingKind.UniformBuffer && b.byteSize <= 16) {
+				self.readsStart = true;
+			} else {
+				throw dxilError(entry, "uses register space 1, which is only for the first vertex and the first instance, in b0");
+			}
+		}
+		self.bindings = found;
 	}
 
 	/// Reads the inputs in the part at `at`. An element has its system value in the third word, after the word for the
@@ -162,17 +192,18 @@ DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
 	if (!found) {
 		throw dxilError(entry, "doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
 	}
+	shader.takeStart(entry);
 	return shader;
 }
 
-void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count, ShaderTextureShape? texture = null) {
+void addDxilBinding(Vector<DxilBinding> found, string entry, ShaderBindingKind kind, bool readOnly, u32 space, u32 first, u32 count, ShaderTextureShape? texture = null, i64 byteSize = 0, bool indexed = true) {
 	if (count != 1) {
 		throw dxilError(entry, "uses an array of resources, which this backend can't bind");
 	}
 	if (first > 15) {
 		throw dxilError(entry, f"uses register {first}: slots go from 0 to 15");
 	}
-	found.push(DxilBinding(i32(first), space, kind, readOnly, texture));
+	found.push(DxilBinding(i32(first), space, kind, readOnly, texture, byteSize, indexed));
 }
 
 /// The shape of a texture from the number of its dimension, which the declarations of shader model 5 and the pipeline
@@ -230,7 +261,8 @@ Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry
 ///
 /// Each instruction begins with a word that has its opcode in the low 11 bits and its length in words in
 /// bits 24 to 30. A declaration has its register in word 2. In shader model 5.1 that is an identifier, the
-/// first and the last register follow it, and the last word is the register space.
+/// first and the last register follow it, and the last word is the register space. After the registers a constant buffer
+/// has its size in units of 16 bytes, and bit 11 of its first word says that the shader computes an index into it.
 Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry) {
 	Vector<DxilBinding> found = Vector<DxilBinding>();
 	bool ranges = (dxilWord(code, at, entry) & 0xFF) == SHADER_MODEL_5_1;
@@ -268,7 +300,8 @@ Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry)
 		u32 first = dxilWord(code, r + (ranges ? 12 : 8), entry);
 		u32 last = ranges ? dxilWord(code, r + 16, entry) : first;
 		u32 space = ranges ? dxilWord(code, r + (length - 1) * 4, entry) : 0;
-		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, texture);
+		i64 units = opcode == OPCODE_DECLARE_CONSTANT_BUFFER ? i64(dxilWord(code, r + (ranges ? 20 : 12), entry)) : 0;
+		addDxilBinding(found, entry, kind, readOnly, space, first, last >= first ? last - first + 1 : 0, texture, units * 16, (token & DECLARED_AS_INDEXED) != 0);
 	}
 	return found;
 }

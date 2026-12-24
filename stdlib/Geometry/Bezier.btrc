@@ -1,0 +1,162 @@
+//! Bezier: a curve between two points, for paths, wires, envelopes and the outlines of glyphs.
+
+import Library.Geometry.{Point, Rect};
+
+/// The abscissas and weights of Gauss and Legendre's rule with five points, for the length of a curve.
+const f64 GAUSS_INNER = 0.5384693101056831;
+const f64 GAUSS_OUTER = 0.9061798459386640;
+const f64 GAUSS_WEIGHT_CENTER = 0.5688888888888889;
+const f64 GAUSS_WEIGHT_INNER = 0.4786286704993665;
+const f64 GAUSS_WEIGHT_OUTER = 0.2369268850561891;
+/// Into how many parts `length` and `nearest` cut a curve first. A cubic has at most two bends.
+const i64 PARTS = 8;
+/// How often `nearest` halves the part that it searches: enough for a billionth of the curve.
+const i64 HALVINGS = 27;
+/// The most lines that a curve is drawn with, however long it is.
+const i64 MAX_LINES = 1024;
+
+/// A cubic Bezier curve from `start` to `end`. It leaves `start` toward `control1`, and arrives at `end` from `control2`.
+/// ```btrc
+/// import Library.Geometry.{Bezier, Point};
+///
+/// void main() {
+/// 	Bezier wire = Bezier(Point(0.0, 0.0), Point(50.0, 0.0), Point(50.0, 100.0), Point(100.0, 100.0));
+/// 	Console.print(wire.at(0.5)); // => Point(50, 50)
+/// }
+/// ```
+public struct Bezier {
+	public Point start;
+	public Point control1;
+	public Point control2;
+	public Point end;
+
+	@realtime public Bezier(Point start, Point control1, Point control2, Point end) {
+		self.start = start;
+		self.control1 = control1;
+		self.control2 = control2;
+		self.end = end;
+	}
+
+	/// The straight line from `start` to `end`.
+	@realtime public static Bezier line(Point start, Point end) {
+		return Bezier(start, start.toward(end, 1.0 / 3.0), start.toward(end, 2.0 / 3.0), end);
+	}
+
+	/// The same curve as a quadratic one with a single `control` point, as TrueType glyphs have.
+	@realtime public static Bezier quadratic(Point start, Point control, Point end) {
+		return Bezier(start, start.toward(control, 2.0 / 3.0), end.toward(control, 2.0 / 3.0), end);
+	}
+
+	/// The point at `t`, which goes from 0 at the start to 1 at the end.
+	@inline @realtime public Point at(f64 t) {
+		f64 rest = 1.0 - t;
+		return self.start * (rest * rest * rest) + self.control1 * (3.0 * rest * rest * t) + self.control2 * (3.0 * rest * t * t) + self.end * (t * t * t);
+	}
+
+	/// Which way the curve goes at `t`. The length says how fast.
+	@inline @realtime public Point directionAt(f64 t) {
+		f64 rest = 1.0 - t;
+		return (self.control1 - self.start) * (3.0 * rest * rest) + (self.control2 - self.control1) * (6.0 * rest * t) + (self.end - self.control2) * (3.0 * t * t);
+	}
+
+	/// The curve as two, cut at `t`.
+	@realtime public (Bezier, Bezier) split(f64 t) {
+		Point a = self.start.toward(self.control1, t);
+		Point b = self.control1.toward(self.control2, t);
+		Point c = self.control2.toward(self.end, t);
+		Point ab = a.toward(b, t);
+		Point bc = b.toward(c, t);
+		Point middle = ab.toward(bc, t);
+		return (Bezier(self.start, a, ab, middle), Bezier(middle, bc, c, self.end));
+	}
+
+	/// The smallest rectangle that the whole curve is in.
+	@realtime public Rect bounds() {
+		var (left, right) = curveRange(self.start.x, self.control1.x, self.control2.x, self.end.x);
+		var (top, bottom) = curveRange(self.start.y, self.control1.y, self.control2.y, self.end.y);
+		return Rect(left, top, right - left, bottom - top);
+	}
+
+	/// How long the curve is.
+	@realtime public f64 length() {
+		f64 half = 0.5 / f64(PARTS);
+		f64 total = 0.0;
+		for (i64 part = 0; part < PARTS; part += 1) {
+			f64 middle = f64(2 * part + 1) * half;
+			total += self.directionAt(middle).length * GAUSS_WEIGHT_CENTER;
+			total += (self.directionAt(middle - half * GAUSS_INNER).length + self.directionAt(middle + half * GAUSS_INNER).length) * GAUSS_WEIGHT_INNER;
+			total += (self.directionAt(middle - half * GAUSS_OUTER).length + self.directionAt(middle + half * GAUSS_OUTER).length) * GAUSS_WEIGHT_OUTER;
+		}
+		return total * half;
+	}
+
+	/// The `t` of the curve's point that is nearest to `point`, as for a click on a wire.
+	@realtime public f64 nearest(Point point) {
+		f64 best = 0.0;
+		f64 distance = self.start.distanceTo(point);
+		for (i64 i = 1; i <= 2 * PARTS; i += 1) {
+			f64 t = f64(i) / f64(2 * PARTS);
+			f64 next = self.at(t).distanceTo(point);
+			if (next < distance) {
+				best = t;
+				distance = next;
+			}
+		}
+		f64 step = 0.5 / f64(2 * PARTS);
+		for (i64 i = 0; i < HALVINGS; i += 1) {
+			f64 before = Math.max(0.0, best - step);
+			f64 after = Math.min(1.0, best + step);
+			f64 toBefore = self.at(before).distanceTo(point);
+			f64 toAfter = self.at(after).distanceTo(point);
+			if (Math.min(toBefore, toAfter) < distance) {
+				best = toBefore < toAfter ? before : after;
+				distance = Math.min(toBefore, toAfter);
+			}
+			step *= 0.5;
+		}
+		return best;
+	}
+
+	/// How many straight lines follow the curve so closely that none is more than `tolerance` off. This is Wang's formula: it
+	/// needs no search, so a renderer can ask for it in each frame.
+	@realtime public i64 lineCount(f64 tolerance = 0.25) {
+		f64 bend = Math.max((self.start - self.control1 * 2.0 + self.control2).length, (self.control1 - self.control2 * 2.0 + self.end).length);
+		f64 lines = Math.ceil(Math.sqrt(0.75 * bend / tolerance));
+		return lines >= 1.0 ? i64(Math.min(lines, f64(MAX_LINES))) : 1;
+	}
+
+	/// Adds the ends of those lines to `points`. The start isn't one of them, so curves that follow each other make one path.
+	public void addTo(Vector<Point> points, f64 tolerance = 0.25) {
+		i64 lines = self.lineCount(tolerance);
+		for (i64 i = 1; i < lines; i += 1) {
+			points.push(self.at(f64(i) / f64(lines)));
+		}
+		points.push(self.end);
+	}
+}
+
+/// The least and the largest value of a cubic curve of one variable. Between its ends it turns where its slope is 0.
+@realtime (f64, f64) curveRange(f64 start, f64 control1, f64 control2, f64 end) {
+	f64 low = Math.min(start, end);
+	f64 high = Math.max(start, end);
+	if (control1 >= low && control1 <= high && control2 >= low && control2 <= high) {
+		return (low, high);
+	}
+	f64 a = end - start + 3.0 * (control1 - control2);
+	f64 b = 2.0 * (start - 2.0 * control1 + control2);
+	f64 c = control1 - start;
+	f64 root = Math.sqrt(Math.max(0.0, b * b - 4.0 * a * c));
+	f64 q = -0.5 * (b < 0.0 ? b - root : b + root);
+	// One solution is q / a and the other c / q, which stays exact when `a` is almost 0.
+	var (low1, high1) = withTurn(low, high, start, control1, control2, end, a != 0.0 ? q / a : -1.0);
+	return withTurn(low1, high1, start, control1, control2, end, q != 0.0 ? c / q : -1.0);
+}
+
+@realtime (f64, f64) withTurn(f64 low, f64 high, f64 start, f64 control1, f64 control2, f64 end, f64 t) {
+	if (!(t > 0.0 && t < 1.0)) {
+		return (low, high);
+	}
+	f64 rest = 1.0 - t;
+	f64 value = start * rest * rest * rest + 3.0 * control1 * rest * rest * t + 3.0 * control2 * rest * t * t + end * t * t * t;
+	return (Math.min(low, value), Math.max(high, value));
+}

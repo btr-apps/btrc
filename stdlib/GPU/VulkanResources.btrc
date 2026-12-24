@@ -1,7 +1,6 @@
 //! VulkanResources: live Vulkan buffer, image, sampler and pipeline entries, how their memory is
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
-import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
@@ -11,104 +10,86 @@ import Library.GPU.PipelineState;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanMemory;
+import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
-/// Finds the first memory type allowed by `typeBits` that has every flag of `flags`, or `-1`.
-i32 findVkMemoryType(VkPhysicalDeviceMemoryProperties memProps, u32 typeBits, u32 flags) {
-	u32 count = memProps.memoryTypeCount();
-	MemoryRange<u8> types = memProps.memoryTypes();
-	i64 stride = VkMemoryType.byteSize();
-	for (u32 i = 0; i < count && i < 32; i += 1) {
-		if ((typeBits & (u32(1) << i)) != 0 && (CodecOps.readU32LE(types, i64(i) * stride) & flags) == flags) {
-			return i32(i);
-		}
-	}
-	return -1;
-}
+// How many zeros a new buffer gets at a time.
+const i64 VK_ZEROS_BYTES = 65536;
 
-/// Allocates memory for `req` with the `preferred` flags, and with `required` when the device has no
-/// such memory type or that heap is full.
-(VkDeviceMemory, bool) allocateVkMemory(VkDevice dev, VkPhysicalDeviceMemoryProperties memProps, VkMemoryRequirements req, u32 preferred, u32 required) {
-	VkMemoryAllocateInfo mai = VkMemoryAllocateInfo();
-	mai.setSType(VK_STYPE_MEMORY_ALLOCATE_INFO);
-	mai.setAllocationSize(req.size());
-	i32 best = findVkMemoryType(memProps, req.memoryTypeBits(), preferred);
-	if (best >= 0) {
-		mai.setMemoryTypeIndex(u32(best));
-		try {
-			VkDeviceMemory? mem = vkAllocateMemory(dev, mai, null);
-			if (mem != null) {
-				return (mem, true);
-			}
-		} catch (PlatformError full) {
-			if (preferred == required) {
-				throw full;
-			}
-		}
-	}
-	i32 plain = findVkMemoryType(memProps, req.memoryTypeBits(), required);
-	if (plain < 0) {
-		throw StateError("Vulkan device has no memory type for this resource");
-	}
-	mai.setMemoryTypeIndex(u32(plain));
-	VkDeviceMemory? mem = vkAllocateMemory(dev, mai, null);
-	if (mem == null) {
-		throw StateError("vkAllocateMemory returned null");
-	}
-	return (mem, false);
-}
-
-/// Live Vulkan buffer, mapped for the CPU for as long as it exists.
+/// A Vulkan buffer that the CPU can reach for as long as it exists.
 class VkBufferEntry {
 	VkBuffer buffer;
-	VkDeviceMemory memory;
+	VkPlace place;
+	// The memory that it lies in, with other resources.
 	ForeignWriteView mapped;
 	i64 byteLength;
 	// `byteLength` rounded up, which is what the Vulkan buffer has.
 	i64 alignedByteLength;
-	// Whether the CPU can read the mapping at full speed.
+	// Whether the CPU can read the memory at full speed.
 	bool cached;
 	VkSyncTrack sync;
 
-	VkBufferEntry(VkBuffer buffer, VkDeviceMemory memory, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength, bool cached) {
+	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
-		self.memory = memory;
+		self.place = place;
 		self.mapped = mapped;
 		self.byteLength = byteLength;
 		self.alignedByteLength = alignedByteLength;
-		self.cached = cached;
+		self.cached = (place.flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
 		self.sync = VkSyncTrack(1);
+	}
+
+	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.
+	void write(i64 offset, MemoryRange<u8> src, i64 srcOffset, i64 count) {
+		requireByteRange(offset, count, self.alignedByteLength);
+		self.mapped.writeBytesRangeAt(self.place.offset + offset, src, srcOffset, count);
+	}
+
+	/// Copies `count` bytes from `offset` on to `dst`, at `dstOffset`.
+	void read(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
+		requireByteRange(offset, count, self.alignedByteLength);
+		self.mapped.copyBytesRangeAt(self.place.offset + offset, dst, dstOffset, count);
+	}
+
+	/// Writes zeros to all of it. The memory may have what a closed resource left there.
+	void clear() {
+		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(self.alignedByteLength, VK_ZEROS_BYTES));
+		zeros.fill(0);
+		for (i64 at = 0; at < self.alignedByteLength; at += zeros.length) {
+			self.write(at, zeros, 0, Math.min(zeros.length, self.alignedByteLength - at));
+		}
 	}
 }
 
-/// Creates a mapped buffer. A buffer the CPU reads back lives in cached host memory, and any other
-/// one in device memory that the CPU can write, where the device has it.
-VkBufferEntry createVkBuffer(VkDevice dev, VkPhysicalDeviceMemoryProperties memProps, i64 byteLength, i64 alignedByteLength, u32 usage) {
+/// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory, and any other one in the
+/// GPU's memory, where the device has such.
+VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLength, u32 usage) {
 	VkBufferCreateInfo bci = VkBufferCreateInfo();
 	bci.setSType(VK_STYPE_BUFFER_CREATE_INFO);
 	bci.setSize(u64(alignedByteLength));
 	bci.setUsage(toVkBufferUsage(usage));
 	bci.setSharingMode(VK_SHARING_MODE_EXCLUSIVE);
-	VkBuffer? buf = vkCreateBuffer(dev, bci, null);
+	VkBuffer? buf = vkCreateBuffer(memory.device, bci, null);
 	if (buf == null) {
 		throw StateError("vkCreateBuffer returned null");
 	}
-	VkDeviceMemory? mem = null;
+	VkPlace? placed = null;
 	try {
-		VkMemoryRequirements req = VkMemoryRequirements();
-		vkGetBufferMemoryRequirements(dev, buf, req);
 		bool readback = (usage & GPU_BUFFER_USAGE_MAP_READ) != 0;
 		u32 host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-		var (bound, asPreferred) = allocateVkMemory(dev, memProps, req, host | (readback ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), host);
-		mem = bound;
-		vkBindBufferMemory(dev, buf, bound, 0);
-		ForeignWriteView mapped = vkMapMemory(dev, bound, 0, req.size(), 0);
-		return VkBufferEntry(buf, bound, mapped, byteLength, alignedByteLength, readback && asPreferred);
+		VkPlace at = memory.placeBuffer(buf, host | (readback ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), host);
+		placed = at;
+		ForeignWriteView? mapped = at.block.mapped;
+		if (mapped == null) {
+			throw StateError("Vulkan's memory for a buffer isn't mapped");
+		}
+		return VkBufferEntry(buf, at, mapped, byteLength, alignedByteLength);
 	} catch (IError err) {
-		vkDestroyBuffer(dev, buf, null);
-		if (mem != null) {
-			vkFreeMemory(dev, mem, null);
+		vkDestroyBuffer(memory.device, buf, null);
+		if (placed != null) {
+			memory.free(placed);
 		}
 		throw err;
 	}
@@ -117,7 +98,8 @@ VkBufferEntry createVkBuffer(VkDevice dev, VkPhysicalDeviceMemoryProperties memP
 /// Live Vulkan image with its views. The image of a swapchain texture changes with every acquire.
 class VkTextureEntry {
 	VkImage? image;
-	VkDeviceMemory? memory;
+	// Null for an image of a swapchain, which the system made.
+	VkPlace? place;
 	VkImageView? sampledView;
 	i32 width;
 	i32 height;
@@ -134,9 +116,9 @@ class VkTextureEntry {
 	// One single-level, single-layer view per attachment subresource or 3D slice, made at its first use.
 	Vector<VkImageView?> attachmentViews;
 
-	VkTextureEntry(VkImage? image, VkDeviceMemory? memory, VkImageView? sampledView, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.image = image;
-		self.memory = memory;
+		self.place = place;
 		self.sampledView = sampledView;
 		self.width = desc.width;
 		self.height = desc.height;
@@ -260,7 +242,8 @@ GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
 
 /// Creates a device-local image for `desc` after asking the device whether it supports the format,
 /// usage, size and sample count.
-VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysicalDeviceMemoryProperties memProps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	VkDevice dev = memory.device;
 	bool is3d = desc.dimension == GpuTextureDimension.D3;
 	u32 flags = desc.dimension == GpuTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
 	if (is3d && (desc.usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
@@ -294,18 +277,15 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysic
 	if (img == null) {
 		throw StateError("vkCreateImage returned null");
 	}
-	VkDeviceMemory? mem = null;
+	VkPlace? placed = null;
 	try {
-		VkMemoryRequirements req = VkMemoryRequirements();
-		vkGetImageMemoryRequirements(dev, img, req);
-		var (bound, _) = allocateVkMemory(dev, memProps, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-		mem = bound;
-		vkBindImageMemory(dev, img, bound, 0);
+		VkPlace at = memory.placeImage(img);
+		placed = at;
 		VkImageView? sampled = null;
 		if ((usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) != 0) {
 			sampled = createVkImageView(dev, img, desc.dimension, desc.format, toVkSingleAspect(desc.format), 0, desc.mipLevels, 0, i32(layers));
 		}
-		VkTextureEntry entry = VkTextureEntry(img, bound, sampled, desc, mips);
+		VkTextureEntry entry = VkTextureEntry(img, at, sampled, desc, mips);
 		VkFormatProperties features = VkFormatProperties();
 		vkGetPhysicalDeviceFormatProperties(physical, format, features);
 		u32 blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -313,8 +293,8 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkDevice dev, VkPhysic
 		return entry;
 	} catch (IError err) {
 		vkDestroyImage(dev, img, null);
-		if (mem != null) {
-			vkFreeMemory(dev, mem, null);
+		if (placed != null) {
+			memory.free(placed);
 		}
 		throw err;
 	}
@@ -326,17 +306,36 @@ class VkStageLayout {
 	VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
 	MemoryRange<i32> types;
-	MemoryRange<u8> readOnly;
+	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
+	MemoryRange<i64> sizes;
 	// The binding numbers in use, in order.
 	Vector<i64> bindings;
-	i64 index;
+	// Those of them with a dynamic offset, in the same order.
+	Vector<i64> movable;
+	// Both as one bit for each binding.
+	u64 reads = 0;
+	u64 dynamic = 0;
+	VkSetTable sets;
 
-	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<u8> readOnly, Vector<i64> bindings, i64 index) {
+	VkStageLayout(VkDescriptorSetLayout handle, MemoryRange<i32> types, MemoryRange<i64> sizes, Vector<i64> bindings) {
 		self.handle = handle;
 		self.types = types;
-		self.readOnly = readOnly;
+		self.sizes = sizes;
 		self.bindings = bindings;
-		self.index = index;
+		self.movable = Vector<i64>();
+		self.sets = VkSetTable(bindings.length);
+		for b in bindings {
+			self.reads |= u64(1) << u64(b);
+			if (sizes[b] > 0) {
+				self.dynamic |= u64(1) << u64(b);
+				self.movable.push(b);
+			}
+		}
+	}
+
+	/// Whether the offset of buffer `binding` goes with the call that binds a set, and isn't written into the set.
+	@inline bool isDynamic(i64 binding) {
+		return (self.dynamic & (u64(1) << u64(binding))) != 0;
 	}
 }
 
@@ -419,7 +418,8 @@ class VkObjects {
 	}
 
 	/// Destroys everything. The device must be idle.
-	void destroyAll(VkDevice dev) {
+	void destroyAll(VkMemory memory) {
+		VkDevice dev = memory.device;
 		for p in self.renderPipelines.items {
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline, null);
@@ -437,12 +437,12 @@ class VkObjects {
 		}
 		for t in self.textures.items {
 			if (t != null) {
-				VkRetired.ofTexture(0, t).destroy(dev);
+				VkRetired.ofTexture(0, t).destroy(memory);
 			}
 		}
 		for b in self.buffers.items {
 			if (b != null) {
-				VkRetired.ofBuffer(0, b).destroy(dev);
+				VkRetired.ofBuffer(0, b).destroy(memory);
 			}
 		}
 		self.renderPipelines.clear();
@@ -454,11 +454,11 @@ class VkObjects {
 }
 
 /// Handles of one closed resource, destroyed once submission `serial` has finished.
-class VkRetired {
+struct VkRetired {
 	i64 serial;
 	VkBuffer? buffer = null;
 	VkImage? image = null;
-	VkDeviceMemory? memory = null;
+	VkPlace? place = null;
 	VkImageView? sampledView = null;
 	Vector<VkImageView?>? views = null;
 	VkSampler? sampler = null;
@@ -468,7 +468,8 @@ class VkRetired {
 		self.serial = serial;
 	}
 
-	void destroy(VkDevice dev) {
+	void destroy(VkMemory memory) {
+		VkDevice dev = memory.device;
 		VkPipeline? p = self.pipeline;
 		if (p != null) {
 			vkDestroyPipeline(dev, p, null);
@@ -497,24 +498,24 @@ class VkRetired {
 		if (buf != null) {
 			vkDestroyBuffer(dev, buf, null);
 		}
-		// Freeing mapped memory unmaps it.
-		VkDeviceMemory? mem = self.memory;
-		if (mem != null) {
-			vkFreeMemory(dev, mem, null);
+		// The place comes last: the next resource can get it at once.
+		VkPlace? at = self.place;
+		if (at != null) {
+			memory.free(at);
 		}
 	}
 
 	static VkRetired ofBuffer(i64 serial, VkBufferEntry entry) {
 		VkRetired r = VkRetired(serial);
 		r.buffer = entry.buffer;
-		r.memory = entry.memory;
+		r.place = entry.place;
 		return r;
 	}
 
 	static VkRetired ofTexture(i64 serial, VkTextureEntry entry) {
 		VkRetired r = VkRetired(serial);
 		r.image = entry.image;
-		r.memory = entry.memory;
+		r.place = entry.place;
 		r.sampledView = entry.sampledView;
 		r.views = entry.attachmentViews;
 		return r;
@@ -542,21 +543,21 @@ class VkRetireQueue {
 	}
 
 	/// Destroys `item` now if its last submission has finished, and otherwise after it has.
-	void retire(VkDevice dev, VkRetired item, i64 finishedSerial) {
+	void retire(VkMemory memory, VkRetired item, i64 finishedSerial) {
 		if (item.serial <= finishedSerial) {
-			item.destroy(dev);
+			item.destroy(memory);
 			return;
 		}
 		self.waiting.push(item);
 	}
 
 	/// Destroys everything whose last submission is `finishedSerial` or earlier.
-	void collect(VkDevice dev, i64 finishedSerial) {
+	void collect(VkMemory memory, i64 finishedSerial) {
 		i64 kept = 0;
 		for (i64 i = 0; i < self.waiting.length; i += 1) {
 			VkRetired item = self.waiting[i];
 			if (item.serial <= finishedSerial) {
-				item.destroy(dev);
+				item.destroy(memory);
 			} else {
 				self.waiting[kept] = item;
 				kept += 1;

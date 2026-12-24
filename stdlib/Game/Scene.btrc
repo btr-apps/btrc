@@ -1,7 +1,7 @@
 //! Scene: dense SoA entity-component-system backed by `HandleTable` generational handles,
 //! parent/child transform hierarchy with cycle detection, monotonic revision counters,
 //! and zero-allocation `@realtime` queries and physics integration.
-//! ```btrc ignore
+//! ```btrc
 //! import Library.Game.Scene;
 //!
 //! void main() {
@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
 import Library.GPU.Handles;
 import Library.Game.GameTables;
@@ -29,7 +30,7 @@ public const u32 COMP_USER_MASK = 0xFFFFFFE0;
 const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
 const u64 ENTITY_HASH_GOLDEN = 0x9E3779B97F4A7C15;
 
-/// Validated generational entity identifier (`(generation << 32) | slot`), immune to ABA reuse bugs.
+/// Validated generational entity identifier: the `bits` of a `Handle`, so the ID of an entity that has ended is refused.
 public struct EntityId implements IFormattable, IHashable {
 	u64 rawHandle;
 
@@ -40,17 +41,16 @@ public struct EntityId implements IFormattable, IHashable {
 	/// Raw packed 64-bit generational handle (`0` is always invalid).
 	@inline @realtime public u64 raw { get => self.rawHandle; }
 
-	/// 32-bit slot index component.
+	/// The slot of the entity.
 	@inline @realtime @range(min = 0) public i64 slot { get {
-		i64 s = HandleTable.handleSlot<i64>(self.rawHandle);
-		return s >= 0 ? s : 0;
+		return Handle<i64>(self.rawHandle).slot;
 	} }
 
-	/// 32-bit generation counter component.
-	@inline @realtime public u32 generation { get => HandleTable.handleGeneration<i64>(self.rawHandle); }
+	/// Which use of the slot this is, from 1.
+	@inline @realtime public u32 generation { get => u32(Handle<i64>(self.rawHandle).generation); }
 
 	/// Whether this handle has a non-zero generation.
-	@inline @realtime public bool isValid { get => self.rawHandle != 0 && HandleTable.handleGeneration<i64>(self.rawHandle) != 0; }
+	@inline @realtime public bool isValid { get => self.rawHandle != 0; }
 
 	/// Deterministic total ordering by packed generational handle.
 	@inline @realtime public bool operator <(EntityId other) {
@@ -174,6 +174,7 @@ public class Scene {
 	Vector<u64> parentHandles;
 	Vector<u32> compMasks;
 	u64 compRev = 1;
+	u64 lookRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
 
@@ -204,6 +205,10 @@ public class Scene {
 	/// Monotonic revision bumped whenever entities or component memberships change.
 	@inline @realtime public u64 componentRevision { get => self.compRev; }
 
+	/// Goes up when a renderer has to read the entities again: with every `Renderable` or bounds that are set or taken away, and
+	/// with every entity that has a `Renderable` and goes or changes its row. Velocities, colliders, layers and flags don't count.
+	@inline @realtime public u64 renderRevision { get => self.lookRev; }
+
 	/// Monotonic revision bumped whenever local visibility or hierarchy ancestry changes.
 	@inline @realtime public u64 visibilityRevision { get => self.visRev; }
 
@@ -212,12 +217,12 @@ public class Scene {
 
 	/// Returns whether `id` refers to a currently live entity (`@inline @realtime`).
 	@inline @realtime public bool isAlive(EntityId id) {
-		return self.handleToRow.isValid(id.raw);
+		return self.handleToRow.isValid(Handle<i64>(id.raw));
 	}
 
 	/// Maps a live `EntityId` to its current dense SoA row index, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public i64? denseIndexOf(EntityId id) {
-		return self.handleToRow[id.raw];
+		return self.handleToRow[Handle<i64>(id.raw)];
 	}
 
 	/// Returns the live `EntityId` at `denseIndex`, or `null` if out of bounds (`@inline @realtime`).
@@ -240,7 +245,7 @@ public class Scene {
 
 	/// Returns the local position for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public f32x3? localPositionOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -254,7 +259,7 @@ public class Scene {
 
 	/// Returns the local unit quaternion `(x, y, z, w)` for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public f32x4? localRotationOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -268,7 +273,7 @@ public class Scene {
 
 	/// Returns the local scale for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public f32x3? localScaleOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -291,7 +296,7 @@ public class Scene {
 
 	/// Returns the world position for live entity `id`, or `null` if stale (`@realtime`).
 	@realtime public f32x3? worldPositionOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -309,7 +314,7 @@ public class Scene {
 
 	/// Returns the world `f32x4x4` matrix for live entity `id`, or `null` if stale (`@realtime`).
 	@realtime public f32x4x4? worldMatrixOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -318,7 +323,7 @@ public class Scene {
 
 	/// Returns a detached copy of `id`'s local transform (mutating it does not affect this `Scene`).
 	public Transform? localTransformSnapshotOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -366,7 +371,7 @@ public class Scene {
 
 	/// Returns the velocity vector for live entity `id`, or `null` if stale or without velocity (`@inline @realtime`).
 	@inline @realtime public f32x3? velocityOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -384,7 +389,7 @@ public class Scene {
 
 	/// Returns the tag for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public string? tagOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -398,7 +403,7 @@ public class Scene {
 
 	/// Returns the user-defined 32-bit layer bitmask for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public u32? layerMaskOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -412,7 +417,7 @@ public class Scene {
 
 	/// Returns user-defined component/tag flags (`bits 5..31`) for live entity `id`, or `null` if stale (`@inline @realtime`).
 	@inline @realtime public u32? userFlagsOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -426,7 +431,7 @@ public class Scene {
 
 	/// Returns the parent `EntityId` of `id`, or `null` if root or stale (`@inline @realtime`).
 	@inline @realtime public EntityId? parentOf(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return null;
 		}
@@ -439,7 +444,7 @@ public class Scene {
 		if (pRaw == 0) {
 			return null;
 		}
-		i64? pRow = self.handleToRow[pRaw];
+		i64? pRow = self.handleToRow[Handle<i64>(pRaw)];
 		if (pRow == null) {
 			return null;
 		}
@@ -447,7 +452,7 @@ public class Scene {
 	}
 
 	private i64 requireRow(EntityId id) {
-		i64? row = self.handleToRow[id.raw];
+		i64? row = self.handleToRow[Handle<i64>(id.raw)];
 		if (row == null) {
 			throw StateError("stale or invalid EntityId");
 		}
@@ -458,7 +463,7 @@ public class Scene {
 		u64 cur = startRaw;
 		i64 depth = 0;
 		while (cur != 0) {
-			i64? rOpt = self.handleToRow[cur];
+			i64? rOpt = self.handleToRow[Handle<i64>(cur)];
 			if (rOpt == null) {
 				break;
 			}
@@ -481,7 +486,7 @@ public class Scene {
 			u64 cur = ent.raw;
 			i64 steps = 0;
 			while (cur != 0 && cur != rootRaw && steps <= MAX_SCENE_HIERARCHY_DEPTH) {
-				i64? rOpt = self.handleToRow[cur];
+				i64? rOpt = self.handleToRow[Handle<i64>(cur)];
 				if (rOpt == null) {
 					cur = 0;
 					break;
@@ -496,6 +501,28 @@ public class Scene {
 		return maxRelDepth;
 	}
 
+	/// Makes room for one more row in every list, so that none of the twelve can fail once the first of them has the row.
+	/// They start with the same room, none gives any back, and `compMasks` grows last: when it has room, all have.
+	private void makeRoom() {
+		i64 count = self.entities.length;
+		if (count < self.compMasks.capacity) {
+			return;
+		}
+		i64 room = Math.max(8, count * 2);
+		self.entities.reserve(room);
+		self.transforms.reserve(room);
+		self.localBoundsMin.reserve(room);
+		self.localBoundsMax.reserve(room);
+		self.velocities.reserve(room);
+		self.renderables.reserve(room);
+		self.colliders.reserve(room);
+		self.tags.reserve(room);
+		self.layerMasks.reserve(room);
+		self.localVisible.reserve(room);
+		self.parentHandles.reserve(room);
+		self.compMasks.reserve(room);
+	}
+
 	/// Spawns a new entity with optional `tag`, 32-bit `layerMask`, and `parent` in this scene.
 	public EntityId spawn(string tag = "", u32 layerMask = 1, EntityId? parent = null) {
 		Transform? parentXform = null;
@@ -508,11 +535,13 @@ public class Scene {
 			parentXform = self.transforms[pRow];
 			parentRaw = parent.raw;
 		}
+		Transform transform = Transform(parentXform);
+		self.makeRoom();
 		i64 row = self.entities.length;
-		u64 raw = self.handleToRow.insert(row);
+		u64 raw = self.handleToRow.insert(row).bits;
 		EntityId eid = EntityId(raw);
 		self.entities.push(eid);
-		self.transforms.push(Transform(parentXform));
+		self.transforms.push(transform);
 		self.localBoundsMin.push(f32x3(0.0, 0.0, 0.0));
 		self.localBoundsMax.push(f32x3(0.0, 0.0, 0.0));
 		self.velocities.push(f32x3(0.0, 0.0, 0.0));
@@ -531,7 +560,7 @@ public class Scene {
 
 	/// Destroys entity `id`, detaching any direct children (O(N) scan) and swap-removing its dense SoA row (O(1)).
 	public bool destroy(EntityId id) {
-		i64? rowOpt = self.handleToRow[id.raw];
+		i64? rowOpt = self.handleToRow[Handle<i64>(id.raw)];
 		if (rowOpt == null) {
 			return false;
 		}
@@ -545,6 +574,9 @@ public class Scene {
 			}
 		}
 		i64 lastRow = self.entities.length - 1;
+		if (((self.compMasks[row] | self.compMasks[lastRow]) & COMP_RENDERABLE) != 0) {
+			self.lookRev += 1;
+		}
 		EntityId moved = self.entities[lastRow];
 		self.entities.swapRemove(row);
 		self.transforms.swapRemove(row);
@@ -559,9 +591,9 @@ public class Scene {
 		self.parentHandles.swapRemove(row);
 		self.compMasks.swapRemove(row);
 		if (row != lastRow) {
-			self.handleToRow.set(moved.raw, row);
+			self.handleToRow.set(Handle<i64>(moved.raw), row);
 		}
-		self.handleToRow.remove(removedRaw);
+		self.handleToRow.remove(Handle<i64>(removedRaw));
 		self.compRev += 1;
 		self.visRev += 1;
 		self.xformRev += 1;
@@ -585,7 +617,7 @@ public class Scene {
 			if (cursorRaw == child.raw) {
 				throw StateError("Scene hierarchy cycle detected");
 			}
-			i64? cRow = self.handleToRow[cursorRaw];
+			i64? cRow = self.handleToRow[Handle<i64>(cursorRaw)];
 			if (cRow == null) {
 				break;
 			}
@@ -643,6 +675,7 @@ public class Scene {
 		self.localBoundsMax[row] = localBounds.max;
 		self.compMasks[row] |= COMP_BOUNDS;
 		self.compRev += 1;
+		self.lookRev += 1;
 		self.xformRev += 1;
 	}
 
@@ -656,6 +689,7 @@ public class Scene {
 			self.compMasks[row] &= ~COMP_RENDERABLE;
 		}
 		self.compRev += 1;
+		self.lookRev += 1;
 	}
 
 	/// Attaches or detaches a `ColliderComponent` on `id`.
@@ -736,7 +770,7 @@ public class Scene {
 			if (pRaw == 0) {
 				return true;
 			}
-			i64? pRow = self.handleToRow[pRaw];
+			i64? pRow = self.handleToRow[Handle<i64>(pRaw)];
 			if (pRow == null) {
 				return true;
 			}
@@ -747,7 +781,7 @@ public class Scene {
 
 	/// Resolves effective inherited visibility for `id` (`false` if stale or any ancestor hidden, `@realtime`).
 	@inline @realtime public bool isEffectiveVisible(EntityId id) {
-		i64? row = self.handleToRow[id.raw];
+		i64? row = self.handleToRow[Handle<i64>(id.raw)];
 		if (row == null) {
 			return false;
 		}

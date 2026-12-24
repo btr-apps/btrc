@@ -1,0 +1,256 @@
+//! ChannelStream: a `SecureChannel` over a connection. After the handshake, every frame follows its length in four bytes, highest first.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Crypto.Channel;
+import Library.Crypto.Errors;
+import Library.Crypto.Keys;
+import Library.Net.SocketDeadline;
+import Library.Net.Transport;
+
+const i64 CHANNEL_LENGTH_BYTES = 4;
+const i64 CHANNEL_FRAME_OVERHEAD = 17;
+
+/// The longest message a `ChannelStream` sends or accepts.
+public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
+
+/// Whole messages to and from one peer whose identity is proven (`@closes`), over a connection that it owns, such as a `TcpStream`.
+///
+/// `client` and `server` are for peers that hold each other's keys. Two that meet for the first time use `pairAsClient` and
+/// `pairAsServer`, which carry nothing until the user has compared `pairingCode` on both sides and `confirmPairing` says so.
+///
+/// The connection's own time-outs apply: set them before handing it over. After any failure but a time-out of `receive` it is closed.
+///
+/// Every message allocates: `send` makes a frame and a copy of it behind its length, `receive` makes views to read into and the opened
+/// message, and a larger buffer for a message longer than any before.
+public class ChannelStream {
+	private ITransport transport;
+	private SecureChannel channel;
+	private MemoryRange<u8> incoming;
+	private i64 have = 0;
+	private bool peerEnded = false;
+	private bool closed = false;
+	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
+
+	private ChannelStream(@closes ITransport transport, @closes SecureChannel channel) {
+		self.transport = transport;
+		self.channel = channel;
+		self.incoming = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES);
+	}
+
+	~ChannelStream() {
+		self.end();
+	}
+
+	/// Proves `identity` over a connection this side opened. A peer that isn't in `trusted` is refused. The whole handshake has `timeoutMs`
+	/// (`< 0` for no limit).
+	public static ChannelStream client(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+		return ChannelStream.open(transport, true, null, identity, trusted, timeoutMs);
+	}
+
+	/// The same over a connection this side accepted. A peer that isn't in `trusted` doesn't learn who `identity` is.
+	public static ChannelStream server(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+		return ChannelStream.open(transport, false, null, identity, trusted, timeoutMs);
+	}
+
+	/// Meets a new peer over a connection this side opened, using up `attempt` even if this fails: see `ChannelPairing`.
+	public static ChannelStream pairAsClient(@closes ITransport transport, ChannelPairing attempt, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+		return ChannelStream.open(transport, true, attempt, null, null, timeoutMs);
+	}
+
+	/// The same over a connection this side accepted. A server serves one connection for each time its user asks to pair.
+	public static ChannelStream pairAsServer(@closes ITransport transport, ChannelPairing attempt, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+		return ChannelStream.open(transport, false, attempt, null, null, timeoutMs);
+	}
+
+	private static ChannelHandshake begin(bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted) {
+		if (attempt != null) {
+			return starts ? attempt.initiator() : attempt.responder();
+		}
+		if (identity == null || trusted == null) {
+			throw StateError("ChannelStream needs trusted keys or a ChannelPairing");
+		}
+		return starts ? ChannelHandshake.initiator(identity, trusted) : ChannelHandshake.responder(identity, trusted);
+	}
+
+	private static ChannelStream open(@closes ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i32 timeoutMs) {
+		ITransport? holder = transport;
+		try {
+			i64? deadlineNs = SocketDeadline.after(timeoutMs);
+			if (holder == null) {
+				throw StateError("ChannelStream needs a connection");
+			}
+			ChannelHandshake handshake = ChannelStream.begin(starts, attempt, identity, trusted);
+			if (starts) {
+				holder.writeAllBefore(handshake.start(), deadlineNs);
+			}
+			while (!handshake.isDone) {
+				MemoryRange<u8> message = ChannelStream.readExact(holder, handshake.nextLength, deadlineNs);
+				holder.writeAllBefore(handshake.receive(message), deadlineNs);
+			}
+			SecureChannel channel = handshake.finish();
+			ITransport connection = holder;
+			holder = null;
+			return ChannelStream(connection, channel);
+		} finally {
+			holder?.close();
+		}
+	}
+
+	private static MemoryRange<u8> readExact(ITransport transport, i64 count, i64? deadlineNs) {
+		MemoryRange<u8> message = MemoryRange.allocate<u8>(count);
+		i64 have = 0;
+		while (have < count) {
+			i64 got = transport.readBefore(message.slice(have, count - have), deadlineNs);
+			if (got <= 0) {
+				throw PlatformError("ChannelStream handshake", kind = ErrorKind.BrokenPipe, detail = "the peer ended the connection during the handshake");
+			}
+			have += got;
+			// The peer may send for ever, a little at a time.
+			if (have < count && SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("ChannelStream handshake");
+			}
+		}
+		return message;
+	}
+
+	/// How long `close` waits for room for the last frame, in milliseconds (`< 0` for no limit). It is two seconds at first.
+	@noThrow public void setCloseTimeout(i32 timeoutMs) {
+		self.closeTimeoutMs = timeoutMs;
+	}
+
+	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.
+	@inline public Ed25519PublicKey peer { get => self.channel.peer; }
+
+	/// The six digits of this attempt, all of which the user has to compare on both sides: see `SecureChannel.pairingCode`.
+	@inline public string pairingCode { get => self.channel.pairingCode; }
+
+	/// Whether the peer is known: its key was trusted from the start, or the user has confirmed the pairing code.
+	@inline public bool isConfirmed { get => self.channel.isConfirmed; }
+
+	/// Says that the user has compared `pairingCode` on both sides and found it the same. Never call this without asking them; if the codes
+	/// differ, `close`.
+	public void confirmPairing() {
+		self.channel.confirmPairing();
+	}
+
+	/// Whether this side is closed, by `close` or by a failure.
+	@inline public bool isClosed { get => self.closed; }
+
+	/// Sends one message of at most `CHANNEL_MAX_MESSAGE_BYTES`, within the connection's write time-out.
+	public void send(MemoryRange<u8> message) {
+		if (message.length > CHANNEL_MAX_MESSAGE_BYTES) {
+			throw InvalidArgumentError(f"a channel message has at most {CHANNEL_MAX_MESSAGE_BYTES} bytes");
+		}
+		if (self.closed) {
+			throw StateError("ChannelStream is closed");
+		}
+		self.sendFrame(self.channel.send(message), self.transport.writeDeadline());
+	}
+
+	/// Changes this side's key, after which earlier messages can't be read even with the new one.
+	public void rekey() {
+		if (self.closed) {
+			throw StateError("ChannelStream is closed");
+		}
+		self.sendFrame(self.channel.sendRekey(), self.transport.writeDeadline());
+	}
+
+	private void sendFrame(MemoryRange<u8> frame, i64? deadlineNs) {
+		MemoryRange<u8> wire = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES + frame.length);
+		CodecOps.writeU32BE(wire, 0, u32(frame.length));
+		wire.copyRange(CHANNEL_LENGTH_BYTES, frame, 0, frame.length);
+		try {
+			self.transport.writeAllBefore(wire, deadlineNs);
+		} catch (IError e) {
+			self.abandon();
+			throw e;
+		}
+	}
+
+	/// The peer's next message, or null once it has closed its side. A connection that ends without saying so is an error.
+	///
+	/// After a time-out, call it again: what has arrived of a message is kept.
+	public MemoryRange<u8>? receive() {
+		while (!self.peerEnded) {
+			if (self.closed) {
+				throw StateError("ChannelStream is closed");
+			}
+			if (!self.channel.isConfirmed) {
+				throw StateError("the user hasn't confirmed the pairing code of this ChannelStream");
+			}
+			self.fill(CHANNEL_LENGTH_BYTES);
+			i64 length = i64(CodecOps.readU32BE(self.incoming, 0));
+			if (length < CHANNEL_FRAME_OVERHEAD || length > CHANNEL_MAX_MESSAGE_BYTES + CHANNEL_FRAME_OVERHEAD) {
+				self.abandon();
+				throw AuthenticationError("a channel frame has an impossible length");
+			}
+			if (self.incoming.length < CHANNEL_LENGTH_BYTES + length) {
+				MemoryRange<u8> larger = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES + length);
+				larger.copyRange(0, self.incoming, 0, CHANNEL_LENGTH_BYTES);
+				self.incoming = larger;
+			}
+			self.fill(CHANNEL_LENGTH_BYTES + length);
+			self.have = 0;
+			try {
+				switch (self.channel.receive(self.incoming.slice(CHANNEL_LENGTH_BYTES, length))) {
+					case ChannelReceive.Message(payload):
+						return payload;
+					case ChannelReceive.Rekeyed:
+						continue;
+					case ChannelReceive.Closed:
+						self.peerEnded = true;
+				}
+			} catch (AuthenticationError e) {
+				self.abandon();
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	/// Reads until `incoming` holds `count` bytes. A time-out keeps what is there; any other failure ends the connection.
+	private void fill(i64 count) {
+		while (self.have < count) {
+			i64 got = 0;
+			try {
+				got = self.transport.read(self.incoming.slice(self.have, count - self.have));
+			} catch (PlatformError e) {
+				if (e.kind != ErrorKind.TimedOut) {
+					self.abandon();
+				}
+				throw e;
+			} catch (IError e) {
+				self.abandon();
+				throw e;
+			}
+			if (got == 0) {
+				self.abandon();
+				throw PlatformError("ChannelStream.receive", kind = ErrorKind.BrokenPipe, detail = "the connection ended without the peer closing the channel");
+			}
+			self.have += got;
+		}
+	}
+
+	/// Closes without a last frame, after a failure.
+	@noThrow private void abandon() {
+		self.closed = true;
+		self.channel.close();
+		self.transport.close();
+	}
+
+	@noThrow private void end() {
+		if (!self.closed) {
+			try {
+				self.sendFrame(self.channel.sendClose(), SocketDeadline.earlier(self.transport.writeDeadline(), SocketDeadline.after(self.closeTimeoutMs)));
+			} catch (IError ignored) {}
+			self.abandon();
+		}
+	}
+
+	/// Tells the peer that nothing follows, wipes the keys and closes the connection. Safe to call more than once.
+	///
+	/// A peer that has stopped reading holds this up for two seconds at most, or what `setCloseTimeout` says, and then isn't told.
+	@closes @noThrow public void close() {
+		self.end();
+	}
+}

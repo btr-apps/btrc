@@ -19,6 +19,21 @@ class BindingError(RuntimeError):
         self.code = code
 
 
+def check_lit(val: str, what: str, forbid: str = "") -> str:
+    """`val`, which has nothing that would end the literal that it goes into."""
+    if any(ch in '"\\\n\r' + forbid or ord(ch) < 32 for ch in val):
+        raise BindingError("E0144", f"unsafe character in emitted {what}")
+    return val
+
+
+class MissingHeader(BindingError):
+    """An `#include` names a header that isn't there."""
+
+
+class OtherLanguage(BindingError):
+    """A header read as C has a declaration of Objective-C."""
+
+
 C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -33,7 +48,7 @@ PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wid
                              "raw_buffer", "nullable_raw_buffer",
                              "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"})
 PARAM_OV_PREFIXES = ("view:", "out_view:", "out_handle:", "nullable_out_handle:",
-                     "callback_ctx:", "nullable_callback_ctx:", "as:",
+                     "callback_ctx:", "nullable_callback_ctx:", "as:", "constant:",
                      "buffer:", "inout_buffer:", "nullable_inout_buffer:")
 
 
@@ -109,7 +124,8 @@ def validate_override(sym: str, ov, surf: Surface) -> str | None:
                 return f"override field '{sym}.realtime' must be a boolean"
         elif k == "result":
             ok = isinstance(v, str) and (v in OV_VALUES["result"]
-                                         or (v.startswith("view:") and is_ascii_id(v[5:])))
+                                         or (v.startswith(("view:", "handle:", "nullable_handle:"))
+                                             and is_ascii_id(v.partition(":")[2])))
             if not ok:
                 return f"override field '{sym}.result' has unknown value '{v}'"
         elif k not in OV_VALUES and k not in ("availability", "blocking", "length"):
@@ -222,7 +238,7 @@ def emit_xplat_param(surf: Surface, fn, p, decls: list[str], preps: list[str], o
         arg_by_idx[p.orig_idx] = wp("viewArg").format(name=p.name)
     elif p.role == "callback_fn":
         k = "tokRawArg" if p.raw_type == surf.part("module", "rawPtr") else "tokFnArg"
-        arg_by_idx[p.orig_idx] = surf.part("cb", k).format(name=p.elem_type or p.name)
+        arg_by_idx[p.orig_idx] = p.check or surf.part("cb", k).format(name=p.elem_type or p.name)
     elif p.role == "callback_ctx":
         decls.append(wp("handleDecl").format(raw_type=surf.part("module", "rawPtr"), name=p.name, zero=wp("zeroPtr")))
         ck = ("optCbCtxValRt" if p.nullable else "cbCtxValRt") if fn.realtime else (

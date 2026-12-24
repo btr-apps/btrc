@@ -22,7 +22,7 @@ public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 
 
 /// Flat arena-backed TOML tape with O(1) subtree skip and zero-allocation key/path lookup.
 public class TOMLTape {
-	MemoryRange<u8> bytes;
+	private MemoryRange<u8> bytes;
 	Vector<TOMLTapeKind> kinds;
 	Vector<i64> a;
 	Vector<i64> b;
@@ -267,7 +267,7 @@ public class TOMLTape {
 		if (len == 0) {
 			return "";
 		}
-		return string.fromBytes(self.bytes.slice(off, len));
+		return string.copyOf(self.bytes.slice(off, len));
 	}
 
 	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `null` if absent.

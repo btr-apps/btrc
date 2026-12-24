@@ -1,0 +1,195 @@
+//! The processes of Linux and Android, from `/proc`.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
+import Library.System.File;
+import Library.System.FolderBackend;
+import Library.System.PidFd;
+import Library.System.ProcFile;
+import Library.System.ProcessFacts;
+import Library.System.RawPidFd;
+import Library.System.RawPosix;
+import Library.System.RawPrctl;
+
+/// Room for `/proc/<pid>/stat`, which has about 50 numbers and a name of up to 64 bytes.
+const i64 STAT_BYTES = 2048;
+
+/// Where the words stand in `/proc/<pid>/stat`, counted from the one after the program's name.
+const i64 STAT_STATE = 0;
+const i64 STAT_PARENT = 1;
+const i64 STAT_GROUP = 2;
+const i64 STAT_SESSION = 3;
+const i64 STAT_THREADS = 17;
+const i64 STAT_STARTED = 19;
+
+/// Whether `/proc` is there and counts processes as this program does. In a container it can be that of the system outside.
+bool canSeeProcesses() {
+	try {
+		return File.readLink("/proc/self") == f"{processId()}";
+	} catch (PlatformError none) {
+		return false;
+	}
+}
+
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or `/proc` doesn't show it. `/proc/<pid>/stat` is one line:
+/// `12 (a name) S 1 12 12 0 …`.
+ProcessFacts? readProcessFacts(i32 pid) {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(STAT_BYTES);
+	i64 length = 0;
+	try {
+		length = readProcFile(f"/proc/{pid}/stat", text);
+	} catch (PlatformError gone) {
+		return null;
+	}
+	// The name may itself contain spaces and parentheses.
+	i64 at = length - 1;
+	while (at >= 0 && text[at] != ')') {
+		at -= 1;
+	}
+	if (at < 0) {
+		return null;
+	}
+	i32 parent = 0;
+	i32 group = 0;
+	i32 session = 0;
+	i64 threads = 0;
+	u8 state = 0;
+	i64 place = 0;
+	i64 number = 0;
+	for (at += 2; at < length; at += 1) {
+		u8 byte = text[at];
+		if (byte >= '0' && byte <= '9') {
+			number = number * 10 + i64(byte - '0');
+		} else if (byte != ' ') {
+			state = place == STAT_STATE ? byte : state;
+		} else {
+			switch (place) {
+				case STAT_PARENT:
+					parent = i32(number);
+				case STAT_GROUP:
+					group = i32(number);
+				case STAT_SESSION:
+					session = i32(number);
+				case STAT_THREADS:
+					threads = number;
+				case STAT_STARTED:
+					if (threads == 0) {
+						// The system is just taking it off the list, and no longer says what group it was in.
+						return null;
+					}
+					// `Z` is the state of the first thread, which can end before the others.
+					return ProcessFacts(pid, parent, group, session, number, state == 'X' || (state == 'Z' && threads <= 1));
+				default:
+			}
+			place += 1;
+			number = 0;
+		}
+	}
+	return null;
+}
+
+/// The number of every process, the highest first. That's the newest one too, until the system starts again with the low numbers.
+Vector<i32> processNumbers() {
+	Vector<i32> found = [];
+	for item in posixListFolder("/proc") {
+		i64? pid = item.name.parseI64();
+		if (pid != null) {
+			found.push(i32(pid));
+		}
+	}
+	found.reverse();
+	return found;
+}
+
+/// Whether this program gets processes that have lost their parent, as process 1 does and one that has asked for it.
+bool adoptsProcesses() {
+	try {
+		var (_, asked) = prctl(i32(PR_GET_CHILD_SUBREAPER()));
+		return asked != 0 || processId() == 1;
+	} catch (PlatformError refused) {
+		// It may, so each process has to be asked.
+		return true;
+	}
+}
+
+/// Where `/proc` shows what `pid` runs and what it has open: in its own folder, and in one for each thread in case the first has
+/// ended, because then its own shows nothing.
+Vector<string> threadFolders(i32 pid) {
+	Vector<string> folders = [f"/proc/{pid}"];
+	try {
+		for item in posixListFolder(f"/proc/{pid}/task") {
+			folders.push(f"/proc/{pid}/task/{item.name}");
+		}
+	} catch (PlatformError gone) {}
+	return folders;
+}
+
+/// Whether the child `pid` of this program belongs to another run, or `null` if that can't be read. If not, it's a process that has
+/// lost its parent and that this program has adopted.
+///
+/// Such a child matters only while it holds the pipes of other runs, and that ends with the call that makes it its own program. Until
+/// then it's a copy of this one, with the same file and the same arguments.
+bool? belongsToAnotherRun(i32 pid) {
+	if (!adoptsProcesses()) {
+		return true;
+	}
+	for folder in threadFolders(pid) {
+		try {
+			return File.readLink(f"{folder}/exe") == File.readLink("/proc/self/exe") && File.readBytes(f"{folder}/cmdline") == File.readBytes("/proc/self/cmdline");
+		} catch (PlatformError hidden) {}
+	}
+	return null;
+}
+
+/// What a process that holds the pipe of `reader` shows for it.
+string pipeName(i32 reader) {
+	return File.readLink(f"/proc/self/fd/{reader}");
+}
+
+/// Whether `pid` holds one of the pipes `names`, or `null` if it doesn't say: it's ending or has ended, or belongs to another user.
+bool? holdsPipe(i32 pid, Vector<string> names) {
+	try {
+		for folder in threadFolders(pid) {
+			Vector<FolderItem> open = posixListFolder(f"{folder}/fd");
+			bool hasClosedOne = false;
+			for item in open {
+				try {
+					if (names.contains(File.readLink(f"{folder}/fd/{item.name}"))) {
+						return true;
+					}
+				} catch (PlatformError closed) {
+					hasClosedOne = true;
+				}
+			}
+			if (!open.isEmpty) {
+				// The threads share what is open. What it closed just now may have been the pipe, because a process that ends closes
+				// everything first.
+				return hasClosedOne ? null : false;
+			}
+		}
+	} catch (PlatformError hidden) {}
+	return null;
+}
+
+/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
+bool endProcess(ProcessFacts seen) {
+	FileDescriptor? process = openProcess(seen.pid);
+	try {
+		ProcessFacts? now = readProcessFacts(seen.pid);
+		if (now == null || !seen.isUnchanged(now)) {
+			return true;
+		}
+		if (process != null) {
+			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(SIGKILL()), 0, 0);
+		} else {
+			sendSignal(seen.pid, i32(SIGKILL()));
+		}
+		return true;
+	} catch (PlatformError e) {
+		return e.code != i32(EPERM());
+	} finally {
+		process?.close();
+	}
+}

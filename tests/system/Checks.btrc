@@ -1,0 +1,45 @@
+//! Counts what holds and what doesn't, and prints each check that fails.
+
+
+public class Checks {
+	i32 passed = 0;
+	i32 failed = 0;
+
+	public void that(bool ok, string what) {
+		if (ok) {
+			self.passed += 1;
+		} else {
+			self.failed += 1;
+			Console.print(f"FAILED {what}");
+		}
+	}
+
+	/// `work` throws a `PlatformError` of the kind `want`.
+	public void kind(ErrorKind want, string what, Function<void()> work) {
+		try {
+			work();
+			self.that(false, f"{what}: no error");
+		} catch (PlatformError e) {
+			self.that(e.kind == want, f"{what}: {e.message()}");
+		}
+	}
+
+	/// `work` refuses its arguments.
+	public void refuses(string what, Function<void()> work) {
+		try {
+			work();
+			self.that(false, f"{what}: no error");
+		} catch (InvalidArgumentError e) {
+			self.that(true, what);
+		}
+	}
+
+	public void works(string what, Function<void()> work) {
+		try {
+			work();
+			self.that(true, what);
+		} catch (IError e) {
+			self.that(false, f"{what}: {e.message()}");
+		}
+	}
+}

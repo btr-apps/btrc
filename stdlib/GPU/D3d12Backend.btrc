@@ -62,7 +62,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		table.features.sampledMultisampledArrays = false;
 		table.features.specializationConstants = false;
 		self.table = table;
-		D3d12Objects made = D3d12Objects(gpu);
+		D3d12Objects made = D3d12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
 		self.objects = made;
 	}

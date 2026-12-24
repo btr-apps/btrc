@@ -1,57 +1,88 @@
-//! Parallel: multi-threaded iteration over collections backing `parallel for`.
+//! Parallel: loops whose items run on all processors, which `parallel for` stands for.
 
-import Library.Core.IError;
 import Library.Core.IIterable;
-import Library.Core.Math;
-import Library.Core.Task;
-import Library.Core.Thread;
+import Library.Core.Pool;
 import Library.Core.Vector;
 
-/// Multi-threaded collection operations.
-public class Parallel {
-	/// Runs `body` on every element of `items` across worker threads, re-throwing the first error if any occurs.
-	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
-		i64 total = items.length;
-		if (total <= 0) {
-			return;
-		}
-		i64 workers = Math.min(total, Thread.cpuCount());
-		if (workers <= 1) {
+/// The items of a loop over a list, and what it does with each. The list can't grow or shrink meanwhile.
+class ParallelItems<T> implements ILoopItems {
+	private Vector<T> all;
+	private @send Function<void(T)> body;
+
+	/// A list is read where it is. Anything else can change when it's read, so its items are copied first.
+	ParallelItems(IIterable<T> items, @send Function<void(T)> body) {
+		Vector<T>? list = items as Vector<T>?;
+		if (list == null) {
+			Vector<T> copied = Vector<T>(items.length);
 			for item in items {
-				body(item);
+				copied.push(item);
 			}
-			return;
+			list = copied;
 		}
-		Vector<T> snap = Vector<T>(total);
-		for item in items {
-			snap.push(item);
+		self.all = list;
+		self.body = body;
+		list.storage.pin();
+	}
+
+	~ParallelItems() {
+		self.all.storage.unpin();
+	}
+
+	@send @range(min = 0) i64 count { get => self.all.length; }
+
+	@send public void run(i64 first, i64 end) {
+		for (i64 i = first; i < end; i += 1) {
+			self.body(self.all[i]);
 		}
-		i64 chunk = (total + workers - 1) / workers;
-		Vector<VoidTask> tasks = Vector<VoidTask>(workers);
-		for (i64 w = 0; w < workers; w += 1) {
-			i64 start = w * chunk;
-			i64 end = Math.min(total, start + chunk);
-			if (start >= end) {
-				break;
-			}
-			tasks.push(VoidTask.start(() => {
-				for (i64 i = start; i < end; i += 1) {
-					body(snap[i]);
-				}
-			}));
+	}
+}
+
+/// Loops on all processors.
+public class Parallel {
+	/// Runs `body` on every item of `items`, on the threads of the program's pool and on this one, and returns when all are
+	/// done. If items end with an error, the first of them ends the loop with it. The items before it are done then, and
+	/// some of those after it may be.
+	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
+		ParallelItems<T> all = ParallelItems<T>(items, body);
+		if (all.count > 0) {
+			LoopWork work = LoopWork();
+			work.items = all;
+			Pool.ofProgram().run(all.count, work);
 		}
-		IError? firstError = null;
-		for task in tasks {
-			try {
-				task.join();
-			} catch (IError err) {
-				if (firstError == null) {
-					firstError = err;
-				}
-			}
-		}
-		if (firstError != null) {
-			throw firstError;
+	}
+
+	/// Runs `body` for each number from `first` up to `end`, without `end` itself, as `forEach` does for items.
+	///
+	/// It allocates nothing after the first loop of the program. A lambda is an object, so code that draws frames keeps it:
+	///
+	/// ```btrc
+	/// class Squares {
+	/// 	MemoryRange<i64> all;
+	/// 	@send Function<void(i64)> fillOne;
+	///
+	/// 	public Squares() {
+	/// 		MemoryRange<i64> all = MemoryRange.allocate<i64>(100);
+	/// 		self.all = all;
+	/// 		self.fillOne = (i64 i) => { all[i] = i * i; };
+	/// 	}
+	///
+	/// 	public i64 sum() {
+	/// 		Parallel.forRange(0, self.all.length, self.fillOne);
+	/// 		i64 sum = 0;
+	/// 		for square in self.all { sum += square; }
+	/// 		return sum;
+	/// 	}
+	/// }
+	/// void main() {
+	/// 	Console.print(Squares().sum()); // => 328350
+	/// }
+	/// ```
+	@blocking(spawn, threadWait) public static void forRange(i64 first, i64 end, @send Function<void(i64)> body) {
+		if (end > first) {
+			LoopWork work = LoopWork();
+			work.body = body;
+			work.first = first;
+			Pool.ofProgram().run(end - first, work);
 		}
 	}
 }

@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import jobs, loader, reader  # noqa: E402
+from btrc import jobs, loader, manifest, reader  # noqa: E402
 from btrc.meta import META, Meta  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
@@ -73,12 +73,12 @@ def unused() -> list[str]:
 def supplied() -> tuple[list[str], list[str]]:
     """The functions that a package of stdlib/ or tests/corpus declares with @native, and each
     template of a target's file that is for a function none of them declares."""
-    language, meta, declared = loader.load(LANGUAGE), Meta(), []
+    language, stdlib, declared = loader.load(LANGUAGE), manifest.stdlib_packages(), []
     std_btrc = [p for p in STDLIB.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts] if STDLIB.exists() else []
     corp_btrc = [p for p in CORPUS.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts]
     for path in sorted([*std_btrc, *corp_btrc]):
-        root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
-        package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
+        root = next(folder for folder in path.parents if (folder / "btrc.toml").exists())
+        package = manifest.package((root / "btrc.toml").read_text(), "btrc.toml", stdlib)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
         parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
@@ -160,8 +160,7 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
     return checks
 
 
-def report(named: list[str]) -> str:
-    checks = measured()
+def report(checks: dict, named: list[str]) -> str:
     rows = [f"{'check':<44}{'limit':>7}{'today':>7}"]
     rows += [f"{name:<44}{limit:>7}{now:>7}{'   OVER' if now > limit else ''}"
              for name, (now, limit, _) in checks.items() if now > limit or not name.startswith("file ")]
@@ -178,4 +177,6 @@ class Limits(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    print(report(sys.argv[1:]))
+    today = measured()
+    print(report(today, sys.argv[1:]))
+    sys.exit(any(now > limit for now, limit, _ in today.values()))

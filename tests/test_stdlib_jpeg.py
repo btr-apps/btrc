@@ -1,5 +1,5 @@
-"""Comprehensive tests for `Library.Media.JpegCodec` (Baseline DCT SOF0 encoder & decoder)
-and `ImageBuffer.rgba8BytesOrConvert()`.
+"""Comprehensive tests for `Library.Image.JpegCodec` (Baseline DCT SOF0 encoder & decoder)
+and `Image.rgba8BytesOrConvert()`.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_jpeg.py
@@ -14,11 +14,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from random import Random
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from test_build import run_program  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class TestStdlibJpeg(unittest.TestCase):
@@ -40,44 +43,43 @@ class TestStdlibJpeg(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"JpegTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        deps = ("Library.Core", "Library.Media", *extra_deps)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        deps = ("Library.Core", "Library.Image", *extra_deps)
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], check=True, capture_output=True, text=True, timeout=60)
+        proc = run_program(res.executable, seconds=60, check=True)
         return proc.stdout.splitlines()
 
     def test_image_rgba8_bytes_or_convert(self):
         lines = self._run("""
-import Library.Media.{ColorTables, Image, PixelTables};
+import Library.Image.{ColorTables, Image, PixelTables};
 
 void main() {
 	// 1. Zero-copy when already RGBA8 (mutation through returned range reflects in img.bytes)
-	ImageBuffer rgba = ImageBuffer.allocateRGBA8(4, 2);
+	Image rgba = Image.allocateRGBA8(4, 2);
 	rgba.setPixelRGBA8(1, 0, 10, 20, 30, 40);
 	MemoryRange<u8> direct = rgba.rgba8BytesOrConvert();
 	direct[0] = 99;
 	Console.print(rgba.bytes[0] == 99 && direct[4] == 10 && direct[5] == 20 && direct[6] == 30 && direct[7] == 40);
 
 	// 2. Converts RGB8 -> RGBA8 with alpha = 255
-	ImageBuffer rgb = ImageBuffer.allocate(2, 1, PixelFormat.RGB8);
+	Image rgb = Image.allocate(2, 1, PixelFormat.RGB8);
 	rgb.setPixelRGBA8(0, 0, 120, 140, 160, 255);
 	rgb.setPixelRGBA8(1, 0, 10, 20, 30, 255);
 	MemoryRange<u8> fromRgb = rgb.rgba8BytesOrConvert();
 	Console.print(fromRgb.length == 8 && fromRgb[0] == 120 && fromRgb[1] == 140 && fromRgb[2] == 160 && fromRgb[3] == 255 && fromRgb[4] == 10);
 
 	// 3. Converts Gray8 -> RGBA8
-	ImageBuffer gray = ImageBuffer.allocate(2, 1, PixelFormat.Gray8);
+	Image gray = Image.allocate(2, 1, PixelFormat.Gray8);
 	gray.setPixelRGBA8(0, 0, 77, 77, 77, 255);
 	gray.setPixelRGBA8(1, 0, 211, 211, 211, 255);
 	MemoryRange<u8> fromGray = gray.rgba8BytesOrConvert();
 	Console.print(fromGray.length == 8 && fromGray[0] == 77 && fromGray[1] == 77 && fromGray[2] == 77 && fromGray[3] == 255 && fromGray[4] == 211);
 
 	// 4. Converts BGRA8 -> RGBA8
-	ImageBuffer bgra = ImageBuffer.allocate(1, 1, PixelFormat.BGRA8);
+	Image bgra = Image.allocate(1, 1, PixelFormat.BGRA8);
 	bgra.setPixelRGBA8(0, 0, 200, 100, 50, 220);
 	MemoryRange<u8> fromBgra = bgra.rgba8BytesOrConvert();
 	Console.print(fromBgra.length == 4 && fromBgra[0] == 200 && fromBgra[1] == 100 && fromBgra[2] == 50 && fromBgra[3] == 220);
@@ -87,9 +89,9 @@ void main() {
 
     def test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims(self):
         lines = self._run("""
-import Library.Media.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
+import Library.Image.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
 
-f64 computePsnr(ImageBuffer a, ImageBuffer b) {
+f64 computePsnr(Image a, Image b) {
 	i64 n = a.width * a.height;
 	f64 mse = 0.0;
 	for (i64 y = 0; y < a.height; y += 1) {
@@ -113,7 +115,7 @@ void main() {
 	// Smooth natural gradient image with non-multiple-of-8 odd dimensions (37x29)
 	i64 w = 37;
 	i64 h = 29;
-	ImageBuffer src = ImageBuffer.allocateRGBA8(w, h);
+	Image src = Image.allocateRGBA8(w, h);
 	for (i64 y = 0; y < h; y += 1) {
 		for (i64 x = 0; x < w; x += 1) {
 			u8 r = u8(20 + (x * 200) / w);
@@ -131,8 +133,8 @@ void main() {
 		&& jpgHi[0] == 0xFF && jpgHi[1] == 0xD8
 		&& app0.versionMajor == 1 && app0.versionMinor == 1 && app0.segmentLength == 16
 		&& jpgHi[jpgHi.length - 2] == 0xFF && jpgHi[jpgHi.length - 1] == 0xD9;
-	ImageBuffer decHi = JpegCodec.decode(jpgHi);
-	ImageBuffer decLo = JpegCodec.decode(jpgLo);
+	Image decHi = JpegCodec.decode(jpgHi);
+	Image decLo = JpegCodec.decode(jpgLo);
 	f64 psnrHi = computePsnr(src, decHi);
 	f64 psnrLo = computePsnr(src, decLo);
 	Console.print(markersOk && decHi.width == w && decHi.height == h && decHi.format == PixelFormat.RGBA8);
@@ -140,12 +142,12 @@ void main() {
 
 	// 2. 4:2:0 subsampling encode + decode round-trip on odd dimensions (37x29)
 	MemoryRange<u8> jpg420 = JpegCodec.encode(src, 90, true);
-	ImageBuffer dec420 = JpegCodec.decode(jpg420);
+	Image dec420 = JpegCodec.decode(jpg420);
 	f64 psnr420 = computePsnr(src, dec420);
 	Console.print(dec420.width == w && dec420.height == h && psnr420 >= 36.0 && jpg420.length < jpgHi.length);
 
 	// 3. 1-component grayscale (Gray8) encode + decode round-trip
-	ImageBuffer gray = ImageBuffer.allocate(33, 25, PixelFormat.Gray8);
+	Image gray = Image.allocate(33, 25, PixelFormat.Gray8);
 	for (i64 y = 0; y < 25; y += 1) {
 		for (i64 x = 0; x < 33; x += 1) {
 			u8 v = u8(16 + (x * 110) / 33 + (y * 110) / 25);
@@ -153,13 +155,13 @@ void main() {
 		}
 	}
 	MemoryRange<u8> grayJpg = JpegCodec.encode(gray, 92);
-	ImageBuffer grayDec = JpegCodec.decode(grayJpg);
+	Image grayDec = JpegCodec.decode(grayJpg);
 	var (gr, gg, gb, ga) = grayDec.getPixelRGBA8(16, 12);
 	f64 grayPsnr = computePsnr(gray.toRGBA8(), grayDec);
 	Console.print(grayDec.width == 33 && grayDec.height == 25 && gr == gg && gg == gb && ga == 255 && grayPsnr >= 38.0);
 
 	// 4. High-frequency checkerboard (triggers 0xFF byte stuffing and AC ZRL/nonzero runs)
-	ImageBuffer hiFreq = ImageBuffer.allocateRGBA8(32, 32);
+	Image hiFreq = Image.allocateRGBA8(32, 32);
 	for (i64 y = 0; y < 32; y += 1) {
 		for (i64 x = 0; x < 32; x += 1) {
 			bool hi = ((x / 2) + (y / 2)) % 2 == 0;
@@ -167,7 +169,7 @@ void main() {
 		}
 	}
 	MemoryRange<u8> hfJpg = JpegCodec.encode(hiFreq, 95);
-	ImageBuffer hfDec = JpegCodec.decode(hfJpg);
+	Image hfDec = JpegCodec.decode(hfJpg);
 	Console.print(hfDec.width == 32 && hfDec.height == 32 && computePsnr(hiFreq, hfDec) >= 34.0);
 }
 """)
@@ -199,7 +201,7 @@ void main() {
         with tempfile.TemporaryDirectory(prefix="btrc-jpeg-oracle-") as td:
             out_jpg = str((Path(td) / "btrc_out.jpg").resolve())
             lines = self._run(f"""
-import Library.Media.{{ColorTables, Image, JpegCodec, PixelTables}};
+import Library.Image.{{ColorTables, Image, JpegCodec, PixelTables}};
 import Library.System.File;
 
 void main() {{
@@ -208,12 +210,12 @@ void main() {{
 	for (i64 i = 0; i < rawVec.length; i += 1) {{
 		raw[i] = rawVec[i];
 	}}
-	ImageBuffer img = JpegCodec.decode(raw);
+	Image img = JpegCodec.decode(raw);
 	var (r, g, b, a) = img.getPixelRGBA8(15, 7);
 	Console.print(img.width == 16 && img.height == 8 && r == 128 && g == 128 && b == 128 && a == 255);
 
 	// Emit a 4:2:0 JPEG to disk for macOS sips oracle verification
-	ImageBuffer out = ImageBuffer.allocateRGBA8(24, 16);
+	Image out = Image.allocateRGBA8(24, 16);
 	for (i64 y = 0; y < 16; y += 1) {{
 		for (i64 x = 0; x < 24; x += 1) {{
 			out.setPixelRGBA8(x, y, u8(x * 10), u8(y * 15), 140, 255);
@@ -237,7 +239,7 @@ void main() {{
 
     def test_jpeg_malformed_truncated_and_oom_rejection(self):
         lines = self._run("""
-import Library.Media.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
+import Library.Image.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
 
 bool rejectsFormat(Vector<u8> v) {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(v.length);
@@ -276,7 +278,7 @@ void main() {
 	Vector<u8> badDht = [0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x16, 0x00, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2];
 	Console.print(rejectsFormat(badDht));
 	// 8. Truncated valid JPEG entropy stream rejected
-	ImageBuffer img = ImageBuffer.allocateRGBA8(16, 16);
+	Image img = Image.allocateRGBA8(16, 16);
 	img.setPixelRGBA8(3, 3, 200, 100, 50, 255);
 	MemoryRange<u8> valid = JpegCodec.encode(img, 85);
 	bool truncRejected = false;
@@ -355,7 +357,7 @@ void main() {
         """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JpegCodec and ExifReader.parseJpeg."""
         lines = self._run("""
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{Exif, ExifTables, Image, JpegCodec};
+import Library.Image.{Exif, ExifTables, Image, JpegCodec};
 
 MemoryRange<u8> buildCameraExif() {
 	// Little-endian TIFF with IFD0 (Make="Leica", Model="M11", Orientation=6, ExifIFDPointer)
@@ -422,7 +424,7 @@ MemoryRange<u8> buildCameraExif() {
 }
 
 void main() {
-	ImageBuffer src = ImageBuffer.allocateRGBA8(24, 16);
+	Image src = Image.allocateRGBA8(24, 16);
 	for (i64 y = 0; y < 16; y += 1) {
 		for (i64 x = 0; x < 24; x += 1) {
 			src.setPixelRGBA8(x, y, u8(40 + x * 8), u8(30 + y * 12), 180, 255);
@@ -831,12 +833,12 @@ void main() {
                 self.assertIn(f"pixelWidth: {W}", sp.stdout)
                 self.assertIn(f"pixelHeight: {H}", sp.stdout)
             lines = self._run(f"""
-import Library.Media.{{Image, JpegCodec, PixelTables}};
+import Library.Image.{{Image, JpegCodec, PixelTables}};
 import Library.System.File;
 
 void main() {{
 	MemoryRange<u8> progBytes = File.readBytes("{prog_path}");
-	ImageBuffer dec = JpegCodec.decode(progBytes);
+	Image dec = JpegCodec.decode(progBytes);
 	i64 w = {W};
 	i64 h = {H};
 	f64 mse = 0.0;
@@ -881,20 +883,20 @@ void main() {{
         sos_ac_eob = seg(0xDA, bytes([1, 1, 0x00, 1, 63, 0x00]))
         # 1. Repeated DC refine idempotency: DC=1<<1=2, refine |= 1 -> 3, duplicate refine |= 1 -> still 3 (pixel 134, not 136)
         dc_idem = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80" + sos_dc_ref + b"\x80" + sos_ac_eob + b"\x00\xFF\xD9"
-        # 2. Corrupt AC refinement ZRL (0xF0) overflowing band Ss=1..Se=5 -> must throw FormatError
+        # 2. Corrupt AC refinement ZRL (0xF0) overflowing band Ss=1..Se=5 -> the image must have a problem
         sos_dc0 = seg(0xDA, bytes([1, 1, 0x00, 0, 0, 0x00]))
         sos_ac_ref5 = seg(0xDA, bytes([1, 1, 0x00, 1, 5, 0x10]))
         bad_zrl = hdr + sos_dc0 + b"\x00" + sos_ac_ref5 + b"\x80\xFF\xD9"
         # 3. finishScan() skipping trailing stuffed 0xFF 0x00 after DC refine scan before next SOS -> pixel 134
         stuffed_ok = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
-        # 4. finishScan() rejecting invalid 0xFF 0xFF 0x00 after DC refine scan -> FormatError
+        # 4. finishScan() rejecting invalid 0xFF 0xFF 0x00 after DC refine scan -> the image has a problem
         stuffed_bad = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
 
         def lit(b: bytes) -> str:
             return ", ".join(str(x) for x in b)
 
         lines = self._run(f"""
-import Library.Media.{{Image, JpegCodec}};
+import Library.Image.{{Image, JpegCodec}};
 
 MemoryRange<u8> toRange(Vector<u8> v) {{
 	MemoryRange<u8> r = MemoryRange.allocate<u8>(v.length);
@@ -905,32 +907,72 @@ MemoryRange<u8> toRange(Vector<u8> v) {{
 }}
 
 void main() {{
-	ImageBuffer imgIdem = JpegCodec.decode(toRange([{lit(dc_idem)}]));
+	Image imgIdem = JpegCodec.decode(toRange([{lit(dc_idem)}]));
 	var (r1, g1, b1, a1) = imgIdem.getPixelRGBA8(0, 0);
 	Console.print(r1 == 134 && g1 == 134 && b1 == 134 && a1 == 255);
 
-	bool zrlRejected = false;
-	try {{
-		JpegCodec.decode(toRange([{lit(bad_zrl)}]));
-	}} catch (FormatError e) {{
-		zrlRejected = true;
-	}}
-	Console.print(zrlRejected);
+	Image zrl = JpegCodec.decode(toRange([{lit(bad_zrl)}]));
+	Console.print(zrl.problem != null && zrl.completeRows == 0);
 
-	ImageBuffer imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
+	Image imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
 	var (r2, g2, b2, a2) = imgStuff.getPixelRGBA8(0, 0);
 	Console.print(r2 == 134 && g2 == 134 && b2 == 134 && a2 == 255);
 
-	bool badStuffRejected = false;
-	try {{
-		JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
-	}} catch (FormatError e) {{
-		badStuffRejected = true;
-	}}
-	Console.print(badStuffRejected);
+	Image badStuff = JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
+	Console.print(badStuff.problem != null && badStuff.completeRows == 0);
 }}
 """)
         self.assertEqual(lines, ["true", "true", "true", "true"])
+
+    def test_lossless_samples_with_every_predictor(self):
+        """Encoded here from the rules of ISO/IEC 10918-1 annex H: 2 to 16 bits, 1 to 4 components, restarts, two scans."""
+        def seg(marker: int, body: bytes) -> bytes:
+            return struct.pack(">BBH", 0xFF, marker, len(body) + 2) + body
+
+        def lossless(samples, w, h, comps, bits, predictor, shift=0, restart=0, scans=None):
+            out = b"\xFF\xD8" + seg(0xC3, struct.pack(">BHHB", bits, h, w, comps) + b"".join(bytes([c, 0x11, 0]) for c in range(comps)))
+            # 17 codes of 5 bits, one for each size of a difference.
+            out += seg(0xC4, bytes([0, 0, 0, 0, 0, 17] + [0] * 11) + bytes(range(17))) + (seg(0xDD, struct.pack(">H", restart * w)) if restart else b"")
+            at = [v >> shift for v in samples]
+            for scan in scans or [list(range(comps))]:
+                out += seg(0xDA, bytes([len(scan)]) + b"".join(bytes([c, 0]) for c in scan) + bytes([predictor, 0, shift]))
+                step = restart or h
+                for first in range(0, h, step):
+                    text = ""
+                    for y in range(first, min(first + step, h)):
+                        for i in ((y * w + x) * comps + c for x in range(w) for c in scan):
+                            left, up = i % (w * comps) >= comps, y > first
+                            a, b, d = at[i - comps] if left else 0, at[i - w * comps] if up else 0, at[i - (w + 1) * comps] if left and up else 0
+                            guess = [a, b, d, a + b - d, a + ((b - d) >> 1), b + ((a - d) >> 1), (a + b) >> 1][predictor - 1]
+                            guess = guess if left and up else a if left else b if up else 1 << (bits - shift - 1)
+                            diff = (at[i] - guess + 32767) % 65536 - 32767
+                            size = abs(diff).bit_length()
+                            text += format(size, "05b") + (format(diff if diff > 0 else diff + (1 << size) - 1, f"0{size}b") if 0 < size < 16 else "")
+                    data = int(text + "1" * (-len(text) % 8), 2).to_bytes(-(-len(text) // 8), "big").replace(b"\xFF", b"\xFF\0")
+                    out += (bytes([0xFF, 0xD0 + (first // step - 1) % 8]) if first else b"") + data
+            return out + b"\xFF\xD9"
+
+        random = Random(5)
+        cases = [(19, 23, 1, 16, p, 0, 0, None) for p in range(1, 8)] + [(8, 9, 2, 14, 1, 0, 1, None), (7, 5, 4, 12, 6, 2, 0, None),
+                 (5, 6, 3, 2, 4, 0, 2, [[0, 2], [1]]), (3, 40, 1, 16, 7, 0, 3, None)]
+        for n, (w, h, comps, bits, predictor, shift, restart, scans) in enumerate(cases):
+            samples = [random.choice([0, (1 << bits) - 1, random.randrange(1 << bits)]) >> shift << shift for _ in range(w * h * comps)]
+            Path(self._tmp.name, f"{n}.jpg").write_bytes(lossless(samples, w, h, comps, bits, predictor, shift, restart, scans))
+            Path(self._tmp.name, f"{n}.raw").write_bytes(struct.pack(f"<{len(samples)}H", *samples))
+        lines = self._run("""
+import Library.Image.JpegCodec;
+import Library.System.File;
+
+void main() {
+	for (i64 n = 0; n < COUNT; n += 1) {
+		var plane = JpegCodec.decodeLossless(File.readBytes(f"DIR/{n}.jpg"));
+		Console.print(f"{plane.width} {plane.height} {plane.components} {plane.precision} {plane.samples.asBytes() == File.readBytes(f"DIR/{n}.raw")}");
+	}
+	try { JpegCodec.decode(File.readBytes("DIR/0.jpg")); } catch (FormatError e) { Console.print(e.message()); }
+}
+""".replace("COUNT", str(len(cases))).replace("DIR", self._tmp.name), ("Library.System",))
+        self.assertEqual(lines, [f"{w} {h} {comps} {bits} true" for w, h, comps, bits, *_ in cases] + [
+            "JPEG: this is a lossless JPEG: read its samples with JpegCodec.decodeLossless"])
 
 
 if __name__ == "__main__":

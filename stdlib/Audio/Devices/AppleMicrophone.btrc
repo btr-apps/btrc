@@ -1,0 +1,29 @@
+//! AppleMicrophone: whether the user lets this program record, on macOS, iOS and iPadOS.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.Apple.RawAppleMicrophone;
+
+/// The user's decision. Asking for it here shows nothing: the system asks the user when a stream records for the first time.
+class AppleMicrophone {
+	private static i64 permission() {
+		AppleRef? application = AVAudioApplication_sharedInstance();
+		return application == null ? i64(AVAudioApplicationRecordPermissionUndetermined()) : i64(AVAudioApplication_recordPermission(application));
+	}
+
+	/// Whether the user hasn't decided yet.
+	static bool isUndecided() {
+		return AppleMicrophone.permission() == i64(AVAudioApplicationRecordPermissionUndetermined());
+	}
+
+	/// Whether the user or a restriction of the system said no. An input then has only silence.
+	static bool isRefused() {
+		return AppleMicrophone.permission() == i64(AVAudioApplicationRecordPermissionDenied());
+	}
+
+	/// Throws `AudioPermissionError` when the user said no.
+	static void require() {
+		if (AppleMicrophone.isRefused()) {
+			throw AudioPermissionError("this program may not record: the user can allow it in the system's settings, under Privacy & Security, Microphone");
+		}
+	}
+}

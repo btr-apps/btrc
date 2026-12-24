@@ -1,0 +1,329 @@
+//! TrustStore: pinned root CA verification, custom `ICertificateVerifier`, fail-closed env overrides, and POSIX/Android PEM & `SSL_CERT_DIR` loader.
+
+import Library.Crypto.Asn1;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.X509;
+import Library.Crypto.X509Chain;
+import Library.Crypto.X509Key;
+import Library.Net.SystemTrust;
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireTable;
+import Library.Net.TrustFiles;
+import Library.System.Clock;
+
+/// The largest file of certificates that is read.
+const i64 TRUST_MAX_FILE_BYTES = 33554432;
+/// How many of the certificates left out an error names.
+const i64 TRUST_MAX_REASONS = 4;
+
+/// Collection of trusted X.509 root CA certificates used to verify TLS peer certificate chains.
+public class TrustStore implements ICertificateVerifier {
+	private Vector<X509Certificate> roots;
+	/// Which certificates were found but not loaded: where each was, and why.
+	public Vector<string> skipped = Vector<string>();
+
+	/// Creates an empty `TrustStore` with no trusted root CAs.
+	public TrustStore() {
+		self.roots = Vector<X509Certificate>();
+	}
+
+	/// Creates an empty `TrustStore`.
+	public static TrustStore empty() {
+		return TrustStore();
+	}
+
+	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPem` adds them.
+	public static TrustStore fromPem(string pemText) {
+		TrustStore store = TrustStore();
+		store.addPem(pemText);
+		return store;
+	}
+
+	/// Creates a store of the certificates in the file `path`, either PEM or one in DER. Throws a `PlatformError` if the file can't be read and
+	/// a `FormatError` if no certificate in it can.
+	public static TrustStore fromPemFile(string path) {
+		TrustStore store = TrustStore();
+		store.load(osReadFile(path, TRUST_MAX_FILE_BYTES), path);
+		return store;
+	}
+
+	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
+	public static TrustStore fromDerCertificates(Vector<MemoryRange<u8>> ders) {
+		TrustStore store = TrustStore();
+		for der in ders {
+			store.addRootDer(der);
+		}
+		return store;
+	}
+
+	/// Adds the certificates in `raw`, which came from `source`. Those that can't be read go to `skipped`, and if none can, it throws.
+	private void load(MemoryRange<u8> raw, string source) {
+		Vector<PemBlock> blocks = Vector<PemBlock>();
+		try {
+			blocks = Asn1.decodePem(raw);
+		} catch (FormatError e) {
+			throw FormatError(f"no certificate in {source} can be used: {e.message()}");
+		}
+		if (blocks.isEmpty && raw.length > 0 && raw[0] == ASN1_TAG_SEQUENCE) {
+			blocks.push(PemBlock("CERTIFICATE", raw));
+		}
+		Vector<string> problems = Vector<string>();
+		Vector<X509Certificate> found = X509Certificate.parsePemBlocks(blocks, true, problems);
+		if (found.isEmpty) {
+			throw FormatError(f"no certificate in {source} can be used{TrustStore.reasons(problems)}");
+		}
+		for certificate in found {
+			self.addRoot(certificate);
+		}
+		for problem in problems {
+			self.skipped.push(f"{source}: {problem}");
+		}
+	}
+
+	/// The first of `problems` as the end of a sentence.
+	private static string reasons(Vector<string> problems) {
+		if (problems.isEmpty) {
+			return "";
+		}
+		string more = problems.length > TRUST_MAX_REASONS ? f" and {problems.length - TRUST_MAX_REASONS} more" : "";
+		return f": {string.join(problems.slice(0, Math.min(problems.length, TRUST_MAX_REASONS)), "; ")}{more}";
+	}
+
+	/// Adds what the file `path` holds, or notes in `skipped` why nothing.
+	private void loadIfReadable(string path) {
+		try {
+			self.load(osReadFile(path, TRUST_MAX_FILE_BYTES), path);
+		} catch (IError e) {
+			self.skipped.push(e.message());
+		}
+	}
+
+	private void loadFolder(string path) {
+		for file in osFilesIn(path) {
+			self.loadIfReadable(file);
+		}
+	}
+
+	/// Returns `true` when any explicit trust-store environment override (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or `SSL_CERT_DIR`) is active.
+	public static bool hasEnvOverride() {
+		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
+		if (curlBundle != null && !curlBundle.isEmpty) {
+			return true;
+		}
+		string? sslFile = osEnvGet("SSL_CERT_FILE");
+		if (sslFile != null && !sslFile.isEmpty) {
+			return true;
+		}
+		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
+		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
+			return true;
+		}
+		string? sslDir = osEnvGet("SSL_CERT_DIR");
+		return sslDir != null && !sslDir.isEmpty;
+	}
+
+	/// Returns the native OS certificate verifier when available (`AppleSecTrustVerifier` on macOS/iOS/iPadOS), or `null`.
+	public static ICertificateVerifier? platformVerifier() {
+		return osDefaultCertVerifier();
+	}
+
+	private static TrustStore loadStrictEnvFile(string envName, string path) {
+		if (!osFileExists(path)) {
+			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.NotFound, detail = f"explicit {envName} path does not exist");
+		}
+		try {
+			return TrustStore.fromPemFile(path);
+		} catch (FormatError e) {
+			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.Other, detail = f"explicit {envName}: {e.message()}");
+		}
+	}
+
+	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
+		TrustStore store = TrustStore();
+		for rawDir in dirList.split(osPathListSep()) {
+			string folder = rawDir.trim();
+			if (folder.isEmpty) {
+				continue;
+			}
+			if (!osFileExists(folder)) {
+				throw PlatformError("TrustStore.system", path = folder, kind = ErrorKind.NotFound, detail = f"explicit {envName} directory does not exist");
+			}
+			store.loadFolder(folder);
+		}
+		if (store.isEmpty) {
+			throw PlatformError("TrustStore.system", path = dirList, kind = ErrorKind.Other, detail = f"explicit {envName} holds no certificate that can be used{TrustStore.reasons(store.skipped)}");
+		}
+		return store;
+	}
+
+	/// The certificates that the system trusts, or those that `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE` or `SSL_CERT_DIR` name
+	/// in their place. Throws a `PlatformError` that says why if none can be loaded. `platformVerifier` is better where there is one: only
+	/// the system knows every root, and all the reasons not to trust one.
+	///
+	/// On macOS a certificate that the user or an administrator set to "Never Trust" for TLS is refused here for every host, even if the
+	/// setting is only for one, because a store doesn't know the host it is asked for.
+	///
+	/// A server has to send its intermediate certificates, as RFC 8446, 4.4.2 says: neither this store nor a system's verifier fetches a missing
+	/// one from the network.
+	public static TrustStore system() {
+		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
+		if (curlBundle != null && !curlBundle.isEmpty) {
+			return TrustStore.loadStrictEnvFile("CURL_CA_BUNDLE", curlBundle);
+		}
+		string? sslFile = osEnvGet("SSL_CERT_FILE");
+		if (sslFile != null && !sslFile.isEmpty) {
+			return TrustStore.loadStrictEnvFile("SSL_CERT_FILE", sslFile);
+		}
+		string? nixFile = osEnvGet("NIX_SSL_CERT_FILE");
+		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
+			return TrustStore.loadStrictEnvFile("NIX_SSL_CERT_FILE", nixFile);
+		}
+		string? sslDir = osEnvGet("SSL_CERT_DIR");
+		if (sslDir != null && !sslDir.isEmpty) {
+			return TrustStore.loadStrictEnvDir("SSL_CERT_DIR", sslDir);
+		}
+
+		return TrustStore.loadOsStore();
+	}
+
+	private static TrustStore loadOsStore() {
+		TrustStore store = TrustStore();
+		for path in osCertBundlePaths() {
+			if (store.isEmpty && osFileExists(path)) {
+				store.loadIfReadable(path);
+			}
+		}
+		// The system's own (macOS `SecTrustCopyAnchorCertificates`, Windows `ROOT`), in part the same as those of the file.
+		for der in osSystemAnchorDers() {
+			try {
+				store.addRootDer(der);
+			} catch (IError e) {
+				store.skipped.push(f"a root of the system: {e.message()}");
+			}
+		}
+		for path in osCertDirPaths() {
+			if (store.isEmpty && osFileExists(path)) {
+				store.loadFolder(path);
+			}
+		}
+		if (store.isEmpty) {
+			Vector<string> places = osCertBundlePaths();
+			places.extend(osCertDirPaths());
+			string looked = places.isEmpty ? "" : f"; looked in {string.join(places, ", ")}";
+			throw PlatformError("TrustStore.system", kind = ErrorKind.NotFound, detail = f"the system has no certificates that can be used{looked}{TrustStore.reasons(store.skipped)}");
+		}
+		for der in osDistrustedDers() {
+			store.addDistrustedDer(der);
+		}
+		return store;
+	}
+
+	/// Number of certificates loaded in this store, counting those added by `addDistrustedDer`.
+	@inline @realtime @range(min = 0) public i64 length { get => self.roots.length; }
+
+	/// Whether no certificates are loaded.
+	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
+
+	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDer` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
+	public void addRoot(X509Certificate cert) {
+		for existing in self.roots {
+			if (ConstantTime.equals(existing.rawDer, cert.rawDer)) {
+				for rej in cert.auxRejectOids {
+					if (!existing.auxRejectOids.contains(rej)) {
+						existing.auxRejectOids.push(rej);
+					}
+				}
+				return;
+			}
+		}
+		self.roots.push(cert);
+	}
+
+	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
+	public void addRootDer(MemoryRange<u8> der) {
+		self.addRoot(X509Certificate.parseDer(der, true));
+	}
+
+	/// Rejects every chain that uses the certificate `der`, whether as leaf, intermediate or root. One that can't be read goes to `skipped`:
+	/// it can't be read in a peer's chain either, and that rejects the chain.
+	public void addDistrustedDer(MemoryRange<u8> der) {
+		try {
+			X509Certificate cert = X509Certificate.parseDer(der, true);
+			cert.distrust();
+			self.addRoot(cert);
+		} catch (IError e) {
+			self.skipped.push(f"a distrusted certificate: {e.message()}");
+		}
+	}
+
+	/// Adds the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText` as trust anchors. One that can't be read is left out and goes to
+	/// `skipped`. Throws a `FormatError` that says why if none can be.
+	public void addPem(string pemText) {
+		self.load(pemText.toBytes(), "the PEM text");
+	}
+
+	/// Maps an `X509VerifyStatus` to the RFC 8446 TLS alert description to transmit on verification failure.
+	@inline @realtime public static TlsAlertDescription alertForVerifyStatus(X509VerifyStatus status) {
+		return tlsAlertForVerifyStatus(status);
+	}
+
+	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
+	/// a chain it proves nothing, so it is passed over.
+	private static bool isLegacyRoot(MemoryRange<u8> der) {
+		try {
+			X509Certificate cert = X509Certificate.parseDer(der, true);
+			return cert.isSelfIssued && cert.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy;
+		} catch (IError malformed) {
+			return false;
+		}
+	}
+
+	/// Parses `certChainDer` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (certChainDer.isEmpty) {
+			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
+		}
+		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDer.length);
+		for (i64 i = 0; i < certChainDer.length; i += 1) {
+			MemoryRange<u8> der = certChainDer[i];
+			try {
+				chain.push(parsePeerCertificate(der));
+			} catch (TlsCertificateError e) {
+				if (i == 0 || !TrustStore.isLegacyRoot(der)) {
+					throw e;
+				}
+			}
+		}
+		i64 nowSec = nowUnixSeconds || Clock.unixSeconds();
+		X509VerifyResult res = X509Chain.verify(chain, self.roots, certificateHost(serverName), nowSec, requireServerAuth, requireClientAuth);
+		if (!res.isValid) {
+			string left = res.status == X509VerifyStatus.UntrustedRoot && !self.skipped.isEmpty ? f" ({self.skipped.length} certificates of the trust store couldn't be loaded)" : "";
+			throw TlsCertificateError(f"{res.detail}{left}", res.status);
+		}
+		return chain[0];
+	}
+}
+
+/// The OS's own trust for connections whose config names no verifier, parsed once and shared by the connections of one client.
+class SystemTrustCache {
+	private TrustStore? store = null;
+
+	/// The OS verifier where there is one, else the parsed OS store. An active environment override replaces both and is never cached.
+	ICertificateVerifier verifier() {
+		if (TrustStore.hasEnvOverride()) {
+			return TrustStore.system();
+		}
+		ICertificateVerifier? platform = TrustStore.platformVerifier();
+		if (platform != null) {
+			return platform;
+		}
+		TrustStore? known = self.store;
+		if (known != null) {
+			return known;
+		}
+		TrustStore loaded = TrustStore.system();
+		self.store = loaded;
+		return loaded;
+	}
+}

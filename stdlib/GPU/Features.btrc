@@ -23,6 +23,9 @@ public struct GpuFeatures {
 	public bool vertexStorageWrites = true;
 	/// A pixel shader that writes to a storage buffer or a storage texture.
 	public bool pixelStorageWrites = true;
+	/// `f32` in a shader that keeps NaN, infinities and the sign of 0. A device without it refuses the shaders that btrc
+	/// compiles, because it would compute other numbers than the program does.
+	public bool preservesNaN = true;
 	/// How many instances can share one element of a vertex buffer: the largest `stepRate`.
 	public i32 maxStepRate = 0x7FFFFFFF;
 

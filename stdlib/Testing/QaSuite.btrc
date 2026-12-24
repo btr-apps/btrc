@@ -284,8 +284,8 @@ public class QaCoverageReport {
 	/// Percentage of registered states covered (`0.0..100.0`).
 	@inline @realtime public f64 stateCoveragePct { get => self.totalStatesVal > 0 ? (f64(self.visitedStatesVal) * 100.0) / f64(self.totalStatesVal) : 100.0; }
 
-	/// Percentage of registered edges covered (`0.0..100.0`).
-	@inline @realtime public f64 edgeCoveragePct { get => self.totalEdgesVal > 0 ? (f64(self.visitedEdgesVal) * 100.0) / f64(self.totalEdgesVal) : 100.0; }
+	/// Percentage of registered edges covered (`0.0..100.0`), or `null` when the suite has none.
+	@inline @realtime public f64? edgeCoveragePct { get => self.totalEdgesVal > 0 ? (f64(self.visitedEdgesVal) * 100.0) / f64(self.totalEdgesVal) : null; }
 
 	/// States unreachable from the suite's initial state (defensive copy).
 	public Vector<string> unreachableStates { get => self.unreachableStatesVal.clone(); }
@@ -302,7 +302,8 @@ public class QaCoverageReport {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Executed action sequence (populated by `runMonkey` and coverage replay, defensive copy).
+	/// Every action in the order it ran, with `<reset>` where the app was put back in its initial state, so that doing the
+	/// same again leads to the same place (defensive copy).
 	public Vector<string> trace { get => self.traceVal.clone(); }
 
 	/// Serializes this report into a `JSONValue.Object`.
@@ -327,7 +328,8 @@ public class QaCoverageReport {
 		obj["total_edges"] = JSONValue.Int(self.totalEdgesVal);
 		obj["visited_edges"] = JSONValue.Int(self.visitedEdgesVal);
 		obj["state_coverage_pct"] = JSONValue.Number(self.stateCoveragePct);
-		obj["edge_coverage_pct"] = JSONValue.Number(self.edgeCoveragePct);
+		f64? covered = self.edgeCoveragePct;
+		obj["edge_coverage_pct"] = covered != null ? JSONValue.Number(covered) : Measure.json(null);
 		obj["executed_steps"] = JSONValue.Int(self.executedStepsVal);
 		obj["unreachable_states"] = JSONValue.Array(unStates);
 		obj["unreachable_edges"] = JSONValue.Array(unEdges);
@@ -379,6 +381,7 @@ class QaRun {
 	public Set<i64> visitedEdges = Set<i64>();
 	public Vector<QaViolation> violations = Vector<QaViolation>();
 	public Vector<string> trace = Vector<string>();
+	public i64 executed = 0;
 	public FrameTally steps = FrameTally();
 	private Set<string> misplaced = Set<string>();
 
@@ -454,9 +457,11 @@ public class QaSuite {
 		if (stateName.isEmpty) {
 			throw InvalidArgumentError("stateName must not be empty");
 		}
-		if (self.stateSet.add(stateName)) {
+		if (!self.stateSet.has(stateName)) {
+			Vector<QaEdge> edges = Vector<QaEdge>();
+			self.stateSet.add(stateName);
 			self.stateList.push(stateName);
-			self.outgoing[stateName] = Vector<QaEdge>();
+			self.outgoing[stateName] = edges;
 		}
 		return self;
 	}
@@ -581,6 +586,7 @@ public class QaSuite {
 
 	/// Puts the app in the initial state, and returns whether the app says that it is there.
 	private bool reset(QaRun run) {
+		run.trace.push("<reset>");
 		self.resetFn();
 		return self.arrive(run, self.initialStateVal, "<reset>", "reset");
 	}
@@ -619,6 +625,7 @@ public class QaSuite {
 			run.steps.record(taken, made, null, self.activeBudget);
 		}
 		run.trace.push(edge.actionName);
+		run.executed += 1;
 		if (!self.arrive(run, edge.toState, edge.actionName, f"edge \"{edge.key}\"")) {
 			return false;
 		}
@@ -654,11 +661,12 @@ public class QaSuite {
 	}
 
 	private QaCoverageReport report(QaRun run, bool passed, Vector<string> unreachableStates, Vector<string> unreachableEdges) {
-		return QaCoverageReport(self.suiteNameVal, passed, self.stateList.length, run.visitedStates.length, self.edgeList.length, run.visitedEdges.length, unreachableStates, unreachableEdges, run.violations, run.trace.length, run.trace);
+		return QaCoverageReport(self.suiteNameVal, passed, self.stateList.length, run.visitedStates.length, self.edgeList.length, run.visitedEdges.length, unreachableStates, unreachableEdges, run.violations, run.executed, run.trace);
 	}
 
 	/// Computes BFS shortest paths to cover 100% of reachable states and edges, replays all journeys, and checks
-	/// that the app got to every state, the invariants, and the `QaBudget`.
+	/// that the app got to every state, the invariants, and the `QaBudget`. A suite without edges has nothing to cover,
+	/// and fails.
 	public QaCoverageReport verifyFullCoverage() {
 		var (reachableStates, prevEdge) = self.bfsFrom(self.initialStateVal);
 		Vector<string> unStates = Vector<string>();
@@ -712,13 +720,16 @@ public class QaSuite {
 			}
 		}
 
+		if (self.edgeList.isEmpty) {
+			run.violations.push(QaViolation(QaSeverity.Error, "nothing_to_cover", "the suite has no edges, so it did nothing with the app"));
+		}
 		self.checkBudget(run);
 		bool covered = unStates.isEmpty && unEdges.isEmpty && run.visitedStates.length == self.stateList.length && run.visitedEdges.length == self.edgeList.length;
 		return self.report(run, covered && run.passed, unStates, unEdges);
 	}
 
 	/// Runs a deterministic seeded `PCG32` monkey walk for `steps` transitions, checking the app's state and the
-	/// invariants at every step.
+	/// invariants at every step. A walk that takes no step fails.
 	public QaCoverageReport runMonkey(u64 seed, i64 steps) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runMonkey steps must be non-negative");
@@ -745,6 +756,9 @@ public class QaSuite {
 			if (there) {
 				cur = chosen.toState;
 			}
+		}
+		if (run.executed == 0) {
+			run.violations.push(QaViolation(QaSeverity.Error, "walk_did_nothing", f"the walk took 0 of {steps} steps"));
 		}
 		self.checkBudget(run);
 		return self.report(run, run.passed, Vector<string>(), Vector<string>());

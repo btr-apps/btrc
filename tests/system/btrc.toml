@@ -1,0 +1,23 @@
+[package]
+name = "SystemChecks"
+stdlib = ["Library.Core", "Library.System"]
+
+[[platform.modules]]
+module = "SystemChecks.ConsoleWindow"
+os = ["windows"]
+file = "ConsoleWindow.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.ConsoleWindow"
+os = ["macos", "linux", "android"]
+file = "NoConsoleWindow.btrc"
+
+[[native.bindings]]
+module = "SystemChecks.RawConsole"
+os = ["windows"]
+conventions = "windows"
+sdk-header = ["windows.h"]
+symbols = ["GetConsoleWindow", "FreeConsole"]
+
+[native.bindings.overrides.GetConsoleWindow]
+status = "none"

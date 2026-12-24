@@ -1,0 +1,7 @@
+//! A web page has no files to map.
+
+import Library.System.MappedFile;
+
+MappedFile platformMapFile(string path) {
+	throw PlatformError("MappedFile.openReadOnly", path = path, kind = ErrorKind.Unsupported, detail = "a web page has no files to map");
+}

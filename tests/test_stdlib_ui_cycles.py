@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
-UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class TestStdlibUiCycles(unittest.TestCase):
@@ -33,8 +34,7 @@ class TestStdlibUiCycles(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-ui-cycles-") as raw:
             pkg = Path(raw) / "UiCycleApp"
             pkg.mkdir()
-            deps = "\n".join(f"dependency {d};" for d in UI_DEPS)
-            (pkg / "package.btrd").write_text(f"package UiCycleApp;\n{deps}\n")
+            (pkg / "btrc.toml").write_text(manifest("UiCycleApp", *UI_DEPS))
             (pkg / "Main.btrc").write_text(code)
             res = build(pkg, self._store, jobs=4)
             if res.diagnostics:
@@ -50,9 +50,10 @@ class TestStdlibUiCycles(unittest.TestCase):
         lines = self._run_prog("""import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Reactive;
+import Library.Core.WeakRef;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.Rect;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.ThemeCatalog;
@@ -69,10 +70,10 @@ class BoxI64 {
 	public i64 count = 0;
 }
 
-WeakControlHostRef mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
+WeakRef<ControlHost> mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
-	WeakControlHostRef weakHost = WeakControlHostRef(host);
+	WeakRef<ControlHost> weakHost = WeakRef<ControlHost>(host);
 	u64 root = host.createNode(ControlKind.Window, "root");
 
 	CommandPalette pal = CommandPalette(host, root, "pal", cmds);
@@ -124,7 +125,7 @@ void main() {
 	// (a) All 6 widgets + ControlHost collect immediately on scope exit without unmount() or collectCycles().
 	CommandDispatcher cmds = CommandDispatcher();
 	cmds.register(CommandSpec("app.ping", "Ping"), (JSONValue _a) => CommandOutcome(JSONValue.Bool(true)));
-	WeakControlHostRef weakHost = mountAllSixWidgetsAndDrop(cmds);
+	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);
 	bool arcFreedImmediately = weakHost.value == null;
 
 	// (b) Dropping a ViewTree with an attached Subscription immediately closes it and stops reactive callbacks.
@@ -205,7 +206,7 @@ void main() {
     def test_rect_helpers_sparse_images_and_ui_value_equality(self):
         """Verifies Rect helpers, sparse NodeStorage.images lifecycle, and UI value-struct equality."""
         lines = self._run_prog("""import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
+import Library.Geometry.{Point, Rect};
 import Library.UI.PixelSurface;
 import Library.UI.Tree.ViewTree;
 import Library.UI.Virtual.LodRefinery;

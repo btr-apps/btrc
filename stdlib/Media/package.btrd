@@ -1,5 +1,0 @@
-//! Library.Media: declarative image buffers, color science, EXIF/ICC/PNG/QOI codecs, CFA RAW demosaic, and GPU image kernels.
-
-package Library.Media;
-
-dependency Library.Core;

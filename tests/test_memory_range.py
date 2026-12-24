@@ -1,0 +1,338 @@
+"""`MemoryRange`, which is a value: how long the memory that it looks at lives, when a list can't change its length,
+what making one allocates, which index needs no check, and what a task may do with one.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_memory_range
+"""
+
+import unittest
+
+import test_interop_safety
+import test_storage
+from test_language import Case
+
+STATE = """
+string state(Vector<i64> list) {
+    try { list.push(0); list.pop(); return "free"; } catch (RangeOpenError error) { return "open"; }
+}
+MemoryRange<i64> one() { return MemoryRange.allocate<i64>(1); }
+"""
+
+
+SHOW = """
+void show(Function<void()> call) {
+    try {
+        call();
+        Console.print("fine");
+    } catch (RangeError error) {
+        Console.print(error.message());
+    }
+}
+"""
+
+
+class Ranges(Case):
+    def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
+        return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
+
+    def test_a_range_has_no_values_that_a_destructor_freed_while_the_range_was_made(self):
+        workspace = test_storage.Containers.eager(self)
+        workspace.main('look("cleared", three(), (list) => { list.clear(); });',
+                       'look("grown", three(), (list) => { list.reserve(100); });',
+                       'look("popped", three(), (list) => { list.pop(); });', before="""
+        class Named { public string name; public Named(string name) { self.name = name; } }
+        class Lost {
+            Lost? me = null;
+            Function<void()> act;
+            public Lost(Function<void()> act) { self.act = act; }
+            public void lose() { self.me = self; }
+            ~Lost() {
+                Function<void()> act = self.act;
+                try { act(); } catch (IError error) { Console.print("refused"); }
+            }
+        }
+        Vector<Named> three() { return [Named("a"), Named("b"), Named("c")]; }
+        void look(string what, Vector<Named> list, Function<void(Vector<Named>)> change) {
+            Lost(() => { change(list); }).lose();
+            MemoryRange<Named> range = list.memoryRange();
+            string text = what;
+            for each in range { text = f"{text} {each.name}"; }
+            bool open = false;
+            try { list.push(Named("d")); } catch (RangeOpenError error) { open = true; }
+            Console.print(f"{text} {open} {list.length}");
+        }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["cleared true 0", "grown a b c true 3", "popped a b true 2"])
+
+    def test_a_list_gives_a_range_of_values_whose_destructor_writes_a_static(self):
+        self.prints(["2 3 0", "2"], """
+        look();
+        Console.print(Item.ended);
+        """, before="""
+        class Item {
+            public static i64 ended = 0;
+            public i64 id;
+            public Item(i64 id) { self.id = id; }
+            ~Item() { Item.ended += 1; }
+        }
+        void look() {
+            Vector<Item> items = [Item(1), Item(2)];
+            MemoryRange<Item> range = items.memoryRange();
+            i64 sum = 0;
+            for each in range { sum += each.id; }
+            Console.print(f"{range.length} {sum} {Item.ended}");
+        }
+        """)
+
+    def test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it(self):
+        """The error's code in each caller made it so large that a C compiler stopped inlining the reads."""
+        workspace = self.prints(["7", "9"], "Vector<i64> list = [5, 7];", "Console.print(at(list, 1));",
+                                "put(list, 1);", "Console.print(at(list, 1));", before="""
+        i64 at(Vector<i64> list, i64 index) { return list[index]; }
+        void put(Vector<i64> list, i64 index) { list[index] = 9; }
+        """)
+        written = workspace.c("Gallery.Program")
+        self.assertGreaterEqual(written.count("throwOutside"), 2)
+        self.assertNotIn("IndexError", written)
+
+    def test_a_map_finds_a_range_by_one_with_the_same_values_in_other_memory(self):
+        self.prints(["true 7 -1", "true false"], 'MemoryRange<u8> key = "abc".toBytes();',
+                    'MemoryRange<u8> same = "xabc".toBytes().slice(1, 3);', "Map<MemoryRange<u8>, i64> map = {key: 7};",
+                    'Console.print(f"{key == same} {map[same] || -1} {map[same.sliceTo(2)] || -1}");',
+                    'Vector<string> names = ["one", "two"];', 'Vector<string> more = ["zero", "one", "two"];',
+                    "Set<MemoryRange<string>> set = Set<MemoryRange<string>>();", "set.add(names.memoryRange());",
+                    "MemoryRange<string> all = more.memoryRange();",
+                    'Console.print(f"{set.has(all.sliceFrom(1))} {set.has(all)}");')
+
+    def test_the_error_of_a_fill_names_its_start_and_its_count(self):
+        self.prints(["start 3 with count 2 is out of range for length 4",
+                     "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
+                     "start 0 with count -1 is out of range for length 4", "0 9"], """
+        MemoryRange<i64> four = MemoryRange.allocate<i64>(4);
+        show(() => { four.fillRange(7, 3, 2); });
+        show(() => { four.fillRange(7, I64_MAX, I64_MAX); });
+        show(() => { four.fillRange(7, 0, -1); });
+        four.fillRange(9, 2, 2);
+        Console.print(f"{four[1]} {four[3]}");
+        """, before=SHOW)
+
+    def test_the_error_of_a_copy_names_the_range_that_is_too_short(self):
+        self.prints(["start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4",
+                     "start 9223372036854775807 with count 1 is out of range for length 2",
+                     "start -1 with count 1 is out of range for length 4", "0 5"], """
+        MemoryRange<i64> four = MemoryRange.allocate<i64>(4);
+        MemoryRange<i64> two = MemoryRange.allocate<i64>(2);
+        two.fill(5);
+        show(() => { four.copyRange(1, two, 0, 3); });
+        show(() => { four.copyRange(3, two, 0, 2); });
+        show(() => { four.copyRange(0, two, I64_MAX, 1); });
+        show(() => { four.copyRange(-1, two, 0, 1); });
+        four.copyRange(2, two, 0, 2);
+        Console.print(f"{four[1]} {four[3]}");
+        """, before=SHOW)
+
+    def test_a_list_is_open_until_the_last_copy_of_its_range_ends(self):
+        self.prints(["free", "copy open 4", "free", "field open 2", "optional open", "free", "closure open 4", "free",
+                     "struct open", "free", "list open 2", "free", "map open", "free"],
+                    "Vector<i64> list = [1, 2, 3, 4];", "Console.print(state(list));", """
+        {
+            MemoryRange<i64> first = list.memoryRange();
+            MemoryRange<i64> second = first;
+            first = one();
+            Console.print(f"copy {state(list)} {second[3]}");
+            second = first;
+            Console.print(state(list));
+        }
+        {
+            Holder holder = Holder(list.memoryRange().slice(1, 2));
+            Console.print(f"field {state(list)} {holder.part[0]}");
+            holder.maybe = holder.part;
+            holder.part = one();
+            Console.print(f"optional {state(list)}");
+            holder.maybe = null;
+            Console.print(state(list));
+        }
+        {
+            Function<i64()>? last = null;
+            { MemoryRange<i64> seen = list.memoryRange(); last = () => seen[seen.length - 1]; }
+            Console.print(f"closure {state(list)} {last()}");
+            last = null;
+            Console.print(state(list));
+        }
+        {
+            Pair pair = Pair(list.memoryRange(), one());
+            Pair other = pair;
+            pair = Pair(one(), one());
+            Console.print(f"struct {state(list)}");
+            other = pair;
+            Console.print(state(list));
+        }
+        {
+            Vector<MemoryRange<i64>> all = [list.memoryRange(), list.memoryRange().sliceFrom(2)];
+            all.swapRemove(0);
+            Console.print(f"list {state(list)} {all[0].length}");
+            all.clear();
+            Console.print(state(list));
+        }
+        Map<string, MemoryRange<i64>> named = {};
+        named["a"] = list.memoryRange();
+        Console.print(f"map {state(list)}");
+        named.remove("a");
+        Console.print(state(list));
+        """, before=STATE + """
+        class Holder {
+            public MemoryRange<i64> part;
+            public MemoryRange<i64>? maybe = null;
+            public Holder(MemoryRange<i64> part) { self.part = part; }
+        }
+        struct Pair { public MemoryRange<i64> a; public MemoryRange<i64> b; }
+        """)
+
+    def test_a_range_keeps_its_memory_and_a_cycle_through_one_ends(self):
+        self.prints(["15 2", "10"], "MemoryRange<i64> kept = firstTwo();",
+                    'Console.print(f"{kept[0] + kept[1]} {kept.length}");',
+                    "for (i64 i = 0; i < 10; i += 1) { knot(); }", "Runtime.collectCycles();",
+                    "Console.print(Knot.ended);", before="""
+        MemoryRange<i64> firstTwo() { Vector<i64> list = [7, 8, 9]; return list.memoryRange().sliceTo(2); }
+        class Knot {
+            public static i64 ended = 0;
+            public Vector<Knot> list = [];
+            public MemoryRange<Knot>? open = null;
+            ~Knot() { Knot.ended += 1; }
+        }
+        void knot() { Knot made = Knot(); made.list.push(made); made.open = made.list.memoryRange(); }
+        """)
+
+    def test_only_new_memory_and_a_range_of_a_list_allocate(self):
+        lines = []
+        for made in ("MemoryRange.allocate<u8>(64)", "all.slice(8, 16)", "all.sliceFrom(8).sliceTo(4)", "all",
+                     "all.asBytes()", "all.reinterpret<u8>()", "fixed.memoryRange()", "empty.memoryRange()",
+                     "list.memoryRange()", "list.memoryRange().slice(1, 2)", "buffer.take()", "text.toBytes()"):
+            lines.append(f"{{ i64 before = Runtime.allocationCount(); MemoryRange<u8> made = {made}; "
+                         "i64 after = Runtime.allocationCount(); Console.print(after - before); }")
+        lines.append("{ i64 before = Runtime.allocationCount(); i64 sum = 0; "
+                     "for (i64 i = 0; i < 64; i += 4) { sum += total(all.slice(i, 4)); } "
+                     "for each in all { sum += each; } "
+                     "i64 after = Runtime.allocationCount(); Console.print(after - before); }")
+        self.prints(["1", *"0000000", "1", "1", "0", "1", "0"], "MemoryRange<u8> all = MemoryRange.allocate<u8>(64);",
+                    "Array<u8> fixed = Array<u8>(4, u8(7));", "Vector<u8> empty = [];", "Vector<u8> list = [1, 2, 3];",
+                    'string text = "text";', "ByteBuffer buffer = ByteBuffer();", "buffer.writeString(text);", *lines,
+                    before="""
+        import Library.Core.Bytes.Bytes;
+        import Library.Core.Collections.Array;
+        i64 total(MemoryRange<u8> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
+        """)
+
+    def test_a_proven_index_reads_the_memory_and_nothing_else(self):
+        workspace = self.prints(["10"], "MemoryRange<i64> all = MemoryRange.allocate<i64>(4);", "all.fill(2);",
+                                "all[3] = 4;", "Console.print(sum(all));", before="""
+        i64 sum(MemoryRange<i64> all) {
+            i64 sum = 0;
+            for (i64 i = 0; i < all.length; i += 1) { sum += all[i]; }
+            return sum;
+        }
+        """)
+        text = workspace.c("Gallery.Program")
+        body = text[text.index("Gallery__Program__sum(Library__Core__MemoryRange__MemoryRange__1__i64__0 all) {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("MemoryRange__getUnchecked__1__i64__0(all, i)", body)
+        for each in ("failed", "retain", "release"):
+            self.assertNotIn(each, body)
+
+    def test_a_proof_ends_where_the_variable_gets_another_range(self):
+        for proven, lines in (
+                (True, "for (i64 i = 0; i < own.length; i += 1) { n += own[i]; } return n;"),
+                (True, "i64 most = own.length; for (i64 i = 0; i < most; i += 1) { n += own[i]; } return n;"),
+                (True, "for each in own { n += each; } return n;"),
+                (True, "if (n >= 0 && n < own.length) { own[n] = 1; } return n;"),
+                (False, "if (n >= 0 && n < own.length) { return other[n]; } return n;"),
+                (False, "if (n >= 0 && n < own.length) { own = other; return own[n]; } return n;"),
+                (False, "if (n >= 0 && n < own.length) { if (n == 2) { own = other; } return own[n]; } return n;"),
+                (False, "i64 most = own.length; for (i64 i = 0; i < most; i += 1) { n += own[i]; own = other; } "
+                        "return n;"),
+                (False, "MemoryRange<i64> copy = own; own = other; if (n >= 0 && n < own.length) { return copy[n]; } "
+                        "return n;"),
+                (False, "Pair p = Pair(own, other); if (n >= 0 && n < p.a.length) { p.a = other; return p.a[n]; } "
+                        "return n;"),
+        ):
+            before = """
+            struct Pair { public MemoryRange<i64> a; public MemoryRange<i64> b; }
+            @noThrow i64 read(MemoryRange<i64> given, MemoryRange<i64> other, i64 n) {
+                MemoryRange<i64> own = given;
+                %s
+            }
+            """ % lines
+            with self.subTest(lines):
+                result = self.program(("MemoryRange<i64> all = MemoryRange.allocate<i64>(4);",
+                                       "Console.print(read(all, all.sliceTo(1), 2));"), before, "Gallery", {}).build()
+                self.assertEqual([], result.diagnostics if proven else [])
+                self.assertEqual([] if proven else ["E0136"],
+                                 [each.split("error ")[1][:5] for each in result.diagnostics])
+
+    def test_tasks_read_parts_of_one_list(self):
+        self.prints(["41878200", "5", "1001"], "Vector<i64> list = [];",
+                    "for (i64 i = 0; i < 1000; i += 1) { list.push(i); }", """
+        {
+            MemoryRange<i64> all = list.memoryRange();
+            Vector<Task<i64>> tasks = [];
+            for (i64 i = 0; i < 4; i += 1) {
+                MemoryRange<i64> part = all.slice(i * 250, 250);
+                tasks.push(spawn(() => {
+                    i64 sum = 0;
+                    for (i64 n = 0; n < 100; n += 1) { sum += total(part.sliceFrom(n)); }
+                    return sum;
+                }));
+            }
+            i64 sum = 0;
+            for each in tasks { sum += each.join(); }
+            Console.print(sum);
+        }
+        """, "Task<MemoryRange<i64>> made = spawn(() => five());", "Console.print(made.join()[2]);", "list.push(1);",
+                    "Console.print(list.length);", before="""
+        @send i64 total(MemoryRange<i64> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
+        MemoryRange<i64> five() { MemoryRange<i64> own = MemoryRange.allocate<i64>(3); own.fill(5); return own; }
+        """)
+
+    def test_a_range_counts_as_what_another_thread_can_change(self):
+        before = """
+        interface ICounts { void add(); }
+        class Counter implements ICounts { public i64 n = 0; public void add() { self.n += 1; } }
+        """
+        lines = "ICounts mine = Counter(); mine.add(); return {};"
+        self.prints(["1"], f"Task<i64> task = spawn(() => {{ {lines.format(1)} }});", "Console.print(task.join());",
+                    before=before)
+        found = self.program(("MemoryRange<i64> all = MemoryRange.allocate<i64>(1);",
+                              f"Task<i64> task = spawn(() => {{ {lines.format('all[0]')} }});",
+                              "Console.print(task.join());"),
+                             before, "Gallery", {}).build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("the closure has a 'MemoryRange<i64>', which another thread can change", found[0])
+
+
+class RangesInC(test_interop_safety.Interop):
+    def test_a_list_is_open_while_c_has_a_part_of_it(self):
+        self.prints(["5 5 2", "4"], test_interop_safety.CallsWithCallbacks.MANIFEST, test_interop_safety.EACH, """
+        class Count { public i64 seen = 0; public i64 refused = 0; }
+        void main() {
+            Vector<u8> list = [1, 2, 3];
+            Count count = Count();
+            Seen seen = Seen((i32 byte) => {
+                count.seen += byte;
+                try { list.push(9); } catch (IError error) { count.refused += 1; }
+            });
+            try {
+                i32 total = each_byte(seen, "ok", list.memoryRange().slice(1, 2), null);
+                Console.print(f"{total} {count.seen} {count.refused}");
+            } finally {
+                seen.close();
+            }
+            list.push(4);
+            Console.print(list.length);
+        }
+        """)
+
+
+if __name__ == "__main__":
+    unittest.main()

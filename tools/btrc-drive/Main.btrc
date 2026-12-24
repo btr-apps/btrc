@@ -11,7 +11,6 @@ import Library.System.CLI;
 import Library.System.Clock;
 import Library.System.Directory;
 import Library.System.Env;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
@@ -24,12 +23,17 @@ const i64 MANAGED_POLL_MAX_MS = 15;
 const i64 MANAGED_POLL_GROWTH_FACTOR = 2;
 const i64 MANAGED_KILL_GRACE_MS = 1000;
 
+/// The exit code when the app refused or didn't answer, or a check failed.
+const i32 REFUSED = 1;
+/// The exit code when the command itself was wrong, and the app wasn't asked.
+const i32 WRONG_COMMAND = 2;
+
 @inline @realtime i64 nextPollSleepMs(i64 currentMs) {
 	return Math.min(currentMs * MANAGED_POLL_GROWTH_FACTOR, MANAGED_POLL_MAX_MS);
 }
 
 CommandDef buildCli() {
-	CommandDef root = CommandDef("btrc-drive", "In-process UI driver CLI, visual CUJ runner, and stdio MCP bridge.", "0.1.0");
+	CommandDef root = CommandDef("btrc-drive", "In-process UI driver CLI, visual CUJ runner, and stdio MCP bridge.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", "0.1.0");
 	root.addOption("sock", "s", "PATH", "AF_UNIX driver socket path (or set BTRC_DRIVER_SOCK)");
 	root.addOption("timeout", "t", "MS", f"Per-call RPC timeout in 1..{CLIENT_MAX_TIMEOUT_MS} ms", f"{CLIENT_DEFAULT_TIMEOUT_MS}");
 
@@ -194,18 +198,6 @@ void requireNoPositionals(string cmd, ParsedArgs sub) {
 	}
 }
 
-bool cujResultPassed(JSONValue result) {
-	Map<string, JSONValue>? obj = JSON.asObject(result);
-	if (obj == null) {
-		return true;
-	}
-	JSONValue? p = obj["passed"];
-	if (p == null) {
-		return true;
-	}
-	return JSON.asBool(p) != false;
-}
-
 string resolveSocketPath(string? flagSock) {
 	string? sock = flagSock || Env.get("BTRC_DRIVER_SOCK");
 	if (sock == null || sock.trim().isEmpty) {
@@ -223,8 +215,8 @@ i32 runDiffCommand(ParsedArgs sub) {
 		roi = CujRunner.parseRoiSpec(roiSpec);
 	}
 	i64? minChanged = sub.optionI64("min-changed");
-	if (minChanged != null && minChanged < 0) {
-		throw InvalidArgumentError("--min-changed must be non-negative");
+	if (minChanged != null && minChanged < 1) {
+		throw InvalidArgumentError("--min-changed must be at least 1: any two pictures differ in 0 pixels or more");
 	}
 	i64? maxChanged = sub.optionI64("max-changed");
 	if (maxChanged != null && maxChanged < 0) {
@@ -239,11 +231,11 @@ i32 runDiffCommand(ParsedArgs sub) {
 	Console.print(res.toJSON());
 	if (minChanged != null && res.changedPixels < minChanged) {
 		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} < min-changed {minChanged}");
-		return 1;
+		return REFUSED;
 	}
 	if (maxChanged != null && res.changedPixels > maxChanged) {
 		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} > max-changed {maxChanged}");
-		return 1;
+		return REFUSED;
 	}
 	return 0;
 }
@@ -350,11 +342,32 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
 
-i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
-	Vector<string> pos = sub.positionals();
-	string appBin = pos[0];
-	Vector<string> appArgs = pos.length > 1 ? pos.slice(1, pos.length) : Vector<string>();
-	string? cujPath = sub.option("cuj");
+/// Runs `talk`, which asks the app something. An error in it is the app's no, unless an argument of the command was wrong.
+i32 asking(Function<i32()> talk) {
+	try {
+		return talk();
+	} catch (InvalidArgumentError wrong) {
+		throw wrong;
+	} catch (IError refused) {
+		string.printError(f"btrc-drive: {refused.message()}");
+		return REFUSED;
+	}
+}
+
+/// Prints what the app answered, and why that isn't what was asked for.
+i32 shown(JSONValue answer, bool passed) {
+	Console.print(JSON.stringify(answer, sortKeys = true));
+	if (passed) {
+		return 0;
+	}
+	Map<string, JSONValue> fields = JSON.asObject(answer) || Map<string, JSONValue>();
+	i64 failedSteps = JSON.asInt(fields["failed_steps"]) || 0;
+	string reason = JSON.asString(fields["assertion_error"]) || f"{failedSteps} steps of the CUJ script failed";
+	string.printError(f"btrc-drive: {reason}");
+	return REFUSED;
+}
+
+i32 runManagedAppCommand(string appBin, Vector<string> appArgs, CujScript? script, string? flagSock, i32 timeoutMs) {
 	string? tempDir = null;
 	string sockPath = "";
 	if (flagSock != null && !flagSock.trim().isEmpty) {
@@ -363,13 +376,13 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 		try {
 			File.linkInfo(sockPath);
 			alreadyPresent = true;
-		} catch (SystemError se) {
-			if (se.kind != SystemErrorKind.NotFound) {
+		} catch (PlatformError se) {
+			if (se.kind != ErrorKind.NotFound) {
 				throw se;
 			}
 		}
 		if (alreadyPresent) {
-			throw InvalidArgumentError(f"driver socket path '{sockPath}' already exists");
+			throw StateError(f"driver socket path '{sockPath}' already exists");
 		}
 	} else {
 		string dir = Directory.makeTempDir("bd_");
@@ -381,9 +394,12 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 		try {
 			DriverClient client = connectManagedApp(child, appBin, sockPath, timeoutMs);
 			JSONValue result = JSONValue.Null;
+			bool passed = true;
 			try {
-				if (cujPath != null) {
-					result = CujRunner.runCujScript(client, cujPath);
+				if (script != null) {
+					var (answers, all) = CujRunner.runCujScript(client, script);
+					result = answers;
+					passed = all;
 				} else {
 					Map<string, JSONValue> info = {"ping": client.ping(), "inspect": client.inspect()};
 					result = JSONValue.Object(info);
@@ -408,12 +424,7 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 			if (exitCode != 0) {
 				throw StateError(f"application '{appBin}' exited with non-zero status {exitCode}");
 			}
-			Console.print(JSON.stringify(result, sortKeys = true));
-			if (cujPath != null && !cujResultPassed(result)) {
-				string.printError("btrc-drive: CUJ script failed");
-				return 1;
-			}
-			return 0;
+			return shown(result, passed);
 		} finally {
 			terminateAndReap(child, MANAGED_KILL_GRACE_MS);
 			child.close();
@@ -427,119 +438,93 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 	}
 }
 
-i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeoutMs) {
-	DriverClient client = DriverClient.connect(sockPath, timeoutMs);
-	try {
-		if (cmd == "mcp") {
-			requireNoPositionals(cmd, sub);
-			McpServer server = McpServer();
-			server.serve(client);
-			return 0;
-		}
-		JSONValue result = JSONValue.Null;
-		if (cmd == "ping") {
-			requireNoPositionals(cmd, sub);
-			result = client.ping();
-		} else if (cmd == "inspect") {
-			requireNoPositionals(cmd, sub);
-			result = client.inspect(parseOptionalHandle(sub), sub.option("tag"));
-		} else if (cmd == "events") {
-			string spec = sub.positional(0) || "";
-			result = client.events(CujRunner.parseEventsSpec(spec));
-		} else if (cmd == "screenshot") {
-			result = client.screenshot(sub.positional(0));
-		} else if (cmd == "click") {
-			u64? h = parseOptionalHandle(sub);
-			string? t = sub.option("tag");
-			Vector<string> coords = sub.positionals();
-			if (h != null && t != null) {
-				throw InvalidArgumentError("click accepts either --handle or --tag, not both");
-			}
-			if (h != null) {
-				if (!coords.isEmpty) {
-					throw InvalidArgumentError("click --handle does not accept extra coordinates");
-				}
-				result = client.clickHandle(h);
-			} else if (t != null) {
-				if (!coords.isEmpty) {
-					throw InvalidArgumentError("click --tag does not accept extra coordinates");
-				}
-				result = client.clickTag(t);
-			} else if (coords.length == 2) {
-				result = client.click(parseFiniteF64(coords[0], "x"), parseFiniteF64(coords[1], "y"));
-			} else {
-				throw InvalidArgumentError("click requires <x> <y>, --handle <id>, or --tag <tag>");
-			}
-		} else if (cmd == "drag") {
-			Vector<string> pos = sub.positionals();
-			i64 steps = pos.length == 5 ? parseRequiredI64(pos[4], "steps") : DRIVER_DEFAULT_DRAG_STEPS;
-			result = client.drag(parseFiniteF64(pos[0], "x0"), parseFiniteF64(pos[1], "y0"), parseFiniteF64(pos[2], "x1"), parseFiniteF64(pos[3], "y1"), steps);
-		} else if (cmd == "text") {
-			string payload = sub.positional(0) || "";
-			result = client.textInput(payload, parseOptionalHandle(sub), sub.option("tag"));
-		} else if (cmd == "key") {
-			string chord = sub.positional(0) || "";
-			result = client.keyPress(chord);
-		} else if (cmd == "resize") {
-			string wRaw = sub.positional(0) || "";
-			string hRaw = sub.positional(1) || "";
-			result = client.resize(parseFiniteF64(wRaw, "width"), parseFiniteF64(hRaw, "height"));
-		} else if (cmd == "scroll") {
-			string dyRaw = sub.positional(0) || "";
-			f64 dx = sub.optionF64("dx") || 0.0;
-			result = client.scroll(parseFiniteF64(dyRaw, "deltaY"), parseOptionalHandle(sub), sub.option("tag"), dx);
-		} else if (cmd == "set-theme") {
-			string mode = sub.positional(0) || "";
-			result = client.setTheme(mode);
-		} else if (cmd == "set-scale") {
-			string scRaw = sub.positional(0) || "";
-			result = client.setScale(parseFiniteF64(scRaw, "scale"));
-		} else if (cmd == "set-slider") {
-			string valRaw = sub.positional(0) || "";
-			bool? commitOpt = sub.optionBool("commit");
-			bool commit = commitOpt != null ? commitOpt : true;
-			result = client.setSlider(parseFiniteF64(valRaw, "value"), parseOptionalHandle(sub), sub.option("tag"), commit);
-		} else if (cmd == "toggle-switch") {
-			requireNoPositionals(cmd, sub);
-			result = client.toggleSwitch(parseOptionalHandle(sub), sub.option("tag"), sub.optionBool("checked"));
-		} else if (cmd == "command") {
-			string id = sub.positional(0) || "";
-			string? rawArgs = sub.positional(1);
-			JSONValue? argVal = rawArgs != null ? JSON.parse(rawArgs) : null;
-			result = client.command(id, argVal);
-		} else if (cmd == "undo") {
-			requireNoPositionals(cmd, sub);
-			result = client.undo();
-		} else if (cmd == "redo") {
-			requireNoPositionals(cmd, sub);
-			result = client.redo();
-		} else if (cmd == "telemetry") {
-			requireNoPositionals(cmd, sub);
-			result = client.telemetry();
-		} else if (cmd == "audit") {
-			requireNoPositionals(cmd, sub);
-			result = client.layoutAudit();
-		} else if (cmd == "goals") {
-			requireNoPositionals(cmd, sub);
-			result = client.goals();
-		} else if (cmd == "cuj") {
-			string scriptPath = sub.positional(0) || "";
-			result = CujRunner.runCujScript(client, scriptPath);
-		} else if (cmd == "quit") {
-			requireNoPositionals(cmd, sub);
-			result = client.quit();
-		} else {
-			throw InvalidArgumentError(f"unknown subcommand '{cmd}'");
-		}
-		Console.print(JSON.stringify(result, sortKeys = true));
-		if (cmd == "cuj" && !cujResultPassed(result)) {
-			string.printError("btrc-drive: CUJ script failed");
-			return 1;
-		}
-		return 0;
-	} finally {
-		client.close();
+/// What the command `cmd` asks of the app, as a step of a journey: a journey and the command line judge an answer alike.
+Map<string, JSONValue> stepOf(string cmd, ParsedArgs sub) {
+	Map<string, JSONValue> step = {"op": JSONValue.Text(cmd)};
+	Vector<string> words = sub.positionals();
+	u64? handle = parseOptionalHandle(sub);
+	string? tag = sub.option("tag");
+	if (handle != null) {
+		step["handle"] = JSONValue.Int(i64(handle));
 	}
+	if (tag != null) {
+		step["tag"] = JSONValue.Text(tag);
+	}
+	if (cmd == "events") {
+		step["events"] = JSONValue.Array(CujRunner.parseEventsSpec(words[0]));
+	} else if (cmd == "screenshot") {
+		if (!words.isEmpty) {
+			step["path"] = JSONValue.Text(words[0]);
+		}
+	} else if (cmd == "click") {
+		if (handle != null && tag != null) {
+			throw CLIError("click accepts either --handle or --tag, not both");
+		}
+		if (words.length != (handle == null && tag == null ? 2 : 0)) {
+			throw CLIError("click requires <x> <y>, --handle <id>, or --tag <tag>");
+		}
+		if (!words.isEmpty) {
+			step["x"] = JSONValue.Number(parseFiniteF64(words[0], "x"));
+			step["y"] = JSONValue.Number(parseFiniteF64(words[1], "y"));
+		}
+	} else if (cmd == "drag") {
+		Vector<string> names = ["x0", "y0", "x1", "y1"];
+		for (i64 i = 0; i < names.length; i += 1) {
+			step[names[i]] = JSONValue.Number(parseFiniteF64(words[i], names[i]));
+		}
+		step["steps"] = JSONValue.Int(words.length == 5 ? parseRequiredI64(words[4], "steps") : DRIVER_DEFAULT_DRAG_STEPS);
+	} else if (cmd == "text") {
+		step["text"] = JSONValue.Text(words[0]);
+	} else if (cmd == "key") {
+		step["chord"] = JSONValue.Text(words[0]);
+	} else if (cmd == "resize") {
+		step["width"] = JSONValue.Number(parseFiniteF64(words[0], "width"));
+		step["height"] = JSONValue.Number(parseFiniteF64(words[1], "height"));
+	} else if (cmd == "scroll") {
+		step["deltaY"] = JSONValue.Number(parseFiniteF64(words[0], "deltaY"));
+		step["deltaX"] = JSONValue.Number(sub.optionF64("dx") || 0.0);
+	} else if (cmd == "set-theme") {
+		step["mode"] = JSONValue.Text(words[0]);
+	} else if (cmd == "set-scale") {
+		step["scale"] = JSONValue.Number(parseFiniteF64(words[0], "scale"));
+	} else if (cmd == "set-slider") {
+		step["value"] = JSONValue.Number(parseFiniteF64(words[0], "value"));
+		bool? commit = sub.optionBool("commit");
+		step["commit"] = JSONValue.Bool(commit != false);
+	} else if (cmd == "command") {
+		step["id"] = JSONValue.Text(words[0]);
+		if (words.length > 1) {
+			step["arguments"] = JSON.parse(words[1]);
+		}
+	} else {
+		requireNoPositionals(cmd, sub);
+		bool? checked = cmd == "toggle-switch" ? sub.optionBool("checked") : null;
+		if (checked != null) {
+			step["checked"] = JSONValue.Bool(checked);
+		}
+	}
+	return step;
+}
+
+i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeoutMs) {
+	if (cmd == "mcp") {
+		requireNoPositionals(cmd, sub);
+	}
+	CujScript? script = cmd == "cuj" ? CujRunner.readCujScript(sub.positional(0) || "") : null;
+	Map<string, JSONValue> step = cmd == "mcp" || cmd == "cuj" ? Map<string, JSONValue>() : stepOf(cmd, sub);
+	return asking(() => {
+		DriverClient client = DriverClient.connect(sockPath, timeoutMs);
+		try {
+			if (cmd == "mcp") {
+				McpServer().serve(client);
+				return 0;
+			}
+			var (answer, passed) = script != null ? CujRunner.runCujScript(client, script) : CujRunner.executeStep(client, step);
+			return shown(answer, passed);
+		} finally {
+			client.close();
+		}
+	});
 }
 
 i32 main(Vector<string> args) {
@@ -587,11 +572,14 @@ i32 main(Vector<string> args) {
 		} else if (cmd == "filmstrip") {
 			return runFilmstripCommand(sub);
 		} else if (cmd == "run") {
-			return runManagedAppCommand(sub, flagSock, timeoutMs);
+			Vector<string> words = sub.positionals();
+			string? cujPath = sub.option("cuj");
+			CujScript? script = cujPath != null ? CujRunner.readCujScript(cujPath) : null;
+			return asking(() => runManagedAppCommand(words[0], words.slice(1, words.length), script, flagSock, timeoutMs));
 		}
 		return runConnectedCommand(cmd, sub, resolveSocketPath(flagSock), timeoutMs);
 	} catch (IError err) {
 		string.printError(f"btrc-drive: {err.message()}");
-		return 1;
+		return WRONG_COMMAND;
 	}
 }

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build, loader, templates  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 SPEC = ROOT / "spec"
@@ -22,9 +23,7 @@ class PlatformTargetsTests(unittest.TestCase):
     def _make_app(self, td: Path) -> Path:
         pkg = td / "PlatDemo"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(
-            f'package PlatDemo;\n\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-        )
+        (pkg / "btrc.toml").write_text(manifest("PlatDemo", folders={"Library.Core": ROOT / "stdlib" / "Core"}))
         (pkg / "Program.btrc").write_text(
             "i32 main(Vector<string> args) {\n"
             "\ti64 cpus = Thread.cpuCount();\n"
@@ -93,6 +92,25 @@ class PlatformTargetsTests(unittest.TestCase):
                             self.assertEqual(wrun.stdout.strip(), "42")
                         else:
                             self.assertIn("#include <pthread.h>", joined)
+
+    def test_a_windows_program_links_with_each_compiler(self):
+        # They bring different sets of libraries: only what is in all of them can be named, as in Microsoft's own.
+        found = [each for each in (["zig", "cc", "-target", "x86_64-windows-gnu"], ["x86_64-w64-mingw32-gcc"])
+                 if build.executable_on_path(each[0])]
+        if not found:
+            self.skipTest("no compiler for Windows is on the path")
+        flags = templates.load(loader.load(SPEC), "windows")
+        with tempfile.TemporaryDirectory() as raw:
+            pkg = self._make_app(Path(raw))
+            made = build.build(str(pkg), str(Path(raw) / "store"), 2, str(SPEC), target="windows")
+            self.assertEqual(made.diagnostics, [])
+            for compiler in found:
+                with self.subTest(compiler=compiler[0]):
+                    exe = Path(raw) / f"{compiler[0]}.exe"
+                    done = subprocess.run([*compiler, *flags.flags_for(""), *made.outputs, *flags.link_flags_for(""), "-o",
+                                           str(exe)], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertTrue(exe.exists())
 
     def test_live_profile_emits_platform_specific_loaders(self):
         with tempfile.TemporaryDirectory() as raw:

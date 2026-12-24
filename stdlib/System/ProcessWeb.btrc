@@ -1,0 +1,65 @@
+//! WebAssembly process provider honestly reporting unsupported OS subprocess spawning.
+
+import Library.System.ProcessRun;
+import Library.System.SignalTable;
+
+/// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
+class PlatformChildProcess {
+	private bool closedFlag = true;
+
+	PlatformChildProcess() {}
+
+	@inline @realtime i32 pid { get => 0; }
+
+	@inline @realtime bool isClosed { get => self.closedFlag; }
+
+	@inline @realtime i32 terminationSignal { get => 0; }
+
+	i32 wait() {
+		throw PlatformError("ChildProcess.wait", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	}
+
+	i32? tryWait() {
+		throw PlatformError("ChildProcess.tryWait", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	}
+
+	void kill(Signal sig) {
+		throw PlatformError("ChildProcess.kill", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+	}
+
+	@closes @noThrow void close() {
+		self.closedFlag = true;
+	}
+}
+
+PlatformError webNoProcessIdentity(string op) {
+	return PlatformError(op, kind = ErrorKind.Unsupported, detail = "process and user IDs do not exist on WebAssembly");
+}
+
+i32 platformProcessPid() {
+	throw webNoProcessIdentity("Process.pid");
+}
+
+i32 platformProcessParentPid() {
+	throw webNoProcessIdentity("Process.parentPid");
+}
+
+u32 platformProcessUid() {
+	throw webNoProcessIdentity("Process.uid");
+}
+
+u32 platformProcessEffectiveUid() {
+	throw webNoProcessIdentity("Process.effectiveUid");
+}
+
+string? platformFindExecutable(string name) {
+	return null;
+}
+
+PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv) {
+	throw PlatformError("Process.spawn", path = program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+}
+
+(i32, i32, MemoryRange<u8>, MemoryRange<u8>) platformRunProcess(ProcessRun run) {
+	throw PlatformError("Process.run", path = run.program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+}

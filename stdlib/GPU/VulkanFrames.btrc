@@ -1,5 +1,5 @@
 //! VulkanFrames: submits command buffers from a ring of reusable slots. Each slot keeps its command
-//! pool, fence, descriptor sets and push constant memory until the GPU has finished with them.
+//! pool, fence and push constant memory until the GPU has finished with them.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.CommandEncoder;
@@ -8,25 +8,25 @@ import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanResources;
 import Library.GPU.VulkanSync;
 import Library.System.Clock;
 
-// Descriptor sets allocated together from one pool.
-const i64 VK_SETS_PER_POOL = 16;
 const i64 VK_PUSH_CHUNK_BYTES = 65536;
 // Swapchain images that one submission can wait for.
 const i64 VK_MAX_ACQUIRE_WAITS = 8;
 const i64 VK_TIMESTAMP_BYTES = 8;
 
-/// Where a push constant payload went: `offset` bytes into `buffer`.
+/// Where a push constant payload went: `offset` bytes into a chunk.
 struct VkPushPlace {
-	VkBufferEntry buffer;
+	// The number of the chunk on the device: the submission slot's in the upper half, and in the lower its place there.
+	i64 memory;
 	i64 offset;
 	i64 byteLength;
 
-	@inline @noThrow VkPushPlace(VkBufferEntry buffer, i64 offset, i64 byteLength) {
-		self.buffer = buffer;
+	@inline @noThrow VkPushPlace(i64 memory, i64 offset, i64 byteLength) {
+		self.memory = memory;
 		self.offset = offset;
 		self.byteLength = byteLength;
 	}
@@ -34,11 +34,14 @@ struct VkPushPlace {
 
 /// Memory for the push constants of one command buffer, for shaders that read them as a buffer.
 class VkPushArena {
+	// The number of the slot that it belongs to.
+	i64 owner;
 	Vector<VkBufferEntry> chunks;
 	i64 chunk = 0;
 	i64 used = 0;
 
-	VkPushArena() {
+	VkPushArena(i64 owner) {
+		self.owner = owner;
 		self.chunks = Vector<VkBufferEntry>();
 	}
 
@@ -58,87 +61,25 @@ class VkPushArena {
 			at = 0;
 		}
 		if (self.chunk == self.chunks.length) {
-			self.chunks.push(createVkBuffer(gpu.device, gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE));
+			self.chunks.push(createVkBuffer(gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_STORAGE));
 			at = 0;
 		}
 		VkBufferEntry buffer = self.chunks[self.chunk];
-		buffer.mapped.writeBytesRangeAt(at, payload.bytes, payload.offset, payload.length);
+		buffer.write(at, payload.bytes, payload.offset, payload.length);
 		self.used = at + length;
-		return VkPushPlace(buffer, at, length);
+		return VkPushPlace((self.owner << 32) | self.chunk, at, length);
 	}
 
-	void destroyAll(VkDevice dev) {
+	/// The chunk that `VkPushPlace.memory` names.
+	VkBufferEntry chunkAt(i64 memory) {
+		return self.chunks[memory & 0xFFFFFFFF];
+	}
+
+	void destroyAll(VkMemory memory) {
 		for c in self.chunks {
-			vkDestroyBuffer(dev, c.buffer, null);
-			vkFreeMemory(dev, c.memory, null);
+			VkRetired.ofBuffer(0, c).destroy(memory);
 		}
 		self.chunks.clear();
-	}
-}
-
-/// Descriptor sets of one layout, handed out in order and reused with the next command buffer.
-class VkSetRing {
-	Vector<VkDescriptorPool> pools;
-	Vector<VkDescriptorSet> sets;
-	i64 used = 0;
-
-	VkSetRing() {
-		self.pools = Vector<VkDescriptorPool>();
-		self.sets = Vector<VkDescriptorSet>();
-	}
-
-	VkDescriptorSet next(VkDevice dev, VkStageLayout layout) {
-		if (self.used == self.sets.length) {
-			self.grow(dev, layout);
-		}
-		VkDescriptorSet set = self.sets[self.used];
-		self.used += 1;
-		return set;
-	}
-
-	private void grow(VkDevice dev, VkStageLayout layout) {
-		VkDescriptorPoolSizeArray sizes = VkDescriptorPoolSizeArray(layout.bindings.length);
-		for (i64 i = 0; i < layout.bindings.length; i += 1) {
-			VkDescriptorPoolSize size = sizes.at(i);
-			size.setType(u32(layout.types[layout.bindings[i]]));
-			size.setDescriptorCount(u32(VK_SETS_PER_POOL));
-		}
-		VkDescriptorPoolCreateInfo pci = VkDescriptorPoolCreateInfo();
-		pci.setSType(VK_STYPE_DESCRIPTOR_POOL_CREATE_INFO);
-		pci.setMaxSets(u32(VK_SETS_PER_POOL));
-		pci.setPoolSizeCount(u32(layout.bindings.length));
-		pci.setPPoolSizes(sizes);
-		VkDescriptorPool? pool = vkCreateDescriptorPool(dev, pci, null);
-		if (pool == null) {
-			throw StateError("vkCreateDescriptorPool returned null");
-		}
-		self.pools.push(pool);
-		VkDescriptorSetLayoutArray layouts = VkDescriptorSetLayoutArray(VK_SETS_PER_POOL);
-		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
-			layouts.set(i, layout.handle);
-		}
-		VkDescriptorSetAllocateInfo ai = VkDescriptorSetAllocateInfo();
-		ai.setSType(VK_STYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
-		ai.setDescriptorPool(pool);
-		ai.setDescriptorSetCount(u32(VK_SETS_PER_POOL));
-		ai.setPSetLayouts(layouts);
-		VkDescriptorSetArray made = VkDescriptorSetArray(VK_SETS_PER_POOL);
-		vkAllocateDescriptorSets(dev, ai, made);
-		for (i64 i = 0; i < VK_SETS_PER_POOL; i += 1) {
-			VkDescriptorSet? set = made.at(i);
-			if (set == null) {
-				throw StateError("vkAllocateDescriptorSets returned a null set");
-			}
-			self.sets.push(set);
-		}
-	}
-
-	void destroyAll(VkDevice dev) {
-		for p in self.pools {
-			vkDestroyDescriptorPool(dev, p, null);
-		}
-		self.pools.clear();
-		self.sets.clear();
 	}
 }
 
@@ -149,8 +90,6 @@ class VkSubmitSlot {
 	VkCommandBufferArray commandArray;
 	VkFence fence;
 	VkFenceArray fenceArray;
-	// One ring per `VkStageLayout.index`.
-	Vector<VkSetRing> setRings;
 	VkPushArena pushes;
 	// Two timestamps: when the device began the command buffer and when it finished. Null if its queue has none.
 	VkQueryPool? times;
@@ -158,8 +97,11 @@ class VkSubmitSlot {
 	// The submission in flight, or zero while the slot is free.
 	i64 serial = 0;
 	i64 ticket = 0;
+	// While it is recorded: the serial that it will get, and the last one that the GPU has finished.
+	i64 nextSerial = 0;
+	i64 finishedSerial = 0;
 
-	VkSubmitSlot(VkCommandPool pool, VkCommandBuffer commands, VkCommandBufferArray commandArray, VkFence fence, VkQueryPool? times) {
+	VkSubmitSlot(i64 number, VkCommandPool pool, VkCommandBuffer commands, VkCommandBufferArray commandArray, VkFence fence, VkQueryPool? times) {
 		self.times = times;
 		self.pool = pool;
 		self.commands = commands;
@@ -168,11 +110,10 @@ class VkSubmitSlot {
 		VkFenceArray fences = VkFenceArray(1);
 		fences.set(0, fence);
 		self.fenceArray = fences;
-		self.setRings = Vector<VkSetRing>();
-		self.pushes = VkPushArena();
+		self.pushes = VkPushArena(number);
 	}
 
-	static VkSubmitSlot create(VkOpenDevice gpu) {
+	static VkSubmitSlot create(VkOpenDevice gpu, i64 number) {
 		VkDevice dev = gpu.device;
 		VkCommandPoolCreateInfo pci = VkCommandPoolCreateInfo();
 		pci.setSType(VK_STYPE_COMMAND_POOL_CREATE_INFO);
@@ -198,7 +139,7 @@ class VkSubmitSlot {
 			if (commands == null || fence == null) {
 				throw StateError("Vulkan returned a null command buffer or fence");
 			}
-			return VkSubmitSlot(pool, commands, commandArray, fence, gpu.timestampBits > 0 ? createVkTimestampPool(dev) : null);
+			return VkSubmitSlot(number, pool, commands, commandArray, fence, gpu.timestampBits > 0 ? createVkTimestampPool(dev) : null);
 		} catch (IError err) {
 			if (fence != null) {
 				vkDestroyFence(dev, fence, null);
@@ -209,26 +150,14 @@ class VkSubmitSlot {
 		}
 	}
 
-	VkDescriptorSet nextSet(VkDevice dev, VkStageLayout layout) {
-		while (self.setRings.length <= layout.index) {
-			self.setRings.push(VkSetRing());
-		}
-		return self.setRings[layout.index].next(dev, layout);
-	}
-
 	void reset(VkDevice dev) {
 		vkResetCommandPool(dev, self.pool, 0);
-		for r in self.setRings {
-			r.used = 0;
-		}
 		self.pushes.reset();
 	}
 
-	void destroy(VkDevice dev) {
-		for r in self.setRings {
-			r.destroyAll(dev);
-		}
-		self.pushes.destroyAll(dev);
+	void destroy(VkMemory memory) {
+		VkDevice dev = memory.device;
+		self.pushes.destroyAll(memory);
 		VkQueryPool? pair = self.times;
 		if (pair != null) {
 			vkDestroyQueryPool(dev, pair, null);
@@ -312,11 +241,13 @@ class VkSubmitQueue {
 		self.poll();
 		VkSubmitSlot? free = self.slotOf(0);
 		if (free == null) {
-			VkSubmitSlot made = VkSubmitSlot.create(self.gpu);
+			VkSubmitSlot made = VkSubmitSlot.create(self.gpu, self.slots.length);
 			self.slots.push(made);
 			free = made;
 		}
 		free.reset(self.gpu.device);
+		free.nextSerial = self.lastSerial + 1;
+		free.finishedSerial = self.finishedSerial;
 		vkBeginCommandBuffer(free.commands, self.beginInfo);
 		VkQueryPool? times = free.times;
 		if (times != null) {
@@ -354,7 +285,11 @@ class VkSubmitQueue {
 		self.submitInfo.setPCommandBuffers(slot.commandArray);
 		vkResetFences(self.gpu.device, 1, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
-		vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+		try {
+			vkQueueSubmit(self.gpu.queue, 1, self.submitInfo, slot.fence);
+		} catch (PlatformError err) {
+			throw self.failed("vkQueueSubmit", err.code);
+		}
 		self.lastSerial += 1;
 		slot.serial = self.lastSerial;
 		slot.ticket = ticket;
@@ -388,6 +323,12 @@ class VkSubmitQueue {
 		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
 	}
 
+	/// The error for a call that failed. A lost device makes no more resources: what it had to do is never finished.
+	private PlatformError failed(string call, i32 status) {
+		self.gpu.memory.noteFailure(status);
+		return PlatformError(call, status);
+	}
+
 	/// Notes every finished submission, oldest first, and destroys what only they used.
 	void poll() {
 		i64 before = self.finishedSerial;
@@ -398,7 +339,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkGetFenceStatus(self.gpu.device, oldest.fence);
 			if (status < 0) {
-				throw PlatformError("vkGetFenceStatus", status);
+				throw self.failed("vkGetFenceStatus", status);
 			}
 			if (status != VK_SUCCESS) {
 				break;
@@ -406,7 +347,7 @@ class VkSubmitQueue {
 			self.finish(oldest);
 		}
 		if (self.finishedSerial != before) {
-			self.retired.collect(self.gpu.device, self.finishedSerial);
+			self.retired.collect(self.gpu.memory, self.finishedSerial);
 		}
 	}
 
@@ -419,11 +360,11 @@ class VkSubmitQueue {
 			}
 			i32 status = vkWaitForFences(self.gpu.device, 1, oldest.fenceArray, 1, VK_WAIT_FOREVER);
 			if (status != VK_SUCCESS) {
-				throw PlatformError("vkWaitForFences", status);
+				throw self.failed("vkWaitForFences", status);
 			}
 			self.finish(oldest);
 		}
-		self.retired.collect(self.gpu.device, self.finishedSerial);
+		self.retired.collect(self.gpu.memory, self.finishedSerial);
 	}
 
 	/// Blocks until every submission with a ticket up to `ticket` has finished.
@@ -443,14 +384,14 @@ class VkSubmitQueue {
 
 	/// Destroys `item` now, or once the submission it names has finished.
 	void retire(VkRetired item) {
-		self.retired.retire(self.gpu.device, item, self.finishedSerial);
+		self.retired.retire(self.gpu.memory, item, self.finishedSerial);
 	}
 
 	/// Destroys everything. The device must be idle.
 	void destroyAll() {
-		self.retired.collect(self.gpu.device, I64_MAX);
+		self.retired.collect(self.gpu.memory, I64_MAX);
 		for s in self.slots {
-			s.destroy(self.gpu.device);
+			s.destroy(self.gpu.memory);
 		}
 		self.slots.clear();
 	}

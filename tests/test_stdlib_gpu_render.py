@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _build_prog(code: str):
@@ -30,12 +31,7 @@ def _build_prog(code: str):
     root = Path(td.name)
     pkg = root / "GpuRenderApp"
     pkg.mkdir()
-    (pkg / "package.btrd").write_text(
-        "package GpuRenderApp;\n"
-        "dependency Library.Core;\n"
-        "dependency Library.System;\n"
-        "dependency Library.GPU;\n"
-    )
+    (pkg / "btrc.toml").write_text(manifest("GpuRenderApp", "Library.Core", "Library.System", "Library.GPU"))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=4)
 

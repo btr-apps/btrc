@@ -1,20 +1,21 @@
 //! StripView: 1-row horizontal virtualized strip built on `Viewport(ScrollX)` + `ElementPool`.
 
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 STRIP_CELL_TEMPLATE_ID = 3;
 
 /// Virtualized horizontal filmstrip / tab strip recycling 3-node cell templates along X.
 public class StripView<T> implements IUiWidget, IVirtualView {
-	u64 rootH;
+	u64 rootH = 0;
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -37,25 +38,16 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 		self.items = Vector<T>();
 		self.formatLabel = labelFormatter || ((i64 idx, T _v) => f"{idx}");
 
-		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
-		self.rootH = vpNode;
-		host.tree.setViewportMode(vpNode, ViewportMode.ScrollX);
-		host.tree.setPreferredSize(vpNode, 0.0, stripHeight);
-		if (parentHandle != null) {
-			host.appendChild(parentHandle, vpNode);
-		}
-
 		ElementPool pool = ElementPool();
 		self.slotPool = pool;
-		string pfx = tagPrefix;
 		f64 cw = itemWidth;
 		f64 ch = stripHeight;
-		pool.registerTemplate(STRIP_CELL_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
-			u64 cell = h.createNode(ControlKind.Surface, scopedTag(pfx, f"cell_{slotIdx}"));
-			u64 thumb = h.createNode(ControlKind.Image, scopedTag(pfx, f"cell_{slotIdx}_img"));
-			u64 lbl = h.createNode(ControlKind.Label, scopedTag(pfx, f"cell_{slotIdx}_lbl"));
+		pool.registerTemplate(STRIP_CELL_TEMPLATE_ID, ControlKind.Surface, scopedTag(tagPrefix, "cell"), (ControlHost h, PoolSlot slot) => {
+			u64 cell = slot.rootHandle;
+			u64 thumb = slot.addPart(h, ControlKind.Image, "img");
+			u64 lbl = slot.addPart(h, ControlKind.Label, "lbl");
 			h.tree.setPreferredSize(cell, cw, ch);
-			h.tree.setCornerRadius(cell, f64(radiusPx(RadiusToken.Sm)));
+			h.tree.setCornerRadius(cell, f64(radiusPx(Corner.Small)));
 			Vector<GridTrack> cols = Vector<GridTrack>(1);
 			cols.push(GridTrack.fr(1.0));
 			Vector<GridTrack> rows = Vector<GridTrack>(2);
@@ -65,14 +57,7 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(cell, rows, 2.0);
 			h.tree.setGridPlacement(thumb, 0, 0, 1, 1);
 			h.tree.setGridPlacement(lbl, 0, 1, 1, 1);
-			h.tree.setFontSize(lbl, f64(typeScaleSize(TypeScale.Caption)));
-			h.appendChild(cell, thumb);
-			h.appendChild(cell, lbl);
-			h.appendChild(container, cell);
-			Vector<u64> parts = Vector<u64>(2);
-			parts.push(thumb);
-			parts.push(lbl);
-			return PoolSlot(STRIP_CELL_TEMPLATE_ID, slotIdx, cell, parts);
+			h.tree.setFontSize(lbl, f64(typeScaleSize(Font.Caption)));
 		}, (ControlHost h, PoolSlot slot) => {
 			u64 img = slot.partHandle(0);
 			if (h.tree.isValid(img)) {
@@ -87,7 +72,11 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 			}
 		});
 		self.viewport = Viewport(ViewportMode.ScrollX, VirtualIndex.uniform(0, itemWidth), pool, STRIP_CELL_TEMPLATE_ID, 640.0, stripHeight, overscan, host.backingScale, 1, 0.0);
-		followScroll(host, vpNode, self);
+		self.rootH = host.createChild(parentHandle, ControlKind.Viewport, scopedTag(tagPrefix, "root"), (node) => {
+			host.tree.setViewportMode(node, ViewportMode.ScrollX);
+			host.tree.setPreferredSize(node, 0.0, stripHeight);
+			followScroll(host, node, self);
+		});
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -106,8 +95,12 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 
 	/// Replaces the strip items and refreshes the horizontal virtual window.
 	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 640.0) {
-		self.items = nextItems.clone();
-		self.viewport.index = VirtualIndex.uniform(self.items.length, self.cellW);
+		i64 change = self.viewport.startItemChange();
+		Vector<T> next = nextItems.clone();
+		if (!self.viewport.setItemCount(change, next.length, self.cellW)) {
+			return;
+		}
+		self.items = next;
 		self.syncVisible(host, viewportW);
 	}
 
@@ -139,12 +132,13 @@ public class StripView<T> implements IUiWidget, IVirtualView {
 		if (item < 0 || item >= self.items.length) {
 			return;
 		}
+		string text = self.formatLabel(item, self.items[item]);
 		u64 image = slot.partHandle(0);
 		u64 label = slot.partHandle(1);
 		if (host.tree.isValid(label)) {
-			host.tree.setText(label, self.formatLabel(item, self.items[item]));
+			host.tree.setText(label, text);
+			host.tree.setSelectedIndex(slot.rootHandle, item == self.selectedIdx ? 1 : 0);
 		}
-		host.tree.setSelectedIndex(slot.rootHandle, item == self.selectedIdx ? 1 : 0);
 		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
 		if (binder != null) {
 			binder(host, image, label, item);

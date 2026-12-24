@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build, loader, meta, reader, templates  # noqa: E402
+from manifests import manifest, tables  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 SPEC = ROOT / "spec"
@@ -29,16 +30,24 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
     def _make_pkg(self, td: Path, files: dict[str, str], name: str = "Demo", toml: str = "") -> Path:
         pkg = td / name
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(
-            f'package {name};\n\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-        )
+        (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": ROOT / "stdlib" / "Core"}))
         for rel, body in files.items():
             p = pkg / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body)
         if toml:
-            (pkg / "btrc.toml").write_text(toml)
+            tables(pkg, toml)
         return pkg
+
+    def test_the_names_in_a_supplied_functions_template_are_reserved_from_the_start(self):
+        # Reserved at the first call, they gave a local named `slot` one name in C or another, depending on what the
+        # same worker had built before.
+        target = templates.load(loader.load(SPEC), "c")
+        texts = [text for written in target.natives.values() for each in written if each.all("emit")
+                 for text in (each.only("emit").text(), *each.only("emit").named.values())]
+        for name in ("slot", "fwrite"):
+            self.assertTrue(any(name in text for text in texts), name)
+            self.assertIn(name, target.identifiers)
 
     def test_target_extends_chain_flags_replace_and_probe_ext(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -254,20 +263,15 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             # @prelude package with [[platform.modules]] excludes inactive OS prelude file cleanly.
             pre_pkg = td / "PlatPre"
             pre_pkg.mkdir()
-            (pre_pkg / "package.btrd").write_text(
-                f'@prelude\npackage PlatPre;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-            )
-            (pre_pkg / "btrc.toml").write_text(
+            (pre_pkg / "btrc.toml").write_text(manifest("PlatPre", folders={"Library.Core": ROOT / "stdlib" / "Core"}, prelude=True))
+            tables(pre_pkg,
                 f'[[platform.modules]]\nos = ["{other_os}"]\nmodules = ["BadOther.btrc"]\n'
             )
             (pre_pkg / "BadOther.btrc").write_text("syntax error in inactive prelude module\n")
             (pre_pkg / "GoodPre.btrc").write_text("public i64 preVal() {\n\treturn 99;\n}\n")
             app_pre = td / "UsePlatPre"
             app_pre.mkdir()
-            (app_pre / "package.btrd").write_text(
-                f'package UsePlatPre;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-                f'@path("{pre_pkg}")\ndependency PlatPre;\n'
-            )
+            (app_pre / "btrc.toml").write_text(manifest("UsePlatPre", folders={"Library.Core": ROOT / "stdlib" / "Core", "PlatPre": pre_pkg}))
             (app_pre / "Program.btrc").write_text("void main() {\n\tConsole.print(preVal());\n}\n")
             res_pre = build.build(str(app_pre), str(td / "store_pre"), 1, str(SPEC))
             self.assertEqual(res_pre.diagnostics, [], res_pre.diagnostics)
@@ -276,21 +280,16 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             # Read-only dependency package with [[native.bindings]] builds cleanly into consumer build/bindings.
             ro_dep = td / "RoDep"
             ro_dep.mkdir()
-            (ro_dep / "package.btrd").write_text(
-                f'package RoDep;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-            )
+            (ro_dep / "btrc.toml").write_text(manifest("RoDep", folders={"Library.Core": ROOT / "stdlib" / "Core"}))
             (ro_dep / "ro.h").write_text("static inline int ro_add(int a, int b) { return a + b; }\n")
-            (ro_dep / "btrc.toml").write_text(
+            tables(ro_dep,
                 '[[native.bindings]]\nmodule = "RoDep.Raw"\nconventions = "c"\nheader = ["ro.h"]\nsymbols = ["ro_add"]\n'
             )
             ro_dep.chmod(0o555)
             try:
                 ro_app = td / "RoApp"
                 ro_app.mkdir()
-                (ro_app / "package.btrd").write_text(
-                    f'package RoApp;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-                    f'@path("{ro_dep}")\ndependency RoDep;\n'
-                )
+                (ro_app / "btrc.toml").write_text(manifest("RoApp", folders={"Library.Core": ROOT / "stdlib" / "Core", "RoDep": ro_dep}))
                 (ro_app / "Program.btrc").write_text("import RoDep.Raw;\nvoid main() {\n\tConsole.print(ro_add(19, 23));\n}\n")
                 res_ro = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC))
                 self.assertEqual(res_ro.diagnostics, [], res_ro.diagnostics)
@@ -299,15 +298,9 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 # Switching target="" -> target="c" AND inserting a new dependency before RoDep keeps local headers valid.
                 dep0 = td / "DepZero"
                 dep0.mkdir()
-                (dep0 / "package.btrd").write_text(
-                    f'package DepZero;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-                )
+                (dep0 / "btrc.toml").write_text(manifest("DepZero", folders={"Library.Core": ROOT / "stdlib" / "Core"}))
                 (dep0 / "Zero.btrc").write_text("public i64 zeroVal() {\n\treturn 0;\n}\n")
-                (ro_app / "package.btrd").write_text(
-                    f'package RoApp;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
-                    f'@path("{dep0}")\ndependency DepZero;\n'
-                    f'@path("{ro_dep}")\ndependency RoDep;\n'
-                )
+                (ro_app / "btrc.toml").write_text(manifest("RoApp", folders={"Library.Core": ROOT / "stdlib" / "Core", "DepZero": dep0, "RoDep": ro_dep}))
                 for obj in (ro_app / "build").rglob("*.o"):
                     obj.unlink()
                 res_ro2 = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="c")

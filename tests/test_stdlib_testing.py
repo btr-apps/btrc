@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build, executable_on_path  # noqa: E402
+from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _make_synthetic_elf64() -> bytes:
@@ -62,20 +65,11 @@ class TestLibraryTesting(unittest.TestCase):
         self,
         code: str,
         deps: tuple[str, ...] = ("Library.Core", "Library.System", "Library.Testing"),
-        toml: str = "",
-        extra_files: dict[str, str] | None = None,
     ) -> Path:
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TestingCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "\n".join(f"dependency {d};" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}\n")
-        if toml:
-            (pkg / "btrc.toml").write_text(toml)
-        for rel, content in (extra_files or {}).items():
-            p = pkg / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content)
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
 
@@ -84,10 +78,8 @@ class TestLibraryTesting(unittest.TestCase):
         code: str,
         deps: tuple[str, ...] = ("Library.Core", "Library.System", "Library.Testing"),
         args: list[str] = (),
-        toml: str = "",
-        extra_files: dict[str, str] | None = None,
     ) -> list[str]:
-        pkg = self._pkg(code, deps=deps, toml=toml, extra_files=extra_files)
+        pkg = self._pkg(code, deps=deps)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
@@ -111,9 +103,8 @@ class TestLibraryTesting(unittest.TestCase):
 
     def test_package_dependencies_and_purified_layout(self):
         testing_dir = ROOT / "stdlib" / "Testing"
-        pkg_text = (testing_dir / "package.btrd").read_text()
-        dep_lines = [ln.strip() for ln in pkg_text.splitlines() if ln.strip().startswith("dependency ")]
-        self.assertEqual(dep_lines, ["dependency Library.Core;", "dependency Library.System;"])
+        said = tomllib.loads((testing_dir / "btrc.toml").read_text())
+        self.assertEqual(said["package"]["stdlib"], ["Library.Core", "Library.System"])
         for removed in (
             "UnixSocket.btrc",
             "PosixUnixSocket.btrc",
@@ -287,7 +278,7 @@ void main() {
 	Expect.equal(rep.totalEdges, 5);
 	Expect.equal(rep.visitedEdges, 5);
 	Expect.near(rep.stateCoveragePct, 100.0, 1e-6);
-	Expect.near(rep.edgeCoveragePct, 100.0, 1e-6);
+	Expect.near(rep.edgeCoveragePct || 0.0, 100.0, 1e-6);
 	Expect.isTrue(JSON.asObject(rep.toJSONValue()) != null);
 	Expect.isTrue(JSON.asObject(JSON.parse(rep.toJSON())) != null);
 	Console.print(true);
@@ -296,7 +287,7 @@ void main() {
 	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
 	QaCoverageReport mk3 = suite.runMonkey(9001, 30);
-	Expect.isTrue(mk1.passed && mk2.passed && mk1.trace.length == 30 && mk2.trace.length == 30);
+	Expect.isTrue(mk1.passed && mk2.passed && mk1.executedSteps == 30 && mk2.executedSteps == 30 && mk1.trace[0] == "<reset>");
 	bool identical = true;
 	bool differs = false;
 	for (i64 i = 0; i < 30; i += 1) {
@@ -523,60 +514,44 @@ void main() {
         self._expect_diag("E0141", "import Library.Testing.UiWatchdog;\nvoid main() { UiWatchdog wd = UiWatchdog(32, 5); Console.print(wd.stallCount); }\n")
         self._expect_diag("E0141", "import Library.Testing.UiWatchdog;\nvoid main() { UiWatchdog wd = UiWatchdog(32, 5); wd.close(); wd.close(); }\n")
 
-    def test_namespaced_goals_f64_multi_catalog_and_cross_target_c11(self):
-        # 1. Two independent namespaced goal_catalog modules imported simultaneously (zero symbol collision!) with f64 targets
-        consumer_toml = (
-            '[[generate]]\n'
-            'module = "PerfGoals"\n'
-            'schema = ["@Library.Testing:tables/goals_schema.btrd", "tables/perf_goals.btrd"]\n'
-            'template = "@Library.Testing:tables/goals_emit.btrd"\n\n'
-            '[[generate]]\n'
-            'module = "SafetyGoals"\n'
-            'schema = ["@Library.Testing:tables/goals_schema.btrd", "tables/safety_goals.btrd"]\n'
-            'template = "@Library.Testing:tables/goals_emit.btrd"\n'
-        )
-        perf_goals_btrd = (
-            '@row("goal_catalog", doc = "Performance Goals")\n'
-            'row PerfCatalog;\n'
-            '@row("milestone", parent = "PerfCatalog", id = "v1", title = "Release V1", order = 1)\n'
-            'row V1;\n'
-            '@row("goal", parent = "PerfCatalog", id = "canvas_ratio", title = "Canvas ratio \\"pro\\"\\\\line1\\nline2", category = "design", metric = "content_ratio", comparator = "GreaterOrEqual", target = "0.65", unit = "ratio", verify_cmd = "btrc-build \\"test\\"\\\\run", milestone = "v1", weight = 2)\n'
-            'row CanvasRatio;\n'
-            '@row("goal", parent = "PerfCatalog", id = "p99_120hz", title = "120Hz frame p99", category = "perf", metric = "frame_p99_ms", comparator = "LessOrEqual", target = "8.33", unit = "ms", verify_cmd = "btrc-build bench", milestone = "v1", weight = 1)\n'
-            'row P99_120Hz;\n'
-        )
-        safety_goals_btrd = (
-            '@row("goal_catalog", doc = "Safety Goals")\n'
-            'row SafetyCatalog;\n'
-            '@row("milestone", parent = "SafetyCatalog", id = "s1", title = "Zero Leaks", order = 1)\n'
-            'row S1;\n'
-            '@row("goal", parent = "SafetyCatalog", id = "leaks_zero", title = "Zero leaks", category = "safety", metric = "leaks", comparator = "Equal", target = "0", unit = "count", verify_cmd = "btrc-build test", milestone = "s1", weight = 1)\n'
-            'row LeaksZero;\n'
-        )
+    def test_goals_f64_two_registries_and_cross_target_c11(self):
+        # 1. Two functions that each make a registry of goals, with f64 targets
         lines = self._run(
             """import Library.Core.Data.JSON;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
-import PerfGoals;
-import SafetyGoals;
+
+GoalRegistry perfGoals() {
+	GoalRegistry goals = GoalRegistry();
+	goals.addMilestone(MilestoneSpec("v1", "Release V1", 1));
+	goals.addGoal(GoalSpec("canvas_ratio", "Canvas ratio \\"pro\\"\\\\line1\\nline2", category = "design", metric = "content_ratio", comparator = GoalComparator.GreaterOrEqual, target = 0.65, unit = "ratio", verifyCmd = "btrc-build \\"test\\"\\\\run", milestone = "v1", weight = 2));
+	goals.addGoal(GoalSpec("p99_120hz", "120Hz frame p99", category = "perf", metric = "frame_p99_ms", comparator = GoalComparator.LessOrEqual, target = 8.33, unit = "ms", verifyCmd = "btrc-build bench", milestone = "v1"));
+	return goals;
+}
+
+GoalRegistry safetyGoals() {
+	GoalRegistry goals = GoalRegistry();
+	goals.addMilestone(MilestoneSpec("s1", "Zero Leaks", 1));
+	goals.addGoal(GoalSpec("leaks_zero", "Zero leaks", category = "safety", metric = "leaks", comparator = GoalComparator.Equal, target = 0.0, unit = "count", verifyCmd = "btrc-build test", milestone = "s1"));
+	return goals;
+}
 
 void main() {
-	// Both generated catalogs coexist cleanly under their own class namespaces
-	Expect.equal(PerfCatalog.goalCount(), 2);
-	Expect.equal(SafetyCatalog.goalCount(), 1);
-	GoalRegistry perfReg = PerfCatalog.buildRegistry();
-	GoalRegistry safeReg = SafetyCatalog.buildRegistry();
+	GoalRegistry perfReg = perfGoals();
+	GoalRegistry safeReg = safetyGoals();
 	Expect.equal(perfReg.goalCount, 2);
 	Expect.equal(safeReg.goalCount, 1);
+	Expect.equal(perfReg.milestoneCount, 1);
+	Expect.equal(safeReg.milestoneCount, 1);
 
-	// Verify :escape round-trip, compile-time GoalComparator.*, and f64 target threshold
+	// Verify an escaped title, GoalComparator.*, and f64 target threshold
 	GoalSpec g0 = Expect.notNull(perfReg.goal("canvas_ratio"));
 	Expect.isTrue(g0.title.contains("\\"pro\\"") && g0.title.contains("\\\\") && g0.title.contains("\\n"));
 	Expect.isTrue(g0.verifyCmd.contains("\\"test\\"") && g0.verifyCmd.contains("\\\\"));
 	Expect.equal(g0.comparator, GoalComparator.GreaterOrEqual);
 	Expect.near(g0.target, 0.65, 1e-9);
 	Expect.isTrue(g0.evaluate(0.72) && !g0.evaluate(0.50));
-	Expect.isTrue(JSON.asObject(JSON.parse(PerfCatalog.catalogJSON())) != null);
+	Expect.isTrue(JSON.asObject(JSON.parse(perfReg.toCatalogJSON())) != null);
 
 	// Free comparator helpers (no GoalComparatorOps wrapper)
 	Expect.equal(Expect.notNull(parseGoalComparator("gte")), GoalComparator.GreaterOrEqual);
@@ -585,11 +560,11 @@ void main() {
 	Expect.isFalse(goalComparatorMatches(GoalComparator.Equal, Math.nan(), 1.0));
 	Expect.equalText(goalStatusName(GoalStatus.Passed), "passed");
 
-	// Evaluate fractional metrics on PerfCatalog and integer metrics on SafetyCatalog
+	// Evaluate fractional metrics of perfGoals and integer metrics of safetyGoals
 	Map<string, f64> perfMeas = Map<string, f64>();
 	perfMeas["content_ratio"] = 0.78;
 	perfMeas["frame_p99_ms"] = 9.5;
-	GoalReport perfRep = PerfCatalog.evaluate(perfMeas);
+	GoalReport perfRep = perfReg.evaluate(perfMeas);
 	Expect.isFalse(perfRep.allPassed);
 	Expect.equal(perfRep.passedGoals, 1);
 	Expect.equal(perfRep.failedGoals, 1);
@@ -599,7 +574,7 @@ void main() {
 
 	Map<string, f64> safeMeas = Map<string, f64>();
 	safeMeas["leaks"] = 0.0;
-	GoalReport safeRep = SafetyCatalog.evaluate(safeMeas);
+	GoalReport safeRep = safeReg.evaluate(safeMeas);
 	Expect.isTrue(safeRep.allPassed && safeRep.passedGoals == 1);
 
 	// Weight saturation guard
@@ -612,11 +587,6 @@ void main() {
 }
 """,
             deps=("Library.Core", "Library.Testing"),
-            toml=consumer_toml,
-            extra_files={
-                "tables/perf_goals.btrd": perf_goals_btrd,
-                "tables/safety_goals.btrd": safety_goals_btrd,
-            },
         )
         self.assertEqual(lines, ["true"])
 
@@ -629,7 +599,6 @@ import Library.Core.Text.Regex;
 import Library.Core.Time.DateTime;
 import Library.Core.Time.Duration;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
 import Library.Testing.QaSuite;
@@ -685,24 +654,14 @@ void main() {
 	} finally {
 		wd.close();
 	}
-	WorkScheduler ws = WorkScheduler(1, 1);
-	bool singleThreaded = false;
-	try {
-		singleThreaded = ws.workerCount == 0;
-	} finally {
-		ws.close();
-	}
-	if (singleThreaded) {
-		Mutex mu = Mutex();
+	if (!Runtime.hasThreads()) {
+		MutexGuard<bool> guard = Mutex<bool>(false).lock();
 		CondVar cv = CondVar();
-		mu.lock();
 		bool threw = false;
 		try {
-			cv.wait(mu);
+			cv.wait(guard);
 		} catch (StateError e) {
 			threw = e.message().contains("unsupported");
-		} finally {
-			mu.unlock();
 		}
 		Expect.isTrue(threw);
 	}
@@ -729,11 +688,12 @@ void main() {
         self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
 
         # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
-        res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
-        self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-        win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
-        self.assertIn("return false;", win_plat_c)
-        self.assertNotIn("return true;", win_plat_c)
+        with self.subTest(target="windows"), real_headers.for_target("windows", self):
+            res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
+            self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
+            win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
+            self.assertIn("return false;", win_plat_c)
+            self.assertNotIn("return true;", win_plat_c)
 
         # Also verify host target builds & executes cleanly
         res_host = build(cross_pkg, Path(self._tmp.name) / "store_host", jobs=2)

@@ -1,13 +1,10 @@
-//! Directory listing, recursive creation/removal/traversal, working directory, and temp directories.
+//! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
 
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
 import Library.System.Clock;
-import Library.System.Env;
-import Library.System.Error;
+import Library.System.DirectoryBackend;
 import Library.System.File;
+import Library.System.FolderBackend;
 import Library.System.Path;
-import Library.System.RawPosix;
 
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
@@ -32,179 +29,199 @@ public struct DirEntry {
 	}
 }
 
-/// Directory operations over POSIX filesystems.
+/// Goes through everything beneath a folder, one entry at a time: the entries of each folder in the order of their names, and
+/// what is in a folder right after the folder itself. Links are not followed. A folder is read when the walk gets into it, so
+/// one that is skipped costs nothing, and one that was removed meanwhile, or replaced by a file or a link, has nothing in it.
+///
+/// Each folder is opened by its whole path. So if something else puts a link in the place of a folder further up while the walk is
+/// beneath it, the walk goes on where that link leads.
+///
+/// ```btrc
+/// DirectoryWalk walk = DirectoryWalk("project");
+/// DirEntry? entry = walk.next();
+/// while (entry != null) {
+/// 	if (entry.name == ".git") {
+/// 		walk.skip();
+/// 	}
+/// 	entry = walk.next();
+/// }
+/// ```
+public class DirectoryWalk {
+	/// What was listed and is still to come, the next one last.
+	private Vector<DirEntry> left = [];
+	/// The folder that `next` returned last. The walk gets into it with the next call.
+	private string? folder = null;
+
+	/// Starts at `root`, which isn't an entry itself. Throws if it can't be read.
+	public DirectoryWalk(string root) {
+		self.enter(root, true);
+	}
+
+	private void enter(string path, bool followLink) {
+		Vector<DirEntry> entries = Directory.listSorted(path, followLink);
+		for (i64 i = entries.length - 1; i >= 0; i -= 1) {
+			self.left.push(entries[i]);
+		}
+	}
+
+	/// Whether listing `folder` failed because there is no folder any more. The error alone doesn't say so, because the system can
+	/// report the same one for a folder that is there.
+	private static bool isGone(string folder, PlatformError e) {
+		if (e.kind != ErrorKind.NotFound && e.kind != ErrorKind.NotDirectory) {
+			return false;
+		}
+		try {
+			return !File.linkInfo(folder).isDirectory;
+		} catch (PlatformError missing) {
+			return missing.kind == ErrorKind.NotFound || missing.kind == ErrorKind.NotDirectory;
+		}
+	}
+
+	/// The next entry, or `null` at the end. If the folder before it can't be read, this throws an error with its path, and the call
+	/// after that goes on behind it.
+	public DirEntry? next() {
+		string? entered = self.folder;
+		self.folder = null;
+		if (entered != null) {
+			try {
+				self.enter(entered, false);
+			} catch (PlatformError e) {
+				if (!DirectoryWalk.isGone(entered, e)) {
+					throw e;
+				}
+			}
+		}
+		DirEntry? entry = self.left.pop();
+		if (entry != null && entry.isDirectory) {
+			self.folder = entry.path;
+		}
+		return entry;
+	}
+
+	/// Leaves out what is in the folder that `next` returned last.
+	@noThrow public void skip() {
+		self.folder = null;
+	}
+}
+
+/// Cross-platform directory operations over native OS filesystems.
 public class Directory {
 	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
 	public static Vector<DirEntry> list(string path) {
-		Vector<string> names = Vector<string>();
-		try {
-			names = listDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
-		names.sort();
-		Vector<DirEntry> entries = Vector<DirEntry>(names.length);
-		for name in names {
-			string full = Path.join(path, name);
-			bool isD = false;
-			bool isF = false;
-			bool isL = false;
-			try {
-				var info = File.linkInfo(full);
-				isD = info.isDirectory;
-				isF = info.isFile;
-				isL = info.isSymlink;
-			} catch (SystemError ignored) {}
-			entries.push(DirEntry(name, full, isD, isF, isL));
-		}
+		return Directory.listSorted(path, true);
+	}
+
+	/// What `list` returns. Without `followLink` it throws `NotDirectory` for a link to a folder.
+	static Vector<DirEntry> listSorted(string path, bool followLink) {
+		Vector<DirEntry> entries = platformListDirectory(path, followLink);
+		entries.sortBy((a, b) => a.name < b.name ? -1 : (b.name < a.name ? 1 : 0));
 		return entries;
 	}
 
 	/// Creates a single directory at `path` (default mode 0o755).
 	public static void create(string path, u32 mode = 0o755) {
-		try {
-			createDirectory(path, mode);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformCreateDirectory(path, mode);
 	}
 
-	/// Creates `path` and any missing parent directories.
+	/// Creates `path` and any missing parent directories. A folder that is already there stays as it is.
 	public static void createAll(string path, u32 mode = 0o755) {
-		string norm = Path.normalize(path);
-		if (norm.isEmpty || norm == "." || norm == "/") {
+		if (path.isEmpty || Directory.isDirectory(path)) {
 			return;
 		}
-		if (File.exists(norm)) {
-			var info = File.info(norm);
-			if (info.isDirectory) {
-				return;
-			}
-			throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path exists and is not a directory");
-		}
-		try {
-			var linfo = File.linkInfo(norm);
-			if (linfo.isSymlink) {
-				throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path is a dangling symlink");
-			}
-		} catch (SystemError e) {
-			if (e.kind != SystemErrorKind.NotFound) {
-				throw e;
-			}
-		}
-		string parent = Path.parent(norm);
-		if (parent != norm && parent != "." && parent != "/") {
+		string parent = Path.parent(path);
+		if (parent != path) {
 			Directory.createAll(parent, mode);
 		}
 		try {
-			Directory.create(norm, mode);
-		} catch (SystemError e) {
-			if (e.kind == SystemErrorKind.AlreadyExists && File.exists(norm)) {
-				var check = File.info(norm);
-				if (check.isDirectory) {
-					return;
-				}
+			Directory.create(path, mode);
+		} catch (PlatformError e) {
+			// Someone else can have made it meanwhile, and `new/..` is there as soon as `new` is.
+			if (!Directory.isDirectory(path)) {
+				throw e;
 			}
-			throw e;
+		}
+	}
+
+	static bool isDirectory(string path) {
+		try {
+			return File.info(path).isDirectory;
+		} catch (PlatformError ignored) {
+			return false;
 		}
 	}
 
 	/// Removes an empty directory at `path`.
 	public static void remove(string path) {
-		try {
-			removeDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformRemoveDirectory(path);
 	}
 
-	/// Recursively removes `path` and all contents without following symbolic links.
+	/// Removes the file, link or folder at `path`, and everything in the folder. Links are removed and never followed, also
+	/// when something else puts one in the place of a folder meanwhile. `path` must end with a name: `.`, `..` and a root
+	/// throw `InvalidPath`.
 	public static void removeAll(string path) {
-		var info = File.linkInfo(path);
-		if (info.isSymlink || !info.isDirectory) {
-			File.remove(path);
-			return;
-		}
-		Vector<DirEntry> items = Directory.list(path);
-		for entry in items {
-			if (entry.isDirectory && !entry.isSymlink) {
-				Directory.removeAll(entry.path);
-			} else {
-				File.remove(entry.path);
+		platformRemoveTree(path);
+	}
+
+	/// Everything beneath `root`, in the order of a `DirectoryWalk`. That one can leave out folders and doesn't hold the whole tree.
+	/// A folder that can't be read is an error with its path. With `skipUnreadable` what is in it is left out, unless it's `root`.
+	public static Vector<DirEntry> walk(string root, bool skipUnreadable = false) {
+		Vector<DirEntry> found = [];
+		DirectoryWalk walk = DirectoryWalk(root);
+		while (true) {
+			try {
+				DirEntry? entry = walk.next();
+				if (entry == null) {
+					return found;
+				}
+				found.push(entry);
+			} catch (PlatformError e) {
+				if (!skipUnreadable) {
+					throw e;
+				}
 			}
 		}
-		Directory.remove(path);
+		return found;
 	}
 
-	static void walkInto(string dir, Vector<DirEntry> acc) {
-		Vector<DirEntry> items = Directory.list(dir);
-		for entry in items {
-			acc.push(entry);
-			if (entry.isDirectory && !entry.isSymlink) {
-				Directory.walkInto(entry.path, acc);
-			}
-		}
-	}
-
-	/// Recursively visits all entries beneath `root` in sorted pre-order (without following symlinks).
-	public static Vector<DirEntry> walk(string root) {
-		Vector<DirEntry> acc = Vector<DirEntry>();
-		Directory.walkInto(root, acc);
-		return acc;
-	}
-
-	/// Returns the current working directory.
+	/// Returns the current working directory. Throws `ErrorKind.Unsupported` on Web.
 	public static string current() {
-		try {
-			return currentDirectory();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		return platformCurrentDirectory();
 	}
 
 	/// Changes the current working directory to `path`.
 	public static void setCurrent(string path) {
-		try {
-			changeDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformSetCurrentDirectory(path);
 	}
 
-	/// Returns the system temporary directory path.
+	/// The bytes that this user can still write to the volume that `path` is on.
+	public static i64 freeBytes(string path) {
+		return platformFreeBytes(path);
+	}
+
+	/// The folder for temporary files, without a separator at the end: what `TMPDIR`, `TEMP` or `TMP` names, or else `/tmp`, and
+	/// on Windows what `GetTempPathW` says. Android has no such folder for every program, so without one of the variables it throws:
+	/// an app sets `TMPDIR` to its own cache folder, `Context.getCacheDir()`.
 	public static string tempDir() {
-		string? t = Env.get("TMPDIR");
-		if (t != null && !t.isEmpty) {
-			return Path.normalize(t);
-		}
-		string? t2 = Env.get("TEMP");
-		if (t2 != null && !t2.isEmpty) {
-			return Path.normalize(t2);
-		}
-		string? t3 = Env.get("TMP");
-		if (t3 != null && !t3.isEmpty) {
-			return Path.normalize(t3);
-		}
-		return "/tmp";
+		return Path.trimTrailingSeps(platformTempDirectory(), hostPathStyle());
 	}
 
 	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.
 	public static string makeTempDir(string prefix = "btrc_") {
 		string base = Directory.tempDir();
-		i32 pid = processId();
+		i32 pid = platformDirCurrentPid();
 		i64 stamp = Clock.monotonicNanos();
 		for (i64 attempt = 0; attempt < TEMP_DIR_MAX_ATTEMPTS; attempt += 1) {
 			string cand = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
 			try {
 				Directory.create(cand, 0o700);
 				return cand;
-			} catch (SystemError e) {
-				if (e.kind == SystemErrorKind.AlreadyExists) {
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.AlreadyExists) {
 					continue;
 				}
 				throw e;
 			}
 		}
-		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "makeTempDir", base, "exhausted temp directory attempts");
+		throw PlatformError("makeTempDir", path = base, kind = ErrorKind.AlreadyExists, detail = "exhausted temp directory attempts");
 	}
 }

@@ -42,7 +42,6 @@ const i64 MTL_STORAGE_OFFSET_ALIGNMENT = 16;
 const i64 MTL_ROW_PITCH_ALIGNMENT = 16;
 // Metal has 31 slots for buffers, of which 8 are for vertices, 31 for textures and 16 for samplers.
 const i32 MTL_BIND_SLOTS = 16;
-const i32 MTL_VERTEX_BUFFERS = 8;
 const i32 MTL_COLOR_ATTACHMENTS = 8;
 // Metal takes any number of workgroups that fits. Other devices stop here.
 const i32 MTL_MAX_WORKGROUPS = 65535;
@@ -82,11 +81,11 @@ public class MetalDriver implements IGpuBackend {
 		self.libraries = Vector<MtlObject>();
 	}
 
-	private static GpuLimits readLimits(MtlObject dev, MetalInvocationBridge bridge, MetalGpuFacts gpu) {
+	private static GpuLimits readLimits(MtlObject dev, MetalGpuFacts gpu) {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
-		var (x, y, z) = bridge.largestThreadgroup(dev);
+		MtlSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, MTL_VERTEX_BUFFERS, i32(x), i32(y), i32(z), i32(Math.max(x, Math.max(y, z))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes);
+		return GpuLimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes);
 	}
 
 	/// Takes the system's GPU, and tells its name, whether it shares its memory with the CPU, and its limits.
@@ -108,7 +107,7 @@ public class MetalDriver implements IGpuBackend {
 			MetalInvocationBridge bridge = MetalInvocationBridge(device);
 			MetalGpuFacts gpu = MetalGpuFacts(device, bridge);
 			MetalEncoder encoder = MetalEncoder(device, bridge, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(pools, queue)));
-			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, bridge, gpu));
+			return (encoder, name, MTLDevice_hasUnifiedMemory(device), MetalDriver.readLimits(device, gpu));
 		} finally {
 			pools.drainPool(pool);
 			CATransaction_commit();
@@ -219,12 +218,13 @@ public class MetalDriver implements IGpuBackend {
 		if (MetalInvocationBridge.threadgroupExceedsLimit(x, y, z, most)) {
 			throw InvalidArgumentError(f"the workgroup is {x}x{y}x{z}, and Metal allows this function {most} invocations");
 		}
-		if (reflection != null) {
-			Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
-			addMetalNeeds(open.bridge, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
-			facts.compiled(found);
+		if (reflection == null) {
+			throw StateError("Metal doesn't tell what the function of the compute pipeline reads");
 		}
-		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, x, y, z);
+		Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+		addMetalNeeds(open.bridge, found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+		facts.compiled(found);
+		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		self.objects.computePipelines.put(id.bits, entry);
 		return id;
@@ -265,9 +265,9 @@ public class MetalDriver implements IGpuBackend {
 			}
 		}
 		u64 most = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
-		i32 x = tgX > 0 ? tgX : Math.min(threadsX, pipe.workgroupX);
-		i32 y = tgY > 0 ? tgY : Math.min(threadsY, pipe.workgroupY);
-		i32 z = tgZ > 0 ? tgZ : Math.min(threadsZ, pipe.workgroupZ);
+		i32 x = tgX > 0 ? tgX : Math.min(threadsX, i32(pipe.kernel.workgroup.width));
+		i32 y = tgY > 0 ? tgY : Math.min(threadsY, i32(pipe.kernel.workgroup.height));
+		i32 z = tgZ > 0 ? tgZ : Math.min(threadsZ, i32(pipe.kernel.workgroup.depth));
 		if (MetalInvocationBridge.threadgroupExceedsLimit(x, y, z, most)) {
 			throw InvalidArgumentError(f"the workgroup is {x}x{y}x{z}, and Metal allows this function {most} invocations");
 		}
@@ -287,7 +287,7 @@ public class MetalDriver implements IGpuBackend {
 			if (uniformBytes != null) {
 				MTLComputeCommandEncoder_setBytes_length_atIndex(enc, uniformBytes, u64(uniformBytes.length), u64(uniformSlot));
 			}
-			open.bridge.invokeDispatchThreads(enc, u64(threadsX), u64(threadsY), u64(threadsZ), u64(x), u64(y), u64(z));
+			MTLComputeCommandEncoder_dispatchThreads_threadsPerThreadgroup(enc, MtlSize(u64(threadsX), u64(threadsY), u64(threadsZ)), MtlSize(u64(x), u64(y), u64(z)));
 			open.batch.commit(0, null);
 			self.cmdBuffersCount += 1;
 			self.dispatchesCount += 1;
@@ -412,7 +412,7 @@ public class MetalDriver implements IGpuBackend {
 		try {
 			self.cmdBuffersCount += 1;
 			if (hasStencil(desc.format)) {
-				return readMetalDepthStencilMipBytes(open.device, open.batch, open.bridge, entry, mipLevel, layer);
+				return readMetalDepthStencilMipBytes(open.device, open.batch, entry, mipLevel, layer);
 			}
 			MtlObject? staging = MTLDevice_newBufferWithLength_options(open.device, u64(checkedAlignUp(mip.byteSize, MTL_BLIT_ALIGN_BYTES)), MTL_RESOURCE_STORAGE_MODE_SHARED);
 			if (staging == null) {
@@ -420,7 +420,8 @@ public class MetalDriver implements IGpuBackend {
 			}
 			i64 pitch = desc.dimension == GpuTextureDimension.D1 ? 0 : mip.rowPitch;
 			open.batch.begin();
-			open.bridge.encodeBlitTextureToBuffer(open.batch.blitEncoder(), entry.live(), is3d ? 0 : layer, mipLevel, 0, 0, is3d ? layer : 0, textureMipExtent(desc.width, mipLevel), textureMipExtent(desc.height, mipLevel), staging, 0, pitch, 0, MTL_BLIT_OPTION_NONE);
+			MtlSize size = MtlSize(u64(textureMipExtent(desc.width, mipLevel)), u64(textureMipExtent(desc.height, mipLevel)), 1);
+			MTLBlitCommandEncoder_copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(open.batch.blitEncoder(), entry.live(), is3d ? 0 : u64(layer), u64(mipLevel), MtlOrigin(0, 0, is3d ? u64(layer) : 0), size, staging, 0, u64(pitch), 0, MTL_BLIT_OPTION_NONE);
 			open.batch.commitAndWait();
 			MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 			MTLBuffer_contents(staging).copyBytesAt(0, out);

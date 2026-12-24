@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -37,9 +38,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        header = f"@native package {pkg.name};\n" if native else f"package {pkg.name};\n"
-        (pkg / "package.btrd").write_text(f"{header}{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps, native=native))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -51,10 +50,12 @@ class _SharedStoreTestCase(unittest.TestCase):
 class TestStdlibScripting(_SharedStoreTestCase):
     def test_language_semantics_closures_collections_try_catch_and_host_callbacks(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{Bytecode, Engine, Error, Value};
+import Library.Scripting.{Bytecode, Engine, Error, Permissions, Value};
 
 void main() {
-	ScriptEngine eng = ScriptEngine();
+	ScriptPermissions perms = ScriptPermissions.standard();
+	perms.grant("addTax");
+	ScriptEngine eng = ScriptEngine(perms);
 
 	// 1. Pratt precedence, unary, ternary, and short-circuit && / ||
 	Console.print(eng.eval("2 + 3 * 4 - 10 / 2 + 7 % 4").toString());
@@ -311,7 +312,9 @@ void main() {
 	bool hexOvfHit = false;
 	try { eng.compile("0x8000000000000000"); } catch (ScriptCompileError e) { hexOvfHit = true; }
 	CompiledScript isoCs = eng.compile("fn get42() { mutate(); return 42; } get42()");
-	ScriptVM isoVm = ScriptVM(ScriptPermissions.standard());
+	ScriptPermissions isoPerms = ScriptPermissions.standard();
+	isoPerms.grant("mutate");
+	ScriptVM isoVm = ScriptVM(isoPerms);
 	isoVm.registerHostFunction("mutate", (Vector<ScriptValue> args) => {
 		isoCs.functions[1].chunk.patchA(0, 999999);
 		isoCs.functions[1].chunk.constants.clear();
@@ -413,14 +416,14 @@ void main() {
     def test_hardware_media_system_packed_layouts_and_realtime_codecs(self):
         lines = self._run([
             "Library.Core",
-            "Library.Media",
+            "Library.Image",
             "Library.Hardware",
             "Library.System",
             "Library.Scripting",
         ], r"""
 import Library.Core.Bytes.CodecOps;
 import Library.Hardware.{Bluetooth, Gamepad, Hid, PacketHeaders, Usb};
-import Library.Media.{Exif, ExifTables, RawPipeline};
+import Library.Image.{Exif, ExifTables, RawPipeline};
 import Library.Scripting.{Bytecode, OpcodeTable};
 import Library.System.{CLI, Env, File, Power, PowerTypes, ProcessMetrics};
 
@@ -467,7 +470,7 @@ u64 hashViaInterface(IHashable h) {
 }
 
 void main() {
-	// 1. Exact packed struct sizes across Hardware, Media, System, and Scripting.
+	// 1. Exact packed struct sizes across Hardware, Image, System, and Scripting.
 	bool sizesOk = @sizeOf<BleAddress>() == 8
 		&& @sizeOf<BleUuid>() == 16
 		&& @sizeOf<ExifEntry>() == 24

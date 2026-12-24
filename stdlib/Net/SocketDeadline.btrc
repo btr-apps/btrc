@@ -1,0 +1,40 @@
+//! SocketDeadline: when a socket operation gives up, as a time of `Clock.monotonicNanos()`; null means never.
+
+import Library.System.Clock;
+
+const i64 SOCKET_NANOS_PER_MS = 1000000;
+
+/// Deadlines of operations that may take many system calls.
+class SocketDeadline {
+	/// The time `timeoutMs` from now, or null for a negative time-out.
+	static i64? after(i32 timeoutMs) {
+		return timeoutMs < 0 ? null : Clock.monotonicNanos() + i64(timeoutMs) * SOCKET_NANOS_PER_MS;
+	}
+
+	/// Whichever comes first; null counts as never.
+	static i64? earlier(i64? one, i64? other) {
+		if (one == null) {
+			return other;
+		}
+		return other == null ? one : Math.min(one, other);
+	}
+
+	/// Whether the time has passed. Between the parts of one write this holds even for a peer that always makes some room.
+	static bool isOver(i64? deadlineNs) {
+		return deadlineNs != null && Clock.monotonicNanos() >= deadlineNs;
+	}
+
+	/// The error of an `operation` whose time is up.
+	static PlatformError timeOut(string operation, string target = "") {
+		return PlatformError(operation, path = target, kind = ErrorKind.TimedOut, detail = "timed out");
+	}
+
+	/// How long `poll` may wait: the milliseconds that are left, rounded up; 0 once the time has passed and -1 for no deadline.
+	static i32 pollMs(i64? deadlineNs) {
+		if (deadlineNs == null) {
+			return -1;
+		}
+		i64 left = Math.max(deadlineNs - Clock.monotonicNanos(), 0);
+		return i32(Math.min((left + SOCKET_NANOS_PER_MS - 1) / SOCKET_NANOS_PER_MS, i64(I32_MAX)));
+	}
+}

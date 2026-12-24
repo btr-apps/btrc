@@ -15,12 +15,13 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
-from .interface import written
-from .lexer import number, unescape
-from .loader import TYPE_NAME, Language, a, split
-from .parser import MANY, PARAMETER
+from .lexer import number
+from .loader import TYPE_NAME, Language, a, renamed, split
+from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
-from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word
+from .symbol_table import CheckError, SymbolTable, Types, Word
+from .type_names import TypeCode
+from .type_text import given
 
 
 class Core:
@@ -29,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "choices", "closure")
+                 "loose", "converted", "use", "narrowed", "others", "closure", "checked")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -45,16 +46,17 @@ class Core:
         self.loose: tuple | None = ()
         self.converted: tuple = ()  # (expression, the @coercion features it goes inside, each with its types)
         self.narrowed: frozenset | None = None
-        self.choices: tuple[Core, ...] = ()
+        self.others: list[tuple] = []  # the overloads that fit too, for a context that expects the type of one
         self.closure: dict | None = None
+        self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
         self.feature, self.values, self.word = other.feature, other.values, other.word
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
-        self.deferred, self.converted, self.choices, self.closure = (
-            other.deferred, other.converted, other.choices, other.closure)
+        self.deferred, self.converted, self.others, self.closure = (
+            other.deferred, other.converted, other.others, other.closure)
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,
@@ -75,10 +77,7 @@ class Core:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
         of the function it calls, which has a type in its turn."""
-        if wanted in self.generics:
-            if wanted not in self.types:
-                return False, wanted
-            wanted = self.types[wanted]
+        for _ in range(2):
             if wanted in self.generics:
                 if wanted not in self.types:
                     return False, wanted
@@ -87,8 +86,7 @@ class Core:
             if self.packs:
                 wanted = self.expand_packs(wanted)
             if self.types:
-                wanted = TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()),
-                                       TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()), wanted))
+                wanted = renamed(renamed(wanted, self.types), self.types)
             return not (self.generics and self.unbound(wanted)), self.feature.language.flat(wanted)
         return True, wanted
 
@@ -116,7 +114,19 @@ class Wider(Exception):
         self.name, self.type = name, type
 
 
-class Inference:
+def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
+    """Wraps `core` in an ordered list of `@coercion` conversion features."""
+    made = core
+    for feat, types in conversion:
+        made = Core(feat, [made], core.word)
+        made.types = types
+        made.type = made.resolve(feat.result)[1]
+        if core.closure is not None and qualifiers(made.type)[1] == qualifiers(core.type)[1]:
+            core.closure["given"] = made.type  # the type with fewer restrictions that a function value is given to
+    return made
+
+
+class Inference(TypeCode):
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
     types: Types
@@ -159,7 +169,7 @@ class Inference:
                 continue
             found = value.category if isinstance(value, Core) else None
             if known:
-                fine = (found is None or found in self.types[type].categories
+                fine = (found is None or found in self.types[type].categories or self.other(value, type) is not None
                         or self.through(type, found, value.word) is not None)
                 name = core.slot(wanted)
                 for generic in self.types.generic.values() if not fine and name in (core.loose or ()) else []:
@@ -172,6 +182,7 @@ class Inference:
                 fine, core.category = narrower is not None or found is None, narrower or core.category
             elif found is not None and (cat := self.category(core, type)) is not None:
                 fine = (self.narrower(cat, found) is not None
+                        or any(split(each.result)[0] == split(type)[0] for each, *_ in value.others)
                         or (cat in self.language.wraps and found in self.language.wraps))
             if not fine:
                 expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
@@ -197,16 +208,16 @@ class Inference:
         features convert it, which nothing does to one that is `assigned` to. Otherwise the type
         parameter takes this expression's type, if an expression gave it the type it has and that
         type converts to this one."""
+        if value.others:
+            self.measure(core, wanted, value)
+        known, type = core.resolve(wanted)
         if value.pending is not None:
             deferred.append((wanted, value))
             return
-        known, type = core.resolve(wanted)
         if value.closure and value.closure.get("no_box") and type:
-            add = qualifiers(type)[0] & self.language.box_effects
-            if add:
-                vf, vb = qualifiers(value.type)
-                if not (add <= vf):
-                    value.type = qualify_type(vf | add, vb)
+            add, (vf, vb) = qualifiers(type)[0] & self.language.box_effects, qualifiers(value.type)
+            if not add <= vf:
+                value.type = qualify_type(vf | add, vb)
         if not known and wanted not in core.feature.generics and self.types[value.type].void:
             # What has no value goes only where any expression does: where a feature's own type parameter is expected.
             raise CheckError(value.word, "E0103", f"expected a value, found {self.language.spell(value.type)}")
@@ -229,7 +240,7 @@ class Inference:
             if not assigned and core.loose is not None:
                 core.loose += given
         elif type is not None and type != value.type and not self.own(core, wanted, value):
-            conversion = None if assigned else self.conversion(value.type, type, value.word)
+            conversion = None if assigned else self.other(value, type) or self.conversion(value.type, type, value.word)
             if conversion is not None:
                 core.converted += ((value, conversion),)
                 return
@@ -240,16 +251,37 @@ class Inference:
                 raise self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
 
+    def other(self, value: Core, type: str) -> list | None:
+        """How to make an expression of the type its context expects from an overload that wasn't chosen for
+        it: that overload, and then @coercion features. A list literal is a `Vector`, and a fixed array where
+        one is expected."""
+        for feature, order, given in value.others:
+            made = Core(feature, [], value.word)
+            if self.binds(made, feature.result, type, value.word):
+                [found] = self.fit(feature, order, given, value.word, [], made.types)
+                if isinstance(found, CheckError):
+                    raise found
+                return [found]
+        for feature, types, known, source in self.makers(type, value.word) if value.others else ():
+            if known and (steps := self.other(value, source)) is not None:
+                return [*steps, (feature, types)]
+        return None
+
+    def makers(self, type: str, word: Word):
+        """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
+        of the type that it makes it from: see `Core.resolve`."""
+        for feature in self.language.implicit:
+            made = Core(feature, [None], word)
+            if self.binds(made, feature.result, type, word):
+                yield feature, made.types, *made.resolve(feature.parameters[0].kind)
+
     def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
         """Whether a @coercion feature makes the type that a function's parameter expects from
         this expression's, where a type parameter in the expected type has no type yet: a `T?`
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
         saved = dict(core.types)
-        sources = [] if subtype_only else [
-            made.resolve(feature.parameters[0].kind)[1] for feature in self.language.implicit
-            for made in [Core(feature, [None], value.word)]
-            if self.binds(made, feature.result, type, value.word)]
+        sources = [] if subtype_only else [source for *_, source in self.makers(type, value.word)]
         for source, found in [*((each, value.type) for each in sources),
                               *((wanted, each.name) for each in self.types.inherited(value.type))]:
             if self.binds(core, source, found, value.word):
@@ -270,11 +302,8 @@ class Inference:
     def own(self, core: Core, wanted: str, value: Core) -> bool:
         """Whether a parameter expects the type that a narrowed variable has itself, as a test of
         it does. The variable is then read as it is."""
-        if value.feature not in self.language.narrowed:
-            return False
-        try:
-            self.bind(core, wanted, value.values[0].type, value.word)
-        except CheckError:
+        if value.feature not in self.language.narrowed or not self.binds(
+                core, wanted, value.values[0].type, value.word):
             return False
         core.converted += ((value, None),)
         return True
@@ -317,29 +346,23 @@ class Inference:
         """For an expression that has no type yet, where a type outside its category is expected:
         the @coercion feature that makes that type from one in its category, with the types of
         the feature's type parameters, and that type. None if there is none."""
-        for feature in self.language.implicit:
-            made = Core(feature, [None], word)
-            try:
-                self.bind(made, feature.result, type, word)
-            except CheckError:
-                continue
-            known, source = made.resolve(feature.parameters[0].kind)
-            if known and category in self.types[source].categories:
-                return feature, made.types, source
-        return None
+        return next(((feature, types, source) for feature, types, known, source in self.makers(type, word)
+                     if known and category in self.types[source].categories), None)
 
     def convert(self, core: Core) -> None:
         """Puts each expression that the overload converts inside its @coercion features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            made = value if conversion is not None else value.values[0]
-            for feature, types in conversion or []:
-                made = Core(feature, [made], value.word)
-                made.types = types
-                made.type = made.resolve(feature.result)[1]
+            made = value.values[0] if conversion is None else self.steps(value, conversion)
             core.values = [made if each is value else [made if one is value else one for one in each]
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()
+
+    def steps(self, value: Core, conversion: list) -> Core:
+        """An expression after the steps that convert it: see `conversion` and `other`."""
+        if isinstance(conversion[0], Core):
+            return wrap_implicit(self.commit(conversion[0]), conversion[1:])
+        return wrap_implicit(value, conversion)
 
     def bind(self, core: Core, wanted: str | None, type: str, word: Word, top: bool = True) -> None:
         """Checks a type against what a parameter expects. A type parameter in that with no type
@@ -388,22 +411,18 @@ class Inference:
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
                 self.literal(core, value, self.types[type])
-            elif known and (value.category is None or value.category in self.types[type].categories):
-                self.infer(value, type)
-            elif known:  # the expression gets a type that a @coercion feature makes this one from
-                found = self.through(type, value.category, value.word)
-                if found is None:
-                    raise self.unexpected(value, type)
-                feature, types, source = found
-                self.infer(value, source)
-                core.converted += ((value, [(feature, types)]),)
-                self.convert(core)
+            elif known:
+                if through := self.closures.settle(self, value, type):
+                    core.converted += ((value, [through]),)
+                    self.convert(core)
             elif core.pending is not None and set(core.unbound(type)) <= set(core.unbound(core.pending)):
                 core.deferred.append((wanted, value))
             else:
                 category = core.generics[core.unbound(type)[0]]
-                where = value if isinstance(value, Word) else value.word
-                raise CheckError(where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
+                where, others = (value, []) if isinstance(value, Word) else (value.word, value.others)
+                missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
+                raise next(filter(None, missing), None) or CheckError(
+                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
                 if name not in core.types and name not in core.feature.generics:
@@ -427,29 +446,23 @@ class Inference:
         if value.closure is not None:
             self.closures.infer(self, value, type)
             return
-        chosen = value
-        if value.choices:
-            matches = [c for c in value.choices if c.category in self.types[type].categories]
-            if len(matches) != 1:
-                raise self.unexpected(value, type)
-            chosen = matches[0]
-            if absent := self.missing_prelude(chosen.feature):
-                raise CheckError(value.word, "E0133", f"'{absent.rpartition('.')[2]}' is needed here, and no prelude "
-                                                      f"of this package declares it")
+        if (steps := self.other(value, type)) is not None:
+            value.become(self.steps(value, steps))
+            return
         try:
-            self.bind(chosen, chosen.feature.result, type, value.word)
+            self.bind(value, value.feature.result, type, value.word)
         except CheckError:
             raise self.unexpected(value, type) from None
-        chosen.type, chosen.pending = type, None
-        if value.choices:
-            value.become(self.commit(chosen))
-            return
+        value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:
             self.expand_deferred(value)
 
     def unexpected(self, value: Core, type: str) -> CheckError:
         """The error for a deferred expression that can't have the type its context expects."""
+        (head, wanted), (found, had) = split(type), split(value.pending or "")
+        if head == found and had and had[-1].isdecimal() and had[-1] != wanted[-1]:  # arrays of different lengths
+            return CheckError(value.word, "E0103", given(had[-1], wanted[-1]))
         return CheckError(value.word, "E0103", f"expected {self.language.spell(type)}, found "
                                                f"{value.described(self.language.spell)}")
 
@@ -459,6 +472,8 @@ class Inference:
         nearest value it has; a whole number must be one of those values exactly. The word then
         has the number as every target can write it: in decimal, with a fraction if the type has
         them."""
+        if not word.text[0].isdecimal():
+            return  # a length that is a type parameter: each instance of the generic function has its number
         value = number(word.text)
         negative = core.feature.parameters[core.values.index(word)].has("negative")
         fits = type.lowest is not None and type.lowest <= (-value if negative else value) <= type.highest
@@ -471,57 +486,25 @@ class Inference:
         if isinstance(value, int):
             word.text = f"{value}.0" if type.mantissa is not None else str(value)
 
-    def written(self, node: list, expansion: Expansion) -> Word:
-        """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
+    def setup_variadic(self, core: Core) -> None:
+        """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
+        feature = core.feature
+        pack = feature.variadic
+        pack_len = next((
+            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
+            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
+            and (p.kind == pack or p.of == pack
+                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
+        ), 0)
+        names = tuple(f"{pack}${i}" for i in range(pack_len))
+        core.packs = {pack: names}
+        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
 
-    def leaf(self, child: list, expansion: Expansion) -> str:
-        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
-        type that the program wrote for one of the shorthand's parameters, one of the shorthand's
-        type parameters, or a @prelude type."""
-        if child[0] == PARAMETER:
-            return expansion.arguments[child[1]].text
-        qualified = self.qualified_type(child[2], expansion)
-        found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
-        if found and found.native and not (self.table.native or self.table.generated) and expansion.feature is None:
-            raise CheckError(Word(qualified, child[1], expansion), "E0123",
-                             f"only a package that says @native can name '{qualified}'")
-        if qualified not in self.types.generic:
-            self.named(Word(qualified, child[1], expansion))
-        return qualified
-
-    def qualified_type(self, name: str, expansion: Expansion) -> str:
-        """A type name as resolved here: a shorthand's type parameter, a @prelude type inside a
-        shorthand's body, or the module's own visible types."""
-        if name in expansion.types:
-            return expansion.types[name]
-        if expansion.feature is not None and name in self.language.prelude:
-            return self.language.prelude[name]
-        return self.table.type_names.get(name, self.language.aliases.get(name, name))
-
-    def named(self, word: Word) -> Word:
-        """Checks that a word is a type that a program can write, and gives the word back."""
-        if "@!" in word.text:
-            raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
-        found = self.types.get(word.text)
-        if found is None or (found.void and found.instance_of is not None):
-            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
-        return word
-
-    def count_of(self, core: Core, parameter: Parameter) -> Word:
-        """The number for a @count parameter: how many items repeated, or how many UTF-8 bytes a
-        `String` parameter has."""
-        other = next(i for i, each in enumerate(core.feature.parameters)
-                     if each.name == str(parameter.annotation("count").values[0]))
-        value = core.values[other]
-        counted = (len(unescape(value.text).encode("utf-8")) if core.feature.parameters[other].takes == "String"
-                   else (len(value[0][1]) if value[0][0] == MANY else 1) if isinstance(value, tuple) else len(value))
-        return Word(str(counted), core.word.token, core.word.expansion)
-
-    def missing_prelude(self, feature: Feature, sig_only: bool = False) -> str | None:
-        """The first @prelude type that `feature` needs and that this package has no prelude for."""
-        needed = feature.sig_prelude if sig_only else feature.prelude
-        return next((each for each in needed if each not in self.types and each not in self.types.generic), None)
+    def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
+        """The error for the first @prelude type that a feature needs and that this package has no prelude for."""
+        name = next((each for each in needed if each not in self.types and each not in self.types.generic), None)
+        return None if name is None else CheckError(word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and "
+                                                                   f"no prelude of this package declares it")
 
     def provided_for(self, core: Core, parameter: Parameter):
         """The most recent variable declared in an enclosing shorthand body that fits a @context parameter."""

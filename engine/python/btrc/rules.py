@@ -15,12 +15,13 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import effects, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import analyze_captures, ends, every
+from .flow_analysis import ends, every, marked, within
 from .inference import Core
-from .loader import TYPE, VALUE
+from .loader import TYPE
 from .reader import Parameter
+from .releases import called
 from .symbol_table import CheckError, Local, Word
 from .types import Checker
 
@@ -34,7 +35,11 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         if checker.table.owner is not None:
             replaces(checker, declaration)
     if checker.has_lambdas:
-        analyze_captures(declaration, checker.types)
+        taken = captures.Captures(checker, declaration)
+        checker.mutated |= taken.changed
+        checker.lasting = taken.lasting(declaration)
+    elements.change(checker, declaration)
+    elements.read_in_place(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
@@ -51,12 +56,17 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 if isinstance(value, Core):
                     constant(value, types=checker.types, allow_ctor=True)
                     refs: list[str] = []
+                    stored = checker.target.emit(declared, checker.types).template.slots  # it is defined as data
+                    message = ("this constant is stored in the program, so its value is written out: numbers and other "
+                               "constants, or structs and arrays of them")
                     try:
-                        constant(value, types=checker.types, allow_ctor=True,
-                                 req_cat=layout.static_init_cat(checker.language, checker.target),
-                                 target=checker.target, refs=refs)
+                        constant(value, message=message, types=checker.types, allow_ctor=True,
+                                 req_cat=constant_rules.static_init_cat(checker.language, checker.target),
+                                 target=checker.target, refs=None if stored else refs)
                         return True, sorted(set(refs))
                     except CheckError:
+                        if stored:
+                            raise
                         return False, []
         return None
     parameters = function.feature.parameters
@@ -70,15 +80,13 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
     object = next(value for parameter, value in zip(parameters, function.values) if parameter.has("self"))
     before = [each for parameter, value in zip(parameters, function.values) if parameter.takes == "code"
               and not parameter.has("body") for each in value]
-    for node in every(checker.preconditions):
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used in a constructor's precondition")
-    for node in every(before):  # what runs before the body: the constructor of the type that this one extends
-        if any(value is object and not parameter.has("self")
-               for parameter, value in zip(node.feature.parameters, node.values)):
-            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used before the constructor of the type "
-                                                 f"that its type extends has run")
+    # What runs before the body has the constructor of the type that this one extends in it.
+    for code, why in ((checker.preconditions, "in a constructor's precondition"),
+                      (before, "before the constructor of the type that its type extends has run")):
+        for node in every(code):
+            if any(value is object and not parameter.has("self")
+                   for parameter, value in zip(node.feature.parameters, node.values)):
+                raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
     # Until every field with no initial value is set, a statement of the constructor may assign to
     # a field of the object, and may not use the object for anything else.
     own_type = checker.types[object.type]
@@ -122,20 +130,6 @@ def field_label(name: str) -> str:
     return name.split(".")[1] if "." in name else name
 
 
-def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
-    """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None or core.feature.kind == VALUE:
-        return None
-    if any(wanted(parameter) for parameter in core.feature.parameters):
-        return core
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found = isinstance(each, Core) and within(each, wanted)
-            if found:
-                return found
-    return None
-
-
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
     """The field (or own backing field written via its @accessor(set)) that a statement assigns to,
     if `read` is the object that it belongs to: the object itself, or as a type it inherits from."""
@@ -144,10 +138,8 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
 
     for node in nodes:
         if node.feature.setter_for is not None and node.feature.accessor == "set" and matches(node.values[0]):
-            fn = next((v for p, v in zip(node.feature.parameters, node.values)
-                       if p.takes == "Function" and isinstance(v, dict)), None)
-            if fn is not None:
-                prefix = f"{own_type.word}.{fn['name'].rpartition('.')[2]}."
+            if function := called(node):
+                prefix = f"{own_type.word}.{function['name'].rpartition('.')[2]}."
                 return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
             if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
@@ -163,18 +155,17 @@ def check_exhaustive(checker: Checker, body) -> None:
         if exh is None or "wildcard" in exh.words():
             continue
         scrut = node.values[node.feature.scrutinee]
-        arms = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "code")
         scrut_type = checker.types[scrut.type]
         variants = (scrut_type.shape or {}).get("variants")
         seen_vars, seen_vals, wildcard = set(), set(), None
-        for arm in arms:
+        for arm in marked(node, "matches", "code"):
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
             elif variants is not None:
-                vparam = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("memberOf")), None)
+                vparam = marked(arm, "memberOf")
                 if vparam is None:
                     raise CheckError(arm.word, "E0135", f"expected a variant of '{scrut_type.word}'")
                 vname = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
@@ -182,7 +173,7 @@ def check_exhaustive(checker: Checker, body) -> None:
                     raise CheckError(arm.word, "E0135", f"duplicate '{scrut_type.word}.{vname}'")
                 seen_vars.add(vname)
             else:
-                val = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("matches")), None)
+                val = marked(arm, "matches")
                 cval = const_int(checker, val) if isinstance(val, Core) else None
                 if cval is None:
                     where = val.word if isinstance(val, Core) else arm.word
@@ -207,7 +198,7 @@ def check_exhaustive(checker: Checker, body) -> None:
                 raise CheckError(wildcard.word, "E0135",
                                  f"default branch is unreachable: all values of {scrut_type.word} are handled")
         if wildcard is None and checker.language.unreachable is not None:
-            arms.append(Core(checker.language.unreachable, [], node.word))
+            marked(node, "matches", "code").append(Core(checker.language.unreachable, [], node.word))
 
 
 def returns(core: Core) -> bool:
@@ -300,8 +291,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
         checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
-                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        effects.check_override(checker.language, word, own, replaced, inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
         check_range_override(word, own, replaced, inherited.word)
 
@@ -373,7 +363,7 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     layout.check_value_cycle(types, type, name)
     seen_vals, mem_kinds = {}, {p.kind for p in parameters if p.takes == "code"}
-    static_cat = layout.static_init_cat(language, checker.target)
+    static_cat = constant_rules.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
@@ -382,21 +372,20 @@ def inherits(checker: Checker, core: Core) -> None:
                     vt = types.get(v.type) if v.type else None
                     strict = static_cat is not None and (
                         (vp is not None and not vp.has("immutable"))
+                        or (checker.target is not None and "statics" in checker.target.emit(node, types).named)
                         or (vt is not None and static_cat in vt.categories))
                     constant(v, types=types, allow_ctor=True,
                              req_cat=static_cat if strict else node.feature.generics.get(p.kind),
                              target=checker.target if strict else None)
         if node.feature.annotation("variant") is not None:
             if type.shape.get("underlying") is not None:
-                vword = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
-                vnum = int(next(v for p, v in zip(node.feature.parameters, node.values)
-                                if p.has("variant") and p.takes == "Number").text)
+                vword, vnum = marked(node, "declares"), int(marked(node, "variant", "Number").text)
                 if vnum in seen_vals:
                     raise CheckError(vword, "E0111",
                                      f"'{vword.text}' has the same value ({vnum}) as '{seen_vals[vnum]}'")
                 seen_vals[vnum] = vword.text
             elif "Function" in node.feature.declares:
-                fn = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
+                fn = marked(node, "declares")
                 fn_word = Word(fn["name"].rpartition(".")[2], node.word.token, node.word.expansion)
                 default_parameters(checker, node, fn, fn_word)
         for parameter, value in zip(node.feature.parameters, node.values):
@@ -433,8 +422,7 @@ def inherits(checker: Checker, core: Core) -> None:
             if declaring not in chain:
                 checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
-                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
-                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                effects.check_override(checker.language, w, used[1], function, declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
                 check_range_override(w, used[1], function, declaring.word)
             if slot is not None and emit_vt:

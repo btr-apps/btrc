@@ -1,0 +1,205 @@
+//! StreamProgress: what the audio thread of a stream tells the other threads, without a lock on either side.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Core.Atomic;
+
+/// The latest time of a device's clock. One audio thread sets it, any thread reads it.
+class DeviceTime {
+	// Odd while the audio thread writes the two halves of the time.
+	Atomic<i64> version = Atomic<i64>(0);
+	Atomic<i64> frame = Atomic<i64>(0);
+	Atomic<i64> nanoseconds = Atomic<i64>(0);
+
+	DeviceTime() {}
+
+	/// Forgets the time, while the audio thread doesn't run.
+	@noThrow void clear() {
+		self.frame.set(0, MemoryOrder.SequentiallyConsistent);
+		self.nanoseconds.set(0, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Says that `frame` passes the speaker or the microphone at `nanoseconds`.
+	@inline @dsp void set(i64 frame, i64 nanoseconds) {
+		self.version.add(1, MemoryOrder.SequentiallyConsistent);
+		self.frame.set(frame, MemoryOrder.SequentiallyConsistent);
+		self.nanoseconds.set(nanoseconds, MemoryOrder.SequentiallyConsistent);
+		self.version.add(1, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// The time, or `null` when the audio thread is writing it at this moment. It never waits.
+	@dsp AudioStreamTime? tryGet() {
+		i64 version = self.version.get(MemoryOrder.SequentiallyConsistent);
+		i64 frame = self.frame.get(MemoryOrder.SequentiallyConsistent);
+		i64 nanoseconds = self.nanoseconds.get(MemoryOrder.SequentiallyConsistent);
+		if ((version & 1) != 0 || self.version.get(MemoryOrder.SequentiallyConsistent) != version) {
+			return null;
+		}
+		return AudioStreamTime(frame, nanoseconds);
+	}
+
+	/// The time. For a control thread: it reads again when the audio thread wrote in between.
+	AudioStreamTime get() {
+		while (true) {
+			AudioStreamTime? time = self.tryGet();
+			if (time != null) {
+				return time;
+			}
+		}
+		return AudioStreamTime();
+	}
+}
+
+/// Finds the gaps of a device that runs in cycles and doesn't count them itself. It belongs to the audio thread.
+class GapFinder {
+	bool wasLate = false;
+
+	GapFinder() {}
+
+	/// Forgets the cycles before.
+	@inline @realtime @send @noThrow void restart() {
+		self.wasLate = false;
+	}
+
+	/// Whether a gap begins with a cycle of `length` nanoseconds that was due from `begin` on, whose callback ran from
+	/// `woke` to `ended`. `skipped` says that the device's clock left out cycles just before it. A slow callback makes one
+	/// gap: the cycles after it that are late as well, or left out, belong to it, unless their own callback was slow too.
+	@realtime @send @noThrow bool startsGap(i64 begin, i64 length, i64 woke, i64 ended, bool skipped) {
+		bool isLate = ended > begin + length;
+		bool isSlow = ended - woke > length;
+		bool starts = isLate && isSlow || (isLate || skipped) && !self.wasLate;
+		self.wasLate = isLate;
+		return starts;
+	}
+}
+
+/// The largest of the values that one audio thread noted lately. Any thread reads it.
+class RecentMaximum {
+	i64 window;
+	/// Negative before the first value.
+	Atomic<i64> shown = Atomic<i64>(-1);
+	// The rest belongs to the thread that notes.
+	i64 largest = -1;
+	i64 frames = 0;
+
+	/// A value counts for at least `window` frames, and for at most twice as many.
+	RecentMaximum(i64 window) {
+		self.window = window;
+	}
+
+	/// Notes a value of a block of `frames` frames. A negative one counts as zero.
+	@inline @dsp void note(i64 value, i64 frames) {
+		self.largest = Math.max(self.largest, Math.max(value, 0));
+		self.frames += frames;
+		bool isFull = self.frames >= self.window;
+		if (isFull || self.largest > self.shown.get(MemoryOrder.Relaxed)) {
+			self.shown.set(self.largest, MemoryOrder.Relaxed);
+		}
+		if (isFull) {
+			self.largest = -1;
+			self.frames = 0;
+		}
+	}
+
+	/// The value, or `null` before the first one.
+	@dsp i64? known { get {
+		i64 shown = self.shown.get(MemoryOrder.Relaxed);
+		return shown < 0 ? null : shown;
+	} }
+
+	/// The value, or zero before the first one.
+	@inline @dsp i64 value { get => Math.max(self.shown.get(MemoryOrder.Relaxed), 0); }
+
+	/// Forgets everything, while the thread that notes doesn't run.
+	@noThrow void reset() {
+		self.shown.set(-1, MemoryOrder.Relaxed);
+		self.largest = -1;
+		self.frames = 0;
+	}
+}
+
+/// Blocks that have to be longer or shorter in a row before that counts as a change.
+const i64 LASTING_BLOCKS = 64;
+
+/// How long the blocks of a device are, apart from single ones that are longer or shorter. One audio thread notes them,
+/// any thread reads it.
+class UsualBlock {
+	Atomic<i64> shown = Atomic<i64>(0);
+	// The rest belongs to the audio thread.
+	i64 shortest = 0;
+	i64 longest = 0;
+	i64 count = 0;
+
+	UsualBlock() {}
+
+	/// Notes a block of `frames` frames.
+	@inline @dsp void note(i64 frames) {
+		self.shortest = self.count == 0 ? frames : Math.min(self.shortest, frames);
+		self.longest = self.count == 0 ? frames : Math.max(self.longest, frames);
+		self.count += 1;
+		if (self.count >= LASTING_BLOCKS) {
+			self.count = 0;
+			// A device may take turns between two lengths, and the one that it named is among them.
+			i64 usual = self.shown.get(MemoryOrder.Relaxed);
+			if (self.shortest > usual || self.longest < usual) {
+				self.shown.set(self.shortest > usual ? self.shortest : self.longest, MemoryOrder.Relaxed);
+			}
+		}
+	}
+
+	i64 frames { get => self.shown.get(MemoryOrder.Relaxed); }
+
+	/// Begins with what the device says, while the audio thread doesn't run.
+	@noThrow void restart(i64 frames) {
+		self.shown.set(frames, MemoryOrder.Relaxed);
+		self.count = 0;
+	}
+}
+
+/// Frames that a latency counts for after it became shorter.
+const i64 LATENCY_WINDOW = 12000;
+
+/// Counts and time of one stream. Its audio thread writes them, any thread reads them.
+public class StreamProgress {
+	private Atomic<i64> blocksDone = Atomic<i64>(0);
+	private Atomic<i64> frames = Atomic<i64>(0);
+	private Atomic<i64> misses = Atomic<i64>(0);
+	DeviceTime clock = DeviceTime();
+	/// Nanoseconds from the microphone to the callback, and from the callback to the speaker. A callback that starts a
+	/// little late leaves less time, so the longest of the last blocks counts.
+	RecentMaximum inputLatency = RecentMaximum(LATENCY_WINDOW);
+	RecentMaximum outputLatency = RecentMaximum(LATENCY_WINDOW);
+	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
+	UsualBlock blocks = UsualBlock();
+	UsualBlock inputBlocks = UsualBlock();
+
+	public StreamProgress() {}
+
+	/// Blocks the callback has handled.
+	@inline @dsp @range(min = 0) public i64 blockCount { get {
+		i64 v = self.blocksDone.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Frames the callback has handled, which is the number of the next block's first frame.
+	@inline @dsp @range(min = 0) public i64 frameCount { get {
+		i64 v = self.frames.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Times that sound came too late or was lost.
+	@inline @dsp @range(min = 0) public i64 missCount { get {
+		i64 v = self.misses.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Counts one block of `count` frames.
+	@inline @dsp void finishBlock(i64 count) {
+		self.frames.add(count, MemoryOrder.Release);
+		self.blocksDone.add(1, MemoryOrder.Release);
+	}
+
+	/// Counts sound that came too late or was lost.
+	@inline @dsp public void miss(i64 count = 1) {
+		self.misses.add(count, MemoryOrder.Relaxed);
+	}
+}

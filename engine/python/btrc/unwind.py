@@ -4,31 +4,22 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, effects, flow_analysis, layout, ownership, releases
+from . import closure_emit, flow_analysis, ownership, releases
 from .inference import Core
-from .loader import HELPER, TYPE_NAME, VALUE, Type
-from .symbol_table import Local, value_parts
+from .loader import COMPILED, HELPER, VALUE
+from .symbol_table import Local
 from .templates import Emit, Slot, Template
+from .type_emit import TypeWriter
 
 
-class Control:
+class Control(TypeWriter):
     """Error unwinding, expression hoisting, @handles frames, and @contract emission for `Writer`."""
 
     def declared_params(self, core: Core) -> list[Local]:
         """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            out = []
-            for p, c in zip(feat.parameters, core.values):
-                if p.takes == "code" and not p.has("body") and isinstance(c, list):
-                    for item in c:
-                        while (isinstance(item, Core) and item.values
-                               and (item.feature.closes or item.feature.bounds in ("min", "range"))):
-                            item = item.values[-1]
-                        if isinstance(item, Core) and item.values:
-                            out += [v for pp, v in zip(item.feature.parameters, item.values)
-                                    if pp.has("declares") and isinstance(v, Local)]
-            return out
+            return flow_analysis.given(core)
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:
@@ -46,51 +37,6 @@ class Control:
         if not local.emitted:
             local.emitted = self.fresh_name(local.text)
         return local.emitted
-
-    def value_dep(self, name: str) -> str | None:
-        """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
-        found = self.types.get(name)
-        if found is None or found.heap or found.native:
-            return None
-        if found.instance_of is not None:
-            return self.target.identifier(found.name)
-        return self.symbol(found) if found.shape is not None else None
-
-    def type_deps(self, type: Type) -> list[str]:
-        """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""
-        deps: set[str] = set()
-        if type.instance_of is not None:
-            for arg in type.arguments.values():
-                for each in (arg if isinstance(arg, tuple) else (arg,)):
-                    if dep := self.value_dep(each):
-                        deps.add(dep)
-        elif type.shape is not None:
-            if type.extends and (parent := self.types.get(type.extends)) is not None:
-                deps.add(self.symbol(parent))
-            deps.update(dep for ft in value_parts(type) if (dep := self.value_dep(ft)))
-        return sorted(deps)
-
-    def type_fill(self, type: Type, slot: Slot, value: str, number: str, symbol: str, deps: list[str]) -> str:
-        """Fills one slot of a type's template, including nested generic types like `{Vec4<T>}`."""
-        if slot.name == HELPER:
-            return self.helper(slot.named)
-        if slot.name in type.arguments:
-            arg = type.arguments[slot.name]
-            if isinstance(arg, tuple):
-                items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
-                joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-                return joined or slot.empty
-            return self.type(arg, slot.named)
-        if "<" in slot.name:
-            sub = TYPE_NAME.sub(lambda m: type.arguments.get(m.group(), m.group()), slot.name)
-            flat = self.target.language.flat(sub)
-            if dep := self.value_dep(flat):
-                deps.append(dep)
-            return self.type(flat, slot.named)
-        if slot.name in ("stride", "align"):
-            sz, al = layout.type_layout(self.types, type.name)
-            return str(sz if slot.name == "stride" else al)
-        return {"value": value, "n": number}.get(slot.name, symbol)
 
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""
@@ -131,15 +77,16 @@ class Control:
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
-        return self.handler_emit() is not None and effects.throws(self.types, core)
+        return self.handler_emit() is not None and releases.throws(self.types, core)
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""
-        own = list(self.statements[-1][1])
+        own = [line for line in self.statements[-1][1] if not (consume and isinstance(line, ownership.Given))]
         if consume:
             del self.statements[-1][1][:]
         lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
-        lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
+        lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)
+                  if local is not self.moved]
         if scopes == 0 and statements == 0 and self.fn_leave and self.fn_entered:
             lines += list(reversed(self.fn_leave))
         return lines
@@ -152,20 +99,33 @@ class Control:
         if target is not None:
             lines = self.cleanup_lines(target["scopes"], target["stmts"], consume)
             return [self.fill(h_emit.named["unwindGoto"], cleanup=lines, expr=target["catch_label"])]
-        lines = self.cleanup_lines(0, 0, consume)
-        if self.return_type is None:
-            return [self.fill(h_emit.named["unwindVoid"], cleanup=lines)]
-        return [self.fill(h_emit.named["unwindReturn"], cleanup=lines, ret=self.type(self.return_type, None))]
+        self.fails.add(("", 0))
+        way, void = "fail" if self.failing else "unwind", self.return_type is None
+        return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
+            self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
 
-    def hoist_call(self, core: Core, text: str) -> tuple[str, int, str]:
-        """Hoists a potentially-throwing call into `before` with an error check and RC release."""
-        self.temporaries += 1
-        num, h_emit = str(self.temporaries), self.handler_emit()
+    def hoist_call(self, core: Core, text: str, flag: str) -> tuple[str, int, str]:
+        """Puts a call that may throw before its statement, with a test of whether it did: of its own flag,
+        which has the number `flag`, or of the thread's error, unless the function's own declaration
+        in the target says that its code never throws."""
+        self.temporaries += not flag
+        num, h_emit = flag or str(self.temporaries), self.handler_emit()
         self.includes.update(h_emit.includes)
-        void = core.type is None or self.types[core.type].void
-        r_ty = "" if void else self.type(core.type, None)
+        void, function = core.type is None or self.types[core.type].void, releases.called(core)
+        known = function and not core.feature.default_argument and not any(function.get(each) for each in (
+            "virtual", "abstract", "overrides", "inline", "constructor", "names"))
+        name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
+            core.feature.parameters, core.values) if known and v is function), "")
+        check = self.fill(h_emit.named["flagged" if flag else "known" if name else "failed"], n=num, expr=name)
+        fails, self.fails = self.fails, set()
+        unwind = self.unwind(False)
+        if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
+            self.fails = {(function.get("declared_in", function["name"]), function["n"])}
+        self.fails |= fails
         self.statements[-1][0].append(self.fill(
-            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, ret=r_ty, unwind=self.unwind(False)))
+            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, check=check,
+            ret="" if void else self.type(core.type, None), unwind=unwind,
+            before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
         return self.hoisted_value(core, h_emit, n=num)
 
     def hoisted_value(self, core: Core, emit: Emit, types: dict | None = None, **values) -> tuple[str, int, str]:
@@ -174,8 +134,8 @@ class Control:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
         if self.types[core.type].reference_counted:
-            self.statements[-1][1].append(self.type(core.type, "release", ref))
-            self.hoisted.add(id(core))
+            self.hoisted[core] = self.type(core.type, "release", ref)
+            self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
 
     def failed(self, token: int) -> str:
@@ -197,7 +157,7 @@ class Control:
             self.statements.append(([], []))
             text = emit.named["check"].fill(
                 lambda s: self.failed(contract.word.token) if s.name == "failed" else self.slot(contract, s)[0])
-            before, after = self.statements.pop()
+            before, after = self.statement()
             lines.append("\n".join([*before, text, *after]))
         return lines
 
@@ -207,13 +167,28 @@ class Control:
             return []
         rc = result_name is not None and self.return_type is not None and self.types[self.return_type].reference_counted
         self.statements.append(([], [self.type(self.return_type, "release", result_name)] if rc else []))
-        saved = self.handlers
-        self.handlers = []
-        try:
-            return self.emit_contracts(self.postconditions, result_name)
-        finally:
-            self.handlers = saved
-            self.statements.pop()
+        saved, self.handlers = self.handlers, []
+        lines = self.emit_contracts(self.postconditions, result_name)
+        self.handlers = saved
+        self.statements.pop()
+        return lines
+
+    def statement(self) -> tuple[list[str], list[str]]:
+        """Ends a statement: the lines that go before it, and those after it."""
+        before, after = self.statements.pop()
+        return before, [line for line in after if not isinstance(line, ownership.Given)]
+
+    def emit_exit(self, core: Core, template: Template, emit: Emit) -> tuple[str, int, str]:
+        """A statement that leaves a block or a function: its slots are filled once, and then its `cleanup` template
+        has them if something ends here."""
+        self.moved = ownership.returned(self, core)
+        cleanup = emit.named["kept" if "kept" in emit.named and ownership.stays(self, core) else "cleanup"]
+        filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+        text = cleanup.fill(lambda s: filled.get((s.name, s.named)) or self.slot(core, s)[0])
+        self.moved = None
+        if self.released:
+            return text, 0, ""
+        return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
 
     def emit_return(self, core: Core, emit: Emit) -> tuple[str, int, str] | None:
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
@@ -315,67 +290,52 @@ class Control:
             out.append(self.fill(emit.named[key], n=num, expr=act))
         return out
 
+    def put_around(self, core: Core, emit: Emit) -> None:
+        """Adds a node's own lines before and after the statement that it is in."""
+        for index, around in emit.around:
+            self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
+
     def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
-        feature = core.feature
+        feature, value = core.feature, core.feature.kind == VALUE
         slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots) if s.named is None}
-        if feature.kind == VALUE:
-            c_name = feature.parameters[feature.order[feature.condition]].name
-            texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, {}
-            for p in feature.parameters:
-                if p.guard is not None:
-                    self.statements.append(([], []))
-                    texts[p.name] = self.slot(core, slots[p.name])[0]
-                    subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
-            if not any(subs.values()) and emit.template.slots:
-                return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
-            self.temporaries += 1
-            void = core.type is None or self.types[core.type].void
-            vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
-            self.statements[-1][0].append(
-                self.fill(emit.named["hoistedVoid" if void and "hoistedVoid" in emit.named else "hoisted"],
-                          subs=subs, types=core.types, **vals))
-            return self.hoisted_value(core, emit, core.types, **vals)
+        # What is worked out before the node, and what gets statements of its own. A loop's code has those already.
+        before = {slot.name for slot in emit.named["hoisted"].slots if slot.named == "before"}
+        framed = [p for p in feature.parameters if (p.name in before if value else p.takes == "value")]
+        plain = [p for p in feature.parameters if (p.name in slots and p not in framed if value else p.has("loop"))]
         texts, subs = {}, {}
-        for p in feature.parameters:
-            if p.takes == "value":
+        for p in [*plain, *framed] if value else [*framed, *plain]:
+            if p in framed:
                 self.statements.append(([], []))
-                texts[p.name] = self.slot(core, slots[p.name])[0]
-                subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
-        loop_p = next(p for p in feature.parameters if p.has("loop"))
-        texts[loop_p.name] = self.slot(core, slots[loop_p.name])[0]
+                self.put_around(core, emit)
+            texts[p.name] = self.slot(core, slots[p.name])[0]
+            if p in framed:
+                subs[(p.name, "before")], subs[(p.name, "after")] = self.statement()
         if not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
-        return self.fill(emit.named["hoisted"], subs=subs, types=core.types, n=str(self.temporaries), **texts), 0, ""
-
-    def type_helper(self, name: str | None, type_name: str, number: str) -> str:
-        """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""
-        if name is None:
-            return self.type(type_name, None)
-        found = self.types[type_name]
-        emit = next(each for each in self.target.helpers[name] if all(each.takes(g, found) for g in each.when))
-        self.includes.update(emit.includes)
-
-        def fill(slot: Slot) -> str:
-            if slot.name == HELPER:
-                return self.helper(slot.named)
-            if slot.name == emit.param:
-                return self.type(type_name, slot.named)
-            return number
-
-        for section, needed in emit.needs:
-            self.needs[section, needed.fill(fill)] = None
-        return emit.template.fill(fill)
+        void = not value or core.type is None or self.types[core.type].void
+        named = emit.named["hoistedVoid" if value and void and "hoistedVoid" in emit.named else "hoisted"]
+        vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
+        text = self.fill(named, subs=subs, types=core.types, **vals)
+        if not value:
+            return text, 0, ""
+        self.statements[-1][0].append(text)
+        return self.hoisted_value(core, emit, core.types, **vals)
 
     def helper(self, name: str) -> str:
         """A helper's code. What the helper has for the sections of a file goes there once, after
         what the helpers that it uses have."""
         emit = self.target.helpers[name][-1]
         self.includes.update(emit.includes)
+
+        def fill(slot: Slot) -> str:
+            return self.helper(slot.named) if slot.name != COMPILED else (
+                f"\x00C{slot.named}\x00{slot.separator}\x00{slot.empty}\x00")
+
         for section, needed in emit.needs:
-            self.needs[section, needed.fill(lambda slot: self.helper(slot.named))] = None
-        return emit.template.fill(lambda slot: self.helper(slot.named))
+            self.needs[section, needed.fill(fill)] = None
+        return emit.template.fill(fill)
 
     def source(self, core: Core) -> Core:
         """The expression that this one only passes through, as parentheses do: the target writes
@@ -396,8 +356,12 @@ class Control:
             return ownership.fill_weak(self, "release", value=self.local(local))[0]
         return self.type(local.type, "release", self.local(local))
 
-    def queue_effect_hooks(self, core: Core) -> None:
-        """Queues `(val, emit)` effect wrappers (such as `@realtime`) lazily for body emission."""
+    def queue_hooks(self, core: Core) -> None:
+        """Keeps what the body of a function starts and ends with: a contract, and the `(val, emit)` of
+        effect wrappers (such as `@realtime`)."""
+        kept = self.preconditions if core.feature.contract == "precondition" else self.postconditions
+        if core.feature.contract and core not in kept:
+            kept.append(core)
         if core.values is None:
             return
         effect_kinds = self.target.language.effect_kinds
@@ -407,11 +371,11 @@ class Control:
                 if "enter" in e_emit.named and "leave" in e_emit.named and (val, e_emit) not in self.fn_hooks:
                     self.fn_hooks.append((val, e_emit))
 
-    def enter_body_hooks(self, body, texts: list[str]) -> tuple[bool, list[str]]:
-        """Emits queued effect entry hooks when needed, returning saved `(fn_entered, fn_leave)` state."""
+    def enter_body_hooks(self, texts: list[str]) -> tuple[bool, list[str]]:
+        """Emits queued effect entry hooks, returning saved `(fn_entered, fn_leave)` state. An `@inline` function
+        has none: it is code of its caller, so it raises the realtime depth no more than that does."""
         saved = (self.fn_entered, list(self.fn_leave))
-        active = bool(self.fn_hooks and (not self.in_inline or self.preconditions or self.postconditions
-                                         or releases.may_release(self.types, self.borrowed_locals, body)))
+        active = bool(self.fn_hooks) and not self.in_inline
         self.fn_entered = active
         self.fn_leave.clear()
         if active:
@@ -442,10 +406,8 @@ class Control:
         elif (end := feature.annotation("terminates")) is not None and not end.values and not end.named:
             lines = self.cleanup_lines(0, 0, True)
         else:
-            body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)
-            if body is None:
-                body = next((core.values[i] for i, p in enumerate(feature.parameters)
-                             if p.takes == "code" and not p.has("binds")), [])
+            body = flow_analysis.marked(core, "body")
+            body = flow_analysis.steps(core) if body is None else body
             lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                      else [self.release(local) for local in reversed(self.scopes[-1])])
             if feature.annotation("constructor") is not None:
@@ -454,8 +416,3 @@ class Control:
                     self.boxed_active.discard(p)
         self.released = bool(lines)
         return slot.separator.join(lines)
-
-    def symbol(self, type: Type) -> str:
-        """The name in the target of a type that a program declares. An instance of a generic class
-        has its type arguments in its name, as an instance of a generic function has."""
-        return self.target.symbol(type.module, type.word, [*type.arguments.values()])

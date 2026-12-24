@@ -1,0 +1,311 @@
+//! POSIX filesystem provider backing `Library.System.File` via `Library.Interop.Posix`.
+
+import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileSystem;
+import Library.Interop.Posix.Raw;
+import Library.Interop.Posix.RawStat;
+import Library.System.File;
+import Library.System.FileSync;
+import Library.System.FolderBackend;
+import Library.System.RawFolder;
+import Library.System.RawPosix;
+
+const i32 POSIX_SEEK_START = 0;
+const i32 POSIX_SEEK_CURRENT = 1;
+const i32 POSIX_SEEK_END = 2;
+
+@inline FileInfo posixInfo(FileStat info) {
+	u32 mode = info.mode;
+	u32 kind = mode & u32(S_IFMT());
+	return FileInfo(info.size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec, info.uid, info.modifiedNsec);
+}
+
+/// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
+class PlatformFileHandle {
+	private FileDescriptor fd;
+	string filePath;
+
+	PlatformFileHandle(@closes FileDescriptor fd, string path) {
+		self.fd = fd;
+		self.filePath = path;
+	}
+
+	~PlatformFileHandle() {
+		self.fd.close();
+	}
+
+	private static PlatformFileHandle openChecked(string path, i32 flags, u32 mode) {
+		try {
+			return PlatformFileHandle(FileDescriptor(open(path, flags | i32(O_CLOEXEC()), mode)), path);
+		} catch (PlatformError e) {
+			throw e.at(path);
+		}
+	}
+
+	/// The system opens a folder for reading too, and then fails to read it.
+	static PlatformFileHandle openRead(string path) {
+		PlatformFileHandle file = PlatformFileHandle.openChecked(path, i32(O_RDONLY()), 0);
+		try {
+			if (file.fileInfo().isDirectory) {
+				throw PlatformError("open", i32(EISDIR()), path);
+			}
+		} catch (IError e) {
+			file.close();
+			throw e;
+		}
+		return file;
+	}
+
+	static PlatformFileHandle openReadWrite(string path) {
+		return PlatformFileHandle.openChecked(path, i32(O_RDWR()), 0);
+	}
+
+	static PlatformFileHandle openWrite(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
+	}
+
+	static PlatformFileHandle openAppend(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
+	}
+
+	static PlatformFileHandle create(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
+	}
+
+	static PlatformFileHandle createNew(string path, u32 mode) {
+		return PlatformFileHandle.openChecked(path, i32(O_CREAT() | O_EXCL() | O_RDWR()), mode);
+	}
+
+	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+
+	i64 read(MemoryRange<u8> buffer) {
+		if (buffer.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.readBytes(buffer);
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.Interrupted) {
+					continue;
+				}
+				throw e.at(self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		while (!buffer.isEmpty) {
+			try {
+				return self.fd.preadBytes(buffer, offset);
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					throw e.at(self.filePath);
+				}
+			}
+		}
+		return 0;
+	}
+
+	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+		while (!data.isEmpty) {
+			try {
+				return self.fd.pwriteBytes(data, offset);
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					throw e.at(self.filePath);
+				}
+			}
+		}
+		return 0;
+	}
+
+	i64 write(MemoryRange<u8> data) {
+		if (data.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.writeBytes(data);
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.Interrupted) {
+					continue;
+				}
+				throw e.at(self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	i64 seek(i64 offset, i32 origin) {
+		i32 whence = i32(SEEK_SET());
+		if (origin == POSIX_SEEK_START) {
+			whence = i32(SEEK_SET());
+		} else if (origin == POSIX_SEEK_CURRENT) {
+			whence = i32(SEEK_CUR());
+		} else if (origin == POSIX_SEEK_END) {
+			whence = i32(SEEK_END());
+		} else {
+			throw InvalidArgumentError("invalid seek origin");
+		}
+		try {
+			return self.fd.seek(offset, whence);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
+		}
+	}
+
+	void sync() {
+		try {
+			syncDescriptor(self.fd.raw());
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
+		}
+	}
+
+	void truncate(i64 length) {
+		try {
+			self.fd.truncate(length);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
+		}
+	}
+
+	private FileStat stat() {
+		try {
+			return fstat(self.fd.raw());
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
+		}
+	}
+
+	FileInfo fileInfo() {
+		return posixInfo(self.stat());
+	}
+
+	FileId fileId() {
+		FileStat info = self.stat();
+		return FileId(info.device, info.file);
+	}
+
+	/// The descriptor, for as long as this is open.
+	i32 raw() {
+		return self.fd.raw();
+	}
+
+	@closes @noThrow void close() {
+		self.fd.close();
+	}
+}
+
+/// Copies the mark that a file came from the internet, on systems that have one.
+void platformCopyMark(string from, PlatformFileHandle to) {
+	try {
+		copyMark(from, to.raw());
+	} catch (PlatformError e) {
+		throw e.at(to.filePath);
+	}
+}
+
+FileStat posixStat(string path) {
+	try {
+		return stat(path);
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+bool platformFileExists(string path) {
+	try {
+		posixStat(path);
+		return true;
+	} catch (PlatformError ignored) {
+		return false;
+	}
+}
+
+FileInfo platformFileInfo(string path) {
+	return posixInfo(posixStat(path));
+}
+
+FileId platformFileId(string path) {
+	FileStat info = posixStat(path);
+	return FileId(info.device, info.file);
+}
+
+FileInfo platformFileLinkInfo(string path) {
+	try {
+		return posixInfo(lstat(path));
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+void platformFileRemove(string path) {
+	try {
+		unlink(path);
+	} catch (PlatformError e) {
+		// A folder is "is a directory" on Linux and "not permitted" on other systems.
+		FileStat info = FileStat();
+		try {
+			info = lstat(path);
+		} catch (PlatformError ignored) {}
+		if (isKind(info, S_IFDIR())) {
+			throw PlatformError("unlink", i32(EISDIR()), path);
+		}
+		throw e.at(path);
+	}
+}
+
+void platformFileRename(string from, string to) {
+	try {
+		rename(from, to);
+	} catch (PlatformError e) {
+		throw e.at(to);
+	}
+}
+
+void platformFileSetPermissions(string path, u32 mode) {
+	try {
+		chmod(path, mode);
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+/// `link` itself would follow a link at `path` on Apple systems and not on Linux.
+void platformFileHardLink(string path, string newName) {
+	try {
+		linkat(i32(AT_FDCWD()), path, i32(AT_FDCWD()), newName, 0);
+	} catch (PlatformError e) {
+		throw e.at(newName);
+	}
+}
+
+void platformFileSymlink(string target, string linkPath) {
+	try {
+		symlink(target, linkPath);
+	} catch (PlatformError e) {
+		throw e.at(linkPath);
+	}
+}
+
+string platformFileRealPath(string path) {
+	try {
+		return realpath(path, MemoryRange.allocate<u8>(PATH_MAX()));
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+string platformFileReadLink(string path) {
+	try {
+		return readLink(path);
+	} catch (PlatformError e) {
+		if (e.code == i32(ERANGE())) {
+			throw PlatformError("readLink", e.code, path, kind = ErrorKind.InvalidPath, detail = "symlink target too long");
+		}
+		throw e.at(path);
+	}
+}

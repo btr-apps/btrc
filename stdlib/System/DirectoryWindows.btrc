@@ -1,0 +1,87 @@
+//! Folders on Windows: their names, making and removing them, and the current one.
+
+import Library.Interop.Windows.WidePath;
+import Library.Interop.Windows.WideString;
+import Library.Interop.Windows.Win32;
+import Library.System.Directory;
+import Library.System.FileBackend;
+import Library.System.FolderBackend;
+import Library.System.Path;
+import Library.System.RawWinFs;
+
+const i64 WIN_CWD_INITIAL_CAP = 512;
+const i64 WIN_CWD_MAX_CAP = 32768;
+
+/// The entries of `path`, in the order of the file system. Without `followLink` a link to a folder isn't one.
+Vector<DirEntry> platformListDirectory(string path, bool followLink) {
+	Vector<DirEntry> entries = [];
+	for entry in winListFolder(path, followLink) {
+		entries.push(DirEntry(entry.name, Path.join(path, entry.name), entry.isFolder && !entry.isLink, !entry.isFolder && !entry.isLink, entry.isLink));
+	}
+	return entries;
+}
+
+/// Creates the folder `path`. If `mode` gives a right to nobody but the owner, its access list says the same.
+void platformCreateDirectory(string path, u32 mode) {
+	try {
+		CreateDirectoryW(widePath(path), winRightsForMode(mode, true));
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+/// Removes an empty directory at `path` via `RemoveDirectoryW`.
+void platformRemoveDirectory(string path) {
+	try {
+		removeDirectory(path);
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+/// Returns the current working directory via bounds-checked `GetCurrentDirectoryW`.
+string platformCurrentDirectory() {
+	i64 cap = WIN_CWD_INITIAL_CAP;
+	while (cap <= WIN_CWD_MAX_CAP) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		u32 written = GetCurrentDirectoryW(buf);
+		if (written == 0) {
+			throw PlatformError("GetCurrentDirectoryW", i32(GetLastError()));
+		}
+		if (i64(written) < cap) {
+			return wideToUtf8(buf.slice(0, i64(written)));
+		}
+		i64 nextCap = i64(written) + 1;
+		cap = nextCap > cap ? nextCap : cap * 2;
+	}
+	throw PlatformError("GetCurrentDirectoryW", kind = ErrorKind.InvalidPath, detail = "current directory path exceeds limit");
+}
+
+string platformTempDirectory() {
+	return temporaryDirectory();
+}
+
+/// Changes the current working directory via `SetCurrentDirectoryW`.
+void platformSetCurrentDirectory(string path) {
+	try {
+		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+/// The bytes this user can still write to the volume of `path`, by `GetDiskFreeSpaceExW`, which takes folders only.
+i64 platformFreeBytes(string path) {
+	string folder = platformFileInfo(path).isDirectory ? path : Path.parent(path);
+	try {
+		var (free, _, _) = GetDiskFreeSpaceExW(widePath(Path.hasTrailingSeparator(folder) ? folder : f"{folder}\\"));
+		return i64(free.quadPart);
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+/// Returns the current Win32 process ID as `i32`.
+i32 platformDirCurrentPid() {
+	return i32(processId());
+}

@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
-import Library.Media.Image;
+import Library.Image.Image;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
 import Library.Testing.PlatformBridge;
@@ -42,19 +42,19 @@ public struct FilmstripStep {
 
 /// Immutable stitched filmstrip journey result produced by `AutoQaHarness.captureFilmstripJourney`.
 public class FilmstripJourneyResult {
-	private ImageBuffer sheetVal;
+	private Image sheetVal;
 	private Vector<string> labelsVal;
 	private Vector<string> hashesVal;
 
 	/// Creates an immutable `FilmstripJourneyResult`.
-	public FilmstripJourneyResult(ImageBuffer sheet, Vector<string> labels, Vector<string> frameSha256s) {
+	public FilmstripJourneyResult(Image sheet, Vector<string> labels, Vector<string> frameSha256s) {
 		self.sheetVal = sheet;
 		self.labelsVal = labels.clone();
 		self.hashesVal = frameSha256s.clone();
 	}
 
 	/// Composed RGBA8 filmstrip contact sheet.
-	@inline @realtime public ImageBuffer sheet { get => self.sheetVal; }
+	@inline @realtime public Image sheet { get => self.sheetVal; }
 
 	/// Number of captured journey frames stitched into `sheet`.
 	@inline @realtime @range(min = 0) public i64 frameCount { get => self.labelsVal.length; }
@@ -112,12 +112,12 @@ public class AutoQaReport {
 	private QaCoverageReport? suiteVal;
 	private GoalReport? goalVal;
 	private TelemetryStats statsVal;
-	private i64 stallCountVal;
+	private i64? stallCountVal;
 	private i64 viewRebuildsVal;
 	private Vector<QaViolation> violationsVal;
 
 	/// Creates an immutable `AutoQaReport` with defensive copying of `violations`.
-	public AutoQaReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QaCoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64 watchdogStallCount, i64 viewRebuildCount, Vector<QaViolation> violations) {
+	public AutoQaReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QaCoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64? watchdogStallCount, i64 viewRebuildCount, Vector<QaViolation> violations) {
 		self.passedVal = passed;
 		self.layoutVal = layoutReport;
 		self.resizeVal = resizeReport;
@@ -125,7 +125,7 @@ public class AutoQaReport {
 		self.suiteVal = suiteReport;
 		self.goalVal = goalReport;
 		self.statsVal = telemetryStats;
-		self.stallCountVal = Math.max(0, watchdogStallCount);
+		self.stallCountVal = watchdogStallCount;
 		self.viewRebuildsVal = Math.max(0, viewRebuildCount);
 		self.violationsVal = violations.clone();
 	}
@@ -137,10 +137,8 @@ public class AutoQaReport {
 	@inline @realtime public QaCoverageReport? suiteReport { get => self.suiteVal; }
 	@inline @realtime public GoalReport? goalReport { get => self.goalVal; }
 	@inline @realtime public TelemetryStats telemetryStats { get => self.statsVal; }
-	@inline @realtime @range(min = 0) public i64 watchdogStallCount { get {
-		i64 v = self.stallCountVal;
-		return v >= 0 ? v : 0;
-	} }
+	/// How often the watchdog saw the app stall, or `null` when there was no watchdog or it has no clock.
+	@inline @realtime public i64? watchdogStallCount { get => self.stallCountVal; }
 	@inline @realtime @range(min = 0) public i64 viewRebuildCount { get {
 		i64 v = self.viewRebuildsVal;
 		return v >= 0 ? v : 0;
@@ -167,7 +165,7 @@ public class AutoQaReport {
 			obj["goals"] = gr.toJSONValue();
 		}
 		obj["telemetry"] = self.statsVal.toJSONValue();
-		obj["watchdog_stalls"] = JSONValue.Int(self.stallCountVal);
+		obj["watchdog_stalls"] = Measure.json(self.stallCountVal);
 		obj["view_rebuilds"] = JSONValue.Int(self.viewRebuildsVal);
 		obj["violations"] = JSONValue.Array(viols);
 		return JSONValue.Object(obj);
@@ -182,6 +180,7 @@ public class AutoQaReport {
 /// High-level automated UI QA orchestrator combining layout auditing, resize sweeps, seeded monkey, state-graph coverage, goals, filmstrips, and live driver serving.
 public class AutoQaHarness {
 	/// Runs `LayoutAudit` + `benchmarkResizeSweep` + `runSeededMonkey` + optional `QaSuite` + optional `GoalRegistry`.
+	/// The resize sweep and the monkey are each held to `budget`, and a suite to its own, by its own steps.
 	/// Queries live `target.displayRefreshHz` when `displayRefreshHz` is omitted (zero hardcoded refresh defaults).
 	public static AutoQaReport runHeadlessSuite(IUiDriverTarget target, f64 minW = 320.0, f64 minH = 240.0, f64 maxW = 1024.0, f64 maxH = 768.0, i64 resizeSteps = 8, u64 monkeySeed = 1337, i64 monkeySteps = 20, f64? displayRefreshHz = null, QaBudget? budget = null, QaSuite? suite = null, GoalRegistry? goals = null, IUiWatchdog? watchdog = null) {
 		f64 liveHz = displayRefreshHz || target.displayRefreshHz;
@@ -201,20 +200,23 @@ public class AutoQaHarness {
 		}
 
 		watchdog?.beat(2, QaPhase.Input);
-		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, telemetry, watchdog);
+		UiTelemetry inputs = UiTelemetry(liveHz);
+		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, inputs, budget, watchdog);
 		for mv in monkeyRep.violations {
 			violations.push(mv);
 		}
+		for (i64 i = 0; i < inputs.length; i += 1) {
+			telemetry.pushFrame(inputs[i]);
+		}
 
 		TelemetryStats stats = telemetry.summarize();
-		i64 most = stats.maxAllocDelta || 0;
-		if (budget == null && most > 0 && resizeRep.stats.maxAllocDelta == 0) {
-			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"headless QA suite incurred {most} frame allocations (expected 0)"));
+		i64? most = monkeyRep.stats.maxAllocDelta;
+		if (budget == null && monkeySteps > 0 && most != 0) {
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"monkey run: frame allocations {Measure.text(most)} (expected 0)"));
 		}
 		QaCoverageReport? suiteRep = null;
 		if (suite != null) {
 			watchdog?.beat(3, QaPhase.Reconcile);
-			suite.recordFrameSample(stats.timedP99Ns || 0, stats.maxAllocDelta, Measure.residentBytes());
 			QaCoverageReport cov = suite.verifyFullCoverage();
 			suiteRep = cov;
 			for sv in cov.violations {
@@ -226,8 +228,8 @@ public class AutoQaHarness {
 		if (watchdog != null && !watchdog.isMeasuring) {
 			violations.push(QaViolation(QaSeverity.Error, "watchdog_not_measuring", "the watchdog has no clock on this target, so it can't tell whether the app stalled"));
 		}
-		i64 stallCount = watchdog.stallCount || 0;
-		if (stallCount > 0) {
+		i64? stallCount = watchdog != null && watchdog.isMeasuring ? watchdog.stallCount : null;
+		if (stallCount != null && stallCount > 0) {
 			violations.push(QaViolation(QaSeverity.Error, "watchdog_stall", f"UiWatchdog recorded {stallCount} stall event(s)"));
 		}
 
@@ -237,8 +239,9 @@ public class AutoQaHarness {
 			meas["layout_violations"] = f64(layoutRep.violations.length);
 			meas["chrome_ratio"] = layoutRep.chromeRatio;
 			meas["content_ratio"] = layoutRep.contentRatio;
-			if (suiteRep != null) {
-				meas["edge_coverage_pct"] = suiteRep.edgeCoveragePct;
+			f64? covered = suiteRep != null ? suiteRep.edgeCoveragePct : null;
+			if (covered != null) {
+				meas["edge_coverage_pct"] = covered;
 			}
 			GoalReport gr = goals.evaluate(meas);
 			goalRep = gr;
@@ -247,7 +250,7 @@ public class AutoQaHarness {
 			}
 		}
 
-		bool passed = layoutRep.passed && resizeRep.passed && monkeyRep.passed && suiteRep.passed != false && goalRep.allPassed != false && stallCount == 0;
+		bool passed = layoutRep.passed && resizeRep.passed && monkeyRep.passed && suiteRep.passed != false && goalRep.allPassed != false;
 		for v in violations {
 			if (v.failsGate) {
 				passed = false;
@@ -264,7 +267,7 @@ public class AutoQaHarness {
 		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
 			throw InvalidArgumentError("captureFilmstripJourney cols, thumbW, and thumbH must be positive");
 		}
-		Vector<ImageBuffer> frames = Vector<ImageBuffer>(steps.length);
+		Vector<Image> frames = Vector<Image>(steps.length);
 		Vector<string> labels = Vector<string>(steps.length);
 		Vector<string> hashes = Vector<string>(steps.length);
 		FrameBuffer buffer = FrameBuffer();
@@ -272,12 +275,12 @@ public class AutoQaHarness {
 			step.invoke();
 			target.captureFrame(buffer);
 			RgbaFrame raw = buffer.frame;
-			ImageBuffer frame = ImageDiff.rgbaFrameToImageBuffer(raw);
+			Image frame = ImageDiff.rgbaFrameToImageBuffer(raw);
 			frames.push(frame);
 			labels.push(step.name);
 			hashes.push(SHA256.hashHex(raw.bytes));
 		}
-		ImageBuffer sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		return FilmstripJourneyResult(sheet, labels, hashes);
 	}
 
