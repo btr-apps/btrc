@@ -347,6 +347,8 @@ KEPT = ("if (s.length < 4) { return -1; } other(); return s[3];",
         "Span t = s; if (t.length < 4) { return -1; } h.cut(); return t[3];")
 ENDED = ("return less[3];",
          "if (s.length < 4) { return -1; } return less[3];",
+         "i64 n = less.length - 5; if (n < s.length) { return s[n]; } return -1;",
+         "i64 n = less.length + 1; if (n < s.length) { n += 3; return s[n]; } return -1;",
          "if (s.length < 4) { return -1; } s = less; return s[3];",
          "if (s.length < 4) { return -1; } if (less.length == 1) { s = less; } return s[3];",
          "for (i64 i = 0; i < s.length; i += 1) { s = less; i64 n = s[i + 1]; } return -1;",
