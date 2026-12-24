@@ -4,8 +4,10 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_static_fields
 """
 
+import subprocess
 import unittest
 
+from btrc.build import build
 from test_fixed_arrays import Programs
 
 
@@ -118,6 +120,47 @@ void main() {}
       f"Main.btrc:12:56: E0136: this can't leave the function: {why}",
       f"Main.btrc:13:33: E0136: this can't leave the function: {why}",
       f"Main.btrc:14:49: E0136: a write to an object isn't allowed here: {leave.replace('all', 'nodes')}"])
+
+    def test_a_field_that_needs_itself_is_an_error(self):
+        self.reports("""class Names { public static Vector<string> all = [Table.first()]; public static i64 count() { return Names.all.length; } }
+class Table { public static Vector<i64> all = [Names.count()]; public static string first() { return f"{Table.all[0]}"; } }
+class Alone { public static Vector<i64> all = [Alone.count()]; public static i64 count() { return Alone.all.length; } }
+void main() {}
+""", ["Main.btrc:1:51: E0136: 'Names.all' needs itself: Table.first > Table.all > Names.count > Names.all",
+      "Main.btrc:2:48: E0136: 'Table.all' needs itself: Names.count > Names.all > Table.first > Table.all",
+      "Main.btrc:3:48: E0136: 'Alone.all' needs itself: Alone.count > Alone.all"])
+
+    def test_threads_whose_fields_need_each_other_do_not_wait_for_ever(self):
+        """Only the method that replaces another one shows the ring, so it's found when the program runs."""
+        result = build(self.package("""import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+
+class Asked { public i64 value() { return 1; } }
+class AskA extends Asked { public override i64 value() { return A.all.length; } }
+class AskB extends Asked { public override i64 value() { return B.all.length; } }
+class A { public static Vector<i64> all = [Both.ask(AskB())]; }
+class B { public static Vector<i64> all = [Both.ask(AskA())]; }
+class Both { public static i64 ask(Asked one) { Clock.sleepMillis(20); return one.value(); } }
+
+void main() {
+	Task<i64> one = spawn(() => { return A.all.length; });
+	Task<i64> two = spawn(() => { return B.all.length; });
+	Console.print(f"{one.join() + two.join()}");
+}
+"""), self.folder / "store")
+        self.assertEqual(result.diagnostics, [])
+        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=30)
+        said = set(done.stderr.splitlines())  # by one thread, or by both
+        self.assertEqual((done.stdout, said, done.returncode),
+                         ("", {"the static field 'all' needs its own value to be made"}, 1))
+
+    def test_a_class_with_type_parameters_has_no_static_field(self):
+        why = "is one value for the whole program, and 'Box' has type parameters: put it in a class without them"
+        self.reports("""class Box<T> { public static i64 count = 3; public i64 length() { return Box.count; } }
+class Unread<T> { public static const i64 SIZE = 3; }
+void main() {}
+""", [f"Main.btrc:1:23: E0118: 'count' {why}", f"Main.btrc:1:78: E0118: 'count' {why}",
+      f"Main.btrc:2:26: E0118: 'SIZE' {why.replace('Box', 'Unread')}"])
 
 
 if __name__ == "__main__":

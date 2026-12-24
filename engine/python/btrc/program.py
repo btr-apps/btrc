@@ -20,6 +20,7 @@ import os
 import re
 
 from . import effect_graph, expansion
+from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
@@ -69,7 +70,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
-                "on": self.on_target, COMPILED: self.compiled, "reached": self.reached,
+                "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
 
@@ -79,7 +80,7 @@ class Program(Embedded, Stages):
         an error has no instances: its check for every type reports the error, once. With them,
         the entries of the virtual tables of all of those: each as the functions whose call can
         reach the entry, and the entry's function."""
-        [declarations] = yield [("declarations", path)]
+        declarations = yield from self.compiled_here(path)
         found: set[tuple] = set()
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         made += yield from self.closure(made, found)
@@ -163,7 +164,7 @@ class Program(Embedded, Stages):
 
     def generate(self, label: str, text: str, *path: str) -> dict:
         """Writes a generated file in the target's output folder."""
-        folder = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
+        folder = joined(self.target_name, self.profile)
         made = self.encoded(text)
         files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
         for file, data in zip(files, made.values()):
@@ -306,7 +307,8 @@ class Program(Embedded, Stages):
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then
         its definitions in source order. It is assembled from the checks, so it costs no checking."""
-        module, declarations, errors = yield [("module", path), ("declarations", path), ("diagnostics", path)]
+        declarations = yield from self.compiled_here(path)
+        module, errors = yield [("module", path), ("diagnostics", path)]
         if module is None or not declarations or errors:
             return None
         made = yield [("check", path, label, n) for label, n, _ in declarations]
@@ -367,7 +369,8 @@ class Program(Embedded, Stages):
 
     def module_effects(self, path: str):
         """Effect summary for checked declarations and concrete generic instances in one module."""
-        module, decls, insts = yield [("module", path), ("declarations", path), ("instances of", path)]
+        decls = yield from self.compiled_here(path)
+        module, insts = yield [("module", path), ("instances of", path)]
         if module is None or not (decls or insts):
             return {"module": module, "has_forbids": False, "items": []}
         checks = [*(("check", path, label, n) for label, n, _ in decls),
@@ -446,7 +449,8 @@ class Program(Embedded, Stages):
             listed, pre_ok = answers[n:2 * n], answers[2 * n:2 * n + np]
             pre_diags = answers[-2] + (yield from self.prelude_diags(pre_mods, pre_ok, answers[2 * n + np:-2]))
             entries = [self.display(p) for p, decls in zip(non_pre, listed) if any(e for _, _, e in decls)]
-            extra = list(answers[-1]) + pre_diags + ([self.entry_error(entries)] if len(entries) > 1 else [])
+            again = [self.entry_error(entries)] if len(entries) > 1 and self.probe else []
+            extra = list(answers[-1]) + pre_diags + again
             return {"executable": None, "outputs": [], "diagnostics": extra}
         if not self.compiles:
             root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]

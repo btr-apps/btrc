@@ -191,6 +191,12 @@ T omittedArgument<T>(Function<T> owner, Number index);
 @irreducible("const type name = value;")
 Declaration constant<T>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
+/// Another name for a type, which is the same type everywhere:
+///
+///     public alias Samples = MemoryRange<f32>;
+@alias @irreducible("alias name = type;") @contextual("alias")
+Declaration typeAlias<T>(@declares @immutable Variable<T> name, Type<T> type);
+
 // Classes.
 
 /// A class: a new type. Its values are reference-counted objects. A variable or a field of the
