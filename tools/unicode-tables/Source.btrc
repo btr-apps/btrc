@@ -1,0 +1,156 @@
+//! Source: the tables as btrc.
+
+import UnicodeTables.Characters;
+import UnicodeTables.Records;
+import UnicodeTables.Stages;
+
+const i64 WIDEST = 120;
+const i64 TAB = 4;
+
+/// The start of a file: what it's for, and what it was made from.
+StringBuilder head(Characters characters, string name, string what) {
+	StringBuilder text = StringBuilder();
+	text.appendLine(f"//! {name}: {what}");
+	text.appendLine("//!");
+	text.appendLine(f"//! Written by tools/unicode-tables from Unicode {characters.version}. Don't change it: give the tool the files of a new version.");
+	text.appendLine("//! The SHA-256 of each file:");
+	text.appendLine("//!");
+	for each in characters.files {
+		text.appendLine(f"//!     {each.checksum}  {each.name}");
+	}
+	text.appendLine();
+	return text;
+}
+
+/// A constant array with as many items on a line as there is room for.
+void table(StringBuilder text, string about, string type, string name, Vector<string> items) {
+	text.appendLine(f"/// {about}");
+	text.append(f"const {type}[{items.length}] {name} = [");
+	i64 column = WIDEST;
+	for (i64 i = 0; i < items.length; i += 1) {
+		string item = i + 1 < items.length ? items[i] + "," : items[i];
+		if (column + item.length + 1 > WIDEST) {
+			text.append("\n\t");
+			column = TAB;
+		} else {
+			text.append(" ");
+			column += 1;
+		}
+		text.append(item);
+		column += item.length;
+	}
+	text.appendLine("\n];");
+	text.appendLine();
+}
+
+void numbers(StringBuilder text, string about, string name, Vector<i32> values) {
+	i32 most = 0;
+	Vector<string> items = [];
+	for each in values {
+		most = Math.max(most, each);
+		items.push(f"{each}");
+	}
+	table(text, about, most < 256 ? "u8" : "u16", name, items);
+}
+
+/// The three tables that lead from a code point to the number of its value.
+void stages(StringBuilder text, string prefix, string what, MemoryRange<i32> each) {
+	Stages found = Stages(each);
+	numbers(text, "The group of each 512 code points.", f"{prefix}GROUPS", found.groups);
+	numbers(text, "The block of each 16 code points in a group. A group has 32.", f"{prefix}BLOCKS", found.blocks);
+	numbers(text, f"The place in `{what}` of each code point in a block.", f"{prefix}NUMBERS", found.numbers);
+}
+
+/// The text without the empty line at its end.
+string finished(StringBuilder text) {
+	string whole = text.toString();
+	return whole.slice(0, whole.length - 1);
+}
+
+string yes(u64 packed, i64 shift, u8 flag) {
+	return (packed >> u64(shift)) & u64(flag) != 0 ? "true" : "false";
+}
+
+public string kindsSource(Characters from) {
+	StringBuilder text = head(from, "UnicodeKinds", "the category, the grapheme break, the combining class and the width of every code point.");
+	text.appendLine("import Library.Core.Text.Unicode;");
+	text.appendLine("import Library.Core.Text.UnicodeTables;");
+	text.appendLine();
+	i64 length = from.categories.length;
+	MemoryRange<u64> packed = MemoryRange.allocate<u64>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		u64 flags = u64(from.flags[i]) & 15;
+		packed[i] = u64(from.categories[i]) | u64(from.breaks[i]) << 8 | u64(from.combiningClasses[i]) << 16 | u64(from.widths[i]) << 24 | flags << 32;
+	}
+	Numbered kinds = Numbered(packed, 1 << 24);
+	Vector<string> categories = categoryNames();
+	Vector<string> breaks = breakNames();
+	Vector<string> items = [];
+	for each in kinds.values {
+		string category = categories[i64(each & 255)];
+		string edge = breaks[i64((each >> 8) & 255)];
+		string rest = f"{(each >> 16) & 255}, {(each >> 24) & 255}, {yes(each, 32, CASED)}, {yes(each, 32, CASE_IGNORABLE)}, {yes(each, 32, DECOMPOSES)}, {yes(each, 32, COMBINES)}";
+		items.push(f"CharacterKind(UnicodeCategory.{category}, GraphemeBreakProp.{edge}, {rest})");
+	}
+	table(text, "Every kind of code point. The first is that of one that has no character.", "CharacterKind", "KINDS", items);
+	stages(text, "KIND_", "KINDS", kinds.numbers);
+	return finished(text);
+}
+
+public string casesSource(Characters from) {
+	StringBuilder text = head(from, "UnicodeCases", "the lower and the upper case of every code point.");
+	text.appendLine("import Library.Core.Text.UnicodeTables;");
+	text.appendLine();
+	i64 length = from.lower.length;
+	MemoryRange<u64> packed = MemoryRange.allocate<u64>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		u64 long = from.flags[i] & LONG_CASE != 0 ? 1 : 0;
+		packed[i] = u64(from.lower[i] + CODE_POINTS) | u64(from.upper[i] + CODE_POINTS) << 24 | long << 48;
+	}
+	u64 none = u64(CODE_POINTS) | u64(CODE_POINTS) << 24;
+	Numbered cases = Numbered(packed, none);
+	Vector<string> items = [];
+	for each in cases.values {
+		items.push(f"CaseChange({i64(each & 0xFFFFFF) - CODE_POINTS}, {i64((each >> 24) & 0xFFFFFF) - CODE_POINTS}, {yes(each, 48, 1)})");
+	}
+	table(text, "Every way in which a code point changes. The first is not at all.", "CaseChange", "CASES", items);
+	stages(text, "CASE_", "CASES", cases.numbers);
+	table(text, "The characters whose lower case is more than one, by code point.", "LongCase", "LONG_LOWER", longCases(from.longLower));
+	table(text, "The characters whose upper case is more than one, by code point.", "LongCase", "LONG_UPPER", longCases(from.longUpper));
+	return finished(text);
+}
+
+Vector<string> longCases(Vector<LongCase> cases) {
+	Vector<string> items = [];
+	for each in cases {
+		items.push(f"LongCase({literal(each.codePoint)}, {literal(each.mapped[0])}, {literal(each.mapped[1])}, {literal(each.mapped[2])})");
+	}
+	return items;
+}
+
+public string partsSource(Characters from) {
+	StringBuilder text = head(from, "UnicodeParts", "the characters that are the same as one or two others.");
+	text.appendLine("import Library.Core.Text.UnicodeTables;");
+	text.appendLine();
+	Vector<string> items = [];
+	Vector<i32> composed = [];
+	for each in from.decompositions {
+		if (each.composes) {
+			composed.push(i32(items.length));
+		}
+		items.push(f"Parts({literal(each.codePoint)}, {literal(each.base)}, {literal(each.mark)})");
+	}
+	composed.sortBy((i32 a, i32 b) => {
+		Decomposition left = from.decompositions[i64(a)];
+		Decomposition right = from.decompositions[i64(b)];
+		return left.base != right.base ? i64(left.base - right.base) : i64(left.mark - right.mark);
+	});
+	table(text, "The character, the one that it starts with, and the mark on it or 0, by code point.", "Parts", "PARTS", items);
+	numbers(text, "The places in `PARTS` of those that are put together again, ordered by the start and then by the mark.", "BY_PARTS", composed);
+	return finished(text);
+}
+
+/// A code point as btrc writes it, with four digits or more. 0 stands for none.
+string literal(i32 codePoint) {
+	return codePoint == 0 ? "0" : hex(codePoint).replace("U+", "0x");
+}

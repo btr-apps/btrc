@@ -102,7 +102,7 @@ class JpegScan {
 		self.restartInterval = header.restartInterval;
 		self.untilRestart = header.restartInterval;
 		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			self.order[i] = u8(jpegZigzagNatural(i));
+			self.order[i] = JPEG_ZIGZAG[i];
 		}
 	}
 

@@ -4,7 +4,7 @@ import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.BrotliDecoder;
-import Library.Core.Compression.BrotliTables;
+import Library.Core.Compression.CodeRange;
 import Library.Core.Compression.CompressionError;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -97,7 +97,7 @@ public class Brotli {
 		Brotli.writeSimpleTree(bw, unique, 8);
 		i64 chosenCode = 23;
 		for (i64 ic = 0; ic < 23; ic += 1) {
-			if (n >= brotliInsBase(ic) && n < brotliInsBase(ic + 1)) {
+			if (n >= INSERT_LENGTHS[ic].base && n < INSERT_LENGTHS[ic + 1].base) {
 				chosenCode = ic;
 				break;
 			}
@@ -110,14 +110,13 @@ public class Brotli {
 		} else {
 			cmd = 7 * 64 + (chosenCode - 16) * 8;
 		}
-		i64 extraBits = brotliInsExtra(chosenCode);
-		i64 extraVal = n - brotliInsBase(chosenCode);
+		CodeRange chosen = INSERT_LENGTHS[chosenCode];
 		Vector<i64> cmdSyms = [cmd];
 		Brotli.writeSimpleTree(bw, cmdSyms, 10);
 		Vector<i64> distSyms = [0];
 		Brotli.writeSimpleTree(bw, distSyms, 6);
-		if (extraBits > 0) {
-			bw.writeBitsLSB(u64(extraVal), extraBits);
+		if (chosen.extra > 0) {
+			bw.writeBitsLSB(u64(n - chosen.base), chosen.extra);
 		}
 		if (unique.length > 1) {
 			for rawByte in input {
