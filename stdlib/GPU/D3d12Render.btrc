@@ -633,7 +633,7 @@ class D3d12Encoder {
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.views, self.key);
 		if (at < 0) {
-			at = tables.take(self.views, self.submits.finishedSerial);
+			at = tables.take(self.views, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < stage.views.length; i += 1) {
 				self.describe(slot, binds, stage.views[i], self.views.cpuAt(tables.starts[at] + i));
 			}
@@ -648,7 +648,7 @@ class D3d12Encoder {
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.samplers, self.key);
 		if (at < 0) {
-			at = tables.take(self.samplers, self.submits.finishedSerial);
+			at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
 			for (i64 i = 0; i < tables.bindings.length; i += 1) {
 				i32? sampler = self.entries.samplers.at(binds.ids[tables.bindings[i]]);
 				if (sampler == null) {
