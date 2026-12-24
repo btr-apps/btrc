@@ -894,7 +894,7 @@ void main() {
                 "\tbool okCat = HttpStatus.category(200) == HttpStatusCategory.Success;\n"
                 "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
                 "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
-                "\tTargetOs osTag = TargetOS.Windows;\n"
+                "\tTargetOS osTag = TargetOS.Windows;\n"
                 "\tErrorPlatform ep = ErrorPlatform.Windows;\n"
                 "\tSignal sig = Signal.SIGTERM;\n"
                 "\tSgrStyle st = SgrStyle.Bold;\n"
