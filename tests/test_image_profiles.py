@@ -159,7 +159,7 @@ void main() {
 	for name in [NAMES] {
 		Image image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
 		try {
-			Image shown = Color.convertColorSpace(image, ColorSpace.SRGB);
+			Image shown = image.toColorSpace(ColorSpace.SRGB);
 			string line = pixel(shown);
 			for (i64 x = 1; x < image.width; x += 1) { line = f"{line}, {pixel(shown, x)}"; }
 			string? problem = shown.problem;
@@ -265,7 +265,7 @@ class ProfilesInPieces(_ImageTestCase):
     SPACE = """
 string spaceOf(ImageInfo info) {
 	ColorSpace? space = info.colorSpace;
-	return space == null ? "none" : colorSpaceName(space);
+	return space == null ? "none" : space.name;
 }
 """
 
@@ -290,7 +290,7 @@ void main() {
 			Image image = JpegCodec.decode(file);
 			string? problem = image.problem;
 			string converted = "";
-			try { converted = pixel(Color.convertColorSpace(image, ColorSpace.SRGB)); } catch (FormatError error) { converted = error.message(); }
+			try { converted = pixel(image.toColorSpace(ColorSpace.SRGB)); } catch (FormatError error) { converted = error.message(); }
 			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {spaceOf(JpegCodec.readInfo(file))}");
 		} catch (FormatError error) {
 			Console.print(f"{name}: {error.message()}");

@@ -1,0 +1,209 @@
+//! PrimeField: arithmetic modulo a public prime whose width is known when it is compiled, for the coordinates of `ShortWeierstrass`.
+//!
+//! `MontgomeryContext` is for a modulus of any width, and wipes the memory that it works in.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Limbs;
+
+/// A number of `N` limbs of 64 bits from the lowest up, a value that allocates nothing. No branch and no address depends on it.
+struct LimbArray<N : Number> {
+	u64[N] limbs = [0; N];
+
+	/// Reads a big-endian number of at most `8 N` bytes.
+	static LimbArray<N> fromBigEndian(MemoryRange<u8> bytes) {
+		LimbArray<N> made = LimbArray<N>();
+		Limbs.requireRoom(bytes.length, made.limbs.length);
+		i64 last = bytes.length - 1;
+		for (i64 i = 0; i < bytes.length; i += 1) {
+			made.limbs[i >> 3] |= u64(bytes[last - i]) << u64((i & 7) * 8);
+		}
+		return made;
+	}
+
+	/// Writes its `8 N` bytes to `out` from `at` on, the highest first.
+	void writeBigEndian(MemoryRange<u8> out, i64 at) {
+		i64 last = at + self.limbs.length * LIMB_BYTES - 1;
+		for (i64 i = 0; i < self.limbs.length * LIMB_BYTES; i += 1) {
+			out[last - i] = u8((self.limbs[i >> 3] >> u64((i & 7) * 8)) & 0xff);
+		}
+	}
+
+	/// The same limbs in memory of their own.
+	MemoryRange<u64> toRange() {
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(self.limbs.length);
+		for (i64 i = 0; i < self.limbs.length; i += 1) {
+			made[i] = self.limbs[i];
+		}
+		return made;
+	}
+
+	/// 1 if this is zero, else 0.
+	@realtime u64 isZero() {
+		u64 any = 0;
+		for (i64 i = 0; i < self.limbs.length; i += 1) {
+			any |= self.limbs[i];
+		}
+		return ConstantTime.isZeroU64(any);
+	}
+
+	/// 1 if this is less than `other`, else 0.
+	@realtime u64 isLess(LimbArray<N> other) {
+		u64 borrow = 0;
+		for (i64 i = 0; i < self.limbs.length; i += 1) {
+			var (_, next) = Limbs.subtract(self.limbs[i], other.limbs[i], borrow);
+			borrow = next;
+		}
+		return borrow;
+	}
+
+	/// 1 if this is `other`, else 0.
+	@realtime u64 isEqual(LimbArray<N> other) {
+		u64 any = 0;
+		for (i64 i = 0; i < self.limbs.length; i += 1) {
+			any |= self.limbs[i] ^ other.limbs[i];
+		}
+		return ConstantTime.isZeroU64(any);
+	}
+
+	/// `sum` with the limbs of this where `mask` is all ones, for choosing one of several numbers: `sum` is zero until then.
+	@realtime LimbArray<N> addedIf(u64 mask, LimbArray<N> sum) {
+		LimbArray<N> made = sum;
+		for (i64 i = 0; i < self.limbs.length; i += 1) {
+			made.limbs[i] |= self.limbs[i] & mask;
+		}
+		return made;
+	}
+}
+
+/// The numbers below a prime `p` of `N` limbs, in Montgomery form: `x R mod p`, with `R = 2^(64 N)`.
+///
+/// It has no working memory, so threads can share it. What an operation had in registers and on the stack isn't wiped.
+class PrimeField<N : Number> {
+	LimbArray<N> prime;
+	/// 1 in Montgomery form, which is `R mod p`.
+	LimbArray<N> one;
+	/// `R^2 mod p`.
+	private LimbArray<N> square;
+	/// `-p^(-1) mod 2^64`.
+	private u64 inverse;
+
+	PrimeField(LimbArray<N> prime, LimbArray<N> one, LimbArray<N> square, u64 inverse) {
+		self.prime = prime;
+		self.one = one;
+		self.square = square;
+		self.inverse = inverse;
+	}
+
+	/// `t` with `top`, 0 or 1, above it, less the prime unless it is below that. It is below twice the prime.
+	@realtime private LimbArray<N> settled(LimbArray<N> t, u64 top) {
+		LimbArray<N> made = LimbArray<N>();
+		u64 borrow = 0;
+		for (i64 i = 0; i < t.limbs.length; i += 1) {
+			var (limb, next) = Limbs.subtract(t.limbs[i], self.prime.limbs[i], borrow);
+			made.limbs[i] = limb;
+			borrow = next;
+		}
+		u64 keep = 0 - (borrow & (top ^ 1));
+		for (i64 i = 0; i < t.limbs.length; i += 1) {
+			made.limbs[i] = ConstantTime.selectU64Mask(keep, t.limbs[i], made.limbs[i]);
+		}
+		return made;
+	}
+
+	/// `a b R^(-1) mod p`, which is the product of two numbers in Montgomery form. One of them may be any number of `N` limbs.
+	///
+	/// Each row adds a multiple of `b` and one of the prime, the second chosen so that the lowest limb becomes zero and drops out.
+	@realtime LimbArray<N> multiply(LimbArray<N> a, LimbArray<N> b) {
+		LimbArray<N> t = LimbArray<N>();
+		u64 top = 0;
+		for (i64 i = 0; i < a.limbs.length; i += 1) {
+			u64 x = a.limbs[i];
+			var (low, high) = Limbs.multiplyAdd(x, b.limbs[0], t.limbs[0], 0);
+			u64 q = low * self.inverse;
+			var (_, carried) = Limbs.multiplyAdd(q, self.prime.limbs[0], low, 0);
+			u64 one = high;
+			u64 two = carried;
+			for (i64 j = 1; j < b.limbs.length; j += 1) {
+				var (sum, nextOne) = Limbs.multiplyAdd(x, b.limbs[j], t.limbs[j], one);
+				var (limb, nextTwo) = Limbs.multiplyAdd(q, self.prime.limbs[j], sum, two);
+				t.limbs[j - 1] = limb;
+				one = nextOne;
+				two = nextTwo;
+			}
+			var (sum, over) = Limbs.add(one, two, 0);
+			var (last, more) = Limbs.add(sum, top, 0);
+			t.limbs[t.limbs.length - 1] = last;
+			top = over + more;
+		}
+		return self.settled(t, top);
+	}
+
+	@realtime LimbArray<N> squared(LimbArray<N> a) {
+		return self.multiply(a, a);
+	}
+
+	/// `(a + b) mod p`.
+	@realtime LimbArray<N> add(LimbArray<N> a, LimbArray<N> b) {
+		LimbArray<N> t = LimbArray<N>();
+		u64 carry = 0;
+		for (i64 i = 0; i < t.limbs.length; i += 1) {
+			var (limb, next) = Limbs.add(a.limbs[i], b.limbs[i], carry);
+			t.limbs[i] = limb;
+			carry = next;
+		}
+		return self.settled(t, carry);
+	}
+
+	/// `(a - b) mod p`.
+	@realtime LimbArray<N> subtract(LimbArray<N> a, LimbArray<N> b) {
+		LimbArray<N> t = LimbArray<N>();
+		u64 borrow = 0;
+		for (i64 i = 0; i < t.limbs.length; i += 1) {
+			var (limb, next) = Limbs.subtract(a.limbs[i], b.limbs[i], borrow);
+			t.limbs[i] = limb;
+			borrow = next;
+		}
+		u64 mask = 0 - borrow;
+		u64 carry = 0;
+		for (i64 i = 0; i < t.limbs.length; i += 1) {
+			var (limb, next) = Limbs.add(t.limbs[i], self.prime.limbs[i] & mask, carry);
+			t.limbs[i] = limb;
+			carry = next;
+		}
+		return t;
+	}
+
+	/// `3 a mod p`.
+	@realtime LimbArray<N> tripled(LimbArray<N> a) {
+		return self.add(self.add(a, a), a);
+	}
+
+	/// The Montgomery form of any number of `N` limbs.
+	@realtime LimbArray<N> enter(LimbArray<N> x) {
+		return self.multiply(x, self.square);
+	}
+
+	/// The plain number of one in Montgomery form.
+	@realtime LimbArray<N> leave(LimbArray<N> a) {
+		LimbArray<N> plainOne = LimbArray<N>();
+		plainOne.limbs[0] = 1;
+		return self.multiply(a, plainOne);
+	}
+
+	/// `a^(-1)` as `a^(p - 2)`, whose bits are public. Zero gives zero.
+	@realtime LimbArray<N> invert(LimbArray<N> a) {
+		// The lowest limb of either prime is more than 2, so nothing is borrowed from the next.
+		LimbArray<N> exponent = self.prime;
+		exponent.limbs[0] -= 2;
+		LimbArray<N> power = self.one;
+		for (i64 i = exponent.limbs.length - 1; i >= 0; i -= 1) {
+			for (i64 bit = LIMB_BITS - 1; bit >= 0; bit -= 1) {
+				power = self.squared(power);
+				if (((exponent.limbs[i] >> u64(bit)) & 1) == 1) {
+					power = self.multiply(power, a);
+				}
+			}
+		}
+		return power;
+	}
+}

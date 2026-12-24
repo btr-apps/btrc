@@ -143,7 +143,7 @@ void main() {
 	Expect.near(diff.changedFraction, 0.25, 1e-6);
 	Expect.equal(diff.maxChannelDelta, 100);
 	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
-	var (mr, mg, mb, ma) = diff.diffImage.getPixelRGBA8(1, 1);
+	Color atMr = diff.diffImage.colorAt(1, 1); u8 mr = atMr.r; u8 mg = atMr.g; u8 mb = atMr.b; u8 ma = atMr.a;
 	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
 	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
 	Expect.equal(roiQuiet.changedPixels, 0);
@@ -157,8 +157,8 @@ void main() {
 	Image z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
 	Expect.equal(z.width, 4);
 	Expect.equal(z.height, 4);
-	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
-	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
+	Color atR00 = z.colorAt(0, 0); u8 r00 = atR00.r;
+	Color atR22 = z.colorAt(2, 2); u8 r22 = atR22.r;
 	Expect.isTrue(r00 == 140 && r22 == 40);
 	Image sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
 	Image decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
@@ -171,15 +171,15 @@ void main() {
 	bool headerDiffers = false; bool sheared = false;
 	for (i64 ly = 8; ly < 19; ly += 1) {
 		for (i64 lx = 0; lx < 36; lx += 1) {
-			var (r0, g0, b0, _) = sheet.getPixelRGBA8(8 + lx, ly);
-			var (r1, g1, b1, _) = sheet.getPixelRGBA8(8 + tileStepX + lx, ly);
+			Color atR0 = sheet.colorAt(8 + lx, ly); u8 r0 = atR0.r; u8 g0 = atR0.g; u8 b0 = atR0.b;
+			Color atR1 = sheet.colorAt(8 + tileStepX + lx, ly); u8 r1 = atR1.r; u8 g1 = atR1.g; u8 b1 = atR1.b;
 			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; if (lx >= 32) { sheared = true; } }
 			if (r0 == 34 && g0 == 38 && b0 == 46) { bg0 += 1; }
 			if (r0 != r1 || g0 != g1 || b0 != b1) { headerDiffers = true; }
 		}
 	}
 	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
-	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocateRGBA8(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, Image.allocate(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
 	Console.print(true);
