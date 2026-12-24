@@ -17,12 +17,12 @@ expressions that have none by themselves.
 """
 
 from . import closures, effects, layout, lengths, lowering
-from .flow_analysis import Flow, ends, variable
+from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
-from .loader import TYPE, VALUE, Language, split
-from .reader import Feature, Parameter
-from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
+from .loader import VALUE, Language, split
+from .reader import Feature
+from .parser import MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics
 
 

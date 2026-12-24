@@ -6,12 +6,12 @@ declaration bindings, and @assignTarget redirections on an object's type.
 
 from . import layout
 from .type_text import no_length
-from .inference import Core, Inference
+from .inference import Core, Inference, wrap_implicit
 from .lexer import number
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter
-from .symbol_table import CheckError, Local, UserType, Word
+from .symbol_table import CheckError, UserType, Word
 
 
 class Members(Inference):
@@ -77,7 +77,7 @@ class Members(Inference):
     def member(self, core: Core, parameter: Parameter, word: Word):
         """Member lookup: what a name refers to in the type that @memberOf names, which is the type
         of another parameter or a type parameter: a field's type, a property accessor, or a
-        function. An object is read as the type that declares the member."""
+        function. An object is read as the type that declares the member, and no overload fits worse for that."""
         named, *known = map(str, parameter.annotation("memberOf").values)
         other = next((each for each in core.feature.parameters if each.name == named), None)
         generic = named if other is None else other.kind if other.takes == "value" else other.of
@@ -98,7 +98,8 @@ class Members(Inference):
         conversion = (self.conversion(type.name, declaring.name, word)
                       if (field or accessor) and declaring is not type else None)
         if conversion and other is not None and other.takes == "value":
-            core.converted += ((core.values[core.feature.parameters.index(other)], conversion),)
+            index = core.feature.parameters.index(other)
+            core.values[index] = wrap_implicit(core.values[index], conversion)
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             for g, cat in member.get("constraints", ()):

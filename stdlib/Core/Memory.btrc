@@ -17,15 +17,22 @@ class Memory {
 	/// The value in a slot.
 	@native static T read<T>(Address<T> start, i64 index);
 
-	/// Moves the value out of a slot, which is empty afterwards: nothing is retained or released.
-	@native static T take<T>(Address<T> start, i64 index);
+	/// Moves the value out of a slot: nothing is retained or released. A slot for values that hold references is zero
+	/// afterwards if `leaveZero` says so. If not, it still has the old value, and the caller has to fill it at once.
+	@native static T moveOut<T>(Address<T> start, i64 index, bool leaveZero);
+
+	/// Moves the value out of a slot, and leaves one for values that hold references zero, as new memory is, so that it
+	/// can end with the others.
+	@inline @noThrow static T take<T>(Address<T> start, i64 index) {
+		return Memory.moveOut(start, index, true);
+	}
 
 	/// Puts a value in an empty slot: nothing is released.
 	@native static void initialize<T>(Address<T> start, i64 index, T value);
 
 	/// Replaces the value in a full slot, and releases the object that the slot referred to.
 	@inline @noThrow static void write<T>(Address<T> start, i64 index, T value) {
-		T old = Memory.take(start, index);
+		T old = Memory.moveOut(start, index, false);
 		Memory.initialize(start, index, value);
 	}
 
@@ -35,8 +42,14 @@ class Memory {
 	/// The address `count` slots further on.
 	@native static Address<T> offset<T>(Address<T> start, i64 count);
 
-	/// Moves `count` values. The two regions may overlap.
-	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
+	/// Moves `count` values. The two regions may overlap. Returns whether that is a copy too, because the values hold no
+	/// references: then the slots they came from still have them.
+	@realtime @native static bool move<T>(Address<T> to, Address<T> from, i64 count);
+
+	/// Whether the values at `start` hold references, so that a copy has to retain what each of them refers to.
+	@realtime @inline @noThrow static bool holdsReferences<T>(Address<T> start) {
+		return !Memory.move(start, start, 0);
+	}
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
 	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);

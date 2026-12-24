@@ -11,9 +11,9 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
-from .loader import LITERAL, ONE, REPEAT, Language
-from .parser import LEAF, MANY, NODE, ParseError, Parser
+from .lexer import NAME, STRING, SYMBOL, LexError, Tokens, lex, location
+from .loader import LITERAL, ONE, Language
+from .parser import LEAF, MANY, ParseError, Parser
 
 class FormatError(RuntimeError):
     """Raised when source fails to lex or parse, so broken code is never rewritten."""
@@ -374,16 +374,7 @@ def format_source(source: str, loaded: Language) -> str:
 
     # Render tokens + comments + normalized indentation.
     out: list[str] = []
-    lead_comments: list[tuple[bool, str]] = []
-    lead_blank = False
-    for line in source[:tokens.starts[0]].split("\n")[:-1]:
-        s = line.strip()
-        if not s:
-            if lead_comments:
-                lead_blank = True
-        elif s.startswith("//"):
-            lead_comments.append((lead_blank, s))
-            lead_blank = False
+    _, lead_comments, lead_blank = parse_gap_comments("\n" + source[:tokens.starts[0]])
     for ci, (had_b, text) in enumerate(lead_comments):
         if ci > 0 and had_b:
             out.append("\n")

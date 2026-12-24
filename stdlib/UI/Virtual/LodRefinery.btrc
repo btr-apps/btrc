@@ -267,7 +267,7 @@ public class LodRefinery<T> {
 					T payload = task.producer();
 					placed = self.place(pool, slot, loading, payload);
 				} catch (IError ignored) {
-					pool.releaseSlot(slot);
+					pool.releaseSlotIfCurrent(slot, loading);
 				}
 				if (placed) {
 					applied += 1;
@@ -291,14 +291,13 @@ public class LodRefinery<T> {
 		return -1;
 	}
 
-	/// Puts `payload` in `slot`, or gives the slot back if it was taken for something else since `loading`.
+	/// Puts `payload` in `slot`, unless the slot was given back or taken for something else since `loading`.
 	private bool place(SlotPool<T> pool, i64 slot, u32 loading, T payload) {
-		if (pool.commit(slot, loading, payload)) {
+		bool isPlaced = pool.commit(slot, loading, payload);
+		if (isPlaced) {
 			self.committedTotal += 1;
-			return true;
 		}
-		pool.releaseSlot(slot);
-		return false;
+		return isPlaced;
 	}
 
 	private LodTask<T> takeFirstTask() {

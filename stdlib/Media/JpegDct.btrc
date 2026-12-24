@@ -1,13 +1,8 @@
-//! JpegDct: ISO/IEC 10918-1 Annex K quantization/Huffman builders, orthonormal 8x8 FDCT/IDCT,
-//! and BT.601 full-range YCbCr <-> RGB conversion for `Library.Media.JpegCodec`.
+//! JpegDct: what the JPEG encoder computes: ISO/IEC 10918-1 Annex K quantization and Huffman tables, the orthonormal 8x8
+//! forward DCT, and BT.601 full-range YCbCr.
 
-import Library.Media.JpegTables;
+import Library.Media.{JpegBits, JpegTables};
 
-const i64 JPEG_BLOCK_DIM = 8;
-const i64 JPEG_BLOCK_SIZE = 64;
-const i64 JPEG_MAX_HUFF_BITS = 16;
-const i64 JPEG_FAST_HUFF_BITS = 8;
-const i64 JPEG_FAST_HUFF_SIZE = 256;
 const i64 JPEG_HUFF_MAX_SYMBOLS = 256;
 const f64 JPEG_LEVEL_SHIFT = 128.0;
 const i64 JPEG_QUANT_MID_QUALITY = 50;
@@ -30,54 +25,24 @@ MemoryRange<i32> jpegScaleStdQuantTable(bool isLuma, i64 quality) {
 	return out;
 }
 
-/// Standard Annex K.3 luminance DC Huffman `(bits[16], vals)`.
-(MemoryRange<u8>, MemoryRange<u8>) jpegStdDcLumaHuffSpec() {
+/// A Huffman code of annex K.3 of the standard, for the first coefficients of blocks or the others (`isAc`): how many codes there
+/// are of each length, and the symbols in the order of their codes.
+(MemoryRange<u8>, MemoryRange<u8>) jpegStdHuffSpec(bool isLuma, bool isAc) {
 	MemoryRange<u8> bits = MemoryRange.allocate<u8>(JPEG_MAX_HUFF_BITS);
-	MemoryRange<u8> vals = MemoryRange.allocate<u8>(JPEG_STD_DC_HUFF_VAL_COUNT);
-	for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
-		bits[i] = jpegStdDcLumaBits(i);
+	for (i64 i = 0; i < bits.length; i += 1) {
+		if (isAc) {
+			bits[i] = isLuma ? jpegStdAcLumaBits(i) : jpegStdAcChromaBits(i);
+		} else {
+			bits[i] = isLuma ? jpegStdDcLumaBits(i) : jpegStdDcChromaBits(i);
+		}
 	}
-	for (i64 i = 0; i < JPEG_STD_DC_HUFF_VAL_COUNT; i += 1) {
-		vals[i] = jpegStdDcLumaVal(i);
-	}
-	return (bits, vals);
-}
-
-/// Standard Annex K.4 chrominance DC Huffman `(bits[16], vals)`.
-(MemoryRange<u8>, MemoryRange<u8>) jpegStdDcChromaHuffSpec() {
-	MemoryRange<u8> bits = MemoryRange.allocate<u8>(JPEG_MAX_HUFF_BITS);
-	MemoryRange<u8> vals = MemoryRange.allocate<u8>(JPEG_STD_DC_HUFF_VAL_COUNT);
-	for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
-		bits[i] = jpegStdDcChromaBits(i);
-	}
-	for (i64 i = 0; i < JPEG_STD_DC_HUFF_VAL_COUNT; i += 1) {
-		vals[i] = jpegStdDcChromaVal(i);
-	}
-	return (bits, vals);
-}
-
-/// Standard Annex K.5 luminance AC Huffman `(bits[16], vals)`.
-(MemoryRange<u8>, MemoryRange<u8>) jpegStdAcLumaHuffSpec() {
-	MemoryRange<u8> bits = MemoryRange.allocate<u8>(JPEG_MAX_HUFF_BITS);
-	MemoryRange<u8> vals = MemoryRange.allocate<u8>(JPEG_STD_AC_HUFF_VAL_COUNT);
-	for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
-		bits[i] = jpegStdAcLumaBits(i);
-	}
-	for (i64 i = 0; i < JPEG_STD_AC_HUFF_VAL_COUNT; i += 1) {
-		vals[i] = jpegStdAcLumaVal(i);
-	}
-	return (bits, vals);
-}
-
-/// Standard Annex K.6 chrominance AC Huffman `(bits[16], vals)`.
-(MemoryRange<u8>, MemoryRange<u8>) jpegStdAcChromaHuffSpec() {
-	MemoryRange<u8> bits = MemoryRange.allocate<u8>(JPEG_MAX_HUFF_BITS);
-	MemoryRange<u8> vals = MemoryRange.allocate<u8>(JPEG_STD_AC_HUFF_VAL_COUNT);
-	for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
-		bits[i] = jpegStdAcChromaBits(i);
-	}
-	for (i64 i = 0; i < JPEG_STD_AC_HUFF_VAL_COUNT; i += 1) {
-		vals[i] = jpegStdAcChromaVal(i);
+	MemoryRange<u8> vals = MemoryRange.allocate<u8>(isAc ? JPEG_STD_AC_HUFF_VAL_COUNT : JPEG_STD_DC_HUFF_VAL_COUNT);
+	for (i64 i = 0; i < vals.length; i += 1) {
+		if (isAc) {
+			vals[i] = isLuma ? jpegStdAcLumaVal(i) : jpegStdAcChromaVal(i);
+		} else {
+			vals[i] = isLuma ? jpegStdDcLumaVal(i) : jpegStdDcChromaVal(i);
+		}
 	}
 	return (bits, vals);
 }
@@ -109,83 +74,15 @@ class JpegHuffEncTable {
 	}
 }
 
-/// Canonical JPEG Huffman decoder table with 8-bit fast lookup and 16-bit canonical fallback.
-class JpegHuffDecTable {
-	MemoryRange<i32> fastSym;
-	MemoryRange<i32> fastLen;
-	MemoryRange<i32> minCode;
-	MemoryRange<i32> maxCode;
-	MemoryRange<i32> valPtr;
-	MemoryRange<u8> symbols;
-
-	JpegHuffDecTable(MemoryRange<u8> bits, MemoryRange<u8> vals) {
-		if (bits.length != JPEG_MAX_HUFF_BITS) {
-			throw FormatError("JPEG: DHT bit-count table must have 16 entries");
-		}
-		self.fastSym = MemoryRange.allocate<i32>(JPEG_FAST_HUFF_SIZE);
-		self.fastLen = MemoryRange.allocate<i32>(JPEG_FAST_HUFF_SIZE);
-		self.minCode = MemoryRange.allocate<i32>(JPEG_MAX_HUFF_BITS + 1);
-		self.maxCode = MemoryRange.allocate<i32>(JPEG_MAX_HUFF_BITS + 1);
-		self.valPtr = MemoryRange.allocate<i32>(JPEG_MAX_HUFF_BITS + 1);
-		self.symbols = MemoryRange.allocate<u8>(vals.length);
-		self.symbols.copyFrom(vals);
-		self.fastLen.fill(0);
-		self.maxCode.fill(-1);
-
-		i32 code = 0;
-		i64 symIdx = 0;
-		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
-			i64 count = i64(bits[bitLen - 1]);
-			if (count > 0) {
-				if (symIdx + count > vals.length) {
-					throw FormatError("JPEG: DHT symbol count exceeds payload");
-				}
-				self.valPtr[bitLen] = i32(symIdx);
-				self.minCode[bitLen] = code;
-				for (i64 j = 0; j < count; j += 1) {
-					if (code >= (1 << bitLen)) {
-						throw FormatError("JPEG: oversubscribed DHT Huffman code tree");
-					}
-					u8 sym = vals[symIdx];
-					if (bitLen <= JPEG_FAST_HUFF_BITS) {
-						i64 shift = JPEG_FAST_HUFF_BITS - bitLen;
-						i64 base = i64(code) << shift;
-						i64 span = 1 << shift;
-						for (i64 k = 0; k < span; k += 1) {
-							self.fastSym[base + k] = i32(sym);
-							self.fastLen[base + k] = i32(bitLen);
-						}
-					}
-					code += 1;
-					symIdx += 1;
-				}
-				self.maxCode[bitLen] = code - 1;
-			}
-			if (code > (1 << bitLen)) {
-				throw FormatError("JPEG: invalid DHT canonical code overflow");
-			}
-			code <<= 1;
-		}
-		if (symIdx != vals.length) {
-			throw FormatError("JPEG: DHT symbol count mismatch");
-		}
-	}
-}
-
-/// Precomputed orthonormal 8x8 DCT/IDCT basis matrix (`C[u * 8 + x]`).
+/// Precomputed orthonormal 8x8 DCT basis matrix (`C[u * 8 + x]`).
 class JpegDctKernel {
-	MemoryRange<f64> basis;
+	MemoryRange<f64> basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 
 	JpegDctKernel() {
-		self.basis = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-		f64 pi = Math.pi();
-		f64 c0 = 1.0 / Math.sqrt(8.0);
-		f64 cOther = 0.5;
 		for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-			f64 alpha = u == 0 ? c0 : cOther;
+			f64 alpha = u == 0 ? (1.0 / Math.sqrt(8.0)) : 0.5;
 			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				f64 angle = f64((2 * x + 1) * u) * pi / 16.0;
-				self.basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(angle);
+				self.basis[u * JPEG_BLOCK_DIM + x] = alpha * Math.cos(f64((2 * x + 1) * u) * Math.pi() / 16.0);
 			}
 		}
 	}
@@ -214,31 +111,6 @@ class JpegDctKernel {
 			}
 		}
 	}
-
-	/// Separable 2D inverse DCT (`src[64]` dequantized natural-order frequency -> `dst[64]` clamped `0..255` samples).
-	void inverseToU8(MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<u8> dst) {
-		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-			i64 yOff = y * JPEG_BLOCK_DIM;
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				f64 acc = 0.0;
-				for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {
-					acc += src[yOff + u] * self.basis[u * JPEG_BLOCK_DIM + x];
-				}
-				tmp[yOff + x] = acc;
-			}
-		}
-		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-			i64 yOff = y * JPEG_BLOCK_DIM;
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				f64 acc = 0.0;
-				for (i64 v = 0; v < JPEG_BLOCK_DIM; v += 1) {
-					acc += self.basis[v * JPEG_BLOCK_DIM + y] * tmp[v * JPEG_BLOCK_DIM + x];
-				}
-				i64 sample = i64(Math.round(acc + JPEG_LEVEL_SHIFT));
-				dst[yOff + x] = u8(Math.clamp(sample, 0, 255));
-			}
-		}
-	}
 }
 
 /// Converts 8-bit sRGB `(r, g, b)` to level-shifted BT.601 `(y, cb, cr)` in `[-128, 127]`.
@@ -252,17 +124,6 @@ class JpegDctKernel {
 	return (y, cb, cr);
 }
 
-/// Converts 8-bit full-range BT.601 `(y, cb, cr)` to clamped `(r, g, b)`.
-@inline @realtime (u8, u8, u8) jpegYCbCrToRgb(u8 y, u8 cb, u8 cr) {
-	f64 yf = f64(y);
-	f64 cbf = f64(cb) - JPEG_LEVEL_SHIFT;
-	f64 crf = f64(cr) - JPEG_LEVEL_SHIFT;
-	i64 r = i64(Math.round(yf + 1.402 * crf));
-	i64 g = i64(Math.round(yf - 0.344136 * cbf - 0.714136 * crf));
-	i64 b = i64(Math.round(yf + 1.772 * cbf));
-	return (u8(Math.clamp(r, 0, 255)), u8(Math.clamp(g, 0, 255)), u8(Math.clamp(b, 0, 255)));
-}
-
 /// Returns the JPEG magnitude category (bit length `0..11`) of a signed DCT coefficient.
 @inline @realtime i32 jpegCategory(i32 val) {
 	i32 mag = val < 0 ? -val : val;
@@ -272,13 +133,4 @@ class JpegDctKernel {
 		mag >>= 1;
 	}
 	return bits;
-}
-
-/// Extends an unsigned `nbits`-wide JPEG entropy magnitude code back to a signed coefficient.
-@inline @realtime i32 jpegExtendSign(i32 rawBits, i32 nbits) {
-	if (nbits <= 0 || nbits > i32(JPEG_MAX_HUFF_BITS)) {
-		return 0;
-	}
-	i32 half = 1 << (nbits - 1);
-	return rawBits < half ? (rawBits - ((1 << nbits) - 1)) : rawBits;
 }

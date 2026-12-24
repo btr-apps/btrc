@@ -11,7 +11,12 @@ from test_build import Workspace
 from test_language import Case
 
 COUNTED = """
-class Count { public static i64 made = 0; public static i64 ended = 0; public static i64 most = 0; }
+class Count {
+    public static i64 made = 0;
+    public static i64 ended = 0;
+    public static i64 most = 0;
+    public static void show() { Console.print(f"{Count.made} {Count.made - Count.ended}"); Count.made = 0; Count.ended = 0; }
+}
 class Leaf {
     public Leaf() { Count.made += 1; Count.most = Math.max(Count.most, Count.made - Count.ended); }
     ~Leaf() { Count.ended += 1; }
@@ -58,6 +63,82 @@ class Containers(Case):
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["released", "2", "made", "1", "4", "true", "3"])
+
+    def test_a_store_goes_to_the_object_that_was_there_before_the_value(self):
+        workspace = self.eager()
+        workspace.main('Swap("next", (o) => { o.a.next = Point(5); });',
+                       'Swap("run", (o) => { Point two = o.b; o.a.run = () => two.id; });',
+                       'Swap("add", (o) => { o.a.id += Point(5).id; });',
+                       'Swap("spot", (o) => { o.a.spot.x += Point(5).id; });',
+                       'Swap("property", (o) => { o.a.size += swapped(o).id; });',
+                       'Swap("item", (o) => { o.a.items[0] += swapped(o).id; });',
+                       'Swap("call", (o) => { o.a.next = swapped(o); });',
+                       'Swap("throws", (o) => { try { o.a.id += fails(o); } catch (Error e) { } });',
+                       'Point one = Point(1);', 'Function<Point()> change = () => { one = Point(2); return Point(5); };',
+                       'one.next = change();', 'Console.print(f"variable: {one.text()}");', before="""
+        struct Spot { public i64 x = 0; }
+        class Point {
+            public i64 id;
+            public Spot spot = Spot();
+            public Point? next = null;
+            public Function<i64()>? run = null;
+            public Vector<i64> items = [0];
+            public i64 size { get => self.id; set { self.id = value; } }
+            public Point(i64 id) { self.id = id; }
+            public string text() {
+                return f"{self.id} {self.spot.x + self.items[0]} {self.next != null} {self.run != null}";
+            }
+            ~Point() { try { if (self.id != 5) { Console.print(f"ends {self.text()}"); } } catch (IError error) { } }
+        }
+        class Two { public Point a = Point(1); public Point b = Point(2); }
+        class Lost {
+            Lost? me = null;
+            Function<void()> act;
+            public Lost(Function<void()> act) { self.act = act; }
+            public void lose() { self.me = self; }
+            ~Lost() { try { Function<void()> act = self.act; act(); } catch (IError error) { } }
+        }
+        class Swap {
+            public Swap(string name, Function<void(Two)> store) {
+                Two two = Two();
+                Console.print(name);
+                Lost(() => { two.a = two.b; }).lose();
+                store(two);
+            }
+        }
+        Point swapped(Two two) { two.a = two.b; return Point(5); }
+        i64 fails(Two two) { two.a = two.b; throw Error("no"); }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), [
+            "next", "ends 1 0 true false", "ends 2 0 false false", "run", "ends 1 0 false true", "ends 2 0 false false",
+            "add", "ends 6 0 false false", "ends 2 0 false false", "spot", "ends 1 5 false false", "ends 2 0 false false",
+            "property", "ends 6 0 false false", "ends 2 0 false false", "item", "ends 1 0 false false",
+            "ends 2 0 false false", "call", "ends 1 0 true false", "ends 2 0 false false", "throws", "ends 1 0 false false",
+            "ends 2 0 false false", "ends 1 0 true false", "variable: 2 0 false false", "ends 2 0 false false"])
+
+    def test_a_collection_that_finds_nothing_to_look_at_is_not_due_any_more(self):
+        workspace = self.workspace("Gallery")
+        runtime = workspace.own_language() / "targets" / "c" / "runtime.btrd"
+        look = "size_t nroots__ = btrc__gc_count__;"
+        text = runtime.read_text()
+        self.assertEqual(text.count(look), 1)
+        runtime.write_text(text.replace(look, look + '\\n\\t\\tputs(\\"looks\\");').replace(
+            '"stdlib.h")\nhelper gcImpl', '"stdio.h", "stdlib.h")\nhelper gcImpl'))
+        workspace.main("fill();", 'Console.print("made");',
+                       "for (i64 i = 0; i < 10; i += 1) { Ring ring = Ring(); ring.id = i; }", before="""
+        class Ring { public Ring? next = null; public i64 id = 0; }
+        void fill() {
+            Vector<Ring> rings = Vector<Ring>(700);
+            for (i64 i = 0; i < 700; i += 1) { rings.push(Ring()); }
+            for (i64 i = 0; i < 700; i += 1) { Ring ring = rings[i]; ring.id = i; }
+        }
+        """)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        printed = workspace.output(result)
+        self.assertEqual(printed[printed.index("made"):], ["made", "looks", "looks"])  # the second when it ends
 
     def test_a_cycle_that_a_destructor_leaves_gets_its_own_destructors(self):
         self.prints(["3", "2", "1", "0", "none"], "Ring(3).close();",
@@ -125,6 +206,41 @@ class Containers(Case):
             ~Node() { try { self.leaves.push(Leaf()); } catch (IError error) {} }
         }
         void pair() { Node one = Node(); Node two = Node(); one.other = two; two.other = one; }
+        """)
+
+    def test_what_a_destructor_adds_to_its_own_cycle_ends_with_it(self):
+        self.prints(["3 0", "41 0", "2 0"], *(
+            f"{name}(true).join(); for (i64 i = 0; i < 2; i += 1) {{ Runtime.collectCycles(); }} Count.show();"
+            for name in ("Few", "Many", "Boxed")), before=COUNTED + """
+        class Few {
+            Vector<Few> all = [];
+            bool first;
+            Leaf leaf = Leaf();
+            public Few(bool first) { self.first = first; }
+            public void join() { self.all.push(self); }
+            ~Few() {
+                try { if (self.first) { for (i64 i = 0; i < 2; i += 1) { self.all.push(Few(false)); } } } catch (IError e) { }
+            }
+        }
+        class Many {
+            Vector<Many> all = [];
+            bool first;
+            Leaf leaf = Leaf();
+            public Many(bool first) { self.first = first; }
+            public void join() { self.all.push(self); }
+            ~Many() {
+                try { if (self.first) { for (i64 i = 0; i < 40; i += 1) { self.all.push(Many(false)); } } } catch (IError e) { }
+            }
+        }
+        class Box { Boxed inside; Leaf leaf = Leaf(); public Box(Boxed inside) { self.inside = inside; } }
+        class Boxed {
+            Boxed? same = null;
+            Box? box = null;
+            Leaf leaf = Leaf();
+            public Boxed(bool first) { }
+            public void join() { self.same = self; }
+            ~Boxed() { try { self.box = Box(self); } catch (IError e) { } }
+        }
         """)
 
     def test_a_destructor_in_a_cycle_finds_what_its_container_has(self):
@@ -200,6 +316,20 @@ class Containers(Case):
         one.append("!");
         Console.print(one.finish());
         Console.print(text);
+        """)
+
+    def test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished(self):
+        self.prints(["hello", "helloXX", "hello", "helloXX!"], """
+        TextWriter one = TextWriter(64);
+        one.append("hello");
+        TextWriter two = one;
+        two.append("XX");
+        string text = one.finish();
+        Console.print(text);
+        Console.print(two.finish());
+        two.append("!");
+        Console.print(text);
+        Console.print(two.finish());
         """)
 
     # Threads

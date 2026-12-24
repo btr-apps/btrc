@@ -2,6 +2,7 @@
 //! mount-once `Reactive` bindings (`StateCell`/`ComputedCell`) under `quietDepth > 0`,
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
+import Library.Core.Bytes.Fnv1a64;
 import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
@@ -105,9 +106,15 @@ public class ControlHost {
 	u64? focusedNode = null;
 	u64? capturedNode = null;
 	i64 rebuildCount = 0;
-	Map<string, i64> destroyedViews = Map<string, i64>();
+	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
+	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
 	i64 arrangeTxCount = 0;
 	i64 arrangedNodeCount = 0;
+	/// How many frames were solved.
+	i64 frames = 0;
+	/// How many of the nodes that the last frame moved have their new place in the backend, and how many it moved.
+	i64 arranged = 0;
+	i64 toArrange = 0;
 	i64 reconciledPropCount = 0;
 
 	bool sliderActive = false;
@@ -143,6 +150,10 @@ public class ControlHost {
 		self.scrollHandlers = Map<u64, Function<void(u64, f64, f64)>>();
 	}
 
+	@inline @realtime @range(min = 0) private static i64 countOf(i64 value) {
+		return value >= 0 ? value : 0;
+	}
+
 	@inline @realtime public ViewTree tree { get => self.uiTree; }
 	@inline @realtime public LayoutEngine layout { get => self.layoutEngine; }
 	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
@@ -170,10 +181,7 @@ public class ControlHost {
 		self.activeTheme = value;
 	} }
 
-	@inline @realtime @range(min = 0) public i64 quietDepth { get {
-		i64 v = self.quietLevel;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 quietDepth { get => ControlHost.countOf(self.quietLevel); }
 
 	@inline @realtime public bool isQuiet { get => self.quietLevel > 0; }
 	@inline @realtime public u64? focusedHandle { get => self.focusedNode; }
@@ -189,25 +197,13 @@ public class ControlHost {
 
 	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
 	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
-	@inline @realtime @range(min = 0) public i64 viewRebuilds { get {
-		i64 v = self.rebuildCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 viewRebuilds { get => ControlHost.countOf(self.rebuildCount); }
 
-	@inline @realtime @range(min = 0) public i64 batchArrangeTransactions { get {
-		i64 v = self.arrangeTxCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 batchArrangeTransactions { get => ControlHost.countOf(self.arrangeTxCount); }
 
-	@inline @realtime @range(min = 0) public i64 totalArrangedNodes { get {
-		i64 v = self.arrangedNodeCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 totalArrangedNodes { get => ControlHost.countOf(self.arrangedNodeCount); }
 
-	@inline @realtime @range(min = 0) public i64 totalReconciledNodes { get {
-		i64 v = self.reconciledPropCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 totalReconciledNodes { get => ControlHost.countOf(self.reconciledPropCount); }
 
 	@inline @realtime public f64 viewportWidth { get => self.lastViewportW; }
 	@inline @realtime public f64 viewportHeight { get => self.lastViewportH; }
@@ -231,6 +227,25 @@ public class ControlHost {
 		self.quietLevel -= 1;
 	}
 
+	/// Creates a node under `parent`, if there is one, and lets `fill` set it up. After an error there is no new node.
+	public u64 createChild(u64? parent, ControlKind kind, string tag = "", Function<void(u64)>? fill = null) {
+		u64 node = self.createNode(kind, tag);
+		try {
+			if (parent != null) {
+				self.appendChild(parent, node);
+			}
+			if (fill != null) {
+				fill(node);
+			}
+		} catch (IError error) {
+			if (self.uiTree.isValid(node)) {
+				self.destroySubtree(node);
+			}
+			throw error;
+		}
+		return node;
+	}
+
 	/// Creates a node in both `ViewTree` and the bound backend.
 	public u64 createNode(ControlKind kind, string tag = "") {
 		u64 h = self.uiTree.createNode(kind, tag);
@@ -249,15 +264,16 @@ public class ControlHost {
 		return h;
 	}
 
-	private string placeOf(u64 parent, u64 handle) {
-		return f"{parent}/{controlKindName(self.uiTree.kindOf(handle))}/{self.uiTree.tagOf(handle)}";
+	/// A number for the parent, kind and tag of a view, which takes no memory to make.
+	private u64 placeOf(u64 parent, u64 handle) {
+		return ((parent * FNV1A64_PRIME) ^ u64(self.uiTree.kindOf(handle))) * FNV1A64_PRIME ^ self.uiTree.tagOf(handle).hashCode();
 	}
 
 	private void countRebuild(u64 parent, u64 built) {
 		if (self.destroyedViews.isEmpty) {
 			return;
 		}
-		string place = self.placeOf(parent, built);
+		u64 place = self.placeOf(parent, built);
 		i64 gone = self.destroyedViews[place] || 0;
 		if (gone > 0) {
 			self.rebuildCount += 1;
@@ -269,19 +285,28 @@ public class ControlHost {
 		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
 			self.destroyedViews.clear();
 		}
-		string place = self.placeOf(parent, handle);
+		u64 place = self.placeOf(parent, handle);
 		self.destroyedViews[place] = (self.destroyedViews[place] || 0) + 1;
 	}
 
+	/// Puts `child` at the end of `parent`. When the backend can't, `child` is under no parent.
 	public void appendChild(u64 parent, u64 child) {
 		u64? oldParent = self.uiTree.parentOf(child);
 		self.uiTree.appendChild(parent, child);
-		if (oldParent != null) {
-			self.uiBackend.detachChild(oldParent, child);
-		} else {
+		if (oldParent == null) {
 			self.countRebuild(parent, child);
 		}
-		self.uiBackend.attachChild(parent, child);
+		try {
+			if (oldParent != null) {
+				self.uiBackend.detachChild(oldParent, child);
+			}
+			self.uiBackend.attachChild(parent, child);
+		} catch (IError error) {
+			if (self.uiTree.isValid(child) && self.uiTree.parentOf(child) == parent) {
+				self.removeChild(parent, child);
+			}
+			throw error;
+		}
 		i64? cSlot = self.uiTree.slotOf(child);
 		if (cSlot != null) {
 			self.layoutEngine.frame.invalidateSlot(cSlot);
@@ -308,31 +333,38 @@ public class ControlHost {
 		self.scrollHandlers.remove(handle);
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, automatically closing reactive subscriptions and backend peers.
+	/// Destroys `subtreeRoot` and all descendants, automatically closing reactive subscriptions and backend peers. When the
+	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
 	public void destroySubtree(u64 subtreeRoot) {
 		u64? oldParent = self.uiTree.parentOf(subtreeRoot);
-		if (oldParent != null) {
-			self.uiBackend.detachChild(oldParent, subtreeRoot);
-		}
 		if (oldParent != null || self.rootNode == subtreeRoot) {
 			self.rememberDestroyed(oldParent || 0, subtreeRoot);
 		}
-		Vector<u64> destroyed = self.uiTree.destroySubtree(subtreeRoot);
-		for h in destroyed {
-			self.uiBackend.destroyNativeNode(h);
+		i64 slot = self.uiTree.takeSubtree(subtreeRoot);
+		IError? failed = null;
+		if (oldParent != null) {
+			try {
+				self.uiBackend.detachChild(oldParent, subtreeRoot);
+			} catch (IError error) {
+				failed = error;
+			}
+		}
+		while (slot >= 0) {
+			var (next, h) = self.uiTree.freeSlot(slot);
+			slot = next;
+			try {
+				self.uiBackend.destroyNativeNode(h);
+			} catch (IError error) {
+				failed = failed || error;
+			}
 			self.clearNodeHandlers(h);
-			if (self.focusedNode == h) {
-				self.focusedNode = null;
-			}
-			if (self.capturedNode == h) {
-				self.capturedNode = null;
-			}
-			if (self.sliderActive && self.sliderNode == h) {
-				self.sliderActive = false;
-			}
-			if (self.rootNode == h) {
-				self.rootNode = 0;
-			}
+			self.focusedNode = self.focusedNode == h ? null : self.focusedNode;
+			self.capturedNode = self.capturedNode == h ? null : self.capturedNode;
+			self.sliderActive = self.sliderActive && self.sliderNode != h;
+			self.rootNode = self.rootNode == h ? 0 : self.rootNode;
+		}
+		if (failed != null) {
+			throw failed;
 		}
 	}
 
@@ -340,20 +372,9 @@ public class ControlHost {
 
 	/// Binds `StateCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindText(u64 handle, StateCell<string> cell) {
-		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setText(handle, cell.peek());
-			}
+		self.bindState<string>(handle, cell, (ControlHost hst, u64 target, string val) => {
+			hst.uiTree.setText(target, val);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, string val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setText(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
 	}
 
 	/// Binds `ComputedCell<string>` to `handle`'s text property under `quietDepth > 0`; auto-unsubscribes on destroy.
@@ -365,111 +386,82 @@ public class ControlHost {
 
 	/// Binds `StateCell<string>` to `handle`'s title property under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindTitle(u64 handle, StateCell<string> cell) {
-		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setTitle(handle, cell.peek());
-			}
+		self.bindState<string>(handle, cell, (ControlHost hst, u64 target, string val) => {
+			hst.uiTree.setTitle(target, val);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, string val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setTitle(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
 	}
 
 	/// Binds `StateCell<f64>` to `handle`'s numeric value property under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindValue(u64 handle, StateCell<f64> cell) {
-		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setValue(handle, cell.peek());
-			}
+		self.bindState<f64>(handle, cell, (ControlHost hst, u64 target, f64 val) => {
+			hst.uiTree.setValue(target, val);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, f64 val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setValue(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
 	}
 
 	/// Binds `StateCell<bool>` to `handle`'s checked state under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindBool(u64 handle, StateCell<bool> cell) {
-		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setChecked(handle, cell.peek());
-			}
+		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
+			hst.uiTree.setChecked(target, val);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, bool val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setChecked(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
 	}
 
 	/// Binds `StateCell<bool>` to `handle`'s visibility flag under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindVisible(u64 handle, StateCell<bool> cell) {
-		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setVisible(handle, cell.peek());
-			}
+		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
+			hst.uiTree.setVisible(target, val);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, bool val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setVisible(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
 	}
 
 	/// Binds `StateCell<bool>` to `handle`'s enabled flag under `quietDepth > 0`; auto-unsubscribes on destroy.
 	public void bindEnabled(u64 handle, StateCell<bool> cell) {
+		self.bindState<bool>(handle, cell, (ControlHost hst, u64 target, bool val) => {
+			hst.uiTree.setEnabled(target, val);
+		});
+	}
+
+	private void bindState<T>(u64 handle, StateCell<T> cell, Function<void(ControlHost, u64, T)> apply) {
 		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				self.uiTree.setEnabled(handle, cell.peek());
-			}
+		Function<T()> read = () => cell.peek();
+		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
+			hst.showBound<T>(handle, val, apply);
 		});
-		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, bool val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					hst.uiTree.setEnabled(handle, val);
-				}
-			});
-		});
-		self.uiTree.attachSubscription(handle, sub);
+		self.attachBinding<T>(handle, sub, read, apply);
 	}
 
 	/// Binds any `ComputedCell<T>` to retained node `handle` via `apply(host, handle, val)` under `quietDepth > 0`
 	/// using a weak host reference (zero ARC cycle); auto-unsubscribes on destroy.
 	public void bindComputed<T>(u64 handle, ComputedCell<T> cell, Function<void(ControlHost, u64, T)> apply) {
 		self.requireValidHandle(handle);
-		self.withQuiet(() => {
-			if (self.uiTree.isValid(handle)) {
-				apply(self, handle, cell.peek());
-			}
-		});
+		Function<T()> read = () => cell.peek();
 		Subscription sub = cell.subscribeWeak<ControlHost>(self, (ControlHost hst, T val) => {
-			hst.withQuiet(() => {
-				if (hst.uiTree.isValid(handle)) {
-					apply(hst, handle, val);
-				}
-			});
+			hst.showBound<T>(handle, val, apply);
 		});
+		self.attachBinding<T>(handle, sub, read, apply);
+	}
+
+	/// Shows the value that a cell has once its listener is there, so no change of the cell is missed, and lets the node
+	/// keep the listener.
+	private void attachBinding<T>(u64 handle, @closes Subscription sub, Function<T()> read, Function<void(ControlHost, u64, T)> apply) {
+		try {
+			// Computing the value can change what it is computed from; reading it again gives the newest one.
+			read();
+			self.showBound<T>(handle, read(), apply);
+		} catch (IError error) {
+			sub.close();
+			throw error;
+		}
 		self.uiTree.attachSubscription(handle, sub);
+	}
+
+	private void showBound<T>(u64 handle, T value, Function<void(ControlHost, u64, T)> apply) {
+		self.beginQuiet();
+		try {
+			if (self.uiTree.isValid(handle)) {
+				apply(self, handle, value);
+			}
+		} finally {
+			self.endQuiet();
+		}
 	}
 
 	private void requireValidHandle(u64 handle) {
@@ -479,9 +471,6 @@ public class ControlHost {
 	}
 
 	private bool isAttachedAndVisible(u64 handle) {
-		if (!self.uiTree.isValid(handle)) {
-			return false;
-		}
 		i64? slotOpt = self.uiTree.slotOf(handle);
 		if (slotOpt == null) {
 			return false;
@@ -509,9 +498,6 @@ public class ControlHost {
 	}
 
 	private bool isEffectivelyEnabled(u64 handle) {
-		if (!self.uiTree.isValid(handle)) {
-			return false;
-		}
 		i64? slotOpt = self.uiTree.slotOf(handle);
 		if (slotOpt == null) {
 			return false;
@@ -598,19 +584,27 @@ public class ControlHost {
 		}
 		i64 flushed = self.uiTree.reconcile(self.sink);
 		self.reconciledPropCount += flushed;
+		// What an older frame has solved but not arranged, because it failed or is around this one, counts as moved again.
+		LayoutFrame fr = self.layoutEngine.frame;
+		for (i64 i = self.arranged; i < self.toArrange; i += 1) {
+			fr.invalidateSlot(fr.dirtySlotAt(i));
+		}
+		self.toArrange = 0;
 		i64 changed = self.layoutEngine.solve(self.uiTree, self.rootNode, viewportW, viewportH, self.scaleFactor);
+		self.frames += 1;
+		i64 frame = self.frames;
+		self.arranged = 0;
+		self.toArrange = changed;
 		self.lastViewportW = viewportW;
 		self.lastViewportH = viewportH;
 		if (changed > 0) {
-			LayoutFrame fr = self.layoutEngine.frame;
 			self.uiBackend.beginBatchArrange();
 			try {
-				for (i64 i = 0; i < changed; i += 1) {
-					i64 slot = fr.dirtySlotAt(i);
-					u64 h = self.uiTree.handleAtSlot(slot);
-					var (rx, ry, rw, rh) = fr.rectTupleAtSlot(slot);
-					self.uiBackend.arrangeNode(h, rx, ry, rw, rh);
+				for (i64 i = 0; i < changed && self.frames == frame; i += 1) {
+					self.arranged = i;
+					self.arrangeSlot(fr, fr.dirtySlotAt(i));
 				}
+				self.arranged = self.frames == frame ? changed : self.arranged;
 			} finally {
 				self.uiBackend.endBatchArrange();
 			}
@@ -620,14 +614,23 @@ public class ControlHost {
 		return changed;
 	}
 
+	/// Gives the backend the place of the node in `slot`, unless the node is gone. The backend can run code that syncs a
+	/// newer frame, and then go on with the older place, so it gets the newer one again.
+	private void arrangeSlot(LayoutFrame fr, i64 slot) {
+		i64 frame = -1;
+		while (self.frames != frame) {
+			frame = self.frames;
+			u64 h = self.uiTree.handleAtSlot(slot);
+			if (self.uiTree.isValid(h)) {
+				var (rx, ry, rw, rh) = fr.rectTupleAtSlot(slot);
+				self.uiBackend.arrangeNode(h, rx, ry, rw, rh);
+			}
+		}
+	}
+
 	public bool setFocus(u64? handle) {
-		if (handle != null) {
-			if (!self.isInteractable(handle)) {
-				return false;
-			}
-			if (!controlIsFocusable(self.uiTree.kindOf(handle))) {
-				return false;
-			}
+		if (handle != null && (!self.isInteractable(handle) || !controlIsFocusable(self.uiTree.kindOf(handle)))) {
+			return false;
 		}
 		u64? prev = self.focusedNode;
 		if (prev != null && self.uiTree.isValid(prev)) {
@@ -867,10 +870,7 @@ public class ControlHost {
 		self.uiTree.setValue(target, value);
 		self.sliderCurrentVal = self.uiTree.valueOf(target);
 		if (commit) {
-			self.sliderActive = false;
-			if (self.capturedNode == target) {
-				self.capturedNode = null;
-			}
+			self.endSliderGesture();
 		}
 		if (self.quietLevel > 0) {
 			return true;
@@ -900,10 +900,7 @@ public class ControlHost {
 		}
 		u64 target = self.sliderNode;
 		f64 initial = self.sliderInitialVal;
-		self.sliderActive = false;
-		if (self.capturedNode == target) {
-			self.capturedNode = null;
-		}
+		self.endSliderGesture();
 		if (!self.uiTree.isValid(target)) {
 			return false;
 		}
@@ -980,7 +977,7 @@ public class ControlHost {
 		}
 		Rect rect = self.layoutEngine.frame.rectOf(self.uiTree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.uiTree.kindOf(handle);
-		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), self.foregroundShown(handle), self.backgroundBehind(handle), self.uiTree.zIndexOf(handle));
+		return UiInspectNode(handle, self.uiTree.parentOf(handle), self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.uiTree.fontSizeOf(handle), self.foregroundShown(handle), self.backgroundBehind(handle), self.uiTree.zIndexOf(handle), self.uiTree.ariaLabelOf(handle), self.uiTree.placeholderOf(handle), self.uiTree.chosenOptionOf(handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.

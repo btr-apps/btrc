@@ -1,4 +1,4 @@
-# Library.Crypto declarative constant tables and OS CSPRNG bindings.
+# Constant tables, the random numbers of each system and their bindings, for Library.Crypto.
 # SECURITY: Never place AES S-box, AES T-tables, or GHASH lookup tables here.
 
 [[generate]]
@@ -22,9 +22,9 @@ schema = ["tables/md5_constants.btrd"]
 template = "tables/md5_emit.btrd"
 
 [[generate]]
-module = "Library.Crypto.SchemeTable"
-schema = ["tables/oid_schemes.btrd"]
-template = "tables/oid_schemes_emit.btrd"
+module = "Library.Crypto.NistPoints"
+schema = ["tables/nist_points.btrd"]
+template = "tables/nist_points_emit.btrd"
 
 [[native.bindings]]
 module = "Library.Crypto.RawRandomApple"
@@ -39,6 +39,9 @@ os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/random.h", "errno.h"]
 symbols = ["getrandom", "EINTR"]
+
+[native.bindings.overrides.getrandom.parameters]
+arg0 = "buffer:arg1"
 
 [[native.bindings]]
 module = "Library.Crypto.RawRandomWindows"
@@ -57,42 +60,22 @@ conventions = "web"
 idl = ["tables/web_crypto.webidl"]
 symbols = ["WebCrypto.getRandomValues"]
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Crypto.RandomBackend"
 os = ["macos", "ios", "ipados"]
-schema = ["tables/random_backend.btrd"]
-template = "tables/random_apple.btrd"
+file = "RandomApple.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Crypto.RandomBackend"
 os = ["linux", "android"]
-schema = ["tables/random_backend.btrd"]
-template = "tables/random_linux.btrd"
+file = "RandomLinux.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Crypto.RandomBackend"
 os = ["windows"]
-schema = ["tables/random_backend.btrd"]
-template = "tables/random_windows.btrd"
+file = "RandomWindows.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Crypto.RandomBackend"
 os = ["web"]
-schema = ["tables/random_backend.btrd"]
-template = "tables/random_web.btrd"
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados"]
-modules = ["RandomApple.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["RandomLinux.btrc"]
-
-[[platform.modules]]
-os = ["windows"]
-modules = ["RandomWindows.btrc"]
-
-[[platform.modules]]
-os = ["web"]
-modules = ["RandomWeb.btrc"]
+file = "RandomWeb.btrc"

@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, read_record, write_default_target, write_record
+from .build import ROOT, Inputs, Result, Step, read_record, tagged, write_default_target, write_record
 from .queries import Engine, Peek
 from .scheduler import STAGES, Job, Pool
 from .store import Store, digest, key
@@ -166,10 +166,8 @@ class Run:
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
         if self.last is None or self.last.get("identity") != self.identity:
             return {}, []
-        tag = ".".join(part for part in (self.target_name, self.profile) if part)
-        graph_name = f"graph.{tag}" if tag else "graph"
         try:
-            with open(os.path.join(self.output, graph_name), "rb") as file:
+            with open(os.path.join(self.output, tagged("graph", self.target_name, self.profile)), "rb") as file:
                 return marshal.loads(file.read())
         except (OSError, EOFError, ValueError, TypeError):
             return {}, []
@@ -200,9 +198,7 @@ class Run:
                 del self.outputs[path]
                 if os.path.exists(path):
                     os.unlink(path)
-        tag = ".".join(part for part in (self.target_name, self.profile) if part)
-        graph_name = f"graph.{tag}" if tag else "graph"
-        graph = os.path.join(self.output, graph_name)
+        graph = os.path.join(self.output, tagged("graph", self.target_name, self.profile))
         os.makedirs(self.output, exist_ok=True)
         with open(graph + ".new", "wb") as file:
             marshal.dump((self.engine.graph, self.engine.stale()), file)
@@ -226,8 +222,7 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}, self.target_name, self.profile)
         if not self.inputs.target:
             write_default_target(self.package, self.target_name)
-        live_key = f"{self.package}:{tag}" if tag else self.package
-        self.store.save_live(live_key, graph)
+        self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), graph)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
     # Helpers for rules
@@ -362,9 +357,8 @@ class Run:
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
-        bind_diags = [d for ginfo in gens for d in ginfo["diagnostics"]]
+        bind_diags = [each for info in (*gens, *bound) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
-            bind_diags.extend(binfo["diagnostics"])
             for gpath, gname in binfo["modules"]:
                 generated.append(gpath)
                 if gname in names and owner[names[gname]] == index and names[gname] not in generated:

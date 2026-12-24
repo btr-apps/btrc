@@ -245,6 +245,9 @@ Member privateMember(Member member);
 
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
+/// An `@inline` function is code of its caller. If it's `@realtime` too, an object that it lets go of ends at once when
+/// ordinary code calls it directly; through a function value, an interface or an override it's left, as by any realtime
+/// code.
 @irreducible("@inline member") @inline
 Member inlineMember(Member member);
 
@@ -741,6 +744,12 @@ bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
 /// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.
+///
+/// The object that has the field is found first, then the value, and then the value is stored. So
+/// `one.next.id = make()` writes to the object that `one.next` was before `make` ran, even if `make`
+/// puts another one there. That holds for `+=` and the like, for a property and for an index too, but
+/// not for what else they read: finding the value may come before or after the index and the old value
+/// are read. Where the value's code changes one of those, read it into a variable first.
 @irreducible("left = value", precedence = 1)
 void assign<T>(@lvalue T left, @retains T value);
 

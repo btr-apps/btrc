@@ -1,4 +1,0 @@
-//! Thin Linux/Android executable path dispatch shim (`ProcessExecLinux`).
-
-@render("file", body = "//! Generated Linux/Android executable path dispatch shim. Do not edit.\n\nimport Library.System.ProcessExecLinux;\n\nstring currentExecutablePath() {{\n\treturn linuxExecutablePath();\n}}\n")
-render file;

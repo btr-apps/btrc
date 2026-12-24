@@ -4,11 +4,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_array_elements
 """
 
+import re
 import shutil
 import subprocess
 import unittest
 
 from test_build import ROOT
+from test_changes import BINDINGS, HEADER, Changes
 from test_fixed_arrays import UNPROVEN, Programs
 
 from btrc import jobs
@@ -126,10 +128,43 @@ void main() {
 }
 """, ["7 5 2", "49 10 3", "56 15 4", "1 20 5"])
 
+    def test_an_index_is_read_before_the_value(self):
+        """From left to right: the call changes the index, and one of them the whole array, after the place is known."""
+        self.prints("""struct Cell { public i32 n; public i32[3] row; }
+class Owner {
+	public i32 at = 0;
+	public i32[3] a = [1, 2, 3];
+	public Cell[2] cells = [Cell(5, [10, 20, 30]); 2];
+	public i32[3][2] rows = [[1, 2], [3, 4], [5, 6]];
+	public Owner() {}
+}
+i32 step(Owner o) { o.at += 1; return 9; }
+i32 fill(Owner o) { o.a = [7, 7, 7]; o.at = 2; return 9; }
+void show(string what, i32[3] a, i32 at) { Console.print(f"{what} {a[0]} {a[1]} {a[2]} at {at}"); }
+void main() {
+	Owner o = Owner();
+	i32[3] a = [1, 2, 3];
+	a[o.at] = step(o); show("local", a, o.at);
+	o.a[o.at] = step(o); show("field", o.a, o.at);
+	o.at = 0;
+	o.cells[o.at].row[o.at + 1] = step(o); show("in a struct", o.cells[0].row, o.at); show("the other", o.cells[1].row, o.at);
+	o.at = 0;
+	o.cells[o.at].n = step(o); Console.print(f"part {o.cells[0].n} {o.cells[1].n}");
+	o.at = 0;
+	o.rows[o.at][o.at] = step(o); Console.print(f"rows {o.rows[0][0]} {o.rows[1][1]}");
+	o.at = 0;
+	o.a[o.at] += step(o); show("add", o.a, o.at);
+	o.at = 0;
+	o.a[o.at] = fill(o); show("whole", o.a, o.at);
+}
+""", ["local 9 2 3 at 1", "field 1 9 3 at 2", "in a struct 10 9 30 at 1", "the other 10 20 30 at 1", "part 9 5",
+             "rows 9 4", "add 10 9 3 at 1", "whole 9 7 7 at 2"])
+
     def test_the_index_is_checked_once(self):
         """A write without a check doesn't throw, which is what @realtime needs, so the build is the proof that a
-        proven index has none, and an index that isn't proven is refused at the read, not at the write."""
-        self.prints(BODY + """
+        proven index has none, and an index that isn't proven is refused at the read, not at the write. A call of
+        another function would end the proof. A @mut method that can't allocate and calls nothing doesn't."""
+        self.prints(BODY.replace("@mut public void", "@realtime @mut public void") + """
 @realtime void step(Vector<Body> bodies, f32 by) {
 	for (i64 i = 0; i < bodies.length; i += 1) { bodies[i].x += by; bodies[i].scale(by); bodies[i].at[1] = by; }
 }
@@ -302,6 +337,105 @@ void main() {
 """, [*(f"{name} refused 3 3" for name in ("push", "pop", "insert", "removeAt", "swapRemove", "clear", "reserve",
                                           "resize", "sortBy")), "reverse 1", "set 9"])
 
+    def test_a_method_changes_the_list_that_its_struct_is_in(self):
+        """Its `self` is an element then, so a store into the list ends what was known about its fields."""
+        self.prints("""struct Voice {
+	public i64 n;
+	public i32 other;
+	@mut public i32 run(Vector<Voice> all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) {
+			all[0].n = 100;
+			return a[self.n];
+		}
+		return 0;
+	}
+	@mut public i32 whole(Vector<Voice> all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) {
+			all[0] = Voice(100, 1);
+			return a[self.n];
+		}
+		return 0;
+	}
+}
+struct Pair { public Voice voice; }
+class Owner {
+	public Voice[2] voices = [Voice(2, 3); 2];
+	public Pair[2] pairs = [Pair(Voice(2, 3)); 2];
+	public Owner() {}
+}
+struct Slot {
+	public i64 n;
+	@mut public i32 run(Slots all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) {
+			all.slots[0].n = 100;
+			return a[self.n];
+		}
+		return 0;
+	}
+	@mut public i32 pair(Slots all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) {
+			all.pairs[0].slot = Slot(100);
+			return a[self.n];
+		}
+		return 0;
+	}
+}
+struct SlotPair { public Slot slot; }
+class Slots { public Slot[2] slots = [Slot(1); 2]; public SlotPair[2] pairs = [SlotPair(Slot(1)); 2]; public Slots() {} }
+void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
+void main() {
+	Vector<Voice> all = [Voice(1, 2), Voice(2, 3)];
+	try { Console.print(all[0].run(all, [1, 2, 3, 4])); } catch (IndexError error) { tell("run", error); }
+	all[0].n = 1;
+	try { Console.print(all[0].whole(all, [1, 2, 3, 4])); } catch (IndexError error) { tell("whole", error); }
+	Slots slots = Slots();
+	try { Console.print(slots.slots[0].run(slots, [1, 2, 3, 4])); } catch (IndexError error) { tell("slot", error); }
+	slots.slots[0].n = 1;
+	try { Console.print(slots.pairs[0].slot.pair(slots, [1, 2, 3, 4])); } catch (IndexError error) { tell("pair", error); }
+}
+""", ["run 100", "whole 100", "slot 100", "pair 100"])
+
+    def test_a_method_that_calls_nothing_changes_its_own_structure(self):
+        """And each element of a list or an array that can be that structure. All else that is known goes on."""
+        self.prints("""struct Voice {
+	public i64 n = 0;
+	public i32[4] taps = [1, 2, 3, 4];
+	@realtime @mut public void bump() { self.n += 100; self.taps[3] = 50; }
+	@mut public i32 same(Vector<Voice> all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) { all[0].bump(); return a[self.n]; }
+		return 0;
+	}
+	@mut public i32 loop(Vector<Voice> all) { i32 sum = 0; for each in self.taps { all[0].bump(); sum += each; } return sum; }
+}
+struct Cell { public i32 n = 1; @realtime @mut public void bump() { self.n += 100; } }
+class Bank {
+	public Voice voice = Voice(); public Cell[3] cells = [Cell(); 3]; public i64 at = 1;
+	public Bank() {}
+	public i32 own(i32[4] a) {
+		if (self.voice.n >= 0 && self.voice.n < 4) { self.voice.bump(); return a[self.voice.n]; }
+		return 0;
+	}
+	public i32 loop() { i32 sum = 0; for each in self.cells { self.cells[2].bump(); sum += each.n; } return sum; }
+	public i32 taps() { i32 sum = 0; for each in self.voice.taps { self.voice.bump(); sum += each; } return sum; }
+	@realtime public i32 kept(i32[4] a) {
+		if (self.at >= 0 && self.at < 4) { self.voice.bump(); self.cells[1].bump(); return a[self.at]; }
+		return 0;
+	}
+}
+void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
+void main() {
+	Vector<Voice> all = [Voice(1)];
+	try { Console.print(all[0].same(all, [1, 2, 3, 4])); } catch (IndexError error) { tell("same", error); }
+	all[0] = Voice(1);
+	Console.print(all[0].loop(all));
+	Bank bank = Bank();
+	try { Console.print(bank.own([1, 2, 3, 4])); } catch (IndexError error) { tell("own", error); }
+	Console.print(f"{bank.loop()} {bank.loop()}");
+	bank.voice = Voice(1);
+	Console.print(f"{bank.taps()} {bank.kept([5, 6, 7, 8])}");
+}
+""", ["same 101", "10", "own 100", "3 303", "10 6"])
+
     def test_counted_parts_of_an_element_are_released(self):
         self.prints("""class Counter { public i64 live = 0; public Counter() {} }
 
@@ -358,6 +492,179 @@ void main() {}
       "Main.btrc:13:47: E0106: no '=' takes (f32, string)",
       "Main.btrc:14:35: E0108: '=' needs an expression that can be assigned to",
       "Main.btrc:15:48: E0121: this may have no value: call the method with `?.`"])
+
+    def test_an_operand_that_changes_the_index_of_another(self):
+        """A C compiler can run the later operand first."""
+        caught = [f"{what} caught 90000000" for what in ("array", "row", "sum", "both")]
+        self.prints("""class O { public i32 i = 0; public i32[4] a = [1, 2, 3, 4]; public i32[2][4] rows = [[1, 2, 3, 4], [5, 6, 7, 8]]; public O() {} }
+i32[4] later(O o) { o.i = 90000000; return [1, 2, 3, 4]; }
+i32 row(O o) { o.i = 90000000; return 1; }
+i32 next(O o) { o.i = 90000000; return 0; }
+void tell(string what, Function<i32()> code) { try { Console.print(f"{what} {code()}"); } catch (IndexError e) { Console.print(f"{what} caught {e.index}"); } }
+void main() {
+	tell("array", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return later(o)[o.i]; } return -1; });
+	tell("row", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.rows[row(o)][o.i]; } return -1; });
+	tell("sum", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i + next(o)]; } return -1; });
+	tell("both", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i] + next(o) + o.a[o.i]; } return -1; });
+	tell("before", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i] + next(o); } return -1; });
+	tell("write", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.a[o.i] = next(o); return o.a[0]; } return -1; });
+	tell("part", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.rows[1][o.i] = next(o); return o.rows[1][0]; } return -1; });
+}
+""", [*caught, "before 1", "write 0", "part 0"])
+
+
+class Loops(Programs):
+    """A loop over an array reads it where it is stored, unless something can change it before the loop ends."""
+
+    def test_a_loop_has_the_elements_that_the_array_had_when_it_began(self):
+        name = self.prints("""import Library.Core.MemoryRange;
+struct Span { public i32 first; public i32 value; }
+const Span[3] SPANS = [Span(1, 10), Span(7, 20), Span(12, 40)];
+struct Bank { public i32[3] taps = [1, 2, 3]; public i32 n = 0;
+	public i32 total() { i32 sum = 0; for each in self.taps { sum += each; } return sum; }
+	@mut public i32 same() { i32 sum = 0; for each in self.taps { sum += each; self.taps[2] = 10; } return sum; }
+	@mut public i32 other(H h) { i32 sum = 0; for each in self.taps { sum += each; h.bank = Bank(); h.bank.taps[2] = 50; } return sum; }
+	@mut public i32 list(Vector<Bank> all) { i32 sum = 0; for each in self.taps { sum += each; all[0].taps[2] = 50; } return sum; }
+	@mut public i32 whole(Vector<Bank> all) { i32 sum = 0; Bank made = Bank([7, 7, 7], 1); for each in self.taps { sum += each; all[0] = made; } return sum; }
+}
+class H {
+	public Bank bank = Bank(); public i32[3] taps = [1, 2, 3]; public i32[2][3] rows = [[1, 2, 3], [4, 5, 6]];
+	public H() {}
+	public i32 total() { i32 sum = 0; for each in self.taps { sum += each; } return sum; }
+	public i32 calls() { i32 sum = 0; for each in self.taps { sum += each; self.set(); } return sum; }
+	public void set() { self.taps[2] = 100; }
+	public i32 stored() { i32 sum = 0; for each in self.taps { sum += each; self.taps[2] = 100; } return sum; }
+	public i32 row(i32 at) { i32 sum = 0; for each in self.rows[at] { sum += each; self.rows[at][2] = 100; } return sum; }
+	public i32 nested() { i32 sum = 0; for row in self.rows { for each in row { sum += each; } self.rows[1][0] = 50; } return sum; }
+	public i32 nestedOnly() { i32 sum = 0; for row in self.rows { for each in row { sum += each; } } return sum; }
+	public i32 early(i32 wanted) { for each in self.taps { if (each == wanted) { return each * 100; } } return -1; }
+	public i32 through() { MemoryRange<i32> range = @memoryRange(self.taps); i32 sum = 0; for each in self.taps { sum += each; range[2] = 70; } return sum; }
+}
+void fill(MemoryRange<i32> range) { range[2] = 9; }
+i32 one(i32 n) { return n; }
+void main() {
+	i32 sum = 0;
+	for span in SPANS { sum += one(span.value); }
+	Console.print(f"spans {sum}");
+	Bank bank = Bank();
+	H h = H();
+	Console.print(f"bank {bank.total()} {bank.same()} {bank.total()}");
+	Console.print(f"other {h.bank.other(h)} {h.bank.total()}");
+	Vector<Bank> all = [Bank()];
+	Console.print(f"list {all[0].list(all)} {all[0].total()} {all[0].whole(all)} {all[0].total()}");
+	Console.print(f"object {h.total()} {h.stored()} {h.total()}");
+	h.taps[2] = 3;
+	Console.print(f"calls {h.calls()} {h.total()}");
+	h.taps[2] = 3;
+	Console.print(f"range {h.through()} {h.total()} {h.early(2)} {h.early(5)}");
+	Console.print(f"rows {h.nestedOnly()} {h.nested()} {h.row(0)} {h.row(1)}");
+	i32[3] own = [1, 2, 3];
+	sum = 0;
+	for each in own { sum += one(each); own[2] = 60; }
+	Console.print(f"own {sum}");
+	own[2] = 3; sum = 0;
+	for each in own { sum += one(each); }
+	for each in own { sum += each; own = [0, 0, 0]; }
+	Console.print(f"own {sum}");
+	own = [1, 2, 3]; sum = 0;
+	MemoryRange<i32> range = @memoryRange(own);
+	for each in own { sum += each; range[2] = 70; }
+	Console.print(f"range {sum}");
+	own[2] = 3; sum = 0;
+	for each in own { sum += each; fill(range); }
+	Console.print(f"range {sum}");
+	own[2] = 3; sum = 0;
+	Function<void()> change = () => { own[2] = 90; };
+	for each in own { sum += each; change(); }
+	Console.print(f"closure {sum}");
+	own[2] = 3; sum = 0;
+	const i32[3] kept = own;
+	Function<i32()> read = () => kept[2];
+	own[2] = 4;
+	const i32[3] after = own;
+	i32 last = after[2];
+	Console.print(f"kept {read()} {last} {after == own} {kept == own}");
+	H old = h; sum = 0;
+	old.taps = [1, 2, 3];
+	for each in h.taps { sum += each; h = H(); h.taps[2] = 1000; }
+	Console.print(f"object {sum}");
+	for each in h.taps { h = old; h.taps[1] = 5; sum += each; }
+	Console.print(f"object {sum}");
+}
+""", ["spans 70", "bank 6 6 13", "other 6 53", "list 6 53 53 21", "object 6 6 103", "calls 6 103",
+      "range 6 73 200 -1", "rows 21 21 6 61", "own 6", "own 12", "range 6", "range 6", "closure 6",
+      "kept 3 4 true false", "object 6", "object 1009"])
+        code = self.code(name)
+        for function, copies in (("Bank__total", 0), ("Bank__same", 1), ("H__total", 0), ("H__calls", 1), ("H__early", 0),
+                                 ("H__through", 1), ("H__nestedOnly", 0)):
+            with self.subTest(function):
+                bodies = re.findall(rf"__Main__{function}(?:__direct__)?\([^;{{]*\) \{{\n(.*?)\n\}}", code, re.S)
+                self.assertEqual("".join(bodies).count(" source = "), copies, bodies)
+
+    def test_a_loop_that_copies_a_large_array_is_an_error(self):
+        self.prints("""const u8[40000] ALL = [7; 40000];
+class Big {
+	public u8[40000] all = [1; 40000];
+	public Big() {}
+	public i64 sum() { i64 sum = 0; for each in self.all { sum += each; } return sum; }
+}
+i64 one(u8 n) { return i64(n); }
+void main() {
+	i64 sum = 0;
+	for each in ALL { sum += one(each); }
+	Console.print(f"{sum} {Big().sum()}");
+}
+""", ["280000 40000"])
+        self.reports("""class Big {
+	public u8[40000] all = [0; 40000];
+	public u8[2][20000] rows = [[0; 20000]; 2];
+	public Big() {}
+	public void set() { self.all[0] = 1; }
+	public i64 calls() { i64 sum = 0; for each in self.all { sum += each; self.set(); } return sum; }
+	public i64 row(i32 at) { i64 sum = 0; for each in self.rows[at] { sum += each; } return sum; }
+}
+void main() {}
+""", [f"Main.btrc:{at}: E0103: this takes {size} bytes, and 16384 is the most on the stack: it is copied here. "
+      "Use an index, or a MemoryRange" for at, size in (("6:52", 40000), ("7:61", 20000))])
+
+
+class Kept(Changes):
+    def test_native_code_runs_a_closure_that_it_kept(self):
+        """The closure replaces the list whose element changes, and the array that a loop reads."""
+        self.assertEqual(self.whole("""import Inside.Raw;
+struct Slot { public i32 n; public @mut void add(i32 by) { self.n += by; run_kept(0); self.n += by; } }
+class Holder {
+	public Vector<Slot> list = [Slot(1), Slot(2)];
+	public Vector<Slot> less = [Slot(50)];
+	public i32[3] taps = [1, 2, 3];
+	public Holder() {}
+	public void again() { self.list = [Slot(1), Slot(2)]; self.less = [Slot(50)]; self.taps = [1, 2, 3]; }
+}
+void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
+void main() {
+	Holder h = Holder();
+	MathCb cb = MathCb((i32 x) => { h.list = h.less; h.taps = [100, 100, 100]; return 7; });
+	try {
+		keep(cb, 1);
+		h.list[1].add(3);
+		Console.print(f"add {h.list[0].n} {h.list.length}");
+		h.again();
+		Vector<Slot> before = h.list;
+		h.list[1].n = run_kept(0);
+		Console.print(f"value {before[1].n} {h.list.length}");
+		h.again();
+		try { for (i64 i = 0; i < h.list.length; i += 1) { h.list[i].add(1); } } catch (IndexError error) { tell("loop", error); }
+		Console.print(f"loop {h.list[0].n}");
+		h.again();
+		try { if (h.list.length > 1) { h.list[1].add(1); h.list[1].n = 5; } } catch (IndexError error) { tell("next", error); }
+		h.again();
+		i32 sum = 0;
+		for each in h.taps { sum += each; run_kept(0); }
+		Console.print(f"taps {sum} {h.taps[0]}");
+	} finally { cb.close(); }
+}
+""", **{"cb_probe.h": HEADER, "btrc.toml": BINDINGS.replace("CbApp", "Inside")}),
+                         ["add 50 1", "value 7 1", "loop 50", "next 1", "taps 6 100"])
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ public class ByteBuffer {
 	/// Reads the byte at `index`.
 	@inline public u8 operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			return throwOutside<u8>(index, self.storage.count);
 		}
 		return Memory.read(self.storage.start, index);
 	}
@@ -41,7 +41,8 @@ public class ByteBuffer {
 	/// Overwrites the byte at `index`.
 	@inline public void operator []=(i64 index, u8 value) {
 		if (index < 0 || index >= self.storage.count) {
-			throw IndexError(index, self.storage.count);
+			throwOutside<u8>(index, self.storage.count);
+			return;
 		}
 		Memory.write(self.storage.start, index, value);
 	}

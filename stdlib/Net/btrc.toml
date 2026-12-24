@@ -1,66 +1,109 @@
-# Declarative table packs, platform module filters, and POSIX socket bindings for Library.Net.
-
-[[generate]]
-module = "Library.Net.MimeTable"
-schema = ["tables/mime.btrd"]
-template = "tables/emit_mime.btrd"
-
-[[generate]]
-module = "Library.Net.HttpStatusTable"
-schema = ["tables/http_status.btrd"]
-template = "tables/emit_http_status.btrd"
-
-[[generate]]
-module = "Library.Net.DnsPackets"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/dns_headers.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[generate]]
-module = "Library.Net.UnixSocketHooks"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_os_apple.btrd"
-
-[[generate]]
-module = "Library.Net.UnixSocketHooks"
-os = ["linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_os_linux.btrd"
-
-[[generate]]
-module = "Library.Net.UnixSocketBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_sock_posix.btrd"
-
-[[generate]]
-module = "Library.Net.UnixSocketBackend"
-os = ["windows", "web"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_sock_fallback.btrd"
+# The files of each system and the bindings to its headers, for Library.Net.
 
 [[platform.modules]]
+module = "Library.Net.NetSocketBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
+file = "SocketPosix.btrc"
+
+[[platform.modules]]
+module = "Library.Net.NetSocketBackend"
+os = ["windows"]
+file = "SocketWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Net.HttpTransportBackend"
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+file = "HttpTransportNative.btrc"
+
+[[platform.modules]]
+module = "Library.Net.HttpTransportBackend"
+os = ["web"]
+file = "HttpTransportWeb.btrc"
+
+[[platform.modules]]
+module = "Library.Net.UnixSocketHooks"
+os = ["macos", "ios", "ipados"]
+file = "UnixOsApple.btrc"
+
+[[platform.modules]]
+module = "Library.Net.UnixSocketHooks"
+os = ["linux", "android"]
+file = "UnixOsLinux.btrc"
+
+[[platform.modules]]
+module = "Library.Net.UnixSocketBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "UnixSocketPosix.btrc"
+
+[[platform.modules]]
+module = "Library.Net.UnixSocketBackend"
+os = ["windows", "web"]
+file = "UnixSocketNone.btrc"
+
+[[platform.modules]]
+module = "Library.Net.HostResolver"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "HostResolverPosix.btrc"
+
+[[platform.modules]]
+module = "Library.Net.HostResolver"
+os = ["windows"]
+file = "HostResolverWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["macos"]
+file = "SystemTrustMac.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["ios", "ipados"]
+file = "SystemTrustAppleMobile.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["linux", "android"]
+file = "SystemTrustLinux.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["windows"]
+file = "SystemTrustWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Net.TrustFiles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "TrustFilesPosix.btrc"
+
+[[platform.modules]]
+module = "Library.Net.TrustFiles"
+os = ["windows"]
+file = "TrustFilesWindows.btrc"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
-	"SocketProbe.btrc",
-	"Socket.btrc",
+	"ChannelStream.btrc",
+	"ConnectRace.btrc",
 	"Tcp.btrc",
 	"Udp.btrc",
 	"Dns.btrc",
-	"PosixUnixSocket.btrc",
+	"HostLookup.btrc",
+	"TrustStore.btrc",
+	"TlsConfig.btrc",
+	"TlsHandshake.btrc",
+	"TlsRecord.btrc",
+	"Tls.btrc",
+	"TlsServer.btrc",
 ]
 
 [[platform.modules]]
+os = ["windows"]
+modules = ["ChainVerifierWindows.btrc"]
+
+[[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["UnixOsApple.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["UnixOsLinux.btrc"]
-
-[[platform.modules]]
-os = ["windows", "web"]
-modules = ["FallbackUnixSocket.btrc"]
+modules = ["NetOsAppleCommon.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"
@@ -69,8 +112,10 @@ conventions = "posix"
 sdk-header = [
 	"sys/socket.h",
 	"netinet/in.h",
+	"netinet/tcp.h",
 	"poll.h",
 	"fcntl.h",
+	"errno.h",
 ]
 symbols = [
 	"socket",
@@ -83,28 +128,46 @@ symbols = [
 	"recvfrom",
 	"shutdown",
 	"setsockopt",
+	"getsockopt",
 	"getsockname",
 	"getpeername",
 	"poll",
 	"fcntl",
+	"F_GETFL",
+	"F_SETFL",
 	"F_SETFD",
 	"FD_CLOEXEC",
+	"O_NONBLOCK",
 	"AF_UNIX",
 	"AF_INET",
+	"AF_INET6",
 	"SOCK_STREAM",
 	"SOCK_DGRAM",
 	"SOL_SOCKET",
 	"SO_REUSEADDR",
-	"SO_KEEPALIVE",
+	"SO_ERROR",
 	"SHUT_RD",
 	"SHUT_WR",
 	"SHUT_RDWR",
 	"IPPROTO_TCP",
 	"IPPROTO_UDP",
+	"TCP_NODELAY",
 	"POLLIN",
 	"POLLOUT",
 	"POLLERR",
 	"POLLHUP",
+	"POLLNVAL",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EINPROGRESS",
+	"EALREADY",
+	"EISCONN",
+	"ECONNABORTED",
+	"EPROTO",
+	"ENETDOWN",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
 ]
 
 [native.bindings.overrides.fcntl]
@@ -112,27 +175,49 @@ variadic = ["int"]
 
 [native.bindings.overrides.accept.parameters]
 arg1 = "nullable"
-arg2 = "nullable"
+arg2 = "nullable_raw_buffer"
+
+[native.bindings.overrides.recv.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.sendto.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.getsockopt.parameters]
+arg3 = "inout_buffer:arg4"
+
+[native.bindings.overrides.getsockname.parameters]
+arg2 = "inout"
+
+[native.bindings.overrides.getpeername.parameters]
+arg2 = "inout"
 
 [native.bindings.overrides.recvfrom.parameters]
-arg4 = "nullable"
-arg5 = "nullable"
+arg1 = "buffer:arg2"
+arg5 = "inout"
 
 [[native.bindings.records]]
-name = "SockAddr"
-c-type = "struct sockaddr"
+name = "SockAddrInet"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
+handle-c-type = "struct sockaddr *"
 fields = [
-	{ name = "sa_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
-	{ name = "sa_data", btrc = "data", kind = "bytes", max-len = 14 },
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
 ]
 
 [[native.bindings.records]]
-name = "SockLen"
-c-type = "socklen_t"
+name = "SockAddrIn"
+c-type = "struct sockaddr_in"
 
 [[native.bindings.records]]
 name = "NetPollFd"
 c-type = "struct pollfd"
+array = true
+array-handle-pattern = '^(?:struct\s+)?pollfd\s*\*$'
 fields = [
 	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
 	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
@@ -140,26 +225,46 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Library.Net.RawNetProbe"
+module = "Library.Net.RawNetDns"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = [
+	"sys/types.h",
 	"sys/socket.h",
+	"netdb.h",
 ]
 symbols = [
-	"getsockname",
-	"getpeername",
+	"getaddrinfo",
+	"freeaddrinfo",
+	"gai_strerror",
+	"EAI_NONAME",
+	"EAI_NODATA",
 ]
 
-[native.bindings.overrides.getsockname.parameters]
-arg2 = "out"
+[native.bindings.overrides.gai_strerror]
+result = "text"
+status = "none"
 
-[native.bindings.overrides.getpeername.parameters]
-arg2 = "out"
+[native.bindings.overrides.getaddrinfo]
+status = "nonZero"
+[native.bindings.overrides.getaddrinfo.parameters]
+arg1 = "nullable_text"
+arg3 = "out_view:AddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:AddrInfoView"
 
 [[native.bindings.records]]
-name = "ProbeSockAddr"
-c-type = "struct sockaddr"
+name = "AddrInfo"
+c-type = "struct addrinfo"
+view = true
+fields = [
+	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
+	{ name = "ai_addrlen", btrc = "addrLen", type = "u32", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
+	{ name = "ai_next", btrc = "next", kind = "view", view = "AddrInfoView", read-only = true },
+]
 
 [[native.bindings]]
 module = "Library.Net.RawAppleSock"
@@ -188,6 +293,9 @@ symbols = [
 	"MSG_NOSIGNAL",
 ]
 
+[native.bindings.overrides.send.parameters]
+arg1 = "buffer:arg2"
+
 [[native.bindings]]
 module = "Library.Net.RawUnixSock"
 os = ["macos", "ios", "ipados", "linux", "android"]
@@ -205,20 +313,508 @@ symbols = [
 	"write",
 	"close",
 	"unlink",
-	"EINTR",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"EINPROGRESS",
-	"EALREADY",
-	"EISCONN",
 ]
+
+[native.bindings.overrides.read.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.write.parameters]
+arg1 = "buffer:arg2"
 
 [[native.bindings.records]]
 name = "UnixSockAddr"
 c-type = "struct sockaddr_un"
-handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-pattern = '^(?:(?:const\s+)?sockaddr\s*\*|__(?:CONST_)?SOCKADDR_ARG)$'
 handle-c-type = "struct sockaddr *"
 fields = [
 	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
 	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
+]
+
+[[native.bindings]]
+module = "Library.Net.RawApplePool"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_pool"
+conventions-file = "apple_pool.btrd"
+sdk-header = [
+	"objc/runtime.h",
+	"Foundation/NSDate.h",
+	"Foundation/NSAutoreleasePool.h",
+]
+symbols = [
+	"objc_lookUpClass",
+	"class_createInstance",
+	"NSDate.init",
+	"NSAutoreleasePool.drain",
+]
+
+[[native.bindings]]
+module = "Library.Net.RawAppleTrust"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_sec"
+conventions-file = "apple_sec.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFDate.h",
+	"CoreFoundation/CFError.h",
+	"Foundation/NSArray.h",
+	"Security/SecCertificate.h",
+	"Security/SecPolicy.h",
+	"Security/SecTrust.h",
+]
+symbols = [
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+	"CFDataCreate",
+	"CFDateCreate",
+	"NSMutableArray.arrayWithCapacity:",
+	"NSMutableArray.addObject:",
+	"SecCertificateCreateWithData",
+	"SecPolicyCreateSSL",
+	"SecTrustCreateWithCertificates",
+	"SecTrustSetVerifyDate",
+	"SecTrustSetNetworkFetchAllowed",
+	"SecTrustEvaluateWithError",
+	"CFErrorGetCode",
+	"CFErrorCopyDescription",
+	"CFStringGetCString",
+]
+
+[native.bindings.overrides.CFStringGetCString.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.SecTrustCreateWithCertificates.parameters]
+arg2 = "out"
+
+[[native.bindings]]
+module = "Library.Net.RawMacTrust"
+os = ["macos"]
+conventions = "apple_sec"
+conventions-file = "apple_sec.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFData.h",
+	"CoreFoundation/CFString.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSData.h",
+	"Foundation/NSDictionary.h",
+	"Foundation/NSValue.h",
+	"Security/SecCertificate.h",
+	"Security/SecPolicy.h",
+	"Security/SecTrust.h",
+	"Security/SecTrustSettings.h",
+]
+symbols = [
+	"CFStringCreateWithCString",
+	"CFStringGetCString",
+	"kCFStringEncodingUTF8",
+	"NSDictionary.objectForKey:",
+	"NSNumber.unsignedIntValue",
+	"SecTrustSettingsCopyCertificates",
+	"SecTrustSettingsCopyTrustSettings",
+	"kSecTrustSettingsDomainUser",
+	"kSecTrustSettingsDomainAdmin",
+	"SecPolicyCopyProperties",
+	"kSecPolicyOid",
+	"SecTrustCopyAnchorCertificates",
+	"SecCertificateCopyData",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSData.length",
+	"NSData.getBytes:length:",
+]
+
+[native.bindings.overrides.CFStringGetCString.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.SecTrustCopyAnchorCertificates.parameters]
+arg0 = "out"
+
+[native.bindings.overrides.SecTrustSettingsCopyCertificates.parameters]
+arg1 = "out"
+
+[native.bindings.overrides.SecTrustSettingsCopyTrustSettings.parameters]
+arg2 = "out"
+
+[[native.bindings]]
+module = "Library.Net.RawWinNet"
+os = ["windows"]
+conventions = "win_net"
+conventions-file = "win_net.btrd"
+sdk-header = [
+	"winsock2.h",
+	"ws2tcpip.h",
+]
+symbols = [
+	"WSAStartup",
+	"WSACleanup",
+	"socket",
+	"bind",
+	"listen",
+	"accept",
+	"connect",
+	"send",
+	"recv",
+	"sendto",
+	"recvfrom",
+	"shutdown",
+	"setsockopt",
+	"getsockopt",
+	"getsockname",
+	"getpeername",
+	"ioctlsocket",
+	"WSAPoll",
+	"getaddrinfo",
+	"freeaddrinfo",
+	"AF_INET",
+	"AF_INET6",
+	"SOCK_STREAM",
+	"SOCK_DGRAM",
+	"IPPROTO_TCP",
+	"IPPROTO_UDP",
+	"TCP_NODELAY",
+	"SOL_SOCKET",
+	"SO_ERROR",
+	"SD_RECEIVE",
+	"SD_SEND",
+	"SD_BOTH",
+	"POLLIN",
+	"POLLOUT",
+	"POLLERR",
+	"POLLHUP",
+	"POLLNVAL",
+	"WSAEINTR",
+	"WSAEWOULDBLOCK",
+	"WSAEINPROGRESS",
+	"WSAEALREADY",
+	"WSAEISCONN",
+	"WSAECONNREFUSED",
+	"WSAETIMEDOUT",
+	"WSAECONNRESET",
+	"WSAECONNABORTED",
+	"WSAEMSGSIZE",
+	"WSAHOST_NOT_FOUND",
+	"WSATRY_AGAIN",
+	"WSANO_RECOVERY",
+	"WSANO_DATA",
+]
+
+[native.bindings.overrides.WSAStartup]
+status = "nonZero"
+
+[native.bindings.overrides.WSACleanup]
+status = "wsa"
+
+[native.bindings.overrides.bind]
+status = "wsa"
+
+[native.bindings.overrides.listen]
+status = "wsa"
+
+[native.bindings.overrides.accept.parameters]
+arg1 = "nullable"
+arg2 = "nullable_raw_buffer"
+
+[native.bindings.overrides.connect]
+status = "wsa"
+
+[native.bindings.overrides.send]
+status = "wsa"
+[native.bindings.overrides.send.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.recv]
+status = "wsa"
+[native.bindings.overrides.recv.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.sendto]
+status = "wsa"
+[native.bindings.overrides.sendto.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.recvfrom]
+status = "wsa"
+[native.bindings.overrides.recvfrom.parameters]
+arg1 = "buffer:arg2"
+arg5 = "inout"
+
+[native.bindings.overrides.shutdown]
+status = "wsa"
+
+[native.bindings.overrides.setsockopt]
+status = "wsa"
+[native.bindings.overrides.setsockopt.parameters]
+arg3 = "buffer:arg4"
+
+[native.bindings.overrides.getsockopt]
+status = "wsa"
+[native.bindings.overrides.getsockopt.parameters]
+arg3 = "inout_buffer:arg4"
+
+[native.bindings.overrides.getsockname]
+status = "wsa"
+[native.bindings.overrides.getsockname.parameters]
+arg2 = "inout"
+
+[native.bindings.overrides.getpeername]
+status = "wsa"
+[native.bindings.overrides.getpeername.parameters]
+arg2 = "inout"
+
+[native.bindings.overrides.ioctlsocket]
+status = "wsa"
+[native.bindings.overrides.ioctlsocket.parameters]
+arg2 = "inout"
+
+[native.bindings.overrides.WSAPoll]
+status = "wsa"
+
+[native.bindings.overrides.getaddrinfo]
+status = "nonZero"
+[native.bindings.overrides.getaddrinfo.parameters]
+arg1 = "nullable_text"
+arg3 = "out_view:WinAddrInfoView"
+
+[native.bindings.overrides.freeaddrinfo.parameters]
+arg0 = "view:WinAddrInfoView"
+
+[[native.bindings.records]]
+name = "WsaData"
+c-type = "WSADATA"
+handle-pattern = '^LPWSADATA$'
+handle-c-type = "LPWSADATA"
+
+[[native.bindings.records]]
+name = "WinSockAddrInet"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "short" },
+	{ name = "sin6_port", btrc = "port", kind = "bytes", max-len = 2 },
+	{ name = "sin6_flowinfo", btrc = "ipv4", kind = "bytes", max-len = 4 },
+	{ name = "sin6_addr.s6_addr", btrc = "ipv6", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "u_long" },
+]
+
+[[native.bindings.records]]
+name = "WinSockAddrIn"
+c-type = "struct sockaddr_in"
+
+[[native.bindings.records]]
+name = "WinPollFd"
+c-type = "WSAPOLLFD"
+array = true
+array-handle-pattern = '^(?:WSAPOLLFD\s*\*|WSAPOLLFD\s*\[\s*\]|PWSAPOLLFD|LPWSAPOLLFD)$'
+fields = [
+	{ name = "fd", btrc = "fd", type = "u64", c-type = "SOCKET" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinAddrInfo"
+c-type = "struct addrinfo"
+view = true
+fields = [
+	{ name = "ai_family", btrc = "family", type = "i32", read-only = true },
+	{ name = "ai_socktype", btrc = "socktype", type = "i32", c-type = "int" },
+	{ name = "ai_addrlen", btrc = "addrLen", type = "i64", read-only = true },
+	{ name = "ai_addr", btrc = "addr", kind = "view", view = "ForeignReadView", length = "ai_addrlen", read-only = true },
+	{ name = "ai_next", btrc = "next", kind = "view", view = "WinAddrInfoView", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.Net.RawWinCrypt"
+os = ["windows"]
+conventions = "win_trust"
+conventions-file = "win_trust.btrd"
+sdk-header = [
+	"windows.h",
+	"wincrypt.h",
+]
+symbols = [
+	"CertOpenSystemStoreW",
+	"CertEnumCertificatesInStore",
+	"CertCloseStore",
+	"CertOpenStore",
+	"CertCreateCertificateContext",
+	"CertAddEncodedCertificateToStore",
+	"CertGetCertificateChain",
+	"CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL",
+	"X509_ASN_ENCODING",
+	"CERT_STORE_ADD_ALWAYS",
+	"USAGE_MATCH_TYPE_AND",
+	"CERT_TRUST_INVALID_POLICY_CONSTRAINTS",
+	"CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY",
+	"CERT_TRUST_IS_PARTIAL_CHAIN",
+	"CERT_TRUST_IS_REVOKED",
+	"CERT_TRUST_IS_NOT_SIGNATURE_VALID",
+	"CERT_TRUST_IS_NOT_TIME_VALID",
+	"CERT_TRUST_IS_NOT_VALID_FOR_USAGE",
+	"CERT_TRUST_INVALID_BASIC_CONSTRAINTS",
+	"CERT_TRUST_INVALID_NAME_CONSTRAINTS",
+	"CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_DEFINED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT",
+	"CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT",
+]
+
+[native.bindings.overrides.CertOpenStore]
+status = "nullWin"
+[native.bindings.overrides.CertOpenStore.parameters]
+arg4 = "nullable_raw_buffer"
+
+[native.bindings.overrides.CertCreateCertificateContext]
+status = "nullWin"
+[native.bindings.overrides.CertCreateCertificateContext.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.CertAddEncodedCertificateToStore]
+status = "winBool"
+[native.bindings.overrides.CertAddEncodedCertificateToStore.parameters]
+arg2 = "buffer:arg3"
+arg5 = "out"
+
+[native.bindings.overrides.CertGetCertificateChain]
+status = "winBool"
+[native.bindings.overrides.CertGetCertificateChain.parameters]
+arg0 = "nullable"
+arg6 = "nullable_raw_buffer"
+arg7 = "out"
+
+
+[native.bindings.overrides.CertOpenSystemStoreW]
+status = "nullWin"
+[native.bindings.overrides.CertOpenSystemStoreW.parameters]
+arg1 = "wide_text"
+
+[native.bindings.overrides.CertEnumCertificatesInStore]
+status = "nullWin"
+[native.bindings.overrides.CertEnumCertificatesInStore.parameters]
+arg1 = "nullable_consumed"
+
+[[native.bindings.records]]
+name = "WinCertContext"
+c-type = "const CERT_CONTEXT"
+handle-pattern = '^P?C?CERT_CONTEXT$'
+release = "CertFreeCertificateContext"
+closes = true
+alloc = false
+fields = [
+	{ name = "pbCertEncoded", btrc = "certEncoded", kind = "bytes_ptr", len-field = "cbCertEncoded", len-c-type = "DWORD", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinCertChain"
+c-type = "const CERT_CHAIN_CONTEXT"
+handle-pattern = '^P?C?CERT_CHAIN_CONTEXT$'
+release = "CertFreeCertificateChain"
+closes = true
+alloc = false
+fields = [{ name = "TrustStatus.dwErrorStatus", btrc = "errors", type = "u32", read-only = true }]
+
+[[native.bindings.records]]
+name = "WinFileTime"
+c-type = "FILETIME"
+handle-pattern = '^LPFILETIME$'
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", c-type = "DWORD" },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", c-type = "DWORD" },
+]
+
+[[native.bindings.records]]
+name = "WinChainPara"
+c-type = "CERT_CHAIN_PARA"
+handle-pattern = '^PCERT_CHAIN_PARA$'
+fields = [
+	{ name = "cbSize", btrc = "size", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.dwType", btrc = "usageMatch", type = "u32", c-type = "DWORD" },
+	{ name = "RequestedUsage.Usage.rgpszUsageIdentifier", btrc = "usages", kind = "str_array", c-type = "LPSTR *", count-field = "RequestedUsage.Usage.cUsageIdentifier", count-c-type = "DWORD" },
+]
+
+[[native.bindings]]
+module = "Library.Net.RawWinFs"
+os = ["windows"]
+conventions = "win_net"
+conventions-file = "win_net.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"GetEnvironmentVariableW",
+	"GetFileAttributesW",
+	"CreateFileW",
+	"ReadFile",
+	"GetLastError",
+]
+
+[native.bindings.overrides.GetEnvironmentVariableW]
+status = "none"
+[native.bindings.overrides.GetEnvironmentVariableW.parameters]
+arg0 = "wide_text"
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.GetFileAttributesW]
+status = "none"
+[native.bindings.overrides.GetFileAttributesW.parameters]
+arg0 = "wide_text"
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+
+[native.bindings.overrides.ReadFile]
+status = "winBool"
+[native.bindings.overrides.ReadFile.parameters]
+arg1 = "buffer:arg2"
+arg3 = "out"
+arg4 = "nullable"
+
+[native.bindings.overrides.GetLastError]
+status = "none"
+
+[[native.bindings.records]]
+name = "WinSecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+handle-pattern = '^(?:LP|P)?SECURITY_ATTRIBUTES$'
+alloc = false
+
+[[native.bindings.records]]
+name = "WinOverlapped"
+c-type = "OVERLAPPED"
+handle-pattern = '^(?:LP|P)?OVERLAPPED$'
+alloc = false
+
+[[native.bindings]]
+module = "Library.Net.RawWinFind"
+os = ["windows"]
+conventions = "win_find"
+conventions-file = "win_find.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"FindFirstFileW",
+	"FindNextFileW",
+]
+
+[native.bindings.overrides.FindFirstFileW]
+status = "invalidWin"
+[native.bindings.overrides.FindFirstFileW.parameters]
+arg0 = "wide_text"
+
+[native.bindings.overrides.FindNextFileW]
+status = "none"
+
+[[native.bindings.records]]
+name = "WinFindData"
+c-type = "WIN32_FIND_DATAW"
+handle-pattern = '^(?:LP|P)?WIN32_FIND_DATAW\s*\*?$'
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260, read-only = true },
 ]

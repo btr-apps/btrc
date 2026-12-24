@@ -114,6 +114,18 @@ class Wider(Exception):
         self.name, self.type = name, type
 
 
+def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
+    """Wraps `core` in an ordered list of `@coercion` conversion features."""
+    made = core
+    for feat, types in conversion:
+        made = Core(feat, [made], core.word)
+        made.types = types
+        made.type = made.resolve(feat.result)[1]
+        if core.closure is not None and qualifiers(made.type)[1] == qualifiers(core.type)[1]:
+            core.closure["given"] = made.type  # the type with fewer restrictions that a function value is given to
+    return made
+
+
 class Inference(TypeCode):
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
@@ -348,15 +360,9 @@ class Inference(TypeCode):
 
     def steps(self, value: Core, conversion: list) -> Core:
         """An expression after the steps that convert it: see `conversion` and `other`."""
-        made = value
-        for step in conversion:
-            if isinstance(step, Core):
-                made = self.commit(step)
-            else:
-                made = Core(step[0], [made], value.word)
-                made.types = step[1]
-                made.type = made.resolve(made.feature.result)[1]
-        return made
+        if isinstance(conversion[0], Core):
+            return wrap_implicit(self.commit(conversion[0]), conversion[1:])
+        return wrap_implicit(value, conversion)
 
     def bind(self, core: Core, wanted: str | None, type: str, word: Word, top: bool = True) -> None:
         """Checks a type against what a parameter expects. A type parameter in that with no type
@@ -405,17 +411,10 @@ class Inference(TypeCode):
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
                 self.literal(core, value, self.types[type])
-            elif known and (value.category is None or value.category in self.types[type].categories
-                            or self.other(value, type)):
-                self.infer(value, type)
-            elif known:  # the expression gets a type that a @coercion feature makes this one from
-                found = self.through(type, value.category, value.word)
-                if found is None:
-                    raise self.unexpected(value, type)
-                feature, types, source = found
-                self.infer(value, source)
-                core.converted += ((value, [(feature, types)]),)
-                self.convert(core)
+            elif known:
+                if through := self.closures.settle(self, value, type):
+                    core.converted += ((value, [through]),)
+                    self.convert(core)
             elif core.pending is not None and set(core.unbound(type)) <= set(core.unbound(core.pending)):
                 core.deferred.append((wanted, value))
             else:

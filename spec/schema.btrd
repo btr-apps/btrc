@@ -609,7 +609,9 @@ annotation result;
 /// Effect tag(s) produced by an irreducible feature, carried by a declaration/member/signature wrapper,
 /// or attached to a `@synthesized(cell)` parameter for mutable-capture tracking. When a wrapper
 /// takes code parameters whose features also carry @effect, each child's label specializes that
-/// effect family as `family:label` (for example `blocks:io`).
+/// effect family as `family:label` (for example `blocks:io`). An expression with the error effect runs
+/// the methods of the interface that it takes as a type: on its value, and on the values in that. So it
+/// has the effects of those methods, and none when no value of that type can have one.
 @on(feature, value) @takes(1, any)
 annotation effect;
 
@@ -753,7 +755,8 @@ annotation format;
 /// when building with that profile (or with `profile = default` when no profile is selected);
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
-/// replaces the parent's flags for the matching stage and profile instead of appending.
+/// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
 @on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
 annotation flags;
 
@@ -841,7 +844,7 @@ annotation escape;
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
-/// one statement's temporaries apart. On the feature that declares a class, `copy` gives the variable of
+/// one statement's temporaries apart. On a feature that declares a class or a structure, `copy` gives the variable of
 /// number {n} a copy of the fields of the object {value} and `copyRead` is how that is read: a loop reads
 /// one instead of an object whose fields never change.
 ///
@@ -881,7 +884,8 @@ annotation escape;
 ///   slots for any value parameter whose evaluation hoisted statements.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
-///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
+///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
+///   the call for what the effects of the function write, and those of the type that the value is given to).
 /// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
@@ -896,7 +900,11 @@ annotation escape;
 ///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
 ///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
 /// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
-///   function/closure entry and every exit.
+///   function/closure entry and every exit. An `@inline` function has neither: it is code of its caller. If it's a
+///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
+///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
+/// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
+///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
 /// - A target template may define a `profile_<name>` named template (such as `profile_live`) which
 ///   code generation uses in place of the main template when building with profile `<name>`.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default

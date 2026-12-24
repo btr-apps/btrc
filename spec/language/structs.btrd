@@ -10,6 +10,12 @@
 ///         public f64 width = 0.0;
 ///         public f64 height = 0.0;
 ///     }
+///
+/// A struct is immutable if all its fields are private and only its constructors assign them, and it has no `@mut`
+/// method. Then only an assignment to the variable or the field that holds the struct changes it. Where an object holds
+/// one in a private field that only the object's constructor assigns, an index into it that was compared with its length
+/// once isn't checked again after a call, and a loop reads the struct's fields once.
+/// Any other struct in a field is read again, and its index checked again, after each call.
 @irreducible("struct name[[<typeParameters, ...>]] [[implements interfaces, ...]] { members ... }")
 @referenceCounted(members) @is(struct, composite)
 @derives(plain, bitwise, staticInit) @derives(gpuElement, gpuParam, minFields = 1)
@@ -25,7 +31,9 @@ Declaration structDeclaration<T : value>(@declares TypeName<T> name, TypeParamet
 Member structConstructor<O : struct>(@self O self, @declares Function<O> name, Parameter parameters,
 	@body Statement body);
 
-/// Marks a struct method as mutating its `self` receiver in place: `@mut public void scale(f64 k)`.
+/// Marks a struct method as mutating its `self` receiver in place: `@mut public void scale(f64 k)`. A struct with
+/// such a method isn't immutable, which can cost a check in a loop: see `struct`. A method that returns the changed
+/// struct costs nothing there.
 @irreducible("@mut member") @mutating
 Member mutatingMember(Member member);
 
@@ -166,7 +174,9 @@ type ArrayPin<T>;
 @irreducible("a == b", precedence = 6)
 bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b);
 
-/// Runs the body once for each element of a fixed array, in order.
+/// Runs the body once for each element of a fixed array, in order. The elements are those that the array had
+/// when the loop began. An array in a variable, a constant or a field is only copied for that if the body can
+/// change it, and an array that is too large for the stack can't be.
 @reducible("for item in items body")
 Statement forInArray<T, N : Number>(@declares Variable<T> item, FixedArray<T, N> items, Block body,
 	@count(items) Number<N> length) {

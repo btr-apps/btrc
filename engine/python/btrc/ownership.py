@@ -12,7 +12,7 @@ from .inference import Core
 from .loader import ACCESS, HELPER, VALUE
 from .lowering import repeatable
 from .reader import Parameter
-from .symbol_table import CheckError, Local, Types, UserType, Word
+from .symbol_table import CheckError, Local, UserType, Word
 from .templates import Slot
 
 
@@ -79,10 +79,11 @@ def check_capture_by_ref(declaration: Core) -> None:
 
 
 def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
-    """The method that a call of `fn` of a base type or an interface runs for an object of `type`."""
+    """The method that a call of `fn` of a base type or an interface runs for an object of `type`: with `entry`, as
+    the object's table has it."""
     if set(fn.get("generics", ())) - set(base.arguments):
         return None
-    return next((f for f in type.functions.get(fn["name"].rpartition(".")[2], ())
+    return next(({**f, "entry": True} for f in type.functions.get(fn["name"].rpartition(".")[2], ())
                  if f.get("accessor", "") == fn.get("accessor", "") and not f.get("constraints")
                  and not (set(f.get("generics", ())) - set(type.arguments))
                  and type.signature(f) == base.signature(fn)), None)
@@ -144,21 +145,21 @@ def elide_box_struct(body, checker) -> None:
                         n is decls[loc][0] or id(n) in read_of):
                     continue
                 if not is_list and i == ri and fi is not None and isinstance(n.values[fi], dict):
-                    uses[loc].append((n, fi, n.values[fi], rd))
+                    uses[loc].append((n, fi))
                 else:
                     escaped.add(loc)
     for loc, (decl, vi, inner, ct, ifc) in decls.items():
         if loc in escaped:
             continue
-        rew = [(cn, fi, c, rd) for cn, fi, fn, rd in uses[loc]
-               if (c := own_method(ct, ifc, fn)) and not c.get("mutating")]
+        rew = [(cn, fi, c) for cn, fi in uses[loc]
+               if (c := own_method(ct, ifc, cn.values[fi])) and not c.get("mutating")]
         if len(rew) != len(uses[loc]):
             continue
         loc.type, decl.values[vi] = ct.name, inner
         for p in decl.feature.parameters:
             if p.takes == "Variable" and p.of in decl.types and (p.has("declares") or decl.feature.generated):
                 decl.types[p.of] = ct.name
-        for cn, fi, cand, rd in rew:
+        for cn, fi, cand in rew:
             call_directly(cn, fi, cand, ct)
 
 
@@ -294,6 +295,19 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
+    """A node inside a temporary for the object that it writes to: that is found before anything else runs, and lasts
+    until the statement ends."""
+    feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
+    kept.become(owner)
+    local = writer.held[id(owner)] = Local(name, owner.type, False, True)
+    made = Core(feature, [local, kept, core], core.word)
+    made.type, made.types = core.type, {feature.result: core.type, feature.parameters[0].of: owner.type}
+    text = writer.emit_core(made)
+    del writer.held[id(owner)]
+    return text
+
+
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
     """Fills a named template (`load`, `store`, `release`) on the language's `@weak` declaration."""
     feat = writer.target.language.weak_declare
@@ -341,7 +355,8 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced") if name in type_raw},
+            **{name: type_raw[name] for name in ("underlying", "variants", "spare", "traced", "immutable")
+               if name in type_raw},
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
             **({"fixed": type_raw["fixed"]} if own and type_raw.get("fixed") else {}),
@@ -357,8 +372,9 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
                                       if own or each["access"] != "private"])}}
 
 
-def build_own(module: str, package: str, label: str, n: int, types: tuple, iface: dict) -> dict:
+def build_own(module: str, package: str, label: str, n: int, types: tuple, declaration: dict) -> dict:
     """Builds the `own` declaration metadata dictionary for `stages.check`."""
+    iface = declaration["declares"]
     return {
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
@@ -367,4 +383,5 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, iface
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),
+        **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
     }

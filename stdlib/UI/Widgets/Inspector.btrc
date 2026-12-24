@@ -125,6 +125,7 @@ public class Inspector implements IUiWidget {
 		host.tree.setGridTrackRows(row, rows, 0.0);
 		host.tree.setText(lbl, label);
 		host.tree.setGridPlacement(lbl, 0, 0, 1, 1);
+		host.tree.setAriaLabel(sw, label);
 		host.tree.setChecked(sw, initialChecked);
 		host.tree.setGridPlacement(sw, 1, 0, 1, 1);
 		host.appendChild(row, lbl);
@@ -169,6 +170,7 @@ public class Inspector implements IUiWidget {
 		if (titleText.isEmpty && options != null && initialIndex >= 0 && initialIndex < options.length) {
 			titleText = options[initialIndex];
 		}
+		host.tree.setAriaLabel(pk, label);
 		host.tree.setTitle(pk, titleText);
 		host.tree.setSelectedIndex(pk, initialIndex);
 		host.tree.setGridPlacement(pk, 1, 0, 1, 1);
@@ -207,6 +209,7 @@ public class Inspector implements IUiWidget {
 		host.tree.setGridTrackRows(row, rows, 0.0);
 		host.tree.setText(lbl, label);
 		host.tree.setGridPlacement(lbl, 0, 0, 1, 1);
+		host.tree.setAriaLabel(tf, label);
 		host.tree.setText(tf, initialText);
 		host.tree.setPlaceholder(tf, placeholder);
 		host.tree.setGridPlacement(tf, 1, 0, 1, 1);

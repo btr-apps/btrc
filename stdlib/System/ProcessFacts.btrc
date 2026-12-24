@@ -1,0 +1,36 @@
+//! What tells one process from another, as each system's `ProcessTable` reads it.
+
+struct ProcessFacts {
+	i32 pid;
+	i32 parent;
+	i32 group;
+	i32 session;
+	/// When it started, in a unit of the system's own. The system gives a number out again, but not with the same start.
+	i64 started;
+	/// Whether it has ended, and only its parent hasn't waited for it yet.
+	bool hasEnded;
+
+	ProcessFacts(i32 pid, i32 parent, i32 group, i32 session, i64 started, bool hasEnded) {
+		self.pid = pid;
+		self.parent = parent;
+		self.group = group;
+		self.session = session;
+		self.started = started;
+		self.hasEnded = hasEnded;
+	}
+
+	/// Whether both are the same process.
+	@inline @noThrow public bool operator ==(ProcessFacts other) {
+		return self.pid == other.pid && self.started == other.started;
+	}
+
+	/// Whether this one started after `other`. Linux counts time in steps of 10 ms, and within one step the higher number is the later one.
+	@noThrow bool isLaterThan(ProcessFacts other) {
+		return self.started > other.started || (self.started == other.started && self.pid > other.pid);
+	}
+
+	/// Whether both are the same process in the same group and session. Its parent may have ended meanwhile.
+	@noThrow bool isUnchanged(ProcessFacts now) {
+		return self == now && self.group == now.group && self.session == now.session;
+	}
+}
