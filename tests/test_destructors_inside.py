@@ -100,8 +100,8 @@ bool isWhole(ViewTree tree, Vector<string> tags) {
 	Set<i64> slots = Set<i64>();
 	i64 live = 0;
 	for tag in tags {
-		u64? handle = tree.findByTag(tag);
-		if (handle == null) { continue; }
+		Handle<View> handle = tree.findByTag(tag);
+		if (handle.isNone) { continue; }
 		live += 1;
 		i64 slot = tree.slotOf(handle) || -1;
 		if (!slots.add(slot) || tree.handleAtSlot(slot) != handle || tree.tagOf(handle) != tag || tree.textOf(handle) != tag) {
@@ -110,8 +110,8 @@ bool isWhole(ViewTree tree, Vector<string> tags) {
 	}
 	return live == tree.nodeCount;
 }
-u64 add(ViewTree tree, string tag) {
-	u64 node = tree.createNode(tag.startsWith("box") ? ControlKind.Grid : ControlKind.Label, tag);
+Handle<View> add(ViewTree tree, string tag) {
+	Handle<View> node = tree.createNode(tag.startsWith("box") ? ControlKind.Grid : ControlKind.Label, tag);
 	tree.setText(node, tag);
 	return node;
 }
@@ -132,13 +132,13 @@ class DestructorsInside(unittest.TestCase):
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0 inside true"], "", 0))
 
     def test_a_view_tree_that_grows_or_gives_up_nodes(self):
-        self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog", TREE + """(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
+        self.none_wrong("UI", "Core.Collections.Handle UI.Tree.ViewTree UI.ControlCatalog UI.View.View", TREE + """(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
 	ViewTree tree = ViewTree(4);
 	Vector<string> tags = ["box", "box 2", "in box", "in box 2", "outer", "late", "late 0", "late 1", "late 2", "late 3", "late 4", "late 5", "more 0", "more 1", "more 2"];
-	u64 box = add(tree, "box");
-	u64 inner = add(tree, "box 2");
-	u64 leaf = add(tree, "in box");
-	u64 deep = add(tree, "in box 2");
+	Handle<View> box = add(tree, "box");
+	Handle<View> inner = add(tree, "box 2");
+	Handle<View> leaf = add(tree, "in box");
+	Handle<View> deep = add(tree, "in box 2");
 	tree.appendChild(box, inner);
 	tree.appendChild(box, leaf);
 	tree.appendChild(inner, deep);
@@ -150,10 +150,10 @@ class DestructorsInside(unittest.TestCase):
 	if (what == 3) { change = () => { tree.destroySubtree(box); }; }
 	if (what == 4) { change = () => { tree.appendChild(box, add(tree, "late")); }; }
 	Function<bool()> isRight = () => {
-		if (!isWhole(tree, tags) || (which == 0) != (tree.findByTag("outer") != null)) { return false; }
+		if (!isWhole(tree, tags) || (which == 0) != !tree.findByTag("outer").isNone) { return false; }
 		if ((what >= 2 && what <= 3) == tree.isValid(deep) && which == 0) { return false; }
-		u64? late = tree.findByTag("late");
-		if (late != null) {
+		Handle<View> late = tree.findByTag("late");
+		if (!late.isNone) {
 			tree.destroySubtree(late);
 			if (tree.isValid(late)) { return false; }
 		}
@@ -171,25 +171,33 @@ void main() {
 }
 """)
 
-    def test_a_node_that_gets_a_subscription(self):
-        self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", TREE + """
+    def test_a_node_that_gets_a_binding(self):
+        self.none_wrong("UI", """Core.Collections.Handle Core.Reactive.Bindings Core.Reactive.State UI.ControlCatalog
+                        UI.Tree.ViewTree UI.View.View""", TREE + """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
-	ReactiveGraph graph = ReactiveGraph();
-	StateCell<i64> cell = StateCell<i64>(graph, 0);
+	Bindings bindings = Bindings();
+	State<i64> state = State(0);
 	ViewTree tree = ViewTree(4);
 	Places heard = Places();
-	u64 node = add(tree, "outer");
-	Function<void()> attach = () => { tree.attachSubscription(node, cell.subscribe((i64 value) => { heard.heard += 1; })); };
+	Handle<View> node = add(tree, "outer");
+	Function<void()> attach = () => {
+		tree.attachBinding(node, bindings.add(() => {
+			state.value;
+			heard.heard += 1;
+		}));
+	};
 	Function<void()> change = attach;
 	if (what == 1) { change = () => { tree.destroySubtree(node); }; }
 	Function<bool()> isRight = () => {
-		// As many listeners hear of a change as the node has subscriptions.
-		cell.set(1);
+		// As many functions run after a change as the node has bindings.
+		heard.heard = 0;
+		state.value = 1;
+		i64 ran = bindings.runChanged();
 		i64 expected = what == 0 ? 2 : 0;
-		if (heard.heard != expected || tree.subscriptionCountOf(node) != expected) { return false; }
+		if (ran != expected || heard.heard != expected || tree.bindingCountOf(node) != expected) { return false; }
 		if (what == 0) { tree.destroySubtree(node); }
-		cell.set(2);
-		return heard.heard == expected;
+		state.value = 2;
+		return bindings.runChanged() == 0 && heard.heard == expected;
 	};
 	return (attach, change, isRight);
 }
@@ -200,9 +208,10 @@ void main() {
 }
 """)
 
-    def test_a_subtree_whose_listeners_use_the_tree_when_they_end(self):
-        self.none_wrong("UI", "UI.Tree.ViewTree UI.ControlCatalog Core.Reactive.Reactive", TREE + """
-/// Belongs to a listener, and makes a change when that ends.
+    def test_a_subtree_whose_bindings_use_the_tree_when_they_end(self):
+        self.none_wrong("UI", """Core.Collections.Handle Core.Reactive.Bindings Core.Reactive.State UI.ControlCatalog
+                        UI.Tree.ViewTree UI.View.View""", TREE + """
+/// Belongs to a binding, and makes a change when that ends.
 class Ending {
 	Function<void()> change;
 	public Ending(Function<void()> change) { self.change = change; }
@@ -213,20 +222,19 @@ class Ending {
 		} catch (IError error) {}
 	}
 }
-void listen(ViewTree tree, u64 node, StateCell<i64> cell, Function<void()> change) {
+void follow(Bindings bindings, ViewTree tree, Handle<View> node, Function<void()> change) {
 	Ending ending = Ending(change);
-	tree.attachSubscription(node, cell.subscribe((i64 value) => { Ending same = ending; }));
+	tree.attachBinding(node, bindings.add(() => { Ending same = ending; }));
 }
 void main() {
 	Vector<string> tags = ["box", "box 2", "in box", "in box 2", "late 1", "late 2", "late 3", "late 4", "more 0", "more 1", "more 2", "more 3"];
 	for (i64 what = 0; what < 4; what += 1) {
-		ReactiveGraph graph = ReactiveGraph();
-		StateCell<i64> cell = StateCell<i64>(graph, 0);
+		Bindings bindings = Bindings();
 		ViewTree tree = ViewTree(4);
-		u64 box = add(tree, "box");
-		u64 inner = add(tree, "box 2");
-		u64 leaf = add(tree, "in box");
-		u64 deep = add(tree, "in box 2");
+		Handle<View> box = add(tree, "box");
+		Handle<View> inner = add(tree, "box 2");
+		Handle<View> leaf = add(tree, "in box");
+		Handle<View> deep = add(tree, "in box 2");
 		tree.appendChild(box, inner);
 		tree.appendChild(box, leaf);
 		tree.appendChild(inner, deep);
@@ -243,7 +251,7 @@ void main() {
 				tree.appendChild(box, add(tree, f"late {Places.changed}"));
 			};
 		}
-		for node in [box, inner, leaf, deep] { listen(tree, node, cell, change); }
+		for node in [box, inner, leaf, deep] { follow(bindings, tree, node, change); }
 		bool isRight = true;
 		try {
 			tree.destroySubtree(box);
@@ -345,7 +353,7 @@ void main() {
 
 
     def test_a_viewport_that_is_shown_again(self):
-        self.none_wrong("Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
                         UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 /// The item and the text of each cell, in order.
 string shown(ControlHost host, Viewport view) {
@@ -355,7 +363,7 @@ string shown(ControlHost host, Viewport view) {
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(bool isUniform, i64 what) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	u64 root = host.createNode(ControlKind.Viewport, "root");
+	Handle<View> root = host.createNode(ControlKind.Viewport, "root");
 	ElementPool pool = ElementPool();
 	pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
 	VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
@@ -485,10 +493,10 @@ void main() {
 """)
 
     def test_a_node_that_gets_options_or_tracks(self):
-        self.none_wrong("UI", "UI.ControlCatalog UI.Layout.GridTrack UI.Tree.ViewTree", """
+        self.none_wrong("UI", "Core.Collections.Handle UI.ControlCatalog UI.Layout.GridTrack UI.Tree.ViewTree UI.View.View", """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, bool grows) {
 	ViewTree tree = ViewTree(4);
-	u64 node = tree.createNode(ControlKind.Grid, "node");
+	Handle<View> node = tree.createNode(ControlKind.Grid, "node");
 	Vector<string> options = ["a", "b"];
 	Vector<GridTrack> tracks = [GridTrack.fixed(10.0), GridTrack.fr(1.0)];
 	Function<void()> call = () => tree.setOptions(node, options);
@@ -501,10 +509,10 @@ void main() {
 	};
 	if (grows) { change = () => { for (i64 index = 0; index < 10; index += 1) { tree.createNode(ControlKind.Label, f"more {index}"); } }; }
 	Function<bool()> isRight = () => {
-		u64? other = tree.findByTag("other");
-		u64 shown = other || node;
+		Handle<View> other = tree.findByTag("other");
+		Handle<View> shown = other.isNone ? node : other;
 		bool has = which == 0 ? tree.optionsOf(shown).length == 2 : tree.trackValueOf(shown, which == 2, 0) == 10.0;
-		return has == (other == null);
+		return has == other.isNone;
 	};
 	return (call, change, isRight);
 }
@@ -517,29 +525,28 @@ void main() {
 }
 """)
 
-    def test_a_cell_that_changes_while_it_is_bound(self):
-        self.none_wrong("UI", """Core.Reactive.Reactive UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
-                        UI.Tree.ViewTree""", """
+    def test_a_state_that_changes_while_it_is_bound(self):
+        self.none_wrong("UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
+                        UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 16);
 	ViewTree tree = host.tree;
-	ReactiveGraph graph = ReactiveGraph();
-	u64 node = host.createNode(ControlKind.Slider, "node");
-	StateCell<string> text = StateCell<string>(graph, "old");
-	StateCell<f64> value = StateCell<f64>(graph, 0.25);
-	StateCell<bool> on = StateCell<bool>(graph, true);
-	ComputedCell<string> twice = ComputedCell<string>(graph, () => text.value);
-	Function<void()> call = () => host.bindText(node, text);
-	if (which == 1) { call = () => host.bindTitle(node, text); }
-	if (which == 2) { call = () => host.bindComputedText(node, twice); }
-	if (which == 3) { call = () => host.bindValue(node, value); }
-	if (which == 4) { call = () => host.bindBool(node, on); }
-	if (which == 5) { call = () => host.bindVisible(node, on); }
-	if (which == 6) { call = () => host.bindEnabled(node, on); }
+	Handle<View> node = host.createNode(ControlKind.Slider, "node");
+	State<string> text = State("old");
+	State<f64> value = State(0.25);
+	State<bool> on = State(true);
+	Computed<string> twice = Computed(() => text.value);
+	Function<void(ControlHost)> show = (live) => { live.tree.setText(node, text.value); };
+	if (which == 1) { show = (live) => { live.tree.setTitle(node, text.value); }; }
+	if (which == 2) { show = (live) => { live.tree.setText(node, twice.value); }; }
+	if (which == 3) { show = (live) => { live.tree.setValue(node, value.value); }; }
+	if (which == 4) { show = (live) => { live.tree.setChecked(node, on.value); }; }
+	if (which == 5) { show = (live) => { live.tree.setVisible(node, on.value); }; }
+	if (which == 6) { show = (live) => { live.tree.setEnabled(node, on.value); }; }
 	Function<void(string, f64, bool)> set = (newText, newValue, isOn) => {
-		text.set(newText);
-		value.set(newValue);
-		on.set(isOn);
+		text.value = newText;
+		value.value = newValue;
+		on.value = isOn;
 	};
 	Function<bool()> isSame = () => {
 		if (which < 3) { return (which == 1 ? tree.titleOf(node) : tree.textOf(node)) == text.peek(); }
@@ -547,11 +554,12 @@ void main() {
 		return (which == 4 ? tree.isChecked(node) : which == 5 ? tree.isVisible(node) : tree.isEnabled(node)) == on.peek();
 	};
 	Function<bool()> isRight = () => {
+		host.bindings.runChanged();
 		bool wasRight = isSame();
 		set("last", 0.5, true);
-		return wasRight && isSame() && !host.isQuiet;
+		return wasRight && host.bindings.runChanged() == 1 && isSame() && !host.isQuiet;
 	};
-	return (call, () => set("new", 0.75, false), isRight);
+	return (() => { host.bind(node, show); }, () => set("new", 0.75, false), isRight);
 }
 void main() {
 	i64 places = 0;
@@ -564,7 +572,7 @@ void main() {
         self.none_wrong("UI", VIEW_IMPORTS, VIEWS + """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 kind) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	u64 root = host.createNode(ControlKind.Window, "root");
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
 	Shown shown = makeView(host, root, kind, () => {}, () => {});
 	shown.set(40);
 	Function<void()> change = shown.prepare(50);
@@ -578,7 +586,7 @@ void main() {
 /// Opens a node of a tree while another one is opened, or while the nodes are replaced.
 (Function<void()>, Function<void()>, Function<bool()>) open(bool replaces) {
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	TreeView<i64> tree = TreeView<i64>(host, null, "tree", 20.0);
+	TreeView<i64> tree = TreeView<i64>(host, Handle(), "tree", 20.0);
 	Vector<TreeNodeItem<i64>> nodes = nodesOf(4);
 	for node in nodes { node.expanded = false; }
 	tree.setNodes(host, nodes);
@@ -627,7 +635,7 @@ void run(i64 kind, i64 what) {
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
 }
-/// Ends with the subscription of a row, and empties the pool.
+/// Ends with the binding of a row, and empties the pool.
 class Emptying {
 	Function<void()> call;
 	public Emptying(Function<void()> call) { self.call = call; }
@@ -639,25 +647,24 @@ class Emptying {
 	}
 	public void hear() {}
 }
-void listen(ControlHost host, u64 node, StateCell<i64> cell, Function<void()> call) {
+void follow(ControlHost host, Handle<View> node, Function<void()> call) {
 	Emptying emptying = Emptying(call);
-	host.tree.attachSubscription(node, cell.subscribe((i64 _value) => emptying.hear()));
+	host.bind(node, (_live) => emptying.hear());
 }
 void main() {
 	for (i64 kind = 0; kind < 3; kind += 1) {
 		for (i64 what = 0; what < 4; what += 1) { run(kind, what); }
 	}
 	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	u64 root = host.createNode(ControlKind.Window, "root");
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
 	Shown shown = makeView(host, root, 0, () => {}, () => {});
 	shown.set(40);
 	ElementPool pool = shown.view.pool;
-	StateCell<i64> cell = StateCell<i64>(ReactiveGraph(), 0);
 	PoolSlot? first = pool.slotForItem(1);
-	if (first != null) { listen(host, first.partHandle(0), cell, () => pool.destroyAll(host)); }
+	if (first != null) { follow(host, first.partHandle(0), () => pool.destroyAll(host)); }
 	pool.release(host, 1);
 	check("emptied", pool.totalSlotCount == 0 && pool.freeSlotCount == 0 ? "" : "still has slots");
-	Set<u64> roots = Set<u64>();
+	Set<Handle<View>> roots = Set<Handle<View>>();
 	for (i64 item = 10; item < 13; item += 1) { roots.add(pool.acquire(host, root, 1, item).rootHandle); }
 	check("emptied", roots.length == 3 && pool.totalSlotCount == 3 ? "" : "two items in one slot");
 	tell(1);
@@ -666,12 +673,13 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("Geometry UI", "Geometry.Rect UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree", """
+        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.ThemeCatalog
+                        UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUiBackend {
-	public Map<u64, Rect> places = Map<u64, Rect>();
-	public Map<u64, u64> parents = Map<u64, u64>();
-	public Set<u64> nodes = Set<u64>();
+	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
+	public Map<Handle<View>, Handle<View>> parents = Map<Handle<View>, Handle<View>>();
+	public Set<Handle<View>> nodes = Set<Handle<View>>();
 	public i64 calls = 0;
 	public i64 at = -1;
 	public Function<void()> inside = () => {};
@@ -684,26 +692,26 @@ class Recorder implements IUiBackend {
 		}
 	}
 	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
-	public void createNativeNode(u64 handle, ControlKind kind) {
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.count();
 		self.nodes.add(handle);
 	}
-	public void destroyNativeNode(u64 handle) {
+	public void destroyNativeNode(Handle<View> handle) {
 		self.nodes.remove(handle);
 		self.parents.remove(handle);
 		self.count();
 	}
-	public void attachChild(u64 parent, u64 child) {
+	public void attachChild(Handle<View> parent, Handle<View> child) {
 		self.count();
 		self.parents[child] = parent;
 	}
-	public void detachChild(u64 parent, u64 child) {
+	public void detachChild(Handle<View> parent, Handle<View> child) {
 		self.parents.remove(child);
 		self.count();
 	}
-	public void updateProps(ViewTree tree, u64 handle, u64 dirtyMask) {}
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {}
 	public void beginBatchArrange() {}
-	public void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height) {
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
 		self.count();
 		self.places[handle] = Rect(x, y, width, height);
 	}
@@ -715,15 +723,15 @@ class Recorder implements IUiBackend {
 class Window {
 	public Recorder backend;
 	public ControlHost host;
-	public u64 root = 0;
-	public Vector<u64> rows = Vector<u64>();
+	public Handle<View> root = Handle();
+	public Vector<Handle<View>> rows = Vector<Handle<View>>();
 	public Window() {
 		Recorder recorder = Recorder();
 		self.backend = recorder;
 		self.host = ControlHost(recorder, 16);
 		self.root = self.host.createNode(ControlKind.Window, "root");
 		for (i64 index = 0; index < 4; index += 1) {
-			u64 row = self.host.createNode(ControlKind.Grid, f"row {index}");
+			Handle<View> row = self.host.createNode(ControlKind.Grid, f"row {index}");
 			self.host.appendChild(self.root, row);
 			self.host.appendChild(row, self.host.createNode(ControlKind.Label, f"text {index}"));
 			self.rows.push(row);
@@ -734,11 +742,11 @@ class Window {
 	/// Whether the backend has the nodes of the tree, each under its parent and, if `isPlaced`, where the layout put it.
 	public bool isRight(bool isPlaced) {
 		ViewTree tree = self.host.tree;
-		bool isRight = self.backend.nodes.length == tree.nodeCount && !self.backend.places.has(0);
+		bool isRight = self.backend.nodes.length == tree.nodeCount && !self.backend.places.has(Handle());
 		for node in self.backend.nodes {
 			Rect? place = self.host.layout.frame.rectOf(tree, node);
 			Rect? told = self.backend.places[node];
-			isRight = isRight && tree.isValid(node) && (self.backend.parents[node] || 0) == (tree.parentOf(node) || 0);
+			isRight = isRight && tree.isValid(node) && (self.backend.parents[node] || Handle()) == tree.parentOf(node);
 			if (isPlaced && place != null) {
 				isRight = isRight && told != null && told.x == place.x && told.y == place.y && told.width == place.width && told.height == place.height;
 			}
@@ -785,9 +793,9 @@ bool fails(bool destroys, i64 at) {
 		hasFailed = true;
 	}
 	window.backend.at = -1;
-	u64? late = window.host.tree.findByTag("late");
+	Handle<View> late = window.host.tree.findByTag("late");
 	// A new node without a parent is still the caller's.
-	bool isRight = destroys ? window.host.tree.nodeCount == before - 2 : late == null || !hasFailed || window.host.tree.parentOf(late) == null;
+	bool isRight = destroys ? window.host.tree.nodeCount == before - 2 : late.isNone || !hasFailed || window.host.tree.parentOf(late).isNone;
 	if (!isRight || !window.isRight(false)) {
 		Places.wrong += 1;
 		Console.print(f"destroys {destroys}, error at {at}: wrong");
@@ -809,10 +817,11 @@ void main() {
 """)
 
     def test_a_layout_that_grows(self):
-        self.none_wrong("Geometry UI", "Geometry.Rect UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
-void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
+        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.Layout.LayoutEngine
+                        UI.Tree.ViewTree UI.View.View""", """
+void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 count) {
 	for (i64 index = 0; index < count; index += 1) {
-		u64 row = tree.createNode(ControlKind.Label);
+		Handle<View> row = tree.createNode(ControlKind.Label);
 		tree.setText(row, "row");
 		tree.appendChild(root, row);
 		rows.push(row);
@@ -821,8 +830,8 @@ void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 more) {
 	ViewTree tree = ViewTree(16);
 	LayoutEngine engine = LayoutEngine(4);
-	u64 root = tree.createNode(ControlKind.Grid);
-	Vector<u64> rows = Vector<u64>(2048);
+	Handle<View> root = tree.createNode(ControlKind.Grid);
+	Vector<Handle<View>> rows = Vector<Handle<View>>(2048);
 	addRows(tree, root, rows, 100);
 	Function<void()> solve = () => { engine.solve(tree, root, 640.0, 480.0); };
 	Function<void()> change = () => {

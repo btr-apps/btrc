@@ -4,7 +4,8 @@ import unittest
 
 from test_testing_tools import UI, Programs
 
-PAINTER = """import Library.Core.Bytes.Fnv1a64;
+PAINTER = """import Library.Core.Bytes.Hash;
+import Library.Core.Collections.Handle;
 import Library.Core.Math.Random;
 import Library.System.ProcessMetrics;
 import Library.UI.Backends.GpuSdfBackend;
@@ -13,9 +14,10 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
-u64 place(ControlHost host, u64 parent, ControlKind kind, f64 x, f64 y, f64 w, f64 h) {
-	u64 made = host.createNode(kind, "");
+Handle<View> place(ControlHost host, Handle<View> parent, ControlKind kind, f64 x, f64 y, f64 w, f64 h) {
+	Handle<View> made = host.createNode(kind, "");
 	host.tree.setPreferredSize(made, w, h);
 	host.tree.setLocalPosition(made, x, y);
 	host.appendChild(parent, made);
@@ -48,7 +50,7 @@ RgbaFrame picture(PCG32 random) {
 	return made;
 }
 
-void shape(PCG32 random, ControlHost host, u64 parent) {
+void shape(PCG32 random, ControlHost host, Handle<View> parent) {
 	Vector<ControlKind> kinds = [ControlKind.Surface, ControlKind.Grid, ControlKind.Grid, ControlKind.Button, ControlKind.Canvas,
 		ControlKind.Image, ControlKind.Switch, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.Label];
 	ControlKind kind = kinds[random.nextRange(0, kinds.length)];
@@ -56,7 +58,7 @@ void shape(PCG32 random, ControlHost host, u64 parent) {
 	f64 w = eighths(random, 0, small ? 6 : 100);
 	f64 h = eighths(random, 0, small ? 6 : 80);
 	ViewTree tree = host.tree;
-	u64 made = place(host, parent, kind, eighths(random, -24, 48), eighths(random, -24, 36), w, h);
+	Handle<View> made = place(host, parent, kind, eighths(random, -24, 48), eighths(random, -24, 36), w, h);
 	tree.setBackground(made, color(random));
 	tree.setForeground(made, color(random));
 	tree.setBorderColor(made, color(random));
@@ -81,25 +83,25 @@ void main() {
 	Vector<f64> scales = [1.0, 2.0, 1.5, 0.75, 1.37];
 	FrameBuffer into = FrameBuffer();
 	for (i64 group = 0; group < 25; group += 1) {
-		Fnv1a64 sum = Fnv1a64();
+		Hash sum = Hash();
 		for (i64 i = 0; i < 16; i += 1) {
 			i64 width = random.nextRange(i == 0 ? 1 : 40, 73);
 			i64 height = random.nextRange(i == 0 ? 1 : 30, 57);
 			GpuSdfBackend painter = GpuSdfBackend(width, height, random.nextBool() ? ThemeMode.Dark : ThemeMode.Light, scales[i % scales.length]);
 			ControlHost host = ControlHost(painter, 64);
 			host.backingScale = 8.0;
-			u64 root = host.createNode(ControlKind.Window, "");
+			Handle<View> root = host.createNode(ControlKind.Window, "");
 			host.root = root;
-			u64 clip = place(host, root, ControlKind.Viewport, eighths(random, -10, 30), eighths(random, -10, 20), eighths(random, 1, 60), eighths(random, 1, 50));
+			Handle<View> clip = place(host, root, ControlKind.Viewport, eighths(random, -10, 30), eighths(random, -10, 20), eighths(random, 1, 60), eighths(random, 1, 50));
 			for (i64 n = 0; n < 8; n += 1) {
 				shape(random, host, n % 2 == 0 ? root : clip);
 			}
 			host.syncFrame(f64(width), f64(height));
 			painter.bindScene(host.tree, host.layout);
 			painter.captureFrame(into);
-			sum.update(into.frame.bytes);
+			sum.addBytes(into.frame.bytes);
 		}
-		Console.print(f"{sum.finish()}");
+		Console.print(f"{sum.value}");
 	}
 }
 """, UI), """
@@ -129,7 +131,7 @@ i64 fewest(GpuSdfBackend painter) {
 i64 painting(i64 shapes, f64 width) {
 	GpuSdfBackend painter = GpuSdfBackend(256, 256, ThemeMode.Dark);
 	ControlHost host = ControlHost(painter, 1024);
-	u64 root = host.createNode(ControlKind.Viewport, "");
+	Handle<View> root = host.createNode(ControlKind.Viewport, "");
 	host.root = root;
 	for (i64 i = 0; i < shapes; i += 1) {
 		host.tree.setBackground(place(host, root, ControlKind.Grid, f64(i) * width, 0.0, width, 256.0), 0x336699FF);
