@@ -227,9 +227,10 @@ public class UiMonkey {
 			f64 w = minW + (maxW - minW) * t;
 			f64 h = minH + (maxH - minH) * t;
 			watchdog?.beat(i, QaPhase.Layout);
+			UiSyntheticEvent resize = UiSyntheticEvent.Resize(w, h); // made before anything is measured
 			i64? allocs = Measure.allocations();
 			i64? start = Measure.nanos();
-			bool ok = target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
+			bool ok = target.dispatchEvent(resize);
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
 			telemetry.recordFrame(0, 0, taken, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
 			if (!ok) {
@@ -330,55 +331,57 @@ public class UiMonkey {
 
 			i64 op = rng.nextRange(0, MONKEY_OP_COUNT);
 			string label = "";
+			Vector<UiSyntheticEvent> events = Vector<UiSyntheticEvent>(3); // made before anything is measured
+			if (op == 0 && !interactive.isEmpty) {
+				UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
+				string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
+				if (pick.kind == ControlKind.Switch) {
+					events.push(UiSyntheticEvent.ToggleSwitch(pick.handle));
+					label = f"toggle:{nm}";
+				} else if (pick.kind == ControlKind.Slider) {
+					f64 val = f64(rng.nextRange(0, MONKEY_SLIDER_MAX_EXCLUSIVE));
+					events.push(UiSyntheticEvent.SetSlider(pick.handle, val, true));
+					label = f"slider:{nm}:{val}";
+				} else {
+					events.push(UiSyntheticEvent.Click(pick.handle));
+					label = f"click:{nm}";
+				}
+			} else if (op == 1) {
+				i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MAX_SURFACE_DIM))));
+				i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MAX_SURFACE_DIM))));
+				f64 x0 = f64(rng.nextRange(0, wSpan));
+				f64 y0 = f64(rng.nextRange(0, hSpan));
+				f64 x1 = f64(rng.nextRange(0, wSpan));
+				f64 y1 = f64(rng.nextRange(0, hSpan));
+				i64 ts0 = platformMonotonicNanos();
+				events.push(UiSyntheticEvent.PointerDown(x0, y0, ts0));
+				events.push(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
+				events.push(UiSyntheticEvent.PointerUp(x1, y1, ts0 + 2));
+				label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
+			} else if (op == 2) {
+				string chord = chords[rng.nextRange(0, chords.length)];
+				events.push(UiSyntheticEvent.KeyPress(chord));
+				label = f"key:{chord}";
+			} else if (op == 3 && !textFields.isEmpty) {
+				UiInspectNode tf = textFields[rng.nextRange(0, textFields.length)];
+				string nm = !tf.tag.isEmpty ? tf.tag : "text";
+				string payload = f"m_{seed}_{step}";
+				events.push(UiSyntheticEvent.TextInput(tf.handle, payload));
+				label = f"text:{nm}:{payload}";
+			} else {
+				f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
+				f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
+				events.push(UiSyntheticEvent.Resize(rw, rh));
+				label = f"resize:{i64(rw)}x{i64(rh)}";
+			}
+			bool handled = false;
 			i64? allocs = Measure.allocations();
 			i64? start = Measure.nanos();
 			try {
-				bool ok = false;
-				if (op == 0 && !interactive.isEmpty) {
-					UiInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
-					string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
-					if (pick.kind == ControlKind.Switch) {
-						ok = target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(pick.handle));
-						label = f"toggle:{nm}";
-					} else if (pick.kind == ControlKind.Slider) {
-						f64 val = f64(rng.nextRange(0, MONKEY_SLIDER_MAX_EXCLUSIVE));
-						ok = target.dispatchEvent(UiSyntheticEvent.SetSlider(pick.handle, val, true));
-						label = f"slider:{nm}:{val}";
-					} else {
-						ok = target.dispatchEvent(UiSyntheticEvent.Click(pick.handle));
-						label = f"click:{nm}";
+				for event in events {
+					if (target.dispatchEvent(event)) {
+						handled = true;
 					}
-				} else if (op == 1) {
-					i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MAX_SURFACE_DIM))));
-					i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MAX_SURFACE_DIM))));
-					f64 x0 = f64(rng.nextRange(0, wSpan));
-					f64 y0 = f64(rng.nextRange(0, hSpan));
-					f64 x1 = f64(rng.nextRange(0, wSpan));
-					f64 y1 = f64(rng.nextRange(0, hSpan));
-					i64 ts0 = platformMonotonicNanos();
-					bool d0 = target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, ts0));
-					bool d1 = target.dispatchEvent(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
-					bool d2 = target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1, ts0 + 2));
-					ok = d0 || d1 || d2;
-					label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
-				} else if (op == 2) {
-					string chord = chords[rng.nextRange(0, chords.length)];
-					ok = target.dispatchEvent(UiSyntheticEvent.KeyPress(chord));
-					label = f"key:{chord}";
-				} else if (op == 3 && !textFields.isEmpty) {
-					UiInspectNode tf = textFields[rng.nextRange(0, textFields.length)];
-					string nm = !tf.tag.isEmpty ? tf.tag : "text";
-					string payload = f"m_{seed}_{step}";
-					ok = target.dispatchEvent(UiSyntheticEvent.TextInput(tf.handle, payload));
-					label = f"text:{nm}:{payload}";
-				} else {
-					f64 rw = f64(MONKEY_RESIZE_MIN_W + rng.nextRange(0, MONKEY_RESIZE_SPAN_W));
-					f64 rh = f64(MONKEY_RESIZE_MIN_H + rng.nextRange(0, MONKEY_RESIZE_SPAN_H));
-					ok = target.dispatchEvent(UiSyntheticEvent.Resize(rw, rh));
-					label = f"resize:{i64(rw)}x{i64(rh)}";
-				}
-				if (ok) {
-					dispatched += 1;
 				}
 			} catch (IError err) {
 				label = f"error:step_{step}";
@@ -386,6 +389,9 @@ public class UiMonkey {
 			}
 			i64 taken = Measure.between(start, Measure.nanos()) || 0;
 			telemetry.recordFrame(taken, 0, 0, 0, 0, 0, Measure.between(allocs, Measure.allocations()), taken);
+			if (handled) {
+				dispatched += 1;
+			}
 			actions.push(label);
 		}
 
