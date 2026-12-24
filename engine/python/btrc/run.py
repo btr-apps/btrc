@@ -228,7 +228,8 @@ class Run:
         if not self.inputs.target:
             self.store.write(os.path.join(self.output, "default-target"), packed(self.target_name), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
-        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
+        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
+                         | {*self.roots})
 
     # Helpers for rules
 

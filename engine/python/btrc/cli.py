@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import bind_gen, conventions, docs, formatter, ide, jobs, live, reader
+from . import bind_gen, conventions, docs, formatter, ide, jobs, live
 from .build import LANGUAGE, build, executable_on_path
 from .reader import LanguageError
 from .run import BuildError
@@ -126,20 +126,19 @@ def cmd_test(pkg: str, words: list[str], vals: dict, deps: dict[str, str]) -> in
     res = built(root, vals)
     if res.diagnostics:
         return 1
-    file = root / "package.btrd"
-    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "test"})
-    declared = reader.package(file.read_text(), str(file), loaded.meta)
-    uses = {name: root / path for name, path, _ in declared["uses"]}
+    workspace = ide.IdeWorkspace(root, vals["--store"], vals["--language"], vals["--target"])
+    table, roots = workspace.query(("table",)), workspace.prog.roots
+    name, uses = table["packages"][-1], {table["packages"][n]: roots[n] for n in table["uses"][-1]}
     if res.executable is None:
-        uses[declared["name"]] = root
+        uses[name] = root
     else:
         code = subprocess.run([res.executable, *words], timeout=TEST_SECONDS).returncode
         if code:
-            print(f"btrc-build: {declared['name']} failed: exit code {code}", file=sys.stderr)
+            print(f"btrc-build: {name} failed: exit code {code}", file=sys.stderr)
             return 1
     results = run_samples([root], vals, uses | deps)
     if res.executable is None and all(each["mode"] == "ignore" for each in results):
-        print(f"btrc-build: {declared['name']} has nothing to test: no program and no doc samples", file=sys.stderr)
+        print(f"btrc-build: {name} has nothing to test: no program and no doc samples", file=sys.stderr)
         return 1
     return int(not all(each["ok"] for each in results))
 

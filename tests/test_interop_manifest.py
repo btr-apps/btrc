@@ -228,16 +228,16 @@ class Tables(Interop):
                 self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
                              f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
 
-    def test_a_package_has_a_name_and_dependencies(self):
-        self.prints(["1"], 'symbols = ["one"]\n[package]\nname = "App"\n[dependencies]\n',
-                    "static inline int one(void) { return 1; }\n", "void main() {\n\tConsole.print(one());\n}\n")
+    def test_one_file_says_what_a_package_is(self):
+        self.refuses("btrc.toml has a [package], so there can't be a package.btrd too",
+                     'symbols = []\n[package]\nname = "App"\n[dependencies]\n', "")
 
     def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
         for line, message, manifest in (
                 (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),
                 (8, "'../../Out' in 'platform.modules.module' isn't the name of a module",
                  'symbols = []\n[[platform.modules]]\nmodule = "../../Out"\nos = ["linux"]\n'),
-                (8, "'dependencies.zlib' isn't one of its keys", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
+                (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
                 (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
                 (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
                 (7, "'native.bindings.records' has no 'c-type'",

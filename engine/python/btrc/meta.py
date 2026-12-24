@@ -5,6 +5,7 @@ what the compiler reads.
 
 import os
 import re
+import tomllib
 from pathlib import Path
 
 from .build import stdlib_files
@@ -60,15 +61,18 @@ class Meta:
 
     def stdlib_packages(self) -> dict[str, str]:
         """The folder of each package under `stdlib/`, by the package's name."""
-        found = {}
-        for file in filter(os.path.isfile, stdlib_files()):
-            try:
-                decls = read(Path(file), file)
-                if decls and isinstance(decls[0], Declaration) and decls[0].keyword == "package":
-                    found[decls[0].name] = os.path.realpath(os.path.dirname(file))
-            except LanguageError:
-                pass
-        return found
+        return {name: os.path.realpath(os.path.dirname(file)) for file in stdlib_files()
+                if (name := package_name(file))}
+
+
+def package_name(file: str) -> str | None:
+    """The name that a package.btrd or a btrc.toml gives its package."""
+    try:
+        if file.endswith(".toml"):
+            return tomllib.loads(Path(file).read_text())["package"]["name"]
+        return next((each.name for each in read(Path(file), file) if each.keyword == "package"), None)
+    except (LanguageError, OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def declare_alias(language, declaration: Declaration) -> bool:

@@ -53,9 +53,8 @@ def wrong(value, takes, kinds: dict, at: tuple = ()):
                 yield from wrong(each, takes[min(fits, key="*".__eq__)], kinds, (*at, key))
             else:
                 part = "tables" if isinstance(each, (list, dict)) and not at[1:] else "keys"
-                yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}"
-                                   + (", which are " + shown("|".join(each.rstrip("!") for each in takes), kinds)
-                                      if takes else ""))
+                yield (*at, key), (f"'{'.'.join(filter(None, (named, key)))}' isn't one of its {part}, which are "
+                                   + shown("|".join(each.rstrip("!") for each in takes), kinds))
         for key in takes:
             if key[-1] == "!" and key[:-1] not in value:
                 yield at, f"'{named}' has no '{key[:-1]}'"
@@ -74,12 +73,13 @@ def shown(takes: str, kinds: dict) -> str:
         "|", ", ")
 
 
-def errors(text: str, data: dict, language, folder: str | Path) -> list[tuple[int, str]]:
-    """The line and the reason of each part of a btrc.toml that isn't as `folder` describes it."""
+def errors(text: str, data: dict, language, folder: str, lock: bool = False) -> list[tuple[int, str]]:
+    """The line and the reason of each part of a btrc.toml, or of a btrc.lock, that isn't as `folder` describes it."""
     takes = tomllib.loads(Path(folder, "manifest.toml").read_text())
+    kinds, locked = takes.pop("kinds"), takes.pop("lock")
     host = conventions.load_surface(language).templates["host"][1]
-    kinds = takes.pop("kinds") | {name: (part.replace(",", "|"), "") for name, part in host.items()}
-    return [(line_of(text, at), why) for at, why in wrong(data, takes, kinds)]
+    kinds |= {name: (part.replace(",", "|"), "") for name, part in host.items()}
+    return [(line_of(text, at), why) for at, why in wrong(data, locked if lock else takes, kinds)]
 
 
 def manifest(run, root: str):

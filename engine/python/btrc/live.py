@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import bind_gen, conventions, jobs, reader, toolchain
 from .build import LANGUAGE, build, resolve_cc
+from .meta import package_name
 from .store import digest
 
 
@@ -24,7 +25,7 @@ def snapshot_sources(root: Path, suffix: str) -> dict[str, tuple[int, int]]:
     for base, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d != "build" and not d.startswith(".")]
         for name in files:
-            if name.endswith(suffix) or name == "package.btrd":
+            if name.endswith((suffix, "package.btrd", "btrc.toml")):
                 p = os.path.join(base, name)
                 try:
                     st = os.stat(p)
@@ -43,10 +44,7 @@ def snapshot_emitted(out_dir: Path, extension: str) -> dict[Path, str]:
 
 def entry_module_stems(root: Path, suffix: str, language: Path) -> set[str]:
     """Returns module names (e.g. `Pkg.Program`) that declare `@entry`, which must not be patched."""
-    pkg_file = root / "package.btrd"
-    if not pkg_file.exists():
-        return set()
-    pkg_name = next((d.name for d in reader.read(pkg_file, "package.btrd") if d.keyword == "package"), "")
+    pkg_name = package_name(str(root / "package.btrd")) or package_name(str(root / "btrc.toml"))
     if not pkg_name:
         return set()
     stems: set[str] = set()

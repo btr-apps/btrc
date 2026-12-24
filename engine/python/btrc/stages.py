@@ -31,17 +31,16 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
-from .build import ENGINE, folder_of
+from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, ownership, packages, reader, releases
+from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import split
+from .packages import DECLARED, MANIFEST
 from .queries import Untracked
 from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
 from .symbol_table import full, members, named, qualified, usable
-
-DECLARED = "package.btrd"  # the file that names a package
 
 
 class Stages(Run):
@@ -50,31 +49,14 @@ class Stages(Run):
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.probe, self.suffix = self.target.name, self.target.probe, f".{self.language.name}"
-        # Package -> the folders of the packages it depends on, which can move without a change to it, and each folder
-        # as the package names it -> which one that is.
-        self.uses, self.folders = {}, {}
-        self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
-        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1], ".h"), self.roots)
+        self.folders = {}  # each folder of a package as another one names it -> which one that is
+        self.uses = packages.Graph(self).uses
+        self.roots = [*self.uses][1:] + [self.package]
+        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1], ".h", MANIFEST, packages.LOCK), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
                 f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r}, True, {sorted(self.target.identifiers)!r})")
-
-    def packages(self, root: str, found: list[str]) -> list[str]:
-        """Adds the folders of the packages that a package depends on, and of those that they
-        depend on in turn. A package file that can't be read names none: its package reports it."""
-        try:
-            with open(os.path.join(root, DECLARED)) as file:
-                uses = loader.package(file.read(), "", self.language.meta)["uses"]
-        except (OSError, reader.LanguageError):
-            uses = []
-        self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
-        self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
-        for other in self.uses[root]:
-            if other not in found:
-                found.append(other)
-                self.packages(other, found)
-        return found
 
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
@@ -104,21 +86,23 @@ class Stages(Run):
 
     def package_rule(self, root: str):
         files, folders = yield [("files", root), ("uses", root)]
-        declared = os.path.join(root, DECLARED)
         result = {"name": None, "prelude": False, "native": False, "uses": [], "modules": [], "files": files,
                   "diagnostics": []}
-        if declared not in files:
-            result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
-            return result
-        yield [("file", declared)]
+        declared = [os.path.join(root, name) for name in (DECLARED, MANIFEST)]
+        yield [("file", path) for path in declared]
         try:
-            found = loader.package(self.read(declared), self.display(declared), self.language.meta)
+            found = packages.declared(self, root)
         except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
             return result
+        except FileNotFoundError:
+            result["diagnostics"].append([self.display(declared[0]), 0, 0, "E0004", f"a package needs a {DECLARED}"])
+            return result
+        if found is None:
+            return result
         # A folder inside the package that has a package file of its own is another package.
-        inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + DECLARED)
-                      and path != declared)
+        inner = tuple(os.path.dirname(path) + os.sep for path in files
+                      if os.path.basename(path) in (DECLARED, MANIFEST) and path not in declared)
         name, modules = found["name"], []
         wrong = self.unnamed(name.split("."))
         if wrong is not None:

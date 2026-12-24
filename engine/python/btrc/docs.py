@@ -250,6 +250,8 @@ def run_samples(paths: list[str | Path], store: str | Path, language: str | Path
         pkg = Path(tmp) / "DocSample"
         pkg.mkdir()
         (pkg / "package.btrd").write_text(pkg_header)
+        if (lock := Path(paths[0], "btrc.lock")).is_file():  # the versions of the package that the samples are in
+            (pkg / "btrc.lock").write_bytes(lock.read_bytes())
         src_file = pkg / f"Sample{suffix}"
         for sample in samples:
             if sample["mode"] == "ignore":

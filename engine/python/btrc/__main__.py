@@ -14,7 +14,7 @@ USAGE = """usage: btrc {build,run} <package> [options]
 
 Builds a package, and with `run`, runs the program.
 
-  <package>        the directory that has package.btrd
+  <package>        the directory that has a package.btrd, or a btrc.toml with [package]
   --jobs N         workers (default: every core)
   --store DIR      the cache directory (default: ~/.cache/btrc/store)
   --keep-days N    how long the cache keeps results no package's last build used (default: 30)

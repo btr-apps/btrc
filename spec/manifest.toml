@@ -16,13 +16,40 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
+package = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a package"]
+folder = ['[^\\]+', "a folder, with / between its parts"]
+repository = ['(?:https://|ssh://(?:\w[\w.-]*@)?)\w[^\s\\]*|file:///[^\s\\]+', "the address of a git repository"]
+version = ['\w[\w.+@-]*(?:/\w[\w.+@-]*)*', "a tag or a whole commit of the repository"]
+commit = ['[0-9a-f]{40}', "a whole commit"]
+hash = ['[0-9a-f]{64}', "a SHA-256 hash"]
 uuid = ['[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', "a UUID"]
 
-# The package's name, and the packages it depends on. So far package.btrd says both, and nothing can be said here twice.
+# What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
+# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
 [package]
-name = "{text}"
+"name!" = "{package}"
+stdlib = ["{package}"]
+prelude = false
+native = false
 
-[dependencies]
+# The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
+# from a repository. A program has one version of each, so everybody has to want the same.
+[dependencies."*"]
+path = "{folder}"
+git = "{repository}"
+version = "{version}"
+
+# What a btrc.lock says. btrc-build writes the packages that came from a repository, with the commit that the version
+# stood for and the hash of the files.
+[lock.bindings]
+"*" = "{text}"
+
+[[lock.packages]]
+"name!" = "{package}"
+"git!" = "{repository}"
+"version!" = "{version}"
+"commit!" = "{commit}"
+"sha256!" = "{hash}"
 
 # A module's file for some systems.
 [[platform.modules]]
