@@ -153,9 +153,13 @@ class MetalFailureTests(unittest.TestCase):
         cls.runs = runs_of(cls.output, list(METAL_FAILURES))
 
     def test_every_failing_call_is_an_error(self):
-        # A device that closes says nothing about work that nobody waited for.
         quiet = [run for run in self.runs if not run.error and not run.later]
-        self.assertEqual({(run.operation, run.function) for run in quiet}, {("close while busy", "MTLCommandBuffer_commit")})
+        # Metal answers nil for a function without inputs. Both operations ask that for two render pipelines.
+        asked = [run.operation for run in quiet if run.function == "NSObject_valueForKey" and run.kind == "fails"]
+        self.assertEqual(asked, ["make pipelines"] * 2 + ["compile shaders"] * 2)
+        # A device that closes says nothing about work that nobody waited for.
+        rest = {(run.operation, run.function) for run in quiet if run.function != "NSObject_valueForKey"}
+        self.assertEqual(rest, {("close while busy", "MTLCommandBuffer_commit")})
 
     def test_errors_say_what_happened(self):
         found = {(run.operation, run.function): run.error or run.later for run in reversed(self.runs) if run.kind == "fails"}

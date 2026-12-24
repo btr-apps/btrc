@@ -391,6 +391,7 @@ ShaderNumberKind? metalNumbers(u64 type) {
 /// The attributes that a vertex function reads, or null if Metal doesn't tell them all.
 Vector<ShaderVariable>? metalInputs(MetalInvocationBridge bridge, MtlObject function) {
 	Vector<ShaderVariable> inputs = Vector<ShaderVariable>();
+	// Null for a function that reads none.
 	MtlObject? attributes = MetalInvocationBridge.objectProperty(function, "vertexAttributes");
 	u64 count = attributes == null ? 0 : NSArray_count(attributes);
 	for (u64 i = 0; i < count; i += 1) {
