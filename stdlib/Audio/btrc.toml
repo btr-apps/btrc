@@ -111,7 +111,7 @@ sdk-header = [
 	"AudioToolbox/AudioUnitProperties.h",
 ]
 symbols = [
-	"CFDataCreate", "CFDataGetBytePtr",
+	"CFDataCreate", "CFDataGetBytePtr", "CFDataGetLength",
 	"AudioComponentFindNext", "AudioComponentInstanceNew", "AudioComponentInstanceDispose",
 	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty", "AudioUnitGetProperty",
 	"AudioUnitRender", "AudioOutputUnitStart", "AudioOutputUnitStop",
@@ -122,6 +122,7 @@ parameters = { arg0 = "nullable", arg1 = "view:AuRenderCallbackStructView" }
 
 [native.bindings.overrides.CFDataGetBytePtr]
 result = "view:ForeignReadView"
+length = "CFDataGetLength"
 
 [native.bindings.overrides.AudioComponentInstanceNew]
 parameters = { arg1 = "out" }
@@ -170,7 +171,7 @@ view = true
 fields = [
 	{ name = "mNumberChannels", btrc = "channels", type = "u32", read-only = true },
 	{ name = "mDataByteSize", btrc = "dataByteSize", type = "u32", c-type = "UInt32" },
-	{ name = "mData", btrc = "data", kind = "view", view = "ForeignWriteView", read-only = true },
+	{ name = "mData", btrc = "data", kind = "view", view = "ForeignWriteView", c-type = "void *", length = "mDataByteSize", read-only = true },
 ]
 
 [[native.bindings.records]]
@@ -179,7 +180,7 @@ c-type = "AudioBufferList"
 view = true
 fields = [
 	{ name = "mNumberBuffers", btrc = "numBuffers", type = "u32", c-type = "UInt32" },
-	{ name = "mBuffers", btrc = "buffers", kind = "view", view = "AudioBufferRecView", read-only = true },
+	{ name = "mBuffers", btrc = "buffers", kind = "view", view = "AudioBufferRecView", c-type = "AudioBuffer *", length = "mNumberBuffers", read-only = true },
 	{ name = "mBuffers[0].mNumberChannels", btrc = "buf0Channels", type = "u32", c-type = "UInt32" },
 	{ name = "mBuffers[0].mData", btrc = "buf0Data", kind = "bytes_ptr", c-type = "void *", len-field = "mBuffers[0].mDataByteSize", len-c-type = "UInt32" },
 ]
@@ -472,7 +473,7 @@ alloc = false
 view = true
 fields = [
 	{ name = "maxsize", btrc = "maxSize", type = "u32", read-only = true },
-	{ name = "data", btrc = "data", kind = "view", view = "ForeignWriteView", read-only = true },
+	{ name = "data", btrc = "data", kind = "view", view = "ForeignWriteView", length = "maxsize", read-only = true },
 	{ name = "chunk", btrc = "chunk", kind = "view", view = "SpaChunkRecView", read-only = true },
 ]
 
@@ -483,7 +484,7 @@ alloc = false
 view = true
 fields = [
 	{ name = "n_datas", btrc = "numDatas", type = "u32", read-only = true },
-	{ name = "datas", btrc = "datas", kind = "view", view = "SpaDataRecView", read-only = true },
+	{ name = "datas", btrc = "datas", kind = "view", view = "SpaDataRecView", length = "n_datas", read-only = true },
 ]
 
 [[native.bindings.records]]
