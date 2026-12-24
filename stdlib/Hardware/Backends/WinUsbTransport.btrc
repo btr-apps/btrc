@@ -1,257 +1,251 @@
-//! Windows WinUSB (`windows.h`, `setupapi.h`, `winusb.h`) USB transport and device provider implementing
-//! `IUsbTransport` and `IUsbProvider` with `WinGuid`, real UTF-16LE encoding, and `ForeignWriteView`.
+//! Windows USB (`winusb.h`), implementing `IUsbTransport` and `IUsbProvider` for the devices WinUSB drives.
 
-import Library.Core.Text.UTF8;
+import Library.Core.Bytes.CodecOps;
 import Library.Hardware.Backends.HardwareTypes;
-import Library.Hardware.Backends.RawWinUsb;
+import Library.Hardware.Backends.RawWinHw;
+import Library.Hardware.Backends.WinDevicePaths;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.Usb;
 
-const u32 WINUSB_FILE_SHARE_RW = 3;
-const u32 WINUSB_FILE_FLAG_OVERLAPPED = 0x40000000;
-const u32 WINUSB_DIGCF_PRESENT_INTERFACE = 0x12;
-const u8 WINUSB_DESC_TYPE_DEVICE = 1;
+/// United States English, the language every device with strings has.
+const u16 USB_LANGUAGE_ENGLISH = 0x0409;
 
-/// Live Windows `WinUsb_Initialize` + `WinUsb_ReadPipe`/`WinUsb_WritePipe` transport (`IUsbTransport`).
+/// Longest USB string descriptor, whose length is one byte.
+const i64 USB_STRING_DESCRIPTOR_BYTES = 255;
+
+/// What `DEVICE_SPEED` returns for a device at high speed or above. Below that it returns 1.
+const u8 WINUSB_HIGH_SPEED_OR_ABOVE = 3;
+
+/// One interface of a device: the WinUSB handle its transfers go through, and its endpoints.
+class WinUsbInterface {
+	WinUsbHandle handle;
+	u8 number = 0;
+	Vector<u8> endpoints;
+	bool claimed = false;
+
+	/// Opens the interface WinUSB calls the first, or the associated interface at `index` after `first`, and limits how long a
+	/// transfer on each of its endpoints may wait.
+	WinUsbInterface(WinHandle device, WinUsbInterface? first, u8 index) {
+		self.endpoints = Vector<u8>();
+		self.handle = first == null ? WinUsb_Initialize(device) : WinUsb_GetAssociatedInterface(first.handle, index);
+		UsbInterfaceDesc settings = UsbInterfaceDesc();
+		WinUsb_QueryInterfaceSettings(self.handle, 0, settings);
+		MemoryRange<u8> timeout = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(timeout, 0, USB_TRANSFER_TIMEOUT_MS);
+		for (u8 i = 0; i < settings.numEndpoints(); i += 1) {
+			WinUsbPipeInfo pipe = WinUsbPipeInfo();
+			WinUsb_QueryPipe(self.handle, 0, i, pipe);
+			WinUsb_SetPipePolicy(self.handle, pipe.pipeId(), u32(PIPE_TRANSFER_TIMEOUT()), timeout);
+			self.endpoints.push(pipe.pipeId());
+		}
+		self.number = settings.interfaceNumber();
+	}
+}
+
+/// Live WinUSB transport implementing `IUsbTransport`.
 public class WinUsbTransport implements IUsbTransport {
-	WinHandle? fileHandle;
-	WinUsbHandle? usbHandle;
-	Map<u8, WinUsbHandle> assocInterfaces;
-	bool closed = false;
+	WinHandle device;
+	Vector<WinUsbInterface> interfaces;
 
-	public WinUsbTransport(string devicePath) {
-		WinHandle fh = CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(devicePath), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
-		WinUsbHandle? uh = null;
-		Map<u8, WinUsbHandle>? assocMap = null;
+	/// Opens the device interface at `path`, as `UsbDeviceInfo.path` has it.
+	public WinUsbTransport(string path) {
+		self.interfaces = Vector<WinUsbInterface>();
+		self.device = openDevicePath(path, GENERIC_READ() | GENERIC_WRITE());
+		WinUsbInterface first = WinUsbInterface(self.device, null, 0);
+		self.interfaces.push(first);
 		try {
-			uh = WinUsb_Initialize(fh);
-			if (uh == null) {
-				throw StateError("WinUsbTransport: WinUsb_Initialize returned null");
+			for (u8 index = 0; index < 255; index += 1) {
+				self.interfaces.push(WinUsbInterface(self.device, first, index));
 			}
-			assocMap = Map<u8, WinUsbHandle>();
-		} catch (IError e) {
-			if (uh != null) {
-				uh.close();
+		} catch (PlatformError end) {
+			if (i64(end.code) != ERROR_NO_MORE_ITEMS()) {
+				throw end;
 			}
-			fh.close();
-			throw e;
 		}
-		if (uh == null || assocMap == null) {
-			if (uh != null) {
-				uh.close();
-			}
-			fh.close();
-			throw StateError("WinUsbTransport: WinUsb_Initialize returned null");
-		}
-		self.fileHandle = fh;
-		self.usbHandle = uh;
-		self.assocInterfaces = assocMap;
 	}
 
-	private void requireOpen() {
-		if (self.closed || self.usbHandle == null) {
+	~WinUsbTransport() {
+		self.closeTransport();
+	}
+
+	/// The first interface, which also answers for the whole device.
+	private WinUsbInterface requireFirst() {
+		if (self.interfaces.isEmpty) {
 			throw StateError("WinUsbTransport is closed");
 		}
+		return self.interfaces[0];
 	}
 
+	private MemoryRange<u8> readDescriptor(UsbDescriptorType kind, u8 index, u16 language, i64 capacity) {
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(capacity);
+		u32 got = WinUsb_GetDescriptor(self.requireFirst().handle, u8(kind), index, language, raw);
+		return raw.slice(0, i64(got));
+	}
+
+	/// The string at `index`, or an empty one when the device has none there.
+	private string readString(u8 index) {
+		if (index == 0) {
+			return "";
+		}
+		try {
+			MemoryRange<u8> raw = self.readDescriptor(UsbDescriptorType.String, index, USB_LANGUAGE_ENGLISH, USB_STRING_DESCRIPTOR_BYTES);
+			i64 header = UsbDescriptorHeader.byteSize();
+			return raw.length > header ? decodeWideText(raw.sliceFrom(header)) : "";
+		} catch (PlatformError refused) {
+			return "";
+		}
+	}
+
+	/// The speed of a device with `descriptor`, or `UsbSpeed.Unknown` where WinUSB's two answers leave it open.
+	private UsbSpeed readSpeed(UsbDeviceDescriptor descriptor) {
+		MemoryRange<u8> answer = MemoryRange.allocate<u8>(1);
+		WinUsb_QueryDeviceInformation(self.requireFirst().handle, u32(DEVICE_SPEED()), answer);
+		if (answer[0] == WINUSB_HIGH_SPEED_OR_ABOVE) {
+			return descriptor.bcdUsb < 0x0300 ? UsbSpeed.High : UsbSpeed.Unknown;
+		}
+		// A low speed device always has 8 byte control packets.
+		return descriptor.maxPacketSize0 > 8 ? UsbSpeed.Full : UsbSpeed.Unknown;
+	}
+
+	/// Describes the device, which `path` opens.
+	UsbDeviceInfo describe(string path) {
+		UsbDeviceDescriptor descriptor = UsbDescriptorParser.parseDeviceDescriptor(self.readDescriptor(UsbDescriptorType.Device, 0, 0, UsbDeviceDescriptor.byteSize()));
+		return UsbDeviceInfo.fromDescriptor(descriptor, 0, 0, self.readSpeed(descriptor), self.readString(descriptor.iManufacturer), self.readString(descriptor.iProduct), self.readString(descriptor.iSerialNumber), path);
+	}
+
+	/// The one configuration WinUSB runs a device in, which is its first.
+	Vector<UsbConfigurationInfo> readConfigurations() {
+		UsbConfigDescriptor head = UsbDescriptorParser.parseConfigDescriptor(self.readDescriptor(UsbDescriptorType.Configuration, 0, 0, UsbConfigDescriptor.byteSize()));
+		return UsbDescriptorParser.parseConfigurationList(self.readDescriptor(UsbDescriptorType.Configuration, 0, 0, i64(head.totalLength)));
+	}
+
+	/// Accepts only the configuration that is already active, because WinUSB cannot change it.
 	public void setConfiguration(u8 configValue) {
-		self.requireOpen();
+		if (configValue != self.readConfigurations()[0].configurationValue) {
+			throw HardwareUnsupportedError("WinUSB cannot change the configuration of a device");
+		}
+	}
+
+	private WinUsbInterface requireInterface(u8 interfaceNumber) {
+		self.requireFirst();
+		for entry in self.interfaces {
+			if (entry.number == interfaceNumber) {
+				return entry;
+			}
+		}
+		throw HardwareNotFoundError(f"WinUsbTransport: the device has no USB interface {interfaceNumber}");
 	}
 
 	public void claimInterface(u8 interfaceNumber) {
-		self.requireOpen();
-		if (interfaceNumber == 0 || self.assocInterfaces.has(interfaceNumber)) {
-			return;
-		}
-		WinUsbHandle? uh = self.usbHandle;
-		if (uh == null) {
-			throw StateError("WinUsbTransport handle is closed");
-		}
-		WinUsbHandle? assoc = WinUsb_GetAssociatedInterface(uh, interfaceNumber - 1);
-		if (assoc != null) {
-			self.assocInterfaces[interfaceNumber] = assoc;
-		}
+		self.requireInterface(interfaceNumber).claimed = true;
 	}
 
 	public void releaseInterface(u8 interfaceNumber) {
-		self.requireOpen();
-		WinUsbHandle? assoc = self.assocInterfaces.remove(interfaceNumber);
-		if (assoc != null) {
-			assoc.close();
+		self.requireInterface(interfaceNumber).claimed = false;
+	}
+
+	/// The claimed interface that `endpointAddress` belongs to.
+	private WinUsbInterface requireEndpoint(u8 endpointAddress) {
+		self.requireFirst();
+		for entry in self.interfaces {
+			if (entry.claimed && entry.endpoints.contains(endpointAddress)) {
+				return entry;
+			}
 		}
+		throw StateError(f"WinUsbTransport: endpoint {endpointAddress} is not on a claimed interface");
 	}
 
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
-		self.requireOpen();
-		WinUsbHandle? uh = self.usbHandle;
-		if (uh == null || maxLength <= 0) {
+		WinUsbInterface entry = self.requireEndpoint(endpointAddress);
+		if (maxLength <= 0) {
 			return null;
 		}
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxLength);
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
 		try {
-			u32 got = WinUsb_ReadPipe(uh, endpointAddress, buf, null);
-			if (got == 0) {
+			u32 got = WinUsb_ReadPipe(entry.handle, endpointAddress, raw, null);
+			return got > 0 ? raw.slice(0, i64(got)) : null;
+		} catch (PlatformError e) {
+			if (i64(e.code) == ERROR_SEM_TIMEOUT()) {
 				return null;
 			}
-			i64 take = Math.min(i64(got), maxLength);
-			MemoryRange<u8> out = MemoryRange.allocate<u8>(take);
-			out.copyRange(0, buf, 0, take);
-			return out;
-		} catch (PlatformError ignored) {
-			return null;
+			throw e;
 		}
 	}
 
 	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
-		self.requireOpen();
-		WinUsbHandle? uh = self.usbHandle;
-		if (uh == null || payload.isEmpty) {
-			return 0;
-		}
-		u32 written = WinUsb_WritePipe(uh, endpointAddress, payload, null);
-		return i64(written);
+		WinUsbInterface entry = self.requireEndpoint(endpointAddress);
+		return payload.isEmpty ? 0 : i64(WinUsb_WritePipe(entry.handle, endpointAddress, payload, null));
 	}
 
+	/// Frees the associated interfaces before the first one, and closes the device last.
 	@noThrow public void closeTransport() {
-		if (!self.closed) {
-			self.closed = true;
-			try {
-				for _k, assoc in self.assocInterfaces {
-					assoc.close();
-				}
-				self.assocInterfaces.clear();
-			} catch (IError ignored) {}
-			WinUsbHandle? uh = self.usbHandle;
-			WinHandle? fh = self.fileHandle;
-			self.usbHandle = null;
-			self.fileHandle = null;
-			if (uh != null) {
-				uh.close();
+		try {
+			for (i64 i = self.interfaces.length - 1; i >= 0; i -= 1) {
+				self.interfaces[i].handle.close();
 			}
-			if (fh != null) {
-				fh.close();
-			}
-		}
+			self.interfaces.clear();
+		} catch (IError ignored) {}
+		self.device.close();
 	}
 }
 
-/// Native Windows SetupAPI + WinUSB USB device enumerator and opener (`IUsbProvider`).
+/// Native Windows USB enumerator and opener (`IUsbProvider`). WinUSB reaches only devices whose driver is WinUSB; the others
+/// are not listed.
 public class WinUsbProvider implements IUsbProvider {
-	Map<string, string> devicePaths;
-
-	public WinUsbProvider() {
-		self.devicePaths = Map<string, string>();
-	}
+	public WinUsbProvider() {}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.Win32Native; }
 	public string name { get => "Windows WinUSB"; }
 
-	private static string deviceKey(UsbDeviceInfo info) {
-		return f"{info.busNumber}:{info.deviceAddress}:{info.vendorId}:{info.productId}";
+	/// `GUID_DEVINTERFACE_USB_DEVICE`, {A5DCBF10-6530-11D2-901F-00C04FB951ED}.
+	private static WinGuid usbDevices() {
+		WinGuid kind = WinGuid();
+		kind.setData1(0xA5DCBF10);
+		kind.setData2(0x6530);
+		kind.setData3(0x11D2);
+		MemoryRange<u8> rest = MemoryRange.allocate<u8>(8);
+		CodecOps.writeU64BE(rest, 0, 0x901F00C04FB951ED);
+		kind.setData4(rest);
+		return kind;
+	}
+
+	/// Describes the device at `path`, or returns `null` when WinUSB does not drive it.
+	private static UsbDeviceInfo? describe(string path) {
+		WinUsbTransport? opened = null;
+		try {
+			opened = WinUsbTransport(path);
+			return opened.describe(path);
+		} catch (PlatformError notWinUsb) {
+			return null;
+		} finally {
+			if (opened != null) {
+				opened.closeTransport();
+			}
+		}
 	}
 
 	public Vector<UsbDeviceInfo> enumerateDevices() {
-		Vector<UsbDeviceInfo> out = Vector<UsbDeviceInfo>();
-		// GUID_DEVINTERFACE_USB_DEVICE = {A5DCBF10-6530-11D2-901F-00C04FB951ED}
-		WinGuid usbGuid = WinGuid();
-		usbGuid.setData1(0xA5DCBF10);
-		usbGuid.setData2(0x6530);
-		usbGuid.setData3(0x11D2);
-		MemoryRange<u8> d4 = MemoryRange.allocate<u8>(8);
-		d4[0] = 0x90;
-		d4[1] = 0x1F;
-		d4[2] = 0x00;
-		d4[3] = 0xC0;
-		d4[4] = 0x4F;
-		d4[5] = 0xB9;
-		d4[6] = 0x51;
-		d4[7] = 0xED;
-		usbGuid.setData4(d4);
-
-		SetupDevInfo? devSet = null;
-		try {
-			devSet = SetupDiGetClassDevsW(usbGuid, null, null, WINUSB_DIGCF_PRESENT_INTERFACE);
-			if (devSet == null) {
-				return out;
-			}
-			Overlapped nullSrc = Overlapped();
-			ForeignWriteView nullView = nullSrc.nullView();
-			u32 ifDataSize = u32(SpDeviceInterfaceData.byteSize());
-			u32 detailHdrSize = u32(SpDeviceInterfaceDetail.byteSize());
-			u32 idx = 0;
-			while (idx < 1024) {
-				SpDeviceInterfaceData ifData = SpDeviceInterfaceData();
-				ifData.setCbSize(ifDataSize);
-				try {
-					SetupDiEnumDeviceInterfaces(devSet, null, usbGuid, idx, ifData);
-				} catch (IError ignored) {
-					break;
-				}
-				idx += 1;
-				var (_probeOk, reqSize) = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, nullView, 0, null);
-				if (reqSize <= 4 || reqSize > 4096) {
-					continue;
-				}
-				ForeignWriteView dv = calloc(i64(reqSize), 1);
-				if (dv.isNull()) {
-					continue;
-				}
-				WinHandle? fh = null;
-				WinUsbHandle? uh = null;
-				try {
-					dv.writeU32At(0, detailHdrSize);
-					var (detailOk, _written) = SetupDiGetDeviceInterfaceDetailW(devSet, ifData, dv, reqSize, null);
-					if (detailOk == 0) {
-						continue;
-					}
-					MemoryRange<u16> widePath = dv.readWideStringAt(2, (i64(reqSize) - 4) / 2);
-					string path = UTF8.decodeUTF16UnitsNullTerminated(widePath);
-					if (path.isEmpty) {
-						continue;
-					}
-					fh = CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(path), u32(GENERIC_READ() | GENERIC_WRITE()), WINUSB_FILE_SHARE_RW, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()) | WINUSB_FILE_FLAG_OVERLAPPED, null);
-					uh = WinUsb_Initialize(fh);
-					if (uh == null) {
-						continue;
-					}
-					MemoryRange<u8> descBuf = MemoryRange.allocate<u8>(UsbDeviceDescriptor.byteSize());
-					u32 got = WinUsb_GetDescriptor(uh, WINUSB_DESC_TYPE_DEVICE, 0, 0, descBuf);
-					if (i64(got) >= UsbDeviceDescriptor.byteSize()) {
-						UsbDeviceDescriptor desc = UsbDescriptorParser.parseDeviceDescriptor(descBuf, 0);
-						UsbDeviceInfo info = UsbDeviceInfo.fromDescriptor(desc, 0, u8(idx & 0xFF), UsbSpeed.Full, "", path, "");
-						self.devicePaths[WinUsbProvider.deviceKey(info)] = path;
-						out.push(info);
-					}
-				} catch (IError ignored) {} finally {
-					if (uh != null) {
-						uh.close();
-					}
-					if (fh != null) {
-						fh.close();
-					}
-					free(dv);
-				}
-			}
-		} catch (IError ignored) {
-			return out;
-		} finally {
-			if (devSet != null) {
-				devSet.close();
+		Vector<UsbDeviceInfo> found = Vector<UsbDeviceInfo>();
+		for path in presentDevicePaths(WinUsbProvider.usbDevices()) {
+			UsbDeviceInfo? info = WinUsbProvider.describe(path);
+			if (info != null) {
+				found.push(info);
 			}
 		}
-		return out;
+		return found;
 	}
 
 	public IUsbTransport openTransport(UsbDeviceInfo info) {
-		string? path = self.devicePaths[WinUsbProvider.deviceKey(info)];
-		if (path == null || path.isEmpty) {
-			throw HardwareNotFoundError(f"WinUsbProvider: no WinUSB device path recorded for {info.vendorId}:{info.productId}");
-		}
-		return WinUsbTransport(path);
+		return WinUsbTransport(info.path);
 	}
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {
-		Vector<UsbConfigurationInfo> cfgs = Vector<UsbConfigurationInfo>();
-		return UsbDevice.open(info, cfgs, self.openTransport(info));
+		WinUsbTransport transport = WinUsbTransport(info.path);
+		try {
+			return UsbDevice.open(info, transport.readConfigurations(), transport);
+		} catch (IError e) {
+			transport.closeTransport();
+			throw e;
+		}
 	}
 }
