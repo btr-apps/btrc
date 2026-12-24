@@ -103,16 +103,6 @@ def writes(types: Types, node: Core, new: Local | None) -> bool:
                     for value in node.values for each in (value if isinstance(value, list) else [value])))
 
 
-def holder(types: Types, core: Core) -> tuple[str, Core] | None:
-    """The object that an assignment writes to, if finding the value could end it, or the one that has the struct that a
-    method changes, which its own code could end."""
-    changed = layout._mut_recv_idx(core)
-    if changed is not None and (layout.is_mutating(core) or core.feature.setter_for is not None):
-        return owner(types, core, changed) if may_end(core if layout.is_mutating(core) else core.values[1:]) else None
-    return next((owner(types, core, place, False) for place, value in core.feature.assigns
-                 if value is not None and may_end(core.values[value])), None)
-
-
 def called(core: Core) -> dict:
     """The function that a node calls, if it names one."""
     return next((value for parameter, value in zip(core.feature.parameters, core.values)
@@ -291,12 +281,6 @@ def runs_functions(node: Core) -> bool:
     return node.feature.callable == "apply" or runs_methods(node.feature) or any(
         calls(parameter) and isinstance(value, dict) and "names" not in value
         for parameter, value in zip(node.feature.parameters, node.values))
-
-
-def may_end(code: Core | list) -> bool:
-    """Whether finding a value can end an object that something else has: it calls a function, or it makes a function
-    value, where the cycle collector can start."""
-    return any(runs_functions(node) or taken(node) for node in every(code))
 
 
 def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:

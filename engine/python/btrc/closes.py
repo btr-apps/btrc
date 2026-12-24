@@ -184,9 +184,8 @@ class ClosesFlow:
         return env
 
     def operands(self, node: Core, env: dict[Local, int], consume: str | bool = False) -> None:
-        for parameter, value in zip(node.feature.parameters, node.values):
-            if parameter.takes == "value" and isinstance(value, Core):
-                self.expr(value, env, consume)
+        for _, value in flow_analysis.in_order(node):
+            self.expr(value, env, consume)
 
     def guarded(self, node: Core, env: dict[Local, int]) -> list[tuple]:
         """The two arms of a condition, each with what is known where it runs."""
@@ -348,16 +347,15 @@ class ClosesFlow:
             if fn is not None and (fn.get("closes") or fn.get("closes_params")):
                 raise CheckError(node.word, "E0141", f"'{fn['name']}' uses '{self.tag}' and can't be a function value")
             return STORED
-        c_params = set(fn.get("closes_params", ())) if fn is not None else set()
+        closed = []
         for p, v in zip(feat.parameters, node.values):
-            if p.takes == "Arguments" and isinstance(v, list):
-                for idx, arg in enumerate(v):
-                    if isinstance(arg, Core):
-                        self.expr(arg, env, "close" if idx in c_params else False)
+            if p.takes == "Arguments":
+                closed = [v[idx] for idx in (fn or {}).get("closes_params", ()) if idx < len(v)]
             elif p.takes == "Variable" and not p.has("declares") and isinstance(v, Local):
                 self.check_alive(env, v, node.word)
-            elif p.takes == "value" and isinstance(v, Core):
-                self.expr(v, env, "recv_close" if (fn and fn.get("closes") and p is feat.parameters[0]) else False)
+        for p, v in flow_analysis.in_order(node):
+            closes = "recv_close" if fn and fn.get("closes") and p is feat.parameters[0] else False
+            self.expr(v, env, "close" if v in closed else closes)
         if fn is not None and fn.get("closes"):
             recv = next((v for p, v in zip(feat.parameters, node.values)
                          if p.takes in ("value", "Variable") and not p.has("declares")), None)

@@ -742,11 +742,10 @@ bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 /// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.
 ///
-/// The object that has the field is found first, then the value, and then the value is stored. So
-/// `one.next.id = make()` writes to the object that `one.next` was before `make` ran, even if `make`
-/// puts another one there. That holds for `+=` and the like, for a property and for an index too, but
-/// not for what else they read: finding the value may come before or after the index and the old value
-/// are read. Where the value's code changes one of those, read it into a variable first.
+/// The object that has the field is found first, then an index, the old value for `+=` and the like, and
+/// the new value, which is then stored. So `one.next.id = make()` writes to the object that `one.next`
+/// was before `make` ran, even if `make` puts another one there, and `list[i.n] += i.next()` uses the
+/// `n` from before the call. A property and an index work as a field does.
 @irreducible("left = value", precedence = 1)
 void assign<T>(@lvalue T left, @retains T value);
 

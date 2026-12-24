@@ -23,7 +23,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import LanguageError, Parameter
-from .releases import calls, holder, is_weak_expr, owns, runs_functions
+from .releases import calls, is_weak_expr, owns, runs_functions
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
@@ -161,6 +161,8 @@ class Writer(Control):
     def emit_core(self, core: Core) -> tuple[str, int, str]:
         if id(core) in self.held:
             return self.local(self.held[id(core)]), 0, ""
+        if (first := ownership.first(self, core)) is not None:
+            return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -186,8 +188,6 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
-        if (held := holder(self.types, core)) is not None and id(held[1]) not in self.held:
-            return ownership.hold(self, core, *held)
         if core.feature.assigns and is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
             return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:

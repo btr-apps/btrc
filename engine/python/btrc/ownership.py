@@ -7,8 +7,9 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, layout, releases
-from .flow_analysis import every, variable
+from .flow_analysis import every, in_order, operands, variable
 from .inference import Core
+from .intervals import may_mutate_props
 from .loader import ACCESS, HELPER, VALUE
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
@@ -293,9 +294,46 @@ def moves(writer, core: Core, parameter: Parameter, source: Core) -> bool:
     return True
 
 
+def changeable(core: Core, mutated: set[Local]) -> bool:
+    """Whether an operand reads something that other code can change, or calls a function."""
+    return any(releases.called(node) or node.feature.callable == "apply" or any(
+        parameter.takes == "Field" or isinstance(value, Local) and (
+            value.boxed or value.weak or value.module is not None or value in mutated)
+        for parameter, value in zip(node.feature.parameters, node.values)) for node in every(core))
+
+
+def first(writer, core: Core) -> tuple[str, Core] | None:
+    """What a node has to find before the rest of it, with a name for the variable that it goes in: the object that it
+    writes to, and each operand that the code in another one can change. Those run in the order that they are written
+    in, while C chooses an order of its own, and a call that can throw is written before its statement."""
+    feature, changed, itself = core.feature, layout._mut_recv_idx(core), layout.is_mutating(core)
+
+    def runs(code) -> bool:
+        return any(may_mutate_props(node, writer) for node in every(code))
+
+    if changed is not None and (itself or feature.setter_for is not None):
+        places = [releases.owner(writer.types, core, changed)]
+    else:
+        places = [releases.owner(writer.types, core, place, False) for place, _ in feature.assigns]
+    kept = next((each for each in places if each and id(each[1]) not in writer.held), None)
+    if kept is not None and runs(core if itself else core.values[1:]):
+        return kept
+    written = [each for each in in_order(core) if not each[0].has("lvalue")]
+    if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
+        return None
+    ran = [runs(each) for _, each in written]
+    mutated = layout.mutated_locals(writer.types, [each for _, each in written], every, variable) if any(ran) else ()
+    reads = [any(ran) and changeable(each, mutated) for _, each in written]
+    found = [each for at, (_, each) in enumerate(written)
+             if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
+    while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
+        found.pop()  # it goes before the statement by itself
+    return next(((parameter.name, each) for parameter, each in written if each in found and id(each) not in writer.held
+                 and not (itself and each is core.values[changed])), None)
+
+
 def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
-    """A node inside a temporary for the object that it writes to: that is found before anything else runs, and lasts
-    until the statement ends."""
+    """A node inside a temporary for something that it has to find first, which lasts until the statement ends."""
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
     local = writer.held[id(owner)] = Local(name, owner.type, False, True)

@@ -9,7 +9,7 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable
 
 from . import layout, releases
-from .flow_analysis import every
+from .flow_analysis import every, origin
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
@@ -44,13 +44,6 @@ def throws(types, node: Core) -> bool:
     if not function or "tag" in function and not node.feature.default_argument:
         return False
     return err not in function.get("forbids", ()) and ("names" not in function or err in function.get("effects", ()))
-
-
-def origin(word: Word) -> int:
-    """Source token index in the program file, unwinding any shorthand expansions."""
-    while word.expansion.feature is not None:
-        word = word.expansion.word
-    return word.token
 
 
 def check_handles(checker, body) -> None:

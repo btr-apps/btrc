@@ -109,19 +109,15 @@ class Order(Programs):
         lines = [f"{{ Box b = Box(); {line} }}" for line, *_ in programs]
         return self.prints([each for _, *printed in programs for each in printed], *lines, before=BOX)
 
-    @unittest.expectedFailure  # today `b.n + b.bump()` reads `b.n` after the call
     def test_operands_run_in_the_order_that_they_are_written_in(self):
         self.shows(OPERANDS)
 
-    @unittest.expectedFailure  # today `pair(b.n, b.bump())` reads `b.n` after the call
     def test_arguments_run_in_the_order_that_they_are_written_in(self):
         self.shows(ARGUMENTS)
 
-    @unittest.expectedFailure  # today `b.n += b.seven()` adds to what `b.seven()` left in `b.n`
     def test_a_store_finds_its_place_and_its_old_value_first(self):
         self.shows(STORES)
 
-    @unittest.expectedFailure  # today `v[i]` is read after `work()` has cleared the list
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
         for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
                                ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
@@ -136,7 +132,6 @@ class Order(Programs):
                 i64 third(Vector<Leaf> v) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
                 """)
 
-    @unittest.expectedFailure  # today one compiler reads `b.n` before the call and another after it
     def test_every_c_compiler_gives_the_same_result(self):
         workspace = self.shows([*OPERANDS, *ARGUMENTS, *STORES])
         files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
@@ -151,7 +146,6 @@ class Order(Programs):
                     printed = subprocess.run([program], capture_output=True, text=True, timeout=10, check=True).stdout
                     self.assertEqual(expected, printed.splitlines())
 
-    @unittest.expectedFailure  # today it is accepted, and `tag` reads what `end` has closed
     def test_a_named_argument_cant_use_what_an_earlier_one_closed(self):
         fence = """
         class Fence { @noThrow public i64 tag() { return 1; } @closes @noThrow public void close() { } }

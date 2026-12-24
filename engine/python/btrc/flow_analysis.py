@@ -20,6 +20,7 @@ from .inference import Core
 from .loader import TYPE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
+from .reader import Parameter
 from .symbol_table import CheckError, Expansion, Local, Word
 
 
@@ -406,6 +407,27 @@ def every(code) -> list[Core]:
             for value in each.values:
                 found += every(value) if isinstance(value, (Core, list)) else []
     return found
+
+
+def origin(word: Word) -> int:
+    """Source token index in the program file, unwinding any shorthand expansions."""
+    while word.expansion.feature is not None:
+        word = word.expansion.word
+    return word.token
+
+
+def in_order(node: Core) -> list[tuple[Parameter, Core]]:
+    """The expressions of a node in the order that they run in, each with the parameter that it is for. They run as they
+    are written, which named arguments and a feature like `a > b`, for `b < a`, can change, and what a call leaves out
+    comes last."""
+    return sorted(operands(node), key=lambda each: (each[1].feature.default_argument, origin(each[1].word)))
+
+
+def operands(node: Core) -> list[tuple[Parameter, Core]]:
+    """The expressions of a node, in the order of its parameters."""
+    return [(parameter, each) for parameter, value in zip(node.feature.parameters, node.values)
+            if parameter.takes in ("value", "Arguments")
+            for each in (value if isinstance(value, list) else [value]) if isinstance(each, Core)]
 
 
 def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:
