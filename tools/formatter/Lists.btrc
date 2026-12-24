@@ -1,0 +1,88 @@
+//! Lists: `@(a, b(1))` stands for `@a @b(1)`, and the parser reads it as those tokens.
+
+import Formatter.Grammar;
+import Formatter.Lexer;
+import Formatter.Words;
+
+/// The tokens of a source text with its lists written out.
+class Lists {
+	const Vector<Token> tokens = [];
+	/// The place of each of them among the tokens that the program has.
+	const Vector<i64> places = [];
+	private Words words;
+
+	Lists(Words words) {
+		self.words = words;
+	}
+
+	/// Whether there is a list among some tokens.
+	bool isIn(Vector<Token> written) {
+		for token in written {
+			if (token.kind == TokenKind.Symbol && self.words[token.word].startsList) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void add(i64 place, Token token) {
+		self.places.push(place);
+		self.tokens.push(token);
+	}
+
+	/// Replaces each list by the symbols that its items stand for. The first starts where the list does.
+	void writeOut(Vector<Token> written, Lexer lexer) {
+		self.tokens.clear();
+		self.places.clear();
+		string opener = "";
+		i64 start = 0;
+		bool isItem = false;
+		i64 depth = 0;
+		for (i64 place = 0; place < written.length; place += 1) {
+			Token token = written[place];
+			bool isSymbol = token.kind == TokenKind.Symbol;
+			if (!opener.isEmpty && token.kind == TokenKind.End) {
+				throw SourceError(token.start, f"expected ')' to end the list that '{opener}' starts");
+			}
+			if (isItem) {
+				isItem = false;
+				string text = lexer.textBetween(token.start, token.end);
+				string before = opener.slice(0, opener.length - 1);
+				i64 symbol = self.words.symbolOf(before + text);
+				i64 from = start > 0 ? start : token.start;
+				if (symbol != NO_WORD) {
+					self.add(place, Token(TokenKind.Symbol, symbol, from, token.end));
+				} else if (token.kind == TokenKind.Name && self.words.symbolOf(before) != NO_WORD) {
+					// A name that the program declared, after the symbol.
+					self.add(place, Token(TokenKind.Symbol, self.words.symbolOf(before), from, token.start));
+					self.add(place, token);
+				} else {
+					throw SourceError(token.start, token.kind == TokenKind.Name ? f"there's no '{before}{text}'" : f"expected a name, found '{text}'");
+				}
+				continue;
+			}
+			if (opener.isEmpty) {
+				if (isSymbol && self.words[token.word].startsList) {
+					opener = self.words.texts[token.word];
+					start = token.start;
+					isItem = true;
+					continue;
+				}
+			} else {
+				i64 bracket = isSymbol ? self.words[token.word].bracket : 0;
+				if (depth == 0 && !(isSymbol && self.words.texts[token.word] == "(")) {
+					bool goesOn = isSymbol && self.words.texts[token.word] == ",";
+					if (!goesOn && !(isSymbol && self.words.texts[token.word] == ")")) {
+						throw SourceError(token.start, f"expected ',' or ')', found '{lexer.textBetween(token.start, token.end)}'");
+					}
+					opener = goesOn ? opener : "";
+					start = 0;
+					isItem = goesOn;
+					continue;
+				}
+				depth += bracket;
+			}
+			self.add(place, token);
+		}
+	}
+}

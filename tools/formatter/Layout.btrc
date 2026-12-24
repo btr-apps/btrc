@@ -1,0 +1,286 @@
+//! Layout: where a program has spaces, new lines and indentation, by the patterns that its code matches.
+
+import Formatter.Grammar;
+import Formatter.Lexer;
+import Formatter.Lists;
+import Formatter.Parser;
+import Formatter.Pattern;
+import Formatter.Words;
+
+/// What is between two tokens on one line. Without a rule of a pattern, there's a space only if the tokens need one.
+enum Space : u8 { ByTokens, None, One }
+
+/// What is before a token.
+struct Gap {
+	Space space = Space.ByTokens;
+	/// Whether the token starts a line, and whether that is a declaration with an empty line before it.
+	bool isBreak = false;
+	bool isBlank = false;
+	/// How much deeper the lines from this token on are, and the ones after it.
+	i64 deeper = 0;
+	i64 deeperAfter = 0;
+	/// If a list ends here: the word between two of its items, which the last item has after it if this token starts a line.
+	i64 closes = NO_WORD;
+}
+
+/// Works out the gaps of one source text after another.
+class Layout {
+	/// One for each token that the program has.
+	Vector<Gap> gaps = [];
+
+	private Grammar grammar;
+	private Words words;
+	private Parser parser;
+	private Vector<Token> tokens = [];
+	private MemoryRange<u8> source = MemoryRange.allocate<u8>(0);
+	/// The next token, and how many of its characters the pattern before it took, as the first `>` of `>>`.
+	private i64 at = 0;
+	private i64 taken = 0;
+	/// The last token that got a new line before it.
+	private i64 lastBreak = 0;
+	/// The gaps while those of a program with lists are put in their places.
+	private Vector<Gap> moved = [];
+
+	Layout(Grammar grammar, Parser parser) {
+		self.grammar = grammar;
+		self.words = grammar.words;
+		self.parser = parser;
+	}
+
+	/// Fills `gaps` for what the parser has read. An empty line goes around a declaration of more than one line.
+	void read(MemoryRange<u8> source, Vector<Token> tokens) {
+		self.source = source;
+		self.tokens = tokens;
+		self.taken = 0;
+		self.gaps.clear();
+		self.gaps.resize(tokens.length, Gap());
+		bool wasLong = false;
+		for (i64 index = 0; index < self.parser.declarations.length; index += 1) {
+			i64 start = self.parser.starts[index];
+			self.at = start;
+			self.lastBreak = start;
+			self.walk(self.parser.declarations[index]);
+			bool isLong = self.lastBreak > start;
+			if (index > 0) {
+				self.setBreak(start);
+				self.gaps[start].isBlank = wasLong || isLong;
+			}
+			wasLong = isLong;
+		}
+	}
+
+	private bool isInside(i64 token) {
+		return token > 0 && token < self.tokens.length - 1 && !self.tokens[token].keepsGap;
+	}
+
+	private void setSpace(i64 token, bool isApart) {
+		if (self.isInside(token)) {
+			self.gaps[token].space = isApart || self.needsSpace(self.tokens, token) ? Space.One : Space.None;
+		}
+	}
+
+	private void setBreak(i64 token) {
+		if (self.isInside(token)) {
+			self.gaps[token].isBreak = true;
+			self.lastBreak = Math.max(self.lastBreak, token);
+		}
+	}
+
+	/// Whether a token and the one before it would be read as other tokens with no space between them.
+	bool needsSpace(Vector<Token> tokens, i64 token) {
+		Token before = tokens[token - 1];
+		Token next = tokens[token];
+		if (isNamePart(self.source[before.end - 1]) && isNamePart(self.source[next.start])) {
+			return true;
+		}
+		if (next.kind == TokenKind.String) {
+			return self.words[before.word].startsText;
+		}
+		return before.kind == TokenKind.Symbol && (next.kind == TokenKind.Name || next.kind == TokenKind.Symbol) && self.words.growsWith(before.word, self.source.slice(next.start, next.end - next.start));
+	}
+
+	/// Whether the source text has some byte between two tokens, twice in a row if it is a slash.
+	private bool hasBetween(i64 token, i64 next, u8 wanted) {
+		for (i64 at = self.tokens[token].end; at < self.tokens[next].start; at += 1) {
+			if (self.source[at] == wanted && (wanted != '/' || self.source[at + 1] == '/')) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private bool startsLine(i64 token) {
+		return token > 0 && token < self.tokens.length - 1 && self.hasBetween(token - 1, token, '\n');
+	}
+
+	/// Goes over a literal, which can be the first characters of a symbol.
+	private void stepOver(i64 word) {
+		i64 size = self.words[word].length;
+		if (self.taken + size < self.words[self.tokens[self.at].word].length) {
+			self.taken += size;
+			return;
+		}
+		self.at += 1;
+		self.taken = 0;
+	}
+
+	/// Sets the gaps inside a node, and goes to the token after it. The gap before it is that of the pattern around it.
+	private void walk(i64 number) {
+		Node node = self.parser.nodes[number];
+		if (node.pattern == NONE) {
+			for (i64 index = 1; index < node.tokens; index += 1) {
+				self.setSpace(self.at + index, false);
+			}
+			self.at += node.tokens;
+			self.taken = 0;
+			return;
+		}
+		PatternRange range = self.grammar.patterns[node.pattern];
+		i64 child = node.first;
+		i64 opener = NONE;
+		bool isFirst = true;
+		bool isEmptyBlock = false;
+		for (i64 index = range.first; index < range.end; index += 1) {
+			Part part = self.grammar.parts[index];
+			bool isApart = part.isApart && !isEmptyBlock;
+			isEmptyBlock = false;
+			switch (part.kind) {
+				case PartKind.Literal:
+					opener = part.startsBlock ? self.at : opener;
+					self.space(isFirst, isApart);
+					self.stepOver(part.word);
+				case PartKind.Child:
+					self.space(isFirst, isApart);
+					self.walk(self.parser.children[child]);
+					child += 1;
+				case PartKind.Several, PartKind.Group:
+					Node items = self.parser.nodes[self.parser.children[child]];
+					child += 1;
+					if (part.isBlock) {
+						bool isClosed = index + 1 < range.end && self.grammar.parts[index + 1].kind == PartKind.Literal;
+						isEmptyBlock = !self.walkBlock(items, opener, isClosed);
+					} else {
+						self.walkItems(part, items, isFirst);
+					}
+			}
+			isFirst = false;
+		}
+	}
+
+	/// Sets the space before the next token, unless it is the rest of a symbol or the first of a node.
+	private void space(bool isFirst, bool isApart) {
+		if (!isFirst && self.taken == 0) {
+			self.setSpace(self.at, isApart);
+		}
+	}
+
+	/// Each item on a line of its own, one level deeper than `opener`. Something can be between the two, which gets a line too.
+	/// Returns whether anything is in the block: an empty one stays on its line, unless there's a comment in it.
+	private bool walkBlock(Node items, i64 opener, bool isClosed) {
+		bool hasMore = opener + 1 < self.at;
+		if (hasMore) {
+			self.setBreak(opener + 1);
+		}
+		for (i64 item = 0; item < items.count; item += 1) {
+			self.setBreak(self.at);
+			self.walk(self.parser.children[items.first + item]);
+		}
+		if (items.count == 0 && !hasMore && !(isClosed && self.hasBetween(opener, self.at, '/'))) {
+			return false;
+		}
+		self.gaps[opener].deeperAfter += 1;
+		if (isClosed) {
+			self.setBreak(self.at);
+			self.gaps[self.at].deeper -= 1;
+		} else {
+			self.gaps[self.at - 1].deeperAfter -= 1;
+		}
+		return true;
+	}
+
+	/// Items one after another. A list keeps the lines of its items if the first one starts a line of its own.
+	private void walkItems(Part part, Node items, bool isFirst) {
+		i64 count = items.count / part.childCount;
+		bool isList = part.separator != NO_WORD && count > 0;
+		bool hasLines = isList && self.startsLine(self.at) && self.tokens[self.at - 1].kind == TokenKind.Symbol && self.tokens[self.at - 1].word != part.separator;
+		if (hasLines) {
+			self.gaps[self.at - 1].deeperAfter += 1;
+		}
+		i64 child = items.first;
+		for (i64 item = 0; item < count; item += 1) {
+			if (item > 0 && isList) {
+				self.space(false, false);
+				self.stepOver(part.separator);
+			}
+			if (hasLines && self.startsLine(self.at)) {
+				self.setBreak(self.at);
+			}
+			for (i64 index = part.firstStep; index < part.firstStep + part.stepCount; index += 1) {
+				Part step = self.grammar.parts[index];
+				bool starts = index == part.firstStep;
+				bool isApart = !starts || item == 0 ? step.isApart : isList || part.itemsApart;
+				self.space(isFirst && starts && item == 0, isApart);
+				if (step.kind == PartKind.Literal) {
+					self.stepOver(step.word);
+				} else {
+					self.walk(self.parser.children[child]);
+					child += 1;
+				}
+			}
+		}
+		if (isList && self.taken == 0) {
+			if (self.tokens[self.at].word == part.separator) {
+				self.setSpace(self.at, false);
+				self.at += 1;
+			}
+			if (self.words[self.tokens[self.at].word].bracket <= 0) {
+				self.gaps[self.at].closes = part.separator;
+			}
+		}
+		if (hasLines) {
+			self.setBreak(self.at);
+			self.gaps[self.at].deeper -= 1;
+		}
+	}
+
+	/// Moves the gaps to the tokens that the program has, where a list is one: `@(` and the commas and the bracket of a list
+	/// are tokens that the parser didn't see. What comes before the first item comes before the list.
+	void putBack(Lists lists, Vector<Token> written) {
+		self.moved.clear();
+		self.moved.resize(written.length, Gap());
+		Vector<bool> isKnown = [];
+		isKnown.resize(written.length, false);
+		for (i64 index = 0; index < lists.places.length; index += 1) {
+			i64 place = lists.places[index];
+			if (!isKnown[place]) {
+				self.moved[place] = self.gaps[index];
+				isKnown[place] = true;
+			}
+		}
+		for (i64 place = 0; place < written.length; place += 1) {
+			if (isKnown[place]) {
+				continue;
+			}
+			if (self.words[written[place].word].startsList) {
+				Gap first = self.moved[place + 1];
+				Gap gap = first;
+				gap.deeperAfter = 0;
+				gap.closes = NO_WORD;
+				self.moved[place] = gap;
+				first.space = Space.None;
+				first.isBreak = false;
+				first.isBlank = false;
+				first.deeper = 0;
+				self.moved[place + 1] = first;
+				continue;
+			}
+			self.moved[place].space = Space.None;
+			if (self.words[written[place].word].bracket == 0) {
+				self.moved[place + 1].space = Space.One;
+			}
+		}
+		Vector<Gap> other = self.gaps;
+		self.gaps = self.moved;
+		self.moved = other;
+	}
+}

@@ -1,0 +1,4 @@
+# Formats source text by the patterns of the language, which it gets as data. `btrc fmt` and the editor run it.
+[package]
+name = "Formatter"
+stdlib = ["Library.Core", "Library.System"]

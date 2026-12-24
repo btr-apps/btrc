@@ -1,0 +1,354 @@
+//! Lexer: a source text as tokens, by the rules of `engine/python/btrc/lexer.py`.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Text.UTF8;
+import Formatter.Grammar;
+import Formatter.Words;
+
+/// The highest character, and the highest that single quotes can have.
+const i64 LAST_CHARACTER = 0x10FFFF;
+const i64 LAST_BYTE_CHARACTER = 0x7F;
+
+const string NOT_CLOSED = "a string is in double quotes on one line";
+
+/// Something wrong with a source text at a place in it.
+class SourceError extends Error {
+	const i64 offset;
+
+	SourceError(i64 offset, string message) {
+		super(message);
+		self.offset = offset;
+	}
+}
+
+struct Token {
+	const TokenKind kind;
+	/// Its number, if it is a symbol or a name that a pattern asks for.
+	const i64 word;
+	const i64 start;
+	const i64 end;
+	/// Whether what's before it stays as it is, because it is in a string with values in it.
+	const bool keepsGap;
+
+	Token(TokenKind kind, i64 word, i64 start, i64 end, bool keepsGap = false) {
+		self.kind = kind;
+		self.word = word;
+		self.start = start;
+		self.end = end;
+		self.keepsGap = keepsGap;
+	}
+}
+
+/// Reads one source text after another.
+class Lexer {
+	const Vector<Token> tokens = [];
+	private Words words;
+	private MemoryRange<u8> source = MemoryRange.allocate<u8>(0);
+	private i64 at = 0;
+	/// For each string that is open here: how many braces are open in the code inside it.
+	private Vector<i64> braces = [];
+
+	Lexer(Words words) {
+		self.words = words;
+	}
+
+	/// Fills `tokens`, whose last one is the end.
+	void read(MemoryRange<u8> source) {
+		self.source = source;
+		self.at = 0;
+		self.tokens.clear();
+		self.braces.clear();
+		while (self.skipSpace()) {
+			self.readToken();
+		}
+		if (!self.braces.isEmpty) {
+			throw SourceError(self.at, NOT_CLOSED);
+		}
+		self.tokens.push(Token(TokenKind.End, NO_WORD, self.at, self.at));
+	}
+
+	/// The character `ahead` from here, or 0 after the end.
+	@inline private u8 peek(i64 ahead = 0) {
+		i64 at = self.at + ahead;
+		return at < self.source.length ? self.source[at] : 0;
+	}
+
+	/// Goes to the next token, and returns whether there is one.
+	private bool skipSpace() {
+		while (self.at < self.source.length) {
+			if (ASCII.isSpace(self.peek())) {
+				self.at += 1;
+			} else if (self.peek() == '/' && self.peek(1) == '/') {
+				while (self.at < self.source.length && self.peek() != '\n') {
+					self.at += 1;
+				}
+			} else {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void readToken() {
+		i64 start = self.at;
+		u8 first = self.peek();
+		if (isNameStart(first)) {
+			self.at = self.endOfName(start);
+			i64 word = self.words.find(self.source, start, self.at);
+			if (word != NO_WORD && self.words[word].startsText && self.peek() == '"') {
+				self.at += 1;
+				self.tokens.push(Token(TokenKind.Symbol, self.words.find(self.source, start, self.at), start, self.at));
+				self.readText();
+				return;
+			}
+			self.tokens.push(Token(TokenKind.Name, word, start, self.at));
+			return;
+		}
+		if (ASCII.isDigit(first)) {
+			self.at = self.endOfNumber(start);
+			self.tokens.push(Token(TokenKind.Number, NO_WORD, start, self.at));
+			return;
+		}
+		if (first == '"' || first == '\'') {
+			bool isString = first == '"';
+			self.at = isString ? self.endOfString(start) : self.endOfCharacter(start);
+			self.checkEscapes(start, self.at, isString ? LAST_CHARACTER : LAST_BYTE_CHARACTER);
+			self.tokens.push(Token(isString ? TokenKind.String : TokenKind.Character, NO_WORD, start, self.at));
+			return;
+		}
+		i64 symbol = self.words.symbolAt(self.source, start);
+		if (symbol == NO_WORD) {
+			throw SourceError(start, f"nothing here starts with {self.characterAt(start)}");
+		}
+		self.at += self.words[symbol].length;
+		self.readSymbol(symbol, start);
+	}
+
+	/// A symbol can start a string with values in it, and a brace can go back to the text of one.
+	private void readSymbol(i64 symbol, i64 start) {
+		i64 bracket = self.source[start] == '{' ? 1 : self.source[start] == '}' ? -1 : 0;
+		i64 inside = self.braces.length - 1;
+		if (bracket != 0 && inside >= 0) {
+			if (bracket < 0 && self.braces[inside] == 0) {
+				self.braces.pop();
+				self.tokens.push(Token(TokenKind.Symbol, symbol, start, self.at, true));
+				self.readText();
+				return;
+			}
+			self.braces[inside] += bracket;
+		}
+		self.tokens.push(Token(TokenKind.Symbol, symbol, start, self.at));
+		if (self.source[self.at - 1] == '"') {
+			self.readText();
+		}
+	}
+
+	/// Reads the text of a string up to its end or to a brace with code after it.
+	private void readText() {
+		i64 start = self.at;
+		while (true) {
+			u8 letter = self.peek();
+			if (self.at == self.source.length) {
+				throw SourceError(start, NOT_CLOSED);
+			}
+			if (letter == '\n') {
+				throw SourceError(self.at, NOT_CLOSED);
+			}
+			if (letter == '\\') {
+				i64 end = self.endOfEscape(self.at);
+				if (end < 0) {
+					throw SourceError(self.at, NOT_CLOSED);
+				}
+				self.checkEscapes(self.at, end, LAST_CHARACTER);
+				self.at = end;
+				continue;
+			}
+			if (letter == '}') {
+				throw SourceError(self.at, "a '}' in a string is written '\\}'");
+			}
+			if (letter == '"' || letter == '{') {
+				break;
+			}
+			self.at += 1;
+		}
+		if (self.at > start) {
+			self.tokens.push(Token(TokenKind.String, NO_WORD, start, self.at, true));
+		}
+		self.at += 1;
+		self.tokens.push(Token(TokenKind.Symbol, self.words.find(self.source, self.at - 1, self.at), self.at - 1, self.at, true));
+		if (self.source[self.at - 1] == '{') {
+			self.braces.push(0);
+		}
+	}
+
+	private i64 endOfName(i64 start) {
+		i64 at = start;
+		while (at < self.source.length && isNamePart(self.source[at])) {
+			at += 1;
+		}
+		return at;
+	}
+
+	private i64 endOfDigits(i64 start, i64 radix) {
+		i64 at = start;
+		while (at < self.source.length && ASCII.isHexDigit(self.source[at]) && i64(ASCII.hexNibble(self.source[at])) < radix) {
+			at += 1;
+		}
+		return at;
+	}
+
+	private bool isLetterAt(i64 at, u8 small) {
+		return at < self.source.length && ASCII.toLowerByte(self.source[at]) == small;
+	}
+
+	/// The end of a number: a whole one in hexadecimal, binary or octal, or a decimal one with an optional fraction and
+	/// exponent. No letter or digit can follow it.
+	private i64 endOfNumber(i64 start) {
+		i64 radix = 10;
+		if (self.source[start] == '0') {
+			radix = self.isLetterAt(start + 1, 'x') ? 16 : self.isLetterAt(start + 1, 'b') ? 2 : self.isLetterAt(start + 1, 'o') ? 8 : 10;
+		}
+		i64 whole = radix != 10 ? self.endOfDigits(start + 2, radix) : self.source[start] == '0' ? start + 1 : self.endOfDigits(start, 10);
+		i64 end = whole;
+		if (radix == 10) {
+			if (self.isLetterAt(end, '.')) {
+				i64 fraction = self.endOfDigits(end + 1, 10);
+				end = fraction > end + 1 ? fraction : end;
+			}
+			if (self.isLetterAt(end, 'e')) {
+				i64 digits = self.isLetterAt(end + 1, '+') || self.isLetterAt(end + 1, '-') ? end + 2 : end + 1;
+				i64 exponent = self.endOfDigits(digits, 10);
+				end = exponent > digits ? exponent : end;
+			}
+		}
+		bool isEmpty = radix != 10 && whole == start + 2;
+		if (!isEmpty && self.endOfName(end) == end) {
+			return end;
+		}
+		// `1.5e` is the number 1, a dot, and something that is wrong at its own place.
+		if (end > whole && self.isLetterAt(whole, '.')) {
+			return whole;
+		}
+		throw SourceError(start, f"'{self.textBetween(start, self.endOfWord(start))}' isn't a number");
+	}
+
+	/// The end of a word for an error message, with the letters of other alphabets.
+	private i64 endOfWord(i64 start) {
+		i64 at = start;
+		while (at < self.source.length && (isNamePart(self.source[at]) || self.source[at] >= 0x80)) {
+			at += 1;
+		}
+		return at;
+	}
+
+	private i64 endOfString(i64 start) {
+		i64 at = start + 1;
+		while (at < self.source.length && self.source[at] != '\n') {
+			if (self.source[at] == '"') {
+				return at + 1;
+			}
+			at = self.source[at] == '\\' ? self.endOfPair(at) : at + 1;
+		}
+		throw SourceError(start, NOT_CLOSED);
+	}
+
+	/// The end of a backslash and the character after it, which can't be a new line.
+	private i64 endOfPair(i64 start) {
+		i64 at = start + 1;
+		return at < self.source.length && self.source[at] != '\n' ? at + 1 : at;
+	}
+
+	/// The end of one printable character of ASCII, or an escape, in single quotes.
+	private i64 endOfCharacter(i64 start) {
+		i64 end = start + 2;
+		if (self.peek(1) == '\\') {
+			end = self.endOfEscape(start + 1);
+		} else if (self.peek(1) < ' ' || self.peek(1) > '~' || self.peek(1) == '\'') {
+			end = -1;
+		}
+		if (end < 0 || end >= self.source.length || self.source[end] != '\'') {
+			throw SourceError(start, "a character is one character in single quotes, like 'a'");
+		}
+		return end + 1;
+	}
+
+	/// The end of a backslash with what belongs to it: a character, or a number as in `\u{41}`. It is -1 at the end of a line.
+	private i64 endOfEscape(i64 start) {
+		i64 at = start + 1;
+		if (at >= self.source.length || self.source[at] == '\n') {
+			return -1;
+		}
+		if (self.source[at] == 'u' && at + 1 < self.source.length && self.source[at + 1] == '{') {
+			i64 end = self.endOfDigits(at + 2, 16);
+			if (end > at + 2 && end <= at + 8 && end < self.source.length && self.source[end] == '}') {
+				return end + 1;
+			}
+		}
+		return at + self.sizeAt(at);
+	}
+
+	/// How many bytes a character has.
+	private i64 sizeAt(i64 start) {
+		i64 at = start + 1;
+		while (at < self.source.length && self.source[at] >= 0x80 && self.source[at] < 0xC0) {
+			at += 1;
+		}
+		return at - start;
+	}
+
+	/// Checks each escape between two places, none of which can be above `last`.
+	private void checkEscapes(i64 start, i64 end, i64 last) {
+		i64 at = start;
+		while (at < end) {
+			if (self.source[at] != '\\') {
+				at += 1;
+				continue;
+			}
+			i64 after = self.endOfEscape(at);
+			string text = self.textBetween(at, after);
+			i64 made = self.escaped(at + 1, after);
+			if (made < 0) {
+				string why = text.length > 2 && text.startsWith("\\u") ? "there's no character with this number" : "a backslash is written '\\\\', and a character by its number '\\u{41}'";
+				throw SourceError(at, f"'{text}' isn't an escape: {why}");
+			}
+			if (made > last) {
+				throw SourceError(at, "a character in single quotes is one byte, up to '\\u{7f}'");
+			}
+			at = after;
+		}
+	}
+
+	/// The number of the character that an escape stands for, or -1 if there's no such character.
+	private i64 escaped(i64 start, i64 end) {
+		if (end - start == 1) {
+			return "ntr0\"'\\{}".contains(self.textBetween(start, end)) ? 0 : -1;
+		}
+		if (self.source[start] != 'u') {
+			return -1;
+		}
+		i64 number = 0;
+		for (i64 at = start + 2; at < end - 1; at += 1) {
+			number = number * 16 + i64(ASCII.hexNibble(self.source[at]));
+		}
+		return number > LAST_CHARACTER || (number >= 0xD800 && number < 0xE000) ? -1 : number;
+	}
+
+	string textBetween(i64 start, i64 end) {
+		return string.fromBytes(self.source.slice(start, end - start));
+	}
+
+	/// The character at a place in quotes, and one that nobody can see by its number.
+	private string characterAt(i64 start) {
+		string text = self.textBetween(start, start + self.sizeAt(start));
+		if (text == "\\") {
+			return "'\\\\'";
+		}
+		(i32 number, i64 size) = UTF8.decodeNextString(text, 0);
+		switch (Unicode.category(number)) {
+			case UnicodeCategory.Cc, UnicodeCategory.Cf, UnicodeCategory.Cn, UnicodeCategory.Co, UnicodeCategory.Zs, UnicodeCategory.Zl, UnicodeCategory.Zp:
+				return f"the character with the number {number}";
+			default:
+				return f"'{text}'";
+		}
+	}
+}
