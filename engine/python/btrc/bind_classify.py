@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import bind_rules as br, bind_valrec as bv
+from . import bind_handles as bhand, bind_rules as br, bind_valrec as bv
 from .bind_c_decl import parse_variadic_types
 from .bind_eval import parse_const_int
 from .bind_rules import pascal_handle
@@ -118,18 +118,8 @@ class Classifier:
                     if self._handle_raw[hname] != sig:
                         raise self._err(f"handle '{hname}' collides for '{self._handle_raw[hname][0]}' and '{raw}'")
                     return h
-                ut = self.unit.types.get(raw) or self.unit.types.get(hname)
-                raw_t, mem = spec.get("rawType", self._mp("rawPtr")), spec.get("memory", "")
-                if mem:
-                    if raw_t != self._mp("rawPtr"):
-                        raise self._err(f"handle '{hname}' memory = '{mem}' requires pointer rawType")
-                    self.used_views.add(self.surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
-                closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
-                h = HandleSpec(hname, spec["ownership"], raw_t,
-                               spec.get("cType", br.format_c_abi(raw, c_tag, ct)), spec.get("retain", ""),
-                               spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
-                               spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""),
-                               mem, sig, *(spec.get(k, "").startswith("t") for k in ("_synthetic", "send")))
+                h = bhand.make_handle_spec(hname, spec, spec.get("cType", br.format_c_abi(raw, c_tag, ct)), self.unit,
+                                           self.surf, sig, self.used_views, raw)
                 self.handles[hname], self._handle_raw[hname] = h, sig
                 return h
         return None

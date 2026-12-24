@@ -102,14 +102,14 @@ def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface,
     return meta
 
 
-def _make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUnit,
-                      surf: Surface, sig: tuple[str, str, str], used_views: set[str]) -> HandleSpec:
+def make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUnit, surf: Surface,
+                     sig: tuple[str, str, str], used_views: set[str], raw: str = "") -> HandleSpec:
     raw_ptr = surf.part("module", "rawPtr")
     raw_t, mem = spec.get("rawType", raw_ptr), spec.get("memory", "")
     if mem:
         check_bind(raw_t != raw_ptr, f"handle '{hname}' memory = '{mem}' requires pointer rawType")
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
-    ut = unit.types.get(hname)
+    ut = unit.types.get(raw) or unit.types.get(hname)
     closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
     return HandleSpec(hname, spec["ownership"], raw_t, c_type, spec.get("retain", ""), spec.get("release", ""),
                       closes, spec.get("nullable", "").startswith("t"), spec.get("outRetain", "").startswith("t"),
@@ -121,7 +121,7 @@ def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Conventi
                    surf: Surface, handle_meta: dict[str, dict], unit: RawUnit,
                    used_top: set[str], reserved: frozenset[str], sig: tuple[str, str, str]) -> dict:
     check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
-    h = _make_handle_spec(hname, spec, c_type, unit, surf, sig, mod.used_views)
+    h = make_handle_spec(hname, spec, c_type, unit, surf, sig, mod.used_views)
     if conv.reader == "c" and (unit.objc_paths or unit.c_included_paths):
         herr = br.check_helper_headers({hname: h}, conv, unit)
         check_bind(herr is not None, herr or "")
@@ -209,7 +209,7 @@ def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
     if hname in cls.reserved or (hit := _find_conv_handle_spec(hname, cls.conv, cls.unit, cls.surf)) is None:
         return None
     spec, ct, sig = hit
-    h = _make_handle_spec(hname, spec, ct, cls.unit, cls.surf, sig, cls.used_views)
+    h = make_handle_spec(hname, spec, ct, cls.unit, cls.surf, sig, cls.used_views)
     cls.handles[hname], cls._handle_raw[hname] = h, sig
     return h
 
