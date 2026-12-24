@@ -1,0 +1,186 @@
+//! Field: a value of a document. One declaration gives it a label, an undo step, and a command that MCP, the command line
+//! and a control share.
+
+import Library.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+
+/// What a field held before a command wrote to it, or after that was undone.
+class FieldStep<T> {
+	State<T> state;
+	T other;
+
+	FieldStep(State<T> state) {
+		self.state = state;
+		self.other = state.peek();
+	}
+
+	/// Puts the other value in place and keeps the one that was there, so it undoes and redoes.
+	void swap() {
+		T now = self.state.peek();
+		self.state.value = self.other;
+		self.other = now;
+	}
+}
+
+/// A value of a document, which only a command can change. Reading `value` in a binding runs the binding again after a
+/// change. The first write in a command keeps the old value, so nobody writes code for undo.
+///
+/// `set` changes it as one undo step. A control that is dragged calls `preview` for each move, and then `commit` or `cancel`.
+///
+/// With `read` and `write` a field has no value of its own: it shows and changes something else, such as the rating of the
+/// photos that are selected. What `write` changes are fields and lists again, and they keep the old values.
+public abstract class Field<T> implements IValue<T> {
+	/// The name of its command, such as `sound.volume`.
+	public string name { get; private set; }
+	/// What a form, a menu and the undo item call it.
+	public string label { get; private set; }
+	/// The value to start with, and to go back to.
+	public T initial { get; private set; }
+	/// The commands keep this object, so it can't keep them.
+	@weak Commands? commands;
+	State<T> state;
+	Function<T()>? read;
+	Function<void(T)>? write;
+	/// The run of a command that has kept the old value already.
+	i64 recordedIn = -1;
+
+	Field(Commands commands, Command command, T initial, Function<T()>? read, Function<void(T)>? write) {
+		if ((read == null) != (write == null)) {
+			throw InvalidArgumentError(f"the field '{command.name}' needs both 'read' and 'write', or neither");
+		}
+		self.name = command.name;
+		self.label = command.label;
+		self.initial = initial;
+		self.commands = commands;
+		self.state = State(initial);
+		self.read = read;
+		self.write = write;
+		commands.register(command, (args) => {
+			self.value = self.fromArguments(args);
+			return self.toJSON(self.peek());
+		});
+	}
+
+	/// `value` as the field can hold it: inside its range, for example. Throws `InvalidArgumentError` for one that it can't.
+	abstract T accepted(T value);
+
+	/// The value that a call of the field's command gives it.
+	abstract T fromArguments(CommandArguments args);
+
+	/// `value` as it is written in a call of the field's command.
+	abstract JSONValue toJSON(T value);
+
+	/// The value. Setting it outside a command throws `StateError`.
+	public T value { get {
+		Function<T()>? read = self.read;
+		return read != null ? read() : self.state.value;
+	} set {
+		T next = self.accepted(value);
+		Function<void(T)>? write = self.write;
+		if (write != null) {
+			write(next);
+			return;
+		}
+		self.keepOld();
+		self.state.value = next;
+	} }
+
+	/// The value, without running a binding again when it changes.
+	public T peek() {
+		Function<T()>? read = self.read;
+		return read != null ? read() : self.state.peek();
+	}
+
+	/// Goes back to the value that the field started with. For the code of a command.
+	public void reset() {
+		self.value = self.initial;
+	}
+
+	/// Changes the value as one undo step.
+	public void set(T value) {
+		self.live().execute(self.name, self.arguments(value));
+	}
+
+	/// Shows `value` while a control is dragged. Everybody sees it, and it is no undo step yet.
+	public void preview(T value) {
+		self.live().preview(self.name, () => {
+			self.value = value;
+		});
+	}
+
+	/// Ends a drag: what `preview` changed is one undo step.
+	public void commit() {
+		self.live().keepPreview(self.name, self.arguments(self.peek()));
+	}
+
+	/// Ends a drag and puts back what was there before it.
+	public void cancel() {
+		self.live().dropPreview(self.name);
+	}
+
+	private JSONValue arguments(T value) {
+		return JSONValue.Object({"value": self.toJSON(self.accepted(value))});
+	}
+
+	private Commands live() {
+		Commands? commands = self.commands;
+		if (commands == null) {
+			throw StateError(f"the commands that the field '{self.name}' belongs to are gone");
+		}
+		return commands;
+	}
+
+	/// Keeps the value for undo before the first write in a command.
+	private void keepOld() {
+		Commands commands = self.live();
+		if (commands.isRunning && commands.runNumber == self.recordedIn) {
+			return;
+		}
+		FieldStep<T> step = FieldStep<T>(self.state);
+		commands.record(() => {
+			step.swap();
+		}, () => {
+			step.swap();
+		});
+		self.recordedIn = commands.runNumber;
+	}
+}
+
+/// A field that is on or off. `commands.flag` makes one.
+public class Flag extends Field<bool> {
+	public Flag(Commands commands, Command command, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null) {
+		super(commands, command, initial, read, write);
+	}
+
+	override bool accepted(bool value) {
+		return value;
+	}
+
+	override bool fromArguments(CommandArguments args) {
+		return args.flag("value");
+	}
+
+	override JSONValue toJSON(bool value) {
+		return JSONValue.Bool(value);
+	}
+}
+
+/// A field with text in it. `commands.text` makes one.
+public class Text extends Field<string> {
+	public Text(Commands commands, Command command, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
+		super(commands, command, initial, read, write);
+	}
+
+	override string accepted(string value) {
+		return value;
+	}
+
+	override string fromArguments(CommandArguments args) {
+		return args.text("value");
+	}
+
+	override JSONValue toJSON(string value) {
+		return JSONValue.Text(value);
+	}
+}
