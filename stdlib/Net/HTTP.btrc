@@ -137,12 +137,6 @@ struct HTTPHeader {
 	public string name;
 	public string lowerName;
 	public string value;
-
-	@inline @noThrow public HTTPHeader(string name, string lowerName, string value) {
-		self.name = name;
-		self.lowerName = lowerName;
-		self.value = value;
-	}
 }
 
 /// Case-insensitive HTTP header collection preserving insertion order and validating RFC 9110 syntax.

@@ -37,13 +37,6 @@ public struct IPv4Addr implements IFormattable, IHashable {
 	public u8 c;
 	public u8 d;
 
-	@inline @noThrow public IPv4Addr(u8 a, u8 b, u8 c, u8 d) {
-		self.a = a;
-		self.b = b;
-		self.c = c;
-		self.d = d;
-	}
-
 	/// Loopback address `127.0.0.1`.
 	@inline @realtime public static IPv4Addr localhost() {
 		return IPv4Addr(127, 0, 0, 1);
