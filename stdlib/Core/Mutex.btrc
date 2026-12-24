@@ -61,12 +61,13 @@ public class Mutex<T : plain> {
 		return Memory.atomicCompareExchange(self.state, from, to, i32(MemoryOrder.Acquire));
 	}
 
-	/// Locks the mutex, however long that takes, and returns how much of `nanos` is left then. A thread that had to wait
-	/// can't know whether others still do, so it leaves the mutex marked as awaited.
-	@noThrow @blocking(threadWait) @send i64 acquire(i64 nanos = I64_MAX) {
-		if (self.change(FREE, HELD)) {
-			return nanos;
-		}
+	/// Locks the mutex, however long that takes, and returns how much of `nanos` is left then.
+	@inline @noThrow @blocking(threadWait) @send i64 acquire(i64 nanos = I64_MAX) {
+		return self.change(FREE, HELD) ? nanos : self.wait(nanos);
+	}
+
+	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited.
+	@noThrow @blocking(threadWait) @send private i64 wait(i64 nanos) {
 		i64 left = nanos;
 		while (!self.change(FREE, AWAITED)) {
 			if (self.change(HELD, AWAITED) || Memory.atomicLoad(self.state, i32(MemoryOrder.Relaxed)) == AWAITED) {
@@ -81,7 +82,7 @@ public class Mutex<T : plain> {
 	/// A system without threads has no other one that could unlock the mutex, so the program stops here.
 	@requires(hasOtherThreads) @noThrow @send private static void sleepUntilUnlocked(bool hasOtherThreads) {}
 
-	@noThrow @realtime @send void release() {
+	@inline @noThrow @realtime @send void release() {
 		if (Memory.atomicFetchAdd(self.state, -1, i32(MemoryOrder.Release)) == AWAITED) {
 			Memory.atomicStore(self.state, FREE, i32(MemoryOrder.Release));
 			Thread.wake(self.state, false);
@@ -92,7 +93,7 @@ public class Mutex<T : plain> {
 /// The right to use the value of a mutex, for the thread that locked it. It unlocks the mutex when it ends, at the end of
 /// its block, however the block ends.
 public class MutexGuard<T : plain> {
-	private Mutex<T> mutex;
+	Mutex<T> mutex;
 	private u64 thread = Thread.current();
 	bool isHeld = false;
 
@@ -107,29 +108,31 @@ public class MutexGuard<T : plain> {
 	}
 
 	/// The value in the mutex. Reading it gives a copy: to change one field of a struct, change the copy and store it here.
-	@send public T value {
+	@inline @send public T value {
 		get {
-			return self.locked().held;
+			self.check();
+			return self.mutex.held;
 		}
 		set {
-			self.locked().held = value;
+			self.check();
+			self.mutex.held = value;
 		}
 	}
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {
-		Mutex<T> mutex = self.locked();
+		self.check();
 		self.isHeld = false;
-		mutex.release();
+		self.mutex.release();
 	}
 
-	/// The mutex, if this thread holds it through this guard. Only the guard's own thread may read `isHeld`, which it changes.
-	@send Mutex<T> locked() {
+	/// Throws an error unless this thread holds the mutex through this guard. Only the guard's own thread may read `isHeld`,
+	/// which it changes.
+	@inline @send void check() {
 		bool isMine = self.thread == Thread.current();
 		if (!isMine || !self.isHeld) {
 			throw StateError(isMine ? "this guard has unlocked its mutex" : "this guard belongs to another thread");
 		}
-		return self.mutex;
 	}
 }
 
@@ -162,7 +165,8 @@ public class CondVar {
 	/// again. Returns how much of `nanos` is left when the mutex is locked, and 0 if the time ran out. Without `nanos` there
 	/// is no limit.
 	@blocking(threadWait) @send public i64 wait<T : plain>(MutexGuard<T> guard, i64 nanos = I64_MAX) {
-		Mutex<T> mutex = guard.locked();
+		guard.check();
+		Mutex<T> mutex = guard.mutex;
 		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));
 		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.Relaxed));
 		mutex.release();

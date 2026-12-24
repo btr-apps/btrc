@@ -1,14 +1,20 @@
 //! Memory: the functions that reach memory by its address. Only this package can call them:
 //! every other package reaches memory through its classes.
 
-/// How many heap allocations the calling thread has made. Each thread that lives has a place of its own.
+/// Where the calling thread counts the heap allocations that it makes, an `i64`. Each thread that lives has its own.
 const i32 OWN_ALLOCATIONS = 0;
-/// How many threads the machine can run at once.
+/// How many threads the machine can run at once, an `i64`.
 const i32 OWN_PROCESSORS = 1;
+/// The seat of the calling thread in the pool, plus one, an `i64`. It is 0 for a thread that has none.
+const i32 OWN_SEAT = 2;
+/// How many threads run beside the first one, a cell of `i64`. The cycle collector starts only while that is 0.
+const i32 OWN_THREADS = 3;
+/// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
+const i32 OWN_POOL = 4;
 
 /// Memory by its address. The target supplies each of these.
 class Memory {
-	/// Where the runtime keeps something of its own: `place` is one of the constants above, which say what type it has.
+	/// The words that the runtime keeps for Core at one of the places below. `T` is what is kept there.
 	@realtime @native static Address<T> own<T>(i32 place);
 
 	/// A new object of class `O` with zeroed room for `count` values of type `T` in the same block, or `null` when there
