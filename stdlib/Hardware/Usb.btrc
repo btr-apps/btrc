@@ -332,7 +332,8 @@ public interface IUsbTransport {
 	/// Releases USB interface `interfaceNumber`.
 	void releaseInterface(u8 interfaceNumber);
 
-	/// Reads up to `maxLength` bytes from an IN endpoint, or returns `null` when no packet is pending.
+	/// Reads up to `maxLength` bytes from an IN endpoint, or returns `null` when the device sends none within the time limit of
+	/// the transport.
 	MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength);
 
 	/// Writes `payload` to an OUT endpoint, returning bytes written.

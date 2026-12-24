@@ -358,22 +358,9 @@ params = [
 ]
 
 [[native.bindings.com-calls]]
-name = "usbIntfReadPipe"
+name = "usbIntfWritePipeTimeout"
 handle = "IoUsbInterface"
-slot = 31
-c-result = "IOReturn"
-result = "i32"
-status = "nonZero"
-params = [
-	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
-	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
-	{ name = "size", role = "buffer", elem = "u32", c-type = "UInt32 *" },
-]
-
-[[native.bindings.com-calls]]
-name = "usbIntfWritePipe"
-handle = "IoUsbInterface"
-slot = 32
+slot = 40
 c-result = "IOReturn"
 result = "i32"
 status = "nonZero"
@@ -381,6 +368,8 @@ params = [
 	{ name = "pipeRef", c-type = "UInt8", type = "u8" },
 	{ name = "buf", role = "buffer", elem = "u8", c-type = "void *" },
 	{ name = "size", c-type = "UInt32", type = "u32" },
+	{ name = "noDataTimeout", c-type = "UInt32", type = "u32" },
+	{ name = "completionTimeout", c-type = "UInt32", type = "u32" },
 ]
 
 # --- Linux hidraw & usbfs (`linux`, `android`) ---

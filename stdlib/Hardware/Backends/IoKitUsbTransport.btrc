@@ -121,7 +121,7 @@ IoUsbInterface queryUsbInterface(IoObject service) {
 	} catch (IError ignored) {}
 }
 
-/// One endpoint of a claimed interface: its pipe index and whether reads on it can time out.
+/// One endpoint of a claimed interface: its pipe index, and whether it is a bulk endpoint, whose transfers can time out.
 class IoKitPipe {
 	public IoUsbInterface owner;
 	public u8 pipeRef;
@@ -232,18 +232,31 @@ public class IoKitUsbTransport implements IUsbTransport {
 		}
 	}
 
+	/// The bulk pipe of `endpointAddress`. IOKit cannot limit how long a transfer on an interrupt endpoint waits, and its
+	/// asynchronous calls need a callback that the binding generator cannot pass to a function table yet.
 	private IoKitPipe requirePipe(u8 endpointAddress) {
 		self.requireService();
 		for _number, entry in self.claimed {
 			IoKitPipe? pipe = entry.pipes[endpointAddress];
 			if (pipe != null) {
+				if (!pipe.isBulk) {
+					throw HardwareUnsupportedError(f"IoKitUsbTransport: endpoint {endpointAddress} is not a bulk endpoint, and IOKit has no timeout for others");
+				}
 				return pipe;
 			}
 		}
 		throw StateError(f"IoKitUsbTransport: endpoint {endpointAddress} is not on a claimed interface");
 	}
 
-	/// Reads one transfer. IOKit cannot time out an interrupt endpoint, so a read on one waits for the device.
+	/// Clears `pipe` after a timeout, which leaves both ends disagreeing on the data toggle.
+	private static bool clearedTimeout(IoKitPipe pipe, PlatformError e) {
+		if (e.code != USB_TRANSACTION_TIMEOUT) {
+			return false;
+		}
+		usbIntfClearPipeStallBothEnds(pipe.owner, pipe.pipeRef);
+		return true;
+	}
+
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
 		IoKitPipe pipe = self.requirePipe(endpointAddress);
 		if (maxLength <= 0) {
@@ -253,17 +266,12 @@ public class IoKitUsbTransport implements IUsbTransport {
 		MemoryRange<u32> size = MemoryRange.allocate<u32>(1);
 		size[0] = u32(maxLength);
 		try {
-			if (pipe.isBulk) {
-				usbIntfReadPipeTimeout(pipe.owner, pipe.pipeRef, raw, size, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
-			} else {
-				usbIntfReadPipe(pipe.owner, pipe.pipeRef, raw, size);
-			}
+			usbIntfReadPipeTimeout(pipe.owner, pipe.pipeRef, raw, size, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
 		} catch (PlatformError e) {
-			if (e.code != USB_TRANSACTION_TIMEOUT) {
-				throw e;
+			if (IoKitUsbTransport.clearedTimeout(pipe, e)) {
+				return null;
 			}
-			usbIntfClearPipeStallBothEnds(pipe.owner, pipe.pipeRef);
-			return null;
+			throw e;
 		}
 		i64 got = i64(size[0]);
 		return got > 0 ? raw.slice(0, got) : null;
@@ -274,7 +282,12 @@ public class IoKitUsbTransport implements IUsbTransport {
 		if (payload.isEmpty) {
 			return 0;
 		}
-		usbIntfWritePipe(pipe.owner, pipe.pipeRef, payload, u32(payload.length));
+		try {
+			usbIntfWritePipeTimeout(pipe.owner, pipe.pipeRef, payload, u32(payload.length), USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
+		} catch (PlatformError e) {
+			IoKitUsbTransport.clearedTimeout(pipe, e);
+			throw e;
+		}
 		return payload.length;
 	}
 
