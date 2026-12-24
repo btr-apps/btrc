@@ -58,27 +58,23 @@ void main() {
 \t\tspirv.fill(0);
 \t\tvb.writeBytes(0, spirv);
 \t\tcolor = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, 3, 1, "rt");
-\t\tmsaa = dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4, "msaa"));
+\t\tmsaa = dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4, label = "msaa"));
 \t\tdepth = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
 \t\tsamp = dev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
 \t\tShaderModule vs = ShaderModule.fromSpirv("vs_main", GpuShaderStage.Vertex, spirv);
 \t\tShaderModule fs = ShaderModule.fromSpirv("fs_main", GpuShaderStage.Pixel, spirv);
 \t\tShaderModule cs = ShaderModule.fromSpirv("cs_main", GpuShaderStage.Compute, spirv, 64, 1, 1);
-\t\tRenderPipelineDesc rpd = RenderPipelineDesc.create(
-\t\t\t"vk-pipe", vs, fs,
-\t\t\t[VertexBufferLayoutDesc(0, 16, VertexStepMode.PerVertex, 1)],
-\t\t\t[VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)],
-\t\t\t[ColorTargetState(GpuFormat.RGBA8Unorm)],
-\t\t\tDepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Less, true),
-\t\t\tGpuTopology.TriangleList, GpuCullMode.Back, FrontFaceWinding.CounterClockwise, 4, 0,
-\t\t\t[ShaderSpecConstant.fromU32(0, 1, "MODE")]
+\t\tRenderPipelineDesc rpd = RenderPipelineDesc(
+\t\t\tvs, fs, depthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, depthWrite = true),
+\t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)],
+\t\t\tcullMode = GpuCullMode.Back, sampleCount = 4, specializationConstants = [ShaderSpecConstant.fromU32(0, 1, "MODE")], label = "vk-pipe"
 \t\t);
-\t\trp = dev.createRenderPipelineFromDesc(rpd);
+\t\trp = dev.createRenderPipeline(rpd);
 \t\tcp = dev.createComputePipelineFromShader(cs, "vk-cs");
-\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
+\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, 0, 0, color.id)], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, resolveTargetId = color.id)], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(rp.id);
 \t\tenc.bindBuffer(0, ub.id, 0);
 \t\tenc.bindTexture(0, color.id);
@@ -151,7 +147,7 @@ void main() {
 \t\tdxil.fill(0);
 \t\tstorageBuf.writeBytes(0, dxil);
 \t\tuniformBuf.writeBytes(0, dxil);
-\t\ttexArr = d3d.createTextureWithDesc(GpuTextureDesc(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, 2, 4, 1, "arr"));
+\t\ttexArr = d3d.createTextureWithDesc(GpuTextureDesc(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2Array, mipLevels = 2, depthOrArrayLayers = 4, label = "arr"));
 \t\trt0 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
 \t\trt1 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
 \t\tdepth = d3d.createTexture(32, 32, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
@@ -159,16 +155,14 @@ void main() {
 \t\tShaderModule vs = ShaderModule.fromDxil("vs_main", GpuShaderStage.Vertex, dxil);
 \t\tShaderModule ps = ShaderModule.fromDxil("ps_main", GpuShaderStage.Pixel, dxil);
 \t\tShaderModule cs = ShaderModule.fromDxil("cs_main", GpuShaderStage.Compute, dxil, 64, 1, 1);
-\t\tRenderPipelineDesc rpd = RenderPipelineDesc.create(
-\t\t\t"d3d-mrt", vs, ps,
-\t\t\t[VertexBufferLayoutDesc(0, 16, VertexStepMode.PerVertex, 1)],
-\t\t\t[VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)],
-\t\t\t[ColorTargetState(GpuFormat.RGBA8Unorm, true), ColorTargetState(GpuFormat.RGBA8Unorm, false)],
-\t\t\tDepthStencilState(GpuFormat.D24PlusStencil8, GpuCompareOp.Less, true)
+\t\tRenderPipelineDesc rpd = RenderPipelineDesc(
+\t\t\tvs, ps, colorTargets = [ColorTargetState(blendEnabled = true), ColorTargetState()],
+\t\t\tdepthStencil = DepthStencilState(GpuFormat.D24PlusStencil8, depthWrite = true),
+\t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)], label = "d3d-mrt"
 \t\t);
-\t\trp = d3d.createRenderPipelineFromDesc(rpd);
+\t\trp = d3d.createRenderPipeline(rpd);
 \t\tcp = d3d.createComputePipelineFromShader(cs, "d3d-cs");
-\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120, GpuFormat.BGRA8Unorm, 3, GpuPresentMode.Fifo, GpuColorSpace.Srgb));
+\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt0.id), ColorAttachmentDesc(rt1.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -425,7 +419,7 @@ MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 
 /// Two overlapping triangles at different depths over a clear color, read back as pixels.
 MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
-\tGpuRenderPipeline pipe = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("live", vs, fs, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)], DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true))); try {
+\tGpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vs, fs, depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "live")); try {
 \tGpuTexture color = dev.createTexture(W, H, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
 \tGpuTexture depth = dev.createTexture(W, H, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
 \tGpuBuffer verts = dev.createBuffer(6 * 16, BUFFER_USAGE_STORAGE); try {
@@ -439,7 +433,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\tverts.writeBytes(0, v);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("scene");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.125, 0.25, 0.5, 1.0)], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearR = 0.125, clearG = 0.25, clearB = 0.5)], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
@@ -666,7 +660,7 @@ import Library.System.File;
 ShaderModule kernel(GpuDevice gpu, string name) {
 \tstring? file = Env.get("LIVE_PTX");
 \tif (file != null) {
-\t\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, 64), File.readBytes(file));
+\t\treturn ShaderModule.fromEmbedded(ShaderFormat.Cuda, ShaderReflection(name, GpuShaderStage.Compute, workgroupX = 64), File.readBytes(file));
 \t}
 \tGpuBuffer any = gpu.createBuffer(256, BUFFER_USAGE_STORAGE); try {
 \t\tShaderCalls shaders = ShaderCalls(gpu);

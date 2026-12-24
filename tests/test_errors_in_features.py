@@ -28,8 +28,8 @@ public bool sames<T : IEquatable>(T a, T b) { bool made = same<T>(a, b); Trace.s
 public string shown(IFormattable a) { return f"<{a}>"; }
 public string showns(IFormattable a) { string made = shown(a); Trace.steps += 1; return made; }
 
-public void add<T : IEquatable>(Set<T> set, T key) { set.add(key); }
-public void adds<T : IEquatable>(Set<T> set, T key) { add<T>(set, key); Trace.steps += 1; }
+public void add<T : IKey>(Set<T> set, T key) { set.add(key); }
+public void adds<T : IKey>(Set<T> set, T key) { add<T>(set, key); Trace.steps += 1; }
 """
 BAD = """public class Bad implements IHashable, IFormattable {
     public u64 hashCode() { throw StateError("hash"); }

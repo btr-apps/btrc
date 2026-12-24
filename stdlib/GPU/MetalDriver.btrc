@@ -488,19 +488,19 @@ public class MetalDriver implements IGpuBackend {
 	}
 
 	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		return self.makeCompute(null, entryPoint, Vector<ShaderSpecConstant>(), workgroupX, workgroupY, workgroupZ);
+		return self.makeCompute(ShaderModule.fromLibrary(entryPoint, GpuShaderStage.Compute), [], workgroupX, workgroupY, workgroupZ);
 	}
 
 	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		ShaderReflection declared = shader.reflection;
-		return self.makeCompute(shader, declared.entryPoint, specializationConstants || Vector<ShaderSpecConstant>(), declared.workgroupX, declared.workgroupY, declared.workgroupZ);
+		return self.makeCompute(shader, specializationConstants || [], declared.workgroupX, declared.workgroupY, declared.workgroupZ);
 	}
 
-	private Handle<GpuComputePipeline> makeCompute(ShaderModule? shader, string entryPoint, Vector<ShaderSpecConstant> constants, i32 x, i32 y, i32 z) {
+	private Handle<GpuComputePipeline> makeCompute(ShaderModule shader, Vector<ShaderSpecConstant> constants, i32 x, i32 y, i32 z) {
 		MetalEncoder open = self.requireOpen("create compute pipeline");
 		PoolRef? pool = pushPool();
 		try {
-			MtlObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, entryPoint, GpuShaderStage.Compute, constants);
+			MtlObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, constants);
 			GpuPipelineFacts facts = GpuPipelineFacts();
 			facts.addNeeds(shader.reflection, STAGE_FIRST);
 			return self.addCompute(open, function, facts, x, y, z);
