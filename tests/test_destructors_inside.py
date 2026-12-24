@@ -482,8 +482,6 @@ void main() {
 }
 """)
 
-    # Today the menu is empty while its items are made, and then it has those of both calls.
-    @unittest.expectedFailure
     @unittest.skipIf(sys.platform == "darwin", "no collection starts while a menu's items are callbacks that C has")
     def test_a_menu_that_gets_other_items(self):
         self.none_wrong("UI", "UI.Services.Menu", """

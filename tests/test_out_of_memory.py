@@ -519,8 +519,6 @@ void main() {
 }
 """)
 
-    # Today the menu has lost its items then, and has only some of the new ones.
-    @unittest.expectedFailure
     @(live_session if sys.platform == "darwin" else lambda test: test)
     def test_a_menu_that_has_no_room(self):
         self.prints(["failed true, wrong 0"], "UI", "UI.Services.Menu", """

@@ -10,66 +10,72 @@ bool platformClipboardWriteText(string text, string? boardName) {
 
 void platformClipboardClear(string? boardName) {}
 
-/// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
-class PlatformMenuPeer {
-	string menuTitle;
-	Function<void(string)>? invokeCb;
+/// The items for a portable menu, which are made before the menu shows them.
+class PlatformMenuItems {
 	Vector<string> ids;
 	Vector<bool> isSep;
 	Map<string, bool> enabledMap;
-	bool closedFlag = false;
 
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
-		self.menuTitle = title;
-		self.invokeCb = onInvoke;
+	PlatformMenuItems() {
 		self.ids = Vector<string>();
 		self.isSep = Vector<bool>();
 		self.enabledMap = Map<string, bool>();
 	}
 
-	@inline @realtime bool isNative { get => false; }
-	i64 nativeItemCount { get => self.ids.length; }
-	string title { get => self.menuTitle; }
-
-	void clearItems() {
-		self.ids.clear();
-		self.isSep.clear();
-		self.enabledMap.clear();
-	}
-
-	void appendSeparator() {
+	void addSeparator() {
 		self.ids.push("");
 		self.isSep.push(true);
 	}
 
-	bool isSeparatorAt(i64 index) {
-		return index >= 0 && index < self.isSep.length && self.isSep[index];
-	}
-
-	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
+	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
 		self.ids.push(id);
 		self.isSep.push(false);
 		if (submenu == null && !id.isEmpty) {
 			self.enabledMap[id] = enabled;
 		}
 	}
+}
+
+/// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
+class PlatformMenuPeer {
+	string menuTitle;
+	Function<void(string)>? invokeCb;
+	PlatformMenuItems shown;
+	bool closedFlag = false;
+
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
+		self.menuTitle = title;
+		self.invokeCb = onInvoke;
+		self.shown = PlatformMenuItems();
+	}
+
+	@inline @realtime bool isNative { get => false; }
+	i64 nativeItemCount { get => self.shown.ids.length; }
+	string title { get => self.menuTitle; }
+
+	/// Items for this menu, with none in them yet.
+	PlatformMenuItems newItems() {
+		return PlatformMenuItems();
+	}
+
+	/// Shows `items` in place of the ones that are in the menu.
+	void show(PlatformMenuItems items) {
+		self.shown = items;
+	}
+
+	bool isSeparatorAt(i64 index) {
+		return index >= 0 && index < self.shown.isSep.length && self.shown.isSep[index];
+	}
 
 	bool triggerNativeItem(string id) {
-		if (self.closedFlag) {
+		if (self.closedFlag || self.shown.enabledMap[id] != true) {
 			return false;
 		}
-		bool? en = self.enabledMap[id];
-		if (en != null) {
-			if (!en) {
-				return false;
-			}
-			Function<void(string)>? cb = self.invokeCb;
-			if (cb != null) {
-				cb(id);
-			}
-			return true;
+		Function<void(string)>? cb = self.invokeCb;
+		if (cb != null) {
+			cb(id);
 		}
-		return false;
+		return true;
 	}
 
 	void installAsMainMenu() {}
