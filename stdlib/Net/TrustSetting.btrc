@@ -1,4 +1,4 @@
-//! TrustSetting: what macOS's settings for a certificate mean in TLS, apart from how they are read (see `NetOsMac`).
+//! TrustSetting: what macOS's settings for a certificate mean in TLS, apart from how they are read (see `SystemTrustMac`).
 
 // `SecTrustSettingsResult`. A result of 0, or one that isn't listed, is invalid.
 const i64 TRUST_SETTING_ROOT = 1;

@@ -6,10 +6,12 @@ import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
-import Library.Net.NetOsHooks;
+import Library.Net.SystemTrust;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
+import Library.Net.TrustFiles;
 import Library.System.Clock;
+import Library.System.Env;
 import Library.System.Error;
 
 /// The largest file of certificates that is read.
@@ -141,7 +143,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvDir(string envName, string dirList) {
 		TrustStore store = TrustStore();
-		for rawDir in dirList.split(osPathListSep()) {
+		for rawDir in dirList.split(PlatformInfo.current().listSep) {
 			string folder = rawDir.trim();
 			if (folder.isEmpty) {
 				continue;

@@ -1,29 +1,34 @@
-//! Portable non-POSIX Unix domain socket fallback (Windows and Web targets).
+//! UnixSocketNone: what `UnixSocket` gets on Windows and the web, where the library has no Unix domain sockets.
 
 import Library.System.Error;
 
-/// Monotonic clock fallback on non-POSIX targets.
-@inline @realtime i64 fallbackUnixSocketMonotonicNanos() {
+/// No clock: nothing here waits.
+@inline @realtime i64 unixSocketMonotonicNanos() {
 	return 0;
 }
 
-/// Throws a timeout error on non-POSIX targets.
-void fallbackThrowUnixSocketTimeout(string op, i32 timeoutMs) {
+/// Says that `op` took longer than `timeoutMs`.
+void throwUnixSocketTimeout(string op, i32 timeoutMs) {
 	throw StateError(f"{op} timed out after {timeoutMs}ms");
 }
 
 /// Says that this target has no `AF_UNIX` sockets here, where one was to be connected or bound.
-void fallbackUnixUnsupported(string path) {
+void unixSocketUnsupported(string path) {
 	throw SystemError(SystemErrorKind.Unsupported, 0, "UnixSocket", path, "AF_UNIX sockets are not supported on this target");
 }
 
-/// Fallback stream placeholder on non-POSIX targets.
-class FallbackUnixStream {
+/// A stream that is never open.
+class PlatformUnixStream {
 	private bool closed = true;
 
-	FallbackUnixStream() {}
+	PlatformUnixStream() {}
 
-	~FallbackUnixStream() {
+	static PlatformUnixStream connect(string path) {
+		unixSocketUnsupported(path);
+		return PlatformUnixStream();
+	}
+
+	~PlatformUnixStream() {
 		self.closed = true;
 	}
 
@@ -54,14 +59,19 @@ class FallbackUnixStream {
 	}
 }
 
-/// Fallback listener placeholder on non-POSIX targets.
-class FallbackUnixListener {
+/// A listener that is never open.
+class PlatformUnixListener {
 	private string boundPath = "";
 	private bool closed = true;
 
-	FallbackUnixListener() {}
+	PlatformUnixListener() {}
 
-	~FallbackUnixListener() {
+	static PlatformUnixListener bind(string path, i32 backlog) {
+		unixSocketUnsupported(path);
+		return PlatformUnixListener();
+	}
+
+	~PlatformUnixListener() {
 		self.closed = true;
 	}
 
@@ -71,6 +81,10 @@ class FallbackUnixListener {
 
 	@inline @realtime bool pollAcceptable(i32 timeoutMs) {
 		return false;
+	}
+
+	PlatformUnixStream? accept(i32 timeoutMs) {
+		return null;
 	}
 
 	@closes @noThrow void close() {

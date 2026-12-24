@@ -154,10 +154,8 @@ void main() {
 """
 
 # In a copy of the package, what stands in for the system's resolver: a name is its own answer, one or more addresses joined by `+`.
-RESOLVER = """import Library.Net.{HostLookup, IpAddr, NetDnsPosix, Socket};
-import Library.System.{Clock, Error};
-
-HostAddresses scriptedResolveHost(string host) {
+RESOLVER = """
+HostAddresses osResolveHost(string host) {
 	if (host == "slow.example") {
 		Clock.sleepMillis(1000);
 		return HostAddresses([SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)]);
@@ -336,12 +334,13 @@ class TestNames(LimitsTestCase):
         super().setUpClass()
         copy = cls.tmp / "Net"
         shutil.copytree(ROOT / "stdlib" / "Net", copy, ignore=shutil.ignore_patterns("build"))
-        (copy / "Resolver.btrc").write_text(RESOLVER)
-        for hooks in (copy / "tables").glob("net_os_*.btrd"):
-            text = hooks.read_text()
-            scripted = re.sub(r"osResolveHost\(string host\) \{\{ return \w+\(host\); \}\}", "osResolveHost(string host) {{ return scriptedResolveHost(host); }}", text)
-            assert scripted != text, hooks
-            hooks.write_text(scripted.replace(r"import Library.Net.HostLookup;", r"import Library.Net.HostLookup;\nimport Library.Net.Resolver;"))
+        resolver = copy / "HostResolverPosix.btrc"
+        text = resolver.read_text()
+        for old, new in (("HostAddresses osResolveHost(", "HostAddresses systemResolveHost("),
+                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.System.Clock;")):
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        resolver.write_text(text + RESOLVER)
         cls.program = cls.build("Names", NAMES, {"Library.Net": copy})
 
     def lines(self, *arguments: str) -> list[str]:

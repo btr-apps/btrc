@@ -1,4 +1,4 @@
-//! NetOsMac: the roots that macOS trusts, and those that an administrator or the user told it not to.
+//! SystemTrustMac: the roots that macOS trusts, and those that an administrator or the user told it not to.
 
 import Library.Net.NetOsAppleCommon;
 import Library.Net.RawApplePool;
@@ -38,7 +38,7 @@ Vector<SecRef> macItems(SecRef? array) {
 }
 
 /// The roots that Apple ships and those that somebody added to them, in DER. Throws a `SystemError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> macSystemAnchorDers() {
+Vector<MemoryRange<u8>> osSystemAnchorDers() {
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 	PoolRef? pool = applePushAutoreleasePool();
 	try {
@@ -98,7 +98,7 @@ Vector<TrustSetting>? macTrustSettings(SecRef certificate, u32 domain) {
 }
 
 /// The certificates that the user or an administrator set to "Never Trust", in DER. Throws a `SystemError` if macOS doesn't tell.
-Vector<MemoryRange<u8>> macDistrustedDers() {
+Vector<MemoryRange<u8>> osDistrustedDers() {
 	u32 user = u32(kSecTrustSettingsDomainUser());
 	u32 administrator = u32(kSecTrustSettingsDomainAdmin());
 	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
@@ -121,7 +121,7 @@ Vector<MemoryRange<u8>> macDistrustedDers() {
 	return out;
 }
 
-/// Returns the native macOS `AppleSecTrustVerifier`.
-ICertificateVerifier? macDefaultCertVerifier() {
+/// The verifier that asks macOS whether it trusts a chain.
+ICertificateVerifier? osDefaultCertVerifier() {
 	return appleDefaultCertVerifier();
 }

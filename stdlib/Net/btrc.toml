@@ -20,77 +20,85 @@ module = "Library.Net.TlsWireTable"
 schema = ["tables/tls_wire.btrd"]
 template = "tables/tls_wire_emit.btrd"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.NetSocketBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_sock_posix.btrd"
+file = "NetSocketBackendPosix.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.NetSocketBackend"
 os = ["windows"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_sock_windows.btrd"
+file = "NetSocketBackendWindows.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.HttpTransportBackend"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/http_transport_native.btrd"
+file = "HttpTransportBackendNative.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.HttpTransportBackend"
 os = ["web"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/http_transport_web.btrd"
+file = "HttpTransportBackendWeb.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["macos", "ios", "ipados"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_os_apple.btrd"
+file = "UnixOsApple.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_os_linux.btrd"
+file = "UnixOsLinux.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_sock_posix.btrd"
+file = "UnixSocketPosix.btrc"
 
-[[generate]]
+[[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
 os = ["windows", "web"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/unix_sock_fallback.btrd"
+file = "UnixSocketNone.btrc"
 
-[[generate]]
-module = "Library.Net.NetOsHooks"
-os = ["macos"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_os_macos.btrd"
+[[platform.modules]]
+module = "Library.Net.HostResolver"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "HostResolverPosix.btrc"
 
-[[generate]]
-module = "Library.Net.NetOsHooks"
-os = ["ios", "ipados"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_os_apple_mobile.btrd"
-
-[[generate]]
-module = "Library.Net.NetOsHooks"
-os = ["linux", "android"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_os_linux.btrd"
-
-[[generate]]
-module = "Library.Net.NetOsHooks"
+[[platform.modules]]
+module = "Library.Net.HostResolver"
 os = ["windows"]
-schema = ["tables/net_backend.btrd"]
-template = "tables/net_os_windows.btrd"
+file = "HostResolverWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["macos"]
+file = "SystemTrustMac.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["ios", "ipados"]
+file = "SystemTrustAppleMobile.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["linux", "android"]
+file = "SystemTrustLinux.btrc"
+
+[[platform.modules]]
+module = "Library.Net.SystemTrust"
+os = ["windows"]
+file = "SystemTrustWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Net.TrustFiles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "TrustFilesPosix.btrc"
+
+[[platform.modules]]
+module = "Library.Net.TrustFiles"
+os = ["windows"]
+file = "TrustFilesWindows.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
@@ -114,8 +122,6 @@ modules = [
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
 	"SocketPosix.btrc",
-	"NetDnsPosix.btrc",
-	"NetOsPosixFs.btrc",
 	"PosixUnixSocket.btrc",
 ]
 
@@ -123,7 +129,6 @@ modules = [
 os = ["windows"]
 modules = [
 	"SocketWindows.btrc",
-	"NetOsWindows.btrc",
 	"ChainVerifierWindows.btrc",
 ]
 
@@ -132,20 +137,8 @@ os = ["web"]
 modules = ["HttpTransportWeb.btrc"]
 
 [[platform.modules]]
-os = ["macos"]
-modules = ["NetOsMac.btrc"]
-
-[[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["UnixOsApple.btrc", "NetOsAppleCommon.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["UnixOsLinux.btrc", "NetOsLinux.btrc"]
-
-[[platform.modules]]
-os = ["windows", "web"]
-modules = ["FallbackUnixSocket.btrc"]
+modules = ["NetOsAppleCommon.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"

@@ -3,7 +3,7 @@
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.X509;
 import Library.Crypto.X509Oids;
-import Library.Net.NetOsWindows;
+import Library.Net.SystemTrust;
 import Library.Net.RawWinCrypt;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
