@@ -24,7 +24,7 @@ from native_macos import live_macos, live_session  # noqa: E402
 from tests import real_headers  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class TestStdlibUiNative(unittest.TestCase):

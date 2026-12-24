@@ -27,7 +27,7 @@ from btrc.build import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class UiProgram(unittest.TestCase):
@@ -335,7 +335,7 @@ void main() {
         lines = self._run_ui_prog("""import Library.System.WorkScheduler;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.Geometry.{PanZoom, Rect};
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -374,14 +374,14 @@ void main() {
 	PanZoom cam = PanZoom(10.0, 20.0, 1.0);
 	PanZoom camCopy = cam;
 	camCopy.panBy(99.0, 99.0);
-	var (wbx, wby) = cam.viewportToWorld(200.0, 150.0);
-	cam.zoomAt(2.5, 200.0, 150.0);
-	var (wax, way) = cam.viewportToWorld(200.0, 150.0);
+	Point before = cam.toContent(Point(200.0, 150.0));
+	cam.zoomAt(2.5, Point(200.0, 150.0));
+	Point after = cam.toContent(Point(200.0, 150.0));
 	MemoryRange<Rect> rectBuf = MemoryRange.allocate<Rect>(1);
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
 	MemoryRange<ThemeColor> tcBuf = MemoryRange.allocate<ThemeColor>(1);
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
-	bool camOk = Math.absFloat(wbx - wax) < 1e-6 && Math.absFloat(wby - way) < 1e-6 && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
+	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}".startsWith("ThemeColor(");
 
 	// Physical-pixel LodRefinery (LodStage.Full + WorkScheduler.close()).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -917,6 +917,7 @@ void main() {
         """Runs all stdlib/UI doc samples (zero Library.Media!) and checks ISO C11 `-pedantic-errors` + cross-targets."""
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
+            ("Library.Geometry", ROOT / "stdlib" / "Geometry"),
             ("Library.System", ROOT / "stdlib" / "System"),
             ("Library.UI", UI_STDLIB),
         ]

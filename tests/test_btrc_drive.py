@@ -31,6 +31,7 @@ DEFAULT_UI_TEST_DEPS = (
     "Library.Net",
     "Library.Media",
     "Library.Crypto",
+    "Library.Geometry",
     "Library.UI",
     "Library.Testing",
     "Library.Testing.UI",

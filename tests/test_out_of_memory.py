@@ -741,8 +741,8 @@ void main() {
 """)
 
     def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
-                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+        self.prints(["failed true, wrong 0"], "Geometry UI", """Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost
+                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
 class Count { public i64 count = 0; }
 class Shown {
 	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
