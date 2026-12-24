@@ -274,7 +274,19 @@ fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name =
 [[native.bindings.records]]
 name = "VkPhysicalDeviceFeatures2"
 c-type = "VkPhysicalDeviceFeatures2"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan11Features", c-type = "void *" }, { name = "features.robustBufferAccess", btrc = "robustBufferAccess", type = "u32", c-type = "VkBool32" }, { name = "features.fullDrawIndexUint32", btrc = "fullDrawIndexUint32", type = "u32", c-type = "VkBool32" }, { name = "features.independentBlend", btrc = "independentBlend", type = "u32", c-type = "VkBool32" }, { name = "features.depthBiasClamp", btrc = "depthBiasClamp", type = "u32", c-type = "VkBool32" }, { name = "features.samplerAnisotropy", btrc = "samplerAnisotropy", type = "u32", c-type = "VkBool32" }, { name = "features.vertexPipelineStoresAndAtomics", btrc = "vertexPipelineStoresAndAtomics", type = "u32", c-type = "VkBool32" }, { name = "features.fragmentStoresAndAtomics", btrc = "fragmentStoresAndAtomics", type = "u32", c-type = "VkBool32" }, { name = "features.shaderInt64", btrc = "shaderInt64", type = "u32", c-type = "VkBool32" }, { name = "features.shaderInt16", btrc = "shaderInt16", type = "u32", c-type = "VkBool32" }]
+fields = [
+    { name = "sType", type = "u32", c-type = "VkStructureType" },
+    { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan11Features", c-type = "void *" },
+    { name = "features.robustBufferAccess", btrc = "robustBufferAccess", type = "u32", c-type = "VkBool32" },
+    { name = "features.fullDrawIndexUint32", btrc = "fullDrawIndexUint32", type = "u32", c-type = "VkBool32" },
+    { name = "features.independentBlend", btrc = "independentBlend", type = "u32", c-type = "VkBool32" },
+    { name = "features.depthBiasClamp", btrc = "depthBiasClamp", type = "u32", c-type = "VkBool32" },
+    { name = "features.samplerAnisotropy", btrc = "samplerAnisotropy", type = "u32", c-type = "VkBool32" },
+    { name = "features.vertexPipelineStoresAndAtomics", btrc = "vertexPipelineStoresAndAtomics", type = "u32", c-type = "VkBool32" },
+    { name = "features.fragmentStoresAndAtomics", btrc = "fragmentStoresAndAtomics", type = "u32", c-type = "VkBool32" },
+    { name = "features.shaderInt64", btrc = "shaderInt64", type = "u32", c-type = "VkBool32" },
+    { name = "features.shaderInt16", btrc = "shaderInt16", type = "u32", c-type = "VkBool32" },
+]
 [[native.bindings.records]]
 name = "VkDeviceCreateInfo"
 c-type = "VkDeviceCreateInfo"
