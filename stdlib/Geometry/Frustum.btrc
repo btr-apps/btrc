@@ -15,15 +15,6 @@ public struct Frustum implements IFormattable {
 	public const f32x4 near;
 	public const f32x4 far;
 
-	@realtime public Frustum(f32x4 left, f32x4 right, f32x4 bottom, f32x4 top, f32x4 near, f32x4 far) {
-		self.left = left;
-		self.right = right;
-		self.bottom = bottom;
-		self.top = top;
-		self.near = near;
-		self.far = far;
-	}
-
 	@inline @realtime private static f32x4 normalizePlane(f32x4 plane) {
 		f64 length = Math.hypot(Math.hypot(f64(plane.x), f64(plane.y)), f64(plane.z));
 		if (!Math.isFinite(length) || length <= PLANE_EPSILON) {
