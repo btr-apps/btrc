@@ -51,15 +51,11 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 		throw PlatformError("NSView.layer", -1);
 	}
 
-	ObjcClass? repCls = objc_lookUpClass("NSBitmapImageRep");
-	if (repCls == null) {
-		throw PlatformError("objc_lookUpClass(NSBitmapImageRep)", -1);
+	NSImageRep? made = NSBitmapImageRep_alloc();
+	if (made == null) {
+		throw PlatformError("NSBitmapImageRep.alloc", -1);
 	}
-	NSView? repRaw = class_createInstance(repCls, 0);
-	if (repRaw == null) {
-		throw PlatformError("class_createInstance(NSBitmapImageRep)", -1);
-	}
-	NSView? rep = NSBitmapImageRep_initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(repRaw, null, pw, ph, CAPTURE_BITS_PER_SAMPLE, CAPTURE_SAMPLES_PER_PIXEL, true, false, makeAppKitString("NSDeviceRGBColorSpace"), CAPTURE_BITMAP_FORMAT_DEFAULT, pw * CAPTURE_BPP, CAPTURE_BITS_PER_PIXEL);
+	NSImageRep? rep = NSBitmapImageRep_initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(made, null, pw, ph, CAPTURE_BITS_PER_SAMPLE, CAPTURE_SAMPLES_PER_PIXEL, true, false, makeAppKitString("NSDeviceRGBColorSpace"), CAPTURE_BITMAP_FORMAT_DEFAULT, pw * CAPTURE_BPP, CAPTURE_BITS_PER_PIXEL);
 	if (rep == null) {
 		throw PlatformError("NSBitmapImageRep.initWithBitmapDataPlanes:", -1);
 	}

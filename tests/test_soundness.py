@@ -440,15 +440,15 @@ class Soundness(Programs):
         class Part {
             string name;
             public Part(string name) { self.name = name; }
-            @noThrow public ~Part() { string.printLine(self.name); }
+            @noThrow public ~Part() { Console.print(self.name); }
         }
         class Whole {
             Part? first = Part("first");
             Part? second = Part("second");
             Part? third = Part("third");
             public Whole() {}
-            @noThrow void close() { self.first = null; string.printLine("closed"); }
-            @noThrow public ~Whole() { self.close(); self.second = null; string.printLine("after"); }
+            @noThrow void close() { self.first = null; Console.print("closed"); }
+            @noThrow public ~Whole() { self.close(); self.second = null; Console.print("after"); }
         }
         """)
 
@@ -724,7 +724,7 @@ class Soundness(Programs):
             public Named? second = null;
             public Vector<Named> rest = Vector<Named>();
             public Named(string name) { self.name = name; }
-            @noThrow public ~Named() { string.printLine(self.name); }
+            @noThrow public ~Named() { Console.print(self.name); }
         }
         class Watcher {
             @weak Named? seen = null;

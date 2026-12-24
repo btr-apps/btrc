@@ -51,11 +51,6 @@ public struct ZipEntry {
 		self.uncompressedSize = Math.max(0, uncompressedSize);
 		self.localHeaderOffset = localHeaderOffset;
 	}
-
-	/// Whether both say the same.
-	@inline @noThrow public bool operator ==(ZipEntry other) {
-		return self.name == other.name && self.method == other.method && self.crc32 == other.crc32 && self.compressedSize == other.compressedSize && self.uncompressedSize == other.uncompressedSize && self.localHeaderOffset == other.localHeaderOffset;
-	}
 }
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.

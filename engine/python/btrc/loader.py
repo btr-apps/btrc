@@ -53,7 +53,7 @@ class Type:
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
     layout: tuple | None = None  # POD (size, align) or multipliers, and the most bytes and local bytes: @layout
-    derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, member) on a generic type
+    derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, makes) on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
 
     def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,

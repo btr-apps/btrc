@@ -41,7 +41,7 @@ public class X509Chain {
 
 	private static bool pathContains(Vector<X509Certificate> path, X509Certificate cert) {
 		for item in path {
-			if (ConstantTime.equals(item.rawDer, cert.rawDer)) {
+			if (ConstantTime.equals(item.rawDER, cert.rawDER)) {
 				return true;
 			}
 		}
@@ -70,7 +70,7 @@ public class X509Chain {
 
 	private static bool isExplicitlyDistrusted(X509Certificate cert, Vector<X509Certificate> trustedRoots, bool requireServerAuth, bool requireClientAuth) {
 		for anchor in trustedRoots {
-			if (ConstantTime.equals(anchor.rawDer, cert.rawDer) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
+			if (ConstantTime.equals(anchor.rawDER, cert.rawDER) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
 				if (requireServerAuth && anchor.isDistrustedForServerAuth()) {
 					return true;
 				}
@@ -97,13 +97,13 @@ public class X509Chain {
 				return false;
 			}
 		}
-		for dns in cert.sanDnsNames {
-			if (!nc.allowsDns(dns)) {
+		for dns in cert.sanDNSNames {
+			if (!nc.allowsDNS(dns)) {
 				return false;
 			}
 		}
-		for ip in cert.sanIpAddresses {
-			if (!nc.allowsIp(ip)) {
+		for ip in cert.sanIPAddresses {
+			if (!nc.allowsIP(ip)) {
 				return false;
 			}
 		}
@@ -114,7 +114,7 @@ public class X509Chain {
 	private static bool pathSatisfiesConstraints(Vector<X509Certificate> path, X509NameConstraints nc) {
 		i64 names = 0;
 		for cert in path {
-			names += 1 + cert.sanDnsNames.length + cert.sanIpAddresses.length + cert.sanDirectoryNames.length;
+			names += 1 + cert.sanDNSNames.length + cert.sanIPAddresses.length + cert.sanDirectoryNames.length;
 		}
 		if (names * nc.length > X509_MAX_NAME_COMPARISONS) {
 			return false;
@@ -143,16 +143,16 @@ public class X509Chain {
 	}
 
 	private static X509VerifyResult? checkIssuerConstraints(X509Certificate issuer, Vector<X509Certificate> path, i64 nonSelfIssuedIntermediates, i64 nowUnixSeconds, bool requireServerAuth, bool requireClientAuth, bool isRoot) {
-		if (!issuer.unsupportedCriticalOid.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"unsupported critical X.509 extension '{issuer.unsupportedCriticalOid}'");
+		if (!issuer.unsupportedCriticalOID.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"unsupported critical X.509 extension '{issuer.unsupportedCriticalOID}'");
 		}
 		X509VerifyResult? valErr = X509Chain.checkValidity(issuer, nowUnixSeconds);
 		if (valErr != null) {
 			return valErr;
 		}
 		if (!isRoot || issuer.hasBasicConstraints) {
-			if (!issuer.isCa) {
-				return X509VerifyResult(X509VerifyStatus.NotCa, "issuing certificate BasicConstraints.cA is not true");
+			if (!issuer.isCA) {
+				return X509VerifyResult(X509VerifyStatus.NotCA, "issuing certificate BasicConstraints.cA is not true");
 			}
 		}
 		if (issuer.hasKeyUsage && !issuer.keyUsageKeyCertSign) {
@@ -189,7 +189,7 @@ public class X509Chain {
 				return 80;
 			case X509VerifyStatus.ExtendedKeyUsageViolation:
 				return 75;
-			case X509VerifyStatus.NotCa:
+			case X509VerifyStatus.NotCA:
 				return 70;
 			case X509VerifyStatus.KeyUsageViolation:
 				return 65;
@@ -316,8 +316,8 @@ public class X509Chain {
 	/// Checks what the peer's own certificate says about itself: its critical extensions, dates, host and purpose. Returns null if all is
 	/// well. Whether to trust the certificate at all is for its issuers. A server's certificate can't be checked without a `host`.
 	public static X509VerifyResult? checkLeaf(X509Certificate leaf, X509Host? host, i64 nowUnixSeconds, bool requireServerAuth = true, bool requireClientAuth = false) {
-		if (!leaf.unsupportedCriticalOid.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"leaf certificate has unsupported critical extension '{leaf.unsupportedCriticalOid}'");
+		if (!leaf.unsupportedCriticalOID.isEmpty) {
+			return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"leaf certificate has unsupported critical extension '{leaf.unsupportedCriticalOID}'");
 		}
 		X509VerifyResult? datesErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
 		if (datesErr != null) {
@@ -350,9 +350,9 @@ public class X509Chain {
 		}
 		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
 		for root in trustedRoots {
-			if (ConstantTime.equals(root.rawDer, leaf.rawDer)) {
-				if (!root.unsupportedCriticalOid.isEmpty) {
-					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOid}'");
+			if (ConstantTime.equals(root.rawDER, leaf.rawDER)) {
+				if (!root.unsupportedCriticalOID.isEmpty) {
+					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
 				}
 				X509VerifyResult? pinEkuErr = X509Chain.checkPurposeEku(root, requireServerAuth, requireClientAuth);
 				if (pinEkuErr != null) {

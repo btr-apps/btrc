@@ -26,10 +26,6 @@ struct ScriptToken {
 		self.column = column;
 		self.kind = kind;
 	}
-
-	@inline @noThrow bool operator ==(ScriptToken other) {
-		return self.kind == other.kind && self.text == other.text && self.line == other.line && self.column == other.column;
-	}
 }
 
 /// Tokenizer for `Library.Scripting` supporting comments, escapes, hex/decimal/float numbers, and keywords.

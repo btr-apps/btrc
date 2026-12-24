@@ -282,8 +282,9 @@ class Writer(Control):
                 return lv, 0, ""
             if slot.name in ("owner", "inside"):
                 return ownership.owner_slot(self, core, slot), 0, ""
-            if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
+            if slot.name in ("n", "enclosing", "inFunction", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
+                        else self.own["name"] if slot.name == "inFunction"
                         else self.places[id(core)] if slot.name == "place"
                         else self.visit_slot(core) if slot.name == "visit"
                         else slot.separator.join(self.unwind(core.feature.exits))), 0, ""

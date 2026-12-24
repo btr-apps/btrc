@@ -298,8 +298,8 @@ public class Process {
 	}
 
 	/// Returns the OS-specific signal number for `sig` on `os`.
-	@inline @realtime public static i32 signalNumberForOs(TargetOS os, Signal sig) {
-		return signalNumberForOs(os, sig);
+	@inline @realtime public static i32 signalNumberForOS(TargetOS os, Signal sig) {
+		return signalNumberForOS(os, sig);
 	}
 
 	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
