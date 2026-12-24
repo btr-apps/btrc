@@ -312,8 +312,6 @@ i32 main(Vector<string> args) {
             at = match.end() + (match.end() == match.start())
         return " ".join(lines)
 
-    # Today each `[:` looks for a `]` through the rest of the pattern, which takes far more than the time limit here.
-    @unittest.expectedFailure
     def test_a_pattern_of_open_classes_takes_as_long_as_it_is(self):
         self.run_program("OpenClasses", """
 import Library.Core.Text.Regex;
