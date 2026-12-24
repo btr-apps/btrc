@@ -542,23 +542,39 @@ void main() {
 import Interop.Web.WebSystem;
 import Library.System.AppDirs;
 import Library.System.Clock;
+import Library.System.Directory;
 import Library.System.Env;
 import Library.System.Error;
+import Library.System.File;
 import Library.System.MappedFile;
 import Library.System.PlatformTable;
 import Library.System.Power;
 import Library.System.PowerTypes;
+import Library.System.Process;
 import Library.System.ProcessMetrics;
 import Library.System.Sync;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
 import Library.System.WorkScheduler;
 
+bool isUnsupported(Function<void()> action) {
+	try {
+		action();
+	} catch (SystemError e) {
+		return e.kind == SystemErrorKind.Unsupported;
+	}
+	return false;
+}
+
 void main() {
 	i64 mono = Clock.monotonicNanos();
 	i64 wall = Clock.realtimeNanos();
-	Clock.sleepMillis(1);
 	Clock.waitMillis(1);
+	bool sleepUnsupported = isUnsupported(() => { Clock.sleepMillis(1); });
+	bool identityUnsupported = isUnsupported(() => { Process.pid(); }) && isUnsupported(() => { Process.parentPid(); })
+		&& isUnsupported(() => { Process.uid(); }) && isUnsupported(() => { Process.effectiveUid(); });
+	bool hostNameUnsupported = isUnsupported(() => { Env.hostName(); });
+	bool cwdUnsupported = isUnsupported(() => { Directory.current(); });
 
 	WorkScheduler ws = WorkScheduler(2, 2);
 	bool singleThread = false;
@@ -583,14 +599,55 @@ void main() {
 
 	PowerState ps = PowerState.current();
 	bool powerHonest = !ps.isSupported && ps.status == BatteryStatus.Unknown;
+	bool powerStructEq = WebPowerState(false, 0) == WebPowerState(false, 0) && WebPowerState(false, 0) != WebPowerState(false, null);
+	bool batteryOk = batteryPercent(0.0) == 0 && batteryPercent(0.505) == 51 && batteryPercent(1.0) == 100
+		&& batteryPercent(Math.nan()) == null && batteryPercent(-0.5) == null && batteryPercent(1.5) == null;
 
 	PlatformInfo plat = Env.platform();
 	i64 page = Env.pageSize();
-	string host = Env.hostName();
 	string? ua = Env.get("USER_AGENT");
-	Env.set("BTRC_WEB_KEY", "ok");
+	bool envSetUnsupported = false;
+	try {
+		Env.set("BTRC_WEB_KEY", "ok");
+	} catch (SystemError e) {
+		envSetUnsupported = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool envBadName = false;
+	try {
+		Env.set("BAD=KEY", "ok");
+	} catch (InvalidArgumentError ignored) {
+		envBadName = true;
+	}
 	Env.unset("BTRC_WEB_KEY");
 	string cfg = ApplicationDirectories.configDir("btrc");
+
+	bool fileUnsupported = !File.exists("demo.txt");
+	try {
+		File f = File.openRead("demo.txt");
+		f.close();
+		fileUnsupported = false;
+	} catch (SystemError e) {
+		fileUnsupported = fileUnsupported && e.kind == SystemErrorKind.Unsupported;
+	}
+	bool dirUnsupported = false;
+	try {
+		Directory.list("/");
+	} catch (SystemError e) {
+		dirUnsupported = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool procUnsupported = false;
+	try {
+		Process.run("echo");
+	} catch (SystemError e) {
+		procUnsupported = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool exeUnsupported = false;
+	try {
+		Process.executablePath();
+	} catch (SystemError e) {
+		exeUnsupported = e.kind == SystemErrorKind.Unsupported;
+	}
+	bool shellWordsOk = ShellWords.quote("a b") == "'a b'";
 
 	bool mmapUnsupported = false;
 	try {
@@ -601,13 +658,14 @@ void main() {
 	}
 
 	ProcessSnapshot snap = ProcessMetrics.sample();
+	bool usageUnknown = !snap.hasUsage && snap.toJSON().contains("\\"rss_bytes\\": null");
 	bool ttyFalse = !Terminal.isTty();
 	string styled = Terminal.style("web", SgrStyle.Bold);
 	bool sec = isSecureOrigin("https://btr.dev");
 	u32 cores = hardwareConcurrency();
 	f64 pnow = performanceNowMillis();
 	f64 dnow = dateNowMillis();
-	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{plat.target == TargetOs.Web}:{page == 65536}:{host == \"localhost\"}:{ua == null}:{cfg == \"/config/btrc\"}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sec}:{cores == 0}:{pnow >= 0.0 && dnow >= 0.0}");
+	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOs.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sec}:{cores == 0}:{pnow >= 0.0 && dnow >= 0.0}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
 }
 """)
             r_sys = build.build(sys_copy, td / "store_sys", target="web", jobs=2, check_only=True)
@@ -648,7 +706,7 @@ void main() {
                                   capture_output=True, text=True)
             self.assertEqual(comp.returncode, 0, comp.stderr)
             out = subprocess.check_output([str(exe)], text=True).strip()
-            self.assertEqual(out, ":".join(["true"] * 17))
+            self.assertEqual(out, ":".join(["true"] * 30))
 
     def test_posix_five_targets_macos_ios_ipados_linux_android(self):
         unw = _unwrapped_clang()

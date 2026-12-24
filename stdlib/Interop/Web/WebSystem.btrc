@@ -35,17 +35,21 @@ public string? language() {
 	return Navigator_language();
 }
 
+/// Converts a `BatteryManager.level` fraction to a whole percentage, or `null` when it is NaN or outside `0.0..1.0`.
+public u8? batteryPercent(f64 level) {
+	if (!(level >= 0.0 && level <= 1.0)) {
+		return null;
+	}
+	return u8(Math.round(level * BATTERY_LEVEL_PERCENT_SCALE));
+}
+
 /// Queries live browser battery state via `Navigator.battery()` and `BatteryManager`, returning `null` if unavailable.
 public WebPowerState? queryBattery() {
 	BatteryManager? bat = Navigator_battery();
 	if (bat == null) {
 		return null;
 	}
-	bool charging = BatteryManager_charging(bat);
-	f64 rawLevel = BatteryManager_level(bat);
-	f64 clamped = rawLevel < 0.0 ? 0.0 : (rawLevel > 1.0 ? 1.0 : rawLevel);
-	u8 pct = u8(Math.round(clamped * BATTERY_LEVEL_PERCENT_SCALE));
-	return WebPowerState(charging, pct);
+	return WebPowerState(BatteryManager_charging(bat), batteryPercent(BatteryManager_level(bat)));
 }
 
 Storage? openStorage(StorageArea area) {

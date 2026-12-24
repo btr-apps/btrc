@@ -19,8 +19,12 @@ public struct ProcessSnapshot {
 	private i64 wallNanosVal;
 	private i64? heapAllocsVal;
 
-	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero.
+	/// Whether the platform reported memory and CPU usage. `false` on Web, where `rssBytes` and `cpuNanos` are then 0.
+	public bool hasUsage;
+
+	/// Creates a validated `ProcessSnapshot`, clamping negative counters to zero. A negative `rssBytes` or `cpuNanos` means not reported.
 	@inline @noThrow public ProcessSnapshot(i64 rssBytes, i64 cpuNanos, i64 wallNanos, i64? heapAllocs = null) {
+		self.hasUsage = rssBytes >= 0 && cpuNanos >= 0;
 		self.rssBytesVal = Math.max(0, rssBytes);
 		self.cpuNanosVal = Math.max(0, cpuNanos);
 		self.wallNanosVal = Math.max(0, wallNanos);
@@ -50,14 +54,14 @@ public struct ProcessSnapshot {
 
 	/// Whether both snapshots have the same values; one that nobody counted for equals only another such.
 	@inline @realtime public bool operator ==(ProcessSnapshot other) {
-		return self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
+		return self.hasUsage == other.hasUsage && self.rssBytesVal == other.rssBytesVal && self.cpuNanosVal == other.cpuNanosVal && self.wallNanosVal == other.wallNanosVal && sameCount(self.heapAllocsVal, other.heapAllocsVal);
 	}
 
-	/// Serializes this snapshot to a `JSONValue.Object`.
+	/// Serializes this snapshot to a `JSONValue.Object`, writing `null` for usage the platform did not report.
 	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["rss_bytes"] = JSONValue.Int(self.rssBytesVal);
-		obj["cpu_ns"] = JSONValue.Int(self.cpuNanosVal);
+		obj["rss_bytes"] = self.hasUsage ? JSONValue.Int(self.rssBytesVal) : JSONValue.Null;
+		obj["cpu_ns"] = self.hasUsage ? JSONValue.Int(self.cpuNanosVal) : JSONValue.Null;
 		obj["wall_ns"] = JSONValue.Int(self.wallNanosVal);
 		i64? counted = self.heapAllocsVal;
 		obj["heap_allocs"] = counted != null ? JSONValue.Int(counted) : JSONValue.Null;
@@ -112,7 +116,7 @@ public struct ProcessDelta {
 	@inline @realtime public f64 cpuUtilization { get => self.wallDeltaVal > 0 ? f64(self.cpuDeltaVal) / f64(self.wallDeltaVal) : 0.0; }
 }
 
-/// Cross-platform process metrics sampler backed by live `getrusage` + `clock_gettime` on POSIX.
+/// Cross-platform process metrics sampler: `getrusage` and `clock_gettime` on POSIX, `GetProcessMemoryInfo` and `GetProcessTimes` on Windows, wall time only on Web.
 public class ProcessMetrics {
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.

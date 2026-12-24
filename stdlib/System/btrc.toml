@@ -267,6 +267,12 @@ schema = ["tables/system_backend.btrd"]
 template = "tables/file_windows.btrd"
 
 [[generate]]
+module = "Library.System.FileBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/file_web.btrd"
+
+[[generate]]
 module = "Library.System.DirectoryBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
 schema = ["tables/system_backend.btrd"]
@@ -279,6 +285,12 @@ schema = ["tables/system_backend.btrd"]
 template = "tables/directory_windows.btrd"
 
 [[generate]]
+module = "Library.System.DirectoryBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/directory_web.btrd"
+
+[[generate]]
 module = "Library.System.ProcessBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
 schema = ["tables/system_backend.btrd"]
@@ -289,6 +301,12 @@ module = "Library.System.ProcessBackend"
 os = ["windows"]
 schema = ["tables/system_backend.btrd"]
 template = "tables/process_windows.btrd"
+
+[[generate]]
+module = "Library.System.ProcessBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_web.btrd"
 
 [[generate]]
 module = "Library.System.TerminalBackend"
@@ -312,10 +330,6 @@ template = "tables/terminal_web.btrd"
 module = "Library.System.SymbolHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[platform.modules]]
-os = ["macos", "ios", "ipados", "linux", "android", "windows"]
-modules = ["File.btrc", "Directory.btrc", "Process.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
@@ -353,6 +367,7 @@ os = ["web"]
 modules = [
 	"ClockWeb.btrc", "SyncWeb.btrc", "PowerWeb.btrc", "HostEnvWeb.btrc",
 	"MetricsWeb.btrc", "ProcessExecWeb.btrc", "MappedFileWeb.btrc", "TerminalWeb.btrc",
+	"FileWeb.btrc", "DirectoryWeb.btrc", "ProcessWeb.btrc",
 ]
 
 [[platform.modules]]

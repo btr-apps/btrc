@@ -27,6 +27,8 @@ namespace Navigator {
   readonly attribute unsigned long hardwareConcurrency;
   readonly attribute DOMString? userAgent;
   readonly attribute DOMString? language;
+  // Optional synchronous host bridge for cached BatteryManager telemetry; returns null when unavailable
+  // (W3C Navigator.getBattery() is Promise-based and absent in Firefox/Safari).
   BatteryManager? battery();
 };
 

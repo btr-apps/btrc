@@ -45,7 +45,7 @@ public class CondVar {
 	}
 
 	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex` (`@send`).
-	/// Throws `StateError` on single-threaded fallback targets that cannot park a thread.
+	/// Throws `StateError` on single-threaded WebAssembly targets that cannot park a thread.
 	@send public void wait(Mutex mutex) {
 		if (!self.inner.wait(mutex.inner)) {
 			throw StateError("CondVar.wait is unsupported without background threads");

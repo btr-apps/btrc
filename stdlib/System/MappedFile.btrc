@@ -1,4 +1,4 @@
-//! Portable read-only memory-mapped file (`@closes`) backed by POSIX `mmap` or target fallback.
+//! Portable read-only memory-mapped file (`@closes`) backed by POSIX `mmap`, Win32 `MapViewOfFile`, or honest Web unsupported provider.
 
 import Library.System.MappedFileBackend;
 

@@ -2,12 +2,22 @@
 
 import Interop.Web.WebPlatform;
 import Interop.Web.WebSystem;
+import Library.System.Error;
 
 const i64 WASM_LINEAR_PAGE_BYTES = 65536;
 
+@inline bool webContainsNul(string s) {
+	for (i64 i = 0; i < s.length; i += 1) {
+		if (s.byteAt(i) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /// Reads an environment-like key from `localStorage` or browser `Navigator` metadata.
 string? webLookupHostEnv(string name) {
-	if (name.isEmpty) {
+	if (name.isEmpty || name.contains("=") || webContainsNul(name)) {
 		return null;
 	}
 	string? stored = readStorageItem(StorageArea.Local, name);
@@ -27,18 +37,26 @@ string? webLookupHostEnv(string name) {
 	return null;
 }
 
-/// Persists `name = value` in browser `localStorage` when available.
+/// Persists `name = value` in browser `localStorage`; throws `Unsupported` when storage is unavailable.
 void webSetHostEnv(string name, string value) {
-	if (name.isEmpty) {
-		throw InvalidArgumentError("environment variable name must not be empty");
+	if (name.isEmpty || name.contains("=")) {
+		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
 	}
-	writeStorageItem(StorageArea.Local, name, value);
+	if (webContainsNul(name) || webContainsNul(value)) {
+		throw InvalidArgumentError("environment variable name and value must not contain NUL bytes");
+	}
+	if (!writeStorageItem(StorageArea.Local, name, value)) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "Env.set", "", "Web Storage localStorage is unavailable");
+	}
 }
 
 /// Removes `name` from browser `localStorage` when available.
 void webUnsetHostEnv(string name) {
-	if (name.isEmpty) {
-		throw InvalidArgumentError("environment variable name must not be empty");
+	if (name.isEmpty || name.contains("=")) {
+		throw InvalidArgumentError("environment variable name must be non-empty and must not contain '='");
+	}
+	if (webContainsNul(name)) {
+		throw InvalidArgumentError("environment variable name must not contain NUL bytes");
 	}
 	removeStorageItem(StorageArea.Local, name);
 }
@@ -80,9 +98,9 @@ Vector<string> webReadHostEnvironment() {
 	return out;
 }
 
-/// Returns a stable host identifier for WebAssembly environments.
+/// Always throws: browsers do not reveal the name of the machine they run on.
 string webHostName() {
-	return "localhost";
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Env.hostName", "", "the host machine name is not available on WebAssembly");
 }
 
 /// Returns the W3C WebAssembly linear memory page size (64 KiB).

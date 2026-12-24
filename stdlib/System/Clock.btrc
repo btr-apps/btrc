@@ -32,6 +32,7 @@ public class Clock {
 	}
 
 	/// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
+	/// Throws `SystemErrorKind.Unsupported` on Web, where a page cannot block.
 	public static void sleepNanos(i64 nanos) {
 		if (nanos <= 0) {
 			return;
@@ -40,6 +41,7 @@ public class Clock {
 	}
 
 	/// Suspends the calling thread for at least `millis` milliseconds, retrying on `EINTR`.
+	/// Throws `SystemErrorKind.Unsupported` on Web, where a page cannot block.
 	public static void sleepMillis(i64 millis) {
 		if (millis <= 0) {
 			return;
@@ -48,6 +50,7 @@ public class Clock {
 	}
 
 	/// Suspends the calling thread for up to `millis` milliseconds in the OS kernel without throwing (`@noThrow @send`).
+	/// Returns at once on Web, where a page cannot block.
 	@noThrow @send public static void waitMillis(i64 millis) {
 		if (millis <= 0) {
 			return;
@@ -56,6 +59,7 @@ public class Clock {
 	}
 
 	/// Suspends the calling thread for at least `duration`, retrying on `EINTR`.
+	/// Throws `SystemErrorKind.Unsupported` on Web, where a page cannot block.
 	public static void sleep(Duration duration) {
 		Clock.sleepNanos(duration.totalNanos);
 	}

@@ -209,22 +209,22 @@ public class ChildProcess {
 
 /// Cross-platform process identity, signal metadata, spawning, and captured execution.
 public class Process {
-	/// Process ID of the current process.
+	/// Process ID of the current process. Throws `SystemErrorKind.Unsupported` on Web.
 	public static i32 pid() {
 		return platformProcessPid();
 	}
 
-	/// Parent process ID of the current process.
+	/// Parent process ID of the current process. Throws `SystemErrorKind.Unsupported` on Web.
 	public static i32 parentPid() {
 		return platformProcessParentPid();
 	}
 
-	/// Real user ID of the current process.
+	/// Real user ID of the current process. Throws `SystemErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 uid() {
 		return platformProcessUid();
 	}
 
-	/// Effective user ID of the current process.
+	/// Effective user ID of the current process. Throws `SystemErrorKind.Unsupported` on Windows and Web, which have no numeric user IDs.
 	public static u32 effectiveUid() {
 		return platformProcessEffectiveUid();
 	}

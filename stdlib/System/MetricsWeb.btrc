@@ -2,7 +2,7 @@
 
 import Library.System.Clock;
 
-/// Samples `(rssBytes = 0, cpuNanos = 0, wallNanos = Clock.monotonicNanos())` on WebAssembly.
+/// Samples only the wall time on WebAssembly: browsers report no process memory or CPU time, so both are `-1`.
 (i64, i64, i64) sampleWebProcessMetrics() {
-	return (0, 0, Math.max(0, Clock.monotonicNanos()));
+	return (-1, -1, Math.max(0, Clock.monotonicNanos()));
 }

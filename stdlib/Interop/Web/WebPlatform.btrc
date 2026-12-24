@@ -13,14 +13,23 @@ public enum ConsoleLevel : i32 { Log = 0, Warn = 1, Error = 2 }
 /// Browser Web Storage area.
 public enum StorageArea : i32 { Local = 0, Session = 1 }
 
-/// Snapshot of browser Battery Status API state.
-public class WebPowerState {
+/// Snapshot of browser Battery Status API state. `levelPercent` is `null` when the browser reports no usable level.
+public struct WebPowerState {
 	public bool charging;
-	public u8 levelPercent;
+	public u8? levelPercent;
 
-	public WebPowerState(bool charging, u8 levelPercent) {
+	@inline @noThrow public WebPowerState(bool charging, u8? levelPercent) {
 		self.charging = charging;
 		self.levelPercent = levelPercent;
+	}
+
+	@inline @realtime public bool operator ==(WebPowerState other) {
+		u8? level = self.levelPercent;
+		u8? otherLevel = other.levelPercent;
+		if (level == null || otherLevel == null) {
+			return self.charging == other.charging && level == null && otherLevel == null;
+		}
+		return self.charging == other.charging && level == otherLevel;
 	}
 }
 

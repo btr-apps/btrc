@@ -5,5 +5,5 @@
 render file;
 
 @render("fns",
-	body = "@inline i64 platformMonotonicNanos() {{\n\treturn clockMonotonicNanos();\n}}\n\n@inline i64 platformRealtimeNanos() {{\n\treturn clockRealtimeNanos();\n}}\n\n@inline @realtime void platformSleepNanos(i64 nanos) {{\n\tclockSleepNanos(nanos);\n}}\n\n@inline @realtime @noThrow @send void platformWaitMillisSend(i64 millis) {{\n\tclockWaitMillisSend(millis);\n}}")
+	body = "@inline i64 platformMonotonicNanos() {{\n\treturn clockMonotonicNanos();\n}}\n\n@inline i64 platformRealtimeNanos() {{\n\treturn clockRealtimeNanos();\n}}\n\n@inline void platformSleepNanos(i64 nanos) {{\n\tclockSleepNanos(nanos);\n}}\n\n@inline @realtime @noThrow @send void platformWaitMillisSend(i64 millis) {{\n\tclockWaitMillisSend(millis);\n}}")
 render fns;
