@@ -15,9 +15,11 @@ instructions, definitions and records there are comes from the target's `.btrd` 
   the place that the argument names, and not a variable of its own.
 - `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
 - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
+- `(noted name value)`: the value, whose instructions the form `(name n)` says something about, by their numbers.
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 
-The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants), `load`, `store`, `plus`, `number`, `nil`, `load:<memory>:<type>`, `lane:<memory>:<type>`
+The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants),
+`load`, `store`, `plus`, `number`, `nil`, `load:<memory>:<type>`, `lane:<memory>:<type>`
 and `store:<memory>:<type>` make the instructions of variables and memory."""
 
 import dataclasses
@@ -102,7 +104,7 @@ class Expansion(Lowerer):
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
         self.taken, self.free = [], {}  # slots of this call, and by type and size those of calls that ended
-        self.slots, self.head, main = [], [("%_start", [])], self.blocks
+        self.slots, self.head, self.notes, main = [], [("%_start", [])], {}, self.blocks
         self.start_block("%_main")
         self.place(body)
         self.emit_tpl("ret_void", {})
@@ -148,11 +150,14 @@ class Expansion(Lowerer):
         while todo:
             seen.add(label := todo.pop())
             todo += [each for each in by_label[label][-1][2] if each in by_label and each not in seen]
+        blocks = [(label, made) for label, made in blocks if label in seen]
         for label, made in blocks:
-            if label in seen:
-                out.append(("def", label, "blk", []))
-                out += [("ins", symbol, self.cfg["relative"], op, [self.needed(str(each)) for each in operands])
-                        for symbol, op, operands in made]
+            out.append(("def", label, "blk", []))
+            out += [("ins", symbol, self.cfg["relative"], op, [self.needed(str(each)) for each in operands])
+                    for symbol, op, operands in made]
+        for n, (symbol, *_) in enumerate(each for _, made in blocks for each in made):
+            if symbol in self.notes:
+                self.plan([[self.notes[symbol], str(n)]])
         return out
 
     # What the function does.
@@ -251,8 +256,13 @@ class Expansion(Lowerer):
         if h == "fill":
             return tuple(args) * int(head)
         if h == "table":
-            data = scalars(args[0])  # a definition is a constant, and anything else is computed
-            return Slots(self.storage(head, data)) if all(each in self.defs for each in data) else self.variable(head, *args)
+            data = scalars(args[0])
+            if all(each in self.defs for each in data):  # they are constants, and nothing has to be computed
+                return Slots(self.storage(head, data))
+            return self.variable(head, *args)
+        if h == "noted":
+            self.notes |= dict.fromkeys(scalars(args[0]), head)
+            return args[0]
         if h == "zero":
             return self.shaped(head, (self.expr(["nil", ty]) for ty, _ in self.leaves(head)))
         if h == "count":
@@ -301,14 +311,16 @@ class Expansion(Lowerer):
 
     def storage(self, ty: str, data=None):
         """The slots of a variable of a type, or the rows of constants that an array of them has."""
+        if ty not in self.known["type"]:
+            return self.slot(ty)
         if ty not in self.known["array"]:
-            return tuple(self.storage(part) for part, _ in self.known["type"][ty]) if ty in self.known["type"] else self.slot(ty)
+            return tuple(self.storage(part) for part, _ in self.known["type"][ty])
         leaves, rows, cells = [each for each, _ in self.leaves(ty)], {}, []
         for each, value in zip(leaves, data or leaves):
             rows.setdefault(each, []).append(value)
             cells.append((each, len(rows[each]) - 1))
-        made = {each: self.expr(["data", self.fresh(), each, str(len(row)), *row]) if data else self.slot(each, len(row))
-                for each, row in rows.items()}
+        made = {each: self.expr(["data", self.fresh(), each, str(len(row)), *row]) if data
+                else self.slot(each, len(row)) for each, row in rows.items()}
         return self.shaped(ty, (Cell(made[each], each, len(rows[each]), n) for each, n in cells))
 
     def pointer(self, slot: str | Cell) -> str:
@@ -327,10 +339,12 @@ class Expansion(Lowerer):
         element, stride = self.known["array"][ty]
         times = functools.cache(lambda step: index if step == 1 else self.expr(["mul", index, ["number", str(step)]]))
         if isinstance(array, Memory):
-            return dataclasses.replace(array, ty=element, base=self.expr(["plus", self.address(array, 0), times(stride)]))
+            base = self.expr(["plus", self.address(array, 0), times(stride)])
+            return dataclasses.replace(array, ty=element, base=base)
         of = (array if isinstance(array, Slots) else self.variable(ty, array)).of
         added = functools.cache(lambda at, step: self.expr(["plus", at, times(step)]) if at else times(step))
-        return Slots(by_part(lambda a, b: dataclasses.replace(a, at=added(a.at, b.n - a.n)), of[0], of[min(1, len(of) - 1)]))
+        return Slots(by_part(lambda a, b: dataclasses.replace(a, at=added(a.at, b.n - a.n)),
+                             of[0], of[min(1, len(of) - 1)]))
 
     def part(self, whole, i: int):
         if isinstance(whole, tuple):
@@ -400,7 +414,8 @@ class Expansion(Lowerer):
 def encode(target, text: str) -> dict[str, bytes]:
     """The files that a module's text stands for, by what each adds to the module's name: an entry point's own name,
     or nothing for `@format(words)`, whose one file has them all."""
-    forms, known, cfg = parse_sexp(text), {h: {} for h in ("macro", "def", "size", "type", "array", "fn", "lazy", "entry")}, []
+    forms, cfg = parse_sexp(text), []
+    known = {h: {} for h in ("macro", "def", "size", "type", "array", "fn", "lazy", "entry")}
     if target.format == "words":
         return {"": Lowerer(forms).pack_words()}
     forms.sort(key=lambda form: form[0] != "macro")
