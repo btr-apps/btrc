@@ -394,7 +394,8 @@ class Control(TypeWriter):
         emit = self.target.emit(core, self.types)
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
         owner = core.types.get(tp.of) if tp is not None else None
-        key = "visitSlot" if any(releases.owned(self.types, owner)) else "noVisitSlot"
+        weak = any(len(info) > 3 and info[3] for each in self.types.chain(owner) for info in each.fields.values())
+        key = "visitSlot" if weak or any(releases.owned(self.types, owner)) else "noVisitSlot"
         return emit.named[key].fill(lambda s: self.slot(core, s)[0]) if key in emit.named else ""
 
     def cleanup_slot(self, core: Core, slot: Slot) -> str:

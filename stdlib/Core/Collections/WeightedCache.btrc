@@ -160,7 +160,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 			}
 			if (number >= 0) {
 				self.setWeight(number, weight);
-				Memory.write(self.values.start, number, value);
+				Memory.replace(self.values, self.values.start, number, value);
 				return true;
 			}
 			if (self.keyStorage.count == self.keyStorage.capacity) {
@@ -176,7 +176,7 @@ public class WeightedCache<K : IEquatable, V> extends KeyTable<K> {
 				self.links = KeyTable.handOver<K, CacheLink>(self.links, links);
 			}
 			number = self.takeNumber(hash);
-			Memory.initialize(self.values.start, number, value);
+			Memory.put(self.values, self.values.start, number, value);
 			Memory.initialize(self.numbers.start, self.insert(slot, hash, key), number);
 			self.numbers.count = self.keyStorage.count;
 			self.join(number, self.head);

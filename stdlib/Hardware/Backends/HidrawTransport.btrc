@@ -5,6 +5,7 @@ import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawKernelHw;
 import Library.Hardware.Hid;
+import Library.Hardware.PacketHeaders;
 
 /// `HID_MAX_BUFFER_SIZE`, the longest report hidraw carries.
 const i64 HIDRAW_MAX_REPORT_BYTES = 16384;

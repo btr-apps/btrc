@@ -61,7 +61,7 @@ public class SlabPool<T> {
 		i64 slot = Memory.read(self.freeStack.start, self.freeTop);
 		Memory.write(self.occupied.start, slot, true);
 		self.liveCount += 1;
-		Memory.write(self.slots.start, slot, value);
+		Memory.replace(self.slots, self.slots.start, slot, value);
 		return slot;
 	}
 
@@ -78,7 +78,7 @@ public class SlabPool<T> {
 		if (slot < 0 || slot >= self.cap || !Memory.read(self.occupied.start, slot)) {
 			return false;
 		}
-		Memory.write(self.slots.start, slot, value);
+		Memory.replace(self.slots, self.slots.start, slot, value);
 		return true;
 	}
 
@@ -88,7 +88,7 @@ public class SlabPool<T> {
 			return null;
 		}
 		T? old = Memory.take(self.slots.start, slot);
-		Memory.initialize(self.slots.start, slot, null);
+		Memory.put(self.slots, self.slots.start, slot, null);
 		Memory.write(self.occupied.start, slot, false);
 		Memory.write(self.freeStack.start, self.freeTop, slot);
 		self.freeTop += 1;
@@ -107,7 +107,7 @@ public class SlabPool<T> {
 		// A destructor that acquires a slot ends the value that was still in it.
 		for (i64 i = 0; i < self.cap; i += 1) {
 			if (!Memory.read(self.occupied.start, i)) {
-				Memory.write(self.slots.start, i, null);
+				Memory.replace(self.slots, self.slots.start, i, null);
 			}
 		}
 	}

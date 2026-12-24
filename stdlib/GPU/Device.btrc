@@ -697,6 +697,7 @@ public class GpuDevice {
 		return can;
 	}
 
+	/// Makes a buffer for the `BUFFER_USAGE_` flags in `usage`. All of its bytes are zeros.
 	public GpuBuffer createBuffer(i64 byteLength, u32 usage, i64 alignment = 256, string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create buffer on closed GpuDevice");
@@ -713,6 +714,8 @@ public class GpuDevice {
 		return GpuBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
+	/// Makes a texture for the `TEXTURE_USAGE_` flags in `usage`. What its texels are before something is written to them
+	/// depends on the device: they can have what a closed texture left in the same memory.
 	public GpuTexture createTexture(i32 width, i32 height, GpuFormat format, u32 usage, i32 mipLevels = 1, i32 arrayLayers = 1, string label = "") {
 		GpuTextureDimension dimension = arrayLayers > 1 ? GpuTextureDimension.D2Array : GpuTextureDimension.D2;
 		return self.createTextureWithDesc(GpuTextureDesc(width, height, format, usage, dimension, mipLevels, arrayLayers, 1, label));
