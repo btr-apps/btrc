@@ -100,7 +100,7 @@ public class X509Certificate {
 	public const bool isSelfIssued;
 
 	/// Reads the certificate in `certificate`, whose bytes are `rawDer`.
-	private X509Certificate(Asn1Element certificate, MemoryRange<u8> rawDer, bool forTrustAnchor) {
+	private X509Certificate(Asn1Element certificate, const MemoryRange<u8> rawDer, bool forTrustAnchor) {
 		certificate.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> top = certificate.children();
 		if (top.length != 3) {
@@ -211,7 +211,7 @@ public class X509Certificate {
 	}
 
 	/// Reads the extension `oid`. Returns whether it is understood in full.
-	private bool readExtension(string oid, MemoryRange<u8> value) {
+	private bool readExtension(string oid, const MemoryRange<u8> value) {
 		if (oid == oidExtBasicConstraints()) {
 			self.readBasicConstraints(value);
 		} else if (oid == oidExtKeyUsage()) {
@@ -256,7 +256,7 @@ public class X509Certificate {
 		return true;
 	}
 
-	private void readBasicConstraints(MemoryRange<u8> value) {
+	private void readBasicConstraints(const MemoryRange<u8> value) {
 		Asn1Element sequence = Asn1.parseExact(value);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> fields = sequence.children();
@@ -275,7 +275,7 @@ public class X509Certificate {
 		}
 	}
 
-	private void readAlternativeNames(MemoryRange<u8> value) {
+	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSanExtension = true;
 		for name in Asn1.parseItems(value, "SubjectAltName") {
 			if (name.tag == X509_GN_DNS_TAG) {
@@ -293,7 +293,7 @@ public class X509Certificate {
 		}
 	}
 
-	private static bool bitStringHasBit(MemoryRange<u8> payload, u8 unusedBits, i64 bitIndex) {
+	private static bool bitStringHasBit(const MemoryRange<u8> payload, u8 unusedBits, i64 bitIndex) {
 		i64 totalBits = payload.length * 8 - i64(unusedBits);
 		if (bitIndex < 0 || bitIndex >= totalBits) {
 			return false;
@@ -304,7 +304,7 @@ public class X509Certificate {
 	}
 
 	/// Reads the purposes that OpenSSL's `X509_CERT_AUX` trusts and rejects the certificate for.
-	private void readTrust(MemoryRange<u8> value) {
+	private void readTrust(const MemoryRange<u8> value) {
 		Asn1Element sequence = Asn1.parseExact(value);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		for list in sequence.children() {
@@ -318,12 +318,12 @@ public class X509Certificate {
 
 	/// Parses a DER-encoded X.509 certificate (strict RFC 5280 structural & extension validation).
 	/// Set `forTrustAnchor = true` ONLY when loading trust anchors so legacy SHA-1 self-signatures parse without ever passing `verifySignature`.
-	public static X509Certificate parseDer(MemoryRange<u8> der, bool forTrustAnchor = false) {
+	public static X509Certificate parseDer(const MemoryRange<u8> der, bool forTrustAnchor = false) {
 		return X509Certificate(Asn1.parseExact(der), der, forTrustAnchor);
 	}
 
 	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
-	public static X509Certificate parseTrustedDer(MemoryRange<u8> der, bool forTrustAnchor = false) {
+	public static X509Certificate parseTrustedDer(const MemoryRange<u8> der, bool forTrustAnchor = false) {
 		var (element, end) = Asn1.parseAt(der, 0);
 		X509Certificate certificate = X509Certificate(element, element.raw, forTrustAnchor);
 		if (end < der.length) {

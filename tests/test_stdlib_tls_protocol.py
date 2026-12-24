@@ -75,11 +75,11 @@ class Turns implements ITransport {
 		return self.read(buffer);
 	}
 
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		return self.wire.write(data);
 	}
 
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		self.wire.writeAll(data);
 	}
 

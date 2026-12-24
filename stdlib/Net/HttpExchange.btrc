@@ -34,7 +34,7 @@ class HttpExchange {
 	}
 
 	/// Sends `request`. With `stopsEarly` it sends only as much as the server wants to have, and then the connection is good for nothing else.
-	void send(MemoryRange<u8> request, bool stopsEarly) {
+	void send(const MemoryRange<u8> request, bool stopsEarly) {
 		i64? writeNs = SocketDeadline.earlier(self.deadlineNs, self.transport.writeDeadline());
 		try {
 			// Whatever arrives before the server has the head is no answer to it.
@@ -78,7 +78,7 @@ class HttpExchange {
 		}
 	}
 
-	private static i64 headLength(MemoryRange<u8> request) {
+	private static i64 headLength(const MemoryRange<u8> request) {
 		i64 at = 0;
 		while (at + 4 <= request.length && !(request[at] == '\r' && request[at + 1] == '\n' && request[at + 2] == '\r' && request[at + 3] == '\n')) {
 			at += 1;

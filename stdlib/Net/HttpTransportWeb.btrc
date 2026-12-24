@@ -9,7 +9,7 @@ import Library.Net.Url;
 class PlatformHttpTransportSession {
 	PlatformHttpTransportSession() {}
 
-	HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
+	HttpResponse exchange(Url url, u16 port, HttpMethod method, const MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
 		throw PlatformError("HttpClient.send", path = url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
 	}
 }

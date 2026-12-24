@@ -23,7 +23,7 @@ struct DeterministicNonce {
 	private const MemoryRange<u8> value;
 
 	/// `secret` and `hash` are as long as the output of `algo`.
-	DeterministicNonce(HashAlgorithm algo, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+	DeterministicNonce(HashAlgorithm algo, const MemoryRange<u8> secret, const MemoryRange<u8> hash) {
 		self.algo = algo;
 		self.key = MemoryRange.allocate<u8>(hash.length);
 		self.value = MemoryRange.allocate<u8>(hash.length);
@@ -38,7 +38,7 @@ struct DeterministicNonce {
 		ConstantTime.wipe(made);
 	}
 
-	private void mix(u8 separator, MemoryRange<u8> secret, MemoryRange<u8> hash) {
+	private void mix(u8 separator, const MemoryRange<u8> secret, const MemoryRange<u8> hash) {
 		MemoryRange<u8> mark = MemoryRange.allocate<u8>(1);
 		mark[0] = separator;
 		HMAC mac = HMAC(self.algo, self.key);
@@ -138,17 +138,17 @@ public abstract class NistCurve {
 	}
 
 	/// Signs `message`, hashed with `hashAlgorithm`, returning `r || s`.
-	public MemoryRange<u8> sign(MemoryRange<u8> privateKey, MemoryRange<u8> message) {
+	public MemoryRange<u8> sign(MemoryRange<u8> privateKey, const MemoryRange<u8> message) {
 		return self.signHash(privateKey, hashWith(self.hashAlgorithm, message));
 	}
 
 	/// Whether `signature` is valid for a hash of `hashAlgorithm`; false for a hash of another length.
-	public bool verifyHash(MemoryRange<u8> publicKey, MemoryRange<u8> hash, MemoryRange<u8> signature) {
+	public bool verifyHash(MemoryRange<u8> publicKey, const MemoryRange<u8> hash, const MemoryRange<u8> signature) {
 		return hash.length == self.bytes && self.verifyDigest(publicKey, hash, signature);
 	}
 
 	/// Whether `signature` is valid for `message`, hashed with `hashAlgorithm`.
-	public bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+	public bool verify(const MemoryRange<u8> publicKey, const MemoryRange<u8> message, const MemoryRange<u8> signature) {
 		return self.verifyHash(publicKey, hashWith(self.hashAlgorithm, message), signature);
 	}
 }
@@ -166,7 +166,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 	}
 
 	/// Decodes a SEC 1 uncompressed point, or null if the bytes aren't one: wrong length or form, a coordinate `>= p`, or off the curve.
-	private CurvePoint<N>? decode(MemoryRange<u8> encoded) {
+	private CurvePoint<N>? decode(const MemoryRange<u8> encoded) {
 		if (encoded.length != self.publicKeyBytes || encoded[0] != SEC1_UNCOMPRESSED) {
 			return null;
 		}
@@ -180,7 +180,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 	}
 
 	/// Reads a number of at most `bytes` bytes.
-	private MemoryRange<u64> scalar(MemoryRange<u8> bytes) {
+	private MemoryRange<u64> scalar(const MemoryRange<u8> bytes) {
 		return Limbs.fromBigEndian(bytes, self.order.length);
 	}
 
@@ -205,7 +205,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 	}
 
 	/// The plain coordinates of `a G`.
-	private (LimbArray<N>, LimbArray<N>) baseTimes(MemoryRange<u64> a) {
+	private (LimbArray<N>, LimbArray<N>) baseTimes(const MemoryRange<u64> a) {
 		CurveMultiple<N> multiple = CurveMultiple<N>(self.points, a, null, null);
 		return self.points.affine(multiple.point);
 	}

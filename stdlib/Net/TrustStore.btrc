@@ -58,7 +58,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Adds the certificates in `raw`, which came from `source`. Those that can't be read go to `skipped`, and if none can, it throws.
-	private void load(MemoryRange<u8> raw, string source) {
+	private void load(const MemoryRange<u8> raw, string source) {
 		Vector<PemBlock> blocks = Vector<PemBlock>();
 		try {
 			blocks = Asn1.decodePem(raw);
@@ -241,13 +241,13 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
-	public void addRootDer(MemoryRange<u8> der) {
+	public void addRootDer(const MemoryRange<u8> der) {
 		self.addRoot(X509Certificate.parseDer(der, true));
 	}
 
 	/// Rejects every chain that uses the certificate `der`, whether as leaf, intermediate or root. One that can't be read goes to `skipped`:
 	/// it can't be read in a peer's chain either, and that rejects the chain.
-	public void addDistrustedDer(MemoryRange<u8> der) {
+	public void addDistrustedDer(const MemoryRange<u8> der) {
 		try {
 			X509Certificate cert = X509Certificate.parseDer(der, true);
 			cert.distrust();
@@ -270,7 +270,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
 	/// a chain it proves nothing, so it is passed over.
-	private static bool isLegacyRoot(MemoryRange<u8> der) {
+	private static bool isLegacyRoot(const MemoryRange<u8> der) {
 		try {
 			X509Certificate cert = X509Certificate.parseDer(der, true);
 			return cert.isSelfIssued && cert.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy;

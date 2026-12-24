@@ -54,7 +54,7 @@ class SlotTransport implements ITransport {
 		return self.read(buffer);
 	}
 
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		if (self.outgoing.start == self.outgoing.end) {
 			self.outgoing.start = 0;
 			self.outgoing.end = 0;
@@ -64,7 +64,7 @@ class SlotTransport implements ITransport {
 		return data.length;
 	}
 
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		self.write(data);
 	}
 
@@ -98,7 +98,7 @@ class End {
 		self.engine.establish(secret, "", "", false);
 	}
 
-	void write(MemoryRange<u8> data) {
+	void write(const MemoryRange<u8> data) {
 		self.engine.writeAll(data);
 	}
 

@@ -125,7 +125,7 @@ struct PeSection {
 class SymbolLimit {
 	i64 left;
 
-	SymbolLimit(MemoryRange<u8> file) {
+	SymbolLimit(const MemoryRange<u8> file) {
 		self.left = file.length * MAX_SYMBOL_SHARING;
 	}
 
@@ -157,7 +157,7 @@ public class BinarySymbols {
 	}
 
 	/// The text at `off`, up to a zero or to `limit`.
-	static string readCString(MemoryRange<u8> b, i64 off, i64 limit, SymbolLimit symbols) {
+	static string readCString(const MemoryRange<u8> b, i64 off, i64 limit, SymbolLimit symbols) {
 		if (off < 0 || limit < off || limit > b.length) {
 			return "";
 		}
@@ -170,7 +170,7 @@ public class BinarySymbols {
 	}
 
 	/// Detects the container format of `bytes` from its magic header bytes.
-	public static BinaryFormat detectFormat(MemoryRange<u8> bytes) {
+	public static BinaryFormat detectFormat(const MemoryRange<u8> bytes) {
 		u64 total = u64(bytes.length);
 		if (total >= ELF_DETECT_MIN_BYTES && bytes[0] == ELF_MAGIC_0 && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == ELF_CLASS_64) {
 			return BinaryFormat.Elf64;
@@ -198,7 +198,7 @@ public class BinarySymbols {
 	}
 
 	/// Auto-detects the binary format of `bytes` and parses all symbols.
-	public static Vector<SymbolEntry> parse(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parse(const MemoryRange<u8> bytes) {
 		BinaryFormat fmt = BinarySymbols.detectFormat(bytes);
 		switch (fmt) {
 			case BinaryFormat.Elf64:
@@ -213,7 +213,7 @@ public class BinarySymbols {
 	}
 
 	/// Parses `.symtab` and `.dynsym` sections from an ELF64 binary image (overflow-safe).
-	public static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parseElf64(const MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
 		SymbolLimit limit = SymbolLimit(bytes);
 		u64 total = u64(bytes.length);
@@ -398,7 +398,7 @@ public class BinarySymbols {
 	}
 
 	/// Parses PE export directory entries and COFF symbol table records from a PE/COFF binary image (overflow-safe).
-	public static Vector<SymbolEntry> parsePeCoff(MemoryRange<u8> bytes) {
+	public static Vector<SymbolEntry> parsePeCoff(const MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> out = Vector<SymbolEntry>();
 		SymbolLimit limit = SymbolLimit(bytes);
 		u64 total = u64(bytes.length);
@@ -556,7 +556,7 @@ public struct SymbolResolver {
 	}
 
 	/// Parses ELF64, Mach-O 64, or PE/COFF symbols from `binaryBytes` and builds an indexed resolver.
-	public static SymbolResolver fromBinaryBytes(MemoryRange<u8> binaryBytes) {
+	public static SymbolResolver fromBinaryBytes(const MemoryRange<u8> binaryBytes) {
 		return SymbolResolver.fromSymbols(BinarySymbols.parse(binaryBytes));
 	}
 

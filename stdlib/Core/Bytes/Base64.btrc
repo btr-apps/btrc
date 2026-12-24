@@ -42,7 +42,7 @@ public class Base64 {
 	}
 
 	/// Encodes `data` into Base64 text (`urlSafe` selects `-_` alphabet; `pad` controls `=` padding).
-	public static string encode(MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
+	public static string encode(const MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
 		i64 n = data.length;
 		if (n == 0) {
 			return "";
@@ -102,7 +102,7 @@ public class Base64 {
 	}
 
 	/// Encodes `data` with RFC 4648 URL-safe Base64 (`-`, `_`, optional `=` padding).
-	public static string encodeUrl(MemoryRange<u8> data, bool pad = false) {
+	public static string encodeUrl(const MemoryRange<u8> data, bool pad = false) {
 		return Base64.encode(data, true, pad);
 	}
 

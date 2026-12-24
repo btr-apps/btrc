@@ -13,7 +13,7 @@ public struct UdpDatagram {
 	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
 	public bool truncated;
 
-	@inline @noThrow public UdpDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
+	@inline @noThrow public UdpDatagram(const MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
 		self.sender = sender;
 		self.data = data;
 		self.truncated = truncated;
@@ -48,7 +48,7 @@ public class UdpSocket {
 	}
 
 	/// Sends `data` as a single datagram to `dest`, returning the number of bytes sent.
-	public i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+	public i64 sendTo(const MemoryRange<u8> data, SocketAddr dest) {
 		return self.sock.sendTo(data, dest);
 	}
 

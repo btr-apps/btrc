@@ -22,6 +22,6 @@ void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 }
 
 /// Writes `data` to `fd` without triggering `SIGPIPE` (`SO_NOSIGPIPE` configured on socket).
-@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 posixWriteSocketNoSigpipe(i32 fd, const MemoryRange<u8> data) {
 	return write(fd, data);
 }

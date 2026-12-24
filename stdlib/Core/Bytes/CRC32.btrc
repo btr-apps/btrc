@@ -60,7 +60,7 @@ public struct CRC32 {
 	}
 
 	/// Feeds all bytes of `data` into the checksum. CRC-32C takes about six times as long as the IEEE checksum.
-	@mut @realtime public void update(MemoryRange<u8> data) {
+	@mut @realtime public void update(const MemoryRange<u8> data) {
 		self.add(data.address, data.length);
 	}
 
@@ -75,7 +75,7 @@ public struct CRC32 {
 	}
 
 	/// One-shot IEEE CRC-32 over `data`.
-	@realtime public static u32 compute(MemoryRange<u8> data) {
+	@realtime public static u32 compute(const MemoryRange<u8> data) {
 		CRC32 h = CRC32(false);
 		h.update(data);
 		return h.finish();
@@ -89,7 +89,7 @@ public struct CRC32 {
 	}
 
 	/// One-shot Castagnoli CRC-32C over `data`.
-	@realtime public static u32 computeC(MemoryRange<u8> data) {
+	@realtime public static u32 computeC(const MemoryRange<u8> data) {
 		CRC32 h = CRC32(true);
 		h.update(data);
 		return h.finish();

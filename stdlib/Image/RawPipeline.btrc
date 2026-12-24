@@ -51,7 +51,7 @@ public struct RawImage {
 	public const f32x3 whiteBalanceGains;
 
 	/// Creates a validated `RawImage` driven by `cfa` and a data-driven `CameraColorProfile`.
-	public RawImage(i64 width, i64 height, CfaPattern cfa, MemoryRange<u16> samples, CameraColorProfile profile, f32x3 whiteBalanceGains = f32x3(1.0, 1.0, 1.0)) {
+	public RawImage(i64 width, i64 height, CfaPattern cfa, const MemoryRange<u16> samples, CameraColorProfile profile, f32x3 whiteBalanceGains = f32x3(1.0, 1.0, 1.0)) {
 		if (width < 1 || height < 1 || samples.length < Image.checkedByteSize(width, height, 2) / 2) {
 			throw InvalidArgumentError("RawImage sample buffer shorter than width * height");
 		}
@@ -66,13 +66,13 @@ public struct RawImage {
 		self.whiteBalanceGains = whiteBalanceGains;
 	}
 
-	@inline @send private f32 sampleAt(MemoryRange<f32> norm, i64 x, i64 y) {
+	@inline @send private f32 sampleAt(const MemoryRange<f32> norm, i64 x, i64 y) {
 		i64 cx = Math.clamp(x, 0, self.width - 1);
 		i64 cy = Math.clamp(y, 0, self.height - 1);
 		return norm[cy * self.width + cx];
 	}
 
-	@send private f32x3 demosaicBilinearAt(MemoryRange<f32> norm, i64 x, i64 y, i64 radius) {
+	@send private f32x3 demosaicBilinearAt(const MemoryRange<f32> norm, i64 x, i64 y, i64 radius) {
 		f32 rSum = 0.0;
 		f32 gSum = 0.0;
 		f32 bSum = 0.0;
@@ -112,7 +112,7 @@ public struct RawImage {
 	}
 
 	/// Malvar-He-Cutler 5x5 gradient-corrected linear interpolation for interior Bayer pixels.
-	@send private f32x3 demosaicMalvarAt(MemoryRange<f32> norm, i64 x, i64 y) {
+	@send private f32x3 demosaicMalvarAt(const MemoryRange<f32> norm, i64 x, i64 y) {
 		f32 c = self.sampleAt(norm, x, y);
 		CfaChannel ch = cfaChannelAt(self.cfa, x, y);
 		f32 n1 = self.sampleAt(norm, x, y - 1);
@@ -164,7 +164,7 @@ public struct RawImage {
 	}
 
 	/// Works out how much light each photosite of some rows got, with the gain of its color.
-	@send private void normalize(RowBand band, MemoryRange<f32> light) {
+	@send private void normalize(RowBand band, const MemoryRange<f32> light) {
 		f32 black = self.profile.blackLevel;
 		f32 scale = 1.0 / (self.profile.whiteLevel - black);
 		for (i64 y = band.from; y < band.end; y += 1) {
@@ -185,7 +185,7 @@ public struct RawImage {
 	}
 
 	/// Makes the pixels of some rows from the light of the photosites around them.
-	@send private void mix(RowBand band, MemoryRange<f32> light, Image out) {
+	@send private void mix(RowBand band, const MemoryRange<f32> light, Image out) {
 		f32x3x3 matrix = self.profile.cameraToXyz;
 		ColorSpace? space = out.colorSpace;
 		if (space != null) {

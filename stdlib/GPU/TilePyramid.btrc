@@ -97,7 +97,7 @@ public struct TileEntry {
 	/// The tile's pixels, or an empty range if a `TileStore` has them on the GPU.
 	public MemoryRange<u8> pixels;
 
-	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, i64 byteSize, MemoryRange<u8> pixels) {
+	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i64 slotIndex, u32 slotGeneration, i64 viewportGeneration, i64 byteSize, const MemoryRange<u8> pixels) {
 		self.key = key;
 		self.lod = lod;
 		self.slotIndex = slotIndex;
@@ -285,7 +285,7 @@ public class TilePyramidCache {
 		return f"tile has {bytes} bytes, but its TileStore needs {gpu.tileBytes(tileMipLevel(stage))} at this stage";
 	}
 
-	private TileCommit commitRefinement(TileKey key, TileLodState stage, MemoryRange<u8> pixels, GpuCommandEncoder? enc) {
+	private TileCommit commitRefinement(TileKey key, TileLodState stage, const MemoryRange<u8> pixels, GpuCommandEncoder? enc) {
 		if (stage == TileLodState.Empty || tileLodRank(self.lodOf(key)) >= tileLodRank(stage)) {
 			return TileCommit.Refused;
 		}
@@ -325,7 +325,7 @@ public class TilePyramidCache {
 	/// Synchronously refines `key` in place to `lod` if within the current frame's upload budget.
 	/// Returns `true` if committed, or `false` if deferred by budget, oversized, already at `>= lod`, or pinned full.
 	/// With a `TileStore`, `enc` is the frame's encoder, outside any pass, and `pixels` must have the size of the stage.
-	public bool refineTileSync(TileKey key, TileLodState lod, MemoryRange<u8> pixels, GpuCommandEncoder? enc = null) {
+	public bool refineTileSync(TileKey key, TileLodState lod, const MemoryRange<u8> pixels, GpuCommandEncoder? enc = null) {
 		self.requireEncoder(enc);
 		string? wrong = self.sizeError(lod, pixels.length);
 		if (wrong != null) {

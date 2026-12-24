@@ -44,7 +44,7 @@ class MemoryPipe {
 		self.buf = Vector<u8>(1024);
 	}
 
-	void push(MemoryRange<u8> data) {
+	void push(const MemoryRange<u8> data) {
 		if (data.length > 0) {
 			self.buf.extend(data);
 		}
@@ -54,11 +54,11 @@ class MemoryPipe {
 		return self.buf.length - self.readPos;
 	}
 
-	private void copyFromBuf(MemoryRange<u8> dst, i64 srcOff, i64 len) {
+	private void copyFromBuf(const MemoryRange<u8> dst, i64 srcOff, i64 len) {
 		dst.copyRange(0, self.buf.memoryRange(), srcOff, len);
 	}
 
-	i64 popInto(MemoryRange<u8> out) {
+	i64 popInto(const MemoryRange<u8> out) {
 		i64 avail = self.buf.length - self.readPos;
 		if (avail <= 0) {
 			return 0;
@@ -110,7 +110,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	}
 
 	/// Injects raw bytes directly into this transport's inbound receive buffer.
-	public void injectIncoming(MemoryRange<u8> data) {
+	public void injectIncoming(const MemoryRange<u8> data) {
 		self.rx.push(data);
 	}
 
@@ -158,12 +158,12 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	}
 
 	/// Reads what the inbound pipe has, at once.
-	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		return self.read(buffer);
 	}
 
 	/// Writes `data` into the outbound pipe.
-	public override i64 write(MemoryRange<u8> data) {
+	public override i64 write(const MemoryRange<u8> data) {
 		if (self.closed || self.failWrites) {
 			throw StateError("MemoryTransport write failed or transport closed");
 		}
@@ -180,12 +180,12 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	}
 
 	/// Writes all bytes in `data` into the outbound pipe, at once.
-	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 	}
 
 	/// Writes all bytes in `data` into the outbound pipe, at once.
-	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 		return (data.length, true);
 	}

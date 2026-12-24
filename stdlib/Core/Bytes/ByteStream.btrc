@@ -13,10 +13,10 @@ public interface IByteStream {
 	i64 read(MemoryRange<u8> buffer);
 
 	/// Writes as much of `data` as there is room for, and at least one byte of it. Returns how many.
-	i64 write(MemoryRange<u8> data);
+	i64 write(const MemoryRange<u8> data);
 
 	/// Writes every byte of `data`.
-	void writeAll(MemoryRange<u8> data);
+	void writeAll(const MemoryRange<u8> data);
 
 	/// Whether the stream has been closed.
 	@realtime bool isClosed { get; }
@@ -31,10 +31,10 @@ public abstract class ByteStream implements IByteStream {
 	public abstract i64 read(MemoryRange<u8> buffer);
 
 	/// Writes as much of `data` as there is room for, and at least one byte of it. Returns how many.
-	public abstract i64 write(MemoryRange<u8> data);
+	public abstract i64 write(const MemoryRange<u8> data);
 
 	/// Writes every byte of `data`. Each time the stream takes only a part, the rest needs a new view, which allocates.
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
 			i64 count = self.write(done == 0 ? data : data.sliceFrom(done));

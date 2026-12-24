@@ -80,12 +80,12 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Writes up to `data.length` bytes to the peer (`@send`).
-	@send public override i64 write(MemoryRange<u8> data) {
+	@send public override i64 write(const MemoryRange<u8> data) {
 		return self.backend.write(data);
 	}
 
 	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
-	@send public override void writeAll(MemoryRange<u8> data) {
+	@send public override void writeAll(const MemoryRange<u8> data) {
 		self.backend.writeAll(data);
 	}
 
@@ -106,7 +106,7 @@ public class UnixStream extends ByteStream {
 		}
 	}
 
-	@send private void appendRx(MemoryRange<u8> chunk, i64 count) {
+	@send private void appendRx(const MemoryRange<u8> chunk, i64 count) {
 		if (count <= 0) {
 			return;
 		}
@@ -133,7 +133,7 @@ public class UnixStream extends ByteStream {
 		self.rxLen += count;
 	}
 
-	@send private i64 drainBuffered(MemoryRange<u8> buffer) {
+	@send private i64 drainBuffered(const MemoryRange<u8> buffer) {
 		i64 buffered = self.rxLen - self.rxPos;
 		if (buffered <= 0) {
 			return 0;
@@ -153,7 +153,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Like `read`, but waits until `deadlineNs`, a time of `Clock.monotonicNanos()` (null for no limit).
-	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+	public i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (deadlineNs == null || buffer.length == 0) {
 			return self.read(buffer);
 		}
@@ -260,7 +260,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Sends one length-prefixed binary frame (`u32` big-endian length header followed by `payload`, `@send`).
-	@send public void sendFrame(MemoryRange<u8> payload) {
+	@send public void sendFrame(const MemoryRange<u8> payload) {
 		if (payload.length > i64(U32_MAX)) {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
 		}

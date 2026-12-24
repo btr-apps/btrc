@@ -115,7 +115,7 @@ class CoreAudioRenderState {
 	}
 
 	/// Spreads the packed samples over the unit's buffers, which hold one or more channels each. What is left is silent.
-	@realtime @send @noThrow private void fill(AudioBufferListRecView list, MemoryRange<f32> packed, i64 frames) {
+	@realtime @send @noThrow private void fill(AudioBufferListRecView list, const MemoryRange<f32> packed, i64 frames) {
 		i64 stride = self.format.outputChannels;
 		if (stride == 0 || list.isNull()) {
 			return;

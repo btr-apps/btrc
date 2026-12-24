@@ -120,7 +120,7 @@ class Resizer {
 		}
 	}
 
-	@send private void resizeRow(MemoryRange<f32x4> row, MemoryRange<f32x4> to) {
+	@send private void resizeRow(const MemoryRange<f32x4> row, const MemoryRange<f32x4> to) {
 		i64 most = self.across.most;
 		for (i64 x = 0; x < to.length; x += 1) {
 			i64 first = self.across.first[x];
@@ -133,7 +133,7 @@ class Resizer {
 	}
 
 	/// Weighs colors by how opaque they are.
-	@send private static void multiply(MemoryRange<f32x4> row) {
+	@send private static void multiply(const MemoryRange<f32x4> row) {
 		for (i64 x = 0; x < row.length; x += 1) {
 			f32x4 pixel = row[x];
 			if (pixel.a != 1.0) {
@@ -142,7 +142,7 @@ class Resizer {
 		}
 	}
 
-	@send private static void divide(MemoryRange<f32x4> row) {
+	@send private static void divide(const MemoryRange<f32x4> row) {
 		for (i64 x = 0; x < row.length; x += 1) {
 			f32x4 pixel = row[x];
 			if (pixel.a != 1.0 && pixel.a > 0.0) {

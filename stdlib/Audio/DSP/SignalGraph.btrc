@@ -218,7 +218,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	}
 
 	/// Adds an external stereo buffer input node and returns its generational node handle.
-	public Handle<SignalNode> addBufferInput(MemoryRange<f32> left, MemoryRange<f32> right) {
+	public Handle<SignalNode> addBufferInput(const MemoryRange<f32> left, const MemoryRange<f32> right) {
 		SignalNode node = SignalNode(SignalNodeKind.BufferInput);
 		node.inputL = left;
 		node.inputR = right;
@@ -470,7 +470,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 
 	/// Renders `frames` samples into `(outL, outR)` with zero heap allocations (`@dsp`), from the plan published last. Writes
 	/// silence when there is none, and while another thread plays the graph.
-	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+	@dsp public void processBlock(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
 		i64 n = clampStereoFrames(outL, outR, frames);
 		if (n <= 0) {
 			return;
@@ -485,7 +485,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		self.plans.leaveAlone(pin);
 	}
 
-	@dsp private void renderPlan(i64 pin, MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+	@dsp private void renderPlan(i64 pin, const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
 		GraphPlan? plan = self.plans.plan(pin);
 		if (plan == null) {
 			return;

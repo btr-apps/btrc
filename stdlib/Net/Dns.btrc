@@ -128,7 +128,7 @@ public class Dns {
 
 	/// The data of each record of `type` that has `length` bytes of it, in an RFC 1035 response without an error, and to `expectedTxId` if that
 	/// is given. In a message that is cut off or malformed, only the records before that place count.
-	private static Vector<MemoryRange<u8>> recordsOf(MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
+	private static Vector<MemoryRange<u8>> recordsOf(const MemoryRange<u8> packet, u16? expectedTxId, u16 type, i64 length) {
 		Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
 		ByteReader reader = ByteReader(packet, "DNS: the message is cut off");
 		try {
@@ -154,12 +154,12 @@ public class Dns {
 	}
 
 	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, TC=0, RCODE=0, and optional TXID match.
-	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
+	public static Vector<IPv4Addr> decodeARecords(const MemoryRange<u8> packet, u16? expectedTxId = null) {
 		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_A, DNS_IPV4_RDATA_LEN).map((data) => IPv4Addr.fromBytes(data));
 	}
 
 	/// Decodes IPv6 `AAAA` records from an RFC 1035 / RFC 3596 DNS response packet.
-	public static Vector<IPv6Addr> decodeAAAARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
+	public static Vector<IPv6Addr> decodeAAAARecords(const MemoryRange<u8> packet, u16? expectedTxId = null) {
 		return Dns.recordsOf(packet, expectedTxId, DNS_TYPE_AAAA, DNS_IPV6_RDATA_LEN).map((data) => IPv6Addr.fromBytes(data));
 	}
 

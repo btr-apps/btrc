@@ -41,7 +41,7 @@ class FrameRing {
 	@inline @dsp i64 next { get => self.written.get(MemoryOrder.Relaxed); }
 
 	/// Puts in the first `count` frames of `packed`, or returns `false` when they don't fit. For the writer.
-	@dsp bool tryWrite(MemoryRange<f32> packed, i64 count) {
+	@dsp bool tryWrite(const MemoryRange<f32> packed, i64 count) {
 		i64 first = self.written.get(MemoryOrder.Relaxed);
 		if (first + count - self.read.get(MemoryOrder.Acquire) > self.frames) {
 			return false;

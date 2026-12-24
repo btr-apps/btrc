@@ -85,7 +85,7 @@ public class SHA1 implements IDigest {
 	}
 
 	/// Absorbs `data` into the SHA-1 digest state.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		i64 at = i64(self.totalBytes & 63);
 		self.totalBytes += u64(data.length);
 		i64 pos = 0;
@@ -149,7 +149,7 @@ public class SHA1 implements IDigest {
 	}
 
 	/// Computes the legacy SHA-1 digest of `data`.
-	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
 		SHA1 h = SHA1();
 		h.update(data);
 		return h.finish();
@@ -161,7 +161,7 @@ public class SHA1 implements IDigest {
 	}
 
 	/// Computes the lowercase hex legacy SHA-1 digest of `data`.
-	public static string hashHex(MemoryRange<u8> data) {
+	public static string hashHex(const MemoryRange<u8> data) {
 		return Hex.encode(SHA1.hash(data));
 	}
 
@@ -264,7 +264,7 @@ public class MD5 implements IDigest {
 	}
 
 	/// Absorbs `data` into the MD5 digest state.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		i64 at = i64(self.totalBytes & 63);
 		self.totalBytes += u64(data.length);
 		i64 pos = 0;
@@ -328,7 +328,7 @@ public class MD5 implements IDigest {
 	}
 
 	/// Computes the legacy MD5 digest of `data`.
-	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
 		MD5 h = MD5();
 		h.update(data);
 		return h.finish();
@@ -340,7 +340,7 @@ public class MD5 implements IDigest {
 	}
 
 	/// Computes the lowercase hex legacy MD5 digest of `data`.
-	public static string hashHex(MemoryRange<u8> data) {
+	public static string hashHex(const MemoryRange<u8> data) {
 		return Hex.encode(MD5.hash(data));
 	}
 

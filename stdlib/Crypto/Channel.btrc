@@ -175,7 +175,7 @@ public class ChannelHandshake {
 	/// Takes the peer's next message and returns the answer to send, which is empty when there is none.
 	///
 	/// Throws `AuthenticationError` for a message that isn't what an honest peer sends, and for a peer that isn't trusted.
-	public MemoryRange<u8> receive(MemoryRange<u8> message) {
+	public MemoryRange<u8> receive(const MemoryRange<u8> message) {
 		if (self.nextLength == 0) {
 			throw StateError("the handshake expects no message");
 		}
@@ -200,7 +200,7 @@ public class ChannelHandshake {
 		self.wipe();
 	}
 
-	private MemoryRange<u8> receiveAsInitiator(MemoryRange<u8> message) {
+	private MemoryRange<u8> receiveAsInitiator(const MemoryRange<u8> message) {
 		if (self.step == 1) {
 			MemoryRange<u8> own = self.exchange.publicKey;
 			self.agree(own, message, message);
@@ -211,7 +211,7 @@ public class ChannelHandshake {
 		return MemoryRange.allocate<u8>(0);
 	}
 
-	private MemoryRange<u8> receiveAsResponder(MemoryRange<u8> message) {
+	private MemoryRange<u8> receiveAsResponder(const MemoryRange<u8> message) {
 		if (self.step == 0) {
 			if (!ConstantTime.equals(message.slice(0, CHANNEL_NAME_BYTES), ChannelHandshake.name())) {
 				throw AuthenticationError("the peer speaks another protocol");
@@ -228,12 +228,12 @@ public class ChannelHandshake {
 		return self.seal(self.prove(proof));
 	}
 
-	private static MemoryRange<u8> commit(MemoryRange<u8> key) {
+	private static MemoryRange<u8> commit(const MemoryRange<u8> key) {
 		return SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " commitment".toBytes(), key]));
 	}
 
 	/// Derives the transcript, the pairing code and both directions' keys, and forgets the X25519 key.
-	private void agree(MemoryRange<u8> initiatorKey, MemoryRange<u8> responderKey, MemoryRange<u8> remoteKey) {
+	private void agree(const MemoryRange<u8> initiatorKey, const MemoryRange<u8> responderKey, const MemoryRange<u8> remoteKey) {
 		self.transcript = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " transcript".toBytes(), initiatorKey, responderKey]));
 		MemoryRange<u8> digest = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " pairing".toBytes(), initiatorKey, responderKey]));
 		string digits = f"{Bytes.readU64BE(digest, 0) % CHANNEL_PAIRING_CODES + CHANNEL_PAIRING_CODES}";
@@ -258,7 +258,7 @@ public class ChannelHandshake {
 	}
 
 	/// The key and the header of the stream one side sends.
-	private MemoryRange<u8> directionKey(MemoryRange<u8> shared, bool fromInitiator) {
+	private MemoryRange<u8> directionKey(const MemoryRange<u8> shared, bool fromInitiator) {
 		MemoryRange<u8> info = ChannelHandshake.join([ChannelHandshake.name(), ChannelHandshake.role(fromInitiator), " sends".toBytes()]);
 		return HKDF.deriveKey(HashAlgorithm.SHA256, shared, self.transcript, info, SECRETSTREAM_KEY_BYTES + SECRETSTREAM_HEADER_BYTES);
 	}
@@ -268,16 +268,16 @@ public class ChannelHandshake {
 	}
 
 	/// What a side signs to prove who it is. Every part has a fixed length, so no two statements read the same.
-	private MemoryRange<u8> statement(bool byInitiator, MemoryRange<u8> key, MemoryRange<u8> earlierProof) {
+	private MemoryRange<u8> statement(bool byInitiator, const MemoryRange<u8> key, const MemoryRange<u8> earlierProof) {
 		return ChannelHandshake.join([ChannelHandshake.name(), ChannelHandshake.role(byInitiator), " proves".toBytes(), self.transcript, key, earlierProof]);
 	}
 
-	private MemoryRange<u8> prove(MemoryRange<u8> earlierProof) {
+	private MemoryRange<u8> prove(const MemoryRange<u8> earlierProof) {
 		MemoryRange<u8> key = self.identity.publicKey().bytes();
 		return ChannelHandshake.join([key, self.identity.sign(self.statement(self.isInitiator, key, earlierProof))]);
 	}
 
-	private MemoryRange<u8> seal(MemoryRange<u8> proof) {
+	private MemoryRange<u8> seal(const MemoryRange<u8> proof) {
 		SecretStreamPush? push = self.sender;
 		if (push == null) {
 			throw StateError("the handshake has no keys yet");
@@ -286,7 +286,7 @@ public class ChannelHandshake {
 	}
 
 	/// Opens the peer's proof and checks it, returning it for the side that signs it too.
-	private MemoryRange<u8> check(MemoryRange<u8> sealed, MemoryRange<u8> earlierProof) {
+	private MemoryRange<u8> check(const MemoryRange<u8> sealed, const MemoryRange<u8> earlierProof) {
 		SecretStreamPull? pull = self.receiver;
 		if (pull == null) {
 			throw StateError("the handshake has no keys yet");
@@ -386,7 +386,7 @@ public class SecureChannel {
 		}
 	}
 
-	private MemoryRange<u8> seal(MemoryRange<u8> payload, SecretStreamTag tag) {
+	private MemoryRange<u8> seal(const MemoryRange<u8> payload, SecretStreamTag tag) {
 		self.requireOpen();
 		if (self.ended) {
 			throw StateError("SecureChannel has sent its last frame");
@@ -395,7 +395,7 @@ public class SecureChannel {
 	}
 
 	/// Encrypts `payload` into the next frame.
-	public MemoryRange<u8> send(MemoryRange<u8> payload) {
+	public MemoryRange<u8> send(const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.requireConfirmed();
 		return self.seal(payload, SecretStreamTag.Message);
@@ -417,7 +417,7 @@ public class SecureChannel {
 	}
 
 	/// Opens the peer's next frame. One that isn't throws `AuthenticationError` and closes the channel.
-	public ChannelReceive receive(MemoryRange<u8> frame) {
+	public ChannelReceive receive(const MemoryRange<u8> frame) {
 		self.requireOpen();
 		self.requireConfirmed();
 		if (self.peerEnded) {

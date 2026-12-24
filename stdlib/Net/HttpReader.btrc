@@ -34,7 +34,7 @@ class HttpReader {
 	}
 
 	/// Reads a message that has arrived in full.
-	static HttpReader over(MemoryRange<u8> message) {
+	static HttpReader over(const MemoryRange<u8> message) {
 		HttpReader reader = HttpReader(null, 0);
 		reader.buffer = message;
 		reader.end = message.length;
@@ -43,7 +43,7 @@ class HttpReader {
 
 	@inline @realtime i64 buffered { get => self.end - self.start; }
 
-	private i64 read(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
+	private i64 read(ITransport from, const MemoryRange<u8> into, i64? untilNs = null) {
 		if (self.isLate) {
 			throw SocketDeadline.timeOut("HTTP read");
 		}
@@ -135,7 +135,7 @@ class HttpReader {
 		return UTF8.decodeLossy(self.readUntil("\r\n", maxBytes, "HTTP chunk line"));
 	}
 
-	private void readInto(MemoryRange<u8> body) {
+	private void readInto(const MemoryRange<u8> body) {
 		i64 done = Math.min(body.length, self.buffered);
 		body.copyRange(0, self.buffer, self.start, done);
 		self.start += done;

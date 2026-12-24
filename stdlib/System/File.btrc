@@ -125,14 +125,14 @@ public class File {
 	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
-	public i64 read(MemoryRange<u8> buffer) {
+	public i64 read(const MemoryRange<u8> buffer) {
 		return self.inner.read(buffer);
 	}
 
 	/// Reads up to `buffer.length` bytes that start at `offset`, and leaves the position of `read` and `write` where it is. Returns 0
 	/// at the end of the file. This is the way to read a file that another program may shorten meanwhile: memory mapped from it
 	/// can't report that.
-	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+	public i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
 		if (offset < 0) {
 			throw InvalidArgumentError("File.readAt offset must not be negative");
 		}
@@ -140,7 +140,7 @@ public class File {
 	}
 
 	/// Writes up to `data.length` bytes, retrying on `EINTR`.
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		return self.inner.write(data);
 	}
 
@@ -165,7 +165,7 @@ public class File {
 	}
 
 	/// Writes every byte in `data`, looping on short writes and `EINTR`.
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
 			done += self.checkWritten(self.write(data.sliceFrom(done)));
@@ -175,7 +175,7 @@ public class File {
 	/// Writes every byte in `data` from `offset` on, and leaves the position of `read` and `write` where it is. The file grows if
 	/// it has to, and what was never written in between reads as zeros. A file from `openAppend` takes this only at its end, so it
 	/// throws `StateError`.
-	public void writeAt(i64 offset, MemoryRange<u8> data) {
+	public void writeAt(i64 offset, const MemoryRange<u8> data) {
 		if (offset < 0) {
 			throw InvalidArgumentError("File.writeAt offset must not be negative");
 		}
@@ -251,7 +251,7 @@ public class File {
 	}
 
 	/// Writes `data` to `path`, creating or truncating it.
-	public static void writeBytes(string path, MemoryRange<u8> data) {
+	public static void writeBytes(string path, const MemoryRange<u8> data) {
 		File f = File.openWrite(path);
 		try {
 			f.writeAll(data);

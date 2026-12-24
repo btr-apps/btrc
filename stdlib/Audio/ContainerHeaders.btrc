@@ -19,14 +19,14 @@ struct WavRiffHeader {
 		return 12;
 	}
 
-	static WavRiffHeader decode(MemoryRange<u8> buf, i64 at) {
+	static WavRiffHeader decode(const MemoryRange<u8> buf, i64 at) {
 		if (Bytes.readU32BE(buf, at) != FOURCC_RIFF || Bytes.readU32BE(buf, at + 8) != FOURCC_WAVE) {
 			throw FormatError("WAV: the file doesn't start with RIFF and WAVE");
 		}
 		return WavRiffHeader(Bytes.readU32LE(buf, at + 4));
 	}
 
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
+	void encodeInto(const MemoryRange<u8> buf, i64 at) {
 		Bytes.writeU32BE(buf, at, FOURCC_RIFF);
 		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
 		Bytes.writeU32BE(buf, at + 8, FOURCC_WAVE);
@@ -42,11 +42,11 @@ struct WavChunkHeader {
 		return 8;
 	}
 
-	static WavChunkHeader decode(MemoryRange<u8> buf, i64 at) {
+	static WavChunkHeader decode(const MemoryRange<u8> buf, i64 at) {
 		return WavChunkHeader(Bytes.readU32BE(buf, at), Bytes.readU32LE(buf, at + 4));
 	}
 
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
+	void encodeInto(const MemoryRange<u8> buf, i64 at) {
 		Bytes.writeU32BE(buf, at, self.chunkId);
 		Bytes.writeU32LE(buf, at + 4, self.chunkSize);
 	}
@@ -65,7 +65,7 @@ struct WavFmtPcm {
 		return 16;
 	}
 
-	static WavFmtPcm decode(MemoryRange<u8> buf, i64 at) {
+	static WavFmtPcm decode(const MemoryRange<u8> buf, i64 at) {
 		WavFmtPcm fmt = WavFmtPcm();
 		fmt.audioFormat = Bytes.readU16LE(buf, at);
 		fmt.numChannels = Bytes.readU16LE(buf, at + 2);
@@ -76,7 +76,7 @@ struct WavFmtPcm {
 		return fmt;
 	}
 
-	void encodeInto(MemoryRange<u8> buf, i64 at) {
+	void encodeInto(const MemoryRange<u8> buf, i64 at) {
 		Bytes.writeU16LE(buf, at, self.audioFormat);
 		Bytes.writeU16LE(buf, at + 2, self.numChannels);
 		Bytes.writeU32LE(buf, at + 4, self.sampleRate);
@@ -95,7 +95,7 @@ struct WavFmtExtension {
 		return 24;
 	}
 
-	static WavFmtExtension decode(MemoryRange<u8> buf, i64 at) {
+	static WavFmtExtension decode(const MemoryRange<u8> buf, i64 at) {
 		// The size of the extension is at 0, the bits of a sample that count at 2, and the positions of the speakers at 4.
 		if (Bytes.readU16BE(buf, at + 10) != 0 || Bytes.readU32BE(buf, at + 12) != 0x00001000 || Bytes.readU64BE(buf, at + 16) != 0x800000AA00389B71) {
 			throw FormatError("WAV: the subformat of the fmt chunk isn't one of a plain format tag");
@@ -115,7 +115,7 @@ struct FlacStreamInfoHeader {
 		return 18;
 	}
 
-	static FlacStreamInfoHeader decode(MemoryRange<u8> buf, i64 at) {
+	static FlacStreamInfoHeader decode(const MemoryRange<u8> buf, i64 at) {
 		return FlacStreamInfoHeader(Bytes.readU16BE(buf, at), Bytes.readU16BE(buf, at + 2), Bytes.readU64BE(buf, at + 10));
 	}
 
@@ -138,7 +138,7 @@ struct MidiMthdHeader {
 		return 14;
 	}
 
-	static MidiMthdHeader decode(MemoryRange<u8> buf) {
+	static MidiMthdHeader decode(const MemoryRange<u8> buf) {
 		if (Bytes.readU32BE(buf, 0) != FOURCC_MTHD || Bytes.readU32BE(buf, 4) != 6) {
 			throw FormatError("MIDI: the file doesn't start with a header of six bytes");
 		}
@@ -162,7 +162,7 @@ struct MidiMtrkHeader {
 		return 8;
 	}
 
-	static MidiMtrkHeader decode(MemoryRange<u8> buf, i64 at) {
+	static MidiMtrkHeader decode(const MemoryRange<u8> buf, i64 at) {
 		if (Bytes.readU32BE(buf, at) != FOURCC_MTRK) {
 			throw FormatError("MIDI: this is no track");
 		}

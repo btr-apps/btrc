@@ -47,7 +47,7 @@ public class JpegWriter {
 	MemoryRange<f64> blockCr = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 
 	/// Starts an image of `width` x `height` pixels.
-	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, const MemoryRange<u8>? exifPayload = null, const MemoryRange<u8>? iccProfile = null) {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JPEG: quality must be between 1 and 100");
 		}
@@ -74,7 +74,7 @@ public class JpegWriter {
 		out.writeBytes(app0.encode());
 	}
 
-	private static void writeApp1Exif(ByteWriter out, MemoryRange<u8> exifPayload) {
+	private static void writeApp1Exif(ByteWriter out, const MemoryRange<u8> exifPayload) {
 		if (exifPayload.isEmpty) {
 			return;
 		}
@@ -96,7 +96,7 @@ public class JpegWriter {
 		out.writeBytes(exifPayload);
 	}
 
-	private static void writeApp2Icc(ByteWriter out, MemoryRange<u8> iccProfile) {
+	private static void writeApp2Icc(ByteWriter out, const MemoryRange<u8> iccProfile) {
 		if (iccProfile.isEmpty) {
 			return;
 		}
@@ -118,7 +118,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDqt(ByteWriter out, u8 tableId, MemoryRange<i32> quantNat) {
+	private static void writeDqt(ByteWriter out, u8 tableId, const MemoryRange<i32> quantNat) {
 		JpegWriter.writeMarker(out, JPEG_DQT);
 		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
 		out.writeU8(tableId);
@@ -127,7 +127,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDht(ByteWriter out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
+	private static void writeDht(ByteWriter out, u8 tableClass, u8 tableId, const MemoryRange<u8> bits, const MemoryRange<u8> vals) {
 		JpegWriter.writeMarker(out, JPEG_DHT);
 		out.writeU16BE(u16(2 + 1 + JPEG_MAX_HUFF_BITS + vals.length));
 		out.writeU8(u8((tableClass << 4) | tableId));
@@ -248,7 +248,7 @@ public class JpegWriter {
 	}
 
 	/// Adds bytes of the scan to the file. A zero follows each 0xFF, which would otherwise begin a marker.
-	private void putScan(MemoryRange<u8> data) {
+	private void putScan(const MemoryRange<u8> data) {
 		i64 from = 0;
 		for (i64 i = 0; i < data.length; i += 1) {
 			if (data[i] == JPEG_MARKER_PREFIX) {

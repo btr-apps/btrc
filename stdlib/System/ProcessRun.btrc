@@ -63,7 +63,7 @@ struct ProcessRun {
 	i64 deadlineNanos;
 
 	/// Checks the request. The time starts now.
-	ProcessRun(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs, bool shareStdin, i64? maxOutputBytes) {
+	ProcessRun(string program, Vector<string> args, Map<string, string>? env, bool inheritEnv, string? cwd, const MemoryRange<u8>? stdinData, i32? timeoutMs, bool shareStdin, i64? maxOutputBytes) {
 		if (timeoutMs != null && timeoutMs < 0) {
 			throw InvalidArgumentError("Process.run timeoutMs must not be negative");
 		}

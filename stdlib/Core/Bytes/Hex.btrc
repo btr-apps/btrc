@@ -37,7 +37,7 @@ public class Hex {
 	}
 
 	/// Encodes `data` into lowercase (or uppercase when `upper == true`) hexadecimal text.
-	public static string encode(MemoryRange<u8> data, bool upper = false) {
+	public static string encode(const MemoryRange<u8> data, bool upper = false) {
 		if (data.length > I64_MAX / 2) {
 			throw OutOfMemory(data.length);
 		}
@@ -56,7 +56,7 @@ public class Hex {
 	}
 
 	/// Encodes `data` into an uppercase hexadecimal string.
-	public static string encodeUpper(MemoryRange<u8> data) {
+	public static string encodeUpper(const MemoryRange<u8> data) {
 		return Hex.encode(data, true);
 	}
 

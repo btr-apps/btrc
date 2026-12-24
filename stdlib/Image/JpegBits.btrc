@@ -37,6 +37,6 @@ const i64 JPEG_ICC_HEADER_LEN = 14;
 const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
 /// Returns whether `bytes[offset .. offset + length)` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
-@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
+@inline bool jpegHasExifPrefix(const MemoryRange<u8> bytes, i64 offset, i64 length) {
 	return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
 }

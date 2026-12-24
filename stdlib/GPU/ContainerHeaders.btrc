@@ -23,7 +23,7 @@ public struct SpirvHeader {
 	}
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static SpirvHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static SpirvHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		SpirvHeader it = SpirvHeader();
 		it.magic = Bytes.readU32LE(buf, at);
 		it.version = Bytes.readU32LE(buf, at + 4);
@@ -67,7 +67,7 @@ public struct DxbcHeader {
 	}
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static DxbcHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static DxbcHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		DxbcHeader it = DxbcHeader();
 		it.magic = Bytes.readU32BE(buf, at);
 		it.checksum0 = Bytes.readU32LE(buf, at + 4);
@@ -112,7 +112,7 @@ public struct GpuShaderBundleHeader {
 	}
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static GpuShaderBundleHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static GpuShaderBundleHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		GpuShaderBundleHeader it = GpuShaderBundleHeader();
 		it.magic = Bytes.readU32BE(buf, at);
 		it.version = Bytes.readU16LE(buf, at + 4);

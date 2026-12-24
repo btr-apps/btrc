@@ -112,7 +112,7 @@ class WinChildPipe {
 	}
 
 	/// Starts to read into `memory`, or to write it.
-	void start(MemoryRange<u8> memory) {
+	void start(const MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
 			return;
@@ -232,7 +232,7 @@ class WinInputWriter {
 	private MemoryRange<u8> data;
 	private i64 sent = 0;
 
-	WinInputWriter(MemoryRange<u8> data) {
+	WinInputWriter(const MemoryRange<u8> data) {
 		self.data = data;
 	}
 

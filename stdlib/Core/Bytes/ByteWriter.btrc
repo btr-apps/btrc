@@ -189,7 +189,7 @@ public class ByteWriter {
 		self.writeU64BE(Math.f64ToBits(value));
 	}
 
-	public void writeBytes(MemoryRange<u8> data) {
+	public void writeBytes(const MemoryRange<u8> data) {
 		if (data.isEmpty) {
 			return;
 		}

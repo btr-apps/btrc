@@ -50,7 +50,7 @@ public class UTF8 {
 
 	/// Decodes the next UTF-8 scalar value at `offset` in `bytes`.
 	/// Returns `(codePoint, bytesConsumed)` on success, or `(-1, maximalSubpartBytes)` on malformed input.
-	public static (i32, i64) decodeNext(MemoryRange<u8> bytes, i64 offset) {
+	public static (i32, i64) decodeNext(const MemoryRange<u8> bytes, i64 offset) {
 		i64 n = bytes.length;
 		if (offset < 0 || offset >= n) {
 			return (-1, 0);
@@ -84,7 +84,7 @@ public class UTF8 {
 	}
 
 	/// Strictly validates `bytes` against RFC 3629 (rejects overlongs, surrogates, and > U+10FFFF).
-	public static bool isValid(MemoryRange<u8> bytes) {
+	public static bool isValid(const MemoryRange<u8> bytes) {
 		i64 i = 0;
 		while (i < bytes.length) {
 			var (cp, step) = UTF8.decodeNext(bytes, i);
@@ -159,7 +159,7 @@ public class UTF8 {
 	}
 
 	/// Decodes `bytes` into valid UTF-8, replacing malformed maximal subparts with U+FFFD.
-	public static string decodeLossy(MemoryRange<u8> bytes) {
+	public static string decodeLossy(const MemoryRange<u8> bytes) {
 		StringBuilder sb = StringBuilder(bytes.length);
 		i64 i = 0;
 		while (i < bytes.length) {
@@ -267,7 +267,7 @@ public class UTF8 {
 
 	/// Decodes a UTF-16 code unit range (stopping at the first NUL unit if present) to UTF-8,
 	/// replacing unpaired surrogates with U+FFFD.
-	public static string decodeUTF16UnitsNullTerminated(MemoryRange<u16> wide) {
+	public static string decodeUTF16UnitsNullTerminated(const MemoryRange<u16> wide) {
 		StringBuilder sb = StringBuilder(wide.length);
 		i64 i = 0;
 		i64 n = wide.length;
@@ -298,7 +298,7 @@ public class UTF8 {
 	}
 
 	/// Decodes little-endian UTF-16 bytes into a UTF-8 `string`, rejecting odd byte lengths or unpaired surrogates unless `lossy` is true.
-	public static string decodeUTF16LE(MemoryRange<u8> bytes, bool lossy = false) {
+	public static string decodeUTF16LE(const MemoryRange<u8> bytes, bool lossy = false) {
 		if ((bytes.length & 1) != 0 && !lossy) {
 			throw FormatError("UTF-16LE byte length must be even");
 		}

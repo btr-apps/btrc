@@ -6,7 +6,7 @@ import Library.Net.TlsWireTable;
 
 /// Reads a handshake message or a part of one. One that ends too early is a `FormatError`, which the peer hears of as `decode_error`.
 class TlsReader extends ByteReader {
-	TlsReader(MemoryRange<u8> bytes) {
+	TlsReader(const MemoryRange<u8> bytes) {
 		super(bytes, "truncated TLS handshake message");
 	}
 
@@ -72,7 +72,7 @@ class TlsWriter extends ByteWriter {
 	}
 
 	/// Writes `bytes` with their length in front.
-	void writeBytesBlock(i64 prefix, MemoryRange<u8> bytes) {
+	void writeBytesBlock(i64 prefix, const MemoryRange<u8> bytes) {
 		self.writeBlock(prefix, () => self.writeBytes(bytes));
 	}
 

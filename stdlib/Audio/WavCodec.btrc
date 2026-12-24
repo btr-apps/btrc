@@ -102,7 +102,7 @@ public class WavCodec {
 		return i64(Math.round(Math.clamp(x * scale, -scale, scale - 1.0)));
 	}
 
-	private static void writeSample(MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
+	private static void writeSample(const MemoryRange<u8> out, i64 at, f32 sample, SampleFormat format) {
 		switch (format) {
 			case SampleFormat.U8:
 				out[at] = u8(WavCodec.quantize(sample, 128.0) + 128);
@@ -119,7 +119,7 @@ public class WavCodec {
 		}
 	}
 
-	private static f32 readSample(MemoryRange<u8> bytes, i64 at, SampleFormat format) {
+	private static f32 readSample(const MemoryRange<u8> bytes, i64 at, SampleFormat format) {
 		switch (format) {
 			case SampleFormat.U8:
 				return f32(i64(bytes[at]) - 128) / 128.0;
@@ -189,7 +189,7 @@ public class WavCodec {
 
 	/// Reads a WAV file and checks its sizes. A program that writes into a pipe can't go back to fill in the sizes of the file
 	/// and its data, and leaves the largest number there: both then reach to the end of `bytes`.
-	public static WavAudio decode(MemoryRange<u8> bytes) {
+	public static WavAudio decode(const MemoryRange<u8> bytes) {
 		i64 riffSize = WavRiffHeader.byteSize();
 		i64 chunkHdrSize = WavChunkHeader.byteSize();
 		i64 fmtSize = WavFmtPcm.byteSize();

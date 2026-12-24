@@ -330,7 +330,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         if elem is None:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
-        return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
+        return BoundParam(pname, "raw_buffer", cls._opt(cls._range(elem, ref), is_null),
                           cls._mp("addrType").format(elem=elem), cls._c_abi(ref), ref.raw, "manifest",
                           is_null, elem_type=elem, check=cls._buf_elem_check(ref), orig_idx=idx)
     return None
@@ -340,14 +340,14 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                          idx: int, raw_void: str) -> BoundParam:
     """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
     if (rec := _valrec_lookup(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
-        return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=rec["to"]),
+        return BoundParam(pname, "in_array", cls._range(rec["to"], ref),
                           cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
                           count=ref.array_len, check="in_records" if ref.is_const else "inout_records", orig_idx=idx)
     if br.is_valid_in_array(ref, po, cls.conv, raw_void):
         elem = cls.conv.element_type(ref.base)
         ctok = cls.conv.first_token("const_tok")
         c_abi = f"{ctok} {ref.base} *" if (ref.is_const and ctok) else f"{ref.base} *"
-        return BoundParam(pname, "in_array", cls._mp("rangeType").format(elem=elem),
+        return BoundParam(pname, "in_array", cls._range(elem, ref),
                           cls._mp("addrType").format(elem=elem), c_abi, ref.raw, "manifest",
                           elem_type=elem, count=ref.array_len, orig_idx=idx)
     if not br.is_valid_out_array(ref, po, cls.conv, raw_void):

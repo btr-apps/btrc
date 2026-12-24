@@ -26,7 +26,7 @@ public class PngCodec {
 		}
 	}
 
-	private static void filterRow(PngWireFilter filterType, MemoryRange<u8> cur, MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, MemoryRange<u8> dst) {
+	private static void filterRow(PngWireFilter filterType, const MemoryRange<u8> cur, const MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, const MemoryRange<u8> dst) {
 		switch (filterType) {
 			case PngWireFilter.None:
 				dst.copyRange(0, cur, 0, rowBytes);
@@ -57,7 +57,7 @@ public class PngCodec {
 		}
 	}
 
-	private static i64 scoreFiltered(MemoryRange<u8> buf, i64 rowBytes) {
+	private static i64 scoreFiltered(const MemoryRange<u8> buf, i64 rowBytes) {
 		i64 score = 0;
 		for (i64 i = 0; i < rowBytes; i += 1) {
 			i32 b = i32(buf[i]);
@@ -135,7 +135,7 @@ public class PngCodec {
 	}
 
 	/// Reads the size, colors and EXIF of a PNG. The start of the file is enough, up to its first image data chunk.
-	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
+	public static ImageInfo readInfo(const MemoryRange<u8> bytes) {
 		return PngDecoder(bytes).info();
 	}
 
@@ -150,7 +150,7 @@ public class PngCodec {
 	/// as in a chunk with text, is a `problem` too, and costs no rows.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
-	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return PngDecoder(bytes).decode(maxBytes);
 	}
 }

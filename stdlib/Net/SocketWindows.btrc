@@ -47,7 +47,7 @@ SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
 }
 
 /// As much of `data` as one call takes, whose length has 32 bits.
-MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
+MemoryRange<u8> winSockChunk(const MemoryRange<u8> data) {
 	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
 }
 
@@ -368,7 +368,7 @@ class PlatformRawSocket {
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
-	i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
+	i64 read(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0) {
 			return 0;
 		}
@@ -389,7 +389,7 @@ class PlatformRawSocket {
 	}
 
 	/// Writes as much of `data` as there is room for, waiting for room until `deadlineNs`.
-	i64 write(MemoryRange<u8> data, i64? deadlineNs) {
+	i64 write(const MemoryRange<u8> data, i64? deadlineNs) {
 		if (data.length == 0) {
 			return 0;
 		}
@@ -420,7 +420,7 @@ class PlatformRawSocket {
 	}
 
 	/// Sends a single UDP datagram to `dest`.
-	i64 sendTo(MemoryRange<u8> data, SocketAddr dest) {
+	i64 sendTo(const MemoryRange<u8> data, SocketAddr dest) {
 		MemoryRange<u8> chunk = winSockChunk(data);
 		WinSockAddrInet raw = encodeWinSockAddr(dest);
 		while (true) {
@@ -434,7 +434,7 @@ class PlatformRawSocket {
 	}
 
 	/// Receives one UDP datagram into `buffer`: its length, or that of `buffer` if the datagram is longer, and its sender.
-	(i64, SocketAddr) recvFrom(MemoryRange<u8> buffer) {
+	(i64, SocketAddr) recvFrom(const MemoryRange<u8> buffer) {
 		while (true) {
 			WinSockAddrInet raw = WinSockAddrInet();
 			i32 rawSize = i32(WinSockAddrInet.byteSize());

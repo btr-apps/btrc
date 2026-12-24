@@ -143,7 +143,7 @@ public class ReadbackRing {
 		return ticket;
 	}
 
-	private i64 consumeSlot(i64 slotIdx, MemoryRange<u8> dst) {
+	private i64 consumeSlot(i64 slotIdx, const MemoryRange<u8> dst) {
 		ReadbackSlot s = self.slots[slotIdx];
 		i64 byteLen = s.byteLength;
 		if (dst.length < byteLen) {
@@ -250,7 +250,7 @@ public class ReadbackRing {
 
 	/// Enqueues a readback payload copied from `source` to become ready at `fenceValue`.
 	/// Returns a positive ticket ID, or `null` if all fixed slots are currently busy. Zero heap allocations.
-	public i64? requestReadback(MemoryRange<u8> source, i64 fenceValue, i64 tag = 0) {
+	public i64? requestReadback(const MemoryRange<u8> source, i64 fenceValue, i64 tag = 0) {
 		self.requireCpuMemory();
 		if (fenceValue <= 0) {
 			throw InvalidArgumentError("ReadbackRing fenceValue must be positive");
@@ -301,7 +301,7 @@ public class ReadbackRing {
 	}
 
 	/// Polls `ticket` against `completedFence`, copying its bytes into `dst` and recycling the slot when ready.
-	public ReadbackPollResult pollReadback(i64 ticket, i64 completedFence, MemoryRange<u8> dst) {
+	public ReadbackPollResult pollReadback(i64 ticket, i64 completedFence, const MemoryRange<u8> dst) {
 		i64? slotOpt = self.findTicketSlot(ticket);
 		if (slotOpt == null) {
 			return ReadbackPollResult.Unknown;
@@ -314,7 +314,7 @@ public class ReadbackRing {
 
 	/// Polls the oldest ready readback slot (smallest ticket ID), copying into `dst` without rescanning.
 	/// Returns `(ticket, tag, byteLength)` or `null` when nothing is ready.
-	public (i64, i64, i64)? pollNextReady(i64 completedFence, MemoryRange<u8> dst) {
+	public (i64, i64, i64)? pollNextReady(i64 completedFence, const MemoryRange<u8> dst) {
 		i64 passed = self.passedFence(completedFence);
 		i64? bestSlot = null;
 		i64 bestTicket = 0;

@@ -57,7 +57,7 @@ public class HttpClient {
 	/// `Upgrade` header after status 101, everything after the answer is still there for the caller to read. Redirects are not followed.
 	///
 	/// The whole request is sent, whatever the server answers in the meantime; see `HttpFraming.exchange`.
-	public HttpResponse sendOverTransport(ITransport transport, HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
+	public HttpResponse sendOverTransport(ITransport transport, HttpMethod method, string urlText, const MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
 		var (url, port) = HttpClient.validateHttpUrl(urlText);
 		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, self.config);
 		HttpResponse response = HttpFraming.exchange(transport, method, wireRequest, self.config.limits(), HttpClient.handsOver(method, headers));
@@ -78,7 +78,7 @@ public class HttpClient {
 	///
 	/// On the web this always throws a `PlatformError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
 	/// returned to the browser.
-	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
+	public HttpResponse send(HttpMethod method, string urlText, const MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
 		if (HttpClient.handsOver(method, headers)) {
 			throw PlatformError("HttpClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
 		}
@@ -141,17 +141,17 @@ public class HttpClient {
 	}
 
 	/// Performs an HTTP/HTTPS `POST` request with raw `body` bytes against `urlText`.
-	public HttpResponse post(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+	public HttpResponse post(string urlText, const MemoryRange<u8> body, HttpHeaders? headers = null) {
 		return self.send(HttpMethod.Post, urlText, body, headers);
 	}
 
 	/// Performs an HTTP/HTTPS `PUT` request with raw `body` bytes against `urlText`.
-	public HttpResponse put(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+	public HttpResponse put(string urlText, const MemoryRange<u8> body, HttpHeaders? headers = null) {
 		return self.send(HttpMethod.Put, urlText, body, headers);
 	}
 
 	/// Performs an HTTP/HTTPS `PATCH` request with raw `body` bytes against `urlText`.
-	public HttpResponse patch(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+	public HttpResponse patch(string urlText, const MemoryRange<u8> body, HttpHeaders? headers = null) {
 		return self.send(HttpMethod.Patch, urlText, body, headers);
 	}
 

@@ -30,7 +30,7 @@ public class BLAKE2s implements IDigest {
 	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a BLAKE2s hasher with `outLen` bytes (`1..32`) and optional `key` (`0..32` bytes).
-	public BLAKE2s(i64 outLen = 32, MemoryRange<u8>? key = null) {
+	public BLAKE2s(i64 outLen = 32, const MemoryRange<u8>? key = null) {
 		if (outLen < 1 || outLen > BLAKE2S_MAX_DIGEST_BYTES) {
 			throw InvalidArgumentError("BLAKE2s output length must be between 1 and 32 bytes");
 		}
@@ -124,7 +124,7 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Absorbs `data` into the BLAKE2s state. A full block waits until more follows, since the last one is marked.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		i64 pos = 0;
 		while (pos < data.length) {
 			if (self.blockLen == BLAKE2S_BLOCK_BYTES) {
@@ -175,7 +175,7 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Computes an unkeyed BLAKE2s digest of `data` with output length `outLen` (`1..32`).
-	public static MemoryRange<u8> hash(MemoryRange<u8> data, i64 outLen = 32) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data, i64 outLen = 32) {
 		BLAKE2s hasher = BLAKE2s(outLen);
 		hasher.update(data);
 		return hasher.finish();
@@ -187,7 +187,7 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Computes the lowercase hex unkeyed BLAKE2s digest of `data`.
-	public static string hashHex(MemoryRange<u8> data, i64 outLen = 32) {
+	public static string hashHex(const MemoryRange<u8> data, i64 outLen = 32) {
 		return Hex.encode(BLAKE2s.hash(data, outLen));
 	}
 
@@ -197,19 +197,19 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Computes a keyed BLAKE2s MAC of `data` under `key` (`0..32` bytes) with output length `outLen` (`1..32`).
-	public static MemoryRange<u8> hashKeyed(MemoryRange<u8> key, MemoryRange<u8> data, i64 outLen = 32) {
+	public static MemoryRange<u8> hashKeyed(const MemoryRange<u8> key, const MemoryRange<u8> data, i64 outLen = 32) {
 		BLAKE2s hasher = BLAKE2s(outLen, key);
 		hasher.update(data);
 		return hasher.finish();
 	}
 
 	/// Computes the lowercase hex keyed BLAKE2s MAC of `data` under `key`.
-	public static string hashKeyedHex(MemoryRange<u8> key, MemoryRange<u8> data, i64 outLen = 32) {
+	public static string hashKeyedHex(const MemoryRange<u8> key, const MemoryRange<u8> data, i64 outLen = 32) {
 		return Hex.encode(BLAKE2s.hashKeyed(key, data, outLen));
 	}
 
 	/// Computes an unkeyed BLAKE2s-256 (32-byte) digest of `data`.
-	public static MemoryRange<u8> hash256(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash256(const MemoryRange<u8> data) {
 		return BLAKE2s.hash(data, BLAKE2S_MAX_DIGEST_BYTES);
 	}
 }

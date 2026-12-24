@@ -13,7 +13,7 @@ import Library.Core.Vector;
 /// Decompresses any Brotli stream. `compress` writes valid streams but makes only data of up to 4 different bytes smaller.
 public class Brotli {
 	/// Decompresses `input`, which must be one whole stream. Output longer than `maxOutputBytes` is an error.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+	public static MemoryRange<u8> decompress(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
@@ -25,7 +25,7 @@ public class Brotli {
 	}
 
 	/// Compresses `input` into a valid RFC 7932 Brotli stream using uncompressed meta-blocks.
-	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
+	public static MemoryRange<u8> compressStored(const MemoryRange<u8> input) {
 		BitWriter bw = BitWriter(input.length + 16);
 		bw.writeBitsLSB(0, 1); // WBITS = 16
 		i64 n = input.length;
@@ -60,7 +60,7 @@ public class Brotli {
 
 	/// Compresses `input` into a valid RFC 7932 Brotli stream (uses simple Huffman for <= 4 unique byte alphabets,
 	/// else uncompressed RFC 7932 meta-blocks).
-	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
+	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
 		i64 n = input.length;
 		if (n == 0 || n > 65536) {
 			return Brotli.compressStored(input);

@@ -49,7 +49,7 @@ class PrefixCode {
 	}
 
 	/// Becomes the code whose symbol `n` has the length `lengths[start + n]`, for `count` symbols. It allocates nothing.
-	void set(MemoryRange<u8> lengths, i64 start, i64 count) {
+	void set(const MemoryRange<u8> lengths, i64 start, i64 count) {
 		MemoryRange<i64> counts = self.counts;
 		MemoryRange<i64> codes = self.codes;
 		MemoryRange<i64> places = self.places;

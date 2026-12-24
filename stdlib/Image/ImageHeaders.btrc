@@ -5,7 +5,7 @@ import Library.Core.Error;
 import Library.Core.MemoryRange;
 
 /// Throws `FormatError` if `buf` ends before the `size` bytes at `at`.
-@inline void expectBytes(MemoryRange<u8> buf, i64 at, i64 size, string format) {
+@inline void expectBytes(const MemoryRange<u8> buf, i64 at, i64 size, string format) {
 	if (at < 0 || at > buf.length || buf.length - at < size) {
 		throw FormatError(f"{format}: the file ends inside a header");
 	}
@@ -22,7 +22,7 @@ public struct PngSignature {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngSignature decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static PngSignature decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "PNG");
 		PngSignature it = PngSignature();
 		it.sigHi = Bytes.readU32BE(buf, at);
@@ -53,7 +53,7 @@ public struct PngChunkHeader {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngChunkHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static PngChunkHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "PNG");
 		PngChunkHeader it = PngChunkHeader();
 		it.length = Bytes.readU32BE(buf, at);
@@ -86,7 +86,7 @@ public struct PngIhdr {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static PngIhdr decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static PngIhdr decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 13, "PNG");
 		PngIhdr it = PngIhdr();
 		it.width = Bytes.readU32BE(buf, at);
@@ -131,7 +131,7 @@ public struct QoiHeader {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static QoiHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static QoiHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 14, "QOI");
 		QoiHeader it = QoiHeader();
 		it.magic = Bytes.readU32BE(buf, at);
@@ -168,7 +168,7 @@ public struct TiffHeader {
 	}
 
 	/// Reads the header at `at`, or throws `FormatError` when there is none.
-	public static TiffHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static TiffHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "EXIF");
 		bool isBigEndian = buf[at] == 'M';
 		if (buf[at] != buf[at + 1] || (buf[at] != 'I' && !isBigEndian)) {
@@ -220,7 +220,7 @@ public struct IccProfileHeader {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static IccProfileHeader decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static IccProfileHeader decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 40, "ICC");
 		IccProfileHeader it = IccProfileHeader();
 		it.profileSize = Bytes.readU32BE(buf, at);
@@ -274,7 +274,7 @@ public struct IccTagRecord {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static IccTagRecord decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static IccTagRecord decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 12, "ICC");
 		IccTagRecord it = IccTagRecord();
 		it.signature = Bytes.readU32BE(buf, at);
@@ -315,7 +315,7 @@ public struct JpegJfifApp0Header {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegJfifApp0Header decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static JpegJfifApp0Header decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 18, "JPEG");
 		JpegJfifApp0Header it = JpegJfifApp0Header();
 		it.marker = Bytes.readU16BE(buf, at);
@@ -367,7 +367,7 @@ public struct JpegSof0Header {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegSof0Header decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static JpegSof0Header decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "JPEG");
 		JpegSof0Header it = JpegSof0Header();
 		it.segmentLength = Bytes.readU16BE(buf, at);
@@ -403,7 +403,7 @@ public struct JpegSofComponent {
 	}
 
 	/// Reads the record at `at`, or throws `FormatError` when there is none.
-	public static JpegSofComponent decode(MemoryRange<u8> buf, i64 at = 0) {
+	public static JpegSofComponent decode(const MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 3, "JPEG");
 		JpegSofComponent it = JpegSofComponent();
 		it.componentId = buf[at];

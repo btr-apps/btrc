@@ -221,12 +221,12 @@ class StuffedTransport implements ITransport {
 		return self.tcp.readBefore(buffer, deadlineNs);
 	}
 
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		self.stuff();
 		return self.tcp.write(data);
 	}
 
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		self.stuff();
 		self.tcp.writeAll(data);
 	}

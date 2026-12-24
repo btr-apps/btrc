@@ -49,7 +49,7 @@ struct EdPoint {
 	}
 
 	/// Decodes a public point, or null for bytes that aren't the one encoding of a point: `y >= p`, `-0` or off the curve.
-	static EdPoint? fromBytes(MemoryRange<u8> bytes) {
+	static EdPoint? fromBytes(const MemoryRange<u8> bytes) {
 		if (bytes.length != 32) {
 			return null;
 		}
@@ -100,7 +100,7 @@ class EdMultiple {
 	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
-	EdMultiple(MemoryRange<u8> scalar, EdPoint p) {
+	EdMultiple(const MemoryRange<u8> scalar, EdPoint p) {
 		if (scalar.length != 32) {
 			throw InvalidArgumentError("a scalar for Ed25519 has 32 bytes");
 		}

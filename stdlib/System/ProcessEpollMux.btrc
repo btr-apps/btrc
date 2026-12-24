@@ -33,7 +33,7 @@ class QuietPipeWriter {
 		sigaddset(self.brokenPipe, i32(SIGPIPE()));
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	i64 write(const MemoryRange<u8> data) {
 		sigpending(self.found);
 		if (sigismember(self.found, i32(SIGPIPE())) != 0) {
 			// The program holds one back itself, and a second one changes nothing.

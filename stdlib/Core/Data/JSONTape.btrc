@@ -34,12 +34,12 @@ public enum JSONTapeKind : u8 { Null = 0, Bool = 1, Int = 2, Number = 3, Text = 
 
 /// Flat arena-backed JSON tape with O(1) subtree skip and zero-allocation key comparison.
 public class JSONTape {
-	private MemoryRange<u8> bytes;
+	private const MemoryRange<u8> bytes;
 	Vector<JSONTapeKind> kinds;
 	Vector<i64> a;
 	Vector<i64> b;
 
-	JSONTape(MemoryRange<u8> bytes, Vector<JSONTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
+	JSONTape(const MemoryRange<u8> bytes, Vector<JSONTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		self.bytes = bytes;
 		self.kinds = kinds;
 		self.a = a;
@@ -244,7 +244,7 @@ public class JSONTape {
 		return true;
 	}
 
-	private static bool sliceEquals(MemoryRange<u8> bytes, i64 off, i64 len, string src, i64 start, i64 slen) {
+	private static bool sliceEquals(const MemoryRange<u8> bytes, i64 off, i64 len, string src, i64 start, i64 slen) {
 		if (len != slen) {
 			return false;
 		}

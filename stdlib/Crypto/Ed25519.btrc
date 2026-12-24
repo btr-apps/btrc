@@ -13,7 +13,7 @@ const i64 ED25519_SCALAR_LIMBS = 4;
 
 /// RFC 8032 Ed25519 digital signature scheme with strict canonical verification.
 public class Ed25519 {
-	private static MemoryRange<u8> clampScalar(MemoryRange<u8> digest) {
+	private static MemoryRange<u8> clampScalar(const MemoryRange<u8> digest) {
 		MemoryRange<u8> a = MemoryRange.allocate<u8>(32);
 		a.copyRange(0, digest, 0, 32);
 		a[0] &= 0xF8;
@@ -26,12 +26,12 @@ public class Ed25519 {
 	}
 
 	/// The encoding of `scalar * B`.
-	private static MemoryRange<u8> multiplyBase(MemoryRange<u8> scalar) {
+	private static MemoryRange<u8> multiplyBase(const MemoryRange<u8> scalar) {
 		return EdMultiple(scalar, ED25519_BASE).toBytes();
 	}
 
 	/// Derives the 32-byte Ed25519 public key from a 32-byte private seed.
-	public static MemoryRange<u8> publicKeyFromSeed(MemoryRange<u8> seed) {
+	public static MemoryRange<u8> publicKeyFromSeed(const MemoryRange<u8> seed) {
 		if (seed.length != 32) {
 			throw InvalidKeyError("Ed25519 seed must be 32 bytes");
 		}
@@ -46,7 +46,7 @@ public class Ed25519 {
 	}
 
 	/// Derives an Ed25519 `KeyPair` (`publicKey`: 32 bytes, `secretKey`: 64-byte `seed || publicKey`) from a 32-byte seed.
-	public static KeyPair keyPairFromSeed(MemoryRange<u8> seed) {
+	public static KeyPair keyPairFromSeed(const MemoryRange<u8> seed) {
 		MemoryRange<u8> pub = Ed25519.publicKeyFromSeed(seed);
 		MemoryRange<u8> sk = MemoryRange.allocate<u8>(64);
 		try {
@@ -69,7 +69,7 @@ public class Ed25519 {
 	}
 
 	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.
-	public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, MemoryRange<u8> message) {
+	public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message) {
 		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
 			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
 		}
@@ -127,20 +127,20 @@ public class Ed25519 {
 
 	/// Decodes a public key or a signature's `R`: null for bytes that are not the one encoding of a point, and for a point of small order,
 	/// under which one made-up signature is valid for every message.
-	private static EdPoint? decodeTrusted(MemoryRange<u8> bytes) {
+	private static EdPoint? decodeTrusted(const MemoryRange<u8> bytes) {
 		EdPoint? point = EdPoint.fromBytes(bytes);
 		return point != null && !point.hasSmallOrder ? point : null;
 	}
 
 	/// Whether `publicKey` can be anyone's key: the one 32-byte encoding of a curve point that is not of small order.
-	public static bool isValidPublicKey(MemoryRange<u8> publicKey) {
+	public static bool isValidPublicKey(const MemoryRange<u8> publicKey) {
 		return Ed25519.decodeTrusted(publicKey) != null;
 	}
 
 	/// Strictly verifies a 64-byte Ed25519 `signature` over `message` under 32-byte `publicKey`.
 	///
 	/// Rejects `S >= L`, and a key or `R` that is not on the curve, not canonically encoded (`y >= p` or `-0`) or of small order.
-	public static bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+	public static bool verify(const MemoryRange<u8> publicKey, const MemoryRange<u8> message, MemoryRange<u8> signature) {
 		if (publicKey.length != 32 || signature.length != 64) {
 			return false;
 		}

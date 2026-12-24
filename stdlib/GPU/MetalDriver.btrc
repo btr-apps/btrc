@@ -233,7 +233,7 @@ public class MetalDriver implements IGpuBackend {
 	/// Runs a compute pipeline over a grid of `threadsX` x `threadsY` x `threadsZ` invocations at once, without a
 	/// queue: buffer `i` is `buffers[i]`, texture `i` is `textures[i]`, and `uniformBytes` go to buffer `uniformSlot`.
 	/// A workgroup size of 0 takes the pipeline's.
-	public void dispatchComputeResources(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, Vector<Handle<GpuTexture>> textures, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+	public void dispatchComputeResources(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, Vector<Handle<GpuTexture>> textures, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, const MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
 		if (threadsX <= 0 || threadsY <= 0 || threadsZ <= 0) {
 			throw InvalidArgumentError("dispatchComputeResources dimensions must be positive");
 		}
@@ -298,7 +298,7 @@ public class MetalDriver implements IGpuBackend {
 	}
 
 	/// `dispatchComputeResources` with buffers only.
-	public void dispatchComputeThreads(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
+	public void dispatchComputeThreads(Handle<GpuComputePipeline> pipelineId, Vector<Handle<GpuBuffer>> buffers, i32 threadsX, i32 threadsY = 1, i32 threadsZ = 1, i32 tgX = 0, i32 tgY = 0, i32 tgZ = 0, const MemoryRange<u8>? uniformBytes = null, i32 uniformSlot = UNIFORM_SLOT_NONE) {
 		self.dispatchComputeResources(pipelineId, buffers, [], threadsX, threadsY, threadsZ, tgX, tgY, tgZ, uniformBytes, uniformSlot);
 	}
 
@@ -319,12 +319,12 @@ public class MetalDriver implements IGpuBackend {
 		}
 	}
 
-	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.requireOpen("write a buffer");
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
-	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, const MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		self.requireOpen("read a buffer");
 		MetalBufferEntry entry = self.objects.buffer(bufferId);
 		self.queueTracker.waitForCommit(entry.lastCommit);

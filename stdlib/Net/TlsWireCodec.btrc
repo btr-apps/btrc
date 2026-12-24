@@ -102,7 +102,7 @@ class TlsWireCodec {
 	}
 
 	/// A message of the type `kind` with this body.
-	static MemoryRange<u8> frameHandshake(TlsHandshakeType kind, MemoryRange<u8> body) {
+	static MemoryRange<u8> frameHandshake(TlsHandshakeType kind, const MemoryRange<u8> body) {
 		TlsWriter out = TlsWriter();
 		out.writeMessage(kind, () => out.writeBytes(body));
 		return out.take();
@@ -137,7 +137,7 @@ class TlsWireCodec {
 	}
 
 	/// A host name from a ClientHello. RFC 6066 section 3 wants it in ASCII, and it may be compared, so nothing is replaced in it.
-	private static string serverNameOf(MemoryRange<u8> bytes) {
+	private static string serverNameOf(const MemoryRange<u8> bytes) {
 		for (i64 i = 0; i < bytes.length; i += 1) {
 			if (bytes[i] <= ' ' || bytes[i] >= 0x7F) {
 				throw TlsError("the server name in the ClientHello isn't ASCII", TlsAlertDescription.IllegalParameter);
@@ -179,12 +179,12 @@ class TlsWireCodec {
 	}
 
 	/// Writes a key share: a group and a public key for it (RFC 8446, 4.2.8).
-	private static void writeShare(TlsWriter out, TlsNamedGroup group, MemoryRange<u8> share) {
+	private static void writeShare(TlsWriter out, TlsNamedGroup group, const MemoryRange<u8> share) {
 		out.writeU16BE(u16(group));
 		out.writeBytesBlock(2, share);
 	}
 
-	private static void writeCookie(TlsWriter out, MemoryRange<u8> cookie) {
+	private static void writeCookie(TlsWriter out, const MemoryRange<u8> cookie) {
 		out.writeExtension(TlsExtensionType.Cookie, () => out.writeBytesBlock(2, cookie));
 	}
 
@@ -199,7 +199,7 @@ class TlsWireCodec {
 	}
 
 	/// A `ClientHello`, and whether it names the server.
-	static (MemoryRange<u8>, bool) buildClientHello(MemoryRange<u8> clientRandom, MemoryRange<u8> sessionId, string serverName, Vector<TlsCipherSuite> suites, Vector<TlsNamedGroup> groups, Vector<string> alpnProtocols, TlsNamedGroup shareGroup, MemoryRange<u8> sharePub, MemoryRange<u8>? cookie, bool requestOcspStapling) {
+	static (MemoryRange<u8>, bool) buildClientHello(const MemoryRange<u8> clientRandom, const MemoryRange<u8> sessionId, string serverName, Vector<TlsCipherSuite> suites, Vector<TlsNamedGroup> groups, Vector<string> alpnProtocols, TlsNamedGroup shareGroup, const MemoryRange<u8> sharePub, const MemoryRange<u8>? cookie, bool requestOcspStapling) {
 		if (clientRandom.length != TLS_RANDOM_BYTES || sessionId.length > TLS_MAX_SESSION_ID_BYTES) {
 			throw TlsError("ClientHello random or legacy_session_id length out of bounds", TlsAlertDescription.InternalError);
 		}
@@ -266,7 +266,7 @@ class TlsWireCodec {
 		return id;
 	}
 
-	private static void requireShareLength(TlsNamedGroup group, MemoryRange<u8> share) {
+	private static void requireShareLength(TlsNamedGroup group, const MemoryRange<u8> share) {
 		if (share.length != tlsNamedGroupPublicKeyBytes(group)) {
 			throw TlsError("a key_share whose public key has the wrong length for its group", TlsAlertDescription.IllegalParameter);
 		}
@@ -286,7 +286,7 @@ class TlsWireCodec {
 
 	/// Reads a `ServerHello` or `HelloRetryRequest`. It refuses a server that was made to choose an older version, and extensions that this
 	/// client didn't ask for.
-	static ParsedServerHello parseServerHello(MemoryRange<u8> body) {
+	static ParsedServerHello parseServerHello(const MemoryRange<u8> body) {
 		TlsReader reader = TlsReader(body);
 		if (reader.readU16BE() != TLS_LEGACY_VERSION) {
 			throw TlsError("ServerHello legacy_version must be 0x0303", TlsAlertDescription.ProtocolVersion);
@@ -349,7 +349,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads the `EncryptedExtensions`, which may answer only what this client has offered.
-	static ParsedEncryptedExtensions parseEncryptedExtensions(MemoryRange<u8> body, bool offeredSni, Vector<string> offeredAlpn) {
+	static ParsedEncryptedExtensions parseEncryptedExtensions(const MemoryRange<u8> body, bool offeredSni, Vector<string> offeredAlpn) {
 		TlsReader reader = TlsReader(body);
 		TlsExtensionReader extension = TlsExtensionReader(reader, TlsExtensionMessage.EncryptedExtensions);
 		reader.expectEnd();
@@ -377,7 +377,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads a `Certificate` message of up to `TLS_MAX_CERT_CHAIN_LEN` certificates.
-	static ParsedCertificateMsg parseCertificateMessage(MemoryRange<u8> body, bool offeredStatusRequest) {
+	static ParsedCertificateMsg parseCertificateMessage(const MemoryRange<u8> body, bool offeredStatusRequest) {
 		TlsReader reader = TlsReader(body);
 		ParsedCertificateMsg shown = ParsedCertificateMsg(reader.readBlock(1));
 		TlsReader list = TlsReader(reader.readBlock(3));
@@ -407,7 +407,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads a `CertificateRequest` (RFC 8446, 4.3.2).
-	static ParsedCertificateRequest parseCertificateRequest(MemoryRange<u8> body) {
+	static ParsedCertificateRequest parseCertificateRequest(const MemoryRange<u8> body) {
 		TlsReader reader = TlsReader(body);
 		ParsedCertificateRequest request = ParsedCertificateRequest(reader.readBlock(1));
 		if (!request.requestContext.isEmpty) {
@@ -427,7 +427,7 @@ class TlsWireCodec {
 	}
 
 	/// Refuses a `NewSessionTicket` that breaks a rule (RFC 8446, 4.6.1). This client resumes nothing, so it keeps nothing of it.
-	static void checkNewSessionTicket(MemoryRange<u8> body) {
+	static void checkNewSessionTicket(const MemoryRange<u8> body) {
 		TlsReader reader = TlsReader(body);
 		if (reader.readU32BE() > TLS_MAX_TICKET_LIFETIME_SECS) {
 			throw TlsError("NewSessionTicket ticket_lifetime exceeds RFC 8446 7-day maximum", TlsAlertDescription.IllegalParameter);
@@ -443,7 +443,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads the names of a ClientHello's `server_name`, of which one may be a host's.
-	private static string readServerName(MemoryRange<u8> list) {
+	private static string readServerName(const MemoryRange<u8> list) {
 		TlsReader names = TlsReader(list);
 		string? host = null;
 		while (!names.isEOF) {
@@ -460,7 +460,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads the key shares of a ClientHello: the number of each group, once, and a public key.
-	private static Vector<(u16, MemoryRange<u8>)> readShares(MemoryRange<u8> list) {
+	private static Vector<(u16, MemoryRange<u8>)> readShares(const MemoryRange<u8> list) {
 		TlsReader reader = TlsReader(list);
 		Vector<u16> seen = Vector<u16>();
 		Vector<(u16, MemoryRange<u8>)> shares = Vector<(u16, MemoryRange<u8>)>();
@@ -476,7 +476,7 @@ class TlsWireCodec {
 	}
 
 	/// Reads a `ClientHello`.
-	static ParsedClientHello parseClientHello(MemoryRange<u8> body) {
+	static ParsedClientHello parseClientHello(const MemoryRange<u8> body) {
 		TlsReader reader = TlsReader(body);
 		// Which version the client wants is in `supported_versions` alone, but SSL 3.0 and older are refused (RFC 8446 section 4.2.1, D.5).
 		if (reader.readU16BE() <= TLS_SSL_VERSION_30) {
@@ -551,7 +551,7 @@ class TlsWireCodec {
 	}
 
 	/// A `ServerHello`, or a `HelloRetryRequest`, which has no `pubShare`, and a `group` only if it asks for another.
-	static MemoryRange<u8> buildServerHello(MemoryRange<u8> random, MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup? group, MemoryRange<u8>? pubShare, MemoryRange<u8>? cookie) {
+	static MemoryRange<u8> buildServerHello(const MemoryRange<u8> random, const MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup? group, const MemoryRange<u8>? pubShare, const MemoryRange<u8>? cookie) {
 		if (random.length != TLS_RANDOM_BYTES || sessionIdEcho.length > TLS_MAX_SESSION_ID_BYTES || (pubShare != null && group == null)) {
 			throw TlsError("ServerHello with a random, session ID or key share that can't be", TlsAlertDescription.InternalError);
 		}
@@ -594,7 +594,7 @@ class TlsWireCodec {
 	}
 
 	/// The `CertificateRequest` that asks a client for its certificate.
-	static MemoryRange<u8> buildCertificateRequest(MemoryRange<u8> requestContext) {
+	static MemoryRange<u8> buildCertificateRequest(const MemoryRange<u8> requestContext) {
 		TlsWriter out = TlsWriter();
 		out.writeMessage(TlsHandshakeType.CertificateRequest, () => {
 			out.writeBytesBlock(1, requestContext);
@@ -607,7 +607,7 @@ class TlsWireCodec {
 	}
 
 	/// A `Certificate` message without extensions.
-	static MemoryRange<u8> buildCertificate(MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDer) {
+	static MemoryRange<u8> buildCertificate(const MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDer) {
 		TlsWriter out = TlsWriter();
 		out.writeMessage(TlsHandshakeType.Certificate, () => {
 			out.writeBytesBlock(1, requestContext);
@@ -621,7 +621,7 @@ class TlsWireCodec {
 		return out.take();
 	}
 
-	static MemoryRange<u8> buildCertificateVerify(TlsSignatureScheme scheme, MemoryRange<u8> signature) {
+	static MemoryRange<u8> buildCertificateVerify(TlsSignatureScheme scheme, const MemoryRange<u8> signature) {
 		TlsWriter out = TlsWriter();
 		out.writeMessage(TlsHandshakeType.CertificateVerify, () => {
 			out.writeU16BE(u16(scheme));

@@ -50,7 +50,7 @@ public class TiffWriter {
 		self.compression = compression;
 	}
 
-	private void put(MemoryRange<u8> part) {
+	private void put(const MemoryRange<u8> part) {
 		if (part.length > i64(U32_MAX) - self.position) {
 			throw InvalidArgumentError("TIFF: the file would be larger than 4 GiB, which its 32-bit positions can't reach");
 		}
@@ -126,7 +126,7 @@ public class TiffWriter {
 	}
 
 	/// Each sample less the one before it in its row, which compresses better. Floats are split into high to low bytes first.
-	private MemoryRange<u8> differences(MemoryRange<u8> pixels) {
+	private MemoryRange<u8> differences(const MemoryRange<u8> pixels) {
 		i64 channels = self.format.channels;
 		i64 size = self.format.bitDepth / 8;
 		bool isFloat = self.format.isFloat;
@@ -234,11 +234,11 @@ class TiffDirectory {
 		self.put(tag, type, type == 5 ? (values.length / 2) : values.length, content.toMemoryRange());
 	}
 
-	void addBytes(TiffTag tag, MemoryRange<u8> content) {
+	void addBytes(TiffTag tag, const MemoryRange<u8> content) {
 		self.put(tag, 7, content.length, content);
 	}
 
-	private void put(TiffTag tag, u16 type, i64 length, MemoryRange<u8> content) {
+	private void put(TiffTag tag, u16 type, i64 length, const MemoryRange<u8> content) {
 		self.entries.writeU16LE(u16(tag));
 		self.entries.writeU16LE(type);
 		self.entries.writeU32LE(u32(length));

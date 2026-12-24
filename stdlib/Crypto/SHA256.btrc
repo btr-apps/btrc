@@ -102,7 +102,7 @@ public class SHA256 implements IDigest {
 	}
 
 	/// Absorbs `data` into the SHA-256 digest state.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		i64 at = i64(self.totalBytes & 63);
 		self.totalBytes += u64(data.length);
 		i64 pos = 0;
@@ -166,7 +166,7 @@ public class SHA256 implements IDigest {
 	}
 
 	/// Computes the 32-byte SHA-256 digest of `data` in one shot.
-	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
 		SHA256 hasher = SHA256();
 		hasher.update(data);
 		return hasher.finish();
@@ -178,7 +178,7 @@ public class SHA256 implements IDigest {
 	}
 
 	/// Computes the lowercase 64-character hex SHA-256 digest of `data`.
-	public static string hashHex(MemoryRange<u8> data) {
+	public static string hashHex(const MemoryRange<u8> data) {
 		return Hex.encode(SHA256.hash(data));
 	}
 

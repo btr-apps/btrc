@@ -188,7 +188,7 @@ class TlsRecordEngine {
 	@inline @realtime public bool isClosed { get => self.closed; }
 
 	/// Exports `length` bytes of RFC 8446 §7.5 keying material bound to this connection's `exporter_master_secret`.
-	public MemoryRange<u8> exportKeyingMaterial(string label, MemoryRange<u8>? context = null, i64 length = 32) {
+	public MemoryRange<u8> exportKeyingMaterial(string label, const MemoryRange<u8>? context = null, i64 length = 32) {
 		if (self.closed || self.poisoned || self.exporterSecret.length == 0) {
 			throw StateError("TLS exporter unavailable on closed or unestablished stream");
 		}
@@ -260,12 +260,12 @@ class TlsRecordEngine {
 
 	/// Sends `record`, which lies in the send buffer. `continues` says that it is part of a write already under way, which ends when its time is
 	/// up. After a failure the peer may have half a record, so nothing can follow it, not even an alert.
-	private void sendWire(MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
+	private void sendWire(const MemoryRange<u8> record, i64? deadlineNs, bool continues = false) {
 		self.startRecord(record);
 		self.finishRecord(deadlineNs, continues);
 	}
 
-	private void startRecord(MemoryRange<u8> record) {
+	private void startRecord(const MemoryRange<u8> record) {
 		self.tx = record;
 		self.txIsOut = false;
 	}
@@ -418,7 +418,7 @@ class TlsRecordEngine {
 		return self.txRecordBuf.sliceTo(TLS_RECORD_HEADER_BYTES + length);
 	}
 
-	void sendPlaintextRecord(TlsContentType contentType, MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
+	void sendPlaintextRecord(TlsContentType contentType, const MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
 		i64? deadlineNs = self.writeDeadline();
 		i64 off = 0;
 		while (true) {
@@ -439,11 +439,11 @@ class TlsRecordEngine {
 	}
 
 	/// Sends `payload` in as many records as it takes, all within one write time-out of the transport.
-	void sendProtectedRecord(TlsContentType contentType, MemoryRange<u8> payload) {
+	void sendProtectedRecord(TlsContentType contentType, const MemoryRange<u8> payload) {
 		self.sendProtectedBefore(contentType, payload, self.writeDeadline());
 	}
 
-	private void sendProtectedBefore(TlsContentType contentType, MemoryRange<u8> payload, i64? deadlineNs) {
+	private void sendProtectedBefore(TlsContentType contentType, const MemoryRange<u8> payload, i64? deadlineNs) {
 		self.finishRecord(deadlineNs);
 		bool isData = contentType == TlsContentType.ApplicationData;
 		bool continues = false;
@@ -523,7 +523,7 @@ class TlsRecordEngine {
 	}
 
 	/// Drops a ChangeCipherSpec, which middleboxes want to see, until the peer's Finished has come (RFC 8446 section 5).
-	private void dropChangeCipherSpec(MemoryRange<u8> content) {
+	private void dropChangeCipherSpec(const MemoryRange<u8> content) {
 		self.ccsReceived += 1;
 		if (!self.allowCcs || self.hsRxPos < self.hsRxBuf.length || content.length != 1 || content[0] != 0x01 || self.ccsReceived > TLS_MAX_IDLE_RECORDS) {
 			throw TlsError("unexpected or malformed ChangeCipherSpec record", TlsAlertDescription.UnexpectedMessage);
@@ -531,7 +531,7 @@ class TlsRecordEngine {
 	}
 
 	/// Takes in an alert, and returns whether the peer has ended its side of the stream. Throws for one that ends the connection.
-	private bool handleAlert(MemoryRange<u8> content) {
+	private bool handleAlert(const MemoryRange<u8> content) {
 		if (content.length != 2) {
 			throw TlsError("malformed TLS alert record length", TlsAlertDescription.DecodeError);
 		}
@@ -554,7 +554,7 @@ class TlsRecordEngine {
 		throw TlsAlertError(desc);
 	}
 
-	private void keepHandshakeBytes(MemoryRange<u8> content) {
+	private void keepHandshakeBytes(const MemoryRange<u8> content) {
 		if (self.hsRxBuf.length - self.hsRxPos + content.length > TLS_MAX_HANDSHAKE_MSG_BYTES + TLS_HANDSHAKE_HDR_LEN) {
 			throw TlsError("buffered TLS handshake messages exceed the maximum size", TlsAlertDescription.RecordOverflow);
 		}
@@ -623,20 +623,20 @@ class TlsRecordEngine {
 
 	/// Encrypts whatever is sent from now on under `secret`. Each side changes this key right after its own Finished, and the other one
 	/// after the peer's (RFC 8446 appendix A), so that an alert in between is sealed with the key the peer expects.
-	void changeWriteKey(MemoryRange<u8> secret) {
+	void changeWriteKey(const MemoryRange<u8> secret) {
 		self.writeCipher?.close();
 		self.writeCipher = TlsRecordCipher(self.negotiatedSuite, secret);
 	}
 
 	/// Decrypts whatever arrives from now on under `secret`.
-	void changeReadKey(MemoryRange<u8> secret) {
+	void changeReadKey(const MemoryRange<u8> secret) {
 		self.requireHandshakeBoundary();
 		self.readCipher?.close();
 		self.readCipher = TlsRecordCipher(self.negotiatedSuite, secret);
 	}
 
 	/// Ends the handshake, both Finished messages being through.
-	void establish(MemoryRange<u8> exporterSecret, string alpn, string sni, bool hrr) {
+	void establish(const MemoryRange<u8> exporterSecret, string alpn, string sni, bool hrr) {
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(exporterSecret.length);
 		copy.copyFrom(exporterSecret);
 		self.exporterSecret = copy;
@@ -650,7 +650,7 @@ class TlsRecordEngine {
 	}
 
 	/// Notes who the peer is, by a certificate that was verified or by one that nobody checked.
-	void setPeerCertificate(X509Certificate certificate, bool verified, MemoryRange<u8>? ocsp) {
+	void setPeerCertificate(X509Certificate certificate, bool verified, const MemoryRange<u8>? ocsp) {
 		if (verified) {
 			self.verifiedPeerCert = certificate;
 		} else {
@@ -669,7 +669,7 @@ class TlsRecordEngine {
 		self.earlyDataLeft = skips ? TLS_MAX_EARLY_DATA_BYTES : 0;
 	}
 
-	private void handlePostHandshakeBytes(MemoryRange<u8> content) {
+	private void handlePostHandshakeBytes(const MemoryRange<u8> content) {
 		if (content.isEmpty) {
 			throw TlsError("zero-length post-handshake Handshake record", TlsAlertDescription.DecodeError);
 		}
@@ -756,12 +756,12 @@ class TlsRecordEngine {
 	}
 
 	/// Reads decrypted application data into `buffer`, transparently handling post-handshake messages and `close_notify`.
-	public i64 read(MemoryRange<u8> buffer) {
+	public i64 read(const MemoryRange<u8> buffer) {
 		return self.readBefore(buffer, self.readDeadline());
 	}
 
 	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out.
-	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+	i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0 || !self.awaitData(deadlineNs)) {
 			return 0;
 		}
@@ -861,19 +861,19 @@ class TlsRecordEngine {
 	}
 
 	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		self.writeAllBefore(data, self.writeDeadline());
 		return data.length;
 	}
 
 	/// Encrypts and writes all bytes in `data`.
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		self.writeAllBefore(data, self.writeDeadline());
 	}
 
 	/// Encrypts and writes all bytes in `data` before `deadlineNs`. After a time-out nothing more can be written, because the peer may have
 	/// half a record.
-	void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+	void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.requireWritable();
 		try {
 			if (data.length == 0) {
@@ -889,7 +889,7 @@ class TlsRecordEngine {
 
 	/// Like `writeAllBefore`, but ends as soon as there is data to read, or the end or an error. Returns how many bytes it has taken, and whether
 	/// everything is sent: the last bytes may be in a record of which only a part is. Whatever is sent next begins with the rest of it.
-	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+	(i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.requireWritable();
 		try {
 			i64 off = 0;

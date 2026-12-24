@@ -20,7 +20,7 @@ struct PlanInput {
 	MemoryRange<f32> right;
 	f32 gain;
 
-	@inline @noThrow PlanInput(MemoryRange<f32> left, MemoryRange<f32> right, f32 gain) {
+	@inline @noThrow PlanInput(const MemoryRange<f32> left, const MemoryRange<f32> right, f32 gain) {
 		self.left = left;
 		self.right = right;
 		self.gain = gain;
@@ -35,7 +35,7 @@ class PlanStep {
 	i64 firstInput = 0;
 	i64 endInput = 0;
 
-	PlanStep(MemoryRange<f32> left, MemoryRange<f32> right) {
+	PlanStep(const MemoryRange<f32> left, const MemoryRange<f32> right) {
 		self.left = left;
 		self.right = right;
 	}
@@ -55,7 +55,7 @@ class SineStep extends PlanStep {
 	f32 amplitude;
 	SampleCursor cursor;
 
-	SineStep(MemoryRange<f32> left, MemoryRange<f32> right, f64 anglePerSample, f32 amplitude, SampleCursor cursor) {
+	SineStep(const MemoryRange<f32> left, const MemoryRange<f32> right, f64 anglePerSample, f32 amplitude, SampleCursor cursor) {
 		super(left, right);
 		self.anglePerSample = anglePerSample;
 		self.amplitude = amplitude;
@@ -77,7 +77,7 @@ class BufferStep extends PlanStep {
 	MemoryRange<f32> sourceR;
 	SampleCursor cursor;
 
-	BufferStep(MemoryRange<f32> left, MemoryRange<f32> right, MemoryRange<f32> sourceL, MemoryRange<f32> sourceR, SampleCursor cursor) {
+	BufferStep(const MemoryRange<f32> left, const MemoryRange<f32> right, const MemoryRange<f32> sourceL, const MemoryRange<f32> sourceR, SampleCursor cursor) {
 		super(left, right);
 		self.sourceL = sourceL;
 		self.sourceR = sourceR;
@@ -104,7 +104,7 @@ class BufferStep extends PlanStep {
 class ProcessorStep extends PlanStep {
 	IAudioProcessorState state;
 
-	ProcessorStep(MemoryRange<f32> left, MemoryRange<f32> right, IAudioProcessorState state) {
+	ProcessorStep(const MemoryRange<f32> left, const MemoryRange<f32> right, IAudioProcessorState state) {
 		super(left, right);
 		self.state = state;
 	}
@@ -122,7 +122,7 @@ class MixerStep extends PlanStep {
 	/// Set by the control thread, or by the audio thread of a bus mixer.
 	Atomic<f32> gain;
 
-	MixerStep(MemoryRange<f32> left, MemoryRange<f32> right, Atomic<f32> gain) {
+	MixerStep(const MemoryRange<f32> left, const MemoryRange<f32> right, Atomic<f32> gain) {
 		super(left, right);
 		self.gain = gain;
 	}
@@ -167,7 +167,7 @@ class GraphPlan {
 	}
 
 	/// Renders `frames` frames into the outputs from `offset` on, a block at a time.
-	@dsp void render(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 offset, i64 frames) {
+	@dsp void render(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 offset, i64 frames) {
 		i64 done = 0;
 		while (done < frames) {
 			i64 n = Math.min(frames - done, self.blockFrames);
@@ -205,7 +205,7 @@ class GraphPlan {
 }
 
 /// Adds `count` samples of `source`, from `from` on, to the start of `target`.
-@dsp void addScaled(MemoryRange<f32> target, MemoryRange<f32> source, i64 from, i64 count, f32 gain) {
+@dsp void addScaled(const MemoryRange<f32> target, const MemoryRange<f32> source, i64 from, i64 count, f32 gain) {
 	for (i64 i = 0; i < count; i += 1) {
 		i64 at = from + i;
 		if (i < target.length && at >= 0 && at < source.length) {
@@ -215,7 +215,7 @@ class GraphPlan {
 }
 
 /// Multiplies the first `count` samples by `gain`; at 0 the result is silence, whatever was there.
-@dsp void scale(MemoryRange<f32> samples, i64 count, f32 gain) {
+@dsp void scale(const MemoryRange<f32> samples, i64 count, f32 gain) {
 	if (gain == 0.0) {
 		samples.tryFillRange(0.0, 0, count);
 		return;
@@ -226,7 +226,7 @@ class GraphPlan {
 }
 
 /// Adds a sine to both sides. `omega` is the angle per sample and `first` the number of the first sample.
-@dsp void addSine(MemoryRange<f32> left, MemoryRange<f32> right, i64 count, f64 omega, f32 amplitude, i64 first) {
+@dsp void addSine(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 count, f64 omega, f32 amplitude, i64 first) {
 	for (i64 i = 0; i < count && i < left.length && i < right.length; i += 1) {
 		f32 value = sanitizeSample(f32(Math.sin(omega * f64(first + i))) * amplitude);
 		left[i] = sanitizeSample(left[i] + value);

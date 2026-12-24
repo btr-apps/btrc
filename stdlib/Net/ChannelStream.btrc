@@ -137,7 +137,7 @@ public class ChannelStream {
 	@inline public bool isClosed { get => self.closed; }
 
 	/// Sends one message of at most `CHANNEL_MAX_MESSAGE_BYTES`, within the connection's write time-out.
-	public void send(MemoryRange<u8> message) {
+	public void send(const MemoryRange<u8> message) {
 		if (message.length > CHANNEL_MAX_MESSAGE_BYTES) {
 			throw InvalidArgumentError(f"a channel message has at most {CHANNEL_MAX_MESSAGE_BYTES} bytes");
 		}
@@ -155,7 +155,7 @@ public class ChannelStream {
 		self.sendFrame(self.channel.sendRekey(), self.transport.writeDeadline());
 	}
 
-	private void sendFrame(MemoryRange<u8> frame, i64? deadlineNs) {
+	private void sendFrame(const MemoryRange<u8> frame, i64? deadlineNs) {
 		MemoryRange<u8> wire = MemoryRange.allocate<u8>(CHANNEL_LENGTH_BYTES + frame.length);
 		Bytes.writeU32BE(wire, 0, u32(frame.length));
 		wire.copyRange(CHANNEL_LENGTH_BYTES, frame, 0, frame.length);

@@ -153,7 +153,7 @@ struct WinFolder {
 	}
 
 	/// Reads the next entries into `room`. Returns `false` at the end.
-	private bool fill(MemoryRange<u8> room) {
+	private bool fill(const MemoryRange<u8> room) {
 		try {
 			GetFileInformationByHandleEx(self.handle, i32(FileFullDirectoryInfo()), room);
 			return true;

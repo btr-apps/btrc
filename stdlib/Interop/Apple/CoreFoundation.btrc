@@ -18,7 +18,7 @@ public i64 cfStringLength(CFString value) {
 }
 
 /// Creates an RC-managed `CFData` copying bytes from `bytes`.
-public CFData createCFData(MemoryRange<u8> bytes) {
+public CFData createCFData(const MemoryRange<u8> bytes) {
 	CFData? created = CFDataCreate(null, bytes);
 	if (created == null) {
 		throw PlatformError("CFDataCreate", -1);
@@ -32,7 +32,7 @@ public i64 cfDataLength(CFData value) {
 }
 
 /// Fills `out` with cryptographically strong random bytes via `arc4random_buf`.
-public void fillRandomBytes(MemoryRange<u8> out) {
+public void fillRandomBytes(const MemoryRange<u8> out) {
 	if (out.length > 0) {
 		arc4random_buf(out);
 	}

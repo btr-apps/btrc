@@ -35,7 +35,7 @@ class PlatformHttpTransportSession {
 	}
 
 	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	HttpResponse exchange(Url url, u16 port, HttpMethod method, MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
+	HttpResponse exchange(Url url, u16 port, HttpMethod method, const MemoryRange<u8>? body, HttpHeaders headers, HttpClientConfig config, bool showsIdentity, i64? deadlineNs) {
 		var (wireRequest, addedAcceptEncoding) = HttpFraming.buildWireRequest(method, url, port, body, headers, config);
 		// Whatever can't work with this configuration fails before anything is sent.
 		TlsConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;
@@ -59,7 +59,7 @@ class PlatformHttpTransportSession {
 		}
 	}
 
-	private static HttpResponse overTcp(@closes TcpStream tcp, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
+	private static HttpResponse overTcp(@closes TcpStream tcp, HttpMethod method, const MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
 		try {
 			HttpExchange exchange = HttpExchange(tcp, method, config.limits(), false, deadlineNs);
 			exchange.send(wireRequest, true);
@@ -69,7 +69,7 @@ class PlatformHttpTransportSession {
 		}
 	}
 
-	private static HttpResponse overTls(@closes TcpStream tcp, TlsConfig tlsConfig, string host, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
+	private static HttpResponse overTls(@closes TcpStream tcp, TlsConfig tlsConfig, string host, HttpMethod method, const MemoryRange<u8> wireRequest, HttpClientConfig config, i64? deadlineNs) {
 		TlsStream tls = TlsStream.clientOverTcp(tcp, tlsConfig, host);
 		try {
 			HttpExchange exchange = HttpExchange(tls, method, config.limits(), false, deadlineNs);

@@ -18,7 +18,7 @@ i64 readProcFile(string path, MemoryRange<u8> text) {
 }
 
 /// The number in the line that starts with `name`, or zero without one: `VmRSS:	    1234 kB`.
-i64 numberAfter(MemoryRange<u8> text, i64 length, string name) {
+i64 numberAfter(const MemoryRange<u8> text, i64 length, string name) {
 	i64 matched = 0;
 	bool inLine = true;
 	i64 number = 0;

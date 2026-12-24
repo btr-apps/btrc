@@ -85,12 +85,12 @@ struct CurveSegment {
 /// one. An audio thread that follows a curve gets the next one through a `PlanSwitch`.
 public class Curve {
 	/// One for each point. A Bezier curve has two instead: x along the curve, and y along it.
-	MemoryRange<CurveSegment> segments;
+	const MemoryRange<CurveSegment> segments;
 	bool isBezier;
 	/// How many points are in a distance of 1 when they are spaced evenly, or 0.
 	f64 pointsPerX;
 
-	private Curve(MemoryRange<CurveSegment> segments, bool isBezier, f64 pointsPerX) {
+	private Curve(const MemoryRange<CurveSegment> segments, bool isBezier, f64 pointsPerX) {
 		self.segments = segments;
 		self.isBezier = isBezier;
 		self.pointsPerX = pointsPerX;
@@ -170,7 +170,7 @@ public class Curve {
 	}
 
 	/// Segment `i` with its curve to the next point.
-	private static CurveSegment joined(MemoryRange<CurveSegment> all, i64 i) {
+	private static CurveSegment joined(const MemoryRange<CurveSegment> all, i64 i) {
 		CurveSegment made = all[i];
 		f64 width = all[i + 1].x - made.x;
 		f64 rise = all[i + 1].a - made.a;
@@ -203,7 +203,7 @@ public class Curve {
 
 	/// The slope in point `i` with which a smooth curve stays between the values of its neighbors (Fritsch and Butland, "A method
 	/// for constructing local monotone piecewise cubic interpolants", 1984).
-	private static f64 slopeAt(MemoryRange<CurveSegment> all, i64 i) {
+	private static f64 slopeAt(const MemoryRange<CurveSegment> all, i64 i) {
 		f64 before = i > 0 ? Curve.slopeAfter(all, i - 1) : Curve.slopeAfter(all, i);
 		f64 after = i + 1 < all.length ? Curve.slopeAfter(all, i) : before;
 		if (before * after <= 0.0) {
@@ -218,7 +218,7 @@ public class Curve {
 		return before * after / (weight * after + (1.0 - weight) * before);
 	}
 
-	private static f64 slopeAfter(MemoryRange<CurveSegment> all, i64 i) {
+	private static f64 slopeAfter(const MemoryRange<CurveSegment> all, i64 i) {
 		return (all[i + 1].a - all[i].a) / (all[i + 1].x - all[i].x);
 	}
 
@@ -285,13 +285,13 @@ public class Curve {
 	}
 
 	@inline @realtime private f64 valueIn(i64 segment, f64 x) {
-		MemoryRange<CurveSegment> all = self.segments;
+		const MemoryRange<CurveSegment> all = self.segments;
 		return segment >= 0 && segment < all.length ? all[segment].valueFor(x) : 0.0;
 	}
 
 	/// Where segment `i` starts. Where there is none it isn't a number, so that every comparison with it is false.
 	@inline @realtime private f64 startOf(i64 i) {
-		MemoryRange<CurveSegment> all = self.segments;
+		const MemoryRange<CurveSegment> all = self.segments;
 		return i >= 0 && i < all.length ? all[i].x : Math.nan();
 	}
 
@@ -330,7 +330,7 @@ public class Curve {
 	/// The value of a Bezier curve. It looks for the place along the curve that has this x with Newton's method, and halves the part
 	/// that is left whenever that would leave it.
 	@realtime private f64 bezierAt(f64 x) {
-		MemoryRange<CurveSegment> axes = self.segments;
+		const MemoryRange<CurveSegment> axes = self.segments;
 		if (axes.length < 2) {
 			return 0.0;
 		}

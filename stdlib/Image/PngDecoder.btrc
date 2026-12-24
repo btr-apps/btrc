@@ -61,7 +61,7 @@ class PngDecoder {
 	/// How many bytes of the compressed image come before the first chunk whose checksum is wrong or missing.
 	i64 confirmedBytes = 0;
 
-	PngDecoder(MemoryRange<u8> bytes) {
+	PngDecoder(const MemoryRange<u8> bytes) {
 		PngSignature.decode(bytes, 0);
 		self.bytes = bytes;
 		self.pos = PngSignature.byteSize();
@@ -430,7 +430,7 @@ class PngDecoder {
 	} }
 
 	/// Reads the row `row` of a pass into the image. `two` has room for it and the one above it, or none if `isStoredAsShown`.
-	private void readRow(PngRows source, PngPass pass, i64 row, MemoryRange<u8> two, Image image) {
+	private void readRow(PngRows source, PngPass pass, i64 row, const MemoryRange<u8> two, Image image) {
 		i64 columns = pass.columnsOf(self.width);
 		i64 count = self.rowBytes(columns);
 		if (two.isEmpty) {
@@ -475,7 +475,7 @@ class PngDecoder {
 		}
 	}
 
-	private i32 sample(MemoryRange<u8> row, i64 index) {
+	private i32 sample(const MemoryRange<u8> row, i64 index) {
 		if (self.depth == 8) {
 			return i32(row[index]);
 		}
@@ -487,7 +487,7 @@ class PngDecoder {
 	}
 
 	/// Writes a row of a pass into the image's row `y`.
-	private void putRow(MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
+	private void putRow(const MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
 		MemoryRange<u8> out = image.bytes;
 		i64 bpp = image.format.bytesPerPixel;
 		i64 to = (y * self.width + pass.x) * bpp;

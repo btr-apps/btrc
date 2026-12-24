@@ -21,12 +21,12 @@ import Library.Core.String;
 ///
 /// For a number at a fixed offset, `Bytes.readU32LE(data, offset)` needs no reader.
 public class ByteReader {
-	private MemoryRange<u8> data;
+	private const MemoryRange<u8> data;
 	private string tooShort;
 	private i64 at = 0;
 
 	/// Begins with the first byte of `data`. A read past the end is a `FormatError(tooShort)`.
-	public ByteReader(MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
+	public ByteReader(const MemoryRange<u8> data, string tooShort = "unexpected end of binary input") {
 		self.data = data;
 		self.tooShort = tooShort;
 	}
@@ -171,7 +171,7 @@ public class ByteReader {
 	}
 
 	/// The next `count` bytes, without a copy.
-	public MemoryRange<u8> readBytes(i64 count) {
+	public const MemoryRange<u8> readBytes(i64 count) {
 		i64 start = self.pass(count);
 		return self.data.slice(start, count);
 	}

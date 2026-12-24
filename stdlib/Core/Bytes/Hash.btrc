@@ -40,7 +40,7 @@ public struct Hash {
 		self.state = state;
 	}
 
-	@mut @realtime public void addBytes(MemoryRange<u8> bytes) {
+	@mut @realtime public void addBytes(const MemoryRange<u8> bytes) {
 		u64 state = self.state;
 		for byte in bytes {
 			state = (state ^ u64(byte)) * HASH_PRIME;
@@ -62,7 +62,7 @@ public struct Hash {
 		return text.hashCode();
 	}
 
-	@realtime public static u64 ofBytes(MemoryRange<u8> bytes) {
+	@realtime public static u64 ofBytes(const MemoryRange<u8> bytes) {
 		Hash hash = Hash();
 		hash.addBytes(bytes);
 		return hash.value;

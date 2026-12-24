@@ -6,6 +6,6 @@ import Library.Net.RawLinuxSock;
 void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {}
 
 /// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed peers return `EPIPE` instead of `SIGPIPE`.
-@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 posixWriteSocketNoSigpipe(i32 fd, const MemoryRange<u8> data) {
 	return send(fd, data, i32(MSG_NOSIGNAL()));
 }

@@ -32,19 +32,19 @@ class PlatformFileHandle {
 		throw PlatformError("File.createNew", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	i64 read(MemoryRange<u8> buffer) {
+	i64 read(const MemoryRange<u8> buffer) {
 		throw PlatformError("File.read", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+	i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
 		throw PlatformError("File.readAt", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
 		throw PlatformError("File.writeAt", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	i64 write(const MemoryRange<u8> data) {
 		throw PlatformError("File.write", kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
 	}
 

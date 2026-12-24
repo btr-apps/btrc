@@ -73,7 +73,7 @@ struct WasapiFormat {
 	}
 
 	/// Writes `frames` frames to the device's memory. `bytes` are the bytes of `packed`.
-	@send @realtime @noThrow void write(ForeignWriteView target, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+	@send @realtime @noThrow void write(ForeignWriteView target, const MemoryRange<f32> packed, const MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			target.writeBytesRangeAt(0, bytes, 0, count * 4);
@@ -97,7 +97,7 @@ struct WasapiFormat {
 	}
 
 	/// Reads `frames` frames of the device's memory.
-	@send @realtime @noThrow void read(ForeignReadView source, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+	@send @realtime @noThrow void read(ForeignReadView source, const MemoryRange<f32> packed, const MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			source.copyBytesRangeAt(0, bytes, 0, count * 4);

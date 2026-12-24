@@ -33,7 +33,7 @@ public struct ImageInfo {
 	public const MemoryRange<u8>? exifPayload;
 
 	/// `colorSpace` is that of an image without a `profile`.
-	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
+	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, const MemoryRange<u8>? exifPayload) {
 		self.width = width;
 		self.height = height;
 		self.orientation = orientation;
@@ -122,7 +122,7 @@ public class Image {
 
 	/// An image of the pixels in `bytes`, which it doesn't copy: writing there changes the image. With a `profile`, the color space
 	/// is the profile's. Channels of 16 and 32 bits have to start at a multiple of their size in memory.
-	public Image(i64 width, i64 height, PixelFormat format, MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
+	public Image(i64 width, i64 height, PixelFormat format, const MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
 		if (!format.isValid) {
 			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
@@ -314,7 +314,7 @@ public class Image {
 	}
 
 	/// Reads the row `y` into `pixels`, as `pixelAt` gives them. This is much faster than one pixel after the other.
-	@send public void readRow(i64 y, MemoryRange<f32x4> pixels) {
+	@send public void readRow(i64 y, const MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
 		if (pixels.length < self.width) {
 			throw IndexError(self.width - 1, pixels.length);
@@ -328,7 +328,7 @@ public class Image {
 	}
 
 	/// Stores the row `y`, as `setPixelAt` does.
-	@send public void writeRow(i64 y, MemoryRange<f32x4> pixels) {
+	@send public void writeRow(i64 y, const MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
 		if (pixels.length < self.width) {
 			throw IndexError(self.width - 1, pixels.length);

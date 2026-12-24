@@ -134,7 +134,7 @@ class PlatformFileHandle {
 
 	@inline @realtime bool isClosed { get => self.inner == null; }
 
-	i64 read(MemoryRange<u8> buffer) {
+	i64 read(const MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}
@@ -155,7 +155,7 @@ class PlatformFileHandle {
 	}
 
 	/// Windows moves the file's position when it reads at an offset, so this puts it back.
-	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+	i64 readAt(i64 offset, const MemoryRange<u8> buffer) {
 		if (buffer.isEmpty) {
 			return 0;
 		}
@@ -177,7 +177,7 @@ class PlatformFileHandle {
 	}
 
 	/// Like `readAt`, this puts the position back that Windows moves.
-	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
 		if (data.isEmpty) {
 			return 0;
 		}
@@ -196,7 +196,7 @@ class PlatformFileHandle {
 		return wrote;
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	i64 write(const MemoryRange<u8> data) {
 		if (data.isEmpty) {
 			return 0;
 		}
@@ -671,7 +671,7 @@ string platformFileReadLink(string path) {
 
 /// The target in the data of a symbolic link or junction, or `null` for any other data. The layout is in [MS-FSCC], sections
 /// 2.1.2.4 and 2.1.2.5: tag, length, then the places of the target and of a name to show, and for a link also its flags.
-string? winReparseTarget(MemoryRange<u8> data) {
+string? winReparseTarget(const MemoryRange<u8> data) {
 	try {
 		ByteReader reader = ByteReader(data);
 		u32 tag = reader.readU32LE();

@@ -162,7 +162,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	}
 
 	/// Renders `frames` smoothed samples into `out[0..frames-1]` (`@dsp`, zero allocations).
-	@mut @dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
+	@mut @dsp public void processBlock(const MemoryRange<f32> out, i64 frames) {
 		i64 n = frames < out.length ? frames : out.length;
 		if (n <= 0) {
 			return;

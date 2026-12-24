@@ -231,7 +231,7 @@ struct VkLayoutCache {
 	}
 }
 
-VkDescriptorSetLayout createVkSetLayout(VkDevice dev, MemoryRange<i32> types, Vector<i64> bindings) {
+VkDescriptorSetLayout createVkSetLayout(VkDevice dev, const MemoryRange<i32> types, Vector<i64> bindings) {
 	VkDescriptorSetLayoutCreateInfo ci = VkDescriptorSetLayoutCreateInfo();
 	ci.setSType(VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
 	if (!bindings.isEmpty) {

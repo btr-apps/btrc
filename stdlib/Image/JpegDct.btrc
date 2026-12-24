@@ -52,7 +52,7 @@ class JpegHuffEncTable {
 	u16[256] codes = [0; 256];
 	u8[256] lengths = [0; 256];
 
-	JpegHuffEncTable(MemoryRange<u8> bits, MemoryRange<u8> vals) {
+	JpegHuffEncTable(const MemoryRange<u8> bits, const MemoryRange<u8> vals) {
 		i64 code = 0;
 		i64 symIdx = 0;
 		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
@@ -91,7 +91,7 @@ struct JpegDctKernel {
 	}
 
 	/// Separable 2D forward DCT (`src[64]` level-shifted spatial -> `dst[64]` natural-order frequency).
-	void forward(MemoryRange<f64> src, MemoryRange<f64> tmp, MemoryRange<f64> dst) {
+	void forward(const MemoryRange<f64> src, const MemoryRange<f64> tmp, const MemoryRange<f64> dst) {
 		for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
 			i64 rOff = r * JPEG_BLOCK_DIM;
 			for (i64 u = 0; u < JPEG_BLOCK_DIM; u += 1) {

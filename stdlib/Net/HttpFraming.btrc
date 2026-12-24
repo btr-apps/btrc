@@ -120,7 +120,7 @@ public class HttpFraming {
 	///
 	/// Set `handsOver` if the server may answer by turning the connection into something else, as it does for CONNECT and for an upgrade:
 	/// then nothing that follows the answer is taken from `transport`.
-	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null, bool handsOver = false) {
+	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, const MemoryRange<u8> wireRequest, HttpLimits? limits = null, bool handsOver = false) {
 		HttpExchange exchange = HttpExchange(transport, reqMethod, limits || HttpLimits(), handsOver);
 		exchange.send(wireRequest, false);
 		return exchange.receive();
@@ -184,7 +184,7 @@ public class HttpFraming {
 	}
 
 	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
-	public static (MemoryRange<u8>, bool) buildWireRequest(HttpMethod method, Url url, u16 port, MemoryRange<u8>? body, HttpHeaders? baseHeaders, HttpClientConfig config) {
+	public static (MemoryRange<u8>, bool) buildWireRequest(HttpMethod method, Url url, u16 port, const MemoryRange<u8>? body, HttpHeaders? baseHeaders, HttpClientConfig config) {
 		HttpHeaders reqHeaders = HttpFraming.copyHeaders(baseHeaders);
 		reqHeaders.set("Host", HttpFraming.hostHeaderValue(url, port));
 		if (!reqHeaders.has("Connection")) {

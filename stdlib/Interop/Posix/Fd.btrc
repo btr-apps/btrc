@@ -6,7 +6,7 @@ import Library.Interop.Posix.Raw;
 const i64 MAX_TRANSFER = 0x7FFFFFFF;
 
 /// As much of `bytes` as one call may read or write.
-@inline @send public MemoryRange<u8> oneTransfer(MemoryRange<u8> bytes) {
+@inline @send public MemoryRange<u8> oneTransfer(const MemoryRange<u8> bytes) {
 	return bytes.length > MAX_TRANSFER ? bytes.sliceTo(MAX_TRANSFER) : bytes;
 }
 
@@ -46,17 +46,17 @@ public class FileDescriptor {
 	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
-	@send public i64 readBytes(MemoryRange<u8> buffer) {
+	@send public i64 readBytes(const MemoryRange<u8> buffer) {
 		return read(self.raw(), oneTransfer(buffer));
 	}
 
 	/// Writes up to `data.length` bytes, returning the byte count written.
-	@send public i64 writeBytes(MemoryRange<u8> data) {
+	@send public i64 writeBytes(const MemoryRange<u8> data) {
 		return write(self.raw(), oneTransfer(data));
 	}
 
 	/// Writes every byte in `data`, looping on short writes and on writes that a signal interrupts.
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		i64 offset = 0;
 		while (offset < data.length) {
 			i64 wrote = 0;
@@ -76,12 +76,12 @@ public class FileDescriptor {
 	}
 
 	/// Reads at an explicit byte offset without moving the file cursor.
-	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
+	public i64 preadBytes(const MemoryRange<u8> buffer, i64 offset) {
 		return pread(self.raw(), oneTransfer(buffer), offset);
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
-	public i64 pwriteBytes(MemoryRange<u8> data, i64 offset) {
+	public i64 pwriteBytes(const MemoryRange<u8> data, i64 offset) {
 		return pwrite(self.raw(), oneTransfer(data), offset);
 	}
 

@@ -25,7 +25,7 @@ public i32 processId() {
 }
 
 /// Fills `out` with cryptographically strong random bytes via `getrandom`, retrying on `EINTR`.
-public void fillRandomBytes(MemoryRange<u8> out) {
+public void fillRandomBytes(const MemoryRange<u8> out) {
 	i64 offset = 0;
 	while (offset < out.length) {
 		try {

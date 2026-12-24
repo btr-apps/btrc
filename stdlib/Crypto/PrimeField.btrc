@@ -10,7 +10,7 @@ struct LimbArray<N : Number> {
 	u64[N] limbs = [0; N];
 
 	/// Reads a big-endian number of at most `8 N` bytes.
-	static LimbArray<N> fromBigEndian(MemoryRange<u8> bytes) {
+	static LimbArray<N> fromBigEndian(const MemoryRange<u8> bytes) {
 		LimbArray<N> made = LimbArray<N>();
 		Limbs.requireRoom(bytes.length, made.limbs.length);
 		i64 last = bytes.length - 1;

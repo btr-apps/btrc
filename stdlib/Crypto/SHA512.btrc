@@ -118,7 +118,7 @@ class SHA512Core {
 	}
 
 	/// Absorbs `data` into the SHA-512 digest state.
-	void update(MemoryRange<u8> data) {
+	void update(const MemoryRange<u8> data) {
 		i64 at = i64(self.totalBytes & 127);
 		self.totalBytes += u64(data.length);
 		i64 pos = 0;
@@ -197,7 +197,7 @@ public class SHA512 implements IDigest {
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	/// Absorbs `data` into the SHA-512 digest state.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		self.core.update(data);
 	}
 
@@ -207,7 +207,7 @@ public class SHA512 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 64 bytes) and resets for reuse.
-	public void finishInto(MemoryRange<u8> out) {
+	public void finishInto(const MemoryRange<u8> out) {
 		self.core.finishWordsInto(8, out);
 	}
 
@@ -217,7 +217,7 @@ public class SHA512 implements IDigest {
 	}
 
 	/// Computes the 64-byte SHA-512 digest of `data`.
-	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
 		SHA512 hasher = SHA512();
 		hasher.update(data);
 		return hasher.finish();
@@ -229,7 +229,7 @@ public class SHA512 implements IDigest {
 	}
 
 	/// Computes the lowercase hex SHA-512 digest of `data`.
-	public static string hashHex(MemoryRange<u8> data) {
+	public static string hashHex(const MemoryRange<u8> data) {
 		return Hex.encode(SHA512.hash(data));
 	}
 
@@ -260,7 +260,7 @@ public class SHA384 implements IDigest {
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	/// Absorbs `data` into the SHA-384 digest state.
-	public void update(MemoryRange<u8> data) {
+	public void update(const MemoryRange<u8> data) {
 		self.core.update(data);
 	}
 
@@ -270,7 +270,7 @@ public class SHA384 implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least 48 bytes) and resets for reuse.
-	public void finishInto(MemoryRange<u8> out) {
+	public void finishInto(const MemoryRange<u8> out) {
 		self.core.finishWordsInto(6, out);
 	}
 
@@ -280,7 +280,7 @@ public class SHA384 implements IDigest {
 	}
 
 	/// Computes the 48-byte SHA-384 digest of `data`.
-	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+	public static MemoryRange<u8> hash(const MemoryRange<u8> data) {
 		SHA384 hasher = SHA384();
 		hasher.update(data);
 		return hasher.finish();
@@ -292,7 +292,7 @@ public class SHA384 implements IDigest {
 	}
 
 	/// Computes the lowercase hex SHA-384 digest of `data`.
-	public static string hashHex(MemoryRange<u8> data) {
+	public static string hashHex(const MemoryRange<u8> data) {
 		return Hex.encode(SHA384.hash(data));
 	}
 

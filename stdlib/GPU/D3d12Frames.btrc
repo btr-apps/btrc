@@ -253,7 +253,7 @@ class D3d12SubmitQueue {
 	}
 
 	/// Copies `byteCount` bytes into upload memory now, and into `buffer` before the next submission's commands.
-	void stage(D3d12BufferEntry buffer, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	void stage(D3d12BufferEntry buffer, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		if (self.stagedBytes > 0 && self.stagedBytes + byteCount > D3D12_MAX_STAGED_BYTES) {
 			self.submitUploads();
 		}

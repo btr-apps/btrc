@@ -335,7 +335,7 @@ struct ExifRecord {
 		return 12;
 	}
 
-	static ExifRecord decode(MemoryRange<u8> tiff, i64 at, bool isBigEndian) {
+	static ExifRecord decode(const MemoryRange<u8> tiff, i64 at, bool isBigEndian) {
 		return ExifRecord(ExifReader.readU16(tiff, at, isBigEndian), ExifReader.readU16(tiff, at + 2, isBigEndian), ExifReader.readU32(tiff, at + 4, isBigEndian), ExifReader.readU32(tiff, at + 8, isBigEndian));
 	}
 }
@@ -356,7 +356,7 @@ class ExifDirectories {
 	/// Where the main directory's entry for the orientation is.
 	i64? orientationEntry = null;
 
-	ExifDirectories(MemoryRange<u8> tiff) {
+	ExifDirectories(const MemoryRange<u8> tiff) {
 		TiffHeader header = TiffHeader.decode(tiff);
 		self.tiff = tiff;
 		self.isBigEndian = header.isBigEndian;
@@ -471,23 +471,23 @@ class ExifDirectories {
 
 /// Pure-btrc TIFF/EXIF reader.
 public class ExifReader {
-	@inline static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline static u16 readU16(const MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? Bytes.readU16BE(buf, off) : Bytes.readU16LE(buf, off);
 	}
 
-	@inline static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline static u32 readU32(const MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? Bytes.readU32BE(buf, off) : Bytes.readU32LE(buf, off);
 	}
 
-	@inline private static i16 readI16(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline private static i16 readI16(const MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? Bytes.readI16BE(buf, off) : Bytes.readI16LE(buf, off);
 	}
 
-	@inline private static i32 readI32(MemoryRange<u8> buf, i64 off, bool be) {
+	@inline private static i32 readI32(const MemoryRange<u8> buf, i64 off, bool be) {
 		return be ? Bytes.readI32BE(buf, off) : Bytes.readI32LE(buf, off);
 	}
 
-	static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
+	static ExifValue decodeValue(const MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
 		if (ft == ExifFieldType.Ascii) {
 			i64 end = byteLen;
 			while (end > 0 && tiff[dataOff + end - 1] == 0) {
@@ -511,7 +511,7 @@ public class ExifReader {
 		return ExifValue.List(items);
 	}
 
-	private static ExifValue decodeNumber(MemoryRange<u8> tiff, i64 at, ExifFieldType ft, bool be) {
+	private static ExifValue decodeNumber(const MemoryRange<u8> tiff, i64 at, ExifFieldType ft, bool be) {
 		switch (ft) {
 			case ExifFieldType.Byte:
 				return ExifValue.Unsigned(u64(tiff[at]));
@@ -539,7 +539,7 @@ public class ExifReader {
 	}
 
 	/// How the picture of a file with the EXIF block `bytes` is stored, 1 to 8: 1 without a block, or if it doesn't say.
-	static i64 orientationOf(MemoryRange<u8>? bytes) {
+	static i64 orientationOf(const MemoryRange<u8>? bytes) {
 		if (bytes == null) {
 			return 1;
 		}
@@ -552,7 +552,7 @@ public class ExifReader {
 
 	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
 	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
-	public static ExifDocument parse(MemoryRange<u8> bytes) {
+	public static ExifDocument parse(const MemoryRange<u8> bytes) {
 		MemoryRange<u8> tiff = jpegHasExifPrefix(bytes, 0, bytes.length) ? bytes.sliceFrom(6) : bytes;
 		return ExifDirectories(tiff).read();
 	}
@@ -585,7 +585,7 @@ public class ExifReader {
 	}
 
 	/// The EXIF block `bytes` with its orientation set to `orientation`, or `null` if it doesn't have one.
-	public static MemoryRange<u8>? withOrientation(MemoryRange<u8> bytes, i64 orientation) {
+	public static MemoryRange<u8>? withOrientation(const MemoryRange<u8> bytes, i64 orientation) {
 		if (orientation < 1 || orientation > 8) {
 			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
@@ -609,7 +609,7 @@ public class ExifReader {
 
 	/// Extracts the `APP1` (`Exif\0\0`) segment from a JPEG byte stream and delegates to `ExifReader.parse(...)`.
 	/// Returns `null` when the JPEG contains no `APP1` EXIF segment; throws `FormatError` on malformed JPEG framing.
-	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
+	public static ExifDocument? parseJpeg(const MemoryRange<u8> jpegBytes) {
 		if (jpegBytes.length < 4 || jpegBytes[0] != JPEG_MARKER_PREFIX || jpegBytes[1] != JPEG_SOI) {
 			throw FormatError("EXIF: missing JPEG SOI marker (0xFF 0xD8)");
 		}

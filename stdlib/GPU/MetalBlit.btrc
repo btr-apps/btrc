@@ -71,7 +71,7 @@ class MetalInvocationBridge {
 	}
 
 	/// Writes `bytes` (`<= 8` bytes) into `self.u64Slot` and returns its shared `RawVoidPtr`.
-	RawVoidPtr stageScalarBytes(MemoryRange<u8> bytes) {
+	RawVoidPtr stageScalarBytes(const MemoryRange<u8> bytes) {
 		RawVoidPtr dst = self.u64Memory;
 		dst.writeBytesAt(0, bytes);
 		return dst;

@@ -90,7 +90,7 @@ X509VerifyStatus appleTrustStatus(i64 code) {
 }
 
 /// The text in `bytes` up to its NUL.
-string appleTextIn(MemoryRange<u8> bytes) {
+string appleTextIn(const MemoryRange<u8> bytes) {
 	i64 length = 0;
 	while (length < bytes.length && bytes[length] != 0) {
 		length += 1;

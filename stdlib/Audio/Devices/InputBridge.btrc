@@ -110,7 +110,7 @@ class InputBridge {
 
 	/// Puts `frames` packed frames in the ring; the first of them passed the microphone at `time`, and it's `now`. For the
 	/// input's audio thread. A block that finds no room is left out, and the output's thread finds the gap.
-	@dsp void put(MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
+	@dsp void put(const MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
 		i64 first = self.ring.next;
 		if (self.ring.tryWrite(packed, frames)) {
 			self.inputAge.note(now - time, frames);
@@ -121,7 +121,7 @@ class InputBridge {
 
 	/// Fills `frames` packed frames, of which the first passes the speaker at `time`, and it's `now`. For the output's audio
 	/// thread.
-	@dsp void take(MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
+	@dsp void take(const MemoryRange<f32> packed, i64 frames, i64 now, i64 time) {
 		self.outputLead.note(time - now + i64(f64(frames) * 1000000000.0 / self.outputRate), frames);
 		AudioStreamTime? latest = self.inputClock.tryGet();
 		if (latest != null) {

@@ -11,7 +11,7 @@ public class KeyPair {
 	private bool wiped = false;
 
 	/// Creates a `KeyPair` owning defensive copies of `publicKey` and `secretKey`.
-	public KeyPair(MemoryRange<u8> publicKey, MemoryRange<u8> secretKey) {
+	public KeyPair(const MemoryRange<u8> publicKey, const MemoryRange<u8> secretKey) {
 		if (publicKey.length == 0 || secretKey.length == 0) {
 			throw InvalidKeyError("KeyPair public and secret keys must be non-empty");
 		}

@@ -6,13 +6,13 @@ import Library.Core.MemoryRange;
 
 /// Bit-level stream reader supporting both LSB-first (Deflate, Brotli) and MSB-first orders.
 public class BitReader {
-	private MemoryRange<u8> data;
+	private const MemoryRange<u8> data;
 	i64 bytePos = 0;
 	u64 bitBuf = 0;
 	i64 bitCount = 0;
 
 	/// Creates a bit reader starting at bit 0 of `data`.
-	public BitReader(MemoryRange<u8> data) {
+	public BitReader(const MemoryRange<u8> data) {
 		self.data = data;
 	}
 
@@ -111,7 +111,7 @@ public class BitReader {
 	}
 
 	/// Reads `count` bytes from a byte-aligned LSB-first stream.
-	public MemoryRange<u8> readAlignedBytes(i64 count) {
+	public const MemoryRange<u8> readAlignedBytes(i64 count) {
 		self.alignToByte();
 		// Rewind any whole buffered bytes back onto the byte cursor.
 		while (self.bitCount >= 8) {
@@ -122,7 +122,7 @@ public class BitReader {
 		if (count < 0 || count > self.data.length - self.bytePos) {
 			throw FormatError("unexpected end of byte-aligned stream");
 		}
-		MemoryRange<u8> out = self.data.slice(self.bytePos, count);
+		const MemoryRange<u8> out = self.data.slice(self.bytePos, count);
 		self.bytePos += count;
 		return out;
 	}
@@ -199,7 +199,7 @@ public class BitWriter {
 	}
 
 	/// Writes raw bytes directly after byte-aligning an LSB-first stream.
-	public void writeAlignedBytes(MemoryRange<u8> bytes) {
+	public void writeAlignedBytes(const MemoryRange<u8> bytes) {
 		self.alignLSB();
 		self.out.writeBytes(bytes);
 	}

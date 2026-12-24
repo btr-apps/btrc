@@ -242,7 +242,7 @@ public class HttpRequest {
 	public HttpHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HttpRequest(HttpMethod method, string target, HttpHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HttpRequest(HttpMethod method, string target, HttpHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
 		self.target = target;
 		self.version = version;
@@ -269,7 +269,7 @@ public class HttpResponse {
 	public HttpHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HttpResponse(i32 statusCode, string reasonPhrase = "", HttpHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HttpResponse(i32 statusCode, string reasonPhrase = "", HttpHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
 		self.statusCode = statusCode;
 		self.reasonPhrase = reasonPhrase.isEmpty ? HttpStatus.reasonPhrase(statusCode) : reasonPhrase;
@@ -331,7 +331,7 @@ public class HttpCodec {
 	}
 
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
-	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
+	public static MemoryRange<u8> encodeChunked(const MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
 		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
 		ByteWriter out = ByteWriter(body.length + 32);
 		i64 offset = 0;
@@ -349,7 +349,7 @@ public class HttpCodec {
 	}
 
 	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
-	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
+	public static MemoryRange<u8> decodeChunked(const MemoryRange<u8> raw) {
 		HttpReader reader = HttpReader.over(raw);
 		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
 		reader.expectEnd();
@@ -358,7 +358,7 @@ public class HttpCodec {
 
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
-	private static MemoryRange<u8> encodeMessage(string startLine, HttpHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+	private static MemoryRange<u8> encodeMessage(string startLine, HttpHeaders headers, const MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {
@@ -408,7 +408,7 @@ public class HttpCodec {
 	}
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HttpRequest`.
-	public static HttpRequest decodeRequest(MemoryRange<u8> raw) {
+	public static HttpRequest decodeRequest(const MemoryRange<u8> raw) {
 		HttpReader reader = HttpReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		Vector<string> parts = head[0].split(" ");
@@ -478,7 +478,7 @@ public class HttpCodec {
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole response to a request of `requestMethod` and nothing after it, into an `HttpResponse`.
 	/// The answer to HEAD has no body, although its headers may speak of one, and neither has one with status 1xx, 204 or 304.
-	public static HttpResponse decodeResponse(MemoryRange<u8> raw, HttpMethod requestMethod = HttpMethod.Get) {
+	public static HttpResponse decodeResponse(const MemoryRange<u8> raw, HttpMethod requestMethod = HttpMethod.Get) {
 		HttpReader reader = HttpReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		var (version, statusCode, reason) = HttpCodec.parseStatusLine(head[0]);

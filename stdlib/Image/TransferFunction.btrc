@@ -151,7 +151,7 @@ struct TransferTable {
 	}
 
 	/// Replaces the light in the red, green and blue of pixels with its stored values.
-	@send void apply(MemoryRange<f32x4> pixels) {
+	@send void apply(const MemoryRange<f32x4> pixels) {
 		MemoryRange<f32> values = self.values;
 		for (i64 i = 0; i < pixels.length; i += 1) {
 			f32x4 light = pixels[i];
@@ -159,7 +159,7 @@ struct TransferTable {
 		}
 	}
 
-	@inline @send private static f32 lookUp(MemoryRange<f32> values, f32 light) {
+	@inline @send private static f32 lookUp(const MemoryRange<f32> values, f32 light) {
 		f32 place = f32(Math.sqrt(f64(Math.clamp(light, f32(0.0), f32(1.0))))) * f32(TRANSFER_STEPS);
 		i64 low = Math.min(i64(place), TRANSFER_STEPS - 1);
 		f32 share = place - f32(low);

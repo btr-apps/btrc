@@ -20,7 +20,7 @@ public class IccProfile {
 	/// What the profile calls itself, or an empty text.
 	public const string description;
 
-	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, MemoryRange<u8> bytes) {
+	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, const MemoryRange<u8> bytes) {
 		self.header = header;
 		self.tags = tags;
 		self.fileBytes = bytes;
@@ -58,7 +58,7 @@ public class IccProfile {
 	} }
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
-	public static IccProfile parse(MemoryRange<u8> bytes) {
+	public static IccProfile parse(const MemoryRange<u8> bytes) {
 		if (bytes.length < ICC_TAG_TABLE_OFFSET) {
 			throw FormatError("ICC profile shorter than 132 bytes");
 		}
@@ -91,7 +91,7 @@ public class IccProfile {
 	}
 
 	/// The text of a version 2 description, or the English or else the first text of a version 4 one.
-	private static string descriptionOf(MemoryRange<u8> tag) {
+	private static string descriptionOf(const MemoryRange<u8> tag) {
 		u32 type = Bytes.readU32BE(tag, 0);
 		i64 count = i64(Bytes.readU32BE(tag, 8));
 		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {

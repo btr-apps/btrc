@@ -92,9 +92,13 @@ class Classifier:
         return self.conv.type_maps.get(res.raw, {}).get("to", "") or (
             sh.name if (sh := self._match_handle(res.raw)) else "")
 
+    def _range(self, elem: str, ref: RawTypeRef) -> str:
+        """The range that a pointer is given as: a read-only one if C only reads there."""
+        return self._mp("rangeRead" if ref.is_const else "rangeType").format(elem=elem)
+
     def _buf_param(self, pname: str, ref: RawTypeRef, elem: str, tier: str, orig_idx: int,
                    lidx: int, len_p: RawParam) -> BoundParam:
-        rt, at = self._mp("rangeType").format(elem=elem), self._mp("addrType").format(elem=elem)
+        rt, at = self._range(elem, ref), self._mp("addrType").format(elem=elem)
         return BoundParam(pname, "buffer", rt, at, self._c_abi(ref), ref.raw, tier, elem_type=elem,
                           check=self._buf_elem_check(ref), paired_idx=lidx, orig_idx=orig_idx,
                           len_type=self._int_len_type(len_p), len_c_type=self._c_abi(len_p.type))
@@ -258,7 +262,7 @@ class Classifier:
                 continue
             if not po and self._has_rule("jni_bytes", ref, "inp"):
                 is_null = bool(ref.nullable is True or p.optional)
-                bt = self._opt(self._mp("rangeType").format(elem=self._mp("rawByte")), is_null)
+                bt = self._opt(self._mp("rangeRead").format(elem=self._mp("rawByte")), is_null)
                 params.append(BoundParam(pname, "jni_bytes", bt, self._mp("rawPtr"), ref.raw, ref.raw,
                                          "convention", is_null, orig_idx=i))
                 continue

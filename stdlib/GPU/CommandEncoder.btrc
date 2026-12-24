@@ -27,7 +27,7 @@ struct PushPayload {
 	i64 offset;
 	i64 length;
 
-	@inline @noThrow PushPayload(MemoryRange<u8> bytes, i64 offset, i64 length) {
+	@inline @noThrow PushPayload(const MemoryRange<u8> bytes, i64 offset, i64 length) {
 		self.bytes = bytes;
 		self.offset = offset;
 		self.length = length;
@@ -88,7 +88,7 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	i64 lastTicket = 0;
 	i64 timesSubmitted = 0;
 
-	GpuCommandBuffer(Vector<GpuCommand> ops, PassDescList passDescs, MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
+	GpuCommandBuffer(Vector<GpuCommand> ops, PassDescList passDescs, const MemoryRange<u8> pushSlab, i64 pushUsed, Vector<i64> pushOffs, Vector<i64> pushLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops = ops;
 		self.passDescs = passDescs;
 		self.pushSlab = pushSlab;
@@ -175,7 +175,7 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 		return PushPayload(self.pushSlab, self.pushOffs[i64(index)], self.pushLens[i64(index)]);
 	}
 
-	void copyFrom(Vector<GpuCommand> srcOps, PassDescList srcDescs, MemoryRange<u8> srcSlab, i64 srcUsed, Vector<i64> srcOffs, Vector<i64> srcLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
+	void copyFrom(Vector<GpuCommand> srcOps, PassDescList srcDescs, const MemoryRange<u8> srcSlab, i64 srcUsed, Vector<i64> srcOffs, Vector<i64> srcLens, string label, i64 draws, i64 dispatches, i64 copies, i64 barriers) {
 		self.ops.clear();
 		for cmd in srcOps {
 			self.ops.push(cmd);
@@ -393,7 +393,7 @@ public class GpuCommandEncoder {
 
 	/// Gives the shaders of `stages`, a mask of `SHADER_STAGE_` flags, up to 4,096 bytes at `slot`. The encoder copies
 	/// them.
-	public void setPushConstants(i32 slot, u32 stages, MemoryRange<u8> bytes) {
+	public void setPushConstants(i32 slot, u32 stages, const MemoryRange<u8> bytes) {
 		u32 there = self.requireStages("setPushConstants", stages);
 		if (slot < 0 || bytes.isEmpty || bytes.length > MAX_PUSH_CONSTANT_BYTES) {
 			throw InvalidArgumentError("setPushConstants requires slot >= 0 and 1..4096 bytes");

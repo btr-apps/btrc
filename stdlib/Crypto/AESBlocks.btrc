@@ -20,7 +20,7 @@ class AESRoundKeys {
 	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Expands a key of 16 or 32 bytes. `blocks` is working memory.
-	AESRoundKeys(MemoryRange<u8> key, AESBlocks blocks) {
+	AESRoundKeys(const MemoryRange<u8> key, AESBlocks blocks) {
 		if (key.length != 16 && key.length != 32) {
 			throw InvalidKeyError("AES key must be 16 (AES-128) or 32 (AES-256) bytes");
 		}
@@ -389,7 +389,7 @@ class AESBlocks {
 	}
 
 	/// XORs `text` with the blocks from `counter` on. After 2^32 - 1 the counter goes on at 0.
-	void xor(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
+	void xor(AESRoundKeys key, const MemoryRange<u8> text, u32 counter) {
 		i64 pos = 0;
 		u32 next = counter;
 		while (pos < text.length) {

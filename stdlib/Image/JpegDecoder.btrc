@@ -55,14 +55,14 @@ class JpegDecoder {
 	JpegScan? openScan = null;
 	bool hasReadScan = false;
 
-	JpegDecoder(MemoryRange<u8> bytes) {
+	JpegDecoder(const MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}
 		self.bytes = bytes;
 	}
 
-	private static i64 readSegmentLength(MemoryRange<u8> bytes, i64 pos) {
+	private static i64 readSegmentLength(const MemoryRange<u8> bytes, i64 pos) {
 		if (pos + 2 > bytes.length) {
 			throw FormatError("JPEG: truncated segment length");
 		}

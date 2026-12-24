@@ -154,7 +154,7 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 }
 
 /// The whole numbers of an attribute, with 0, 0 and 1 for a missing second, third and fourth one.
-u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
+u32x4 decodeIntegerAttribute(const MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	i64 words = vertexFormatByteSize(format) / 4;
 	return u32x4(Bytes.readU32LE(mem, off), words > 1 ? Bytes.readU32LE(mem, off + 4) : 0, words > 2 ? Bytes.readU32LE(mem, off + 8) : 0, words > 3 ? Bytes.readU32LE(mem, off + 12) : 1);
 }
@@ -166,7 +166,7 @@ u32x4 decodeIntegerAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) 
 }
 
 /// An attribute as floats, with 0, 0 and 1 for a missing second, third and fourth one.
-f32x4 decodeVertexAttribute(MemoryRange<u8> mem, i64 off, VertexFormat format) {
+f32x4 decodeVertexAttribute(const MemoryRange<u8> mem, i64 off, VertexFormat format) {
 	switch (format) {
 		case VertexFormat.Float:
 			return f32x4(Bytes.readF32LE(mem, off), 0.0, 0.0, 1.0);
@@ -252,7 +252,7 @@ class SoftwareVertexFetch {
 	}
 
 	/// Finds the buffers of the pipeline's attributes.
-	void prepare(RenderPipelineDesc desc, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, MemoryRange<Handle<GpuBuffer>> boundIds, MemoryRange<i64> boundOffsets) {
+	void prepare(RenderPipelineDesc desc, Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, const MemoryRange<Handle<GpuBuffer>> boundIds, const MemoryRange<i64> boundOffsets) {
 		self.sources.clear();
 		for attribute in desc.vertexAttributes {
 			i64 slot = i64(attribute.bufferSlot);
@@ -272,7 +272,7 @@ class SoftwareVertexFetch {
 
 	/// Reads the attributes of a vertex into `floats` and, where a format holds whole numbers, `bits`. An attribute
 	/// that lies outside its buffer is 0.
-	void read(MemoryRange<f32x4> floats, MemoryRange<u32x4> bits, i64 vertex, i64 instance, i64 firstInstance) {
+	void read(const MemoryRange<f32x4> floats, const MemoryRange<u32x4> bits, i64 vertex, i64 instance, i64 firstInstance) {
 		for source in self.sources {
 			i64 at = source.location;
 			if (at < 0 || at >= floats.length || at >= bits.length) {

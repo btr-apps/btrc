@@ -308,7 +308,7 @@ class TileRequest {
 	MemoryRange<u8> middle;
 	MemoryRange<u8> fine;
 
-	TileRequest(MemoryRange<u8> noPixels) {
+	TileRequest(const MemoryRange<u8> noPixels) {
 		self.pixels = noPixels;
 		self.coarse = noPixels;
 		self.middle = noPixels;
@@ -345,7 +345,7 @@ class TileRequests {
 	private Atomic<i32> closed = Atomic<i32>(0);
 	private @send Function<void(TileKey, TileLodState, MemoryRange<u8>)>? fill = null;
 
-	TileRequests(i64 count, MemoryRange<u8> noPixels) {
+	TileRequests(i64 count, const MemoryRange<u8> noPixels) {
 		Vector<TileRequest> requests = Vector<TileRequest>(count);
 		for (i64 i = 0; i < count; i += 1) {
 			requests.push(TileRequest(noPixels));
@@ -721,7 +721,7 @@ public class TileStore {
 	}
 
 	/// Records the upload of a tile's `pixels` at `mipLevel` into `slot`, for which `hasRoom` was true.
-	void upload(GpuCommandEncoder enc, i64 slot, i32 mipLevel, MemoryRange<u8> pixels) {
+	void upload(GpuCommandEncoder enc, i64 slot, i32 mipLevel, const MemoryRange<u8> pixels) {
 		if (!self.ring.uploadToTexture(enc, self.tiles, mipLevel, i32(slot), 0, 0, textureMipExtent(self.width, mipLevel), textureMipExtent(self.height, mipLevel), pixels)) {
 			throw StateError("TileStore has no room for this tile in the frame");
 		}

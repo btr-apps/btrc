@@ -56,7 +56,7 @@ class TlsHandshake {
 	}
 
 	/// Sends an encrypted handshake message.
-	void send(MemoryRange<u8> message) {
+	void send(const MemoryRange<u8> message) {
 		self.stream.sendProtectedRecord(TlsContentType.Handshake, message);
 		self.transcript.update(message);
 	}
@@ -85,12 +85,12 @@ class TlsHandshake {
 		TlsHandshake.checkCertificateVerify(key, peerIsServer, hashBefore, self.read(TlsHandshakeType.CertificateVerify));
 	}
 
-	void sendFinished(MemoryRange<u8> ownSecret) {
+	void sendFinished(const MemoryRange<u8> ownSecret) {
 		MemoryRange<u8> verifyData = TlsKeySchedule.computeFinishedVerifyData(self.hashAlgo, ownSecret, self.transcriptHash());
 		self.send(TlsWireCodec.frameHandshake(TlsHandshakeType.Finished, verifyData));
 	}
 
-	void readFinished(MemoryRange<u8> peerSecret) {
+	void readFinished(const MemoryRange<u8> peerSecret) {
 		MemoryRange<u8> expected = TlsKeySchedule.computeFinishedVerifyData(self.hashAlgo, peerSecret, self.transcriptHash());
 		if (!ConstantTime.equals(self.read(TlsHandshakeType.Finished), expected)) {
 			throw TlsError("the peer's Finished doesn't match the handshake", TlsAlertDescription.DecryptError);
@@ -121,7 +121,7 @@ class TlsHandshake {
 	}
 
 	/// Verifies a peer `CertificateVerify` message with strict TLS 1.3 curve-hash and RSA-PSS SPKI binding.
-	static void checkCertificateVerify(X509PublicKey pubKey, bool peerIsServer, MemoryRange<u8> preCvHash, MemoryRange<u8> cvBody) {
+	static void checkCertificateVerify(X509PublicKey pubKey, bool peerIsServer, const MemoryRange<u8> preCvHash, const MemoryRange<u8> cvBody) {
 		TlsReader reader = TlsReader(cvBody);
 		TlsSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(reader.readU16BE());
 		if (sigScheme == null || !tlsSchemeAllowedInCertVerify(sigScheme)) {
@@ -180,7 +180,7 @@ class TlsClientHandshake extends TlsHandshake {
 		}
 	}
 
-	private void sendHello(MemoryRange<u8> share, MemoryRange<u8>? cookie, u16 recordVersion) {
+	private void sendHello(const MemoryRange<u8> share, const MemoryRange<u8>? cookie, u16 recordVersion) {
 		TlsConfig c = self.config;
 		var (hello, offeredSni) = TlsWireCodec.buildClientHello(self.random, self.sessionId, self.serverName, c.cipherSuites, c.supportedGroups, c.alpnProtocols, self.shareGroup, share, cookie, c.requestOcspStapling);
 		self.offeredSni = offeredSni;
@@ -263,7 +263,7 @@ class TlsClientHandshake extends TlsHandshake {
 		return self.agree(kex, hello, message);
 	}
 
-	private MemoryRange<u8> agree(EcdheKeyExchange kex, ParsedServerHello hello, MemoryRange<u8> message) {
+	private MemoryRange<u8> agree(EcdheKeyExchange kex, ParsedServerHello hello, const MemoryRange<u8> message) {
 		MemoryRange<u8>? share = hello.peerKeyShare;
 		if (share == null || hello.selectedGroup != self.shareGroup) {
 			throw TlsError("ServerHello key_share group does not match client share", TlsAlertDescription.IllegalParameter);
@@ -272,7 +272,7 @@ class TlsClientHandshake extends TlsHandshake {
 		return kex.decapsulate(share);
 	}
 
-	private void complete(TlsKeySchedule ks, MemoryRange<u8> sharedSecret) {
+	private void complete(TlsKeySchedule ks, const MemoryRange<u8> sharedSecret) {
 		var (clientSecret, serverSecret) = ks.deriveHandshakeSecrets(sharedSecret, self.transcriptHash());
 		try {
 			self.stream.setNegotiated(self.suite, self.shareGroup);
@@ -489,7 +489,7 @@ class TlsServerHandshake extends TlsHandshake {
 	}
 
 	/// This side's share for `group`, and the secret it gives together with `clientShare`.
-	private static (MemoryRange<u8>, MemoryRange<u8>) agree(TlsNamedGroup group, MemoryRange<u8> clientShare) {
+	private static (MemoryRange<u8>, MemoryRange<u8>) agree(TlsNamedGroup group, const MemoryRange<u8> clientShare) {
 		EcdheKeyExchange kex = EcdheKeyExchange.generate(group);
 		try {
 			return (kex.publicKey(), kex.decapsulate(clientShare));
@@ -498,7 +498,7 @@ class TlsServerHandshake extends TlsHandshake {
 		}
 	}
 
-	private void complete(ParsedClientHello hello, MemoryRange<u8> clientShare) {
+	private void complete(ParsedClientHello hello, const MemoryRange<u8> clientShare) {
 		// The client's share is used before the ServerHello goes out: after it an alert needs the key that a bad share can't give.
 		var (ownShare, sharedSecret) = TlsServerHandshake.agree(self.group, clientShare);
 		TlsKeySchedule ks = TlsKeySchedule(self.suite);
@@ -533,7 +533,7 @@ class TlsServerHandshake extends TlsHandshake {
 	}
 
 	/// Sends a ServerHello or HelloRetryRequest, and after the first of them the ChangeCipherSpec that middleboxes look for.
-	private void sendHello(MemoryRange<u8> message, MemoryRange<u8> sessionId) {
+	private void sendHello(const MemoryRange<u8> message, const MemoryRange<u8> sessionId) {
 		self.transcript.update(message);
 		self.stream.sendPlaintextRecord(TlsContentType.Handshake, message, TLS_LEGACY_VERSION);
 		if (sessionId.length > 0) {
@@ -542,7 +542,7 @@ class TlsServerHandshake extends TlsHandshake {
 	}
 
 	/// Everything from EncryptedExtensions to the server's Finished.
-	private void sendFlight(MemoryRange<u8> serverSecret) {
+	private void sendFlight(const MemoryRange<u8> serverSecret) {
 		MemoryRange<u8> noContext = MemoryRange.allocate<u8>(0);
 		self.send(TlsWireCodec.buildEncryptedExtensions(self.alpn));
 		if (self.config.clientTrustStore != null) {
@@ -554,7 +554,7 @@ class TlsServerHandshake extends TlsHandshake {
 	}
 
 	/// The client's certificate, if the server has asked for one, and its Finished.
-	private void readFlight(MemoryRange<u8> clientSecret) {
+	private void readFlight(const MemoryRange<u8> clientSecret) {
 		TrustStore? store = self.config.clientTrustStore;
 		if (store != null) {
 			self.readClientCertificate(store);

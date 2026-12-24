@@ -72,10 +72,10 @@ enum InflateNext : u8 { Header = 0, Stored = 1, Codes = 2, End = 3 }
 /// }
 /// ```
 public class Inflater {
-	Vector<MemoryRange<u8>> parts;
+	Vector<const MemoryRange<u8>> parts;
 	i64 nextPart = 0;
 	/// The part being read, and how much of it and of the parts before it was taken.
-	MemoryRange<u8> data = MemoryRange.allocate<u8>(0);
+	InflaterPart part = InflaterPart(MemoryRange.allocate<u8>(0));
 	i64 pos = 0;
 	i64 takenBefore = 0;
 	/// Bits that were taken and not used yet, the next one lowest.
@@ -107,27 +107,27 @@ public class Inflater {
 	/// bits how long these codes are, and in the highest how many there are. It is 0 if something else comes first.
 	MemoryRange<u32> runs = MemoryRange.allocate<u32>(INFLATE_RUN_TABLE_SIZE);
 
-	Inflater(Vector<MemoryRange<u8>> parts, bool isZlib, i64 windowBytes) {
+	Inflater(Vector<const MemoryRange<u8>> parts, bool isZlib, i64 windowBytes) {
 		self.parts = parts;
 		self.isZlib = isZlib;
 		self.window = MemoryRange.allocate<u8>(windowBytes);
 	}
 
 	/// Reads the Deflate stream that `parts` hold one after the other.
-	public static Inflater raw(Vector<MemoryRange<u8>> parts) {
+	public static Inflater raw(Vector<const MemoryRange<u8>> parts) {
 		return Inflater(parts, false, INFLATE_WINDOW_BYTES);
 	}
 
 	/// Reads the Zlib stream that `parts` hold one after the other, and compares its checksum at the end.
-	public static Inflater zlib(Vector<MemoryRange<u8>> parts) {
+	public static Inflater zlib(Vector<const MemoryRange<u8>> parts) {
 		Inflater stream = Inflater(parts, true, INFLATE_WINDOW_BYTES);
 		stream.readZlibHeader();
 		return stream;
 	}
 
 	/// For `readAll`, which needs no window.
-	static Inflater whole(MemoryRange<u8> input, bool isZlib) {
-		Vector<MemoryRange<u8>> parts = [input];
+	static Inflater whole(const MemoryRange<u8> input, bool isZlib) {
+		Vector<const MemoryRange<u8>> parts = [input];
 		Inflater stream = Inflater(parts, isZlib, 0);
 		if (isZlib) {
 			stream.readZlibHeader();
@@ -200,7 +200,7 @@ public class Inflater {
 		return exact;
 	}
 
-	private void check(MemoryRange<u8> out, i64 start, i64 end) {
+	private void check(const MemoryRange<u8> out, i64 start, i64 end) {
 		if (!self.isZlib) {
 			return;
 		}
@@ -247,16 +247,16 @@ public class Inflater {
 	/// Takes bytes of the input until 56 to 63 bits are ready or the input ends.
 	private void refill() {
 		while (self.ready < 56) {
-			while (self.pos == self.data.length) {
+			while (self.pos == self.part.bytes.length) {
 				if (self.nextPart == self.parts.length) {
 					return;
 				}
 				self.takenBefore += self.pos;
-				self.data = self.parts[self.nextPart];
+				self.part = InflaterPart(self.parts[self.nextPart]);
 				self.nextPart += 1;
 				self.pos = 0;
 			}
-			self.bits |= u64(self.data[self.pos]) << u64(self.ready);
+			self.bits |= u64(self.part.bytes[self.pos]) << u64(self.ready);
 			self.pos += 1;
 			self.ready += 8;
 		}
@@ -452,7 +452,7 @@ public class Inflater {
 				count -= 1;
 				continue;
 			}
-			i64 here = Math.min(count, self.data.length - self.pos);
+			i64 here = Math.min(count, self.part.bytes.length - self.pos);
 			if (here == 0) {
 				self.refill();
 				if (self.ready == 0) {
@@ -460,7 +460,7 @@ public class Inflater {
 				}
 				continue;
 			}
-			out.copyRange(to, self.data, self.pos, here);
+			out.copyRange(to, self.part.bytes, self.pos, here);
 			self.pos += here;
 			to += here;
 			count -= here;
@@ -501,7 +501,7 @@ public class Inflater {
 
 	/// Copies `count` bytes from `from` on into `out` from `to` on, a word at a time. In the same memory they are at least a word
 	/// apart. Up to `end`, bytes after them can change too.
-	@inline private static void copy(MemoryRange<u8> out, i64 to, i64 end, MemoryRange<u8> source, i64 from, i64 count) {
+	@inline private static void copy(MemoryRange<u8> out, i64 to, i64 end, const MemoryRange<u8> source, i64 from, i64 count) {
 		i64 done = 0;
 		while (done < count && to + done <= end - INFLATE_WORD_BYTES && from + done <= source.length - INFLATE_WORD_BYTES) {
 			Bytes.writeU64LE(out, to + done, Bytes.readU64LE(source, from + done));
@@ -522,7 +522,7 @@ public class Inflater {
 			throw IndexError(end, out.length);
 		}
 		i64 history = self.given - begin;
-		MemoryRange<u8> data = self.data;
+		var data = self.part.bytes;
 		i64 pos = self.pos;
 		u64 bits = self.bits;
 		i64 ready = self.ready;
@@ -538,7 +538,7 @@ public class Inflater {
 				self.bits = bits & ((u64(1) << u64(ready)) - 1);
 				self.ready = ready;
 				self.refill();
-				data = self.data;
+				data = self.part.bytes;
 				pos = self.pos;
 				bits = self.bits;
 				ready = self.ready;
@@ -616,5 +616,14 @@ public class Inflater {
 		self.bits = bits & ((u64(1) << u64(ready)) - 1);
 		self.ready = ready;
 		return to;
+	}
+}
+
+/// One part of the packed bytes. It is replaced as a whole when the next one begins.
+struct InflaterPart {
+	const MemoryRange<u8> bytes;
+
+	@inline InflaterPart(const MemoryRange<u8> bytes) {
+		self.bytes = bytes;
 	}
 }

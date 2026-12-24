@@ -86,7 +86,7 @@ public struct Asn1Element {
 	public u8 tag;
 
 	/// Creates an `Asn1Element` from its decoded `tag`, `raw` TLV slice, `content` slice, and optional `depth`.
-	@inline @noThrow public Asn1Element(u8 tag, MemoryRange<u8> raw, MemoryRange<u8> content, i64 depth = 0) {
+	@inline @noThrow public Asn1Element(u8 tag, const MemoryRange<u8> raw, const MemoryRange<u8> content, i64 depth = 0) {
 		self.tag = tag;
 		self.raw = raw;
 		self.content = content;
@@ -367,7 +367,7 @@ public struct PemBlock {
 	public MemoryRange<u8> der;
 
 	/// Creates a `PemBlock`.
-	@inline @noThrow public PemBlock(string label, MemoryRange<u8> der) {
+	@inline @noThrow public PemBlock(string label, const MemoryRange<u8> der) {
 		self.label = label;
 		self.der = der;
 	}
@@ -415,7 +415,7 @@ public class Asn1 {
 	}
 
 	/// Reads text whose characters have `width` bytes each, most significant first.
-	static string decodeWide(MemoryRange<u8> content, i64 width) {
+	static string decodeWide(const MemoryRange<u8> content, i64 width) {
 		if (content.length % width != 0) {
 			throw FormatError(f"the length of an ASN.1 text isn't a multiple of {width}");
 		}
@@ -430,7 +430,7 @@ public class Asn1 {
 		return text.toString();
 	}
 
-	static (u64, i64) readOidSubidentifier(MemoryRange<u8> content, i64 start) {
+	static (u64, i64) readOidSubidentifier(const MemoryRange<u8> content, i64 start) {
 		i64 pos = start;
 		if (pos >= content.length) {
 			throw FormatError("truncated DER OID subidentifier");
@@ -458,7 +458,7 @@ public class Asn1 {
 		return (val, pos);
 	}
 
-	static i64 parseAsciiDigits(MemoryRange<u8> buf, i64 offset, i64 count) {
+	static i64 parseAsciiDigits(const MemoryRange<u8> buf, i64 offset, i64 count) {
 		if (offset < 0 || count < 0 || offset > buf.length || buf.length - offset < count) {
 			throw FormatError("truncated ASN.1 time digits");
 		}
@@ -522,12 +522,12 @@ public class Asn1 {
 	}
 
 	/// Reads one strict DER TLV element starting at `offset`, returning `(element, nextOffset)`.
-	public static (Asn1Element, i64) parseAt(MemoryRange<u8> data, i64 offset) {
+	public static (Asn1Element, i64) parseAt(const MemoryRange<u8> data, i64 offset) {
 		return Asn1.parseAtDepth(data, offset, 0);
 	}
 
 	/// Parses a complete DER document containing exactly one root TLV (rejecting trailing bytes).
-	public static Asn1Element parseExact(MemoryRange<u8> data) {
+	public static Asn1Element parseExact(const MemoryRange<u8> data) {
 		var (elem, nextPos) = Asn1.parseAtDepth(data, 0, 0);
 		if (nextPos != data.length) {
 			throw FormatError("trailing bytes after root DER element");
@@ -536,7 +536,7 @@ public class Asn1 {
 	}
 
 	/// The elements of the SEQUENCE that is all of `data`. There has to be one at least, or else the error says that `what` is empty.
-	static Vector<Asn1Element> parseItems(MemoryRange<u8> data, string what) {
+	static Vector<Asn1Element> parseItems(const MemoryRange<u8> data, string what) {
 		Asn1Element sequence = Asn1.parseExact(data);
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> items = sequence.children();
@@ -546,7 +546,7 @@ public class Asn1 {
 		return items;
 	}
 
-	static Vector<Asn1Element> parseSequenceChildrenAtDepth(MemoryRange<u8> content, i64 depth) {
+	static Vector<Asn1Element> parseSequenceChildrenAtDepth(const MemoryRange<u8> content, i64 depth) {
 		if (depth > ASN1_MAX_DEPTH) {
 			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
 		}
@@ -561,12 +561,12 @@ public class Asn1 {
 	}
 
 	/// Parses a sequence of sibling DER TLV elements filling `content` completely.
-	public static Vector<Asn1Element> parseSequenceChildren(MemoryRange<u8> content) {
+	public static Vector<Asn1Element> parseSequenceChildren(const MemoryRange<u8> content) {
 		return Asn1.parseSequenceChildrenAtDepth(content, 1);
 	}
 
 	/// Encodes a DER TLV header and `content` payload (enforcing 4-byte max length).
-	public static MemoryRange<u8> encodeTlv(u8 tag, MemoryRange<u8> content) {
+	public static MemoryRange<u8> encodeTlv(u8 tag, const MemoryRange<u8> content) {
 		i64 len = content.length;
 		if (len > ASN1_LEN_4BYTE_MAX) {
 			throw FormatError("DER TLV length exceeds 4-byte maximum");
@@ -602,7 +602,7 @@ public class Asn1 {
 	}
 
 	/// Encodes an unsigned big-endian integer as a canonical positive DER `INTEGER`.
-	public static MemoryRange<u8> encodeUnsignedInteger(MemoryRange<u8> bigEndianBytes) {
+	public static MemoryRange<u8> encodeUnsignedInteger(const MemoryRange<u8> bigEndianBytes) {
 		i64 start = 0;
 		while (start < bigEndianBytes.length && bigEndianBytes[start] == 0) {
 			start += 1;
@@ -620,7 +620,7 @@ public class Asn1 {
 	}
 
 	/// Encodes a fixed-width raw ECDSA `r || s` signature (`2 * scalarBytes`) into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaSignature(MemoryRange<u8> rawRS, i64 scalarBytes) {
+	public static MemoryRange<u8> encodeEcdsaSignature(const MemoryRange<u8> rawRS, i64 scalarBytes) {
 		if (scalarBytes <= 0 || rawRS.length != scalarBytes * 2) {
 			throw InvalidArgumentError("raw ECDSA signature length must equal 2 * scalarBytes");
 		}
@@ -630,7 +630,7 @@ public class Asn1 {
 	}
 
 	/// Strictly decodes a DER `Ecdsa-Sig-Value` into fixed-width `2 * scalarBytes` `r || s` (32 for P-256, 48 for P-384).
-	public static MemoryRange<u8> decodeEcdsaSignature(MemoryRange<u8> derSig, i64 scalarBytes) {
+	public static MemoryRange<u8> decodeEcdsaSignature(const MemoryRange<u8> derSig, i64 scalarBytes) {
 		if (scalarBytes <= 0) {
 			throw InvalidArgumentError("ECDSA scalarBytes must be positive");
 		}
@@ -652,22 +652,22 @@ public class Asn1 {
 	}
 
 	/// Encodes a 64-byte raw ECDSA P-256 `r || s` signature into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaP256Signature(MemoryRange<u8> rawRS64) {
+	public static MemoryRange<u8> encodeEcdsaP256Signature(const MemoryRange<u8> rawRS64) {
 		return Asn1.encodeEcdsaSignature(rawRS64, ASN1_ECDSA_P256_SCALAR_BYTES);
 	}
 
 	/// Strictly decodes a DER `Ecdsa-Sig-Value` into 64-byte fixed-width `r || s` for P-256 verification.
-	public static MemoryRange<u8> decodeEcdsaP256Signature(MemoryRange<u8> derSig) {
+	public static MemoryRange<u8> decodeEcdsaP256Signature(const MemoryRange<u8> derSig) {
 		return Asn1.decodeEcdsaSignature(derSig, ASN1_ECDSA_P256_SCALAR_BYTES);
 	}
 
 	/// Encodes a 96-byte raw ECDSA P-384 `r || s` signature into DER `Ecdsa-Sig-Value`.
-	public static MemoryRange<u8> encodeEcdsaP384Signature(MemoryRange<u8> rawRS96) {
+	public static MemoryRange<u8> encodeEcdsaP384Signature(const MemoryRange<u8> rawRS96) {
 		return Asn1.encodeEcdsaSignature(rawRS96, ASN1_ECDSA_P384_SCALAR_BYTES);
 	}
 
 	/// Strictly decodes a DER `Ecdsa-Sig-Value` into 96-byte fixed-width `r || s` for P-384 verification.
-	public static MemoryRange<u8> decodeEcdsaP384Signature(MemoryRange<u8> derSig) {
+	public static MemoryRange<u8> decodeEcdsaP384Signature(const MemoryRange<u8> derSig) {
 		return Asn1.decodeEcdsaSignature(derSig, ASN1_ECDSA_P384_SCALAR_BYTES);
 	}
 
@@ -678,7 +678,7 @@ public class Asn1 {
 
 	/// Decodes the RFC 7468 blocks of `pem`, or only those whose label is `expectedLabel`. What lies between them can be anything. The text
 	/// goes from `pem` straight into each block's own bytes, so whoever wipes both leaves no copy of a private key behind.
-	public static Vector<PemBlock> decodePem(MemoryRange<u8> pem, string expectedLabel = "") {
+	public static Vector<PemBlock> decodePem(const MemoryRange<u8> pem, string expectedLabel = "") {
 		Vector<PemBlock> blocks = Vector<PemBlock>();
 		try {
 			string? open = null;
@@ -747,7 +747,7 @@ public class Asn1 {
 	}
 
 	/// Decodes the Base64 lines between two PEM markers. Which character stands for what is computed and not looked up, as it may be a key.
-	private static MemoryRange<u8> decodePemBody(MemoryRange<u8> body) {
+	private static MemoryRange<u8> decodePemBody(const MemoryRange<u8> body) {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(body.length / 4 * 3 + 3);
 		i64 written = 0;
 		i64 characters = 0;

@@ -82,7 +82,7 @@ public class Terminal {
 }
 
 /// The length of the character at the end of `bytes` that isn't complete yet, or 0.
-i64 cutCharacterLength(MemoryRange<u8> bytes) {
+i64 cutCharacterLength(const MemoryRange<u8> bytes) {
 	for (i64 length = 1; length <= Math.min(MAX_CUT_BYTES, bytes.length); length += 1) {
 		u8 first = bytes[bytes.length - length];
 		if (first >= 0xC2 && first <= 0xF4) {

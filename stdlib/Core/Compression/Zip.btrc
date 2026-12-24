@@ -72,11 +72,11 @@ public struct ZipEntry {
 
 /// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.
 public class ZipReader {
-	private MemoryRange<u8> data;
+	private const MemoryRange<u8> data;
 	Vector<ZipEntry> list;
 	Map<string, i64> byName;
 
-	ZipReader(MemoryRange<u8> data, Vector<ZipEntry> list, Map<string, i64> byName) {
+	ZipReader(const MemoryRange<u8> data, Vector<ZipEntry> list, Map<string, i64> byName) {
 		self.data = data;
 		self.list = list;
 		self.byName = byName;
@@ -121,7 +121,7 @@ public class ZipReader {
 
 	/// Parses the End-of-Central-Directory and Central Directory of `archive`.
 	/// Rejects unsafe Zip-Slip entry paths unless `allowUnsafePaths` is explicitly set to `true`.
-	public static ZipReader open(MemoryRange<u8> archive, bool allowUnsafePaths = false) {
+	public static ZipReader open(const MemoryRange<u8> archive, bool allowUnsafePaths = false) {
 		try {
 			return ZipReader.openInner(archive, allowUnsafePaths);
 		} catch (FormatError err) {
@@ -132,7 +132,7 @@ public class ZipReader {
 	}
 
 	/// The record at the end of `archive`, and where it is: the last one whose comment fills the rest.
-	private static (ZipDirectoryEnd, i64) findEnd(MemoryRange<u8> archive) {
+	private static (ZipDirectoryEnd, i64) findEnd(const MemoryRange<u8> archive) {
 		ByteReader bytes = ByteReader(archive);
 		i64 last = archive.length - ZIP_END_LENGTH;
 		for (i64 at = last; at >= Math.max(0, last - ZIP_COMMENT_MAX); at -= 1) {
@@ -147,7 +147,7 @@ public class ZipReader {
 		throw CompressionError("ZIP End-of-Central-Directory signature not found");
 	}
 
-	private static ZipReader openInner(MemoryRange<u8> archive, bool allowUnsafePaths) {
+	private static ZipReader openInner(const MemoryRange<u8> archive, bool allowUnsafePaths) {
 		var (end, endOffset) = ZipReader.findEnd(archive);
 		if (end.disk == 0xFFFF || end.directoryDisk == 0xFFFF || end.entriesOnDisk == 0xFFFF || end.entries == 0xFFFF || end.directorySize == 0xFFFFFFFF || end.directoryOffset == 0xFFFFFFFF) {
 			throw CompressionError("ZIP64 archives are not supported");
@@ -206,7 +206,7 @@ public class ZipReader {
 	}
 
 	/// Extracts and verifies the raw bytes of `entry`.
-	public MemoryRange<u8> readEntryData(ZipEntry entry) {
+	public const MemoryRange<u8> readEntryData(ZipEntry entry) {
 		try {
 			return self.readEntryDataInner(entry);
 		} catch (FormatError err) {
@@ -216,7 +216,7 @@ public class ZipReader {
 		}
 	}
 
-	private MemoryRange<u8> readEntryDataInner(ZipEntry entry) {
+	private const MemoryRange<u8> readEntryDataInner(ZipEntry entry) {
 		ByteReader bytes = ByteReader(self.data, "the ZIP entry ends too early");
 		string notThere = "there is no ZIP entry where the directory says";
 		if (entry.localHeaderOffset < 0 || entry.localHeaderOffset > bytes.length) {
@@ -226,8 +226,8 @@ public class ZipReader {
 		bytes.expectU32LE(ZIP_LOCAL_FILE, notThere);
 		ZipFileInfo info = ZipFileInfo.read(bytes);
 		bytes.skip(i64(info.nameLength) + i64(info.extraLength));
-		MemoryRange<u8> raw = bytes.readBytes(entry.compressedSize);
-		MemoryRange<u8> plain = raw;
+		const MemoryRange<u8> raw = bytes.readBytes(entry.compressedSize);
+		var plain = raw;
 		if (entry.method == ZIP_METHOD_STORE) {
 			plain = raw;
 		} else if (entry.method == ZIP_METHOD_DEFLATE) {
@@ -245,7 +245,7 @@ public class ZipReader {
 	}
 
 	/// Extracts and verifies the bytes of entry `name`, throwing `CompressionError` if missing.
-	public MemoryRange<u8> readEntry(string name) {
+	public const MemoryRange<u8> readEntry(string name) {
 		ZipEntry? e = self.entry(name);
 		if (e == null) {
 			throw CompressionError(f"ZIP entry not found: {name}");
@@ -272,7 +272,7 @@ public class ZipWriter {
 	}
 
 	/// Appends an entry `name` with raw `data`, compressing with Deflate when `compress` shrinks the payload.
-	public void addEntry(string name, MemoryRange<u8> data, bool compress = true) {
+	public void addEntry(string name, const MemoryRange<u8> data, bool compress = true) {
 		if (name.length > 65535) {
 			throw CompressionError("ZIP entry name exceeds 65535 bytes");
 		}
@@ -284,7 +284,7 @@ public class ZipWriter {
 		}
 		u32 crc = CRC32.compute(data);
 		u16 method = ZIP_METHOD_STORE;
-		MemoryRange<u8> payload = data;
+		var payload = data;
 		if (compress && data.length > 0) {
 			MemoryRange<u8> deflated = Deflate.compress(data);
 			if (deflated.length < data.length) {

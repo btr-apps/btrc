@@ -25,7 +25,7 @@ struct ModelBytes {
 	const MappedFile? file;
 	const i64 byteLength;
 
-	static ModelBytes inMemory(MemoryRange<u8> bytes) {
+	static ModelBytes inMemory(const MemoryRange<u8> bytes) {
 		return ModelBytes(bytes, null, bytes.length);
 	}
 
@@ -40,7 +40,7 @@ struct ModelBytes {
 	}
 
 	/// Fills `out` with the scalars stored as `dtype` from `offset` on. Each one fits an `f32` exactly.
-	private void loadScalars(DType dtype, i64 offset, MemoryRange<f32> out) {
+	private void loadScalars(DType dtype, i64 offset, const MemoryRange<f32> out) {
 		i64 width = dtypeBlockBytes(dtype);
 		MappedFile? source = self.file;
 		i64 piece = source == null ? out.length : Math.min(out.length, VALUES_PER_PIECE);

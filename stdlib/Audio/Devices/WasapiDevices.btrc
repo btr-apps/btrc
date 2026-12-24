@@ -86,7 +86,7 @@ class WasapiFactory {
 	}
 
 	/// The endpoint with this ID, in null-terminated UTF-16.
-	@send public IMMDevice device(MemoryRange<u16> deviceId) {
+	@send public IMMDevice device(const MemoryRange<u16> deviceId) {
 		return deviceEnumGetDevice(self.enumerator(), deviceId);
 	}
 

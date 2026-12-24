@@ -5,7 +5,7 @@ import Library.Crypto.RawRandomWeb;
 const i64 WEB_CRYPTO_MAX_CHUNK_BYTES = 65536;
 
 /// Fills `out` with browser cryptographic randomness via `WebCrypto.getRandomValues` (`<= 65536` bytes per call).
-void fillPlatformRandom(MemoryRange<u8> out) {
+void fillPlatformRandom(const MemoryRange<u8> out) {
 	i64 offset = 0;
 	while (offset < out.length) {
 		i64 chunk = Math.min(out.length - offset, WEB_CRYPTO_MAX_CHUNK_BYTES);

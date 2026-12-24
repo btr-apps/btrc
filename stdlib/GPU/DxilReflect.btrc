@@ -117,7 +117,7 @@ class DxilShader {
 
 	/// Reads the inputs in the part at `at`. An element has its system value in the third word, after the word for the
 	/// stream that only DXIL has.
-	void readInputs(MemoryRange<u8> code, i64 at, bool withStream, string entry) {
+	void readInputs(const MemoryRange<u8> code, i64 at, bool withStream, string entry) {
 		i64 size = withStream ? 32 : 24;
 		i64 count = i64(dxilWord(code, at, entry));
 		for (i64 i = 0; i < count; i += 1) {
@@ -130,7 +130,7 @@ class DxilShader {
 	}
 
 	/// Reads the outputs in the part at `at`.
-	void readOutputs(MemoryRange<u8> code, i64 at, bool withStream, string entry) {
+	void readOutputs(const MemoryRange<u8> code, i64 at, bool withStream, string entry) {
 		i64 size = withStream ? 32 : 24;
 		i64 count = i64(dxilWord(code, at, entry));
 		for (i64 i = 0; i < count; i += 1) {
@@ -141,7 +141,7 @@ class DxilShader {
 
 /// Adds the input or output at `element` to `found` if it's named `name`. Its first words are where in the part its name
 /// is, its number, its system value and the type of its components.
-void addDxilVariable(Vector<ShaderVariable> found, MemoryRange<u8> code, i64 part, i64 element, string name, string entry) {
+void addDxilVariable(Vector<ShaderVariable> found, const MemoryRange<u8> code, i64 part, i64 element, string name, string entry) {
 	i64 start = part + i64(dxilWord(code, element, entry));
 	if (start < 0 || start > code.length - name.length - 1 || code[start + name.length] != 0) {
 		return;
@@ -158,7 +158,7 @@ InvalidArgumentError dxilError(string entry, string problem) {
 	return InvalidArgumentError(f"Direct3D 12 shader '{entry}' {problem}");
 }
 
-u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
+u32 dxilWord(const MemoryRange<u8> code, i64 at, string entry) {
 	if (at < 0 || at > code.length - 4) {
 		throw dxilError(entry, "has a damaged container");
 	}
@@ -166,7 +166,7 @@ u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
 }
 
 /// Reads the shader in container `code`.
-DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
+DxilShader reflectDxil(const MemoryRange<u8> code, string entry) {
 	if (dxilWord(code, 0, entry) != DXBC_MAGIC) {
 		throw dxilError(entry, "is not a DXIL or DXBC container");
 	}
@@ -220,7 +220,7 @@ ShaderTextureShape dxilShape(string entry, u32 kind, Vector<u32> kinds, ShaderNu
 }
 
 /// Reads the pipeline state validation part, which DXIL has.
-Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry) {
+Vector<DxilBinding> readPipelineState(const MemoryRange<u8> code, i64 at, string entry) {
 	Vector<DxilBinding> found = Vector<DxilBinding>();
 	i64 next = at + 4 + i64(dxilWord(code, at, entry));
 	i64 count = i64(dxilWord(code, next, entry));
@@ -263,7 +263,7 @@ Vector<DxilBinding> readPipelineState(MemoryRange<u8> code, i64 at, string entry
 /// bits 24 to 30. A declaration has its register in word 2. In shader model 5.1 that is an identifier, the
 /// first and the last register follow it, and the last word is the register space. After the registers a constant buffer
 /// has its size in units of 16 bytes, and bit 11 of its first word says that the shader computes an index into it.
-Vector<DxilBinding> readDeclarations(MemoryRange<u8> code, i64 at, string entry) {
+Vector<DxilBinding> readDeclarations(const MemoryRange<u8> code, i64 at, string entry) {
 	Vector<DxilBinding> found = Vector<DxilBinding>();
 	bool ranges = (dxilWord(code, at, entry) & 0xFF) == SHADER_MODEL_5_1;
 	i64 words = i64(dxilWord(code, at + 4, entry));

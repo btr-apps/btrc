@@ -437,7 +437,7 @@ public class AudioBusMixer implements IStereoSource {
 	/// Mixes a stereo voice buffer into `busHandle` scaled by `(leftGain, rightGain)` for the block being built (`@dsp`, zero
 	/// alloc). Takes up to `maxBlockFrames` frames. For the thread that plays the mixer; a voice from another one is left out while
 	/// that is at a block.
-	@dsp public void mixVoiceStereo(Handle<AudioBus> busHandle, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
+	@dsp public void mixVoiceStereo(Handle<AudioBus> busHandle, const MemoryRange<f32> srcL, const MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
 		i64? pin = self.plans.enterAlone();
 		if (pin != null) {
 			self.plans.plan(pin)?.addVoice(busHandle, srcL, srcR, frames, leftGain, rightGain);
@@ -446,13 +446,13 @@ public class AudioBusMixer implements IStereoSource {
 	}
 
 	/// Mixes a mono voice into `busHandle` with 2D distance attenuation and equal-power stereo panning (`@dsp`).
-	@dsp public void mixSpatialVoice2D(Handle<AudioBus> busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	@dsp public void mixSpatialVoice2D(Handle<AudioBus> busHandle, const MemoryRange<f32> monoSrc, i64 frames, f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
 		var (gL, gR) = spatialStereoGains2D(listenerPos, sourcePos, refDistance, maxDistance, rolloff, model);
 		self.mixVoiceStereo(busHandle, monoSrc, monoSrc, frames, gL, gR);
 	}
 
 	/// Mixes a mono voice into `busHandle` with 3D distance attenuation and equal-power stereo panning (`@dsp`).
-	@dsp public void mixSpatialVoice3D(Handle<AudioBus> busHandle, MemoryRange<f32> monoSrc, i64 frames, f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	@dsp public void mixSpatialVoice3D(Handle<AudioBus> busHandle, const MemoryRange<f32> monoSrc, i64 frames, f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
 		var (gL, gR) = spatialStereoGains3D(listenerPos, listenerRight, sourcePos, refDistance, maxDistance, rolloff, model);
 		self.mixVoiceStereo(busHandle, monoSrc, monoSrc, frames, gL, gR);
 	}
@@ -461,7 +461,7 @@ public class AudioBusMixer implements IStereoSource {
 	/// ducking envelopes, post-insert bus faders/mutes, and the underlying `SignalGraph` with zero heap allocations.
 	/// Voices reach the first `maxBlockFrames` frames; a longer block goes on without them. Writes silence while another thread plays
 	/// the mixer.
-	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+	@dsp public void processBlock(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
 		i64 n = clampStereoFrames(outL, outR, frames);
 		i64? pin = self.plans.enterAlone();
 		if (pin == null) {

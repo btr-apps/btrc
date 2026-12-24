@@ -74,7 +74,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 	} }
 
 	/// The address of a `struct sockaddr_in` or `struct sockaddr_in6`, whose 4 or 16 bytes of `address` and 2 of `port` start with the highest.
-	static SocketAddr fromBytes(MemoryRange<u8> address, MemoryRange<u8> port, u32 scopeId = 0) {
+	static SocketAddr fromBytes(const MemoryRange<u8> address, const MemoryRange<u8> port, u32 scopeId = 0) {
 		u16 number = Bytes.readU16BE(port, 0);
 		return address.length == SOCKADDR_IPV4_BYTES ? SocketAddr.v4(IPv4Addr.fromBytes(address), number) : SocketAddr.v6(IPv6Addr.fromBytes(address), number, scopeId);
 	}

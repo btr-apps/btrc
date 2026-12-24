@@ -55,7 +55,7 @@ public class X509NameConstraints {
 	}
 
 	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
-	public static void validateContiguousCidrMask(MemoryRange<u8> mask) {
+	public static void validateContiguousCidrMask(const MemoryRange<u8> mask) {
 		bool sawZero = false;
 		for (i64 i = 0; i < mask.length; i += 1) {
 			u8 b = mask[i];
@@ -115,7 +115,7 @@ public class X509NameConstraints {
 	}
 
 	/// RFC 5280 §4.2.1.10 IP CIDR subtree match (`(ip & mask) == (net & mask)` for matching address family).
-	public static bool ipMatchesSubtree(MemoryRange<u8> ipBytes, MemoryRange<u8> netBytes, MemoryRange<u8> maskBytes) {
+	public static bool ipMatchesSubtree(const MemoryRange<u8> ipBytes, const MemoryRange<u8> netBytes, const MemoryRange<u8> maskBytes) {
 		if (ipBytes.length != netBytes.length || ipBytes.length != maskBytes.length) {
 			return false;
 		}
@@ -150,7 +150,7 @@ public class X509NameConstraints {
 	}
 
 	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies IP name constraints.
-	public bool allowsIp(MemoryRange<u8> ipBytes) {
+	public bool allowsIp(const MemoryRange<u8> ipBytes) {
 		for ex in self.excludedIp {
 			var (net, mask) = ex;
 			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
@@ -230,7 +230,7 @@ public class X509NameConstraints {
 	}
 
 	/// Strictly parses an X.509 `NameConstraints` extension value (`2.5.29.30`).
-	public static X509NameConstraints parseDer(MemoryRange<u8> extVal) {
+	public static X509NameConstraints parseDer(const MemoryRange<u8> extVal) {
 		Asn1Element seq = Asn1.parseExact(extVal);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> parts = seq.children();

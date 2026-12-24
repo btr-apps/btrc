@@ -45,7 +45,7 @@ class JpegPlane {
 	MemoryRange<u8> wide;
 	MemoryRange<i32> sums;
 
-	JpegPlane(JpegFrame frame, JpegComponent component, MemoryRange<i32> quant, i64 dim) {
+	JpegPlane(JpegFrame frame, JpegComponent component, const MemoryRange<i32> quant, i64 dim) {
 		i64 blockWidth = JpegPlane.sideOfBlock(frame.maxH, component.hSamp, dim);
 		i64 blockHeight = JpegPlane.sideOfBlock(frame.maxV, component.vSamp, dim);
 		i64 mcuWidth = component.hSamp * blockWidth;
@@ -207,7 +207,7 @@ class JpegPixels {
 	i64 nextRow = 0;
 
 	/// For an image with `dim` pixels for every 8 of the file, into `out`.
-	JpegPixels(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
+	JpegPixels(JpegFrame frame, JpegColors colors, InkTable? inks, i64 dim, const MemoryRange<u8> out) {
 		self.out = out;
 		self.width = jpegReducedSize(frame.width, dim);
 		self.height = jpegReducedSize(frame.height, dim);

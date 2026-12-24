@@ -154,7 +154,7 @@ class GHASH {
 	}
 
 	/// Hashes `data`, with zeros up to the end of the last block.
-	void update(GHASHKey key, MemoryRange<u8> data) {
+	void update(GHASHKey key, const MemoryRange<u8> data) {
 		i64 pos = 0;
 		while (pos <= data.length - 16) {
 			// What was hashed before goes into the first block.
