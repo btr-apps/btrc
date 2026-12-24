@@ -128,27 +128,27 @@ symbols = [
 name = "MtlOrigin"
 c-type = "MTLOrigin"
 by-value = true
-fields = [{ name = "x", type = "u64", c-type = "NSUInteger" }, { name = "y", type = "u64", c-type = "NSUInteger" }, { name = "z", type = "u64", c-type = "NSUInteger" }]
+fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "z", type = "u64" }]
 [[native.bindings.records]]
 name = "MtlSize"
 c-type = "MTLSize"
 by-value = true
-fields = [{ name = "width", type = "u64", c-type = "NSUInteger" }, { name = "height", type = "u64", c-type = "NSUInteger" }, { name = "depth", type = "u64", c-type = "NSUInteger" }]
+fields = [{ name = "width", type = "u64" }, { name = "height", type = "u64" }, { name = "depth", type = "u64" }]
 [[native.bindings.records]]
 name = "MtlViewport"
 c-type = "MTLViewport"
 by-value = true
-fields = [{ name = "originX", type = "f64", c-type = "double" }, { name = "originY", type = "f64", c-type = "double" }, { name = "width", type = "f64", c-type = "double" }, { name = "height", type = "f64", c-type = "double" }, { name = "znear", type = "f64", c-type = "double" }, { name = "zfar", type = "f64", c-type = "double" }]
+fields = [{ name = "originX", type = "f64" }, { name = "originY", type = "f64" }, { name = "width", type = "f64" }, { name = "height", type = "f64" }, { name = "znear", type = "f64" }, { name = "zfar", type = "f64" }]
 [[native.bindings.records]]
 name = "MtlScissorRect"
 c-type = "MTLScissorRect"
 by-value = true
-fields = [{ name = "x", type = "u64", c-type = "NSUInteger" }, { name = "y", type = "u64", c-type = "NSUInteger" }, { name = "width", type = "u64", c-type = "NSUInteger" }, { name = "height", type = "u64", c-type = "NSUInteger" }]
+fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "width", type = "u64" }, { name = "height", type = "u64" }]
 [[native.bindings.records]]
 name = "MtlClearColor"
 c-type = "MTLClearColor"
 by-value = true
-fields = [{ name = "red", type = "f64", c-type = "double" }, { name = "green", type = "f64", c-type = "double" }, { name = "blue", type = "f64", c-type = "double" }, { name = "alpha", type = "f64", c-type = "double" }]
+fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
 
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"

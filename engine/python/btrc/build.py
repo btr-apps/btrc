@@ -124,7 +124,7 @@ def alone(package: str) -> int:
     """Waits until no other build writes to a package's build folder. The next one waits until the file that this
     returns is closed, and the system closes it when the process dies. It keeps processes apart, and not two threads of
     one process that build the same package. All targets and profiles have one lock, since the profiles of a target
-    share `build/bindings` and `build/generated`."""
+    share `build/bindings`."""
     os.makedirs(os.path.join(package, "build"), exist_ok=True)
     path, tries, refused = os.path.join(package, "build", "lock"), 0, 0
     lock = None if os.name == "nt" else os.open(path, os.O_CREAT | os.O_RDWR)

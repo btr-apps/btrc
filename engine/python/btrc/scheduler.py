@@ -26,7 +26,7 @@ from collections.abc import Callable
 
 from .store import Store, changed
 
-STAGES = ("probe", "generate", "bind", "parse", "check", "compile", "link")
+STAGES = ("probe", "bind", "parse", "check", "compile", "link")
 INTERVAL = 0.0001  # the switch interval while a build has workers, in seconds
 DEFAULT_WARMUP, DEFAULT_COST = 0.04, 0.002  # estimates before a fresh store has measured this machine
 
