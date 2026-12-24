@@ -14,6 +14,7 @@ from .intervals import (
     guards, is_pure_expr, join_env, may_mutate_props, not_eq, proves_lt, recv_local, refine,
     type_iv, unwrap_expr,
 )
+from .loader import VALUE
 from .releases import runs_code
 from .rules import returns, within
 from .symbol_table import CheckError, Local, UserType
@@ -149,8 +150,6 @@ def seed_env(checker, declaration: Core, fn_node: Core | None) -> Env:
             if kind == "index" and not any(
                     f.get("accessor") == "get" and not f["parameters"] for f in owner_t.functions.get(bound_n, ())):
                 raise CheckError(word, "E0142", f"unknown bound property '{bound_n}'")
-    for pre in checker.preconditions:
-        env = refine(env, pre, True, checker)
     return env
 
 
@@ -158,12 +157,9 @@ def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
     env = seed_env(checker, declaration, fn_node)
-    if fn_node is None:
-        return
     res_rng = checker.table.own.get("result_range")
-    body = next(v for p, v in zip(fn_node.feature.parameters, fn_node.values) if p.has("body"))
-    ownership.elide_box_struct(body, checker)
     break_envs: list[list[Env] | None] = []
+    walked: dict[int, Core] = {}  # the expressions that were checked where they run, by id
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
@@ -172,6 +168,7 @@ def check(checker, declaration: Core) -> None:
             return
         if not isinstance(node, Core) or node.values is None or node.feature.table:
             return
+        walked[id(node)] = node
         feat = node.feature
         if feat.callable == "statements" and node.closure is not None:
             sub = Env({c: cur.iv[c] for c in node.closure.get("captures", ()) if not c.boxed and c in cur.iv})
@@ -347,7 +344,7 @@ def check(checker, declaration: Core) -> None:
                 for p, v in zip(feat.parameters, code.values):
                     if p.has("loop"):
                         walk_code(v, body_env, ret_min)
-                    elif p.guard is not None and isinstance(v, (Core, list)):
+                    elif v is not cond:
                         walk_expr(v, loop_env.copy())
             finally:
                 break_envs.pop()
@@ -359,7 +356,9 @@ def check(checker, declaration: Core) -> None:
             if (static := eval_cond(cond, cur, checker)) is not None and then_i is not None:
                 dead, live = (else_i, then_i) if static else (then_i, else_i)
                 both_end = else_i is not None and ends(code.values[then_i], "any") and ends(code.values[else_i], "any")
-                if dead is not None and not both_end:
+                if dead is not None and both_end:
+                    walked.update((id(each), each) for each in every(code.values[dead]))
+                elif dead is not None:
                     old = code.values[dead]
                     if isinstance(old, list):
                         code.values[dead] = []
@@ -386,4 +385,15 @@ def check(checker, declaration: Core) -> None:
             apply_assigns(code, cur, checker)
         return cur
 
-    walk_code(body, env, res_rng[0] if res_rng is not None else None)
+    for pre in checker.preconditions:
+        walk_expr(pre, env)
+        env = refine(env, pre, True, checker)
+    for p, v in zip(fn_node.feature.parameters, fn_node.values) if fn_node is not None else ():
+        if p.has("body"):
+            ownership.elide_box_struct(v, checker)
+            walk_code(v, env, res_rng[0] if res_rng is not None else None)
+        elif p.takes == "code":  # the parent's constructor, which runs first
+            walk_expr([each for each in every(v) if each.feature.kind != VALUE and call_parts(each) is not None], env)
+    for each in every(declaration):  # where no more is known: a default argument, a field's value, a postcondition
+        if each.feature.kind == VALUE and id(each) not in walked:
+            walk_expr(each, Env())
