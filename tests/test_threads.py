@@ -52,6 +52,14 @@ class Threads(Programs):
             self.assertIn("closure in 'main' forbids 'sharedMut', reached 'sharedMut' via main", found)
         self.prints(["3"], "var a = spawn(() => Shared.LIMIT);", "Console.print(a.join());", before=shared)
 
+    def test_threads_can_count_with_the_same_static_cell(self):
+        self.prints(["1", "true"], "Task<i64> a = spawn(tables);", "Task<i64> b = spawn(() => i64(numbers()));", "Console.print(a.join());",
+                    "Console.print(b.join() > 0);", before="""
+        import Library.Core.Collections.Handle;
+        i64 tables() { HandleAllocator<i64> table = HandleAllocator<i64>(4); table.allocate(); return table.length; }
+        i64 numbers() { HandleAllocator<i64> table = HandleAllocator<i64>(4); return table.allocate().table; }
+        """)
+
     def test_a_task_can_use_the_objects_that_it_makes(self):
         self.prints(["text", "6", "2", "9", "12", "3", "2"], 'string name = "  text ";',
                     "VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });", "pushed.join();",

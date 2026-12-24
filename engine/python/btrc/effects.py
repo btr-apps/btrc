@@ -13,7 +13,7 @@ from itertools import product
 from . import exclusive, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin
 from .inference import Core
-from .reader import covers
+from .reader import PLACE, covers
 from .symbol_table import CheckError, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
@@ -371,7 +371,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             if layout.made_field(types, item):
                 holder, name = layout.static_name(types, item)
                 calls[target(holder.module, f"{holder.word}.{name}", 0, (), is_caught + OWN)] = origin(item.word)
-            elif (named := layout.static_field(types, item)) is not None and not named[2]:  # any thread can change it
+            elif (named := layout.static_field(types, item)) is not None and not named[2] and (
+                    PLACE not in types[named[0]].categories):  # any thread can change it, and not only as one step
                 record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
                        is_caught)
             for each, key in [(each, key) for each in ends.get(item, ()) for key in dropped(each)]:
