@@ -7,6 +7,8 @@ import unittest
 from test_language import Case
 
 LABEL = """
+import Library.Core.Text.TextBuffer;
+
 class Counter { public i64 value = 1; public Counter() {} }
 
 class Label {

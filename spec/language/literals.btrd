@@ -213,6 +213,8 @@ string formatString(FormatPart parts, @count(parts) Number count) {
 /// that changes on every frame allocates nothing:
 ///
 /// ```btrc
+/// import Library.Core.Text.TextBuffer;
+///
 /// class Label {
 /// 	TextBuffer buffer = TextBuffer();
 /// 	Function<string(TextBuffer)> text;

@@ -11,6 +11,8 @@ import Library.Core.Text.TextWriter;
 /// string that somebody has never changes, here as everywhere.
 ///
 /// ```btrc
+/// import Library.Core.Text.TextBuffer;
+///
 /// void main() {
 /// 	TextBuffer buffer = TextBuffer();
 /// 	i64 frame = 1;
