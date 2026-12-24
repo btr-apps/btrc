@@ -414,7 +414,7 @@ irreducible forStep;
 @emit("(res 127 {T} {a})") irreducible negateFloat;
 @emit("(res 168 %t_bool {a})") irreducible not;
 @emit("(res 200 {T} {a})") irreducible bitwiseNot;
-@when(T, floating) @emit("(res 133 {T} {a} {b})") irreducible multiply;
+@when(T, floating) @emit("(let_tmp %_x (res 133 {T} {a} {b}) (seq (sec 5 71 %_x 42) %_x))") irreducible multiply;
 @emit("(res 132 {T} {a} {b})") irreducible multiply;
 @emit("(res 136 {T} {a} {b})") irreducible divide;
 @when(T, signed) @emit("(res 135 {T} {a} {b})") irreducible divideUnchecked;
