@@ -53,7 +53,8 @@ class WeakCaptures(WeakCase):
 
     def test_lambdas_in_lambdas(self):
         # The outer lambda has no reference of its own to `self` in the first, and one in the second.
-        self.prints(["1", "view ends", "button ends", "inner ends with", "-1", "1", "2", "view ends", "button ends", "-1"],
+        self.prints(["1", "view ends", "button ends", "inner ends with", "-1", "1", "2", "view ends", "button ends",
+                     "-1"],
                     "Vector<Function<i64()>> made = [];",
                     "{", "\tView view = View();", "\tFunction<Function<i64()>()> outer = view.weakOuter();",
                     "\tmade.push(outer());", "\tConsole.print(made[0]());", "}", 'Console.print("inner ends with");',
@@ -96,22 +97,21 @@ class WeakCaptures(WeakCase):
 """)
 
     def test_what_isnt_a_weak_capture(self):
-        name = "'x'"
+        view, twice = "View x = View();", "'@weak' does nothing here, since this lambda has 'x' without it too"
+        lambda_with = "Function<void()> f = () => {{ {} }};".format
         for code, why, *lines in (
-                ("E0140", "'@weak' only goes on a field, on a local variable, or in a lambda", "View x = View();", "@weak(x)?.count();"),
-                ("E0140", f"{name} is the lambda's own", "Function<void()> f = () => { View x = View(); @weak(x)?.count(); };"),
-                ("E0140", f"this lambda also uses {name} without '@weak'", "View x = View();",
-                 "Function<void()> f = () => { @weak(x)?.count(); x.count(); };"),
-                ("E0140", f"this lambda also uses {name} without '@weak'", "View x = View();",
-                 "Function<void()> f = () => { @weak(x)?.count(); Function<void()> g = () => x.count(); g(); };"),
-                ("E0140", f"{name} is assigned again somewhere", "View x = View();", "x = View();",
-                 "Function<void()> f = () => @weak(x)?.count();"),
+                ("E0140", "'@weak' only goes on a field, on a local variable, or in a lambda", view, "@weak(x)?.count();"),
+                ("E0140", twice, lambda_with(f"{view} @weak(x)?.count();")),
+                ("E0140", twice, view, lambda_with("@weak(x)?.count(); x.count();")),
+                ("E0140", twice, view, lambda_with("@weak(x)?.count(); Function<void()> g = () => x.count(); g();")),
+                ("E0140", "'x' is assigned again somewhere: copy the object that you mean into a variable first", view,
+                 "x = View();", lambda_with("@weak(x)?.count();")),
                 ("E0140", "requires an optional object type", "i64 x = 1;", "Function<i64()> f = () => @weak(x) || 1;")):
             with self.subTest(lines=lines):
                 self.reports_code(code, *lines, before=BUTTON + "}\n", contains=why)
 
 
-SELF = "'self' keeps this lambda, which keeps 'self', so neither ever ends: use '@weak(self)' in a lambda"
+SELF = "'self' keeps this function, which keeps 'self', so neither ever ends: use '@weak(self)' in a lambda"
 
 
 class KeptLambdas(WeakCase):
@@ -138,9 +138,10 @@ class KeptLambdas(WeakCase):
         self.reports_code("E0140", "Button button = Button();", "button.onClick = () => button.click();",
                           before=BUTTON + "}\n", contains="use '@weak(button)' in a lambda")
         self.reports_code("E0140", "View view = View();", "Button button = view.button;",
-                          "button.onClick = () => view.count();", before=BUTTON + "}\n", contains="use '@weak(view)' in a")
+                          "button.onClick = () => view.count();", before=BUTTON + "}\n",
+                          contains="use '@weak(view)' in a lambda")
         self.reports_code("E0140", "View().more();", before=self.member("self.button.onClick = self.count;"),
-                          contains="'self' keeps this method, which keeps 'self', so neither ever ends")
+                          contains="'self' keeps this function, which keeps 'self', so neither ever ends")
 
     def test_what_builds(self):
         # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a

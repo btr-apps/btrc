@@ -68,15 +68,6 @@ def check_weak_type(checker, type_name: str | None, category: str | None, label:
         raise CheckError(word, "E0140", f"'{label}' requires {want}, found {found}")
 
 
-def check_capture_by_ref(declaration: Core) -> None:
-    """Rejects closures capturing a `by_ref` receiver (`E0108`), preventing stack-pointer escape."""
-    for n in every(declaration):
-        for c in ((n.closure or {}).get("captures", ()) if n.feature.callable == "statements" else ()):
-            if c.by_ref:
-                raise CheckError(n.word, "E0108",
-                                 f"can't capture mutable '{c.text}' in a closure; copy it into a variable first")
-
-
 def own_method(type: UserType, base: UserType, fn: dict) -> dict | None:
     """The method that a call of `fn` of a base type or an interface runs for an object of `type`."""
     if set(fn.get("generics", ())) - set(base.arguments):
@@ -164,8 +155,7 @@ def elide_box_struct(body, checker) -> None:
 
 
 def check(checker, declaration: Core) -> None:
-    """Validates `@weak` (`E0140`), `@closes` (`E0141`), and `by_ref` capture safety (`E0108`)."""
-    check_capture_by_ref(declaration)
+    """Validates `@weak` (`E0140`) and `@closes` (`E0141`)."""
     all_nodes = every(declaration)
     for node in all_nodes:
         feat = node.feature
@@ -185,7 +175,7 @@ def check(checker, declaration: Core) -> None:
                       if inner is not None and inner.values is not None else None)
             if fparam is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
-                                                     f"or in a lambda on a variable from outside it")
+                                                     f"or in a lambda, on a variable from outside it")
             if checker.owner and not checker.types[checker.owner].heap:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
