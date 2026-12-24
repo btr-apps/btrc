@@ -52,7 +52,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
-import Library.Core.WeakRef;
+import Library.Core.Memory.WeakRef;
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;
@@ -126,7 +126,7 @@ void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 }
 
 void main() {
-	// (a) All 6 widgets + ControlHost collect immediately on scope exit without unmount() or collectCycles().
+	// (a) All 6 widgets and the ControlHost end where their scope does, without unmount().
 	Commands cmds = Commands();
 	cmds.action("app.ping", "Ping", () => {});
 	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);

@@ -324,10 +324,9 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
+	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		self.requireOpen("map a buffer");
-		MetalBufferEntry entry = self.objects.buffer(bufferId);
-		return ArrayPin<u8>(() => entry.memory.rawHandleRt(), entry.byteLength).range();
+		return null;
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -528,8 +527,8 @@ public class MetalDriver implements IGpuBackend {
 		}
 	}
 
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		return self.createMetalSwapchain(desc, nativeSurfaceHandle);
+	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window) {
+		return self.createMetalSwapchain(desc, windowAddress(window, GpuWindowKind.MetalLayer));
 	}
 
 	@noThrow public void closeBackend() {

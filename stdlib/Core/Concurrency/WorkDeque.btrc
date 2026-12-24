@@ -1,8 +1,8 @@
 //! WorkDeque: the pieces of loops that one thread still has to do, and that others can take from it.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
-import Library.Core.Pools.LineCells;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LineCells;
 
 /// Stands for every loop where a number of one is asked for.
 const i64 ANY_LOOP = -1;
@@ -113,7 +113,7 @@ struct WorkDeque {
 	/// that loop. It tries again while other threads are faster, and each time one of them has got a piece.
 	@noThrow @realtime @send WorkPiece? steal(i64 loop = ANY_LOOP) {
 		i64 top = self.ends.get(TOP, MemoryOrder.SequentiallyConsistent);
-		while (top < self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent)) {
+		@proven("some thread always gets ahead") while (top < self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent)) {
 			WorkPiece oldest = self.read(top);
 			if (loop != ANY_LOOP && oldest.loop != loop) {
 				return null;

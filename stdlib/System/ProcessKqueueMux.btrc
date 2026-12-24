@@ -24,7 +24,7 @@ class QuietPipeWriter {
 		self.fd = fd;
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	@send i64 write(MemoryRange<u8> data) {
 		return write(self.fd, data);
 	}
 }

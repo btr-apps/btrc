@@ -103,6 +103,8 @@ class CallbackCycles(unittest.TestCase):
 
     def test_a_cycle_ends_while_c_holds_a_function(self):
         self.prints(["held 2", "called 2", "closed 2"], """
+        import Library.Core.Concurrency.Atomic;
+        import Library.Core.Memory.Runtime;
         void main() {
             Atomic<i64> called = Atomic<i64>(0);
             Tick tick = Tick((i32 n) => { lose(); called.set(Runtime.collectCycles()); });
@@ -119,6 +121,7 @@ class CallbackCycles(unittest.TestCase):
 
     def test_nothing_is_collected_while_another_thread_runs_a_function(self):
         self.prints(["inside 0", "after 2"], """
+        import Library.Core.Concurrency.Atomic;
         void main() {
             Atomic<i64> step = Atomic<i64>(0);
             Tick tick = Tick((i32 n) => { step.set(1); while (step.get() == 1) { sleep_ms(1); } });
@@ -136,6 +139,7 @@ class CallbackCycles(unittest.TestCase):
 
     def test_counts_that_change_on_another_thread_mislead_no_collection(self):
         self.prints(["7 7 2000"], """
+        import Library.Core.Memory.Runtime;
         void main() {
             Loop one = Loop();
             Loop two = Loop();
@@ -161,6 +165,8 @@ class CallbackCycles(unittest.TestCase):
 
     def test_a_first_call_that_comes_while_counts_are_read_waits_for_that(self):
         self.prints(["20 100000"], """
+        import Library.Core.Concurrency.Atomic;
+        import Library.Core.Memory.Runtime;
         void main() {
             Loop first = ring(100000);
             Atomic<i64> calls = Atomic<i64>(0);
@@ -179,6 +185,8 @@ class CallbackCycles(unittest.TestCase):
 
     def test_a_call_that_waited_can_start_a_thread_that_calls_back(self):
         self.prints(["20 20 100000"], """
+        import Library.Core.Concurrency.Atomic;
+        import Library.Core.Memory.Runtime;
         void main() {
             Loop first = ring(100000);
             Atomic<i64> calls = Atomic<i64>(0);
@@ -203,6 +211,8 @@ class CallbackCycles(unittest.TestCase):
 
     def test_a_destructor_in_a_collection_can_wait_for_a_thread_that_calls_back(self):
         self.prints(["1 true"], """
+        import Library.Core.Concurrency.Atomic;
+        import Library.Core.Memory.Runtime;
         class Waiting {
             public Waiting? me = null;
             public Function<void()>? work = null;
@@ -225,6 +235,7 @@ class CallbackCycles(unittest.TestCase):
     def test_a_weak_reference_of_a_thread_is_empty_once_the_destructors_of_a_cycle_run(self):
         # The destructor waits for a call on another thread, which asks for the object. Without a cycle it is gone then.
         self.prints(["thread true, field true", "thread true, field true"], """
+        import Library.Core.Memory.Runtime;
         class Gone { public static bool forThread = false; public static bool forField = false; }
         class Item {
             public Item? me = null;

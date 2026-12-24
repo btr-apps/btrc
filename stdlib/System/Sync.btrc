@@ -1,6 +1,7 @@
 //! BlockingQueue: items that threads hand to each other, in order.
 
-import Library.Core.Pools.Slot;
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Core.Concurrency.Slot;
 
 /// The items of a queue, which its mutex guards. They are in a ring of slots that grows, so a queue in steady use
 /// allocates nothing.

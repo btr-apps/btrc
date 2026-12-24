@@ -1,5 +1,6 @@
 //! HMAC: RFC 2104 / RFC 4231 keyed-hash message authentication code parameterized by `HashAlgorithm`.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;

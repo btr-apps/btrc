@@ -1,6 +1,6 @@
 //! Asn1: strict bounds-checked X.690 DER parser/encoder and RFC 7468 PEM decoder.
 
-import Library.Core.Bytes.{Ascii, Base64, ByteWriter};
+import Library.Core.Bytes.{Ascii, Base64, ByteReader, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.DateTime;
 import Library.Crypto.ConstantTime;
@@ -45,22 +45,15 @@ const u8 ASN1_TAG_CONSTRUCTED_BIT = 0x20;
 const u8 ASN1_TAG_LOW_MASK = 0x1F;
 const u8 ASN1_LEN_LONG_FLAG = 0x80;
 const u8 ASN1_LEN_COUNT_MASK = 0x7F;
-const u8 ASN1_LEN_RESERVED = 0xFF;
 const u8 ASN1_SIGN_BIT = 0x80;
 const u8 ASN1_BOOL_TRUE = 0xFF;
 const u8 ASN1_OID_MORE_BIT = 0x80;
 const u8 ASN1_OID_DATA_MASK = 0x7F;
 const u64 ASN1_OID_FIRST_ARC_MUL = 40;
-const u64 ASN1_OID_ARC2_BASE = 80;
 const i64 ASN1_MAX_LEN_BYTES = 4;
 const i64 ASN1_SHORT_LEN_LIMIT = 128;
-const i64 ASN1_LEN_1BYTE_MAX = 255;
-const i64 ASN1_LEN_2BYTE_MAX = 65535;
-const i64 ASN1_LEN_3BYTE_MAX = 16777215;
 const i64 ASN1_LEN_4BYTE_MAX = 4294967295;
 const i64 ASN1_MAX_OID_ARCS = 64;
-const i64 ASN1_UTC_TIME_LEN = 13;
-const i64 ASN1_GEN_TIME_LEN = 15;
 const i64 ASN1_UTC_PIVOT_YEAR = 50;
 const i64 ASN1_UTC_YEAR_1900 = 1900;
 const i64 ASN1_UTC_YEAR_2000 = 2000;
@@ -69,32 +62,20 @@ const i64 ASN1_ECDSA_P384_SCALAR_BYTES = 48;
 /// How many dashes end a PEM marker.
 const i64 PEM_DASHES = 5;
 const u8 ASN1_ASCII_MAX = 0x7F;
-const i64 U64_MAX_DECIMAL_DIGITS = 20;
 const u32 UNICODE_SURROGATE_MIN = 0xD800;
 const u32 UNICODE_SURROGATE_MAX = 0xDFFF;
 const u32 UNICODE_MAX_SCALAR = 0x10FFFF;
 
-/// A single decoded X.690 DER TLV element preserving both full raw TLV bytes and value slice.
+/// A decoded X.690 DER element.
 public struct Asn1Element {
-	/// Complete encoded TLV bytes (`tag || length || content`).
-	public MemoryRange<u8> raw;
-	/// Decoded value bytes (excluding tag and length header).
-	public MemoryRange<u8> content;
-	/// Nesting depth of this element from the document root.
-	public i64 depth;
-	/// Raw ASN.1 identifier octet.
-	public u8 tag;
-
-	/// Creates an `Asn1Element` from its decoded `tag`, `raw` TLV slice, `content` slice, and optional `depth`.
-	@inline @noThrow public Asn1Element(u8 tag, MemoryRange<u8> raw, MemoryRange<u8> content, i64 depth = 0) {
-		self.tag = tag;
-		self.raw = raw;
-		self.content = content;
-		self.depth = depth;
-	}
-
-	/// Total byte length of this encoded TLV (`raw.length`).
-	@inline @realtime @range(min = 0) public i64 totalLength { get => self.raw.length; }
+	/// The identifier octet.
+	public const u8 tag;
+	/// The whole element: tag, length and content.
+	public const MemoryRange<u8> raw;
+	/// The bytes behind tag and length.
+	public const MemoryRange<u8> content;
+	/// How far the element lies below the document's root.
+	public const i64 depth;
 
 	/// Whether the ASN.1 constructed bit (`0x20`) is set on `tag`.
 	@inline @realtime public bool isConstructed { get => (self.tag & ASN1_TAG_CONSTRUCTED_BIT) != 0; }
@@ -106,16 +87,17 @@ public struct Asn1Element {
 		}
 	}
 
-	/// Parses all child TLV elements inside this constructed element, enforcing constructed bit and depth cap.
+	/// The elements in this one, which has to be a constructed one.
 	public Vector<Asn1Element> children() {
 		if (!self.isConstructed) {
 			throw FormatError(f"cannot parse children of primitive ASN.1 element (tag {self.tag})");
 		}
-		i64 nextDepth = self.depth + 1;
-		if (nextDepth > ASN1_MAX_DEPTH) {
-			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
+		Vector<Asn1Element> all = Vector<Asn1Element>();
+		ByteReader reader = Asn1.readerOf(self.content);
+		while (!reader.isEOF) {
+			all.push(Asn1.read(reader, self.depth + 1));
 		}
-		return Asn1.parseSequenceChildrenAtDepth(self.content, nextDepth);
+		return all;
 	}
 
 	/// Decodes a DER `BOOLEAN` element (`0x00` = false, `0xFF` = true; rejects any other value).
@@ -142,44 +124,26 @@ public struct Asn1Element {
 		}
 	}
 
-	/// Validates a canonical non-negative DER `INTEGER` and returns minimal big-endian unsigned bytes.
+	/// The bytes of an `INTEGER` that isn't negative, most significant first and without the zero that only keeps it from being negative.
 	public MemoryRange<u8> asUnsignedIntegerBytes() {
-		self.expectTag(ASN1_TAG_INTEGER);
-		i64 len = self.content.length;
-		if (len == 0) {
-			throw FormatError("DER INTEGER must not be empty");
-		}
-		u8 b0 = self.content[0];
-		if ((b0 & ASN1_SIGN_BIT) != 0) {
+		self.validateCanonicalInteger();
+		if ((self.content[0] & ASN1_SIGN_BIT) != 0) {
 			throw FormatError("DER INTEGER is negative where unsigned value was expected");
 		}
-		if (len > 1) {
-			u8 b1 = self.content[1];
-			if (b0 == 0 && (b1 & ASN1_SIGN_BIT) == 0) {
-				throw FormatError("non-canonical leading zero in DER INTEGER");
-			}
-			if (b0 == 0) {
-				return self.content.slice(1, len - 1);
-			}
-		}
-		return self.content;
+		return self.content.length > 1 && self.content[0] == 0 ? self.content.sliceFrom(1) : self.content;
 	}
 
 	/// Validates canonical DER `INTEGER` encoding (allowing signed negative values such as legacy serial numbers).
 	public void validateCanonicalInteger() {
 		self.expectTag(ASN1_TAG_INTEGER);
-		i64 len = self.content.length;
-		if (len == 0) {
+		if (self.content.length == 0) {
 			throw FormatError("DER INTEGER must not be empty");
 		}
-		if (len > 1) {
-			u8 b0 = self.content[0];
-			u8 b1 = self.content[1];
-			if (b0 == 0 && (b1 & ASN1_SIGN_BIT) == 0) {
-				throw FormatError("non-canonical leading zero in DER INTEGER");
-			}
-			if (b0 == ASN1_BOOL_TRUE && (b1 & ASN1_SIGN_BIT) != 0) {
-				throw FormatError("non-canonical leading 0xFF in DER INTEGER");
+		if (self.content.length > 1) {
+			u8 first = self.content[0];
+			bool isNextNegative = (self.content[1] & ASN1_SIGN_BIT) != 0;
+			if ((first == 0 && !isNextNegative) || (first == 0xFF && isNextNegative)) {
+				throw FormatError("DER INTEGER starts with a byte that it doesn't need");
 			}
 		}
 	}
@@ -239,42 +203,25 @@ public struct Asn1Element {
 		return self.content;
 	}
 
-	/// Decodes a canonical DER `OBJECT IDENTIFIER` into dotted decimal form (supporting multi-byte first subidentifier `2.48+`).
+	/// Decodes a canonical DER `OBJECT IDENTIFIER` into dotted decimal form.
 	public string asOidString() {
 		self.expectTag(ASN1_TAG_OID);
-		i64 len = self.content.length;
-		if (len == 0) {
-			throw FormatError("DER OID must not be empty");
-		}
-		var (firstSubid, pos) = Asn1.readOidSubidentifier(self.content, 0);
-		u64 arc0 = 0;
-		u64 arc1 = 0;
-		if (firstSubid < ASN1_OID_FIRST_ARC_MUL) {
-			arc0 = 0;
-			arc1 = firstSubid;
-		} else if (firstSubid < ASN1_OID_ARC2_BASE) {
-			arc0 = 1;
-			arc1 = firstSubid - ASN1_OID_FIRST_ARC_MUL;
-		} else {
-			arc0 = 2;
-			arc1 = firstSubid - ASN1_OID_ARC2_BASE;
-		}
-		StringBuilder sb = StringBuilder(32);
-		Asn1.appendU64(sb, arc0);
-		sb.appendByte('.');
-		Asn1.appendU64(sb, arc1);
-		i64 arcs = 2;
-		while (pos < len) {
+		ByteReader reader = Asn1.readerOf(self.content);
+		// The first number holds the first two arcs, and only an arc below 2 is followed by a number below 40 (X.690, 8.19.4).
+		u64 both = Asn1.readArc(reader);
+		u64 first = Math.min(both / ASN1_OID_FIRST_ARC_MUL, 2);
+		StringBuilder text = StringBuilder(32);
+		text.appendNumber(first);
+		text.appendByte('.');
+		text.appendNumber(both - first * ASN1_OID_FIRST_ARC_MUL);
+		for (i64 arcs = 2; !reader.isEOF; arcs += 1) {
 			if (arcs >= ASN1_MAX_OID_ARCS) {
 				throw FormatError("DER OID exceeds maximum arc count");
 			}
-			var (val, nextPos) = Asn1.readOidSubidentifier(self.content, pos);
-			pos = nextPos;
-			sb.appendByte('.');
-			Asn1.appendU64(sb, val);
-			arcs += 1;
+			text.appendByte('.');
+			text.appendNumber(Asn1.readArc(reader));
 		}
-		return sb.toString();
+		return text.toString();
 	}
 
 	/// The content as the ASCII text that an `IA5String` holds, whatever the tag is, which may be a context's own. Throws `FormatError` for a
@@ -322,217 +269,138 @@ public struct Asn1Element {
 
 	/// Decodes a DER `UTCTime` (`YYMMDDHHMMSSZ`) or `GeneralizedTime` (`YYYYMMDDHHMMSSZ`) to UTC Unix seconds.
 	public i64 asUnixSeconds() {
-		if (self.tag == ASN1_TAG_UTC_TIME) {
-			if (self.content.length != ASN1_UTC_TIME_LEN || self.content[ASN1_UTC_TIME_LEN - 1] != 'Z') {
-				throw FormatError("DER UTCTime must be 13-byte YYMMDDHHMMSSZ");
-			}
-			i64 yy = Asn1.parseAsciiDigits(self.content, 0, 2);
-			i64 year = yy >= ASN1_UTC_PIVOT_YEAR ? (ASN1_UTC_YEAR_1900 + yy) : (ASN1_UTC_YEAR_2000 + yy);
-			i64 month = Asn1.parseAsciiDigits(self.content, 2, 2);
-			i64 day = Asn1.parseAsciiDigits(self.content, 4, 2);
-			i64 hour = Asn1.parseAsciiDigits(self.content, 6, 2);
-			i64 minute = Asn1.parseAsciiDigits(self.content, 8, 2);
-			i64 second = Asn1.parseAsciiDigits(self.content, 10, 2);
-			try {
-				return DateTime(year, month, day, hour, minute, second).toUnixSeconds();
-			} catch (InvalidArgumentError e) {
-				throw FormatError(f"invalid DER UTCTime calendar value: {e.message()}");
-			}
+		bool isShort = self.tag == ASN1_TAG_UTC_TIME;
+		if (!isShort) {
+			self.expectTag(ASN1_TAG_GENERALIZED_TIME);
 		}
-		if (self.tag == ASN1_TAG_GENERALIZED_TIME) {
-			if (self.content.length != ASN1_GEN_TIME_LEN || self.content[ASN1_GEN_TIME_LEN - 1] != 'Z') {
-				throw FormatError("DER GeneralizedTime must be 15-byte YYYYMMDDHHMMSSZ");
-			}
-			i64 year = Asn1.parseAsciiDigits(self.content, 0, 4);
-			i64 month = Asn1.parseAsciiDigits(self.content, 4, 2);
-			i64 day = Asn1.parseAsciiDigits(self.content, 6, 2);
-			i64 hour = Asn1.parseAsciiDigits(self.content, 8, 2);
-			i64 minute = Asn1.parseAsciiDigits(self.content, 10, 2);
-			i64 second = Asn1.parseAsciiDigits(self.content, 12, 2);
-			try {
-				return DateTime(year, month, day, hour, minute, second).toUnixSeconds();
-			} catch (InvalidArgumentError e) {
-				throw FormatError(f"invalid DER GeneralizedTime calendar value: {e.message()}");
-			}
+		ByteReader reader = Asn1.readerOf(self.content);
+		i64 year = Asn1.readDigits(reader, isShort ? 2 : 4);
+		if (isShort) {
+			year += year >= ASN1_UTC_PIVOT_YEAR ? ASN1_UTC_YEAR_1900 : ASN1_UTC_YEAR_2000;
 		}
-		throw FormatError(f"expected ASN.1 UTCTime or GeneralizedTime tag, got {self.tag}");
+		i64 month = Asn1.readDigits(reader, 2);
+		i64 day = Asn1.readDigits(reader, 2);
+		i64 hour = Asn1.readDigits(reader, 2);
+		i64 minute = Asn1.readDigits(reader, 2);
+		i64 second = Asn1.readDigits(reader, 2);
+		if (reader.readU8() != 'Z' || !reader.isEOF) {
+			throw FormatError("a DER time must end with its seconds and a Z");
+		}
+		try {
+			return DateTime(year, month, day, hour, minute, second).toUnixSeconds();
+		} catch (InvalidArgumentError e) {
+			throw FormatError(f"invalid DER time: {e.message()}");
+		}
 	}
 }
 
-/// Decoded RFC 7468 PEM block carrying its header label and raw DER payload bytes.
+/// A decoded RFC 7468 PEM block.
 public struct PemBlock {
-	/// Label text from `-----BEGIN <label>-----`.
-	public string label;
-	/// Base64-decoded DER payload bytes.
-	public MemoryRange<u8> der;
-
-	/// Creates a `PemBlock`.
-	@inline @noThrow public PemBlock(string label, MemoryRange<u8> der) {
-		self.label = label;
-		self.der = der;
-	}
+	/// What its markers name, as in `-----BEGIN <label>-----`.
+	public const string label;
+	/// What its Base64 text stands for.
+	public const MemoryRange<u8> der;
 }
 
 /// Strict bounds-checked X.690 DER parser, DER encoder, and RFC 7468 PEM decoder.
 public class Asn1 {
-	static void appendU64(StringBuilder sb, u64 value) {
-		if (value == 0) {
-			sb.appendByte('0');
-			return;
-		}
-		MemoryRange<u8> digits = MemoryRange.allocate<u8>(U64_MAX_DECIMAL_DIGITS);
-		i64 idx = U64_MAX_DECIMAL_DIGITS;
-		u64 rem = value;
-		while (rem > 0) {
-			idx -= 1;
-			digits[idx] = u8('0' + u8(rem % 10));
-			rem /= 10;
-		}
-		for (i64 i = idx; i < U64_MAX_DECIMAL_DIGITS; i += 1) {
-			sb.appendByte(digits[i]);
-		}
-	}
-
-	static void appendUtf8Scalar(StringBuilder sb, u32 cp) {
-		if (cp == 0 || cp > UNICODE_MAX_SCALAR || (cp >= UNICODE_SURROGATE_MIN && cp <= UNICODE_SURROGATE_MAX)) {
-			throw FormatError("invalid or NUL Unicode code point in ASN.1 string");
-		}
-		if (cp <= 0x7F) {
-			sb.appendByte(u8(cp));
-		} else if (cp <= 0x7FF) {
-			sb.appendByte(u8(0xC0 | (cp >> 6)));
-			sb.appendByte(u8(0x80 | (cp & 0x3F)));
-		} else if (cp <= 0xFFFF) {
-			sb.appendByte(u8(0xE0 | (cp >> 12)));
-			sb.appendByte(u8(0x80 | ((cp >> 6) & 0x3F)));
-			sb.appendByte(u8(0x80 | (cp & 0x3F)));
-		} else {
-			sb.appendByte(u8(0xF0 | (cp >> 18)));
-			sb.appendByte(u8(0x80 | ((cp >> 12) & 0x3F)));
-			sb.appendByte(u8(0x80 | ((cp >> 6) & 0x3F)));
-			sb.appendByte(u8(0x80 | (cp & 0x3F)));
-		}
-	}
-
-	/// Reads text whose characters have `width` bytes each, most significant first.
+	/// Reads text whose characters have `width` bytes each: 1, 2 or 4, most significant first.
 	static string decodeWide(MemoryRange<u8> content, i64 width) {
-		if (content.length % width != 0) {
-			throw FormatError(f"the length of an ASN.1 text isn't a multiple of {width}");
-		}
 		StringBuilder text = StringBuilder(content.length);
-		for (i64 i = 0; i < content.length; i += width) {
-			u32 character = 0;
-			for (i64 j = 0; j < width; j += 1) {
-				character = (character << 8) | u32(content[i + j]);
+		ByteReader reader = Asn1.readerOf(content);
+		while (!reader.isEOF) {
+			u32 character = width == 4 ? reader.readU32BE() : (width == 2 ? u32(reader.readU16BE()) : u32(reader.readU8()));
+			// `appendChar` would write U+FFFD for what is no character, and two different names could become the same.
+			if (character == 0 || character > UNICODE_MAX_SCALAR || (character >= UNICODE_SURROGATE_MIN && character <= UNICODE_SURROGATE_MAX)) {
+				throw FormatError("NUL or no Unicode character in an ASN.1 text");
 			}
-			Asn1.appendUtf8Scalar(text, character);
+			text.appendChar(i32(character));
 		}
 		return text.toString();
 	}
 
-	static (u64, i64) readOidSubidentifier(MemoryRange<u8> content, i64 start) {
-		i64 pos = start;
-		if (pos >= content.length) {
-			throw FormatError("truncated DER OID subidentifier");
-		}
-		if (content[pos] == ASN1_OID_MORE_BIT) {
+	/// Reads DER from `data`, whose end is a `FormatError`.
+	static ByteReader readerOf(MemoryRange<u8> data) {
+		return ByteReader(data, "the DER data is cut off");
+	}
+
+	/// Reads the next number of an `OBJECT IDENTIFIER`, seven bits in each byte.
+	static u64 readArc(ByteReader reader) {
+		u8 next = reader.readU8();
+		if (next == ASN1_OID_MORE_BIT) {
 			throw FormatError("non-canonical leading 0x80 byte in DER OID arc");
 		}
-		u64 val = 0;
-		bool terminated = false;
-		while (pos < content.length) {
-			u8 cur = content[pos];
-			pos += 1;
-			if (val > (U64_MAX >> 7)) {
+		u64 arc = u64(next & ASN1_OID_DATA_MASK);
+		while ((next & ASN1_OID_MORE_BIT) != 0) {
+			if (arc > (U64_MAX >> 7)) {
 				throw FormatError("DER OID arc overflows u64");
 			}
-			val = (val << 7) | u64(cur & ASN1_OID_DATA_MASK);
-			if ((cur & ASN1_OID_MORE_BIT) == 0) {
-				terminated = true;
-				break;
-			}
+			next = reader.readU8();
+			arc = (arc << 7) | u64(next & ASN1_OID_DATA_MASK);
 		}
-		if (!terminated) {
-			throw FormatError("truncated DER OID base-128 arc");
-		}
-		return (val, pos);
+		return arc;
 	}
 
-	static i64 parseAsciiDigits(MemoryRange<u8> buf, i64 offset, i64 count) {
-		if (offset < 0 || count < 0 || offset > buf.length || buf.length - offset < count) {
-			throw FormatError("truncated ASN.1 time digits");
-		}
-		i64 acc = 0;
+	static i64 readDigits(ByteReader reader, i64 count) {
+		i64 number = 0;
 		for (i64 i = 0; i < count; i += 1) {
-			u8 ch = buf[offset + i];
-			if (!Ascii.isDigit(ch)) {
+			u8 digit = reader.readU8();
+			if (!Ascii.isDigit(digit)) {
 				throw FormatError("non-digit character in ASN.1 timestamp");
 			}
-			acc = acc * 10 + i64(ch - '0');
+			number = number * 10 + i64(digit - '0');
 		}
-		return acc;
+		return number;
 	}
 
-	static (Asn1Element, i64) parseAtDepth(MemoryRange<u8> data, i64 offset, i64 depth) {
+	/// Reads the length that comes next, which has to be written in its shortest form.
+	private static i64 readLength(ByteReader reader) {
+		u8 first = reader.readU8();
+		if ((first & ASN1_LEN_LONG_FLAG) == 0) {
+			return i64(first);
+		}
+		i64 count = i64(first & ASN1_LEN_COUNT_MASK);
+		if (count == 0 || count > ASN1_MAX_LEN_BYTES) {
+			throw FormatError("a DER length must be definite and have 4 bytes at most");
+		}
+		i64 length = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			length = (length << 8) | i64(reader.readU8());
+			if (length == 0) {
+				throw FormatError("non-canonical leading zero in DER length");
+			}
+		}
+		if (length < ASN1_SHORT_LEN_LIMIT) {
+			throw FormatError("non-canonical long-form DER length below 128");
+		}
+		return length;
+	}
+
+	/// Reads the strict DER element that comes next, `depth` levels below its document's root.
+	static Asn1Element read(ByteReader reader, i64 depth) {
 		if (depth > ASN1_MAX_DEPTH) {
 			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
 		}
-		if (offset < 0 || offset >= data.length) {
-			throw FormatError("unexpected end of DER input");
-		}
-		u8 tag = data[offset];
+		i64 start = reader.position;
+		u8 tag = reader.readU8();
 		if ((tag & ASN1_TAG_LOW_MASK) == ASN1_TAG_LOW_MASK) {
 			throw FormatError("high-tag-number ASN.1 tags are not supported");
 		}
-		i64 pos = offset + 1;
-		if (pos >= data.length) {
-			throw FormatError("truncated DER length");
-		}
-		u8 lenByte = data[pos];
-		pos += 1;
-		i64 contentLen = 0;
-		if ((lenByte & ASN1_LEN_LONG_FLAG) == 0) {
-			contentLen = i64(lenByte);
-		} else {
-			if (lenByte == ASN1_LEN_LONG_FLAG || lenByte == ASN1_LEN_RESERVED) {
-				throw FormatError("indefinite or reserved DER length is forbidden");
-			}
-			i64 count = i64(lenByte & ASN1_LEN_COUNT_MASK);
-			if (count > ASN1_MAX_LEN_BYTES || count > data.length - pos) {
-				throw FormatError("invalid or truncated DER long-form length");
-			}
-			if (data[pos] == 0) {
-				throw FormatError("non-canonical leading zero in DER length");
-			}
-			for (i64 i = 0; i < count; i += 1) {
-				contentLen = (contentLen << 8) | i64(data[pos + i]);
-			}
-			pos += count;
-			if (contentLen < ASN1_SHORT_LEN_LIMIT) {
-				throw FormatError("non-canonical long-form DER length below 128");
-			}
-		}
-		if (contentLen > data.length - pos) {
-			throw FormatError("DER element length exceeds input bounds");
-		}
-		i64 endPos = pos + contentLen;
-		MemoryRange<u8> raw = data.slice(offset, endPos - offset);
-		MemoryRange<u8> content = data.slice(pos, contentLen);
-		return (Asn1Element(tag, raw, content, depth), endPos);
-	}
-
-	/// Reads one strict DER TLV element starting at `offset`, returning `(element, nextOffset)`.
-	public static (Asn1Element, i64) parseAt(MemoryRange<u8> data, i64 offset) {
-		return Asn1.parseAtDepth(data, offset, 0);
+		i64 length = Asn1.readLength(reader);
+		i64 header = reader.position - start;
+		reader.seek(start);
+		MemoryRange<u8> raw = reader.readBytes(header + length);
+		return Asn1Element(tag, raw, raw.sliceFrom(header), depth);
 	}
 
 	/// Parses a complete DER document containing exactly one root TLV (rejecting trailing bytes).
 	public static Asn1Element parseExact(MemoryRange<u8> data) {
-		var (elem, nextPos) = Asn1.parseAtDepth(data, 0, 0);
-		if (nextPos != data.length) {
+		ByteReader reader = Asn1.readerOf(data);
+		Asn1Element root = Asn1.read(reader, 0);
+		if (!reader.isEOF) {
 			throw FormatError("trailing bytes after root DER element");
 		}
-		return elem;
+		return root;
 	}
 
 	/// The elements of the SEQUENCE that is all of `data`. There has to be one at least, or else the error says that `what` is empty.
@@ -546,50 +414,28 @@ public class Asn1 {
 		return items;
 	}
 
-	static Vector<Asn1Element> parseSequenceChildrenAtDepth(MemoryRange<u8> content, i64 depth) {
-		if (depth > ASN1_MAX_DEPTH) {
-			throw FormatError("ASN.1 nesting depth exceeds maximum allowed depth");
-		}
-		Vector<Asn1Element> out = Vector<Asn1Element>();
-		i64 pos = 0;
-		while (pos < content.length) {
-			var (elem, nextPos) = Asn1.parseAtDepth(content, pos, depth);
-			out.push(elem);
-			pos = nextPos;
-		}
-		return out;
-	}
-
-	/// Parses a sequence of sibling DER TLV elements filling `content` completely.
-	public static Vector<Asn1Element> parseSequenceChildren(MemoryRange<u8> content) {
-		return Asn1.parseSequenceChildrenAtDepth(content, 1);
-	}
-
-	/// Encodes a DER TLV header and `content` payload (enforcing 4-byte max length).
+	/// Encodes an element from its tag and content, which can have 4 GB at most.
 	public static MemoryRange<u8> encodeTlv(u8 tag, MemoryRange<u8> content) {
-		i64 len = content.length;
-		if (len > ASN1_LEN_4BYTE_MAX) {
+		i64 length = content.length;
+		if (length > ASN1_LEN_4BYTE_MAX) {
 			throw FormatError("DER TLV length exceeds 4-byte maximum");
 		}
-		ByteWriter buf = ByteWriter(len + 6);
-		buf.writeU8(tag);
-		if (len < ASN1_SHORT_LEN_LIMIT) {
-			buf.writeU8(u8(len));
-		} else if (len <= ASN1_LEN_1BYTE_MAX) {
-			buf.writeU8(ASN1_LEN_LONG_FLAG | 1);
-			buf.writeU8(u8(len));
-		} else if (len <= ASN1_LEN_2BYTE_MAX) {
-			buf.writeU8(ASN1_LEN_LONG_FLAG | 2);
-			buf.writeU16BE(u16(len));
-		} else if (len <= ASN1_LEN_3BYTE_MAX) {
-			buf.writeU8(ASN1_LEN_LONG_FLAG | 3);
-			buf.writeU24BE(u32(len));
+		ByteWriter out = ByteWriter(length + 6);
+		out.writeU8(tag);
+		if (length < ASN1_SHORT_LEN_LIMIT) {
+			out.writeU8(u8(length));
 		} else {
-			buf.writeU8(ASN1_LEN_LONG_FLAG | 4);
-			buf.writeU32BE(u32(len));
+			i64 count = 1;
+			while (length >> (8 * count) > 0) {
+				count += 1;
+			}
+			out.writeU8(ASN1_LEN_LONG_FLAG | u8(count));
+			for (i64 i = count - 1; i >= 0; i -= 1) {
+				out.writeU8(u8((length >> (8 * i)) & 0xFF));
+			}
 		}
-		buf.writeBytes(content);
-		return buf.toMemoryRange();
+		out.writeBytes(content);
+		return out.toMemoryRange();
 	}
 
 	/// Encodes a DER `SEQUENCE` wrapping concatenated `items`.

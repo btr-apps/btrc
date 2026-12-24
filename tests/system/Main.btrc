@@ -1,6 +1,7 @@
 //! Checks `Library.System` on the machine where it runs, with the same calls on every system: `tests/test_system_checks.py`
 //! builds it for this machine and for others.
 
+import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Path, Process};
 import SystemChecks.{Checks, Child, ClockChecks, FileChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
 
