@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +45,16 @@ class Ranges(unittest.TestCase):
             self.assertEqual(result.diagnostics, [])
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
+
+    def test_a_big_endian_processor_is_refused(self):
+        # A word is read as the bytes that are there, so on such a processor each one would be the wrong way round.
+        big = "-U__BYTE_ORDER__ -D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__ -Wno-builtin-macro-redefined"
+        code = """
+import Library.Core.Bytes.CodecOps;
+void main() { Console.print(CodecOps.readU32LE(MemoryRange.allocate<u8>(4), 0)); }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn("btrc needs a little-endian processor", "\n".join(self.built(folder, code, big).diagnostics))
 
     def test_words_at_any_address(self):
         # Each word is read and written at every offset of a range that itself starts at an odd address, and compared with
@@ -151,6 +162,7 @@ void main() {
         # All lengths and offsets of a short range, so that the regions overlap in every way, for values without
         # references, for structs, and for text, where each copy has to keep and let go of the right values.
         self.prints(["wrong 0 of 8788", "false false false true"], """
+import Library.Core.Collections.Array;
 struct Wide {
 	public i64 first;
 	public u8 second;
@@ -175,12 +187,21 @@ void check<T : IEquatable>(Function<T(i64)> valueAt) {
 					values.push(valueAt(index));
 					others.push(valueAt(index + 100));
 				}
+				Array<T> row = Array.fromIterable<T>(values);
 				MemoryRange<T> range = values.memoryRange();
 				bool isInside = to + count <= size && from + count <= size;
 				bool isRight = range.tryCopyRange(to, range, from, count) == isInside;
+				if (isInside) {
+					Array<T> part = row.slice(from, from + count);
+					row.copyRange(to, row, from, count);
+					for (i64 index = 0; index < count; index += 1) {
+						isRight = isRight && part[index] == valueAt(from + index);
+					}
+				}
 				for (i64 index = 0; index < size; index += 1) {
 					bool isCopied = isInside && index >= to && index < to + count;
-					isRight = isRight && values[index] == valueAt(isCopied ? index - to + from : index);
+					T expected = valueAt(isCopied ? index - to + from : index);
+					isRight = isRight && values[index] == expected && row[index] == expected;
 				}
 				isRight = isRight && others.memoryRange().tryCopyRange(to, range, 0, count) == (to + count <= size);
 				Checks.all += 1;
@@ -199,4 +220,128 @@ void main() {
 	Console.print(f"wrong {Checks.wrong} of {Checks.all}");
 	Console.print(f"{range.tryCopyRange(-1, range, 0, 1)} {range.tryCopyRange(1, range, 0, last)} {range.tryCopyRange(0, range, last, 1)} {range.tryCopyRange(8, range, 8, 0)}");
 }
+""")
+
+    def test_copies_values_that_hold_an_object(self):
+        # A copy keeps what it copies and lets go of what was there, whichever way the value holds the object. So the
+        # three old objects end with the copy, and the three new ones only when both lists are gone.
+        self.prints([f"{kind}: 3 ended, 0 wrong, then 6" for kind in ("class", "optional", "struct", "enum", "tuple")], """
+import Library.Core.Collections.Array;
+class Held {
+	public static i64 ended = 0;
+	public i64 id;
+	public Held(i64 id) { self.id = id; }
+	~Held() {
+		Held.ended += 1;
+		self.id = -1;
+	}
+}
+struct Named {
+	public i64 number;
+	public Held held;
+	public Named(i64 number, Held held) {
+		self.number = number;
+		self.held = held;
+	}
+}
+enum Shape { None, With(Held held), Size(i64 size) }
+i64 idOf(Shape shape) {
+	switch (shape) {
+		case Shape.With(held): return held.id;
+		default: return -2;
+	}
+}
+string copied<T>(Function<T(i64)> made, Function<i64(T)> idOf) {
+	Vector<T> values = Vector<T>();
+	Vector<T> others = Vector<T>();
+	for (i64 index = 0; index < 3; index += 1) {
+		values.push(made(index));
+		others.push(made(index + 100));
+	}
+	Array<T> row = Array.fromIterable<T>(others);
+	others.memoryRange().tryCopyRange(0, values.memoryRange(), 0, 3);
+	row.copyRange(0, Array.fromIterable<T>(values), 0, 3);
+	Array<T> part = row.slice(0, 3);
+	i64 wrong = 0;
+	for (i64 index = 0; index < 3; index += 1) {
+		wrong += idOf(values[index]) == index && idOf(others[index]) == index ? 0 : 1;
+		wrong += idOf(row[index]) == index && idOf(part[index]) == index ? 0 : 1;
+	}
+	return f"{Held.ended} ended, {wrong} wrong";
+}
+void check<T>(string kind, Function<T(i64)> made, Function<i64(T)> idOf) {
+	Held.ended = 0;
+	string first = copied<T>(made, idOf);
+	Console.print(f"{kind}: {first}, then {Held.ended}");
+}
+void main() {
+	check<Held>("class", (id) => Held(id), (held) => held.id);
+	check<Held?>("optional", (id) => Held(id), (held) => held == null ? -2 : held.id);
+	check<Named>("struct", (id) => Named(id, Held(id)), (named) => named.held.id);
+	check<Shape>("enum", (id) => Shape.With(Held(id)), (shape) => idOf(shape));
+	check<(i64, Held)>("tuple", (id) => (id, Held(id)), (pair) => {
+		var (_, held) = pair;
+		return held.id;
+	});
+}
+""")
+
+    def test_checksums(self):
+        # Every length from every start in a word, and then enough bytes that every entry of every table is used.
+        def castagnoli(data: bytes) -> int:
+            state = 0xFFFFFFFF
+            for byte in data:
+                state ^= byte
+                for _ in range(8):
+                    state = state >> 1 ^ (0x82F63B78 if state & 1 else 0)
+            return state ^ 0xFFFFFFFF
+
+        state, data = 7, bytearray()
+        for _ in range(300000):
+            state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+            data.append(state >> 16 & 0xFF)
+        data, short = bytes(data), 0
+        for start in range(17):
+            for length in range(70):
+                piece = data[start:start + length]
+                short = (short * 31 + zlib.crc32(piece) + 7 * castagnoli(piece)) & 0xFFFFFFFFFFFFFFFF
+        text = "naïve " * 11
+        self.prints([str(short), "true", str(zlib.crc32(data)), str(castagnoli(data)),
+                     str(zlib.crc32(text.encode())), str(castagnoli(text.encode()))], f"""
+import Library.Core.Bytes.CRC32;
+/// The checksum of a piece that begins with `cut` bytes, then has five that are added one by one, and then a thousand.
+u32 inPieces(MemoryRange<u8> data, i64 cut, bool isCastagnoli) {{
+	CRC32 sum = CRC32(isCastagnoli);
+	sum.update(data.slice(0, cut));
+	for (i64 index = cut; index < cut + 5; index += 1) {{ sum.updateByte(data[index]); }}
+	sum.update(data.slice(cut + 5, 1000));
+	return sum.finish();
+}}
+void main() {{
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(300000);
+	u32 state = 7;
+	for (i64 index = 0; index < data.length; index += 1) {{
+		state = (state * 1103515245 + 12345) & 0x7FFFFFFF;
+		data[index] = u8((state >> 16) & 0xFF);
+	}}
+	u64 short = 0;
+	for (i64 start = 0; start < 17; start += 1) {{
+		for (i64 length = 0; length < 70; length += 1) {{
+			MemoryRange<u8> piece = data.slice(start, length);
+			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.computeC(piece));
+		}}
+	}}
+	Console.print(short);
+	bool isRight = true;
+	for (i64 cut = 0; cut < 40; cut += 1) {{
+		MemoryRange<u8> whole = data.slice(0, cut + 1005);
+		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.computeC(whole);
+	}}
+	Console.print(isRight);
+	Console.print(CRC32.compute(data));
+	Console.print(CRC32.computeC(data));
+	string text = "{text}";
+	Console.print(CRC32.computeString(text));
+	Console.print(CRC32.computeCString(text));
+}}
 """)

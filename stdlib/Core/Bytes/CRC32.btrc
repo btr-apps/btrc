@@ -1,6 +1,8 @@
 //! CRC32: incremental IEEE CRC-32 and Castagnoli CRC-32C backed by `Bytes.Crc32Tables`.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Bytes.Crc32Tables;
+import Library.Core.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
@@ -26,38 +28,48 @@ public struct CRC32 {
 		self.state = (self.state >> 8) ^ tbl;
 	}
 
-	/// Feeds all bytes of `data` into the checksum.
-	@mut @realtime public void update(MemoryRange<u8> data) {
-		u32 c = self.state;
-		if (self.castagnoli) {
-			for b in data {
-				u8 idx = u8((c ^ u32(b)) & 0xFF);
-				c = (c >> 8) ^ crc32cByte(idx);
-			}
-		} else {
-			for b in data {
-				u8 idx = u8((c ^ u32(b)) & 0xFF);
-				c = (c >> 8) ^ crc32Byte(idx);
-			}
+	/// The IEEE checksum `c` after `length` bytes more. It takes sixteen at a time: each has a table for the number of
+	/// bytes that come after it, so the sixteen are looked up side by side. The bytes that are left go one by one.
+	@realtime private static u32 afterIEEE(u32 c, Address<u8> start, i64 length) {
+		u32 sum = c;
+		i64 at = 0;
+		while (length - at >= 16) {
+			u64 low = CodecOps.load<u64>(start, at) ^ u64(sum);
+			u64 high = CodecOps.load<u64>(start, at + 8);
+			sum = crc32Byte15(u8(low & 0xFF)) ^ crc32Byte14(u8((low >> 8) & 0xFF)) ^ crc32Byte13(u8((low >> 16) & 0xFF)) ^ crc32Byte12(u8((low >> 24) & 0xFF));
+			sum = sum ^ crc32Byte11(u8((low >> 32) & 0xFF)) ^ crc32Byte10(u8((low >> 40) & 0xFF)) ^ crc32Byte9(u8((low >> 48) & 0xFF)) ^ crc32Byte8(u8((low >> 56) & 0xFF));
+			sum = sum ^ crc32Byte7(u8(high & 0xFF)) ^ crc32Byte6(u8((high >> 8) & 0xFF)) ^ crc32Byte5(u8((high >> 16) & 0xFF)) ^ crc32Byte4(u8((high >> 24) & 0xFF));
+			sum = sum ^ crc32Byte3(u8((high >> 32) & 0xFF)) ^ crc32Byte2(u8((high >> 40) & 0xFF)) ^ crc32Byte1(u8((high >> 48) & 0xFF)) ^ crc32Byte(u8((high >> 56) & 0xFF));
+			at += 16;
 		}
-		self.state = c;
+		while (at < length) {
+			sum = (sum >> 8) ^ crc32Byte(u8((sum ^ u32(Memory.read(start, at))) & 0xFF));
+			at += 1;
+		}
+		return sum;
+	}
+
+	/// The Castagnoli checksum `c` after `length` bytes more, one by one.
+	@realtime private static u32 afterCastagnoli(u32 c, Address<u8> start, i64 length) {
+		u32 sum = c;
+		for (i64 at = 0; at < length; at += 1) {
+			sum = (sum >> 8) ^ crc32cByte(u8((sum ^ u32(Memory.read(start, at))) & 0xFF));
+		}
+		return sum;
+	}
+
+	@mut @inline @realtime private void add(Address<u8> start, i64 length) {
+		self.state = self.castagnoli ? CRC32.afterCastagnoli(self.state, start, length) : CRC32.afterIEEE(self.state, start, length);
+	}
+
+	/// Feeds all bytes of `data` into the checksum. CRC-32C takes about six times as long as the IEEE checksum.
+	@mut @realtime public void update(MemoryRange<u8> data) {
+		self.add(data.address, data.length);
 	}
 
 	/// Feeds the UTF-8 bytes of `text` into the checksum.
 	@mut public void updateString(string text) {
-		u32 c = self.state;
-		if (self.castagnoli) {
-			for (i64 i = 0; i < text.length; i += 1) {
-				u8 idx = u8((c ^ u32(text.byteAt(i))) & 0xFF);
-				c = (c >> 8) ^ crc32cByte(idx);
-			}
-		} else {
-			for (i64 i = 0; i < text.length; i += 1) {
-				u8 idx = u8((c ^ u32(text.byteAt(i))) & 0xFF);
-				c = (c >> 8) ^ crc32Byte(idx);
-			}
-		}
-		self.state = c;
+		self.add(text.start, text.length);
 	}
 
 	/// Returns the finalized 32-bit CRC without modifying internal state.

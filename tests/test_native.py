@@ -45,7 +45,7 @@ class Native(Case):
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn self->storage->start[index];\n", vector)
         storage = workspace.c("Library.Core.Storage", instances=True)
-        self.assertIn("\tmemmove(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
+        self.assertIn("\tbtrc__copy__(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
         # A template can put a helper function in the file, and name the headers it needs.
         self.assertIn("#include <stdlib.h>\n", storage)
         made = "Library__Core__Storage__Storage__1__i64__0__with_room__("
