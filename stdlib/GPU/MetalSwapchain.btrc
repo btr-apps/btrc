@@ -4,8 +4,8 @@ import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
-import Library.GPU.MetalBlit;
-import Library.GPU.MetalPool;
+import Library.GPU.MetalFoundation;
+import Library.GPU.MetalLayer;
 import Library.GPU.MetalQueue;
 import Library.GPU.MetalResources;
 import Library.GPU.PipelineDesc;
@@ -32,19 +32,19 @@ class MetalSwapchainState {
 	Vector<MtlObject?> drawables;
 
 	/// It needs an autorelease pool and an open `CATransaction`.
-	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MtlObject device, MetalQueueTracker queueTracker, MetalInvocationBridge bridge, SwapchainDesc desc, u64 nativeSurfaceHandle) {
+	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MtlObject device, MetalQueueTracker queueTracker, SwapchainDesc desc, u64 nativeSurfaceHandle) {
 		if (desc.format != GpuFormat.BGRA8Unorm && desc.format != GpuFormat.BGRA8UnormSrgb && desc.format != GpuFormat.RGBA16Float && desc.format != GpuFormat.RGB10A2Unorm) {
 			throw InvalidArgumentError("MetalSwapchain requires BGRA8Unorm, BGRA8UnormSrgb, RGBA16Float, or RGB10A2Unorm format");
 		}
 		if (desc.width > MTL_MAX_SWAPCHAIN_DIM || desc.height > MTL_MAX_SWAPCHAIN_DIM) {
 			throw InvalidArgumentError("MetalSwapchain dimensions exceed maximum Metal texture dimension");
 		}
-		MtlObject? layer = nativeSurfaceHandle != 0 ? bridge.adoptNativeObject(nativeSurfaceHandle) : bridge.newObjcObject("CAMetalLayer");
+		MtlObject? layer = nativeSurfaceHandle != 0 ? objectAt(nativeSurfaceHandle) : CAMetalLayer_new();
 		if (layer == null) {
 			throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 		}
-		f64 rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : bridge.displayRateHz(layer));
-		MetalInvocationBridge.configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
+		f64 rateHz = desc.rateOrDisplay(desc.refreshRateHz > 0.0 ? null : displayRateHz(layer));
+		configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
 		FrameRing ring = FrameRing(resources, desc, rateHz, queueTracker.finishTimes);
 		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
 		drawables.resize(i64(desc.bufferCount), null);
@@ -93,7 +93,7 @@ class MetalSwapchainState {
 		if (!self.ring.hasFree(done)) {
 			return null;
 		}
-		PoolRef? pool = self.queueTracker.pools.pushPool();
+		PoolRef? pool = pushPool();
 		try {
 			MtlObject? drawable = CAMetalLayer_nextDrawable(layer);
 			MtlObject? texture = drawable == null ? null : CAMetalDrawable_texture(drawable);
@@ -108,7 +108,7 @@ class MetalSwapchainState {
 			}
 			return frame;
 		} finally {
-			self.queueTracker.pools.drainPool(pool);
+			drainPool(pool);
 		}
 	}
 
@@ -135,7 +135,7 @@ class MetalSwapchainState {
 		self.requireLayer();
 		self.ring.requirePresent(frame, submittedFence, nowNs);
 		if (self.hasDrawable(frame)) {
-			PoolRef? pool = self.queueTracker.pools.pushPool();
+			PoolRef? pool = pushPool();
 			try {
 				self.queueTracker.commitAsync(self.queueTracker.newCommandBuffer(), 0, self.takeDrawable(frame));
 			} catch (IError err) {
@@ -143,7 +143,7 @@ class MetalSwapchainState {
 				self.forget(frame);
 				throw err;
 			} finally {
-				self.queueTracker.pools.drainPool(pool);
+				drainPool(pool);
 			}
 		}
 		self.ring.presented(frame, submittedFence, nowNs);
@@ -153,11 +153,11 @@ class MetalSwapchainState {
 	void cancel(SwapchainFrame frame) {
 		if (!self.isClosed && frame.isAcquired) {
 			self.ring.cancel(frame);
-			PoolRef? pool = self.queueTracker.pools.pushPool();
+			PoolRef? pool = pushPool();
 			try {
 				self.forget(frame);
 			} finally {
-				self.queueTracker.pools.drainPool(pool);
+				drainPool(pool);
 			}
 		}
 	}
@@ -175,12 +175,12 @@ class MetalSwapchainState {
 		if (!self.ring.requireResize(width, height, MTL_MAX_SWAPCHAIN_DIM)) {
 			return;
 		}
-		PoolRef? pool = self.queueTracker.pools.pushPool();
+		PoolRef? pool = pushPool();
 		try {
-			MetalInvocationBridge.setLayerDrawableSizeAtomic(layer, f64(width), f64(height));
+			setLayerDrawableSize(layer, f64(width), f64(height));
 			self.makeEntries(width, height);
 		} finally {
-			self.queueTracker.pools.drainPool(pool);
+			drainPool(pool);
 		}
 		self.ring.resized(width, height);
 	}
@@ -193,9 +193,9 @@ class MetalSwapchainState {
 		}
 		try {
 			CATransaction_begin();
-			PoolRef? pool = self.queueTracker.pools.pushPool();
+			PoolRef? pool = pushPool();
 			self.letGo();
-			self.queueTracker.pools.drainPool(pool);
+			drainPool(pool);
 			CATransaction_commit();
 		} catch (IError ignored) {}
 	}

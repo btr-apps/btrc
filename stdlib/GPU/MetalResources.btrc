@@ -6,7 +6,6 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
-import Library.GPU.MetalBlit;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;

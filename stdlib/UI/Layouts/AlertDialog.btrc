@@ -100,15 +100,15 @@ public class AlertDialog implements IUiWidget {
 	/// Applies theme-aware colors from `ThemeCatalog` and `MaterialCatalog` for `themeMode`.
 	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
 		self.mode = themeMode;
-		host.tree.setBackground(self.sheetH, materialTintRgba(themeMode, MaterialKind.Sheet));
-		host.tree.setBorderColor(self.sheetH, materialBorderRgba(themeMode, MaterialKind.Sheet));
-		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, Ink.TextPrimary));
-		host.tree.setForeground(self.messageH, themeColorRgba(themeMode, Ink.TextSecondary));
-		host.tree.setBackground(self.cancelH, themeColorRgba(themeMode, Ink.Elevated));
-		host.tree.setForeground(self.cancelH, themeColorRgba(themeMode, Ink.TextPrimary));
+		host.tree.setBackground(self.sheetH, materialTint(themeMode, MaterialKind.Sheet));
+		host.tree.setBorderColor(self.sheetH, materialBorder(themeMode, MaterialKind.Sheet));
+		host.tree.setForeground(self.titleH, themeColor(themeMode, Ink.TextPrimary));
+		host.tree.setForeground(self.messageH, themeColor(themeMode, Ink.TextSecondary));
+		host.tree.setBackground(self.cancelH, themeColor(themeMode, Ink.Elevated));
+		host.tree.setForeground(self.cancelH, themeColor(themeMode, Ink.TextPrimary));
 		Ink confirmBg = self.destructive ? Ink.Danger : Ink.Accent;
-		host.tree.setBackground(self.confirmH, themeColorRgba(themeMode, confirmBg));
-		host.tree.setForeground(self.confirmH, themeColorRgba(themeMode, Ink.AccentForeground));
+		host.tree.setBackground(self.confirmH, themeColor(themeMode, confirmBg));
+		host.tree.setForeground(self.confirmH, themeColor(themeMode, Ink.AccentForeground));
 	}
 
 	/// Binds click callbacks to the cancel and confirm buttons.
