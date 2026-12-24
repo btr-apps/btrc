@@ -13,10 +13,10 @@ from test_stdlib_game import _run_game_prog
 
 class SweptBoxes(unittest.TestCase):
     def test_a_long_move_ends_at_the_first_wall(self):
-        lines = _run_game_prog("""import Library.Game.Math3D;
+        lines = _run_game_prog("""import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Game.Tilemap;
 
-string moved(Tilemap map, Aabb2D box, f32x2 by) {
+string moved(Tilemap map, Bounds2D box, f32x2 by) {
 	var (delta, hitX, hitY) = map.sweepAabb(box, by);
 	return f"{delta.x} {delta.y} {hitX} {hitY}";
 }
@@ -30,7 +30,7 @@ void main() {
 		map.setTile(i, 5000, 1, TILE_MASK_SOLID);
 		map.setTile(i, -5000, 1, TILE_MASK_SOLID);
 	}
-	Aabb2D box = Aabb2D(f32x2(0.25, 0.25), f32x2(0.75, 0.75));
+	Bounds2D box = Bounds2D(f32x2(0.25, 0.25), f32x2(0.75, 0.75));
 	Console.print(moved(map, box, f32x2(10000.0, 0.0)));
 	Console.print(moved(map, box, f32x2(-10000.0, 0.0)));
 	Console.print(moved(map, box, f32x2(0.0, 10000.0)));
@@ -39,8 +39,8 @@ void main() {
 	Tilemap posts = Tilemap(1.0, 1.0);
 	posts.setTile(5000, 8000, 1, TILE_MASK_SOLID);
 	posts.setTile(-8000, -5000, 1, TILE_MASK_SOLID);
-	Console.print(moved(posts, Aabb2D(f32x2(0.0, -9000.0), f32x2(1.0, 9000.0)), f32x2(10000.0, 0.0)));
-	Console.print(moved(posts, Aabb2D(f32x2(-9000.0, 0.0), f32x2(9000.0, 1.0)), f32x2(0.0, -8000.0)));
+	Console.print(moved(posts, Bounds2D(f32x2(0.0, -9000.0), f32x2(1.0, 9000.0)), f32x2(10000.0, 0.0)));
+	Console.print(moved(posts, Bounds2D(f32x2(-9000.0, 0.0), f32x2(9000.0, 1.0)), f32x2(0.0, -8000.0)));
 }
 """)
         self.assertEqual(lines, ["4999.25 0 true false", "-4999.25 0 true false", "0 4999.25 false true", "0 -4999.25 false true",
@@ -49,7 +49,7 @@ void main() {
     def test_a_move_ends_where_a_search_of_every_tile_ends_it(self):
         """The same moves as a search that looks at every tile between the box and its goal, on 40 small maps."""
         lines = _run_game_prog("""import Library.Core.Math.Random;
-import Library.Game.Math3D;
+import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Game.Tilemap;
 
 /// Where the side `edge` of a box ends that moves by `by` on one axis past the tiles that `stops` names.
@@ -100,7 +100,7 @@ void main() {
 			}
 			f32 skinX = Math.min(f32(0.0005), Math.min(size.x * f32(0.25), w * f32(0.01)));
 			f32 skinY = Math.min(f32(0.0005), Math.min(size.y * f32(0.25), h * f32(0.01)));
-			Aabb2D box = Aabb2D(low, low + size);
+			Bounds2D box = Bounds2D(low, low + size);
 			i32 row0 = tileOf(box.min.y + skinY, h);
 			i32 row1 = tileOf(box.max.y - skinY, h);
 			var (x, hitX) = along(box.min.x, box.max.x, by.x, w, skinX, (i32 tile) => {

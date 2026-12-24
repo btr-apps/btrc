@@ -33,15 +33,21 @@ class OnSystems(Interop):
 
     def test_what_does_not_fit_together_is_an_error(self):
         for message, manifest in (
-                ("'App.Raw' has 'on.windows', but it isn't bound for that system",
+                ("btrc.toml:8:1: error E0144: 'native.bindings.on.windows' isn't one of its keys, which are " + HOST,
                  f'os = ["{HOST}"]\nsymbols = []\n[native.bindings.on.windows]\nsymbols = ["everywhere"]\n'),
-                ("'App.Raw' has 'on.beos', but it isn't bound for that system",
+                ("btrc.toml:7:1: error E0144: 'native.bindings.on.beos' isn't one of its keys, which are macos, ",
                  'symbols = []\n[native.bindings.on.beos]\nsymbols = ["everywhere"]\n'),
                 (f"'App.Raw' has 'everywhere' in 'symbols' and again in 'on.{OTHER}'",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
-                (f"'App.Raw' has 'module' in 'on.{OTHER}': an entry has one for all its systems",
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
-                ("unknown binding field 'symbol'", f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.conventions' isn't one of its keys, which are ",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nconventions = "posix"\n'),
+                # A text takes the place of the entry's own, so it isn't there twice.
+                ("App.Raw: cannot locate conventions file 'away.btrd'",
+                 f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
+                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.symbol' isn't one of its keys, which are ",
+                 f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
             with self.subTest(message=message):
                 self.refuses(message, manifest, self.HEADER)
 
@@ -243,16 +249,40 @@ class Statements(unittest.TestCase):
 
 class Tables(Interop):
     def test_a_table_that_btrc_does_not_read_is_an_error(self):
-        for table, name in (("[[native.pkg-config]]", "native.pkg-config"), ("[needs]", "needs.zlib"),
-                            ("[[native.sources]]", "native.sources"), ("[native.binding]", "native.binding"),
-                            ("[[package]]", "package"), ("[[dependencies]]", "dependencies"),
-                            ("[native.libraries]", "native.libraries")):
+        for table in ("[[native.pkg-config]]", "[needs]", "[[native.sources]]", "[native.binding]", "[native.library]"):
             with self.subTest(table=table):
-                self.refuses(f"'{name}' isn't one of its tables", f'symbols = []\n{table}\nzlib = "1"\n', "")
+                self.refuses(f"btrc.toml:7:1: error E0144: '{table.strip('[]')}' isn't one of its tables, which are ",
+                             f'symbols = []\n{table}\nzlib = "1"\n', "")
+        for name in ("package", "dependencies"):
+            with self.subTest(table=name):
+                self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
+                             f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
 
-    def test_a_package_has_a_name_dependencies_and_libraries(self):
-        self.prints(["1"], 'symbols = ["one"]\n[[native.libraries]]\nname = "m"\n[package]\nname = "App"\n[dependencies]\n',
+    def test_a_package_has_a_name_and_dependencies(self):
+        core = ROOT / "stdlib" / "Core"
+        self.prints(["1"], f'symbols = ["one"]\n[package]\nname = "App"\n[dependencies]\n"Library.Core".path = "{core}"\n',
                     "static inline int one(void) { return 1; }\n", "void main() {\n\tConsole.print(one());\n}\n")
+
+    def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
+        for line, message, manifest in (
+                (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),
+                (8, "'../../Out' in 'platform.modules.module' isn't the name of a module",
+                 'symbols = []\n[[platform.modules]]\nmodule = "../../Out"\nos = ["linux"]\n'),
+                (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
+                (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
+                (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
+                (7, "'native.bindings.records' has no 'c-type'",
+                 'symbols = []\n[[native.bindings.records]]\nname = "Point"\n'),
+                (9, "'a point' in 'native.bindings.records.name' isn't a name",
+                 'symbols = []\n[[native.bindings.records]]\nc-type = "Point"\nname = "a point"\n'),
+                (8, "'native.bindings.records.by-value' has to be true or false",
+                 'symbols = []\n[[native.bindings.records]]\nby-value = 1\nname = "Point"\nc-type = "Point"\n'),
+                (8, "'native.bindings.com-calls.slot' has to be a whole number",
+                 'symbols = []\n[[native.bindings.com-calls]]\nslot = -1\nname = "a"\nhandle = "b"\n'),
+                (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
+                 'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
+            with self.subTest(message=message):
+                self.refuses(f"btrc.toml:{line}:1: error E0144: {message}", manifest, "")
 
 
 if __name__ == "__main__":

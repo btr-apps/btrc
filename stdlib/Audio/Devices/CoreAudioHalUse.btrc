@@ -3,7 +3,7 @@
 import Library.Audio.Devices.CoreAudioBytes;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioHal;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Process;
 
 /// What the HAL says when no program has the device for itself.

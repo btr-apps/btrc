@@ -57,7 +57,8 @@ class Interop(unittest.TestCase):
                 target: str = "", check_only: bool = False) -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
-        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        own = "[package]" in manifest or "[dependencies]" in manifest  # it says itself what the package is
+        named = "" if own else manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
         files = {"btrc.toml": f"{BINDING}{manifest}\n{named}", "box.h": header, "box.btrd": rules,
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():

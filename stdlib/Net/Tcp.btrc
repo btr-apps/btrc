@@ -8,7 +8,7 @@ import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 /// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
 public class TcpStream extends ByteStream implements ITransport {

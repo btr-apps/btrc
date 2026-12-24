@@ -3,7 +3,7 @@
 import Library.Core.Pools.RingWindow;
 import Library.Core.Time.Duration;
 import Library.GPU.FrameClock;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 
 // How many frame timings a stream keeps unless told otherwise.
 const i64 FRAMES_TIMED = 120;

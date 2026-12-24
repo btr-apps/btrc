@@ -1,0 +1,100 @@
+//! Parameter: a number of a document with the range that it can have, and `Choice`: one of several options.
+
+import Library.Commands.Command;
+import Library.Commands.CommandArguments;
+import Library.Commands.Commands;
+import Library.Commands.Field;
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
+
+/// How a parameter's value is written for a person.
+public enum Unit : u8 {
+/// The number alone.
+None = 0,
+/// 1 is written as 100%.
+Percent = 1, Decibels = 2, Hertz = 3, Seconds = 4, Degrees = 5 }
+
+/// `value` as a person reads it, with as many digits as tell two neighbouring values of a control apart.
+public string textIn(Unit unit, f64 value) {
+	switch (unit) {
+		case Unit.None:
+			return f"{Math.round(value * 100.0) / 100.0}";
+		case Unit.Percent:
+			return f"{i64(Math.round(value * 100.0))}%";
+		case Unit.Decibels:
+			return f"{Math.round(value * 10.0) / 10.0} dB";
+		case Unit.Hertz:
+			return value >= 1000.0 ? f"{Math.round(value / 10.0) / 100.0} kHz" : f"{i64(Math.round(value))} Hz";
+		case Unit.Seconds:
+			return f"{Math.round(value * 100.0) / 100.0} s";
+		case Unit.Degrees:
+			return f"{i64(Math.round(value))}°";
+	}
+}
+
+/// A number with a range: a slider, a knob, an automation lane and MCP all read it from here. `commands.number` makes one.
+public class Parameter extends Field<f64> {
+	public const ParameterRange range;
+	public const Unit unit;
+
+	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
+		super(commands, name, label, ParameterKind.Number, f"From {range.minimum} to {range.maximum}", range.initial, read, write);
+		self.range = range;
+		self.unit = unit;
+	}
+
+	/// Where the value is on a control, from 0 to 1.
+	public f64 position { get => self.range.positionOf(self.value); }
+
+	/// The value for a person, such as `80%`.
+	public string text { get => textIn(self.unit, self.value); }
+
+	override f64 accepted(f64 value) {
+		return self.range.clamp(value);
+	}
+
+	override f64 fromArguments(CommandArguments args) {
+		return args.number("value");
+	}
+
+	override JSONValue toJSON(f64 value) {
+		return JSONValue.Number(value);
+	}
+}
+
+/// One of several options, whose number from 0 is the value. `commands.choice` makes one.
+public class Choice extends Field<i64> {
+	/// What a person picks from. A call of the command gives one of these texts.
+	public const Vector<string> options;
+
+	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
+		super(commands, name, label, ParameterKind.Text, f"One of {string.join(options, ", ")}", initial, read, write);
+		self.options = options;
+		if (options.isEmpty || initial < 0 || initial >= options.length) {
+			throw InvalidArgumentError(f"the choice '{name}' starts with an option that it doesn't have");
+		}
+	}
+
+	/// The text of the option that is chosen.
+	public string text { get => self.options[self.value]; }
+
+	override i64 accepted(i64 value) {
+		if (value < 0 || value >= self.options.length) {
+			throw InvalidArgumentError(f"'{self.name}' has no option {value}");
+		}
+		return value;
+	}
+
+	override i64 fromArguments(CommandArguments args) {
+		string wanted = args.text("value");
+		i64 found = self.options.indexOf(wanted);
+		if (found < 0) {
+			throw InvalidArgumentError(f"'{self.name}' has no option '{wanted}': it is one of {string.join(self.options, ", ")}");
+		}
+		return found;
+	}
+
+	override JSONValue toJSON(i64 value) {
+		return JSONValue.Text(self.options[value]);
+	}
+}

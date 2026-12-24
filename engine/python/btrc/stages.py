@@ -58,7 +58,7 @@ class Stages(Annotations, Constants, Run):
         # as the package names it -> which one that is.
         self.uses, self.folders = {}, {}
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
-        self.inputs.find((self.suffix, ".btrd", MANIFEST, "btrc.lock"), self.roots)
+        self.inputs.find((self.suffix, ".btrd", ".h", MANIFEST, "btrc.lock"), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
@@ -69,9 +69,9 @@ class Stages(Annotations, Constants, Run):
         depend on in turn. A manifest that can't be read names none: its package reports it."""
         try:
             with open(os.path.join(root, MANIFEST)) as file:
-                uses = manifest.package(file.read(), "", self.stdlib)["uses"]
+                uses = (manifest.declared(self, file.read(), "") or {"uses": ()})["uses"]
         except (OSError, reader.LanguageError):
-            uses = []
+            uses = ()
         self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
         self.folders.update((path, folder_of(path)) for path in (os.path.join(root, path) for _, path, _ in uses))
         for other in self.uses[root]:
@@ -118,9 +118,11 @@ class Stages(Annotations, Constants, Run):
             return result
         yield [("file", declared)]
         try:
-            found = manifest.package(self.read(declared), self.display(declared), self.stdlib)
+            found = manifest.declared(self, self.read(declared), self.display(declared))
         except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
+            return result
+        if found is None:  # its rule for the manifest says why
             return result
         # A folder inside the package that has a manifest of its own is another package.
         inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + MANIFEST)
@@ -206,7 +208,7 @@ class Stages(Annotations, Constants, Run):
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
                     **{k: interface[k] for k in ("underlying", "variants", "spare", "traced", "align",
-                                                 "static_fields") if k in interface}}
+                                                 "static_fields", "consts") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},

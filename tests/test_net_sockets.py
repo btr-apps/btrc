@@ -23,7 +23,8 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """import Library.Net.{Dns, IpAddr, Socket, Tcp, Udp, UnixSocket};
-import Library.System.{Clock, Process};
+import Library.Core.Time.Clock;
+import Library.System.Process;
 
 string failure(PlatformError e) {
 	return f"{PlatformError.kindLabel(e.kind)}, code {e.code == 0 ? "missing" : "given"}, {e.operation}";
@@ -168,7 +169,8 @@ HostAddresses osResolveHost(string host) {
 """
 
 NAMES = """import Library.Net.{Dns, IpAddr, Socket, Tcp};
-import Library.System.{Clock, Process, Terminal};
+import Library.Core.Time.Clock;
+import Library.System.{Process, Terminal};
 
 string asks(i32 timeoutMs) {
 	i64 start = Clock.monotonicMillis();
@@ -356,7 +358,7 @@ class TestNames(LimitsTestCase):
         resolver = copy / "HostResolverPosix.btrc"
         text = resolver.read_text()
         for old, new in (("HostAddresses osResolveHost(", "HostAddresses systemResolveHost("),
-                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.System.Clock;")):
+                         ("import Library.Net.HostLookup;", "import Library.Net.{HostLookup, IpAddr};\nimport Library.Core.Time.Clock;")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
         resolver.write_text(text + RESOLVER)

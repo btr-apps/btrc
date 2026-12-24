@@ -2,7 +2,7 @@
 
 Covers: Collections, Pools, Bytes, Math, Text, Data (Python `json.dumps` parity), Time (pre-1970
 Hinnant dates), Compression (Python `zlib`/`gzip`/`zipfile` cross-interop + Brotli), Commands,
-and Reactive (diamond glitch-freedom, cycle detection, `@weak` subscriptions, `@closes`).
+and State, Computed and Bindings (one run for each change, a value that needs itself, `@weak` in a function that shows).
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_stdlib_core_extra.py
@@ -175,7 +175,7 @@ void main() {
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
-import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlabPool, SlotPool};
+import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
@@ -210,15 +210,6 @@ void main() {
 	var b4 = bp.acquire(90);
 	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3 && bp.length == 1}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
 
-	// SlabPool O(1) acquire/release/full
-	SlabPool<i64> slab = SlabPool<i64>(2);
-	i64 s0 = slab.acquire(11);
-	i64 s1 = slab.acquire(22);
-	i64 sFull = slab.acquire(33);
-	i64? rel = slab.release(s0);
-	i64 s2 = slab.acquire(44);
-	Console.print(f"slab:{sFull == -1}:{rel || 0}:{s2 == s0}:{slab.get(s2) || 0}:{slab.length}");
-
 	// SlotPool residency, pinned window, stale generation drop, .length
 	SlotPool<string> sp = SlotPool<string>(2);
 	sp.setVisibleWindow(10, 12);
@@ -243,7 +234,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "arena:true:true:true:0:64", "bp:128:true:1:128:256", "slab:true:11:true:44:2",
+            "arena:true:true:true:0:64", "bp:128:true:1:128:256",
             "sp:true:true:true:true:true:true", "rw:3:30:50:40:5",
         ])
 
@@ -477,7 +468,7 @@ void main() {
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
-import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Time.{DateTime, Duration, Timer};
 
 void main() {
@@ -500,14 +491,8 @@ void main() {
 	i64? missNode = jt.findPath("server.missing");
 	i64? arrNode = jt.findField(0, "arr");
 	i64? arrElem1 = arrNode != null ? jt.elementAt(arrNode, 1) : null;
-	TOMLTape tt = TOMLTape.parse("[srv]\\nport = 8080\\nvals = [3, 4]\\n");
-	i64? tPort = tt.findPath("srv.port");
-	i64? tVals = tt.findPath("srv.vals");
-	i64? tElem0 = tVals != null ? tt.elementAt(tVals, 0) : null;
 	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null
-		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null
-		&& tPort != null && tt.intAt(tPort) == 8080 && tt.findPath("srv.nope") == null
-		&& tVals != null && tElem0 != null && tt.intAt(tElem0) == 3 && tt.elementAt(tVals, 5) == null && tt.findField(0, "none") == null;
+		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null;
 	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3 && jtPathOk}");
 
 	// Strict TOML v1.0 parser + extractors + TOML.stringify round-trip
@@ -538,13 +523,13 @@ void main() {
 
 	// Duration + Timer
 	ManualClock clk = ManualClock(0);
-	Stopwatch sw = Stopwatch.startNew(clk.source());
-	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk.source());
-	Deadline dl = Deadline.after(Duration.fromMillis(10), clk.source());
+	Stopwatch sw = Stopwatch.startNew(clk);
+	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk);
+	Deadline dl = Deadline.after(Duration.fromMillis(10), clk);
 	clk.advance(Duration.fromMillis(8));
 	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	Deadline dl2 = Deadline(dl.deadlineNanos, ManualClock(999).source());
+	Deadline dl2 = Deadline(dl.nanos, ManualClock(999));
 	Map<Deadline, i64> dlMap = Map<Deadline, i64>();
 	dlMap[dl] = 11;
 	bool dlHit = dlMap[dl2] == 11;
@@ -698,7 +683,8 @@ void main() {
         lines, _ = _run_prog("""
 import Library.Core.Data.JSON;
 import Library.Core.Commands.Commands;
-import Library.Core.Reactive.Reactive;
+import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.State;
 
 class DocState { public i64 x = 0; public i64 y = 0; public DocState() {} }
 class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log) { self.log = log; } }
@@ -744,42 +730,41 @@ void main() {
 	string badCmd = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 10, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"does.not.exist\\"}}", 4003);
 	Console.print(f"cmd:{coalOk && txCommitOk && txRollOk && afterUndo1 && afterUndo2 && afterRedo1}:{badCmd.contains("-32601")}:{disp.journal.length > 0}");
 
-	ReactiveGraph g = ReactiveGraph();
-	StateCell<i64> a = StateCell<i64>(g, 2);
-	ComputedCell<i64> b = ComputedCell<i64>(g, () => a.get() * 10);
-	ComputedCell<i64> c = ComputedCell<i64>(g, () => a.get() + 1);
-	ComputedCell<i64> d = ComputedCell<i64>(g, () => b.get() + c.get());
+	State<i64> a = State(2);
+	Computed<i64> b = Computed(() => a.value * 10);
+	Computed<i64> c = Computed(() => a.value + 1);
+	Computed<i64> d = Computed(() => b.value + c.value);
 	bool peekBefore = d.peek() == 23;
+	Bindings bindings = Bindings();
 	Vector<i64> dSeen = Vector<i64>();
-	Subscription subD = d.subscribe((v) => { dSeen.push(v); });
-	try {
-		a.set(5);
-		g.batch(() => { a.set(6); a.set(10); });
-	} finally { subD.close(); }
-	bool diamondOk = peekBefore && dSeen.length == 2 && dSeen[0] == 56 && dSeen[1] == 111 && d.peek() == 111;
+	Binding showsD = bindings.add(() => { dSeen.push(d.value); });
+	a.value = 5;
+	bindings.runChanged();
+	a.value = 6;
+	a.value = 10;
+	bindings.runChanged();
+	showsD.close();
+	bool diamondOk = peekBefore && dSeen.length == 3 && dSeen[0] == 23 && dSeen[1] == 56 && dSeen[2] == 111 && d.peek() == 111;
 
 	Vector<i64> weakLog = Vector<i64>();
-	Subscription? weakSub = null;
-	try {
-		{
-			WeakListener wl = WeakListener(weakLog);
-			weakSub = a.subscribeWeak(wl, (o, v) => { o.log.push(v); });
-			a.set(12);
-		}
-		a.value = 13;
-	} finally { if (weakSub != null) { weakSub.close(); } }
-	bool weakOk = weakLog.length == 1 && weakLog[0] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
-
-	ComputedCell<i64>? cycRef = null;
-	bool cycleCaught = false;
-	try {
-		ComputedCell<i64> cyc = ComputedCell<i64>(g, () => {
-			if (cycRef != null) { return cycRef.get() + 1; }
-			return a.get();
+	{
+		WeakListener listener = WeakListener(weakLog);
+		bindings.add(() => {
+			i64 now = a.value;
+			WeakListener? live = @weak(listener);
+			if (live != null) { live.log.push(now); }
 		});
-		cycRef = cyc;
-		a.set(14);
-	} catch (StateError err) { cycleCaught = true; }
+		a.value = 12;
+		bindings.runChanged();
+	}
+	a.value = 13;
+	bindings.runChanged();
+	bool weakOk = weakLog.length == 2 && weakLog[0] == 10 && weakLog[1] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
+
+	Computed<i64>? cycle = null;
+	bool cycleCaught = false;
+	cycle = Computed(() => cycle != null ? cycle.value + 1 : a.value);
+	try { cycle.value; } catch (StateError err) { cycleCaught = true; }
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
 }
 """)
@@ -853,12 +838,11 @@ void main() {
 import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Pools.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
-import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
+import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Bindings, Reactive.State};
 import Library.Core.Text.{Glob, Regex, UTF8};
 import Library.Core.Time.{DateTime, Duration};
 
 class Holder { public i64 v = 0; public Holder() {} }
-class SubOwner { Subscription sub; public SubOwner(@closes Subscription s) { self.sub = s; } }
 bool tomlFails(string s) { try { TOML.parse(s); return false; } catch (FormatError e) { return true; } }
 bool regexFails(string p) { try { Regex.compile(p); return false; } catch (FormatError e) { return true; } }
 bool zipFails(MemoryRange<u8> b) { try { ZipReader.open(b); return false; } catch (CompressionError e) { return true; } }
@@ -869,28 +853,27 @@ bool brotliFailsMsg(MemoryRange<u8> b, string want) {
 void main() {
 	Vector<string> args = Runtime.args();
 	{
-		ReactiveGraph g = ReactiveGraph();
-		StateCell<i64> s = StateCell<i64>(g, 1);
-		ComputedCell<i64> c = ComputedCell<i64>(g, () => s.get() * 3);
-		Holder h = Holder();
-		Subscription? s1 = null; Subscription? s2 = null; Subscription? s3 = null; Subscription? s4 = null;
+		// An error in one function doesn't keep the others from the change.
+		State<i64> s = State(1);
+		Computed<i64> c = Computed(() => s.value * 3);
+		Bindings bindings = Bindings();
+		Holder h = Holder(); Holder w = Holder();
+		bindings.add(() => { if (s.value == 7) { throw StateError("boom"); } });
+		bindings.add(() => { h.v = c.value; });
+		bindings.add(() => { i64 now = c.value; Holder? live = @weak(w); if (live != null) { live.v = now; } });
 		bool threw = false;
-		try {
-			s1 = s.subscribe((v) => { h.v = v; });
-			s2 = c.subscribe((v) => { h.v = v; });
-			s3 = s.subscribeWeak(h, (o, v) => { o.v = v; });
-			s4 = c.subscribeWeak(h, (o, v) => { o.v = v; });
-			try { g.batch(() => { s.set(7); throw StateError("boom"); }); } catch (StateError e) { threw = true; }
-		} finally {
-			if (s1 != null) { s1.close(); } if (s2 != null) { s2.close(); }
-			if (s3 != null) { s3.close(); } if (s4 != null) { s4.close(); }
-		}
-		Console.print(f"react_batch:{threw && c.get() == 21 && h.v == 21}");
+		s.value = 7;
+		try { bindings.runChanged(); } catch (StateError e) { threw = e.message().contains("boom"); }
+		Console.print(f"react_batch:{threw && c.value == 21 && h.v == 21 && w.v == 21}");
 	}
 	{
-		ReactiveGraph dg = ReactiveGraph(); StateCell<i64> ds = StateCell<i64>(dg, 0); Holder dh = Holder();
-		{ SubOwner owner = SubOwner(ds.subscribe((v) => { dh.v += v; })); ds.set(5); }
-		i64 beforeSet = dh.v; ds.set(100);
+		State<i64> ds = State(0); Holder dh = Holder();
+		{
+			Bindings owner = Bindings();
+			owner.add(() => { dh.v += ds.value; });
+			ds.value = 5; owner.runChanged();
+		}
+		i64 beforeSet = dh.v; ds.value = 100;
 		Console.print(f"react_drop:{beforeSet == 5 && dh.v == 5}");
 	}
 	Console.print(f"react_cycles:{Runtime.collectCycles()}");

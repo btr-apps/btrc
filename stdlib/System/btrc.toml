@@ -7,9 +7,6 @@ stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Lib
 [platform]
 modules = [
 	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["PosixMetrics.btrc"] },
-	{ module = "Library.System.ClockBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockPosix.btrc" },
-	{ module = "Library.System.ClockBackend", os = ["windows"], file = "ClockWindows.btrc" },
-	{ module = "Library.System.ClockBackend", os = ["web"], file = "ClockWeb.btrc" },
 	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
 	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
 	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },
@@ -445,7 +442,7 @@ symbols = [
 	"NtOpenFile", "RtlNtStatusToDosError", "FILE_OPEN_FOR_BACKUP_INTENT", "FILE_OPEN_REPARSE_POINT", "FILE_SYNCHRONOUS_IO_NONALERT",
 	"ERROR_NO_MORE_FILES", "ERROR_FILE_NOT_FOUND", "ERROR_DIRECTORY",
 	"GetSystemPowerStatus",
-	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
+	"GetEnvironmentVariableW", "SetEnvironmentVariableW",
 	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
 	"GetLastError", "SetLastError",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
@@ -538,9 +535,6 @@ arg1 = "buffer:arg0"
 arg0 = "wide_text"
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
-[native.bindings.overrides.GetSystemTimePreciseAsFileTime]
-realtime = true
-parameters = { arg0 = "out" }
 [native.bindings.overrides.GetEnvironmentVariableW.parameters]
 arg0 = "wide_text"
 [native.bindings.overrides.SetEnvironmentVariableW.parameters]
@@ -917,15 +911,8 @@ symbols = [
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
 	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
-	"CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject", "CloseHandle",
-	"CREATE_WAITABLE_TIMER_HIGH_RESOLUTION", "TIMER_MODIFY_STATE", "INFINITE", "WAIT_OBJECT_0",
 ]
 
-[native.bindings.overrides.CreateWaitableTimerExW]
-status = "none"
-parameters = { lpTimerAttributes = "null", lpTimerName = "null" }
-[native.bindings.overrides.SetWaitableTimer]
-parameters = { pfnCompletionRoutine = "null", lpArgToCompletionRoutine = "null" }
 [native.bindings.overrides.GetProcessTimes.parameters]
 arg1 = "out"
 arg2 = "out"
@@ -963,12 +950,6 @@ fields = [
 	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
 	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
 ]
-
-[[native.bindings.records]]
-name = "WinDueTime"
-c-type = "LARGE_INTEGER"
-by-value = true
-fields = [{ name = "QuadPart", btrc = "hundredNanos", type = "i64", c-type = "LONGLONG" }]
 
 [[native.bindings.records]]
 name = "WinProcFileTime"

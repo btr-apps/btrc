@@ -630,7 +630,7 @@ annotation callable;
 annotation weak;
 
 /// Marks a `@memberOf` `Field` parameter as a dynamically sized element buffer whose reference-counted
-/// elements the cycle collector visits alongside strong fields.
+/// elements are to the object what its strong fields are.
 @on(Field)
 annotation trace;
 
@@ -690,8 +690,9 @@ annotation components;
 @on(Number)
 annotation negative;
 
-/// The new variable is a constant: no code can assign to it.
-@on(Variable)
+/// The new variable is a constant: no code can assign to it. On a feature that wraps a member: the member is a field
+/// that only the constructors of its own type set.
+@on(Variable, feature)
 annotation immutable;
 
 /// On a feature that declares a type, or on a generic type: the type automatically gains each listed
@@ -735,8 +736,13 @@ annotation partial;
 annotation format;
 
 /// The arguments the target's compiler or linker gets. With `stage = link`, the arguments apply
-/// when linking (default `stage = compile`). With `profile = name`, those arguments apply only
-/// when building with that profile (or with `profile = default` when no profile is selected);
+/// when linking (default `stage = compile`). The other stages are for the libraries of a package's
+/// manifest: `source` compiles its C, `system` and `framework` link a library of the system with
+/// that `{name}`, and `beside` links a shared library that goes beside the program, with its
+/// `{path}`. A target without the arguments for one of these has no such libraries. In the profiles
+/// `static` and `shared`, which build a package as a library, `name` is what the file is called and
+/// `archive` is for the archiver. With `profile = name`, the arguments apply only when building
+/// with that profile (or with `profile = default` when none is selected);
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
 /// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the

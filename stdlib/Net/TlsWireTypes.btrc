@@ -1,168 +1,49 @@
-//! TlsWireTypes: binary cursor and decoded RFC 8446 handshake message structures.
+//! TlsWireTypes: what the handshake messages of RFC 8446 say once they are read.
 
-import Library.Core.Bytes.Bytes;
-import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 
-/// Bounds-checked binary cursor for parsing TLS 1.3 handshake wire payloads.
-class TlsCursor {
-	private MemoryRange<u8> buf;
-	private i64 pos = 0;
-
-	TlsCursor(MemoryRange<u8> buf) {
-		self.buf = buf;
-	}
-
-	@inline @realtime i64 remaining { get => self.buf.length - self.pos; }
-
-	void requireRemaining(i64 n) {
-		if (n < 0 || self.buf.length - self.pos < n) {
-			throw TlsError("truncated TLS handshake message", TlsAlertDescription.DecodeError);
-		}
-	}
-
-	u8 readU8() {
-		self.requireRemaining(1);
-		u8 v = self.buf[self.pos];
-		self.pos += 1;
-		return v;
-	}
-
-	u16 readU16BE() {
-		self.requireRemaining(2);
-		u16 v = Bytes.readU16BE(self.buf, self.pos);
-		self.pos += 2;
-		return v;
-	}
-
-	u32 readU24BE() {
-		self.requireRemaining(3);
-		u32 b0 = u32(self.buf[self.pos]);
-		u32 b1 = u32(self.buf[self.pos + 1]);
-		u32 b2 = u32(self.buf[self.pos + 2]);
-		self.pos += 3;
-		return (b0 << 16) | (b1 << 8) | b2;
-	}
-
-	u32 readU32BE() {
-		self.requireRemaining(4);
-		u32 v = Bytes.readU32BE(self.buf, self.pos);
-		self.pos += 4;
-		return v;
-	}
-
-	MemoryRange<u8> readBytes(i64 n) {
-		self.requireRemaining(n);
-		MemoryRange<u8> sl = self.buf.slice(self.pos, n);
-		self.pos += n;
-		return sl;
-	}
-
-	void expectEnd() {
-		if (self.pos != self.buf.length) {
-			throw TlsError("trailing bytes in TLS handshake message", TlsAlertDescription.DecodeError);
-		}
-	}
-}
-
-/// Decoded RFC 8446 `ServerHello` / `HelloRetryRequest`.
+/// A `ServerHello`, or a `HelloRetryRequest`, which has the same form.
 struct ParsedServerHello {
 	MemoryRange<u8> random;
 	MemoryRange<u8> legacySessionIdEcho;
-	MemoryRange<u8>? peerKeyShare;
-	MemoryRange<u8>? cookie;
-	TlsNamedGroup? selectedGroup;
 	TlsCipherSuite cipherSuite;
 	bool isHelloRetryRequest;
-
-	@inline @noThrow ParsedServerHello(MemoryRange<u8> random, MemoryRange<u8> sidEcho, TlsCipherSuite suite, bool isHrr, TlsNamedGroup? grp, MemoryRange<u8>? share, MemoryRange<u8>? cookie) {
-		self.random = random;
-		self.legacySessionIdEcho = sidEcho;
-		self.peerKeyShare = share;
-		self.cookie = cookie;
-		self.selectedGroup = grp;
-		self.cipherSuite = suite;
-		self.isHelloRetryRequest = isHrr;
-	}
+	TlsNamedGroup? selectedGroup = null;
+	MemoryRange<u8>? peerKeyShare = null;
+	MemoryRange<u8>? cookie = null;
 }
 
-/// Decoded RFC 8446 `ClientHello`.
+/// A `ClientHello`. Groups and signature schemes that this library doesn't know are left out.
 struct ParsedClientHello {
-	i64 keyShareCount;
 	MemoryRange<u8> legacySessionId;
-	MemoryRange<u8>? cookie;
 	Vector<u16> cipherSuites;
-	string serverName;
-	Vector<TlsNamedGroup> supportedGroups;
-	Vector<TlsSignatureScheme> sigSchemes;
-	Vector<TlsSignatureScheme> certSigSchemes;
-	Vector<MemoryRange<u8>> alpnProtocols;
-	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares;
-	bool supportsTls13;
-	bool offeredEarlyData;
-
-	@inline @noThrow ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<TlsSignatureScheme> certSigs, Vector<MemoryRange<u8>> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, i64 keyShareCount, MemoryRange<u8>? cookie, bool earlyData) {
-		self.keyShareCount = keyShareCount;
-		self.legacySessionId = sid;
-		self.cookie = cookie;
-		self.cipherSuites = suites;
-		self.serverName = sni;
-		self.supportedGroups = groups;
-		self.sigSchemes = sigs;
-		self.certSigSchemes = certSigs;
-		self.alpnProtocols = alpn;
-		self.keyShares = shares;
-		self.supportsTls13 = tls13;
-		self.offeredEarlyData = earlyData;
-	}
+	bool supportsTls13 = false;
+	bool offeredEarlyData = false;
+	string serverName = "";
+	Vector<TlsNamedGroup> supportedGroups = Vector<TlsNamedGroup>();
+	Vector<TlsSignatureScheme> sigSchemes = Vector<TlsSignatureScheme>();
+	Vector<TlsSignatureScheme> certSigSchemes = Vector<TlsSignatureScheme>();
+	Vector<MemoryRange<u8>> alpnProtocols = Vector<MemoryRange<u8>>();
+	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares = Vector<(TlsNamedGroup, MemoryRange<u8>)>();
+	/// How many key shares there were, with those of unknown groups.
+	i64 keyShareCount = 0;
+	MemoryRange<u8>? cookie = null;
 }
 
-/// Decoded RFC 8446 `EncryptedExtensions`.
+/// The `EncryptedExtensions` of a server.
 struct ParsedEncryptedExtensions {
-	string alpnProtocol;
-	bool serverNameAcked;
-
-	@inline @noThrow ParsedEncryptedExtensions(string alpnProtocol, bool serverNameAcked) {
-		self.alpnProtocol = alpnProtocol;
-		self.serverNameAcked = serverNameAcked;
-	}
+	string alpnProtocol = "";
+	bool serverNameAcked = false;
 }
 
-/// Decoded RFC 8446 `Certificate` message including optional leaf OCSP stapled response.
+/// A `Certificate` message, with the OCSP response for the peer's own certificate if there was one.
 struct ParsedCertificateMsg {
 	MemoryRange<u8> requestContext;
-	MemoryRange<u8>? leafOcspResponse;
-	Vector<MemoryRange<u8>> certsDer;
-
-	@inline @noThrow ParsedCertificateMsg(MemoryRange<u8> ctx, Vector<MemoryRange<u8>> certsDer, MemoryRange<u8>? ocsp) {
-		self.requestContext = ctx;
-		self.leafOcspResponse = ocsp;
-		self.certsDer = certsDer;
-	}
+	Vector<MemoryRange<u8>> certsDer = Vector<MemoryRange<u8>>();
+	MemoryRange<u8>? leafOcspResponse = null;
 }
 
-/// Decoded RFC 8446 `CertificateRequest` message.
 struct ParsedCertificateRequest {
 	MemoryRange<u8> requestContext;
-	Vector<TlsSignatureScheme> sigSchemes;
-
-	@inline @noThrow ParsedCertificateRequest(MemoryRange<u8> ctx, Vector<TlsSignatureScheme> sigs) {
-		self.requestContext = ctx;
-		self.sigSchemes = sigs;
-	}
-}
-
-/// Decoded RFC 8446 `NewSessionTicket` message.
-struct ParsedNewSessionTicket {
-	MemoryRange<u8> nonce;
-	MemoryRange<u8> ticket;
-	u32 lifetimeSeconds;
-	u32 ageAdd;
-
-	@inline @noThrow ParsedNewSessionTicket(u32 lifetimeSeconds, u32 ageAdd, MemoryRange<u8> nonce, MemoryRange<u8> ticket) {
-		self.nonce = nonce;
-		self.ticket = ticket;
-		self.lifetimeSeconds = lifetimeSeconds;
-		self.ageAdd = ageAdd;
-	}
+	Vector<TlsSignatureScheme> sigSchemes = Vector<TlsSignatureScheme>();
 }

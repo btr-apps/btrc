@@ -40,7 +40,7 @@ class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("WinMinGWApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
             (app / "Main.btrc").write_text("""import Library.Interop.Windows.Win32;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -121,15 +121,12 @@ void main() {
                 ):
                     self.assertIn(mod, emitted_names, f"Missing emitted binding module `{mod}`")
 
-                # Verify zero-allocation ClockWindows (no calloc inside ClockWindows.c) and MSDN-compliant overlapped WriteFile.
-                clock_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.ClockBackend.c"))
-                self.assertNotIn("calloc", clock_c)
-                # The binding wrappers the clock calls return their struct by value, so they allocate no record either.
-                for mod, fn in (("Library.Interop.Windows.Raw", "QueryPerformanceCounter"), ("Library.Interop.Windows.Raw", "QueryPerformanceFrequency"),
-                                ("Library.System.RawWinFs", "GetSystemTimePreciseAsFileTime")):
-                    raw_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith(f"{mod}.c"))
-                    start = raw_c.index(f"__{fn}(void) {{")
-                    self.assertNotIn("alloc__", raw_c[start:raw_c.index("\n}\n", start)], fn)
+                # Reading the clock allocates nothing: audio and frame code does it all the time.
+                clock_c = next(text for p in r_app.outputs if "btrc__clock__(bool" in (text := Path(p).read_text()))
+                start = clock_c.index("static inline int64_t btrc__clock__(bool")
+                read = clock_c[start:clock_c.index("\n}\n", start)]
+                self.assertIn("QueryPerformanceCounter", read)
+                self.assertNotIn("alloc", read)
                 proc_c = "".join(Path(p).read_text() for p in r_app.outputs if p.endswith(("Library.System.ProcessBackend.c", "Library.System.WinChildPipe.c")))
                 self.assertIn("UpdateProcThreadAttribute", proc_c)
                 self.assertIn("DeleteProcThreadAttributeList", proc_c)

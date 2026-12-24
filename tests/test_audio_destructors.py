@@ -296,7 +296,7 @@ class Nodes {
 	public Handle<SignalNode> add() {
 		// Its number is taken first, because another `add` can run in the middle of this one.
 		i64 number = self.all.length;
-		self.all.push(0);
+		self.all.push(Handle());
 		MemoryRange<f32> value = MemoryRange.allocate<f32>(1 << 16);
 		value.fill(f32(1 << number));
 		Handle<SignalNode> input = self.graph.addBufferInput(value, value);
