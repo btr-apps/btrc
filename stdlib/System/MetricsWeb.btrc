@@ -1,8 +1,6 @@
-//! WebAssembly process metrics provider reporting live `Performance.now()` wall time.
+//! A web page can't ask how much memory or CPU time it uses.
 
-import Library.System.Clock;
-
-/// Samples only the wall time on WebAssembly: browsers report no process memory or CPU time, so both are `-1`.
-(i64, i64, i64) samplePlatformProcessMetrics() {
-	return (-1, -1, Math.max(0, Clock.monotonicNanos()));
+/// `-1` for what isn't reported: the resident memory now and at most so far, and the CPU time.
+(i64, i64, i64) platformProcessUsage() {
+	return (-1, -1, -1);
 }

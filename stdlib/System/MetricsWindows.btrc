@@ -1,7 +1,5 @@
-//! Windows live process RSS and CPU time sampling via `GetProcessMemoryInfo` and `GetProcessTimes`.
+//! Memory and CPU time of this process on Windows.
 
-import Library.System.Clock;
-import Library.System.Error;
 import Library.System.RawWinPseudo;
 
 const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
@@ -10,37 +8,22 @@ const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 	return (u64(high) << 32) | u64(low);
 }
 
-/// Samples live `(rssBytes, cpuNanos, wallNanos)` for the current Windows process.
-(i64, i64, i64) samplePlatformProcessMetrics() {
-	i64 wallNs = Math.max(0, Clock.monotonicNanos());
-	WinPseudoHandle? proc = GetCurrentProcess();
-	if (proc == null) {
-		return (0, 0, wallNs);
+/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
+(i64, i64, i64) platformProcessUsage() {
+	WinPseudoHandle? process = GetCurrentProcess();
+	if (process == null) {
+		throw PlatformError("GetCurrentProcess", -1);
 	}
-	WinProcessMemoryCounters pmc = WinProcessMemoryCounters();
-	u32 pmcBytes = u32(WinProcessMemoryCounters.byteSize());
-	pmc.setCb(pmcBytes);
-	try {
-		GetProcessMemoryInfo(proc, pmc, pmcBytes);
-	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e);
-	}
-	i64 ws = pmc.workingSetSize();
-	i64 peak = pmc.peakWorkingSetSize();
-	i64 rssBytes = ws > 0 ? ws : Math.max(0, peak);
+	WinProcessMemoryCounters memory = WinProcessMemoryCounters();
+	u32 size = u32(WinProcessMemoryCounters.byteSize());
+	memory.setCb(size);
+	GetProcessMemoryInfo(process, memory, size);
 
-	WinProcFileTime ct = WinProcFileTime();
-	WinProcFileTime et = WinProcFileTime();
-	WinProcFileTime kt = WinProcFileTime();
-	WinProcFileTime ut = WinProcFileTime();
-	i64 cpuNs = 0;
-	try {
-		GetProcessTimes(proc, ct, et, kt, ut);
-		u64 kUnits = filetimeUnits(kt.low(), kt.high());
-		u64 uUnits = filetimeUnits(ut.low(), ut.high());
-		u64 totalUnits = kUnits + uUnits;
-		u64 maxUnits = u64(I64_MAX / WIN32_NANOS_PER_100NS_UNIT);
-		cpuNs = totalUnits >= maxUnits ? I64_MAX : i64(totalUnits) * WIN32_NANOS_PER_100NS_UNIT;
-	} catch (PlatformError ignored) {}
-	return (rssBytes, Math.max(0, cpuNs), wallNs);
+	WinProcFileTime started = WinProcFileTime();
+	WinProcFileTime ended = WinProcFileTime();
+	WinProcFileTime kernel = WinProcFileTime();
+	WinProcFileTime user = WinProcFileTime();
+	GetProcessTimes(process, started, ended, kernel, user);
+	u64 units = filetimeUnits(kernel.low(), kernel.high()) + filetimeUnits(user.low(), user.high());
+	return (memory.workingSetSize(), memory.peakWorkingSetSize(), Math.satMul(i64(units), WIN32_NANOS_PER_100NS_UNIT));
 }

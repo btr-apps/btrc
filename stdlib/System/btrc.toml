@@ -82,6 +82,31 @@ symbols = [
 ]
 
 [[native.bindings]]
+module = "Library.System.RawMachTask"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_mach"
+conventions-file = "apple_mach.btrd"
+sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/task_info.h"]
+symbols = ["task_self_trap", "mach_port_deallocate", "task_info", "MACH_TASK_BASIC_INFO"]
+
+[native.bindings.overrides.task_info]
+status = "nonZero"
+[native.bindings.overrides.mach_port_deallocate]
+status = "none"
+[native.bindings.overrides.task_info.parameters]
+arg2 = "view:MachTaskInfoView"
+arg3 = "inout"
+
+[[native.bindings.records]]
+name = "MachTaskInfo"
+c-type = "struct mach_task_basic_info"
+view = true
+fields = [
+	{ name = "resident_size", btrc = "residentBytes", type = "i64" },
+	{ name = "resident_size_max", btrc = "peakResidentBytes", type = "i64" },
+]
+
+[[native.bindings]]
 module = "Library.System.RawPosixMetrics"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"

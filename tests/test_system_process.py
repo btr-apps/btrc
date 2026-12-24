@@ -168,8 +168,6 @@ class TestSystemProcess(unittest.TestCase):
 
     # Memory and streams
 
-    @unittest.expectedFailure
-    # It's the most that the program has used so far, except on Windows.
     def test_memory_that_was_given_back_no_longer_counts(self):
         self.assertLess(int(self.run_tool("memory", "")), 150_000_000)
 

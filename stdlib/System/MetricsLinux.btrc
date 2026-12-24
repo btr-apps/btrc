@@ -1,9 +1,19 @@
-//! Memory and CPU time of this process on Linux and Android, where `ru_maxrss` counts KiB.
+//! Memory and CPU time of this process on Linux and Android.
 
+import Library.System.Error;
+import Library.System.File;
+import Library.System.HostEnvBackend;
 import Library.System.PosixMetrics;
 
 const i64 BYTES_PER_KIB = 1024;
 
-(i64, i64, i64) samplePlatformProcessMetrics() {
-	return samplePosixProcessMetrics(BYTES_PER_KIB);
+/// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
+(i64, i64, i64) platformProcessUsage() {
+	// The second number is the resident memory in pages.
+	Vector<string> pages = File.readText("/proc/self/statm").split(" ");
+	i64? resident = pages.length > 1 ? pages[1].parseI64() : null;
+	if (resident == null) {
+		throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/statm", "it has no memory use in it");
+	}
+	return (resident * hostPageSize(), posixPeakMemory() * BYTES_PER_KIB, posixCpuNanos());
 }
