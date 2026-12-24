@@ -47,7 +47,7 @@ public class UsbfsTransport implements IUsbTransport {
 
 	/// The device's configurations, from its own descriptors.
 	public Vector<UsbConfigurationInfo> readConfigurations() {
-		return UsbDescriptorParser.parseConfigurationList(self.readDescriptors(), UsbDeviceDescriptor.byteSize());
+		return UsbDescriptorParser.parseConfigurationList(self.readDescriptors(), Bytes.sizeOf<UsbDeviceDescriptor>());
 	}
 
 	/// The speed the device runs at, or `UsbSpeed.Unknown` on a kernel before 5.2, which cannot say.

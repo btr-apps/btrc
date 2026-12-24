@@ -329,8 +329,8 @@ public struct BleAdvPacket {
 
 	/// Parses a full BLE advertising channel PDU (`BleAdvHeader` + 6-byte LE AdvA + AD TLV payload).
 	public static BleAdvPacket parsePdu(MemoryRange<u8> pdu, i64 offset = 0) {
-		BleAdvHeader hdr = BleAdvHeader.decode(pdu, offset);
-		i64 bodyStart = offset + BleAdvHeader.byteSize();
+		BleAdvHeader hdr = pdu.read<BleAdvHeader>(offset);
+		i64 bodyStart = offset + Bytes.sizeOf<BleAdvHeader>();
 		i64 payloadLen = i64(hdr.payloadLength);
 		if (payloadLen < 6 || pdu.length - bodyStart < payloadLen) {
 			throw FormatError("truncated BLE advertising PDU");

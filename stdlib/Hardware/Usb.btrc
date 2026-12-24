@@ -1,5 +1,6 @@
 //! USB 2.0/3.x speed/transfer enums, descriptor parsing, `IUsbTransport`, and `@closes` `UsbDevice`.
 
+import Library.Core.Bytes.Bytes;
 import Library.Hardware.PacketHeaders;
 import Library.Hardware.UsbTables;
 
@@ -137,18 +138,29 @@ public struct UsbDeviceInfo {
 public class UsbDescriptorParser {
 	/// Decodes an 18-byte `UsbDeviceDescriptor` at `offset`.
 	public static UsbDeviceDescriptor parseDeviceDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		return UsbDeviceDescriptor.decode(bytes, offset);
+		UsbDeviceDescriptor desc = bytes.read<UsbDeviceDescriptor>(offset);
+		if (i64(desc.length) != Bytes.sizeOf<UsbDeviceDescriptor>() || desc.descriptorType != u8(UsbDescriptorType.Device)) {
+			throw FormatError("USB: this is not a device descriptor of 18 bytes");
+		}
+		return desc;
 	}
 
 	/// Decodes a 9-byte `UsbConfigDescriptor` at `offset`.
 	public static UsbConfigDescriptor parseConfigDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		return UsbConfigDescriptor.decode(bytes, offset);
+		UsbConfigDescriptor desc = bytes.read<UsbConfigDescriptor>(offset);
+		if (i64(desc.length) != Bytes.sizeOf<UsbConfigDescriptor>() || desc.descriptorType != u8(UsbDescriptorType.Configuration)) {
+			throw FormatError("USB: this is not a configuration descriptor of 9 bytes");
+		}
+		return desc;
 	}
 
 	/// Decodes the standard fields of a `UsbEndpointDescriptor` at `offset`; class-specific bytes may follow them.
 	public static UsbEndpointDescriptor parseEndpointDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		UsbEndpointDescriptor desc = UsbEndpointDescriptor.decode(bytes, offset);
-		if (i64(desc.length) < UsbEndpointDescriptor.byteSize()) {
+		UsbEndpointDescriptor desc = bytes.read<UsbEndpointDescriptor>(offset);
+		if (desc.descriptorType != u8(UsbDescriptorType.Endpoint)) {
+			throw FormatError("USB: this is not an endpoint descriptor");
+		}
+		if (i64(desc.length) < Bytes.sizeOf<UsbEndpointDescriptor>()) {
 			throw FormatError("USB endpoint descriptor is shorter than its standard fields");
 		}
 		return desc;
@@ -168,20 +180,20 @@ public class UsbDescriptorParser {
 
 	/// Decodes a full USB configuration descriptor tree (config, interfaces, endpoints, skipping class descriptors).
 	public static UsbConfigurationInfo parseConfigurationTree(MemoryRange<u8> bytes, i64 offset = 0) {
-		UsbConfigDescriptor cfg = UsbConfigDescriptor.decode(bytes, offset);
+		UsbConfigDescriptor cfg = UsbDescriptorParser.parseConfigDescriptor(bytes, offset);
 		i64 totalLen = i64(cfg.totalLength);
-		if (totalLen < UsbConfigDescriptor.byteSize() || bytes.length - offset < totalLen) {
+		if (totalLen < Bytes.sizeOf<UsbConfigDescriptor>() || bytes.length - offset < totalLen) {
 			throw FormatError("USB configuration descriptor totalLength exceeds buffer");
 		}
 		UsbConfigurationInfo info = UsbConfigurationInfo(cfg.configurationValue, cfg.totalLength, cfg.attributes, u16(cfg.maxPower) * u16(2));
-		i64 pos = offset + UsbConfigDescriptor.byteSize();
+		i64 pos = offset + Bytes.sizeOf<UsbConfigDescriptor>();
 		i64 end = offset + totalLen;
 		UsbInterfaceInfo? curIface = null;
 		while (pos < end) {
-			if (end - pos < UsbDescriptorHeader.byteSize()) {
+			if (end - pos < Bytes.sizeOf<UsbDescriptorHeader>()) {
 				throw FormatError("truncated USB child descriptor header");
 			}
-			UsbDescriptorHeader hdr = UsbDescriptorHeader.decode(bytes, pos);
+			UsbDescriptorHeader hdr = bytes.read<UsbDescriptorHeader>(pos);
 			if (hdr.length < 2 || i64(hdr.length) > end - pos) {
 				throw FormatError("invalid USB child descriptor length");
 			}
@@ -190,7 +202,10 @@ public class UsbDescriptorParser {
 				switch (kind) {
 					case UsbDescriptorType.Interface:
 						{
-							UsbInterfaceDescriptor ifaceDesc = UsbInterfaceDescriptor.decode(bytes, pos);
+							UsbInterfaceDescriptor ifaceDesc = bytes.read<UsbInterfaceDescriptor>(pos);
+							if (i64(ifaceDesc.length) != Bytes.sizeOf<UsbInterfaceDescriptor>()) {
+								throw FormatError("USB: this is not an interface descriptor of 9 bytes");
+							}
 							UsbInterfaceInfo iface = UsbInterfaceInfo(ifaceDesc.interfaceNumber, ifaceDesc.alternateSetting, ifaceDesc.interfaceClass, ifaceDesc.interfaceSubClass, ifaceDesc.interfaceProtocol);
 							info.interfaces.push(iface);
 							curIface = iface;
