@@ -127,9 +127,10 @@ class TestLibraryTesting(unittest.TestCase):
         ):
             self.assertFalse((testing_dir / removed).exists(), f"relocated/demo file still present: {removed}")
         # Ensure zero hardcoded RefreshPreset / 60Hz defaults in QaTables
-        qa_table_text = (testing_dir / "tables" / "qa_tables.btrd").read_text()
+        qa_table_text = (testing_dir / "QaTables.btrc").read_text()
         self.assertNotIn("refresh_preset", qa_table_text)
         self.assertNotIn("Hz60", qa_table_text)
+        self.assertNotRegex(qa_table_text, r"60|16\.6|16_?66")
         self.assertFalse((testing_dir / "build").exists())
 
     def test_expect_test_runner_and_test_dir(self):
@@ -730,7 +731,7 @@ void main() {
         # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
         res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
         self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-        win_plat_c = next(Path(p) for p in res_win.outputs if "TestingPlatformWindows" in p).read_text()
+        win_plat_c = next(Path(p) for p in res_win.outputs if "Library.Testing.PlatformBackend" in p).read_text()
         self.assertIn("return false;", win_plat_c)
         self.assertNotIn("return true;", win_plat_c)
 
