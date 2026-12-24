@@ -160,6 +160,9 @@ public class TrustStore implements ICertificateVerifier {
 	/// The certificates that the system trusts, or those that `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE` or `SSL_CERT_DIR` name
 	/// in their place. Throws a `SystemError` that says why if none can be loaded. `platformVerifier` is better where there is one: only
 	/// the system knows every root, and all the reasons not to trust one.
+	///
+	/// On macOS a certificate that the user or an administrator set to "Never Trust" for TLS is refused here for every host, even if the
+	/// setting is only for one, because a store doesn't know the host it is asked for.
 	public static TrustStore system() {
 		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
 		if (curlBundle != null && !curlBundle.isEmpty) {
