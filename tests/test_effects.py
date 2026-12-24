@@ -4,9 +4,9 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_effects.py
 """
 
-import subprocess
 import unittest
 
+from test_build import run_program
 from test_language import Case
 
 
@@ -17,7 +17,7 @@ class Effects(Case):
         workspace = self.program(lines, before, corpus, modules)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
-        proc = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10)
+        proc = run_program(result.executable)
         return workspace, proc
 
     def test_valid_effects_and_contextual_words(self):
