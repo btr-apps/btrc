@@ -99,7 +99,7 @@ class D3d12TableSet {
 	}
 
 	/// The number of the table with `key`, or -1.
-	i64 find(D3d12ShaderHeap heap, Vector<i64> key) {
+	i64 find(D3d12ShaderHeap heap, Vector<u64> key) {
 		if (self.heapNumber != heap.number) {
 			self.table.clear();
 			self.starts.clear();

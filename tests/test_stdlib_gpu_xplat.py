@@ -487,7 +487,7 @@ void main() {
 
 # What 20 frames allocate once every ring has been filled. `readings` counts how often a frame reads the clock.
 FRAME_COUNT_SRC = """
-void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, GpuTextureId target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline mix, GpuRenderPipeline? draw, GpuBuffer a, GpuBuffer b, GpuTexture? depth, Handle<GpuTexture> target, MemoryRange<u8> word, MemoryRange<u8> tint) {
 \tenc.reset();
 \tenc.beginComputePass();
 \tenc.setComputePipeline(mix.id);
@@ -535,7 +535,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 \t\t\t}
 \t\t\tSwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
 \t\t\ta.writeBytes(0, bytes);
-\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? GpuTextureId() : frame.textureId, word, tint);
+\t\t\trecordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? Handle<GpuTexture>() : frame.textureId, word, tint);
 \t\t\ti64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
 \t\t\t// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
 \t\t\tdev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
@@ -556,7 +556,7 @@ i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, Sha
 ALLOCATIONS_SRC = """import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -683,13 +683,13 @@ class GpuXplatTests(unittest.TestCase):
         src = (
             "import Library.GPU.Device;\n"
             "import Library.GPU.Formats;\n"
-            "import Library.GPU.Handles;\n"
+            "import Library.Core.Collections.Handle;\n"
             "import Library.GPU.NativeDevice;\n"
             "import Library.GPU.PipelineDesc;\n"
             "import Library.GPU.PipelineState;\n"
             "import Library.GPU.RenderPassDesc;\n"
             "import Library.GPU.TilePyramid;\n"
-            "GpuTextureId closedTexture() {\n"
+            "Handle<GpuTexture> closedTexture() {\n"
             "\tGpuDevice dev = createForBackend(GpuBackendKind.Software); try {\n"
             "\tGpuTexture drawn = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try {\n"
             "\t\treturn drawn.id;\n"

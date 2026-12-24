@@ -5,6 +5,14 @@ import Library.Core.Bytes.CodecOps;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
+/// A copy of `count` bytes of `source` from `offset` on, or of all of them, which stays the same when `source` changes.
+MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = null) {
+	i64 length = count || source.length - offset;
+	MemoryRange<u8> copy = MemoryRange.allocate<u8>(length);
+	copy.copyRange(0, source, offset, length);
+	return copy;
+}
+
 /// What every USB descriptor starts with: how many bytes it has, and which one it is.
 public struct UsbDescriptorHeader {
 	public u8 length = 0;
