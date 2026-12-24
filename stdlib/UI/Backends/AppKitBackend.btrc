@@ -299,7 +299,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			return;
 		}
 		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
-			NodePeer? peer = self.peers[self.peers.handleAt(slot)];
+			NodePeer? peer = self.peers.valueAt(slot);
 			if (peer != null) {
 				NSAppearanceCustomization_setAppearance(peer.view, app);
 			}
@@ -791,7 +791,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		}
 		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 			try {
-				self.peers[self.peers.handleAt(slot)]?.end();
+				self.peers.valueAt(slot)?.end();
 			} catch (IError ignored) {}
 		}
 		try {
