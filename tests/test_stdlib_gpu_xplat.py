@@ -283,7 +283,60 @@ void main() {
 """
 
 
+def run_gpu_app(name: str, main_src: str) -> list[str]:
+    """Builds a program for this host, runs it, and returns the lines it prints."""
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE)
+        if res.diagnostics:
+            raise AssertionError("\n".join(map(str, res.diagnostics)))
+        proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        if proc.returncode:
+            raise AssertionError(f"exit code {proc.returncode}: {proc.stdout}{proc.stderr}")
+        return proc.stdout.splitlines()
+
+
+UNREGISTERED_SHADER_SRC = """import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
+
+void main() {
+\tGpuDevice dev = GpuDevice.createSoftware(); try {
+\tGpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
+\tGpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("rp", ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+\tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
+\t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
+\t\ta.beginComputePass();
+\t\ta.setComputePipeline(cp.id);
+\t\ta.dispatch(1);
+\t\ta.endComputePass();
+\t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message); }
+\t\tGpuCommandEncoder b = dev.createCommandEncoder("render");
+\t\tb.beginRenderPass(rt.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+\t\tb.setRenderPipeline(rp.id);
+\t\tb.draw(3);
+\t\tb.endRenderPass();
+\t\ttry { dev.queue.submit(b.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message); }
+\t\tConsole.print(f"{dev.executedDispatches} dispatches, {dev.executedDraws} draws");
+\t} finally { rt.close(); } } finally { rp.close(); } } finally { cp.close(); } } finally { dev.close(); }
+}
+"""
+
+
 class GpuXplatTests(unittest.TestCase):
+    # Today the software device runs nothing for such a shader, reports no error and counts the command.
+    @unittest.expectedFailure
+    def test_software_device_refuses_a_shader_that_nobody_registered(self):
+        self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
+            "no software shader is registered as 'nowhere'",
+            "no software shader is registered as 'novert'",
+            "0 dispatches, 0 draws",
+        ])
+
     def test_webgpu_backend_full_c11_compile_and_link(self):
         """Full WebGPU backend + RawWebGpu WebIDL compiles cleanly and passes strict ISO C11 `-pedantic-errors`."""
         with tempfile.TemporaryDirectory() as td:
