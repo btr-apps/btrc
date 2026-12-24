@@ -22,11 +22,17 @@ public enum TestStatus : u8 { Passed = 0, Failed = 1, Skipped = 2 }
 	}
 }
 
-/// A test: a name, the code that checks something, and a tag that `run` can choose tests by.
-struct TestCase {
-	const string name;
-	const Function<void()> body;
-	const string tag;
+/// A test: the code that checks something, the names of the test and of its suite, and where it stands.
+public struct TestCase {
+	public const string suite;
+	public const string name;
+	public const Function<void()> body;
+	/// How long the test may take, in milliseconds, or 0 when it has no limit of its own. `TestSuite.run` ends no test.
+	public const i64 timeoutMs;
+	public const SourceLocation at;
+
+	/// The name that a filter and a report use: `StoreTest.addsANote`.
+	public string fullName { get => f"{self.suite}.{self.name}"; }
 }
 
 /// What came of one test case.
@@ -160,17 +166,13 @@ public class TestSuite {
 	/// Number of registered test cases.
 	@inline @realtime public i64 caseCount { get => self.cases.length; }
 
-	/// Registers a test case by `name` and `body`, returning `self` for fluent chaining.
-	public TestSuite add(string name, Function<void()> body, string tag = "") {
+	/// Adds the test `name` and returns this suite.
+	public TestSuite add(string name, Function<void()> body, SourceLocation at = @sourceLocation()) {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("a test case needs a name");
 		}
-		self.cases.push(TestCase(name, body, tag));
+		self.cases.push(TestCase(self.name, name, body, 0, at));
 		return self;
-	}
-
-	private bool matchesFilter(TestCase test, string filter) {
-		return filter.isEmpty || f"{self.name}.{test.name}".contains(filter) || test.tag.contains(filter);
 	}
 
 	private TestResult resultOf(TestCase test) {
@@ -183,9 +185,9 @@ public class TestSuite {
 		return TestResult(self.name, test.name, TestStatus.Passed, Measure.between(start, Measure.nanos()));
 	}
 
-	/// Runs the test cases whose name `Suite.case` or tag contains `filter`, and skips the others.
+	/// Runs the tests whose full name contains `filter`, and skips the others.
 	public TestSummary run(string filter = "") {
-		return TestSummary(self.cases.map((test) => self.matchesFilter(test, filter) ? self.resultOf(test) : TestResult(self.name, test.name, TestStatus.Skipped, 0)));
+		return TestSummary(self.cases.map((test) => test.fullName.contains(filter) ? self.resultOf(test) : TestResult(self.name, test.name, TestStatus.Skipped, 0)));
 	}
 }
 

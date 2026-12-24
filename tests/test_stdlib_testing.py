@@ -182,9 +182,9 @@ void main() {
 
 	// 3. TestSuite + TestRunner filtering, timing, toJSONValue/toJSON, and human reports
 	TestSuite suite = TestSuite("MathSuite")
-		.add("adds", () => { Expect.equal(i64(1) + 2, 3); }, "fast")
-		.add("fails", () => { Expect.equalNumber(i64(1), 2, "intentional"); }, "slow")
-		.add("near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); }, "fast");
+		.add("fast_adds", () => { Expect.equal(i64(1) + 2, 3); })
+		.add("fails", () => { Expect.equalNumber(i64(1), 2, "intentional"); })
+		.add("fast_near_pi", () => { Expect.near(Math.pi(), 3.14159, 1e-4); });
 	TestRunner runner = TestRunner().addSuite(suite);
 	TestSummary full = runner.runAll();
 	Console.print(full.total == 3 && full.passed == 2 && full.failed == 1 && full.skipped == 0 && !full.allPassed);
@@ -198,7 +198,7 @@ void main() {
 	Expect.equal(full.results.length, 3);
 	TestSummary satSum = TestSummary([TestResult("S", "a", TestStatus.Passed, I64_MAX - 5), TestResult("S", "b", TestStatus.Passed, 100)]);
 	Expect.equal(Expect.notNull(satSum.totalDurationNanos), I64_MAX);
-	Console.print(JSON.asObject(parsed) != null && human.contains("[PASS] MathSuite.adds") && human.contains("[FAIL] MathSuite.fails"));
+	Console.print(JSON.asObject(parsed) != null && human.contains("[PASS] MathSuite.fast_adds") && human.contains("[FAIL] MathSuite.fails"));
 
 	// 4. TestDir isolation, Path.parent, File.linkInfo symlink validation, and recursive cleanup
 	Expect.throws(() => { TestDir _a = TestDir.create("../bad"); _a.close(); }, "prefix");
