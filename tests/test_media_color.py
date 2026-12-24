@@ -722,5 +722,56 @@ void main() {
         self.assertEqual(struct.unpack(">60H", b"".join(rows)), struct.unpack("<60H", little))
 
 
+class RowsAtATime(_MediaTestCase):
+    def test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image(self):
+        lines = self.run_media("""
+import Library.Core.Bytes.Bytes;
+import Library.Media.JpegWriter;
+
+string attempt(Function<void()> body) {
+	try { body(); } catch (InvalidArgumentError e) { return e.message(); }
+	return "nothing";
+}
+
+void main() {
+	Vector<PixelFormat> formats = [PixelFormat.RGBA8, PixelFormat.Gray8, PixelFormat.RGBA32F];
+	for format in formats {
+		ImageBuffer image = ImageBuffer.allocate(300, 211, format, ColorSpace.DisplayP3);
+		for (i64 y = 0; y < 211; y += 1) { for (i64 x = 0; x < 300; x += 1) {
+			image.setPixelF32(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, 1.0));
+		} }
+		for half in [false, true] {
+			ByteBuffer file = ByteBuffer();
+			Vector<i64> largest = [0];
+			JpegWriter writer = JpegWriter(300, 211, (part) => {
+				file.writeBytes(part);
+				largest[0] = Math.max(largest[0], part.length);
+			}, 90, half);
+			i64 y = 0;
+			i64 count = 1;
+			while (y < 211) {
+				i64 rows = Math.min(count, 211 - y);
+				writer.write(image.crop(0, y, 300, rows));
+				y += rows;
+				count += 13;
+			}
+			writer.finish();
+			MemoryRange<u8> whole = JpegCodec.encode(image, 90, half);
+			Console.print(f"{pixelFormatName(format)} {file.toMemoryRange() == whole}, parts under a quarter: {largest[0] < whole.length / 4}");
+		}
+	}
+	JpegWriter writer = JpegWriter(4, 4, (part) => {});
+	writer.write(ImageBuffer.allocateRGBA8(4, 1));
+	Console.print(attempt(() => { writer.write(ImageBuffer.allocateRGBA8(4, 4)); }));
+	Console.print(attempt(() => { writer.write(ImageBuffer.allocateRGBA8(4, 1, ColorSpace.DisplayP3)); }));
+	Console.print(attempt(() => { writer.finish(); }));
+}
+""")
+        self.assertEqual(lines, [f"{name} true, parts under a quarter: true" for name in ("RGBA8", "Gray8", "RGBA32F") for _ in range(2)] + [
+            "JPEG: 4 x 4 pixels don't fit into the 4 x 3 that are left of the image",
+            "JPEG: these rows aren't gray or colored in the same way as the first ones",
+            "JPEG: only 1 of the image's 4 rows were written"])
+
+
 if __name__ == "__main__":
     unittest.main()
