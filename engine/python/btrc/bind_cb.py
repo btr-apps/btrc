@@ -20,21 +20,15 @@ from .conventions import BindingError, ClassifiedModule, Convention, HandleSpec,
 
 OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
-UUID_RE = re.compile(r"\A([0-9A-Fa-f]{8})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{12})\Z")
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
 DEL_M_KEYS = frozenset({"name", "selector", "c-result", "result", "closed-value", "encoding", "params"})
 COM_M_KEYS = frozenset({"name", "c-result", "result", "closed-value", "params"})
 
 
-def parse_guid_bytes(raw: str) -> str:
-    """Converts a standard UUID string into a 16-byte little-endian COM GUID initializer."""
-    m = UUID_RE.match(raw)
-    if m is None:
-        raise BindingError("E0144", f"invalid COM IID '{raw}'")
-    d1, d2, d3 = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
-    tail = bytes.fromhex(m.group(4) + m.group(5))
-    bs = [*d1.to_bytes(4, "little"), *d2.to_bytes(2, "little"), *d3.to_bytes(2, "little"), *tail]
-    return ", ".join(str(b) for b in bs)
+def parse_guid_bytes(uuid: str) -> str:
+    """The 16 bytes of a COM GUID, whose first three numbers are little-endian."""
+    raw = bytes.fromhex(uuid.replace("-", ""))
+    return ", ".join(map(str, (*raw[3::-1], *raw[5:3:-1], *raw[7:5:-1], *raw[8:])))
 
 
 def _compile_pat(pat: str, name: str) -> None:
