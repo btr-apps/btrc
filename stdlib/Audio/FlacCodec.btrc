@@ -155,7 +155,7 @@ public class FlacCodec {
 		}
 		i64 sampleBits = audio.bitsPerSample;
 		i64 bpsBytes = (sampleBits + 7) / 8;
-		i64 streamInfoLen = FlacStreamInfoHeader.byteSize() + FLAC_MD5_SIZE;
+		i64 streamInfoLen = Bytes.sizeOf<FlacStreamInfoHeader>() + FLAC_MD5_SIZE;
 		ByteWriter out = ByteWriter(64 + audio.frameCount * audio.channels * bpsBytes);
 		out.writeU32BE(FLAC_MAGIC);
 
@@ -163,7 +163,7 @@ public class FlacCodec {
 		out.writeU32BE(metaPacked);
 
 		u64 streamPacked = (u64(audio.sampleRate) << 44) | (u64(audio.channels - 1) << 41) | (u64(audio.bitsPerSample - 1) << 36) | (u64(audio.frameCount) & 0xFFFFFFFFF);
-		FlacStreamInfoHeader(u16(effBlock), u16(effBlock), streamPacked).write(out);
+		out.write(FlacStreamInfoHeader(u16(effBlock), u16(effBlock), streamPacked = streamPacked));
 		out.writeBytes(FlacCodec.computePcmMd5(audio));
 
 		FlacChecksums checksums = FlacChecksums();
@@ -208,7 +208,7 @@ public class FlacCodec {
 	public static FlacAudio decode(MemoryRange<u8> bytes) {
 		i64 magicLen = 4;
 		i64 metaHdrLen = 4;
-		i64 siHdrLen = FlacStreamInfoHeader.byteSize();
+		i64 siHdrLen = Bytes.sizeOf<FlacStreamInfoHeader>();
 		i64 streamInfoLen = siHdrLen + FLAC_MD5_SIZE;
 		if (bytes.length < magicLen + metaHdrLen + streamInfoLen) {
 			throw FormatError("FLAC stream too short");
@@ -242,7 +242,7 @@ public class FlacCodec {
 				if (blockLen != streamInfoLen) {
 					throw FormatError("FLAC STREAMINFO block must be 34 bytes");
 				}
-				FlacStreamInfoHeader si = FlacStreamInfoHeader.decode(bytes, pos);
+				FlacStreamInfoHeader si = bytes.read<FlacStreamInfoHeader>(pos);
 				sampleRate = i64((si.streamPacked >> 44) & 0xFFFFF);
 				channels = i64(((si.streamPacked >> 41) & 0x7) + 1);
 				bits = i64(((si.streamPacked >> 36) & 0x1F) + 1);

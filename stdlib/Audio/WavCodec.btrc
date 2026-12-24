@@ -22,8 +22,6 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.SampleFormat;
 import Library.Core.Bytes.Bytes;
 
-const u32 FOURCC_FMT = 0x666D7420;
-const u32 FOURCC_DATA = 0x64617461;
 const u16 WAV_FORMAT_PCM = 1;
 const u16 WAV_FORMAT_IEEE_FLOAT = 3;
 const u16 WAV_FORMAT_EXTENSIBLE = 0xFFFE;
@@ -140,9 +138,9 @@ public class WavCodec {
 	public static MemoryRange<u8> encode(WavAudio audio) {
 		SampleFormat format = audio.format;
 		u16 audioTag = sampleFormatIsFloat(format) ? WAV_FORMAT_IEEE_FLOAT : WAV_FORMAT_PCM;
-		i64 riffSize = WavRiffHeader.byteSize();
-		i64 chunkHdrSize = WavChunkHeader.byteSize();
-		i64 fmtSize = WavFmtPcm.byteSize();
+		i64 riffSize = Bytes.sizeOf<WavRiffHeader>();
+		i64 chunkHdrSize = Bytes.sizeOf<WavChunkHeader>();
+		i64 fmtSize = Bytes.sizeOf<WavFmtPcm>();
 		i64 fmtBodyOff = riffSize + chunkHdrSize;
 		i64 dataHdrOff = fmtBodyOff + fmtSize;
 		i64 headerBytes = dataHdrOff + chunkHdrSize;
@@ -161,17 +159,10 @@ public class WavCodec {
 		i64 totalBytes = headerBytes + dataBytes + padByte;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalBytes);
 
-		WavRiffHeader riff = WavRiffHeader(u32(totalBytes - chunkHdrSize));
-		riff.encodeInto(out, 0);
-
-		WavChunkHeader fmtHdr = WavChunkHeader(FOURCC_FMT, u32(fmtSize));
-		fmtHdr.encodeInto(out, riffSize);
-
-		WavFmtPcm fmt = WavFmtPcm(audioTag, u16(audio.channels), u32(audio.sampleRate), u32(byteRate), u16(blockAlign), u16(sampleFormatBitDepth(format)));
-		fmt.encodeInto(out, fmtBodyOff);
-
-		WavChunkHeader dataHdr = WavChunkHeader(FOURCC_DATA, u32(dataBytes));
-		dataHdr.encodeInto(out, dataHdrOff);
+		out.write(0, WavRiffHeader(size = u32(totalBytes - chunkHdrSize)));
+		out.write(riffSize, WavChunkHeader(WAV_FMT, u32(fmtSize)));
+		out.write(fmtBodyOff, WavFmtPcm(audioTag, u16(audio.channels), u32(audio.sampleRate), u32(byteRate), u16(blockAlign), u16(sampleFormatBitDepth(format))));
+		out.write(dataHdrOff, WavChunkHeader(WAV_DATA, u32(dataBytes)));
 
 		i64 pos = headerBytes;
 		Vector<MemoryRange<f32>> channels = audio.channelData;
@@ -190,15 +181,18 @@ public class WavCodec {
 	/// Reads a WAV file and checks its sizes. A program that writes into a pipe can't go back to fill in the sizes of the file
 	/// and its data, and leaves the largest number there: both then reach to the end of `bytes`.
 	public static WavAudio decode(MemoryRange<u8> bytes) {
-		i64 riffSize = WavRiffHeader.byteSize();
-		i64 chunkHdrSize = WavChunkHeader.byteSize();
-		i64 fmtSize = WavFmtPcm.byteSize();
+		i64 riffSize = Bytes.sizeOf<WavRiffHeader>();
+		i64 chunkHdrSize = Bytes.sizeOf<WavChunkHeader>();
+		i64 fmtSize = Bytes.sizeOf<WavFmtPcm>();
 		i64 minHeaderBytes = riffSize + chunkHdrSize + fmtSize + chunkHdrSize;
 		if (bytes.length < minHeaderBytes) {
 			throw FormatError("WAV buffer too short (minimum 44 bytes)");
 		}
-		WavRiffHeader riff = WavRiffHeader.decode(bytes, 0);
-		i64 riffPayload = riff.chunkSize == U32_MAX ? bytes.length - chunkHdrSize : i64(riff.chunkSize);
+		WavRiffHeader riff = bytes.read<WavRiffHeader>(0);
+		if (!riff.isValid) {
+			throw FormatError("WAV: the file doesn't start with RIFF and WAVE");
+		}
+		i64 riffPayload = riff.size == U32_MAX ? bytes.length - chunkHdrSize : i64(riff.size);
 		i64 minRiffPayload = minHeaderBytes - chunkHdrSize;
 		if (riffPayload < minRiffPayload || riffPayload > bytes.length - chunkHdrSize) {
 			throw FormatError("WAV RIFF chunkSize out of bounds");
@@ -216,30 +210,34 @@ public class WavCodec {
 			if (riffEnd - pos < chunkHdrSize) {
 				throw FormatError("WAV truncated chunk header");
 			}
-			WavChunkHeader hdr = WavChunkHeader.decode(bytes, pos);
-			i64 cSize = i64(hdr.chunkSize);
+			WavChunkHeader hdr = bytes.read<WavChunkHeader>(pos);
+			i64 cSize = i64(hdr.size);
 			i64 bodyPos = pos + chunkHdrSize;
-			if (hdr.chunkId == FOURCC_DATA && hdr.chunkSize == U32_MAX) {
+			if (hdr.name == WAV_DATA && hdr.size == U32_MAX) {
 				cSize = riffEnd - bodyPos;
 			}
 			if (cSize < 0 || cSize > riffEnd - bodyPos) {
 				throw FormatError("WAV chunk payload exceeds container bounds");
 			}
-			if (hdr.chunkId == FOURCC_FMT) {
+			if (hdr.name == WAV_FMT) {
 				if (cSize < fmtSize) {
 					throw FormatError("WAV fmt chunk smaller than 16 bytes");
 				}
-				WavFmtPcm found = WavFmtPcm.decode(bytes, bodyPos);
+				WavFmtPcm found = bytes.read<WavFmtPcm>(bodyPos);
 				formatTag = i64(found.audioFormat);
 				if (found.audioFormat == WAV_FORMAT_EXTENSIBLE) {
-					if (cSize < fmtSize + WavFmtExtension.byteSize()) {
+					if (cSize < fmtSize + Bytes.sizeOf<WavFmtExtension>()) {
 						throw FormatError("WAV extensible fmt chunk smaller than 40 bytes");
 					}
-					formatTag = i64(WavFmtExtension.decode(bytes, bodyPos + fmtSize).audioFormat);
+					WavFmtExtension extension = bytes.read<WavFmtExtension>(bodyPos + fmtSize);
+					if (!extension.isPlain) {
+						throw FormatError("WAV: the subformat of the fmt chunk isn't one of a plain format tag");
+					}
+					formatTag = i64(extension.audioFormat);
 				}
 				fmtChunk = found;
 				hasFmt = true;
-			} else if (hdr.chunkId == FOURCC_DATA) {
+			} else if (hdr.name == WAV_DATA) {
 				dataOff = bodyPos;
 				dataLen = cSize;
 				hasData = true;
