@@ -189,13 +189,6 @@ struct SpirvMember {
 	u32 index;
 	u32 what;
 	u32 value;
-
-	@inline @noThrow SpirvMember(i64 block, u32 index, u32 what, u32 value) {
-		self.block = block;
-		self.index = index;
-		self.what = what;
-		self.value = value;
-	}
 }
 
 /// What the pass over a module learns about each result id.

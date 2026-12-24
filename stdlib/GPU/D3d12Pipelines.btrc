@@ -365,11 +365,6 @@ class D3d12RenderPipelineEntry {
 struct D3d12ComputePipelineEntry {
 	const ID3D12PipelineState pipeline;
 	const D3d12Layout layout;
-
-	D3d12ComputePipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout) {
-		self.pipeline = pipeline;
-		self.layout = layout;
-	}
 }
 
 /// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.

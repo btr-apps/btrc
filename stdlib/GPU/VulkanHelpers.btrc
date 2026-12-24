@@ -205,13 +205,6 @@ struct VkUse {
 	u32 stages;
 	bool writes;
 
-	@inline @noThrow VkUse(u32 layout, u32 access, u32 stages, bool writes) {
-		self.layout = layout;
-		self.access = access;
-		self.stages = stages;
-		self.writes = writes;
-	}
-
 	@inline @realtime @noThrow static VkUse copySource() {
 		return VkUse(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_TRANSFER_BIT, false);
 	}

@@ -49,12 +49,6 @@ struct GpuTextureSeen {
 	i64 checked;
 	// The pipeline, pass and binding for which it was found to be right, as one number.
 	i64 fits;
-
-	@inline @noThrow GpuTextureSeen(Handle<GpuTexture> id, i64 checked, i64 fits) {
-		self.id = id;
-		self.checked = checked;
-		self.fits = fits;
-	}
 }
 
 /// Checks the draws and dispatches of command buffers. It keeps its lists, so a frame allocates nothing.
