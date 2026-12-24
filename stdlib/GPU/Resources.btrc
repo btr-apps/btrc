@@ -186,8 +186,8 @@ class GpuPipelineFacts {
 	}
 
 	/// Puts the bindings that a backend found in the compiled shaders in place of the declared ones. Where the
-	/// compiled shader doesn't tell which kind of buffer or texture it reads, how much of it, or its shape, the declared one
-	/// counts.
+	/// compiled shader doesn't tell which kind of buffer or texture it reads, or its shape, the declared one counts. Of
+	/// the two sizes the larger one counts, because Metal tells only the size of one element for a pointer.
 	void compiled(Vector<GpuBindingNeed> found) {
 		for (i64 i = 0; i < found.length; i += 1) {
 			GpuBindingNeed need = found[i];
@@ -196,9 +196,7 @@ class GpuPipelineFacts {
 				if (need.kind == ShaderBindingKind.Buffer || need.kind == ShaderBindingKind.Texture) {
 					need.kind = have.kind;
 				}
-				if (need.byteSize == 0) {
-					need.byteSize = have.byteSize;
-				}
+				need.byteSize = Math.max(need.byteSize, have.byteSize);
 				need.texture = mergedShape(need.texture, have.texture);
 				found[i] = need;
 			}
