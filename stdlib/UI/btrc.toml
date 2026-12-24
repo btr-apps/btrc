@@ -142,6 +142,8 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # What an `id` is.
 [native.bindings.overrides]
+"NSURL.fileURLWithPath:".blocking = "io"
+"NSSavePanel.runModal".blocking = "threadWait"
 class_createInstance = { result = "nullable_handle:NSView" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }

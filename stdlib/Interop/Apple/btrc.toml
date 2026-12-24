@@ -41,6 +41,10 @@ symbols = [
 	"NSProcessInfo.lowPowerModeEnabled",
 ]
 
+[native.bindings.overrides]
+dispatch_semaphore_wait.blocking = "threadWait"
+"NSProcessInfo.hostName".blocking = "io"
+
 [native.bindings.overrides.dispatch_queue_create]
 status = "nullErrno"
 

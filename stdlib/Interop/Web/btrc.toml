@@ -32,6 +32,16 @@ symbols = [
 	"Storage.clear",
 ]
 
+[native.bindings.overrides]
+"WebStorage.localStorage".blocking = "io"
+"WebStorage.sessionStorage".blocking = "io"
+"Storage.length".blocking = "io"
+"Storage.key".blocking = "io"
+"Storage.getItem".blocking = "io"
+"Storage.setItem".blocking = "io"
+"Storage.removeItem".blocking = "io"
+"Storage.clear".blocking = "io"
+
 [[platform.modules]]
 os = ["web"]
 modules = ["WebSystem.btrc"]

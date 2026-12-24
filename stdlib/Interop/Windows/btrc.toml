@@ -21,27 +21,42 @@ symbols = [
 	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
+[native.bindings.overrides]
+Sleep.blocking = "threadWait"
+WaitForSingleObject.blocking = "threadWait"
+
 [native.bindings.overrides.CreateFileW]
+blocking = "io"
 status = "invalidWin"
 [native.bindings.overrides.CreateFileW.parameters]
 arg0 = "wide_text"
 arg3 = "nullable"
 arg6 = "nullable"
 
+[native.bindings.overrides.DeleteFileW]
+blocking = "io"
 [native.bindings.overrides.DeleteFileW.parameters]
 arg0 = "wide_text"
 
+[native.bindings.overrides.CreateDirectoryW]
+blocking = "io"
 [native.bindings.overrides.CreateDirectoryW.parameters]
 arg0 = "wide_text"
 arg1 = "nullable"
 
+[native.bindings.overrides.RemoveDirectoryW]
+blocking = "io"
 [native.bindings.overrides.RemoveDirectoryW.parameters]
 arg0 = "wide_text"
 
+[native.bindings.overrides.ReadFile]
+blocking = "io"
 [native.bindings.overrides.ReadFile.parameters]
 arg3 = "out"
 arg4 = "nullable"
 
+[native.bindings.overrides.WriteFile]
+blocking = "io"
 [native.bindings.overrides.WriteFile.parameters]
 arg3 = "out"
 arg4 = "nullable"
