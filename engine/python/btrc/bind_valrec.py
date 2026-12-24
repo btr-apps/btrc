@@ -35,7 +35,7 @@ def type_map_for(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
 def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sym_key: str,
                       nxt: RawParam | None) -> None:
     """Rejects `_Nullable` and `(T*, count)` array-pair patterns on by-value foreign record pointers."""
-    if ref.nullable is True or p.optional or po == "nullable":
+    if po == "nullable" or (po != "out" and (ref.nullable is True or p.optional)):
         raise cls._err(f"nullable by-value pointer '{p.name or pname}' of '{sym_key}' is not supported")
     if nxt is not None and cls._int_len_type(nxt):
         unnamed = {x.strip() for r in cls.conv.rules_of("buffer_unnamed")
@@ -51,7 +51,7 @@ def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
     if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
         return None
     if (tm := _valrec_lookup(cls.conv, ref)) is not None:
-        _check_valrec_ptr(cls, ref, p, pname, "", sym_key, nxt)
+        _check_valrec_ptr(cls, ref, p, pname, "out" if tier == "manifest" else "", sym_key, nxt)
         to_t = tm["to"]
         return BoundParam(pname, "out_scalar", to_t, cls._mp("addrType").format(elem=to_t),
                           tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_valrec", orig_idx=orig_idx)

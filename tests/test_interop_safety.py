@@ -922,17 +922,16 @@ class Globals(Interop):
     """A variable that C can change is read each time, and `"out"` holds where a header says _Nullable."""
 
     HEADER = (
-        "#include <stdint.h>\n#ifndef __clang__\n#define _Nullable\n#endif\nstruct time { int32_t seconds; };\n"
+        "#include <stdint.h>\n#ifdef __clang__\n#pragma clang diagnostic ignored \"-Wnullability-extension\"\n#else\n"
+        "#define _Nullable\n#endif\nstruct time { int32_t seconds; };\n"
         "typedef uint32_t port_t;\nextern port_t own_port;\nport_t own_port = 7;\n"
         "static inline void change(struct time *_Nullable left) { own_port += 1; if (left) left->seconds = 5; }\n")
 
-    @unittest.expectedFailure  # E0144: symbol 'own_port' not found in declared headers/sources
     def test_a_variable_is_read_each_time(self):
         self.prints(["7", "8"], 'symbols = ["own_port", "change"]\n[native.bindings.overrides.change]\n'
                     'parameters = { left = "null" }\n', self.HEADER,
                     "void main() {\n\tConsole.print(own_port());\n\tchange();\n\tConsole.print(own_port());\n}\n")
 
-    @unittest.expectedFailure  # E0144: nullable by-value pointer 'left' of 'change' is not supported
     def test_out_gives_a_record_that_c_need_not_fill(self):
         self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n'
                     '[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\nby-value = true\n'
@@ -997,7 +996,6 @@ class OnWindows(Interop):
                        timeout=300, cwd=program.parent)
         self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
 
-    @unittest.expectedFailure  # E0900: call to undeclared function 'GetLastError'
     def test_the_last_error_of_a_function_from_any_header(self):
         """What the binder calls itself, GetLastError here, is declared if the package names a few headers only."""
         with mock.patch.dict(os.environ, {"BTRC_CC": str(self.folder / "cc")}):

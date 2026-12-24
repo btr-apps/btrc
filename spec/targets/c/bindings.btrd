@@ -275,11 +275,11 @@ irreducible externErrno;
 irreducible externClearErrno;
 
 @emit("((int32_t)GetLastError())")
-@include("stdint.h")
+@include("stdint.h", "windows.h")
 irreducible externWinError;
 
 @emit("((int32_t)WSAGetLastError())")
-@include("stdint.h")
+@include("stdint.h", "winsock2.h")
 irreducible externWsaError;
 
 @emit("btrc__jni_check_exc__()",

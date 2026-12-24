@@ -205,10 +205,11 @@ class CReader:
                     else self._parse_struct(stmt, header, assume_nonnull))
         clean, meta = self._clean_attrs(stmt)
         lhs = clean[:(eq_i := clean.index("=") if "=" in clean else len(clean))]
+        fixed = any(t in self.s_const for t in lhs[:-1])  # else it's worth what C last wrote to it
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
-                and (any(t in self.s_const for t in lhs[:-1]) or "".join(lhs).count("*") == 2)):
+                and (fixed or any(t in self.s_stor for t in stmt))):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
-            tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
+            tv = self._eval_typed(clean[eq_i + 1:]) if fixed else None
             res = self._resolve_scalar(tref.raw) if tref.pointers == 0 and not tref.c_tag else ""
             is_b = bool(self.bool_type and self.conv.type_maps.get(res, {}).get("to") == self.bool_type)
             cv = (bind_eval.convert_c_const(tv[0], self.cast_ranges.get(res), is_b)
