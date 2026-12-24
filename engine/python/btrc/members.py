@@ -180,6 +180,10 @@ class Members(Inference):
                 msg = (f"'{function['name']}' takes at least {least} argument{'s' * (least != 1)}, not {len(value)}"
                        if not named and defaults else f"'{function['name']}' needs an argument for '{labels[slot]}'")
                 raise CheckError(core.word, "E0103", msg)
+            if (placed := function.get("placed", {}).get(str(slot))) is not None:  # it stands at the call: see @place
+                ordered[slot] = self.node([NODE, placed, *[core.word.token] * 2, []], core.word.expansion)
+                self.expect(core, wanted, ordered[slot], deferred)
+                continue
             arg = Core(self.language.default_argument,
                        [function, Word(str(slot), core.word.token, core.word.expansion)], core.word)
             arg.generics = {**arg.feature.generics, **function.get("generics", {})}

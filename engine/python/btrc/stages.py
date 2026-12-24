@@ -214,8 +214,9 @@ class Stages(Annotations, Constants, Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "promises", "constructor",
-                                                      "closes", "closes_params", "lazy", "constraints", "param_ranges",
-                                                      "result_range", "proven", "mutating", "memberwise")
+                                                      "closes", "closes_params", "lazy", "placed", "constraints",
+                                                      "param_ranges", "result_range", "proven", "mutating",
+                                                      "memberwise")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -448,7 +449,12 @@ class Stages(Annotations, Constants, Run):
         """A declaration's forward declarations: its lines for the sections of the files that use
         it, with the headers and the other declarations that those lines need."""
         [made] = yield [("check", path, label, n, *types)]
-        return (yield from effect_graph.forward(path, made)) if made and not made["diagnostics"] else None
+        if not made or made["diagnostics"]:
+            return None
+        names, texts = [*made["forward"]["sections"]], [{"definition": t} for t in made["forward"]["sections"].values()]
+        texts = yield from self.resolve_lines(path, [(label, n)] * len(texts), texts)
+        sections = {name: each["definition"] for name, each in zip(names, texts)}
+        return (yield from effect_graph.forward(path, {**made, "forward": {**made["forward"], "sections": sections}}))
 
     # Results
 
