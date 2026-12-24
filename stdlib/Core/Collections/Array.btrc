@@ -120,6 +120,12 @@ public class Array<T> implements IIterable<T> {
 		if (count == 0) {
 			return;
 		}
+		Address<T> to = Memory.offset(self.storage.start, dstOffset);
+		Address<T> from = Memory.offset(source.storage.start, srcOffset);
+		if (!Memory.holdsReferences(to)) {
+			Memory.move(to, from, count);
+			return;
+		}
 		bool same = @addressInt(self.storage.start) == @addressInt(source.storage.start);
 		if (same && dstOffset > srcOffset) {
 			for (i64 i = count - 1; i >= 0; i -= 1) {
@@ -143,8 +149,13 @@ public class Array<T> implements IIterable<T> {
 			return out;
 		}
 		Storage<T> buf = Storage.withRoom<T>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			Memory.initialize(buf.start, i, Memory.read(self.storage.start, start + i));
+		Address<T> from = Memory.offset(self.storage.start, start);
+		if (!Memory.holdsReferences(from)) {
+			Memory.move(buf.start, from, n);
+		} else {
+			for (i64 i = 0; i < n; i += 1) {
+				Memory.initialize(buf.start, i, Memory.read(from, i));
+			}
 		}
 		buf.count = n;
 		out.storage = buf;

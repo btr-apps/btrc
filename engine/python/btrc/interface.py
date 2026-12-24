@@ -187,6 +187,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
                        for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
                  if is_effect_wrap else "")
+    if is_effect_wrap:
+        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for p, c in parameters[:-1]
+                                                if p.kind in language.effect_kinds and c[0] == NODE)
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))

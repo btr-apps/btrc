@@ -284,8 +284,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
     if overrides and replaced is not None:
         checker.replaced.append(((inherited, replaced), (type, own)))
-        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
-                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        effects.check_override(checker.language, word, own, replaced, inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
         check_range_override(word, own, replaced, inherited.word)
 
@@ -417,8 +416,7 @@ def inherits(checker: Checker, core: Core) -> None:
             if declaring not in chain:
                 checker.replaced.append(((declaring, function), used))
                 w = Word(word, name.token, name.expansion)
-                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
-                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                effects.check_override(checker.language, w, used[1], function, declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
                 check_range_override(w, used[1], function, declaring.word)
             if slot is not None and emit_vt:

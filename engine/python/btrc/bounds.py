@@ -236,7 +236,7 @@ def check(checker, declaration: Core) -> None:
                                 and (kind != "safeDiv" or not_eq(args[1], -1, cur, checker))))
                     cand = matching_fast_path(owner_t, fn, fast_n) if ok else None
                     if cand is not None:
-                        node.values[fn_idx] = cand
+                        node.values[fn_idx] = {**cand, "entry": True} if fn.get("entry") else cand
                         break
         if feat.assigns:
             apply_assigns(node, cur, checker)
