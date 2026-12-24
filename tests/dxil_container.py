@@ -155,8 +155,13 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
     values = [(code, operands) for where, code, operands in records if where == 8 and code in (7, 8)]
     functions = {i: operands for i, (code, operands) in enumerate(values) if code == 8}
     [entry] = [i for i, operands in functions.items() if not operands[2]]
-    for code, (ty, *more) in values:  # a table of constants: its type is an array, it never changes, and nothing outside sees it
-        assert code == 8 or types[ty][0] == 11 and more[0] == 3 and more[1] and more[2] == 3
+    shared = 0
+    for code, (ty, *more) in values:  # a table of constants, which never changes, or memory of a workgroup, in address space 3
+        if code == 7:
+            kind, (count, scalar) = types[ty]
+            assert kind == 11 and (more[0] == 3 and more[1] and more[2] == 3 or more[:4] == [14, 0, 0, 3] and threads)
+            shared += (more[0] == 14) * count * {(3, ()): 4, (10, ()): 2}.get((types[scalar][0], (*types[scalar][1],)), sum(types[scalar][1]) // 8)
+    assert shared <= 32768, "Direct3D gives a workgroup 32 KiB"
     code, (_, result, *takes) = types[functions[entry][0]]
     assert code == 21 and types[result][0] == 2 and not takes, "an entry point is a void ()"
     names = {operands[0]: bytes(operands[1:]).decode() for operands in of(14, 1)}

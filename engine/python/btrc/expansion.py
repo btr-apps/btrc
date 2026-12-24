@@ -224,6 +224,8 @@ class Expansion(Lowerer):
             return self.part(self.place(rest[0]), int(rest[1]))
         if h == "item":
             return self.item(rest[0], self.place(rest[1]), self.expr(rest[2]))
+        if h == "address":
+            return self.pointer(self.place(rest[0]).of)
         if h == "expand":
             return self.call(*rest)
         if h == "def":
@@ -261,8 +263,10 @@ class Expansion(Lowerer):
         if h == "table":
             data = scalars(args[0])
             if all(each in self.defs or each[0] != "%" for each in data):  # constants: nothing has to be computed
-                return Slots(self.storage(head, data))
+                return Slots(self.storage(head, "data", data))
             return self.variable(head, *args)
+        if h == "global":
+            return Slots(self.storage(head, *args))
         if h == "noted":
             self.notes |= dict.fromkeys(scalars(args[0]), head)
             return args[0]
@@ -282,8 +286,11 @@ class Expansion(Lowerer):
 
     def instruction(self, op: int | str, operands: tuple) -> str:
         out = self.fresh()
-        self.emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], out)
+        self.emit_fn(op, operands, out)
         return out
+
+    def emit_fn(self, op: int | str, operands, *result) -> None:
+        super().emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], *result)
 
     def call(self, name: str, *args):
         params, (result, ty), *body = self.known["fn"][name]
@@ -312,8 +319,8 @@ class Expansion(Lowerer):
             self.store(slots, value)
         return slots
 
-    def storage(self, ty: str, data=None):
-        """The slots of a variable of a type, or the rows of constants that an array of them has."""
+    def storage(self, ty: str, kind: str = "", data=None):
+        """The slots of a variable of a type, or the rows of an array that `kind` declares, which can hold `data`."""
         if ty not in self.known["type"]:
             return self.slot(ty)
         if ty not in self.known["array"]:
@@ -322,7 +329,7 @@ class Expansion(Lowerer):
         for each, value in zip(leaves, data or leaves):
             rows.setdefault(each, []).append(value)
             cells.append((each, len(rows[each]) - 1))
-        made = {each: self.expr(["data", self.fresh(), each, str(len(row)), *row]) if data
+        made = {each: self.expr([kind, self.fresh(), each, str(len(row)), *(row if data else ())]) if kind
                 else self.slot(each, len(row)) for each, row in rows.items()}
         return self.shaped(ty, (Cell(made[each], each, len(rows[each]), n) for each, n in cells))
 
