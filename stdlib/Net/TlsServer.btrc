@@ -109,6 +109,7 @@ public class TlsServer {
 			if (tcpHolder == null) {
 				throw TlsError("TCP accept failed", TlsAlertDescription.InternalError);
 			}
+			tcpHolder.setNoDelay(true);
 			if (self.config.readTimeoutMs >= 0) {
 				tcpHolder.setReadTimeout(self.config.readTimeoutMs);
 			}
@@ -244,7 +245,9 @@ public class TlsServer {
 		if (clientShare == null || config.forceHelloRetryRequest) {
 			usedHrr = true;
 			MemoryRange<u8> hrrCookie = SystemRandom.bytes(TLS_HRR_COOKIE_BYTES);
-			MemoryRange<u8> hrr = TlsWireCodec.buildServerHello(TlsWireCodec.hrrSentinelRandom(), ch.legacySessionId, chosenSuite, chosenGroup, null, hrrCookie);
+			// RFC 8446 §4.2.8: omit key_share in HRR if the client already supplied a share for the chosen group.
+			TlsNamedGroup? hrrGroup = clientShare == null ? chosenGroup : null;
+			MemoryRange<u8> hrr = TlsWireCodec.buildServerHello(TlsWireCodec.hrrSentinelRandom(), ch.legacySessionId, chosenSuite, hrrGroup, null, hrrCookie);
 			transcript.replaceWithMessageHash(hashAlgo);
 			transcript.update(hrr);
 			stream.sendPlaintextRecord(TlsContentType.Handshake, hrr, TLS_LEGACY_VERSION);

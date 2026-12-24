@@ -166,6 +166,7 @@ public class TlsStream implements ITransport {
 			if (config.writeTimeoutMs >= 0) {
 				tcpHolder.setWriteTimeout(config.writeTimeoutMs);
 			}
+			tcpHolder.setNoDelay(true);
 			TcpStream tcp = tcpHolder;
 			tcpHolder = null;
 			return TlsStream.clientOverTransport(tcp, config, config.serverName);
@@ -188,6 +189,7 @@ public class TlsStream implements ITransport {
 			if (config.writeTimeoutMs >= 0) {
 				tcpHolder.setWriteTimeout(config.writeTimeoutMs);
 			}
+			tcpHolder.setNoDelay(true);
 			TcpStream tcp = tcpHolder;
 			tcpHolder = null;
 			return TlsStream.clientOverTransport(tcp, config, effectiveName);
@@ -289,15 +291,14 @@ public class TlsStream implements ITransport {
 						if (!config.supportedGroups.contains(hrrGroup)) {
 							throw TlsError("HelloRetryRequest selected unsupported named group", TlsAlertDescription.IllegalParameter);
 						}
-						if (hrrGroup == shareGroup && sh.cookie == null) {
-							throw TlsError("no-op HelloRetryRequest selected already-sent key_share group without cookie", TlsAlertDescription.IllegalParameter);
+						// RFC 8446 §4.2.8: HRR key_share MUST NOT select a group already offered in ClientHello1 key_share.
+						if (hrrGroup == shareGroup) {
+							throw TlsError("HelloRetryRequest selected already-sent key_share group", TlsAlertDescription.IllegalParameter);
 						}
-						if (hrrGroup != shareGroup) {
-							shareGroup = hrrGroup;
-							kex2 = EcdheKeyExchange.generate(shareGroup);
-							if (kex2 != null) {
-								ch2Pub = kex2.publicKey();
-							}
+						shareGroup = hrrGroup;
+						kex2 = EcdheKeyExchange.generate(shareGroup);
+						if (kex2 != null) {
+							ch2Pub = kex2.publicKey();
 						}
 					} else if (sh.cookie == null) {
 						throw TlsError("HelloRetryRequest requested neither group change nor cookie", TlsAlertDescription.IllegalParameter);

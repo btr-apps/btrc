@@ -15,105 +15,40 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 
-WIN32_STUB_HEADERS = {
-    "usr/include/windows.h": (
-        "#ifndef _BTRC_STUB_WINDOWS_H\n#define _BTRC_STUB_WINDOWS_H\n"
-        "#include <stddef.h>\n#include <stdint.h>\n"
-        "typedef uint32_t DWORD; typedef uint32_t ULONG; typedef uint32_t UINT; typedef uint16_t WORD;\n"
-        "typedef uint8_t BYTE; typedef uint8_t UCHAR; typedef int32_t LONG; typedef int32_t BOOL; typedef int32_t WINBOOL;\n"
-        "typedef int64_t LONGLONG; typedef uint64_t UINT_PTR; typedef uint64_t ULONG_PTR; typedef uint16_t WCHAR;\n"
-        "typedef const WCHAR *LPCWSTR; typedef WCHAR *LPWSTR; typedef const char *LPCSTR; typedef void *HANDLE;\n"
-        "typedef void *LPVOID; typedef const void *LPCVOID; typedef DWORD *LPDWORD; typedef UCHAR *PUCHAR;\n"
-        "typedef struct _SECURITY_ATTRIBUTES { DWORD nLength; } SECURITY_ATTRIBUTES, *LPSECURITY_ATTRIBUTES;\n"
-        "typedef struct _OVERLAPPED { ULONG_PTR Internal; } OVERLAPPED, *LPOVERLAPPED;\n"
-        "typedef struct _WIN32_FIND_DATAW { DWORD dwFileAttributes; WCHAR cFileName[260]; } WIN32_FIND_DATAW, *LPWIN32_FIND_DATAW;\n"
-        "#define WINAPI\n#define WINBASEAPI\n"
-        "DWORD GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize);\n"
-        "DWORD GetFileAttributesW(LPCWSTR lpFileName);\n"
-        "HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);\n"
-        "WINBOOL ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped);\n"
-        "WINBOOL CloseHandle(HANDLE hObject);\n"
-        "HANDLE FindFirstFileW(LPCWSTR lpFileName, LPWIN32_FIND_DATAW lpFindFileData);\n"
-        "WINBOOL FindNextFileW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData);\n"
-        "WINBOOL FindClose(HANDLE hFindFile);\n"
-        "#endif\n"
-    ),
-    "usr/include/bcrypt.h": (
-        "#ifndef _BTRC_STUB_BCRYPT_H\n#define _BTRC_STUB_BCRYPT_H\n"
-        "typedef void *BCRYPT_ALG_HANDLE; typedef int32_t NTSTATUS;\n"
-        "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
-        "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
-        "#endif\n"
-    ),
-    "usr/include/winsock2.h": (
-        "#ifndef _BTRC_STUB_WINSOCK2_H\n#define _BTRC_STUB_WINSOCK2_H\n"
-        "#include <windows.h>\n"
-        "typedef UINT_PTR SOCKET; typedef unsigned short u_short; typedef unsigned long u_long;\n"
-        "typedef struct WSAData { WORD wVersion; WORD wHighVersion; } WSADATA, *LPWSADATA;\n"
-        "struct sockaddr { u_short sa_family; char sa_data[14]; };\n"
-        "typedef struct pollfd { SOCKET fd; short events; short revents; } WSAPOLLFD, *PWSAPOLLFD, *LPWSAPOLLFD;\n"
-        "#define AF_INET 2\n#define AF_INET6 23\n#define SOCK_STREAM 1\n#define SOCK_DGRAM 2\n"
-        "#define IPPROTO_TCP 6\n#define IPPROTO_UDP 17\n#define SOL_SOCKET 65535\n#define SO_REUSEADDR 4\n#define SO_ERROR 4103\n"
-        "#define SD_RECEIVE 0\n#define SD_SEND 1\n#define SD_BOTH 2\n"
-        "#define POLLIN 768\n#define POLLOUT 16\n#define POLLERR 1\n#define POLLHUP 2\n#define POLLNVAL 4\n"
-        "#define WSAEINTR 10004\n#define WSAEWOULDBLOCK 10035\n#define WSAEINPROGRESS 10036\n#define WSAEALREADY 10037\n"
-        "#define WSAECONNRESET 10054\n#define WSAEISCONN 10056\n#define WSAETIMEDOUT 10060\n#define WSAECONNREFUSED 10061\n"
-        "int WSAStartup(WORD wVersionRequested, LPWSADATA lpWSAData);\n"
-        "int WSACleanup(void);\n"
-        "SOCKET socket(int af, int type, int protocol);\n"
-        "int closesocket(SOCKET s);\n"
-        "int bind(SOCKET s, const struct sockaddr *name, int namelen);\n"
-        "int listen(SOCKET s, int backlog);\n"
-        "SOCKET accept(SOCKET s, struct sockaddr *addr, int *addrlen);\n"
-        "int connect(SOCKET s, const struct sockaddr *name, int namelen);\n"
-        "int send(SOCKET s, const char *buf, int len, int flags);\n"
-        "int recv(SOCKET s, char *buf, int len, int flags);\n"
-        "int sendto(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen);\n"
-        "int recvfrom(SOCKET s, char *buf, int len, int flags, struct sockaddr *from, int *fromlen);\n"
-        "int shutdown(SOCKET s, int how);\n"
-        "int setsockopt(SOCKET s, int level, int optname, const char *optval, int optlen);\n"
-        "int getsockopt(SOCKET s, int level, int optname, char *optval, int *optlen);\n"
-        "int getsockname(SOCKET s, struct sockaddr *name, int *namelen);\n"
-        "int getpeername(SOCKET s, struct sockaddr *name, int *namelen);\n"
-        "int ioctlsocket(SOCKET s, long cmd, u_long *argp);\n"
-        "int WSAPoll(LPWSAPOLLFD fdArray, ULONG fds, int timeout);\n"
-        "#endif\n"
-    ),
-    "usr/include/ws2tcpip.h": (
-        "#ifndef _BTRC_STUB_WS2TCPIP_H\n#define _BTRC_STUB_WS2TCPIP_H\n"
-        "#include <winsock2.h>\n"
-        "struct in6_addr { unsigned char s6_addr[16]; };\n"
-        "struct sockaddr_in6 { short sin6_family; u_short sin6_port; u_long sin6_flowinfo; struct in6_addr sin6_addr; u_long sin6_scope_id; };\n"
-        "struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol; size_t ai_addrlen; char *ai_canonname; struct sockaddr *ai_addr; struct addrinfo *ai_next; };\n"
-        "int getaddrinfo(const char *pNodeName, const char *pServiceName, const struct addrinfo *pHints, struct addrinfo **ppResult);\n"
-        "void freeaddrinfo(struct addrinfo *pAddrInfo);\n"
-        "#endif\n"
-    ),
-    "usr/include/wincrypt.h": (
-        "#ifndef _BTRC_STUB_WINCRYPT_H\n#define _BTRC_STUB_WINCRYPT_H\n"
-        "#include <windows.h>\n"
-        "typedef void *HCERTSTORE; typedef ULONG_PTR HCRYPTPROV_LEGACY;\n"
-        "typedef struct _CERT_CONTEXT { DWORD dwCertEncodingType; BYTE *pbCertEncoded; DWORD cbCertEncoded; } CERT_CONTEXT;\n"
-        "typedef const CERT_CONTEXT *PCCERT_CONTEXT;\n"
-        "HCERTSTORE CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv, LPCWSTR szSubsystemProtocol);\n"
-        "PCCERT_CONTEXT CertEnumCertificatesInStore(HCERTSTORE hCertStore, PCCERT_CONTEXT pPrevCertContext);\n"
-        "WINBOOL CertCloseStore(HCERTSTORE hCertStore, DWORD dwFlags);\n"
-        "WINBOOL CertFreeCertificateContext(PCCERT_CONTEXT pCertContext);\n"
-        "#endif\n"
-    ),
-    "usr/include/stdlib.h": "#include <stddef.h>\nvoid *malloc(size_t n); void free(void *p); void abort(void);\n",
-    "usr/include/string.h": "#include <stddef.h>\nvoid *memcpy(void *d, const void *s, size_t n); void *memmove(void *d, const void *s, size_t n); void *memset(void *d, int c, size_t n); int memcmp(const void *a, const void *b, size_t n); size_t strlen(const char *s);\n",
-    "usr/include/stdio.h": "#include <stddef.h>\ntypedef struct _FILE FILE; int fprintf(FILE *f, const char *fmt, ...);\n",
-    "usr/include/math.h": "double fabs(double x); double floor(double x); double ceil(double x); double sqrt(double x);\n",
-    "usr/include/inttypes.h": "#include <stdint.h>\n#define PRId64 \"lld\"\n#define PRIu64 \"llu\"\n",
-    "usr/include/errno.h": "extern int errno;\n",
-}
+# A `clang` triple for each target whose C this Mac compiles but does not run.
+CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "linux": "x86_64-linux-gnu", "android": "aarch64-linux-android"}
+
+
+def native_sysroot(target: str, out: Path) -> Path | None:
+    """Makes `out` an SDKROOT of the target's real C headers from the Nix store: MinGW-w64, x86-64 glibc or Android NDK r29.
+
+    Returns None when the store does not have them.
+    """
+    store = Path("/nix/store")
+    if target == "windows":
+        roots = sorted(store.glob("*-zig-*/lib/zig/libc/include/any-windows-any"))[-1:]
+    elif target == "linux":
+        roots = [inc for inc in sorted(store.glob("*-glibc-2.*-dev/include"))
+                 if "__x86_64__" in (inc / "bits" / "wordsize.h").read_text()][-1:]
+    else:
+        ndk = sorted(store.glob("*-ndk-29.*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include"))[-1:]
+        roots = [inc / "aarch64-linux-android" for inc in ndk] + ndk
+    if not roots:
+        return None
+    include = out / "usr" / "include"
+    include.mkdir(parents=True)
+    for root in roots:
+        for entry in root.iterdir():
+            if not (include / entry.name).exists():
+                (include / entry.name).symlink_to(entry)
+    return out
 
 
 def _find_openssl3() -> str | None:
@@ -591,6 +526,176 @@ void main() {
         )
         self.assertEqual(lines, ["true"] * 4)
 
+    def test_hello_retry_request_key_share_rules(self):
+        """Checks RFC 8446 §4.1.4 and §4.2.8 on both sides: which HelloRetryRequests a client follows, and when a server names a group."""
+        lines = self._run(
+            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+            r"""
+import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Net.{Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, Transport};
+import Library.System.File;
+
+/// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
+class RetryingServer implements ITransport {
+	private Vector<u8> received;
+	private MemoryRange<u8> extensions;
+	private MemoryRange<u8>? reply = null;
+	private bool closed = false;
+
+	RetryingServer(Vector<u8> received, string extensionsHex) {
+		self.received = received;
+		self.extensions = Hex.decode(extensionsHex);
+	}
+
+	~RetryingServer() {}
+
+	public i64 read(MemoryRange<u8> buffer) {
+		if (self.reply == null) {
+			// Record header 5, handshake header 4, version 2, random 32, then the session id the server must echo.
+			MemoryRange<u8> sid = self.received.memoryRange().slice(43, 33);
+			ByteBuffer body = ByteBuffer(128);
+			body.writeBytes(Hex.decode("0303CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C"));
+			body.writeBytes(sid);
+			body.writeBytes(Hex.decode("130100"));
+			body.writeU16BE(u16(self.extensions.length));
+			body.writeBytes(self.extensions);
+			ByteBuffer record = ByteBuffer(160);
+			record.writeBytes(Hex.decode("160303"));
+			record.writeU16BE(u16(body.length + 4));
+			record.writeBytes(Hex.decode("0200"));
+			record.writeU16BE(u16(body.length));
+			record.writeBytes(body.toMemoryRange());
+			self.reply = record.toMemoryRange();
+		}
+		MemoryRange<u8>? left = self.reply;
+		if (left == null || left.length == 0) {
+			return 0;
+		}
+		i64 n = Math.min(left.length, buffer.length);
+		buffer.copyRange(0, left, 0, n);
+		self.reply = left.slice(n, left.length - n);
+		return n;
+	}
+
+	public i64 write(MemoryRange<u8> data) {
+		self.received.extend(data);
+		return data.length;
+	}
+
+	public void writeAll(MemoryRange<u8> data) {
+		self.write(data);
+	}
+
+	@realtime public bool isClosed { get => self.closed; }
+
+	@closes @noThrow public void close() {
+		self.closed = true;
+	}
+}
+
+/// The handshake messages among the plaintext TLS records in `wire`.
+Vector<MemoryRange<u8>> hellos(MemoryRange<u8> wire) {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	i64 pos = 0;
+	while (pos + 5 <= wire.length) {
+		i64 len = i64(CodecOps.readU16BE(wire, pos + 3));
+		if (wire[pos] == 22) {
+			out.push(wire.slice(pos + 5, len));
+		}
+		pos += 5 + len;
+	}
+	return out;
+}
+
+/// The hex of extension `id` in a ClientHello or ServerHello, or `none`.
+string extension(MemoryRange<u8> hello, u16 id) {
+	i64 pos = 38;
+	pos += 1 + i64(hello[pos]);
+	if (hello[0] == 1) {
+		pos += 2 + i64(CodecOps.readU16BE(hello, pos));
+		pos += 1 + i64(hello[pos]);
+	} else {
+		pos += 3;
+	}
+	pos += 2;
+	while (pos + 4 <= hello.length) {
+		i64 len = i64(CodecOps.readU16BE(hello, pos + 2));
+		if (CodecOps.readU16BE(hello, pos) == id) {
+			return Hex.encode(hello.slice(pos + 4, len));
+		}
+		pos += 4 + len;
+	}
+	return "none";
+}
+
+void retry(string name, string extensionsHex) {
+	Vector<u8> received = Vector<u8>();
+	bool illegal = false;
+	try {
+		TlsStream s = TlsStream.clientOverTransport(RetryingServer(received, extensionsHex), TlsConfig("localhost"));
+		s.close();
+	} catch (TlsError e) {
+		illegal = e.alert == TlsAlertDescription.IllegalParameter;
+	}
+	Vector<MemoryRange<u8>> sent = hellos(received.memoryRange());
+	if (sent.length < 2) {
+		Console.print(f"{name}: rejected={illegal}");
+		return;
+	}
+	bool sameShare = extension(sent[0], 51) == extension(sent[1], 51);
+	Console.print(f"{name}: cookie={extension(sent[1], 44)} sameShare={sameShare} group={extension(sent[1], 51).slice(4, 8)}");
+}
+
+void serve(string name, TlsServerConfig cfg) {
+	Vector<u8> received = Vector<u8>();
+	try {
+		TlsStream s = TlsStream.clientOverTransport(RetryingServer(received, "002b00020304"), TlsConfig("localhost"));
+		s.close();
+	} catch (TlsError ignored) {}
+	MemoryRange<u8> firstHello = received.memoryRange().slice(0, 5 + i64(CodecOps.readU16BE(received.memoryRange(), 3)));
+	MemoryTransport peer = MemoryTransport.create();
+	try {
+		peer.writeAll(firstHello);
+		try {
+			TlsStream s = TlsServer.handshakeOverTransport(peer.makePeer(), cfg);
+			s.close();
+		} catch (TlsError ignored) {}
+		MemoryRange<u8> wire = MemoryRange.allocate<u8>(4096);
+		MemoryRange<u8> request = hellos(wire.slice(0, peer.read(wire)))[0];
+		Console.print(f"{name}: keyShare={extension(request, 51)} cookie={extension(request, 44) != "none"}");
+	} finally {
+		peer.close();
+	}
+}
+
+void main() {
+	string cookie = "002c000b0009c00c1ec00c1ec00c1e";
+	retry("sent group", "002b0002030400330002001d");
+	retry("sent group and cookie", f"002b0002030400330002001d{cookie}");
+	retry("nothing to change", "002b00020304");
+	retry("cookie", f"002b00020304{cookie}");
+	retry("other group", "002b00020304003300020017");
+
+	TlsServerConfig forced = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	forced.forceHelloRetryRequest = true;
+	serve("server has the share", forced);
+	TlsServerConfig other = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	other.supportedGroups = [TlsNamedGroup.Secp384r1];
+	serve("server lacks the share", other);
+}
+""",
+            args=[str(self._pki["leaf_ec_chain"]), str(self._pki["leaf_ec_key"])],
+        )
+        self.assertEqual(lines, [
+            "sent group: rejected=true",
+            "sent group and cookie: rejected=true",
+            "nothing to change: rejected=true",
+            "cookie: cookie=0009c00c1ec00c1ec00c1e sameShare=true group=001d",
+            "other group: cookie=none sameShare=false group=0017",
+            "server has the share: keyShare=none cookie=true",
+            "server lacks the share: keyShare=0018 cookie=true",
+        ])
+
     def test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr(self):
         p = self._pki
         exe = self._compile(
@@ -833,22 +938,13 @@ void main() {
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
                     res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
-            win_sdk = td / "win_sdk"
-            for rel, content in WIN32_STUB_HEADERS.items():
-                hp = win_sdk / rel
-                hp.parent.mkdir(parents=True, exist_ok=True)
-                hp.write_text(content)
-            prev_sdk = os.environ.get("SDKROOT")
-            os.environ["SDKROOT"] = str(win_sdk)
-            try:
+            win_sdk = native_sysroot("windows", td / "win_sdk")
+            if win_sdk is None:
+                self.skipTest("no MinGW-w64 headers in the Nix store")
+            with mock.patch.dict(os.environ, {"SDKROOT": str(win_sdk)}):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
                     res = build(pkg_dir, td / f"s_{label}_windows", target="windows", jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target=windows: {res.diagnostics}")
-            finally:
-                if prev_sdk is None:
-                    os.environ.pop("SDKROOT", None)
-                else:
-                    os.environ["SDKROOT"] = prev_sdk
             for pkg_name in ("Crypto", "Net"):
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"stdlib/{pkg_name}/build left behind")
 

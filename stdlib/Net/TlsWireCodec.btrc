@@ -18,6 +18,9 @@ const u32 TLS_MAX_TICKET_LIFETIME_SECS = 604800;
 const u8 TLS_SNI_HOST_NAME_TYPE = 0;
 const u8 TLS_OCSP_STATUS_TYPE = 1;
 const u8 TLS_PSK_DHE_KE_MODE = 1;
+const i64 TLS_MAX_U8_LEN = 255;
+const i64 TLS_MAX_U16_LEN = 65535;
+const i64 TLS_MAX_U24_LEN = 16777215;
 
 /// Pure-btrc RFC 8446 handshake message framing and strict wire codec helpers.
 class TlsWireCodec {
@@ -35,6 +38,9 @@ class TlsWireCodec {
 
 	/// Wraps `body` in a 4-byte RFC 8446 handshake header (`msg_type(1) || len(3) || body`).
 	static MemoryRange<u8> frameHandshake(TlsHandshakeType msgType, MemoryRange<u8> body) {
+		if (body.length > TLS_MAX_U24_LEN) {
+			throw TlsError("TLS handshake message exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
+		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(4 + body.length);
 		out[0] = u8(msgType);
 		out[1] = u8((body.length >> 16) & 0xFF);
@@ -47,6 +53,9 @@ class TlsWireCodec {
 	}
 
 	static void writeExtension(ByteBuffer dst, TlsExtensionType extType, MemoryRange<u8> extData) {
+		if (extData.length > TLS_MAX_U16_LEN) {
+			throw TlsError("TLS extension payload exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
+		}
 		dst.writeU16BE(u16(extType));
 		dst.writeU16BE(u16(extData.length));
 		dst.writeBytes(extData);
@@ -90,6 +99,9 @@ class TlsWireCodec {
 			list.writeU8(u8(pb.length));
 			list.writeBytes(pb);
 		}
+		if (list.length > TLS_MAX_U16_LEN) {
+			throw TlsError("ALPN protocol list exceeds 16-bit wire length limit", TlsAlertDescription.IllegalParameter);
+		}
 		ByteBuffer ext = ByteBuffer(2 + list.length);
 		ext.writeU16BE(u16(list.length));
 		ext.writeBytes(list.toMemoryRange());
@@ -97,6 +109,9 @@ class TlsWireCodec {
 	}
 
 	static MemoryRange<u8> encodeSigAlgorithmsList(Vector<TlsSignatureScheme> sigs) {
+		if (sigs.length * 2 > TLS_MAX_U16_LEN) {
+			throw TlsError("signature_algorithms list exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer buf = ByteBuffer(2 + sigs.length * 2);
 		buf.writeU16BE(u16(sigs.length * 2));
 		for s in sigs {
@@ -117,6 +132,12 @@ class TlsWireCodec {
 
 	/// Builds a framed RFC 8446 `ClientHello` returning `(framedMsg, didOfferSni)`.
 	static (MemoryRange<u8>, bool) buildClientHello(MemoryRange<u8> clientRandom, MemoryRange<u8> sessionId, string serverName, Vector<TlsCipherSuite> suites, Vector<TlsNamedGroup> groups, Vector<string> alpnProtocols, TlsNamedGroup shareGroup, MemoryRange<u8> sharePub, MemoryRange<u8>? cookie, bool requestOcspStapling) {
+		if (clientRandom.length != TLS_RANDOM_BYTES || sessionId.length > TLS_MAX_SESSION_ID_BYTES) {
+			throw TlsError("ClientHello random or legacy_session_id length out of bounds", TlsAlertDescription.InternalError);
+		}
+		if (suites.length * 2 > TLS_MAX_U16_LEN || groups.length * 2 > TLS_MAX_U16_LEN || sharePub.length > TLS_MAX_U16_LEN - 4) {
+			throw TlsError("ClientHello list or key_share length exceeds wire bounds", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer body = ByteBuffer(512);
 		body.writeU16BE(TLS_LEGACY_VERSION);
 		body.writeBytes(clientRandom);
@@ -180,12 +201,18 @@ class TlsWireCodec {
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.StatusRequest, sr.toMemoryRange());
 		}
 		if (cookie != null) {
+			if (cookie.length > TLS_MAX_U16_LEN - 2) {
+				throw TlsError("ClientHello cookie exceeds 16-bit wire length limit", TlsAlertDescription.IllegalParameter);
+			}
 			ByteBuffer ck = ByteBuffer(2 + cookie.length);
 			ck.writeU16BE(u16(cookie.length));
 			ck.writeBytes(cookie);
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.Cookie, ck.toMemoryRange());
 		}
 
+		if (exts.length > TLS_MAX_U16_LEN) {
+			throw TlsError("ClientHello extensions exceed 16-bit wire length limit", TlsAlertDescription.InternalError);
+		}
 		body.writeU16BE(u16(exts.length));
 		body.writeBytes(exts.toMemoryRange());
 		return (TlsWireCodec.frameHandshake(TlsHandshakeType.ClientHello, body.toMemoryRange()), offeredSni);
@@ -656,8 +683,11 @@ class TlsWireCodec {
 		return ParsedClientHello(sid, suites, sni, tls13, groups, sigs, certSigs, alpn, shares, keyShareCount, cookie, offeredStatusReq);
 	}
 
-	/// Builds a framed RFC 8446 `ServerHello` or `HelloRetryRequest`.
-	static MemoryRange<u8> buildServerHello(MemoryRange<u8> random, MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup group, MemoryRange<u8>? pubShare, MemoryRange<u8>? cookie) {
+	/// Builds a framed RFC 8446 `ServerHello` or `HelloRetryRequest` (omits `key_share` in HRR when `group == null && pubShare == null`).
+	static MemoryRange<u8> buildServerHello(MemoryRange<u8> random, MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup? group, MemoryRange<u8>? pubShare, MemoryRange<u8>? cookie) {
+		if (random.length != TLS_RANDOM_BYTES || sessionIdEcho.length > TLS_MAX_SESSION_ID_BYTES) {
+			throw TlsError("ServerHello random or session_id length out of bounds", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer body = ByteBuffer(256);
 		body.writeU16BE(TLS_LEGACY_VERSION);
 		body.writeBytes(random);
@@ -670,21 +700,30 @@ class TlsWireCodec {
 		sv.writeU16BE(TLS_VERSION_13);
 		TlsWireCodec.writeExtension(exts, TlsExtensionType.SupportedVersions, sv.toMemoryRange());
 		if (pubShare != null) {
+			if (group == null || pubShare.length > TLS_MAX_U16_LEN - 4) {
+				throw TlsError("ServerHello key_share group missing or share exceeds wire limit", TlsAlertDescription.InternalError);
+			}
 			ByteBuffer ks = ByteBuffer(4 + pubShare.length);
 			ks.writeU16BE(u16(group));
 			ks.writeU16BE(u16(pubShare.length));
 			ks.writeBytes(pubShare);
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.KeyShare, ks.toMemoryRange());
-		} else {
+		} else if (group != null) {
 			ByteBuffer ks = ByteBuffer(2);
 			ks.writeU16BE(u16(group));
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.KeyShare, ks.toMemoryRange());
 		}
 		if (cookie != null) {
+			if (cookie.length > TLS_MAX_U16_LEN - 2) {
+				throw TlsError("HelloRetryRequest cookie exceeds wire limit", TlsAlertDescription.InternalError);
+			}
 			ByteBuffer ck = ByteBuffer(2 + cookie.length);
 			ck.writeU16BE(u16(cookie.length));
 			ck.writeBytes(cookie);
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.Cookie, ck.toMemoryRange());
+		}
+		if (exts.length > TLS_MAX_U16_LEN) {
+			throw TlsError("ServerHello extensions exceed 16-bit wire limit", TlsAlertDescription.InternalError);
 		}
 		body.writeU16BE(u16(exts.length));
 		body.writeBytes(exts.toMemoryRange());
@@ -697,6 +736,9 @@ class TlsWireCodec {
 		if (!selectedAlpn.isEmpty) {
 			TlsWireCodec.writeExtension(exts, TlsExtensionType.Alpn, TlsWireCodec.encodeAlpnExtension([selectedAlpn]));
 		}
+		if (exts.length > TLS_MAX_U16_LEN) {
+			throw TlsError("EncryptedExtensions payload exceeds 16-bit wire limit", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer body = ByteBuffer(2 + exts.length);
 		body.writeU16BE(u16(exts.length));
 		body.writeBytes(exts.toMemoryRange());
@@ -705,9 +747,15 @@ class TlsWireCodec {
 
 	/// Builds a framed RFC 8446 `CertificateRequest` message for mutual TLS client authentication.
 	static MemoryRange<u8> buildCertificateRequest(MemoryRange<u8> requestContext) {
+		if (requestContext.length > TLS_MAX_U8_LEN) {
+			throw TlsError("CertificateRequest context exceeds 255 bytes", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer exts = ByteBuffer(64);
 		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithms, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertVerifySigSchemes()));
 		TlsWireCodec.writeExtension(exts, TlsExtensionType.SignatureAlgorithmsCert, TlsWireCodec.encodeSigAlgorithmsList(TlsWireCodec.defaultCertSigSchemes()));
+		if (exts.length > TLS_MAX_U16_LEN) {
+			throw TlsError("CertificateRequest extensions exceed 16-bit wire limit", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer body = ByteBuffer(3 + requestContext.length + exts.length);
 		body.writeU8(u8(requestContext.length));
 		body.writeBytes(requestContext);
@@ -718,11 +766,20 @@ class TlsWireCodec {
 
 	/// Builds a framed RFC 8446 `Certificate` message.
 	static MemoryRange<u8> buildCertificate(MemoryRange<u8> requestContext, Vector<MemoryRange<u8>> certsDer) {
+		if (requestContext.length > TLS_MAX_U8_LEN) {
+			throw TlsError("Certificate request_context exceeds 255 bytes", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer list = ByteBuffer(2048);
 		for cert in certsDer {
+			if (cert.length > TLS_MAX_U24_LEN) {
+				throw TlsError("Certificate entry exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
+			}
 			list.writeU24BE(u32(cert.length));
 			list.writeBytes(cert);
 			list.writeU16BE(0);
+		}
+		if (list.length > TLS_MAX_U24_LEN) {
+			throw TlsError("Certificate list exceeds 24-bit wire length limit", TlsAlertDescription.InternalError);
 		}
 		ByteBuffer body = ByteBuffer(4 + requestContext.length + list.length);
 		body.writeU8(u8(requestContext.length));
@@ -734,6 +791,9 @@ class TlsWireCodec {
 
 	/// Builds a framed RFC 8446 `CertificateVerify` message.
 	static MemoryRange<u8> buildCertificateVerify(TlsSignatureScheme scheme, MemoryRange<u8> signature) {
+		if (signature.length > TLS_MAX_U16_LEN) {
+			throw TlsError("CertificateVerify signature exceeds 16-bit wire length limit", TlsAlertDescription.InternalError);
+		}
 		ByteBuffer body = ByteBuffer(4 + signature.length);
 		body.writeU16BE(u16(scheme));
 		body.writeU16BE(u16(signature.length));
