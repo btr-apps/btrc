@@ -67,6 +67,13 @@ public const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 	return sampleCount == 1 || sampleCount == 2 || sampleCount == 4 || sampleCount == 8;
 }
 
+/// Throws unless every component of a clear color is a finite number.
+void requireClearColor(f32 r, f32 g, f32 b, f32 a) {
+	if (!Math.isFinite(f64(r)) || !Math.isFinite(f64(g)) || !Math.isFinite(f64(b)) || !Math.isFinite(f64(a))) {
+		throw InvalidArgumentError("the components of a clear color must be finite");
+	}
+}
+
 /// Single color attachment target in a `RenderPassDesc` (supports mip/layer selection and MSAA resolve).
 public struct ColorAttachmentDesc {
 	GpuTextureId texId;
@@ -86,9 +93,7 @@ public struct ColorAttachmentDesc {
 		if (textureId.isNone) {
 			throw InvalidArgumentError("ColorAttachmentDesc requires a texture");
 		}
-		if (!Math.isFinite(f64(clearR)) || !Math.isFinite(f64(clearG)) || !Math.isFinite(f64(clearB)) || !Math.isFinite(f64(clearA))) {
-			throw InvalidArgumentError("ColorAttachmentDesc clear color components must be finite");
-		}
+		requireClearColor(clearR, clearG, clearB, clearA);
 		if (mipLevel < 0 || arrayLayer < 0 || resolveMipLevel < 0 || resolveArrayLayer < 0) {
 			throw InvalidArgumentError("ColorAttachmentDesc mip and layer must be non-negative");
 		}

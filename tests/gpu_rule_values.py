@@ -141,6 +141,13 @@ ColorAttachmentDesc resolved(GpuTexture from, GpuTexture to) {
 void wrongAttachments(GpuDevice dev, GpuTexture plain, GpuTexture next, GpuTexture samples, GpuTexture more) {
 	wrong("mip level 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, mipLevel = 1)])));
 	wrong("layer 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, arrayLayer = 1)])));
+	wrong("clear color that is no number", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, clearR = f32(Math.nan()))])));
+	wrong("the same for a simple pass", () => {
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		enc.beginRenderPass(plain.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, f32(Math.nan()));
+		enc.endRenderPass();
+		dev.queue.submit(enc.finish());
+	});
 	wrong("one sample beside four", () => emptyPass(dev, RenderPassDesc([cleared(plain, 0.0), cleared(samples, 0.0)])));
 	wrong("resolve of one sample", () => emptyPass(dev, RenderPassDesc([resolved(plain, next)])));
 	wrong("resolve into four samples", () => emptyPass(dev, RenderPassDesc([resolved(samples, more)])));
@@ -244,6 +251,8 @@ VALUES_EXPECTED = [
     "commands of an open pass: StateError",
     "mip level 1 of one: IndexError",
     "layer 1 of one: IndexError",
+    "clear color that is no number: InvalidArgumentError",
+    "the same for a simple pass: InvalidArgumentError",
     "one sample beside four: InvalidArgumentError",
     "resolve of one sample: InvalidArgumentError",
     "resolve into four samples: InvalidArgumentError",
