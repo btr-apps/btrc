@@ -9,6 +9,9 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_dxil
 """
 
+import array
+import dataclasses
+import math
 import os
 import shutil
 import struct
@@ -20,11 +23,14 @@ from pathlib import Path
 import direct3d
 import dxil_llvm
 import dxil_shaders as shaders
+import test_gpu_math as shared
 from dxil_container import Element, verify_dxil, word
 from test_build import ROOT
 from test_gpu import bitstream, build, find_oracle, in_sandbox, verify_dxil_files
 
 PIXELS = 256  # of a picture of 16 by 16
+TABLES = {"products": shared.PRODUCTS, "small": {**shared.SMALL, **shared.WHOLE}, "functions": shared.SHARED}
+UNITS = {"sqrt": 1, "quotient": 2, "length": 2, "smoothstep": 8}  # in the last place, where Direct3D 12 doesn't promise the bits
 
 
 def compiled(folder: Path, source: str, target: str = "dxil"):
@@ -56,7 +62,7 @@ class Work:
     """The jobs for the guest, the files that they read, and the bytes that each result has to have."""
 
     def __init__(self, folder: Path, cpu: dict[str, bytes]):
-        self.folder, self.cpu, self.jobs, self.expected = folder, cpu, [], {}
+        self.folder, self.cpu, self.jobs, self.expected, self.tables = folder, cpu, [], {}, {}
         for name, kernel in shaders.KERNELS.items():
             self.kernel(name, kernel)
         for name, picture in shaders.PICTURES.items():
@@ -96,6 +102,16 @@ class Work:
         late = struct.pack("<256I", *(x + 5 if i % 2 else twisted(x) + 14 for i, x in enumerate(twice)))
         self.dispatch("late", 4, late, bytes(1024), 0, self.bound("b", 1, "late.k", struct.pack("<I", 5)),
                       self.bound("b", 2, "late.tint", struct.pack("<8f", 1, 2, 3, 4, 9, 0, 0, 0)))
+        row = lambda i, weights, counts: struct.pack("<4f 2f2i 2f2i 3HxxI4x", *weights, 1, 2, counts[0], 4, 5, 6, counts[1], 8, 9, 10, 11, i)
+        given, placed = [.5, 1.5, 2.5, 3.5], []
+        for i in range(256):
+            weights, counts = [1, 2, 3, 4], [3, 7]
+            weights[i & 3], counts[i & 1] = given[i >> 2 & 3], counts[i & 1] + 11
+            placed.append(row(i, weights, counts))
+        self.dispatch("placed", 4, b"".join(placed), b"".join(row(i, [1, 2, 3, 4], [3, 7]) for i in range(256)), 0,
+                      self.bound("b", 1, "placed.given", row(0, given, [0, 0])))
+        self.dispatch("nine", 4, struct.pack("<256I", *range(0, 256 * 9, 9)), bytes(1024), 8,
+                      *(self.bound("u", i, f"nine.{i}", bytes(1024)) for i in range(8)))
         inner = struct.Struct("<ffiI")
         before = b"".join(inner.pack(1.0, i, i, i + 1) for i in range(256))
         after = b"".join(inner.pack(1.0, i + (255 - i) / 2, i + 1, 2 * i + 2) for i in range(200)) + before[200 * 16:]
@@ -105,11 +121,70 @@ class Work:
         color, white, none = struct.pack("<4f", .25, .5, .75, 1), struct.pack("<4f", 1, 1, 1, 1), bytes(16)
         self.picture("plain", "plainVert", "plainFrag", 2, color * PIXELS)
         self.picture("holed", "plainVert", "holedFrag", 2, (none * 8 + white * 8) * 16)
+        self.picture("marked", "markedVert", "plainFrag", 2, color * PIXELS, self.bound("u", 0, "marked.seen", bytes(12)))
         # The second triangle covers the right half, and the third instance moves it a quarter of the picture to the left.
         places = [(-1, -1), (3, -1), (-1, 3), (0, 10), (0, -10), (20, 0)]
         pulled = [self.bound("t", 0, "places", b"".join(struct.pack("<4f", *each, 0, 1) for each in places)),
                   self.bound("t", 1, "moves", struct.pack("<6f", .5, 0, 0, 0, -.5, 0))]
         self.picture("pulled", "pulledVert", "plainFrag", 2, (none * 4 + color * 12) * 16, *pulled, first=(3, 2))
+
+        self.textures()
+
+    def texture(self, slot: int, form: int, levels: list["Level"]) -> str:
+        """A binding of a texture whose layers all have the same levels, one layer after the other."""
+        first = levels[0]
+        name = f"{first.seed}.{form}.texels"
+        (self.folder / name).write_bytes(b"".join(each.texels(layer) for layer in range(first.layers) for each in levels))
+        return f"i{slot}.0={name}:{form},{first.width},{first.height},{first.depth},{first.layers},{len(levels)}"
+
+    def textures(self) -> None:
+        """What shaders read from textures: the texels hold small numbers, so that a filter's results are exact."""
+        flat, small, pages, solid = Level(1, 8, 8), Level(2, 4, 4), Level(3, 8, 8, layers=3), Level(4, 8, 8, depth=4)
+        out = []
+        for i in range(64):
+            x, y, layer = i % 8, i // 8, i % 3
+            u, v = (x + 1) / 8, (y + 1) / 8
+            between = [(a + b) / 2 for a, b in zip(flat.filtered(u, v), small.filtered(u, v))]
+            out += [flat.at(x, y), small.at(x // 2, y // 2), pages.at(x, y, layer), solid.at(x, y, i % 4), flat.filtered(u, v),
+                    pages.filtered(u, v, layer), [(a + b) / 2 for a, b in zip(solid.filtered(u, v, 0), solid.filtered(u, v, 1))], between]
+        result = b"".join(struct.pack("<4f", *each) for each in out)
+        self.dispatch("pictures", 1, result, bytes(len(result)), 4, self.texture(0, 2, [flat, small]), self.texture(1, 2, [pages]),
+                      self.texture(2, 2, [solid]), "s3.0=linear")
+        flat, small, pages, solid = Level(5, 8, 4), Level(6, 4, 2), Level(7, 6, 3, layers=5), Level(8, 4, 2, depth=3)
+        result = struct.pack("<16I", 4, 2, 6, 3, 4, 2, 3, 5, *flat.at(1, 2), *pages.at(3, 1, 2))
+        self.dispatch("sizes", 1, result, bytes(64), 3, self.texture(0, 3, [flat, small]), self.texture(1, 4, [pages]), self.texture(2, 2, [solid]))
+        for name, size in (("halved", 32), ("halvedOdd", 31), ("smooth", 32)):
+            large, last = Level(9 + size, size, size), size - 1
+            mean = [[sum(four) / 4 for four in zip(*(large.at(min(2 * x + right, last), min(2 * y + below, last)) for right in (0, 1) for below in (0, 1)))]
+                    for y in range(16) for x in range(16)]
+            self.picture(name, "plainVert", "smoothFrag" if name == "smooth" else "halvedFrag", 2, b"".join(struct.pack("<4f", *each) for each in mean),
+                         self.texture(0, 2, [large]), *(["s1.0=linear"] if name == "smooth" else []))
+
+
+@dataclasses.dataclass(frozen=True)
+class Level:
+    """The texels of a level: whole numbers up to 251, four in each."""
+    seed: int
+    width: int
+    height: int
+    depth: int = 1
+    layers: int = 1
+
+    def at(self, x: int, y: int, z: int = 0) -> list[int]:
+        return [(self.seed * 31 + x * 7 + y * 53 + z * 101 + lane * 17) % 251 for lane in range(4)]
+
+    def texels(self, layer: int) -> bytes:
+        kind = "4I" if self.seed in (5, 6, 7) else "4f"
+        return b"".join(struct.pack(f"<{kind}", *self.at(x, y, z + layer)) for z in range(self.depth) for y in range(self.height) for x in range(self.width))
+
+    def filtered(self, u: float, v: float, z: int = 0) -> list[float]:
+        """What a linear filter gives at a place from 0 to 1, with the nearest texel outside the edges."""
+        x, y = u * self.width - .5, v * self.height - .5
+        near = lambda at, size: max(0, min(size - 1, at))
+        a, b = math.floor(x), math.floor(y)
+        four = [(self.at(near(a + i, self.width), near(b + j, self.height), z), (x - a if i else 1 - x + a) * (y - b if j else 1 - y + b))
+                for i in (0, 1) for j in (0, 1)]
+        return [sum(texel[lane] * weight for texel, weight in four) for lane in range(4)]
 
 
 def prepared(root: Path) -> tuple[Work, dict[str, dict]]:
@@ -137,8 +212,8 @@ class Containers(unittest.TestCase):
         cls.found = verify_dxil_files(result.outputs)
 
     def test_each_entry_point_has_a_container_of_its_own(self):
-        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "buffers", "bytes", "plainVert", "pulledVert",
-                 "plainFrag", "holedFrag"}
+        names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "placed", "nine", "markedVert", "buffers", "bytes", "plainVert", "pulledVert",
+                 "plainFrag", "holedFrag", "pictures", "sizes", "halvedFrag", "smoothFrag"}
         self.assertEqual(set(self.found), names)
 
     def test_an_empty_shader_says_nothing_but_its_name_and_its_threads(self):
@@ -202,7 +277,7 @@ class Containers(unittest.TestCase):
 
 
 class OnLlvm(unittest.TestCase):
-    """What the shaders compute, on every machine that has LLVM."""
+    """What the shaders without a texture compute, on every machine that has LLVM."""
 
     def test_every_compute_shader_gives_the_bytes_of_the_cpu(self):
         lli = find_oracle("/nix/store/*llvm-22*/bin/lli")
@@ -210,7 +285,7 @@ class OnLlvm(unittest.TestCase):
             self.skipTest("NOT TESTED: no LLVM 22 here, which runs a shader without Windows")
         with tempfile.TemporaryDirectory(prefix="btrc-dxil-") as directory:
             work, found = prepared(Path(directory))
-            for job in (job for job in work.jobs if job in work.expected and job.startswith("dispatch ")):
+            for job in (job for job in work.jobs if job in work.expected and job.startswith("dispatch ") and " i" not in job):
                 file, expected = work.expected[job]
                 info = found[job.split()[1].removesuffix(".dxil")]
                 for optimized in (False, True):
@@ -232,6 +307,16 @@ class OnWindows(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.work, _ = prepared(Path(directory.name))
         cls.folder = cls.work.folder
+        shared.GpuCase.setUpClass()
+        cls.addClassCleanup(shared.GpuCase.doClassCleanups)
+        for name, cases in TABLES.items():
+            maker = shared.GpuCase()
+            cls.addClassCleanup(maker.doCleanups)
+            shutil.copy(maker.shader("dxil", cases, shared.INPUTS), cls.folder / f"{name}.dxil")
+            wanted = memoryview(array.array("I", maker.on_the_cpu(cases, shared.INPUTS))).tobytes()
+            cls.work.jobs.append(f"dispatch {name}.dxil {len(wanted) // 256} u0.0={name}.out")
+            (cls.folder / f"{name}.out").write_bytes(bytes(len(wanted)))
+            cls.work.tables[name] = wanted
         checks = [f"check {path.name}" for path in sorted(cls.folder.glob("*.dxil"))]
         cls.printed = direct3d.run(script, cls.folder, [*checks, *cls.work.jobs])
 
@@ -250,6 +335,19 @@ class OnWindows(unittest.TestCase):
                     result = (self.folder / file).read_bytes()
                     wrong = [at for at in range(0, len(expected), 4) if expected[at:at + 4] != result[at:at + 4]]
                     self.assertEqual((len(result), wrong[:8]), (len(expected), []), "these bytes differ")
+
+    def test_shared_math_has_the_bits_of_the_cpu(self):
+        for table, cases in TABLES.items():
+            made, wanted = (memoryview(data).cast("I") for data in ((self.folder / f"{table}.out").read_bytes(), self.work.tables[table]))
+            for n, name in enumerate(cases):
+                with self.subTest(name):
+                    got, want = (all[n * shared.COUNT:(n + 1) * shared.COUNT] for all in (made, wanted))
+                    twice = wanted[:shared.COUNT] if name == "fma" else want  # "scalar", the first case, has the same numbers
+                    wrong = [(i, hex(a), hex(b)) for i, (a, b, c) in enumerate(zip(got, want, twice))
+                             if a != c and abs(shared.place(a) - shared.place(b)) > UNITS.get(name, 0)]
+                    other = sum(a != b for a, b in zip(got, want))
+                    print(f"{table} {name}: {other} of {shared.COUNT} have other bits than on the CPU")
+                    self.assertEqual((len(wrong), wrong[:4]), (0, []))
 
 
 if __name__ == "__main__":

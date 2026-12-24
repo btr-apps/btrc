@@ -133,41 +133,85 @@ def holder(types: Types, core: Core) -> tuple[str, Core] | None:
                  if value is not None and replaces(types, core.values[value])), None)
 
 
-def ends_objects(types: Types, code) -> bool:
-    """Whether what `code` ends when it has run can run code of the program's: what its nodes end, and an
-    object that it kept for a call or read from a variable that a closure shares, since that can have another
-    one by then. A variable that `code` itself declares lives on after it."""
-    for node in every(code):
-        calls = node.feature.callable == "apply" or any(map(releases.calls, node.feature.parameters))
-        for each in (one for value in node.values for one in (value if isinstance(value, list) else [value])):
-            if isinstance(each, (Core, Local)) and each.type and not releases.quiet(types, each.type):
-                local = each if isinstance(each, Local) else variable(each)
-                if local.boxed if local is not None else calls and replaces(types, node):
-                    return True
-        if (held := holder(types, node)) is not None and not releases.quiet(types, held[1].type):
-            return True
-        for each in releases.ended(types, node):
-            made = each if isinstance(each, Core) else next(
-                (releases.source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
-                 if parameter.has("retains") and isinstance(value, Core)), None)
-            exact = made is not None and bool(releases.called(made).get("constructor"))
-            if not (isinstance(each, Local) and node is code) and not releases.quiet(
-                    types, made.type if exact else each.type, exact):
+def ends_objects(types: Types, code, known: dict[int, tuple] | None = None) -> bool:
+    """Whether what `code` ends when it has run can run code of the program's. A variable that `code` itself
+    declares lives on after it. `known` keeps the answer for each node inside, with the node, for the next call."""
+    known = {} if known is None else known
+
+    def inside(value) -> bool:
+        if isinstance(value, list):
+            return any(map(inside, value))
+        if not isinstance(value, Core) or value.values is None:
+            return False
+        if id(value) not in known:
+            known[id(value)] = value, ends_one(types, value) or inside(value.values)
+        return known[id(value)][1]
+
+    if isinstance(code, Core) and code.values is not None:
+        return ends_one(types, code, True) or inside(code.values)
+    return inside(code)
+
+
+def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
+    """Whether what a node itself ends can run code of the program's: what it releases, and an object that it kept
+    for a call or read from a variable that a closure shares, since that can have another one by then. With
+    `declares`, without the variable that it declares."""
+    calls = node.feature.callable == "apply" or any(map(releases.calls, node.feature.parameters))
+    for each in (one for value in node.values for one in (value if isinstance(value, list) else [value])):
+        if isinstance(each, (Core, Local)) and each.type and not releases.quiet(types, each.type):
+            local = each if isinstance(each, Local) else variable(each)
+            if local.boxed if local is not None else calls and replaces(types, node):
                 return True
+    if (held := holder(types, node)) is not None and not releases.quiet(types, held[1].type):
+        return True
+    for each in releases.ended(types, node):
+        made = each if isinstance(each, Core) else next(
+            (releases.source(types, value) for parameter, value in zip(node.feature.parameters, node.values)
+             if parameter.has("retains") and isinstance(value, Core)), None)
+        exact = made is not None and bool(releases.called(made).get("constructor"))
+        if not (declares and isinstance(each, Local)) and not releases.quiet(
+                types, made.type if exact else each.type, exact):
+            return True
     return False
+
+
+def named(types: Types, name: str) -> set[str]:
+    """The names of the fields of a structure, and of those in it."""
+    type = types[name]
+    return set() if type.heap else {*(type.fields if isinstance(type, UserType) else ())}.union(
+        *(named(types, each) for each in releases.inside(type)))
+
+
+def element(types: Types, place: Core | None) -> set[str] | None:
+    """The names of the fields around an element of an array or a list that has this place, or None for a place that is
+    in no element. Nothing is known about an element by the name that it has here."""
+    names, found = set(), False
+    while place is not None and place.values:
+        first = place.values[0]
+        if place.feature.otherwise or isinstance(first, Core) and first.type and types[first.type].native:
+            found = True
+        else:
+            names.add(field(place)[1])
+        place = layout.projected(types, place)
+    return names if found else None
 
 
 def assigned_fields(types: Types, node: Core) -> set[str] | None:
     """The names of the fields that a node assigns, or None where that may change more: what a getter of a
     @native package gives, a structure, which a method can have by another name, or all that the
     destructor of an object changes. A @mut method that is alone changes those of its structure, by any name, and
-    what its getters give, since a file doesn't see another one's private fields."""
-    _, fn, own, _ = call_parts(node) or (0, {}, None, ())
-    names = {"", *types[own.type].fields} if fn.get("mutating") and isinstance(own, (Core, Local)) else set()
+    what its getters give, since a file doesn't see another one's private fields. A method can have an element of a
+    list as `self`, so a list that is given a structure changes the fields of one."""
+    _, fn, own, given = call_parts(node) or (0, {}, None, ())
+    changed = [each for each in (*given, *([own] if fn.get("mutating") else ())) if isinstance(each, (Core, Local))]
+    names = ({""} if fn.get("mutating") else set()).union(*(
+        named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
             root = variable(place, True) or layout.root_value_local(types, place)
-            if root is None or root.by_ref:
+            if (root is None or root.by_ref) and (parts := element(types, place)) is not None:
+                names |= parts | named(types, place.type)
+            elif root is None or root.by_ref:
                 (found, name), kind = field(place), types[place.type]
                 if found is None or not types[found.type].heap or not kind.heap and (
                         kind.instance_of is not None or value_parts(kind)) or any(
@@ -181,13 +225,16 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
 
 def confirm(checker, declaration: Core) -> None:
     """Asks these rules about a function that fields.py found alone by its text, so that a mistake there ends the
-    build. What it assigns is its caller's to know: `assigned_fields`."""
-    own, owner = checker.table.own, checker.table.owner
+    build. What it assigns is its caller's to know: `assigned_fields`. So is the default value of a parameter, which
+    the caller works out."""
+    own, owner, nodes = checker.table.own, checker.table.owner, every(declaration)
     found = (checker.types[owner] if owner else checker.table).functions.get(own["name"].rpartition(".")[2], ())
     if any(each.get("alone") is not None and (each["module"], each["n"]) == (own["module"], own["n"])
-           for each in found) and (ends_objects(checker.types, declaration) or any(
-               runs_other_code(checker.types, node) for node in every(declaration))):
-        raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
+           for each in found):
+        given = {id(each) for node in nodes if node.feature.default_value for each in every(node)}
+        if any(id(node) not in given and (runs_other_code(checker.types, node) or ends_one(
+                checker.types, node, node is declaration)) for node in nodes):
+            raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
 
 
 def changes(types: Types, code) -> set[str] | None:

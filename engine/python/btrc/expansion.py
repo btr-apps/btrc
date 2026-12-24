@@ -9,16 +9,19 @@ instructions, definitions and records there are comes from the target's `.btrd` 
 - `(def %symbol table list nodes...)`: a definition, which goes into the list when something first refers to it.
 - `(size %type bytes lane)`: a scalar's size in memory, and the bytes of the lane that it is loaded in.
 - `(type %type (%part offset)...)`: a type with parts.
+- `(array %type %element count bytes)`: a type whose parts are all alike. `(item %type array index)` is one of them,
+  `(fill count value)` a value with equal ones, and `(table %type value)` an array that stays as it is.
 - `(fn %name ((%a %type)...) (%result %type) statements...)`: a function. `ref` in place of a type makes the parameter
   the place that the argument names, and not a variable of its own.
 - `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
 - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 
-The target's macros `slot`, `load`, `store`, `plus`, `number`, `nil`, `load:<memory>:<type>`, `lane:<memory>:<type>`
+The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants), `load`, `store`, `plus`, `number`, `nil`, `load:<memory>:<type>`, `lane:<memory>:<type>`
 and `store:<memory>:<type>` make the instructions of variables and memory."""
 
 import dataclasses
+import functools
 import re
 
 from .bitstream import Assembler
@@ -35,8 +38,19 @@ class Unsupported(Exception):
 
 @dataclasses.dataclass(frozen=True)
 class Slots:
-    """A variable: one slot for each scalar, nested like the parts of its type."""
-    of: tuple | str
+    """A variable: one slot for each scalar, nested like the parts of its type. In an array, the scalars of each type
+    share one."""
+    of: tuple | str | Cell
+
+
+@dataclasses.dataclass(frozen=True)
+class Cell:
+    """One of the `size` scalars in the slot of an array: number `n`, counted from `at`."""
+    row: str
+    ty: str
+    size: int
+    n: int
+    at: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -87,7 +101,7 @@ class Expansion(Lowerer):
         self.known, self.name, self.defs = known, name, dict(known["def"])
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
-        self.taken, self.free = [], {}  # slots of this call, and by type those of calls that ended
+        self.taken, self.free = [], {}  # slots of this call, and by type and size those of calls that ended
         self.slots, self.head, main = [], [("%_start", [])], self.blocks
         self.start_block("%_main")
         self.place(body)
@@ -155,11 +169,18 @@ class Expansion(Lowerer):
         self.blocks, self.term, self.env, self.free, self.taken = kept
         return made
 
-    def slot(self, ty: str) -> str:
-        """A new slot, which is made before everything else."""
-        kept, self.blocks = self.blocks, [("", self.slots)]
-        made = self.expr(["slot", ty])
-        self.blocks = kept
+    def slot(self, ty: str, size: int = 0) -> str:
+        """A slot for a scalar, or for several. A new one is made before everything else."""
+        if ty not in self.known["size"]:
+            return self.fresh()  # a buffer has none, since nothing is stored for it
+        if free := self.free.get((ty, size)):
+            made = free.pop()
+        else:
+            kept, self.blocks = self.blocks, [("", self.slots)]
+            made = self.expr(["slots", ty, str(size)] if size else ["slot", ty])
+            self.blocks = kept
+        self.taken.append((ty, size, made))
+        self.slot_types[made] = ty
         return made
 
     def stmt(self, node) -> None:
@@ -193,6 +214,8 @@ class Expansion(Lowerer):
             return self.steps(rest)
         if h == "part":
             return self.part(self.place(rest[0]), int(rest[1]))
+        if h == "item":
+            return self.item(rest[0], self.place(rest[1]), self.expr(rest[2]))
         if h == "expand":
             return self.call(*rest)
         if h == "def":
@@ -225,6 +248,11 @@ class Expansion(Lowerer):
             return Memory(head, *args)
         if h == "at":
             return dataclasses.replace(head, base=args[0] if args else "")
+        if h == "fill":
+            return tuple(args) * int(head)
+        if h == "table":
+            data = scalars(args[0])  # a definition is a constant, and anything else is computed
+            return Slots(self.storage(head, data)) if all(each in self.defs for each in data) else self.variable(head, *args)
         if h == "zero":
             return self.shaped(head, (self.expr(["nil", ty]) for ty, _ in self.leaves(head)))
         if h == "count":
@@ -241,7 +269,7 @@ class Expansion(Lowerer):
 
     def instruction(self, op: int, operands: tuple) -> str:
         out = self.fresh()
-        self.emit_fn(op, operands, out)
+        self.emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], out)
         return out
 
     def call(self, name: str, *args):
@@ -258,29 +286,51 @@ class Expansion(Lowerer):
         self.start_block(self.exit)
         value = self.expr(result)
         self.calls.pop()
-        for slot in self.taken:
-            self.free.setdefault(self.slot_types[slot], []).append(slot)
+        for ty, size, slot in self.taken:
+            self.free.setdefault((ty, size), []).append(slot)
         self.env, self.loops, self.exit, self.taken = kept
         return value
 
     # Variables and memory.
 
     def variable(self, ty: str, value=None) -> Slots:
-        made = []
-        for each, _ in self.leaves(ty):
-            if each not in self.known["size"]:  # a buffer has no slot, since nothing is stored for it
-                made.append(self.fresh())
-            else:
-                made.append(self.free[each].pop() if self.free.get(each) else self.slot(each))
-            self.taken.append(made[-1])
-            self.slot_types[made[-1]] = each
-        slots = Slots(self.shaped(ty, iter(made)))
+        slots = Slots(self.storage(ty))
         if value is not None:
             self.store(slots, value)
         return slots
 
-    def read(self, slot: str):
-        return self.held[slot] if slot in self.held else self.expr(["load", slot, self.slot_types[slot]])
+    def storage(self, ty: str, data=None):
+        """The slots of a variable of a type, or the rows of constants that an array of them has."""
+        if ty not in self.known["array"]:
+            return tuple(self.storage(part) for part, _ in self.known["type"][ty]) if ty in self.known["type"] else self.slot(ty)
+        leaves, rows, cells = [each for each, _ in self.leaves(ty)], {}, []
+        for each, value in zip(leaves, data or leaves):
+            rows.setdefault(each, []).append(value)
+            cells.append((each, len(rows[each]) - 1))
+        made = {each: self.expr(["data", self.fresh(), each, str(len(row)), *row]) if data else self.slot(each, len(row))
+                for each, row in rows.items()}
+        return self.shaped(ty, (Cell(made[each], each, len(rows[each]), n) for each, n in cells))
+
+    def pointer(self, slot: str | Cell) -> str:
+        if isinstance(slot, str):
+            return slot
+        n = self.expr(["number", str(slot.n)])
+        at = n if not slot.at else self.expr(["plus", slot.at, n]) if slot.n else slot.at
+        return self.expr(["cell", slot.row, slot.ty, str(slot.size), at])
+
+    def read(self, slot: str | Cell):
+        ty = slot.ty if isinstance(slot, Cell) else self.slot_types.get(slot)
+        return self.held[slot] if slot in self.held else self.expr(["load", self.pointer(slot), ty])
+
+    def item(self, ty: str, array, index: str):
+        """The place of an array's element."""
+        element, stride = self.known["array"][ty]
+        times = functools.cache(lambda step: index if step == 1 else self.expr(["mul", index, ["number", str(step)]]))
+        if isinstance(array, Memory):
+            return dataclasses.replace(array, ty=element, base=self.expr(["plus", self.address(array, 0), times(stride)]))
+        of = (array if isinstance(array, Slots) else self.variable(ty, array)).of
+        added = functools.cache(lambda at, step: self.expr(["plus", at, times(step)]) if at else times(step))
+        return Slots(by_part(lambda a, b: dataclasses.replace(a, at=added(a.at, b.n - a.n)), of[0], of[min(1, len(of) - 1)]))
 
     def part(self, whole, i: int):
         if isinstance(whole, tuple):
@@ -342,7 +392,7 @@ class Expansion(Lowerer):
             return
         for slot, each in zip(scalars(place.of), values):
             if not isinstance(each, Memory):
-                self.expr(["store", slot, each])
+                self.expr(["store", self.pointer(slot), each])
             elif self.held.setdefault(slot, each) != each:
                 raise Unsupported(self.name, "a choice between buffers while the shader runs")
 
@@ -350,7 +400,7 @@ class Expansion(Lowerer):
 def encode(target, text: str) -> dict[str, bytes]:
     """The files that a module's text stands for, by what each adds to the module's name: an entry point's own name,
     or nothing for `@format(words)`, whose one file has them all."""
-    forms, known, cfg = parse_sexp(text), {h: {} for h in ("macro", "def", "size", "type", "fn", "lazy", "entry")}, []
+    forms, known, cfg = parse_sexp(text), {h: {} for h in ("macro", "def", "size", "type", "array", "fn", "lazy", "entry")}, []
     if target.format == "words":
         return {"": Lowerer(forms).pack_words()}
     forms.sort(key=lambda form: form[0] != "macro")
@@ -358,6 +408,11 @@ def encode(target, text: str) -> dict[str, bytes]:
         form = forms.pop(0)
         if form[0] == "cfg":
             cfg = form
+        elif form[0] == "array":
+            _, name, element, count, size = form
+            stride = int(size) // int(count)
+            known["type"][name] = [(element, n * stride) for n in range(int(count))]
+            known["array"][name] = element, stride
         elif form[0] in known["macro"]:
             forms[:0] = filled(known["macro"][form[0]], form[1:], str)
         else:

@@ -6,10 +6,10 @@ from functools import partial
 
 from .bind_const import c_number
 from .bind_emit import _abi_order
-from .bind_eval import parse_const_int
-from .bind_report import c_base_type, check_lit
+from .bind_eval import enum_underlying_kind, parse_const_int
+from .bind_report import c_base_type, check_bind, check_lit
 from .bind_rules import format_c_abi
-from .conventions import ClassifiedModule, Convention, RawUnit, Surface
+from .conventions import ClassifiedModule, Convention, RawTypeRef, RawUnit, Surface
 
 
 def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]) -> list[str]:
@@ -24,6 +24,40 @@ def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]
     return blocks
 
 
+def _in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str], part) -> str:
+    """The C for a type of an Objective-C header, which the C file can't include. `blocks` get the records it needs."""
+    known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
+    if ref.pointers or ref.fn_ptr is not None:
+        return conv.syntax["any_pointer"][0]
+    if known is None or ref.base not in unit.objc_types:
+        return format_c_abi(ref.base, ref.c_tag, "")
+    if known.kind == "type_alias":
+        return _in_c(conv, unit, known.target, blocks, part)
+    if known.kind == "choice_set":
+        under = known.underlying or conv.syntax["enum_types"][enum_underlying_kind(known.variants)]
+        return _in_c(conv, unit, RawTypeRef(under, under), blocks, part)
+    name = format_c_abi(ref.base, ref.c_tag, "")
+    check_bind(known.kind != "aggregate", f"'{name}' is declared in Objective-C, and is no structure that C can have too")
+    if name not in blocks:
+        fields = [part("recordCopyField").format(
+            c_type=_in_c(conv, unit, each.type, blocks, part), name=each.name,
+            length="" if each.type.array_len is None else f"[{each.type.array_len}]") for each in known.fields]
+        blocks[name] = part("recordCopyTag" if ref.c_tag else "recordCopy").format(
+            c_type=name, guard=name.replace(" ", "_"), fields=check_lit("".join(fields), "abi"))
+    return name
+
+
+def _records(conv: Convention, unit: RawUnit, records: list[dict], part) -> list[str]:
+    """The records that only Objective-C headers declare, declared again for the C file."""
+    blocks, tags = {}, conv.syntax_union("struct_kw", "union_kw")
+    for each in records:
+        words = each.get("c-type", "").split()
+        tag = words[0] if words and words[0] in tags else ""
+        if words and words[-1] in unit.objc_types:
+            _in_c(conv, unit, RawTypeRef(words[-1], words[-1], c_tag=tag), blocks, part)
+    return list(blocks.values())
+
+
 def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
                 type_ranges: dict[str, tuple[int, int]], records: list[dict]) -> list[str]:
     part, c_types = partial(surf.part, "module"), set()
@@ -35,7 +69,7 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             c_types |= {c_type for _, item, c_type, _, _ in _abi_order(fn, unit)
                         if isinstance(item, str) or item.role != "text"}
             c_types |= {fn.c_result} if fn.ret_role != "text" else set()
-    blocks = _functions(surf, conv, unit, called)
+    blocks = _records(conv, unit, records, part) + _functions(surf, conv, unit, called)
     for name in sorted({c_base_type(each, conv.first_token("const_tok")) for each in c_types}):
         known, raw = conv.type_maps.get(name, {}), name
         while known.get("compat") and (alias := unit.types.get(raw)) is not None and alias.target is not None:

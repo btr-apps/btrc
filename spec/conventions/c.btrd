@@ -82,6 +82,9 @@ syntax enum_types;
 // The types that hold every signed and every unsigned integer constant whose value only the C compiler knows.
 @syntax("long long", "unsigned long long")
 syntax wide_int;
+// What a pointer of a declaration that is written again for C becomes.
+@syntax("void *")
+syntax any_pointer;
 // The other spellings that gcc and clang give a keyword, as in Linux's `typedef __signed__ char __s8;`.
 @map(kind = "spelling", words = "__signed__,__signed", word = "signed")
 rule c_signed_spellings;
@@ -101,7 +104,9 @@ typeMap c_void;
 typeMap c_bool;
 @map(foreign = "_Bool", to = "bool")
 typeMap c_cbool;
-@map(foreign = "char", to = "i8")
+// Whether a plain `char` has a sign is up to the target: `unsigned` is its type where it has none. A buffer of them has
+// the `element` type on every target: it holds bytes, and one program can fill it on all.
+@map(foreign = "char", to = "i8", unsigned = "u8", element = "u8")
 typeMap c_char;
 @map(foreign = "signed char", to = "i8")
 typeMap c_schar;

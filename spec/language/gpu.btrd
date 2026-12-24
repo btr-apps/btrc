@@ -12,12 +12,13 @@
 //! CPU's results, `tan` 3 and `pow` 58.
 //!
 //! `/` and `sqrt` are rounded once on the CPU, Metal and CUDA, and may be 2.5 units off on Vulkan and WGSL. So may
-//! what uses them: `normalize`, `length` and `smoothstep`.
+//! what uses them: `normalize`, `length` and `smoothstep`. Direct3D 12 allows 1 unit for a root and 1.5 for a quotient.
 //!
 //! A GPU may take a subnormal number as zero, and may give zero for a subnormal result. Which NaN a function
 //! gives isn't stated.
 
-/// `a * b + c`, rounded once (`@native` only): what `Math.fma` calls. Direct3D 12 may round it twice.
+/// `a * b + c`, rounded once (`@native` only): what `Math.fma` calls. Direct3D 12 may round it twice, since
+/// DXIL promises one rounding for `f64` only.
 @native @irreducible("@fma(a, b, c)")
 T fusedMultiplyAdd<T : floating>(T a, T b, T c);
 
@@ -337,8 +338,8 @@ ReadBuffer<E> readOnlyBuffer<E : gpuElement>(ReadWriteBuffer<E> buffer);
 WriteBuffer<E> writeOnlyBuffer<E : gpuElement>(ReadWriteBuffer<E> buffer);
 
 // How `Library.Core.Gpu.GpuArguments` makes and reads them. Parameters count from 0.
-@native @irreducible("@gpuBuffer<element>(id, offset)")
-ReadWriteBuffer<E> gpuBufferOf<E : gpuElement>(Type<E> element, u64 id, u64 offset);
+@native @irreducible("@gpuBuffer<type>(id, offset)")
+T gpuBufferOf<T : gpuBuffer>(Type<T> type, u64 id, u64 offset);
 @native @irreducible("@gpuTexture<type>(id)")
 T gpuTextureOf<T : gpuTexture>(Type<T> type, u64 id);
 @native @irreducible("@gpuName(call)")

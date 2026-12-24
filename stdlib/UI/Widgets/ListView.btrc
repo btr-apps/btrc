@@ -1,14 +1,15 @@
 //! ListView: 1-column virtualized vertical list built on `Viewport(ScrollY)` + `ElementPool`.
 //! Only the visible window plus overscan margin exists in recycled multi-node row templates.
 
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 LIST_ROW_TEMPLATE_ID = 1;
@@ -19,9 +20,9 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 		return;
 	}
 	host.tree.setSelectedIndex(slot.rootHandle, on ? 1 : 0);
-	host.tree.setBackground(slot.rootHandle, on ? themeColorRgba(host.themeMode, ColorToken.Accent) : 0);
+	host.tree.setBackground(slot.rootHandle, on ? themeColorRgba(host.themeMode, Ink.Accent) : 0);
 	for (i64 part = 0; part < slot.partCount; part += 1) {
-		host.tree.setForeground(slot.partHandle(part), themeColorRgba(host.themeMode, on ? ColorToken.AccentForeground : ColorToken.TextPrimary));
+		host.tree.setForeground(slot.partHandle(part), themeColorRgba(host.themeMode, on ? Ink.AccentForeground : Ink.TextPrimary));
 	}
 }
 
@@ -69,7 +70,7 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridTrackRows(row, rows, 0.0);
 			h.tree.setGridPlacement(title, 0, 0, 1, 1);
 			h.tree.setGridPlacement(sub, 1, 0, 1, 1);
-			h.tree.setFontSize(sub, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(sub, f64(typeScaleSize(Font.Caption)));
 			h.onClick(row, (u64 _clicked) => {
 				ControlHost? live = @weak(host);
 				ListView<T>? list = @weak(self);

@@ -13,6 +13,12 @@ irreducible externProcessor;
 @emit("", types = "#error \"only the headers of {system} were there to read: SDKROOT needs the SDK of the target\"")
 irreducible externHeadersOf;
 
+@emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\ntypedef struct {{{fields} }} {cType};\n#endif")
+irreducible externRecordCopy;
+
+@emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\n{tag} {{{fields} }};\n#endif")
+irreducible externTagCopy;
+
 @emit("", types = "#include <{header}>")
 irreducible externHeader;
 
@@ -107,11 +113,29 @@ irreducible externPtrParam;
 @include("stdint.h")
 irreducible externUnionParam;
 
+@emit("{type} {name}", name = "{name}", arg = "{value}", abi = "void *", objcArg = "{value}", objcAbi = "void *",
+	pre = "", post = "")
+irreducible externConstantParam;
+
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
 	objcArg = "&btrc__out__{name}", objcAbi = "{cType} *",
 	pre = "{cType} btrc__out__{name} = {{ 0 }};",
 	post = "*({name}) = btrc__from_c__{T}__(btrc__out__{name});")
 irreducible externOutStructParam;
+
+@emit("{T} *{name}", name = "{name}", arg = "btrc__array__{name}", abi = "const {cType} *",
+	objcArg = "btrc__array__{name}", objcAbi = "const {cType} *",
+	pre = "{cType} btrc__array__{name}[{count}];\n\tfor (size_t i__ = 0; i__ < {count}; i__++) btrc__array__{name}[i__] = btrc__to_c__{T}__({name}[i__]);",
+	post = "")
+@include("stddef.h")
+irreducible externArrayParam;
+
+@emit("{T} *{name}", name = "{name}", arg = "btrc__array__{name}", abi = "{cType} *",
+	objcArg = "btrc__array__{name}", objcAbi = "{cType} *",
+	pre = "{cType} btrc__array__{name}[{count}];\n\tfor (size_t i__ = 0; i__ < {count}; i__++) btrc__array__{name}[i__] = btrc__to_c__{T}__({name}[i__]);",
+	post = "for (size_t i__ = 0; i__ < {count}; i__++) {name}[i__] = btrc__from_c__{T}__(btrc__array__{name}[i__]);")
+@include("stddef.h")
+irreducible externInoutArrayParam;
 
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__io__{name}", abi = "{cType} *",
 	objcArg = "&btrc__io__{name}", objcAbi = "{cType} *",
@@ -279,11 +303,11 @@ irreducible externErrno;
 irreducible externClearErrno;
 
 @emit("((int32_t)GetLastError())")
-@include("stdint.h")
+@include("stdint.h", "windows.h")
 irreducible externWinError;
 
 @emit("((int32_t)WSAGetLastError())")
-@include("stdint.h")
+@include("stdint.h", "winsock2.h")
 irreducible externWsaError;
 
 @emit("btrc__jni_check_exc__()",
@@ -361,7 +385,7 @@ irreducible externSamePtr;
 @include("stdint.h", "string.h")
 irreducible externStrLen;
 
-@emit("({range}->rangeAddr)")
+@emit("({range}.rangeAddr)")
 irreducible externRangeStart;
 
 @emit("if (({count}) > 0) {{\n\tmemmove((void *)({dst}), (const void *)({src}), (size_t)({count}));\n}}")

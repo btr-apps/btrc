@@ -132,9 +132,7 @@ class Classifier:
         return bt if bt in self.int_types else ""
 
     def _buf_elem(self, ref: RawTypeRef) -> str | None:
-        tm = {} if ref.c_tag else self.conv.type_maps.get(ref.base, {})
-        mapped = "" if tm.get("valueRecord") else tm.get("to", "")
-        if not mapped:
+        if not (mapped := "" if ref.c_tag else self.conv.element_type(ref.base)):
             es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), self.conv, self.unit)
             mapped = es if es in self.int_types else ""
         return None if not mapped else (self._mp("rawByte") if mapped == self._mp("rawVoid") else mapped)
@@ -185,7 +183,8 @@ class Classifier:
         by_name = {**{f"arg{j}": j for j in range(len(raw_params))},
                    **{pnames[j]: j for j in range(len(raw_params))},
                    **{q.name: j for j, q in enumerate(raw_params) if q.name}}
-        left_out = {by_name.get(k) for k, v in p_ov.items() if v == self.surf.part("host", "leftOut")}
+        left_out = {by_name.get(k) for k, v in p_ov.items() if v == self.surf.part("host", "leftOut")
+                    or v.startswith("constant:")}
         for i, p in enumerate(raw_params):
             if p.type.sal_count and p.type.sal_count in by_name and i not in left_out:
                 lidx = by_name[p.type.sal_count]
@@ -203,7 +202,7 @@ class Classifier:
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
             if i in left_out:
-                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i))
+                params.append(bv.classify_left_out(self, fn, p, ref, pname, sym_key, i, po.partition(":")[2]))
                 continue
             nxt = raw_params[i + 1] if i + 1 < n and (i + 1) not in skip else None
             if po.startswith("callback_fn:"):
@@ -334,7 +333,7 @@ class Classifier:
             ret_null = bool(rref.nullable is True or (rref.nullable is not False and not rref.in_nonnull_region))
             bt = self._opt(self._mp("rangeType").format(elem=self._mp("rawByte")), ret_null)
             ret_role, raw_res, ret_type = "jni_bytes", self._mp("rawPtr"), bt
-        elif (h := self._match_handle(rref.raw, rref.c_tag)) is not None:
+        elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
             if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
                                               and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)):
                 raise self._err(f"record/union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
@@ -344,6 +343,8 @@ class Classifier:
             nonnull_decl = rref.nullable is False or (rref.in_nonnull_region and rref.nullable is not True)
             ret_null = not no_null_chk and bool(
                 rref.nullable is True or (h.raw_type == self._mp("rawPtr") and not nonnull_decl))
+            if "handle:" in ov_res:
+                ret_null, ret_tier = ov_res.startswith("nullable_") and not no_null_chk, "manifest"
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")

@@ -368,9 +368,9 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			if (map == null) {
 				return [];
 			}
-			MemoryRange<i8> text = MemoryRange.allocate<i8>(ALSA_NAMES_BYTES);
+			MemoryRange<u8> text = MemoryRange.allocate<u8>(ALSA_NAMES_BYTES);
 			i64 length = i64(snd_pcm_chmap_print(map, text));
-			Vector<string> names = UTF8.decodeLossy(text.asBytes().slice(0, Math.clamp(length, 0, text.length))).split(" ");
+			Vector<string> names = UTF8.decodeLossy(text.slice(0, Math.clamp(length, 0, text.length))).split(" ");
 			return names.length == count ? positionsOfNames(names) : [];
 		} catch (IError refused) {
 			return [];

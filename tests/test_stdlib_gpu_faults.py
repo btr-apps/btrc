@@ -1,0 +1,142 @@
+"""What the GPU backends do when a call into the driver fails, and what they show on a real surface.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_stdlib_gpu_faults.py
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import test_stdlib_gpu_xplat as gpu_apps
+from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+
+# A surface without a window. Only the test binds it: Android's library has no `vkCreateHeadlessSurfaceEXT`.
+HEADLESS_SRC = """import Library.GPU.RawVulkan;
+import Library.GPU.VulkanBackend;
+
+/// Creates a surface that shows its frames nowhere.
+public VkSurfaceKHR createHeadlessSurface(VulkanGpuBackend gpu) {
+\tVkHeadlessSurfaceCreateInfoEXT info = VkHeadlessSurfaceCreateInfoEXT();
+\tinfo.setSType(1000256000);
+\tVkSurfaceKHR? made = vkCreateHeadlessSurfaceEXT(gpu.instance, info, null);
+\tif (made == null) {
+\t\tthrow StateError("vkCreateHeadlessSurfaceEXT returned null");
+\t}
+\treturn made;
+}
+
+/// Destroys a surface of `createHeadlessSurface`.
+public void destroySurface(VulkanGpuBackend gpu, VkSurfaceKHR surface) {
+\tvkDestroySurfaceKHR(gpu.instance, surface, null);
+}
+"""
+HEADLESS_MANIFEST = [
+    ('"vkQueuePresentKHR",\n', '"vkQueuePresentKHR", "vkCreateHeadlessSurfaceEXT", "vkDestroySurfaceKHR",\n'),
+    ("vkCreateInstance = {", 'vkCreateHeadlessSurfaceEXT = { parameters = { pSurface = "out" } }\nvkCreateInstance = {'),
+    ('[[native.bindings.records]]\nname = "VkSurfaceCapabilitiesKHR"\n',
+     '[[native.bindings.records]]\nname = "VkHeadlessSurfaceCreateInfoEXT"\nc-type = "VkHeadlessSurfaceCreateInfoEXT"\n'
+     'fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }]\n'
+     '[[native.bindings.records]]\nname = "VkSurfaceCapabilitiesKHR"\n'),
+    ('"VulkanBackend.btrc"]', '"VulkanBackend.btrc", "VulkanHeadless.btrc"]'),
+]
+
+PRESENT_SRC = """import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
+import Library.GPU.PipelineState;
+import Library.GPU.RawVulkan;
+import Library.GPU.VulkanBackend;
+import Library.GPU.VulkanHeadless;
+
+void main() {
+\tVulkanGpuBackend vulkan = VulkanGpuBackend.create();
+\tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
+\tGpuDevice gpu = GpuDevice.create(vulkan, GpuAdapterInfo(vulkan.deviceName, vulkan.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits())); try {
+\t\ttry {
+\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16, 60.0), surface.rawAddress()).close();
+\t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }
+\t\ttry {
+\t\t\tIGpuSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16, 60.0), surface); try {
+\t\t\t\ti32 shown = 0;
+\t\t\t\tfor (i32 n = 0; n < 1000 && shown < 8; n += 1) {
+\t\t\t\t\tif (shown == 4 && chain.width == 16) { chain.resize(24, 8); }
+\t\t\t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(gpu.queue.poll());
+\t\t\t\t\tif (frame == null) { gpu.queue.waitIdle(); continue; }
+\t\t\t\t\tGpuCommandEncoder enc = gpu.createCommandEncoder();
+\t\t\t\t\tenc.beginRenderPass(frame.textureId);
+\t\t\t\t\tenc.endRenderPass();
+\t\t\t\t\tgpu.queue.submitAndPresent(enc.finish(), chain, frame);
+\t\t\t\t\tshown += 1;
+\t\t\t\t}
+\t\t\t\tConsole.print(f"shown {shown}, now {chain.width}x{chain.height}");
+\t\t\t} finally { chain.close(); }
+\t\t} finally { destroySurface(vulkan, surface); }
+\t} finally { gpu.close(); }
+}
+"""
+
+
+def find_lavapipe() -> str | None:
+    """The manifest of Mesa's Vulkan driver for the CPU, the one driver here that can present without a display."""
+    drivers = ["/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json", *glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")]
+    return next(filter(os.path.isfile, drivers), None)
+
+
+def library_with_headless_surfaces(tmp: Path) -> Path:
+    """A copy of `Library.GPU` that also binds the functions for a surface without a window."""
+    stdlib = tmp / "stdlib"
+    stdlib.mkdir()
+    for package in STDLIB_GPU.parent.iterdir():
+        if package.name != "GPU":
+            (stdlib / package.name).symlink_to(package)
+    gpu = stdlib / "GPU"
+    shutil.copytree(STDLIB_GPU, gpu, ignore=shutil.ignore_patterns("build"))
+    manifest = (gpu / "btrc.toml").read_text()
+    for found, instead in HEADLESS_MANIFEST:
+        assert manifest.count(found) == 1, found
+        manifest = manifest.replace(found, instead)
+    (gpu / "btrc.toml").write_text(manifest)
+    (gpu / "VulkanHeadless.btrc").write_text("//! VulkanHeadless: a surface without a window, for tests.\n\n" + HEADLESS_SRC)
+    return gpu
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with lavapipe")
+class GpuFaultTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.loader, self.driver = find_vulkan_loader(), find_lavapipe()
+        if self.loader is None or self.driver is None:
+            self.skipTest("found no Vulkan loader or no lavapipe")
+
+    def run_vulkan(self, name: str, source: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
+                app = make_gpu_app(tmp, name, source)
+            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(self.loader)}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            self.assertEqual(res.diagnostics, [])
+            env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}
+            proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout.splitlines()
+
+    def test_frames_are_presented_to_a_surface(self):
+        self.assertEqual(self.run_vulkan("PresentVulkan", PRESENT_SRC), [
+            "Vulkan shows a window through its VkSurfaceKHR: use VulkanGpuBackend.createSurfaceSwapchain",
+            "shown 8, now 24x8",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,19 @@
+//! NativeBackend on Windows: Direct3D 12.
+
+import Library.GPU.Backend;
+import Library.GPU.D3d12Backend;
+import Library.GPU.PipelineState;
+
+/// The kind of GPU backend that belongs to this system.
+@inline @realtime GpuBackendKind nativeKind() {
+	return GpuBackendKind.D3D12;
+}
+
+/// Whether btrc can open it.
+@inline @realtime bool hasNativeBackend() {
+	return true;
+}
+
+OpenedBackend openNativeBackend() {
+	return D3d12GpuBackend.open();
+}

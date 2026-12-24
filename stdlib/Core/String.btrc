@@ -104,14 +104,14 @@ public class string implements IFormattable, IHashable {
 		self.requireNoNul();
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
 		self.copyInto(storage.start, 0);
-		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
+		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
 	@ui public MemoryRange<u8> toBytes() {
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes);
 		self.copyInto(storage.start, 0);
-		return MemoryRange<u8>(storage, storage.start, self.bytes, 0);
+		return MemoryRange<u8>(storage, storage.start, self.bytes);
 	}
 
 	/// Copies the first `length` bytes, or all of them, into a string. Throws `EncodingError` if they are no UTF-8:

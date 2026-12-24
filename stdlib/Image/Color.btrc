@@ -1,0 +1,385 @@
+//! Color: exact EOTF/OETF transfer functions, native `f32x3x3` chromatic adaptation matrices and Oklab.
+
+import Library.Image.{ColorProfile, ColorTables, Image, PixelTables};
+
+/// Transfer functions, native `f32x3x3` gamut/adaptation transforms, Oklab conversions, and image color conversion.
+public class Color {
+	/// Identity 3x3 color matrix (`f32x3x3`).
+	@inline @realtime public static f32x3x3 matrixIdentity() {
+		return f32x3x3(1.0);
+	}
+
+	/// Constructs a column-major `f32x3x3` color transform matrix from 3 row vectors `(row0, row1, row2)`.
+	@inline @realtime public static f32x3x3 matrixFromRows(f32x3 row0, f32x3 row1, f32x3 row2) {
+		return f32x3x3(f32x3(row0.x, row1.x, row2.x), f32x3(row0.y, row1.y, row2.y), f32x3(row0.z, row1.z, row2.z));
+	}
+
+	/// Linear `cs` -> `XYZ_D65` `f32x3x3` matrix from `ColorTables`.
+	@realtime public static f32x3x3 matrixToXyzD65(ColorSpace cs) {
+		return gamutToXyz(colorSpaceGamut(cs));
+	}
+
+	/// `XYZ_D65` -> linear `cs` `f32x3x3` matrix from `ColorTables`.
+	@realtime public static f32x3x3 matrixFromXyzD65(ColorSpace cs) {
+		return gamutFromXyz(colorSpaceGamut(cs));
+	}
+
+	/// Direct linear gamut conversion `f32x3x3` matrix from `src` to `dst` via `XYZ_D65`.
+	@realtime public static f32x3x3 matrixBetween(ColorSpace src, ColorSpace dst) {
+		if (src == dst) {
+			return f32x3x3(1.0);
+		}
+		return Color.matrixFromXyzD65(dst) * Color.matrixToXyzD65(src);
+	}
+
+	@inline @realtime private static bool isFiniteVec3(f32x3 v) {
+		return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
+	}
+
+	/// Builds a Bradford chromatic adaptation `f32x3x3` matrix mapping `srcWhiteXyz` to `dstWhiteXyz`.
+	public static f32x3x3 bradfordAdapt(f32x3 srcWhiteXyz, f32x3 dstWhiteXyz) {
+		if (!Color.isFiniteVec3(srcWhiteXyz) || !Color.isFiniteVec3(dstWhiteXyz)) {
+			throw InvalidArgumentError("bradfordAdapt requires finite white-point XYZ coordinates");
+		}
+		f32x3x3 fwd = Color.matrixFromRows(f32x3(0.8951, 0.2664, -0.1614), f32x3(-0.7502, 1.7135, 0.0367), f32x3(0.0389, -0.0685, 1.0296));
+		f32x3x3 inv = Color.matrixFromRows(f32x3(0.9869929055, -0.1470542564, 0.1599626517), f32x3(0.4323052697, 0.5183602715, 0.0492912282), f32x3(-0.0085286646, 0.0400428217, 0.9684866958));
+		f32x3 cs = fwd * srcWhiteXyz;
+		f32x3 cd = fwd * dstWhiteXyz;
+		if (Math.absFloat(f64(cs.x)) < 1e-12 || Math.absFloat(f64(cs.y)) < 1e-12 || Math.absFloat(f64(cs.z)) < 1e-12) {
+			throw InvalidArgumentError("bradfordAdapt source cone response is degenerate");
+		}
+		f32x3x3 diag = f32x3x3(f32x3(cd.x / cs.x, 0.0, 0.0), f32x3(0.0, cd.y / cs.y, 0.0), f32x3(0.0, 0.0, cd.z / cs.z));
+		return inv * (diag * fwd);
+	}
+
+	/// IEC 61966-2-1 sRGB EOTF (encoded -> linear).
+	@realtime public static f64 srgbToLinear(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = a <= 0.04045 ? (a / 12.92) : Math.pow((a + 0.055) / 1.055, 2.4);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// IEC 61966-2-1 sRGB OETF (linear -> encoded).
+	@realtime public static f64 linearToSrgb(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = a <= 0.0031308 ? (a * 12.92) : (1.055 * Math.pow(a, 1.0 / 2.4) - 0.055);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// ITU-R BT.2020 SDR EOTF (encoded -> linear).
+	@realtime public static f64 rec2020ToLinear(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 alpha = 1.09929682680944;
+		f64 beta = 0.018053968510807;
+		f64 res = a < (4.5 * beta) ? (a / 4.5) : Math.pow((a + (alpha - 1.0)) / alpha, 1.0 / 0.45);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// ITU-R BT.2020 SDR OETF (linear -> encoded).
+	@realtime public static f64 linearToRec2020(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 alpha = 1.09929682680944;
+		f64 beta = 0.018053968510807;
+		f64 res = a < beta ? (4.5 * a) : (alpha * Math.pow(a, 0.45) - (alpha - 1.0));
+		return v < 0.0 ? -res : res;
+	}
+
+	/// SMPTE ST 2084 Perceptual Quantizer (PQ) EOTF (`[0, 1]` signal -> `[0, 1]` normalized to `10000` nits).
+	@realtime public static f64 pqToLinear(f64 v) {
+		if (Math.isNaN(v)) {
+			return Math.nan();
+		}
+		f64 x = Math.clamp(v, 0.0, 1.0);
+		if (x == 0.0) {
+			return 0.0;
+		}
+		f64 m1 = 0.1593017578125;
+		f64 m2 = 78.84375;
+		f64 c1 = 0.8359375;
+		f64 c2 = 18.8515625;
+		f64 c3 = 18.6875;
+		f64 p = Math.pow(x, 1.0 / m2);
+		f64 num = Math.max(0.0, p - c1);
+		f64 den = c2 - c3 * p;
+		if (den <= 1e-12) {
+			return 1.0;
+		}
+		return Math.pow(num / den, 1.0 / m1);
+	}
+
+	/// SMPTE ST 2084 Perceptual Quantizer (PQ) OETF (`[0, 1]` linear normalized to `10000` nits -> `[0, 1]` signal).
+	@realtime public static f64 linearToPq(f64 v) {
+		if (Math.isNaN(v)) {
+			return Math.nan();
+		}
+		f64 y = Math.clamp(v, 0.0, 1.0);
+		if (y == 0.0) {
+			return 0.0;
+		}
+		f64 m1 = 0.1593017578125;
+		f64 m2 = 78.84375;
+		f64 c1 = 0.8359375;
+		f64 c2 = 18.8515625;
+		f64 c3 = 18.6875;
+		f64 ym = Math.pow(y, m1);
+		return Math.pow((c1 + c2 * ym) / (1.0 + c3 * ym), m2);
+	}
+
+	/// ARIB STD-B67 / ITU-R BT.2100 Hybrid Log-Gamma (HLG) inverse OETF (encoded -> linear `[0, 1]`).
+	@realtime public static f64 hlgToLinear(f64 v) {
+		if (Math.isNaN(v)) {
+			return Math.nan();
+		}
+		f64 x = Math.clamp(v, 0.0, 1.0);
+		if (x <= 0.5) {
+			return (x * x) / 3.0;
+		}
+		f64 a = 0.17883277;
+		f64 b = 0.28466892;
+		f64 c = 0.55991073;
+		return (Math.exp((x - c) / a) + b) / 12.0;
+	}
+
+	/// ARIB STD-B67 / ITU-R BT.2100 Hybrid Log-Gamma (HLG) OETF (linear `[0, 1]` -> encoded).
+	@realtime public static f64 linearToHlg(f64 v) {
+		if (Math.isNaN(v)) {
+			return Math.nan();
+		}
+		f64 y = Math.clamp(v, 0.0, 1.0);
+		if (y <= (1.0 / 12.0)) {
+			return Math.sqrt(3.0 * y);
+		}
+		f64 a = 0.17883277;
+		f64 b = 0.28466892;
+		f64 c = 0.55991073;
+		return a * Math.log(12.0 * y - b) + c;
+	}
+
+	/// Adobe RGB (1998) gamma `563/256` EOTF.
+	@realtime public static f64 adobeRgbToLinear(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = Math.pow(a, 563.0 / 256.0);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// Adobe RGB (1998) gamma `256/563` OETF.
+	@realtime public static f64 linearToAdobeRgb(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = Math.pow(a, 256.0 / 563.0);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// ProPhoto RGB (ROMM RGB) EOTF.
+	@realtime public static f64 proPhotoToLinear(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = a < (16.0 / 512.0) ? (a / 16.0) : Math.pow(a, 1.8);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// ProPhoto RGB (ROMM RGB) OETF.
+	@realtime public static f64 linearToProPhoto(f64 v) {
+		f64 a = Math.absFloat(v);
+		f64 res = a < (1.0 / 512.0) ? (a * 16.0) : Math.pow(a, 1.0 / 1.8);
+		return v < 0.0 ? -res : res;
+	}
+
+	/// Decodes a single channel from `tf` to scene-linear light.
+	@realtime public static f32 decodeTransfer(TransferFunction tf, f32 v) {
+		f64 d = f64(v);
+		switch (tf) {
+			case TransferFunction.Linear:
+				return v;
+			case TransferFunction.SRGB:
+				return f32(Color.srgbToLinear(d));
+			case TransferFunction.Rec2020:
+				return f32(Color.rec2020ToLinear(d));
+			case TransferFunction.PQ:
+				return f32(Color.pqToLinear(d));
+			case TransferFunction.HLG:
+				return f32(Color.hlgToLinear(d));
+			case TransferFunction.AdobeRGB:
+				return f32(Color.adobeRgbToLinear(d));
+			case TransferFunction.ProPhoto:
+				return f32(Color.proPhotoToLinear(d));
+			case TransferFunction.Oklab:
+				return v;
+		}
+	}
+
+	/// Encodes a single linear channel using `tf`.
+	@realtime public static f32 encodeTransfer(TransferFunction tf, f32 v) {
+		f64 d = f64(v);
+		switch (tf) {
+			case TransferFunction.Linear:
+				return v;
+			case TransferFunction.SRGB:
+				return f32(Color.linearToSrgb(d));
+			case TransferFunction.Rec2020:
+				return f32(Color.linearToRec2020(d));
+			case TransferFunction.PQ:
+				return f32(Color.linearToPq(d));
+			case TransferFunction.HLG:
+				return f32(Color.linearToHlg(d));
+			case TransferFunction.AdobeRGB:
+				return f32(Color.linearToAdobeRgb(d));
+			case TransferFunction.ProPhoto:
+				return f32(Color.linearToProPhoto(d));
+			case TransferFunction.Oklab:
+				return v;
+		}
+	}
+
+	/// Converts linear sRGB (`f32x3`) to perceptual Oklab `(L, a, b)`.
+	@realtime public static f32x3 rgbToOklab(f32x3 rgb) {
+		f64 r = f64(rgb.x);
+		f64 g = f64(rgb.y);
+		f64 b = f64(rgb.z);
+		f64 l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+		f64 m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+		f64 s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+		f64 lc = Math.cbrt(l);
+		f64 mc = Math.cbrt(m);
+		f64 sc = Math.cbrt(s);
+		f64 L = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc;
+		f64 A = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc;
+		f64 B = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc;
+		return f32x3(f32(L), f32(A), f32(B));
+	}
+
+	/// Converts perceptual Oklab `(L, a, b)` to linear sRGB (`f32x3`).
+	@realtime public static f32x3 oklabToRgb(f32x3 lab) {
+		f64 L = f64(lab.x);
+		f64 A = f64(lab.y);
+		f64 B = f64(lab.z);
+		f64 lc = L + 0.3963377774 * A + 0.2158037573 * B;
+		f64 mc = L - 0.1055613458 * A - 0.0638541728 * B;
+		f64 sc = L - 0.0894841775 * A - 1.2914855480 * B;
+		f64 l = lc * lc * lc;
+		f64 m = mc * mc * mc;
+		f64 s = sc * sc * sc;
+		f64 r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+		f64 g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+		f64 b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+		return f32x3(f32(r), f32(g), f32(b));
+	}
+
+	/// Converts a single RGB/Lab triple from `src` to `dst` color space.
+	@realtime public static f32x3 convertTriplet(f32x3 c, ColorSpace src, ColorSpace dst) {
+		if (src == dst) {
+			return c;
+		}
+		f32x3 light = f32x3(0.0);
+		if (src == ColorSpace.Oklab) {
+			light = Color.oklabToRgb(c);
+		} else {
+			TransferFunction decode = colorSpaceTransfer(src);
+			light = f32x3(Color.decodeTransfer(decode, c.x), Color.decodeTransfer(decode, c.y), Color.decodeTransfer(decode, c.z));
+		}
+		f32x3 mapped = Color.matrixFromXyzD65(dst) * (Color.matrixToXyzD65(src) * light);
+		if (dst == ColorSpace.Oklab) {
+			return Color.rgbToOklab(mapped);
+		}
+		TransferFunction encode = colorSpaceTransfer(dst);
+		return f32x3(Color.encodeTransfer(encode, mapped.x), Color.encodeTransfer(encode, mapped.y), Color.encodeTransfer(encode, mapped.z));
+	}
+
+	/// Converts an image to `dst`, returning an `RGBA32F` image of at most `maxBytes` bytes.
+	/// Throws `FormatError` if the image has a profile that btrc can't apply.
+	public static Image convertColorSpace(Image img, ColorSpace dst, i64 maxBytes = IMAGE_MAX_BYTES) {
+		if (img.colorSpace == dst) {
+			return img.toRGBA32F(maxBytes);
+		}
+		Image out = Image.allocateRGBA32F(img.width, img.height, dst, maxBytes);
+		Color.convertInto(img, out);
+		return out;
+	}
+
+	/// Converts the pixels of `src` to the color space and the format of `dst`, an image of the same size, without allocating per
+	/// pixel. `dst` also gets the orientation of `src`, its `problem` and its `completeRows`.
+	public static void convertInto(Image src, Image dst) {
+		ColorSpace? target = dst.colorSpace;
+		if (target == null) {
+			throw InvalidArgumentError("convertInto needs an image with a color space to convert to");
+		}
+		if (src.width != dst.width || src.height != dst.height) {
+			throw InvalidArgumentError("convertInto needs two images of the same size");
+		}
+		ColorSpace? named = src.colorSpace;
+		ColorProfile? profile = named == null ? src.profile : null;
+		if (named == null && profile == null) {
+			throw InvalidArgumentError("the image's colors aren't known, so they can't be converted");
+		}
+		string? problem = profile == null ? null : profile.problem;
+		if (problem != null) {
+			throw FormatError(problem);
+		}
+		ColorSpace from = named || ColorSpace.LinearSRGB;
+		TransferFunction decode = colorSpaceTransfer(from);
+		TransferFunction encode = colorSpaceTransfer(target);
+		f32x3x3 toXyz = profile == null ? Color.matrixToXyzD65(from) : profile.matrix;
+		f32x3x3 direct = Color.matrixFromXyzD65(target) * toXyz;
+		bool same = named == target;
+		for (i64 y = 0; y < src.height; y += 1) {
+			for (i64 x = 0; x < src.width; x += 1) {
+				f32x4 px = src.getPixelF32(x, y);
+				if (!same) {
+					f32x3 light = f32x3(0.0);
+					if (profile != null) {
+						light = profile.toLinear(px.rgb);
+					} else if (from == ColorSpace.Oklab) {
+						light = Color.oklabToRgb(px.rgb);
+					} else {
+						light = f32x3(Color.decodeTransfer(decode, px.r), Color.decodeTransfer(decode, px.g), Color.decodeTransfer(decode, px.b));
+					}
+					f32x3 mapped = direct * light;
+					f32x3 res = target == ColorSpace.Oklab ? Color.rgbToOklab(mapped) : f32x3(Color.encodeTransfer(encode, mapped.x), Color.encodeTransfer(encode, mapped.y), Color.encodeTransfer(encode, mapped.z));
+					px = f32x4(res.x, res.y, res.z, px.a);
+				}
+				dst.setPixelF32(x, y, px);
+			}
+		}
+		dst.madeFrom(src, src.completeRows);
+	}
+
+	/// The space that a file of 8-bit values stores colors of `space` in. Linear light goes into the space with its primaries
+	/// and sRGB's curve, since 8 bits have too few dark steps for it. XYZ and Oklab go into Display P3, which every reader shows.
+	@noThrow static ColorSpace storedAs(ColorSpace space) {
+		switch (space) {
+			case ColorSpace.LinearSRGB:
+				return ColorSpace.SRGB;
+			case ColorSpace.LinearDisplayP3:
+				return ColorSpace.DisplayP3;
+			case ColorSpace.XYZ_D65:
+				return ColorSpace.DisplayP3;
+			case ColorSpace.Oklab:
+				return ColorSpace.DisplayP3;
+			default:
+				return space;
+		}
+	}
+
+	/// `img` itself, or a copy of its format in the color space that a file stores its colors in. 16 bits can hold linear light.
+	static Image forFile(Image img) {
+		ColorSpace? space = img.colorSpace;
+		if (space == null || Color.storedAs(space) == space) {
+			return img;
+		}
+		if (pixelFormatBitDepth(img.format) > 8 && colorSpaceIsLinear(space) && space != ColorSpace.XYZ_D65) {
+			return img;
+		}
+		Image out = Image.allocate(img.width, img.height, img.format, Color.storedAs(space), I64_MAX);
+		Color.convertInto(img, out);
+		return out;
+	}
+	/// The ICC profile that says what `img`'s values mean in a file of the format `kind`, or `null` if they aren't known. It has
+	/// one curve and no colors if `isGray`. Throws if no profile can say it.
+	static MemoryRange<u8>? profileFor(Image img, string kind, bool isGray) {
+		ColorSpace? space = img.colorSpace;
+		ColorProfile? own = img.profile;
+		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);
+		if (space != null && profile == null) {
+			throw InvalidArgumentError(f"a {kind} can't say that it is {colorSpaceName(space)}: convert the image first");
+		}
+		return profile == null ? null : profile.iccBytes(isGray);
+	}
+}

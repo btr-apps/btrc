@@ -34,7 +34,8 @@ class CReader:
             cs("atomic_kw"), cs("typeof_kw"), cs("int_macro"), cs("size_op"))
         self.handle_macros = {m: r for r in reversed(conv.rules_of("handle_macro")) for m in r["macros"].split(",")}
         self._not_macros = conv.type_maps.keys() | conv.syntax_union(*conv.syntax)
-        self._casts = self.cast_words, self.cast_ranges, self.drop_quals, self.s_int_mac, self.s_size
+        self._casts = (self.cast_words, self.cast_ranges, self.drop_quals, self.s_int_mac, self.s_size,
+                       conv.char_unsigned)
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks")
         self.s_bare = conv.syntax_union("bare_ignored", "transparent_union_macro", "objc_skip")
         self.s_bare_attr = conv.syntax_union("nullable", "nonnull", "returns_retained", "returns_not_retained",
@@ -87,7 +88,7 @@ class CReader:
     def _record_macros(self) -> None:
         """Works out what each macro is worth after the last line, where a program uses it."""
         unit = self.unit
-        unit.consts, unit.sized = dict(self.consts), {}
+        unit.consts, unit.sized, unit.macros = dict(self.consts), {}, frozenset(self.source.macros)
         for name, toks in self.source.values.items():
             if toks == [name] or name not in self.source.macros or self.source.macros[name][2] is None:
                 continue
@@ -107,7 +108,7 @@ class CReader:
             elif len(toks) == 1 and toks[0] in self.consts:
                 unit.consts[name] = replace(self.consts[toks[0]], name=name, header=header, header_path=real)
             elif len(toks) == 1 and toks[0] in unit.functions:
-                unit.functions[name] = replace(unit.functions[toks[0]], name=name)
+                unit.functions[name] = replace(unit.functions[toks[0]], name=name, symbol=toks[0])
 
     def _parse_tokens(self, toks: list[str], marks: list[tuple[int, str, object]], header: str,
                       real: Path | None = None, assume_nonnull: bool = False) -> None:
@@ -141,9 +142,25 @@ class CReader:
             else:
                 end = bind_scan.find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if, self._ptr_ops,
                                               self._not_macros)
-                if end > pos:
-                    self._parse_stmt(toks[pos:end], header, assume_nonnull, real, lead)
+                stmt, kept = toks[pos:end], self.unit.statements
+                before = {} if kept is None else self._known(stmt)
+                if stmt:
+                    self._parse_stmt(stmt, header, assume_nonnull, real, lead)
+                if kept is not None:
+                    kept.update((name, lead + stmt) for name, each in self._known(stmt).items()
+                                if each != before.get(name))
+                    if len(stmt) == 2 and stmt[0] in self.s_c_tags:
+                        kept.setdefault(" ".join(stmt), stmt)  # `struct x;`
                 lead, pos = [], end + (1 if end < n and toks[end] == ";" else 0)
+
+    def _known(self, stmt: list[str]) -> dict[str, object]:
+        """What is known by each name in a declaration. A tag goes by two words, `struct x`."""
+        unit, words = self.unit, {"aggregate": "struct_kw", "choice_set": "enum_kw"}
+        names = [name for name in stmt if name.isidentifier()]
+        tags = {f"{self.conv.first_token(words.get(tag.kind, 'union_kw'))} {name}": tag
+                for name in names if (tag := unit.tags.get(name))}
+        return tags | {name: known for name in names if any(
+            known := (unit.types.get(name), unit.functions.get(name), self.consts.get(name)))}
 
     def _clean_attrs(self, toks: list[str]) -> tuple[list[str], dict]:
         return bind_c_decl.clean_attrs(toks, self.conv, self.s_ign, self.s_bare, bool(self.s_objc_if))
@@ -189,10 +206,11 @@ class CReader:
                     else self._parse_struct(stmt, header, assume_nonnull))
         clean, meta = self._clean_attrs(stmt)
         lhs = clean[:(eq_i := clean.index("=") if "=" in clean else len(clean))]
+        fixed = any(t in self.s_const for t in lhs[:-1])  # else it's worth what C last wrote to it
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
-                and (any(t in self.s_const for t in lhs[:-1]) or "".join(lhs).count("*") == 2)):
+                and (fixed or any(t in self.s_stor for t in stmt))):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
-            tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
+            tv = self._eval_typed(clean[eq_i + 1:]) if fixed else None
             res = self._resolve_scalar(tref.raw) if tref.pointers == 0 and not tref.c_tag else ""
             is_b = bool(self.bool_type and self.conv.type_maps.get(res, {}).get("to") == self.bool_type)
             cv = (bind_eval.convert_c_const(tv[0], self.cast_ranges.get(res), is_b)
@@ -371,9 +389,10 @@ class CReader:
 
 
 def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set[str], named: set[str],
-               seen: list[bind_pp.Source], *given) -> CReader:
+               seen: list[bind_pp.Source], type_ranges: dict, bool_type: str, statements: dict | None = None) -> CReader:
     """Reads the headers of a binding as its C file includes them. If one isn't C, or doesn't have what is `wanted`, all
-    are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read."""
+    are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read, and
+    `statements` the tokens of each name's declaration."""
     def source(left: list, language: str = "c") -> bind_pp.Source:
         made = bind_pp.Source(conv, bind_pp.includes(conv, left),
                               [name for name in wanted | named if name.isidentifier()], language)
@@ -385,14 +404,21 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         others += [each for line, each in enumerate(left, 1) if line in found]
         left = [each for line, each in enumerate(left, 1) if line not in found]
         text = source(left)
-    plain = CReader(conv, *given).read(text)
-    unit = plain.unit
+    reader = partial(CReader, conv.with_char("__CHAR_UNSIGNED__" in text.macros), type_ranges, bool_type)
+    plain, unit = reader(), RawUnit(statements=statements)
+    plain.unit = unit
+    plain.read(text)
     has = unit.functions.keys() | unit.consts.keys() | unit.sized.keys() | unit.types.keys() | unit.tags.keys()
     if others or words and not has.issuperset(wanted):
-        full = CReader(conv, *given).read(source(files, "objective-c")).unit
+        full = reader()
+        full.unit.statements = None if statements is None else {}
+        full = full.read(source(files, "objective-c")).unit
+        for name, tokens in (full.statements or {}).items():
+            statements.setdefault(name, tokens)
         for here, there in ((unit.functions, full.functions), (unit.consts, full.consts), (unit.sized, full.sized)):
             here.update({name: replace(each, header_path=None) for name, each in there.items() if name not in here})
         for here, there in ((unit.types, full.types), (unit.tags, full.tags)):
-            here.update({name: each for name, each in there.items() if name not in here})
+            unit.objc_types |= (added := there.keys() - here.keys())
+            here.update({name: there[name] for name in added})
         unit.protocols, unit.objc_headers = full.protocols, {(name, is_sdk) for name, is_sdk, _ in others}
     return plain
