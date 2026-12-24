@@ -251,12 +251,18 @@ class Calls(Changes):
         for code in ("run_kept(0);", "later();", "i32 n = quiet();", "i32 n = Late().n;", "Numbers b = BASE; bool same = b == b;",
                      "Numbers b = BASE; bool same = b.same(b);", "Numbers b = BASE; bool same = b.base();",
                      "Numbers b = BASE; i32 n = b.direct();", "Numbers b = BASE; i32 n = b.through();",
-                     "Numbers b = BASE; i32 n = b.getter;", "bool same = Numbers.based(1);"):
+                     "Numbers b = BASE; i32 n = b.getter;", "bool same = Numbers.based(1);",
+                     "i64 n = named(1);", "i64 n = other(1);", "bool same = constant(1);"):
             with self.subTest(code=code):
-                self.assertEqual(["caught"], self.whole("import Inside.Raw;\n" + HOLDER + """
+                self.assertEqual(["caught"], self.whole("import Inside.Names;\nimport Inside.Raw;\n" + HOLDER + """
 void later() { run_kept(0); }
 @realtime @send i32 quiet() { return run_kept(0); }
 struct Late { i32 n = run_kept(0); }
+i64 u8(i64 a) { run_kept(0); return a; }
+i64 named(i64 a) { return u8(a); }
+i64 other(i64 a) { return u16(a); }
+bool constant(i64 a) { Numbers b = BASE; return i8 == i8; }
+const Numbers i8 = Numbers(1);
 const Numbers BASE = Numbers(1);
 struct Numbers {
     public i32 n = 0;
@@ -276,7 +282,8 @@ void main() {
     catch (IndexError e) { Console.print("caught"); }
     finally { cb.close(); }
 }
-""", **{"cb_probe.h": HEADER, "btrc.toml": BINDINGS.replace("CbApp", "Inside")}))
+""", **{"cb_probe.h": HEADER, "btrc.toml": BINDINGS.replace("CbApp", "Inside"),
+        "Names.btrc": "import Inside.Raw;\npublic i64 u16(i64 a) { run_kept(0); return a; }\n"}))
 
     def test_an_interface_an_operator_a_getter_and_an_iterator(self):
         before = """
@@ -372,7 +379,8 @@ class Bits { public static i64 low(i64 a) { return a & 7; } }
     def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
         """Only `named` and those after it name a function that does."""
         names = "list", "text", "closure", "shared", "named", "calls", "inside", "Maker.value"
-        self.collected(*(f"i64 n = {each}(1);" for each in names), within=True, before="""
+        self.collected(*(f"i64 n = {each}(1);" for each in names), "Twice two = Twice(1);", within=True, before="""
+struct Twice { public i64 n; public Twice(i64 a) { Vector<i64> v = [a, a]; self.n = v[1]; } }
 i64 list(i64 a) { return [a, 1][0]; }
 i64 text(i64 a) { return f"{a}".length; }
 i64 closure(i64 a) { Function<i64()> f = () => a; return 1; }

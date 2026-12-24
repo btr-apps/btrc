@@ -10,8 +10,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, code_generator, effects, interface as declarations, layout, loader, lowering, meta, ownership,
-               reader, rules, symbol_table, templates)
+from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
+               ownership, reader, rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -446,6 +446,7 @@ def check(job: dict) -> bytes:
         ownership.check(checker, checked)
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
+        changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
         if const_static is not None:
             extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}

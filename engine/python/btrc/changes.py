@@ -179,6 +179,17 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
     return names
 
 
+def confirm(checker, declaration: Core) -> None:
+    """Asks these rules about a function that fields.py found alone by its text, so that a mistake there ends the
+    build. What it assigns is its caller's to know: `assigned_fields`."""
+    own, owner = checker.table.own, checker.table.owner
+    found = (checker.types[owner] if owner else checker.table).functions.get(own["name"].rpartition(".")[2], ())
+    if any(each.get("alone") is not None and (each["module"], each["n"]) == (own["module"], own["n"])
+           for each in found) and (ends_objects(checker.types, declaration) or any(
+               runs_other_code(checker.types, node) for node in every(declaration))):
+        raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
+
+
 def changes(types: Types, code) -> set[str] | None:
     """The names of the fields that running `code`, or releasing what it leaves behind, may change,
     or None where that may be any field."""

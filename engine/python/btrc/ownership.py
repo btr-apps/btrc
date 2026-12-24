@@ -353,8 +353,9 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
                                       if own or each["access"] != "private"])}}
 
 
-def build_own(module: str, package: str, label: str, n: int, types: tuple, iface: dict) -> dict:
+def build_own(module: str, package: str, label: str, n: int, types: tuple, declaration: dict) -> dict:
     """Builds the `own` declaration metadata dictionary for `stages.check`."""
+    iface = declaration["declares"]
     return {
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
@@ -363,4 +364,5 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, iface
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "result_range": iface.get("result_range"),
+        **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
     }
