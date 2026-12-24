@@ -625,7 +625,7 @@ irreducible expressionStatement;
 irreducible declare;
 @emit("{T} {name} = {value};")
 irreducible declareInferred;
-@emit("const {type} {name} = {value};")
+@emit("{type} const {name} = {value};")
 irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 irreducible tupleLiteral;

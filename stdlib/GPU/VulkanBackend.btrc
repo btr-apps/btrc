@@ -97,7 +97,8 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.requireOpen();
-		VkBufferEntry entry = createVkBuffer(self.gpu.device, self.gpu.memory, byteLength, alignedByteLength, usage);
+		VkBufferEntry entry = createVkBuffer(self.gpu.memory, byteLength, alignedByteLength, usage);
+		entry.clear();
 		GpuBufferId id = self.table.addBuffer(byteLength, usage);
 		self.objects.buffers.put(id.bits, entry);
 		return id;
@@ -105,7 +106,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	public void writeBufferBytes(GpuBufferId bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
 		self.requireOpen();
-		self.objects.buffer(bufferId).mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
 	}
 
 	public void readBufferInto(GpuBufferId bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -116,7 +117,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		}
 		if (buf.cached || byteCount <= VK_DIRECT_READ_BYTES) {
 			self.submits.waitForSerial(buf.sync.lastSerial);
-			buf.mapped.copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+			buf.read(srcOffset, dst, dstOffset, byteCount);
 			return;
 		}
 		// The CPU reads device memory very slowly, so the GPU copies it to cached memory first.
@@ -131,7 +132,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 				throw err;
 			}
 			self.submits.waitForSerial(staging.sync.lastSerial);
-			staging.mapped.copyBytesRangeAt(0, dst, dstOffset, byteCount);
+			staging.read(0, dst, dstOffset, byteCount);
 		} finally {
 			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
 		}
@@ -139,7 +140,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	/// A buffer for the CPU to read what the GPU copies into it. Whoever asked for it retires it.
 	private VkBufferEntry stagingOf(i64 byteLength) {
-		return createVkBuffer(self.gpu.device, self.gpu.memory, byteLength, byteLength, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		return createVkBuffer(self.gpu.memory, byteLength, byteLength, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
 	}
 
 	@noThrow public void destroyBuffer(GpuBufferId bufferId) {
@@ -159,7 +160,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		if (totalBytes > maxMemoryBytes) {
 			throw InvalidArgumentError(f"the texture needs {totalBytes} bytes, and the device allows {maxMemoryBytes}");
 		}
-		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.device, self.gpu.memory, desc, mips);
+		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.memory, desc, mips);
 		GpuTextureId id = self.table.addTexture(desc);
 		self.objects.textures.put(id.bits, entry);
 		return (id, totalBytes);
@@ -188,7 +189,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		copied.fill(0);
 		try {
 			// Row padding is not part of the copy, so it reads as zero.
-			staging.mapped.writeBytesRangeAt(0, copied, 0, copied.length);
+			staging.write(0, copied, 0, copied.length);
 			VkSubmitSlot slot = self.submits.begin();
 			try {
 				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), TextureRegion(mipLevel, layer, 0, 0), width, height, staging, 0, pitch);
@@ -201,7 +202,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 				throw err;
 			}
 			self.submits.waitForSerial(staging.sync.lastSerial);
-			staging.mapped.copyBytesRangeAt(0, copied, 0, copied.length);
+			staging.read(0, copied, 0, copied.length);
 		} finally {
 			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
 		}
@@ -376,8 +377,9 @@ public class VulkanGpuBackend implements IGpuBackend {
 		}
 		try {
 			self.submits.destroyAll();
-			self.objects.destroyAll(self.gpu.device);
+			self.objects.destroyAll(self.gpu.memory);
 			self.layouts.destroyAll(self.gpu.device);
+			self.gpu.memory.close();
 			vkDestroyDevice(self.gpu.device, null);
 			vkDestroyInstance(self.gpu.instance, null);
 		} catch (IError ignored) {}

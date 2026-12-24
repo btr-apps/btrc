@@ -262,9 +262,11 @@ irreducible catchClause;
 @include("stddef.h")
 irreducible tryStatement;
 
+// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
+// doesn't run, but something the constructor gave it to can still have it.
 @emit("btrc__drop_partial__",
-	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\tatomic_store_explicit(&object__->references__, 0, memory_order_release);\n\tif ((atomic_load_explicit(&object__->gc_flags__, memory_order_acquire) & 8U) != 0U) {{\n\t\tif ({helper.rtDepth} != 0) {{\n\t\t\tatomic_fetch_or_explicit(&object__->gc_flags__, 16U, memory_order_release);\n\t\t\treturn;\n\t\t}}\n\t\t{helper.gcUnregister}(object__);\n\t}}\n\t{helper.weakClear}(object__);\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\t{helper.freeObj}(object__);\n}}")
-@include("stdatomic.h", "stddef.h", "stdlib.h")
+	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tatomic_fetch_or_explicit(&object__->gc_flags__, 32U, memory_order_acq_rel);\n\t\t{helper.release}(object__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h")
 helper dropPartial;
 
 // Ownership irreducible templates.
