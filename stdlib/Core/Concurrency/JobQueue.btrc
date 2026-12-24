@@ -1,15 +1,15 @@
 //! JobQueue: jobs that the pool's threads do in the background, the most urgent first.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
-import Library.Core.Memory;
-import Library.Core.Mutex;
-import Library.Core.Pool;
-import Library.Core.Pools.LineCells;
-import Library.Core.Storage;
-import Library.Core.Thread;
+import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Pool;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Memory.Storage;
+import Library.Core.Concurrency.Thread;
 
 /// What a group counts: jobs that run, that were done, that ended with an error, that were dropped because they were
 /// stale, and that wait.

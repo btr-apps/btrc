@@ -1,7 +1,7 @@
 //! Parallel: loops whose items run on all processors, which `parallel for` stands for.
 
 import Library.Core.IIterable;
-import Library.Core.Pool;
+import Library.Core.Concurrency.Pool;
 import Library.Core.Vector;
 
 /// The items of a loop over a list, and what it does with each. The list can't grow or shrink meanwhile.

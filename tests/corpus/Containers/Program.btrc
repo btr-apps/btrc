@@ -1,6 +1,7 @@
 //! Runs each method of each container while a destructor runs another one on the same container, at the end of each
 //! item. It prints only what is wrong, and `done`.
 
+import Library.Core.Memory.Runtime;
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.Handle;
@@ -8,8 +9,8 @@ import Library.Core.Collections.HandleTable;
 import Library.Core.Collections.Heap;
 import Library.Core.Collections.IntervalIndex;
 import Library.Core.Collections.WeightedCache;
-import Library.Core.Pools.RingWindow;
-import Library.Core.Pools.SlotPool;
+import Library.Core.Collections.RingWindow;
+import Library.Core.Memory.SlotPool;
 
 /// The act that a destructor runs: that of the item that ends when `left` others have.
 class Turn {

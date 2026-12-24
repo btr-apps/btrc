@@ -66,7 +66,7 @@ public class TrayItem {
 			throw StateError("Menu is closed");
 		}
 		self.curMenu = value;
-		self.peer.setMenu(value != null ? value.platformPeer : null);
+		self.peer.setMenu(value != null ? value.peer : null);
 	}
 
 	private void ensureOpen() {

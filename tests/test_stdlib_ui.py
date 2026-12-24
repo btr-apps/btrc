@@ -140,7 +140,8 @@ void main() {
 	ses.close();
 }
 """),
-            ("LodRefineryLeak", """import Library.UI.Virtual.LodRefinery;
+            ("LodRefineryLeak", """import Library.Core.Concurrency.JobQueue;
+import Library.UI.Virtual.LodRefinery;
 void main() {
 	LodRefinery<i64> r = LodRefinery<i64>(2, 2, 2, 2, JobGroup(1, 1), 0);
 }
@@ -343,7 +344,8 @@ void main() {
 
     def test_viewport_1m_rows_camera2d_and_physical_lod_refinery(self):
         """Verifies Viewport(Camera2D) at 1,000,000 rows (viewport-relative coords) and physical-pixel LodRefinery."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.GpuSdfBackend;
+        lines = self._run_ui_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.UI.Backends.GpuSdfBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{PanZoom, Point, Rect};

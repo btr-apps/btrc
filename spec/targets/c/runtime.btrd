@@ -559,67 +559,67 @@ helper threadStart;
 	declarations = "extern _Alignas(8) unsigned char btrc__pool__[16];\nextern _Thread_local int64_t btrc__seat__;",
 	helpers = "static inline void *btrc__own__(int32_t place__) {{\n\tstatic _Thread_local int64_t processors__ = 0;\n\tstatic _Thread_local uint64_t seed__ = 0U;\n\tswitch (place__) {{\n\tcase 0: return &{helper.allocations};\n\tcase 1: break;\n\tcase 2: return &btrc__seat__;\n\tcase 4: seed__ = {helper.seed}(); return &seed__;\n\tdefault: return btrc__pool__;\n\t}}\n\tprocessors__ = {helper.cpuCountImpl};\n\treturn &processors__;\n}}")
 @include("stdint.h")
-native Library.Core.Memory.Memory.own;
+native Library.Core.Memory.Memory.Memory.own;
 // An object with room behind its fields, which starts where the first slot is aligned.
 @emit("{O.symbol}__with_room__({count}, sizeof({T}), _Alignof({T}))",
 	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(void){helper.named}(made__, \"{O.symbol}\");\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
 @include("stddef.h", "stdint.h")
-native Library.Core.Memory.Memory.allocateObject;
+native Library.Core.Memory.Memory.Memory.allocateObject;
 @when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
-native Library.Core.Memory.Memory.read;
+native Library.Core.Memory.Memory.Memory.read;
 @emit("{start}[{index}]")
-native Library.Core.Memory.Memory.read;
+native Library.Core.Memory.Memory.Memory.read;
 @when(T, referenceCounted)
 @emit("btrc__move_out__{T.drop}({start}, {index}, {leaveZero})",
 	helpers = "static inline {T} btrc__move_out__{T.drop}({T} *start__, int64_t index__, bool zero__) {{\n\t{T} value__ = start__[index__];\n\tif (zero__) {{\n\t\tmemset(&start__[index__], 0, sizeof(value__));\n\t}}\n\treturn value__;\n}}")
 @include("stdbool.h", "stdint.h", "string.h")
-native Library.Core.Memory.Memory.moveOut;
+native Library.Core.Memory.Memory.Memory.moveOut;
 @emit("{start}[{index}]")
-native Library.Core.Memory.Memory.moveOut;
+native Library.Core.Memory.Memory.Memory.moveOut;
 @when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({T.into}({helper.memoryOwner}({owner}), {value}))")
-native Library.Core.Memory.Memory.put;
+native Library.Core.Memory.Memory.Memory.put;
 @emit("{start}[{index}] = {value}")
-native Library.Core.Memory.Memory.put;
+native Library.Core.Memory.Memory.Memory.put;
 @when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({T.into}({helper.memoryOwner}({owner}), {value})))")
-native Library.Core.Memory.Memory.replace;
+native Library.Core.Memory.Memory.Memory.replace;
 @emit("{start}[{index}] = {value}")
-native Library.Core.Memory.Memory.replace;
+native Library.Core.Memory.Memory.Memory.replace;
 @emit("{start} + {count}")
-native Library.Core.Memory.Memory.offset;
+native Library.Core.Memory.Memory.Memory.offset;
 @when(T, referenceCounted)
 @emit("btrc__move__({to}, {from}, (size_t){count} * sizeof({T}))",
 	helpers = "static inline bool btrc__move__(void *to__, const void *from__, size_t bytes__) {{\n\tmemmove(to__, from__, bytes__);\n\treturn false;\n}}")
 @include("stdbool.h", "stddef.h", "string.h")
-native Library.Core.Memory.Memory.move;
+native Library.Core.Memory.Memory.Memory.move;
 @emit("btrc__copy__({to}, {from}, (size_t){count} * sizeof({T}))",
 	helpers = "static inline bool btrc__copy__(void *to__, const void *from__, size_t bytes__) {{\n\tmemmove(to__, from__, bytes__);\n\treturn true;\n}}")
 @include("stdbool.h", "stddef.h", "string.h")
-native Library.Core.Memory.Memory.move;
+native Library.Core.Memory.Memory.Memory.move;
 // Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__({start}, {length}, {toError})",
 	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
-native Library.Core.Memory.Memory.writeLine;
+native Library.Core.Memory.Memory.Memory.writeLine;
 @emit("atomic_load_explicit(&({cell}), {helper.moLoad}({order}))")
 @include("stdatomic.h")
-native Library.Core.Memory.Memory.atomicLoad;
+native Library.Core.Memory.Memory.Memory.atomicLoad;
 @emit("atomic_store_explicit(&({cell}), {value}, {helper.moStore}({order}))")
 @include("stdatomic.h")
-native Library.Core.Memory.Memory.atomicStore;
+native Library.Core.Memory.Memory.Memory.atomicStore;
 @emit("btrc__cas__{T}__(&({cell}), {expected}, {desired}, {order})",
 	helpers = "static inline bool btrc__cas__{T}__(_Atomic({T}) *cell__, {T} expected__, {T} desired__, int32_t ord__) {{\n\treturn atomic_compare_exchange_strong_explicit(cell__, &expected__, desired__, {helper.mo}(ord__), {helper.moFail}(ord__));\n}}")
 @include("stdatomic.h", "stdbool.h", "stdint.h")
-native Library.Core.Memory.Memory.atomicCompareExchange;
+native Library.Core.Memory.Memory.Memory.atomicCompareExchange;
 @emit("atomic_fetch_add_explicit(&({cell}), {delta}, {helper.mo}({order}))")
 @include("stdatomic.h")
-native Library.Core.Memory.Memory.atomicFetchAdd;
+native Library.Core.Memory.Memory.Memory.atomicFetchAdd;
 @emit("{helper.threadStart}(btrc__thread_invoke__, {entry}, {owner}, &({isOver}))",
 	helpers = "static void btrc__thread_invoke__(void *raw__) {{\n\t{Closure<void>.call}(({Closure<void>})raw__);\n}}")
-native Library.Core.Thread.Thread.start;
+native Library.Core.Concurrency.Thread.Thread.start;
 @emit("{helper.wait}(&({cell}), {expected}, {nanos})")
-native Library.Core.Thread.Thread.wait;
+native Library.Core.Concurrency.Thread.Thread.wait;
 @emit("{helper.wake}(&({cell}), {all})")
-native Library.Core.Thread.Thread.wake;
+native Library.Core.Concurrency.Thread.Thread.wake;
 @emit("{helper.clock}({since1970})")
 native Library.Core.Time.Clock.Clock.read;
 @emit("{helper.pause}({nanos})")

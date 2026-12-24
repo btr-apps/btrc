@@ -1,8 +1,8 @@
 //! Set: unique values in insertion order.
 
 import Library.Core.IIterable;
-import Library.Core.KeyTable;
-import Library.Core.Storage;
+import Library.Core.Collections.KeyTable;
+import Library.Core.Memory.Storage;
 import Library.Core.Vector;
 
 /// Unique values, in the order in which they were added, which is the same in every run. It is a `Map` without values,

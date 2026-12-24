@@ -2,8 +2,8 @@
 
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Error;
-import Library.Core.Memory;
-import Library.Core.Storage;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
 
 /// Residency lifecycle stage stored in each slot header.
 public enum SlotResidency : u8 { Empty = 0, Loading = 1, Ready = 2, Stale = 3 }

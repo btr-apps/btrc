@@ -378,7 +378,7 @@ class Shaders(unittest.TestCase):
 
 KINDS = """
 import Library.Core.MemoryRange;
-import Library.Core.Mutex;
+import Library.Core.Concurrency.Mutex;
 struct Spot {
 	public i64 n = 0;
 	public Vec2<f32> v = @vec2(0.0, 0.0);
@@ -478,8 +478,8 @@ f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
         shutil.copytree(ROOT / "stdlib/Core", core, ignore=shutil.ignore_patterns("build"))
         (core / "Raised.btrc").write_text("""//! Raised: a flag that threads share.
 
-import Library.Core.Atomic;
-import Library.Core.Memory;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Memory.Memory;
 
 /// A flag that any thread can raise.
 public class Raised {

@@ -1,8 +1,8 @@
 //! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.Atomic;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Math;
-import Library.Core.Memory;
+import Library.Core.Memory.Memory;
 
 /// What the system does for threads. Programs use `spawn`, `Task`, `Mutex` and `CondVar`.
 public class Thread {
