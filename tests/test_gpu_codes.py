@@ -98,12 +98,6 @@ D3D12 = {
 }
 
 
-def find_webgpu_header() -> str | None:
-    """The text of webgpu.h, which has the names of WebGPU's enums: OneMinusSrcAlpha for "one-minus-src-alpha"."""
-    found = sorted(glob.glob("/nix/store/*-wgpu-native-*/include/webgpu/webgpu.h"))
-    return Path(found[-1]).read_text() if found else None
-
-
 class GpuCodeTests(unittest.TestCase):
     def _assert_numbers(self, functions: dict[str, tuple[str, str, str]], includes: str, compiler: list[str]) -> None:
         """Compiles a file that says that each name in the header has the number that btrc prints for it."""
@@ -147,12 +141,13 @@ class GpuCodeTests(unittest.TestCase):
                              [str(zig), "cc", "-target", "x86_64-windows-gnu"])
 
     def test_webgpu_format_names(self):
-        header = find_webgpu_header()
-        if header is None:
+        headers = sorted(glob.glob("/nix/store/*-wgpu-native-*/include/webgpu/webgpu.h"))
+        if not headers:
             self.skipTest("found no webgpu.h in the Nix store")
         source = (GPU_STDLIB / "Formats.btrc").read_text()
         rows = re.findall(r'case GpuFormat\.\w+:\s+return FormatFacts\("([^"]+)"', source)
-        there = {name.lower() for name in re.findall(r"\bWGPUTextureFormat_(\w+) =", header)}
+        # The header writes RGBA8UnormSrgb for "rgba8unorm-srgb".
+        there = {name.lower() for name in re.findall(r"\bWGPUTextureFormat_(\w+) =", Path(headers[-1]).read_text())}
         # The feature "texture-formats-tier1" brought these two, and the header is older.
         self.assertEqual([name for name in rows if name.replace("-", "") not in there], ["r16unorm", "rgba16unorm"])
         self.assertEqual(len(rows), 23)
