@@ -396,7 +396,7 @@ public class ChaCha20Poly1305 {
 		}
 		MemoryRange<u8> text = out.sliceTo(length);
 		if (!scratch.verifyTag(ciphertextAndTag, aad)) {
-			ConstantTime.wipe(text);
+			text.wipe();
 			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
 		}
 		text.copyFrom(ciphertextAndTag);
