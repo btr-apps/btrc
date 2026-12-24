@@ -1,6 +1,6 @@
 //! Collector: finds the values that neither the scripts nor the host have any more, and frees them.
 
-import Library.Scripting.{EntryTable, Heap, Layouts, Machine, Program, Slot, Usage};
+import Library.Scripting.{EntryTable, Frames, Heap, Layouts, Machine, Operations, Program, Shared, Slot, Usage, Value};
 
 /// How many entries the sweep looks at for the work of going through one value.
 const i64 COLLECTOR_ENTRIES_PER_VALUE = 4;
@@ -8,17 +8,27 @@ const i64 COLLECTOR_ENTRIES_PER_VALUE = 4;
 /// The array of all values is copied without its gaps when that makes it at most half as long, from this length on.
 const i64 COLLECTOR_MIN_VALUES = 4096;
 
-/// Mark and sweep, bit by bit.
+/// How many collections may pass at most before the collector tries again to take over a list that the host still has.
+const i32 COLLECTOR_LONGEST_WAIT = 1024;
+
+/// Mark and sweep, bit by bit. It frees everything that the scripts and the host don't have any more, also lists, maps and
+/// functions that refer to each other.
 ///
 /// `goOn` marks what the scripts have in use, and all that this leads to. Scripts can go on in between. Then each value that
 /// is stored in a list, a map or a captured variable is marked too, and what is new counts as found. Global variables,
 /// registers and values that the host has can change without that. So `free` marks them once more, with what they lead to
 /// that nothing else has found, and then frees the rest, all at once.
 ///
-/// It makes no objects, so it never starts the runtime's own cycle collector.
+/// The references that the host has are counted, and what they refer to stays. But such a reference can also be in a list that
+/// the host made, and that nothing has any more except a script, which nothing has any more either. `takeOver` finds these.
 class ScriptCollector implements IScriptCollector {
-	private ScriptMachine machine;
 	private ScriptHeap heap;
+	private ScriptProgram program;
+	private ScriptGlobals globals;
+	private FrameStack stack;
+	private ScriptOperations operations;
+	private EngineUsage usage;
+	private TableChanges changes;
 	private i32 last = 0;
 
 	/// The list or map that `goOn` goes through now, and where it goes on.
@@ -26,20 +36,30 @@ class ScriptCollector implements IScriptCollector {
 	private i64 place = 0;
 	private bool allMarked = false;
 
+	/// Whether `free` or `collectTogether` is under way.
+	bool isFreeing = false;
+
 	/// The array that the values are copied to. The two take turns.
 	private MemoryRange<Slot> spare = MemoryRange.allocate<Slot>(1);
 
-	ScriptCollector(ScriptMachine machine) {
-		self.machine = machine;
-		self.heap = machine.heap;
+	ScriptCollector(ScriptHeap heap, ScriptProgram program, ScriptGlobals globals, FrameStack stack, ScriptOperations operations, EngineUsage usage, TableChanges changes) {
+		self.heap = heap;
+		self.program = program;
+		self.globals = globals;
+		self.stack = stack;
+		self.operations = operations;
+		self.usage = usage;
+		self.changes = changes;
 	}
 
 	public bool isUnderWay { get => self.heap.marking != 0; }
 
 	public bool isDone { get => self.allMarked; }
 
+	public i64 entryCount { get => self.heap.entryCount; }
+
 	public i64 costOfFreeing() {
-		return self.machine.globals.count + self.heap.entryCount / COLLECTOR_ENTRIES_PER_VALUE;
+		return self.globals.count + self.heap.entryCount / COLLECTOR_ENTRIES_PER_VALUE;
 	}
 
 	/// Forgets the collection that is under way.
@@ -48,17 +68,35 @@ class ScriptCollector implements IScriptCollector {
 		self.heap.marking = 0;
 		self.current = Slot.ofNull();
 		self.allMarked = false;
-		self.machine.moved.isSet = true;
+		self.changes.haveMoved = true;
+	}
+
+	/// Starts a collection. What the host has opened and let go of goes back into the tables first.
+	private i64 start() {
+		self.heap.releaseOpened(true);
+		self.last = self.last == I32_MAX ? 1 : self.last + 1;
+		self.heap.marking = self.last;
+		self.changes.haveMoved = true;
+		return self.markRoots();
+	}
+
+	/// Marks everything that scripts have in use now, and returns how many values it went through.
+	private i64 markRoots() {
+		for (i64 i = 0; i < self.globals.count; i += 1) {
+			self.heap.mark(self.globals.values[i]);
+		}
+		for slot in self.operations.pinned {
+			self.heap.mark(slot);
+		}
+		for slot in self.heap.byteTexts {
+			self.heap.mark(slot);
+		}
+		self.heap.natives.mark(self.heap);
+		return self.globals.count + self.stack.mark(self.heap, self.program);
 	}
 
 	public i64 goOn(i64 limit) {
-		i64 passed = 0;
-		if (self.heap.marking == 0) {
-			self.last = self.last == I32_MAX ? 1 : self.last + 1;
-			self.heap.marking = self.last;
-			self.machine.moved.isSet = true;
-			passed += self.machine.markRoots();
-		}
+		i64 passed = self.heap.marking == 0 ? self.start() : 0;
 		return passed + self.markInside(limit - passed);
 	}
 
@@ -92,16 +130,22 @@ class ScriptCollector implements IScriptCollector {
 				heap.mark(heap.cells.entries[slot.bits]);
 			case SlotKind.Closure:
 				FunctionValue function = heap.functions.entries[slot.bits];
-				length = i64(self.machine.program.functions[i64(function.function)].captureCount);
+				length = self.captureCount(slot.bits);
 				for (i64 i = 0; i < length; i += 1) {
 					heap.mark(heap.values[i64(function.first) + i]);
 				}
 				start = length;
+				heap.linkOf(slot)?.mark(heap, 0, 1);
 			default:
-				length = heap.lengthOf(slot);
+				SharedContents? shared = heap.sharedIn(slot);
+				length = shared == null ? heap.lengthOf(slot) : shared.valuesToMark(heap);
 				i64 end = Math.min(length, start + limit);
-				for (i64 i = start; i < end; i += 1) {
-					heap.mark(heap.itemOf(slot, i));
+				if (shared == null) {
+					for (i64 i = start; i < end; i += 1) {
+						heap.mark(heap.itemOf(slot, i));
+					}
+				} else {
+					shared.mark(heap, start, end);
 				}
 				self.place = end;
 				if (end < length) {
@@ -113,8 +157,207 @@ class ScriptCollector implements IScriptCollector {
 	}
 
 	public i64 free() {
-		i64 passed = self.machine.markRoots() + self.markInside(I64_MAX);
-		passed += self.machine.program.markUsed(self.heap, self.machine.stack);
+		self.isFreeing = true;
+		try {
+			i64 passed = self.markRoots() + self.markInside(I64_MAX);
+			passed += self.takeOver() + self.markOutside() + self.markInside(I64_MAX);
+			return passed + self.finish();
+		} finally {
+			self.isFreeing = false;
+		}
+	}
+
+	/// Marks what the host has references to, and what other engines have links to.
+	private i64 markOutside() {
+		ScriptHeap heap = self.heap;
+		i64 passed = 0;
+		if (heap.references > 0) {
+			self.markReferenced<ListEntry>(heap.lists, SlotKind.List);
+			self.markReferenced<MapEntry>(heap.maps, SlotKind.Map);
+			self.markReferenced<FunctionValue>(heap.functions, SlotKind.Closure);
+			passed += (heap.lists.end + heap.maps.end + heap.functions.end) / COLLECTOR_ENTRIES_PER_VALUE;
+		}
+		LinkContents? link = heap.marksOthers ? null : heap.newestLink;
+		while (link != null) {
+			heap.mark(link.target);
+			passed += 1;
+			link = link.older;
+		}
+		return passed;
+	}
+
+	private void markReferenced<T : plain>(EntryTable<T> table, SlotKind kind) {
+		for (i64 place = 0; place < table.end; place += 1) {
+			if (table.references[place] > 0) {
+				self.heap.mark(Slot(kind, place, table.generation(place)));
+			}
+		}
+	}
+
+	private bool isFound(Slot slot) {
+		return slot.kind == SlotKind.List ? self.heap.lists.isFound(slot.bits, self.last) : self.heap.maps.isFound(slot.bits, self.last);
+	}
+
+	/// Takes over the lists and maps that the host made and doesn't have any more, if no script leads to them and something in
+	/// them refers to lists, maps or functions of scripts. These would keep each other otherwise: the list has a reference,
+	/// which keeps an entry, which leads to the entry of the list.
+	///
+	/// Whether the host has a list can't be asked. So this copies the contents of all of them into the tables, lets go of them,
+	/// and looks at which ones are still there. Those are the host's, and stay as they were. It is tried again in the second,
+	/// fourth, eighth collection and so on, so a list that the host keeps costs little.
+	///
+	/// The host can have made two values of one list, which has two entries then. A mark in the place of its first value shows
+	/// that, and the second entry stands for the first one from now on.
+	private i64 takeOver() {
+		ScriptHeap heap = self.heap;
+		ScriptMachine? machine = heap.machine;
+		Vector<HostContents> tried = [];
+		i64 passed = heap.shared.all.length;
+		for (i64 i = 0; i < heap.shared.all.length; i += 1) {
+			HostContents? host = heap.shared.all[i] as HostContents?;
+			if (host != null && self.last % host.wait == 0) {
+				i64 before = tried.length;
+				self.addTried(tried, host);
+				if (tried.length > before) {
+					passed += host.length(heap);
+					if (!host.leadsToOthers(heap)) {
+						host.tried = 0;
+						tried.pop();
+					}
+				}
+			}
+		}
+		if (tried.isEmpty || machine == null) {
+			return passed;
+		}
+		// What is new here isn't found by that.
+		heap.marking = 0;
+		HostReference mark = HostReference(machine, Slot.ofNull());
+		Vector<ScriptValue> firsts = [];
+		Vector<ScriptValue> restored = [];
+		try {
+			for (i64 i = 0; i < tried.length; i += 1) {
+				passed += self.copy(tried, i, mark, firsts, restored);
+			}
+		} catch (OutOfMemory error) {
+			// Another collection tries it again.
+			for (i64 i = 0; i < firsts.length; i += 1) {
+				if (tried[i].copied > 0 && tried[i].same == i) {
+					tried[i].replace(0, firsts[i]);
+				}
+			}
+			heap.marking = self.last;
+			return passed;
+		}
+		firsts.clear();
+		for host in tried {
+			if (host.copied > 0) {
+				host.letGo();
+			}
+		}
+		Vector<bool> isKept = [];
+		for host in tried {
+			isKept.push(host.copied == 0 || host.takeAgain());
+		}
+		for (i64 i = 0; i < tried.length; i += 1) {
+			HostContents host = tried[i];
+			if (host.copied > 0 && isKept[i]) {
+				host.wait = Math.min(host.wait * 2, COLLECTOR_LONGEST_WAIT);
+				if (host.same == i) {
+					host.replace(0, restored[i]);
+				}
+			} else if (!isKept[i] && host.same == i) {
+				self.takeIn(host);
+			}
+		}
+		for (i64 i = 0; i < tried.length; i += 1) {
+			if (!isKept[i] && tried[i].same != i) {
+				self.standFor(tried[i], tried[tried[i].same].slot);
+			}
+		}
+		restored.clear();
+		heap.marking = self.last;
+		return passed;
+	}
+
+	/// Adds contents to those that `takeOver` tries, if the host made the list or map and nothing has found it.
+	private void addTried(Vector<HostContents> tried, HostContents host) {
+		if (host.isMadeByHost && host.tried != self.last && !self.isFound(host.slot)) {
+			host.tried = self.last;
+			tried.push(host);
+		}
+	}
+
+	/// Copies the contents number `number` into the tables, with an entry for every list and map in them, which is tried next.
+	/// Returns how many values that took.
+	private i64 copy(Vector<HostContents> tried, i64 number, HostReference mark, Vector<ScriptValue> firsts, Vector<ScriptValue> restored) {
+		ScriptHeap heap = self.heap;
+		HostContents host = tried[number];
+		host.same = number;
+		host.copied = 0;
+		i64 length = host.length(heap);
+		ScriptValue first = length == 0 ? ScriptValue.ofNull() : host.valueAt(0);
+		if (length == 0 || first.reference === mark) {
+			firsts.push(ScriptValue.ofNull());
+			restored.push(ScriptValue.ofNull());
+			if (length > 0) {
+				host.same = first.asInt();
+				host.copied = length;
+			}
+			return 1;
+		}
+		i64 at = heap.takeValues(length);
+		for (i64 i = 0; i < length; i += 1) {
+			Slot slot = host.itemAt(heap, i);
+			heap.values[at + i] = slot;
+			HostContents? inside = heap.sharedIn(slot) as HostContents?;
+			if (inside != null) {
+				self.addTried(tried, inside);
+			}
+		}
+		MapContents? map = host as MapContents?;
+		if (map != null) {
+			map.keys = map.entries.keys();
+		}
+		restored.push(heap.valueOf(heap.values[at]));
+		firsts.push(first);
+		host.copy = at;
+		host.copied = length;
+		host.replace(0, ScriptValue.referring(ScriptData.Int(number), mark));
+		return length * 2;
+	}
+
+	/// Makes the copy of a list or map, which has ended, the contents of its entry.
+	private void takeIn(HostContents host) {
+		ScriptHeap heap = self.heap;
+		Slot slot = host.slot;
+		MapContents? map = host as MapContents?;
+		if (map == null) {
+			heap.takeBackList(slot, host.copy, host.copied);
+			return;
+		}
+		try {
+			heap.takeBackMap(slot, LAYOUT_EMPTY, 0, 0);
+			for (i64 i = 0; i < map.keys.length; i += 1) {
+				heap.write(slot, map.keys[i], heap.values[host.copy + i], false);
+			}
+		} catch (OutOfMemory error) {
+			heap.lose(slot);
+		}
+	}
+
+	/// Makes the entry of `host` stand for the entry `target`, which has the same contents.
+	private void standFor(HostContents host, Slot target) {
+		ScriptHeap heap = self.heap;
+		LinkContents link = LinkContents(null, null, target);
+		link.slot = host.slot;
+		i64 number = host.slot.kind == SlotKind.List ? heap.lists.entries[host.slot.bits].shared : i64(heap.maps.entries[host.slot.bits].first);
+		heap.shared.all[number] = link;
+	}
+
+	/// Frees all that nothing has found, and ends the collection.
+	private i64 finish() {
+		i64 passed = self.program.markUsed(self.heap, self.stack) + self.markInside(I64_MAX);
 		passed += self.sweep();
 		self.compact();
 		self.cleanLayouts();
@@ -122,14 +365,110 @@ class ScriptCollector implements IScriptCollector {
 		return passed;
 	}
 
+	/// Collects in an engine and in all that have something of it or of which it has something, as if they were one. That also
+	/// frees what refers to each other in several engines. Without `alsoWhileRunning` nothing happens while a script of one runs.
+	static void collectTogether(ScriptMachine first, bool alsoWhileRunning) {
+		Vector<ScriptMachine> all = [first];
+		for (i64 i = 0; i < all.length; i += 1) {
+			if (all[i].collector.isFreeing || (all[i].isRunning && !alsoWhileRunning)) {
+				return;
+			}
+			for contents in all[i].heap.shared.all {
+				LinkContents? link = contents as LinkContents?;
+				ScriptCollector.addMachine(all, link == null ? null : link.machine);
+			}
+			LinkContents? link = all[i].heap.newestLink;
+			while (link != null) {
+				ScriptCollector.addMachine(all, link.owner);
+				link = link.older;
+			}
+		}
+		try {
+			for machine in all {
+				machine.collector.isFreeing = true;
+				machine.collector.stop();
+				machine.heap.releaseOpened(true);
+			}
+			i64 passed = 0;
+			for machine in all {
+				machine.heap.marksOthers = true;
+				passed += machine.collector.start();
+			}
+			passed += ScriptCollector.markTogether(all);
+			for machine in all {
+				passed += machine.collector.takeOver() + machine.collector.markOutside();
+			}
+			passed += ScriptCollector.markTogether(all);
+			for machine in all {
+				passed += machine.collector.finish();
+				machine.usage.ended(passed / all.length);
+			}
+		} finally {
+			for machine in all {
+				machine.heap.marksOthers = false;
+				machine.collector.isFreeing = false;
+			}
+		}
+	}
+
+	private static void addMachine(Vector<ScriptMachine> all, ScriptMachine? machine) {
+		if (machine == null) {
+			return;
+		}
+		for known in all {
+			if (known === machine) {
+				return;
+			}
+		}
+		all.push(machine);
+	}
+
+	/// Marks what is inside of marked entries of all engines, until nothing is left in any.
+	private static i64 markTogether(Vector<ScriptMachine> all) {
+		i64 passed = 0;
+		bool isDone = false;
+		while (!isDone) {
+			isDone = true;
+			for machine in all {
+				if (!machine.heap.marked.isEmpty) {
+					isDone = false;
+					passed += machine.collector.markInside(I64_MAX);
+				}
+			}
+		}
+		return passed;
+	}
+
 	private i64 sweep() {
 		ScriptHeap heap = self.heap;
-		i64 items = self.sweepTable<ListEntry>(heap.lists) + self.sweepTable<FunctionValue>(heap.functions) + self.sweepTable<Slot>(heap.cells);
+		i64 items = self.sweepTable<Slot>(heap.cells);
+		for (i64 place = 0; place < heap.lists.end; place += 1) {
+			if (heap.lists.isLost(place, heap.marking)) {
+				ListEntry entry = heap.lists.entries[place];
+				if (entry.isShared) {
+					heap.shared.drop(entry.shared);
+				}
+				items += i64(heap.lists.items[place]);
+				heap.lists.free(place);
+			}
+		}
+		for (i64 place = 0; place < heap.functions.end; place += 1) {
+			if (heap.functions.isLost(place, heap.marking)) {
+				FunctionValue entry = heap.functions.entries[place];
+				if (entry.function == FUNCTION_ELSEWHERE && entry.first >= 0) {
+					heap.shared.drop(i64(entry.first));
+				}
+				items += i64(heap.functions.items[place]);
+				heap.functions.free(place);
+			}
+		}
 		for (i64 place = 0; place < heap.maps.end; place += 1) {
 			if (heap.maps.isLost(place, heap.marking)) {
 				MapEntry entry = heap.maps.entries[place];
 				if (entry.layout == HEAP_HASHED) {
 					heap.freeHash(i64(entry.first));
+				} else if (entry.layout == HEAP_SHARED) {
+					heap.shared.drop(i64(entry.first));
 				}
 				items += i64(heap.maps.items[place]);
 				heap.maps.free(place);
@@ -142,7 +481,10 @@ class ScriptCollector implements IScriptCollector {
 				heap.texts.free(place);
 			}
 		}
-		self.machine.usage.giveBack(items);
+		for contents in heap.shared.all {
+			(contents as LinkContents?)?.forgetSeen();
+		}
+		self.usage.giveBack(items);
 		return (heap.lists.end + heap.functions.end + heap.cells.end + heap.maps.end + heap.texts.end) / COLLECTOR_ENTRIES_PER_VALUE;
 	}
 
@@ -209,7 +551,7 @@ class ScriptCollector implements IScriptCollector {
 		}
 		for (i64 place = 0; place < heap.functions.end; place += 1) {
 			FunctionValue entry = heap.functions.entries[place];
-			if (heap.functions.has(place)) {
+			if (heap.functions.has(place) && entry.function != FUNCTION_ELSEWHERE) {
 				i64 length = self.captureCount(place);
 				to.copyRange(end, from, i64(entry.first), length);
 				entry.first = i32(end);
@@ -220,11 +562,11 @@ class ScriptCollector implements IScriptCollector {
 		heap.values = to;
 		heap.valuesEnd = end;
 		self.spare = from;
-		self.machine.stack.findCaptures(heap);
+		self.stack.findCaptures(heap);
 	}
 
 	private i64 captureCount(i64 place) {
-		return i64(self.machine.program.functions[i64(self.heap.functions.entries[place].function)].captureCount);
+		return i64(self.program.functions[i64(self.heap.functions.entries[place].function)].captureCount);
 	}
 
 	/// Frees the layouts that no map has, if there are many.
@@ -238,7 +580,13 @@ class ScriptCollector implements IScriptCollector {
 				heap.layouts.mark(i64(heap.maps.entries[place].layout), heap.marking);
 			}
 		}
+		for contents in heap.shared.all {
+			MapContents? map = contents as MapContents?;
+			if (map != null && map.layout >= 0) {
+				heap.layouts.mark(map.layout, heap.marking);
+			}
+		}
 		heap.layouts.sweep(heap.marking);
-		self.machine.program.forgetLayouts();
+		self.program.forgetLayouts();
 	}
 }

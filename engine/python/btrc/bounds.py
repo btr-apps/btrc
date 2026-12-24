@@ -166,12 +166,18 @@ def check(checker, declaration: Core) -> None:
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
     def walk_operands(values: list, cur: Env) -> None:
-        """The target can run a later operand first, so what that changes isn't known for an earlier one."""
+        """The target can run the operands in any order, so what one of them changes isn't known for the others."""
+        moved = [(assigned_locals([each], checker.types), changes(checker.types, [each])) for each in values]
         for index, each in enumerate(values):
-            later = values[index + 1:]
-            cur.drop(rooted(*assigned_locals(later, checker.types)))
-            forget(cur, changes(checker.types, later))
-            walk_expr(each, cur)
+            others = [change for place, change in enumerate(moved) if place != index and change != (set(), set())]
+            own = cur.copy() if others else cur
+            for local, fields in others:
+                own.drop(rooted(*local))
+                forget(own, fields)
+            walk_expr(each, own)
+        for local, fields in moved:
+            cur.drop(rooted(*local))
+            forget(cur, fields)
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
