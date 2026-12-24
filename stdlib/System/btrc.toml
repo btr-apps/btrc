@@ -59,6 +59,7 @@ modules = [
 	{ module = "Library.System.SpawnTarget", os = ["ios", "ipados"], file = "SpawnAppleMobile.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["linux"], file = "SpawnLinux.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
+	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
 	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
 	{ module = "Library.System.PidFd", os = ["linux"], file = "PidFdLinux.btrc" },

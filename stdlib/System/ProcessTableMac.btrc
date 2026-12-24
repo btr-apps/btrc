@@ -14,18 +14,28 @@ bool canSeeProcesses() {
 	return true;
 }
 
-/// Reads what there is to know about `pid`, or returns `null` if it has ended or belongs to another user.
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or belongs to another user.
 ProcessFacts? readProcessFacts(i32 pid) {
 	MacProcessInfo info = MacProcessInfo();
 	// With 1 it also finds a process that has ended and that nobody has waited for.
 	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 1, info.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
 		return null;
 	}
+	i32 session = 0;
+	bool hasEnded = false;
 	try {
-		return ProcessFacts(pid, i32(info.parent()), i32(info.group()), getsid(pid), info.startSec() * MICROS_PER_SECOND + info.startMicros());
-	} catch (PlatformError gone) {
-		return null;
+		session = getsid(pid);
+	} catch (PlatformError ended) {
+		// macOS tells the session of no process that has ended.
+		hasEnded = true;
 	}
+	return ProcessFacts(pid, i32(info.parent()), i32(info.group()), session, info.startSec() * MICROS_PER_SECOND + info.startMicros(), hasEnded);
+}
+
+/// Whether the child `pid` of this program belongs to another run. All of them do, because macOS gives every process that has lost its
+/// parent to process 1.
+bool? belongsToAnotherRun(i32 pid) {
+	return true;
 }
 
 /// Every process that this program can see.
@@ -64,19 +74,18 @@ bool holdsPipe(i32 pid, Vector<string> names) {
 	return false;
 }
 
-/// Ends the process `seen` if it's still the same. Returns `false` if it has changed meanwhile and has to be looked at again.
+/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
 bool endProcess(ProcessFacts seen) {
 	ProcessFacts? now = readProcessFacts(seen.pid);
-	if (now == null) {
+	if (now == null || !seen.isUnchanged(now)) {
 		return true;
-	}
-	if (!seen.isUnchanged(now)) {
-		return false;
 	}
 	// macOS has no descriptor for a process. If it ended between the last call and this one, and the system had given out all other
 	// numbers since, this would hit another process.
 	try {
 		sendSignal(seen.pid, i32(SIGKILL()));
-	} catch (PlatformError ignored) {}
-	return true;
+		return true;
+	} catch (PlatformError e) {
+		return e.code != i32(EPERM());
+	}
 }

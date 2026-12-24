@@ -377,6 +377,8 @@ class PosixRun {
 	private ProcessMux mux = ProcessMux();
 	/// 0 before the child has started and after it was reaped.
 	private i32 pid = 0;
+	/// Whether the child has ended. The system reports that only once.
+	private bool hasEnded = false;
 
 	PosixRun(ProcessRun run) {
 		self.run = run;
@@ -406,15 +408,14 @@ class PosixRun {
 	(i32, i32, MemoryRange<u8>, MemoryRange<u8>) toEnd() {
 		i32 outputFd = self.output.fd;
 		i32 errorsFd = self.errors.fd;
-		bool isRunning = true;
-		while (isRunning || !self.output.isAtEnd || !self.errors.isAtEnd) {
+		while (!self.hasEnded || !self.output.isAtEnd || !self.errors.isAtEnd) {
 			i64 left = self.run.nanosLeft();
 			if (left == 0) {
 				throw self.run.timedOut(i32(ETIMEDOUT()));
 			}
 			var (ready, isBroken) = self.mux.waitOne(left);
 			if (ready == CHILD_ENDED) {
-				isRunning = false;
+				self.hasEnded = true;
 			} else if (ready == outputFd) {
 				self.output.step(self.run, self.mux);
 			} else if (ready == errorsFd) {
@@ -437,13 +438,13 @@ class PosixRun {
 		self.mux.remove(self.errors.fd);
 		i64 deadline = Clock.monotonicNanos() + CHILD_END_NANOS;
 		i64 left = CHILD_END_NANOS;
-		while (left > 0) {
+		while (!self.hasEnded && left > 0) {
 			var (ready, _) = self.mux.waitOne(left);
-			if (ready == CHILD_ENDED) {
-				waitPosixPid(self.pid);
-				return;
-			}
+			self.hasEnded = ready == CHILD_ENDED;
 			left = deadline - Clock.monotonicNanos();
+		}
+		if (self.hasEnded) {
+			waitPosixPid(self.pid);
 		}
 	}
 

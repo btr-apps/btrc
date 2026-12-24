@@ -14,6 +14,10 @@ Vector<ProcessFacts> readProcessTable() {
 	return [];
 }
 
+bool? belongsToAnotherRun(i32 pid) {
+	return true;
+}
+
 string pipeName(i32 reader) {
 	return "";
 }

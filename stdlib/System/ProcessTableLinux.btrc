@@ -7,11 +7,16 @@ import Library.System.FolderBackend;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.PidFd;
+import Library.System.ProcFile;
 import Library.System.ProcessFacts;
 import Library.System.RawPidFd;
 import Library.System.RawPosix;
 
-/// Where the numbers stand in `/proc/<pid>/stat`, counted from the one after the program's name.
+/// Room for `/proc/<pid>/stat`, which has about 50 numbers and a name of up to 64 bytes.
+const i64 STAT_BYTES = 2048;
+
+/// Where the words stand in `/proc/<pid>/stat`, counted from the one after the program's name.
+const i64 STAT_STATE = 0;
 const i64 STAT_PARENT = 1;
 const i64 STAT_GROUP = 2;
 const i64 STAT_SESSION = 3;
@@ -26,33 +31,83 @@ bool canSeeProcesses() {
 	}
 }
 
-/// Reads what there is to know about `pid`, or returns `null` if it has ended or `/proc` doesn't show it.
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or `/proc` doesn't show it.
 ProcessFacts? readProcessFacts(i32 pid) {
+	return readStat(pid, MemoryRange.allocate<u8>(STAT_BYTES));
+}
+
+/// Reads `/proc/<pid>/stat` with the help of `text`. It's one line: `12 (a name) S 1 12 12 0 …`.
+ProcessFacts? readStat(i32 pid, MemoryRange<u8> text) {
+	i64 length = 0;
 	try {
-		string text = File.readText(f"/proc/{pid}/stat");
-		// The name comes in parentheses and may itself contain spaces and parentheses.
-		i64 end = text.lastIndexOf(") ");
-		Vector<string> numbers = text.slice(end + 2, text.length).split(" ");
-		if (end < 0 || numbers.length <= STAT_STARTED) {
-			return null;
-		}
-		return ProcessFacts(pid, i32(numbers[STAT_PARENT].parseI64() || 0), i32(numbers[STAT_GROUP].parseI64() || 0), i32(numbers[STAT_SESSION].parseI64() || 0), numbers[STAT_STARTED].parseI64() || 0);
-	} catch (SystemError gone) {
+		length = readProcFile(f"/proc/{pid}/stat", text);
+	} catch (PlatformError gone) {
 		return null;
 	}
+	// The name may itself contain spaces and parentheses.
+	i64 at = length - 1;
+	while (at >= 0 && text[at] != ')') {
+		at -= 1;
+	}
+	if (at < 0) {
+		return null;
+	}
+	i32 parent = 0;
+	i32 group = 0;
+	i32 session = 0;
+	bool hasEnded = false;
+	i64 place = 0;
+	i64 number = 0;
+	for (at += 2; at < length; at += 1) {
+		u8 byte = text[at];
+		if (byte >= '0' && byte <= '9') {
+			number = number * 10 + i64(byte - '0');
+		} else if (byte != ' ') {
+			hasEnded = hasEnded || (place == STAT_STATE && (byte == 'Z' || byte == 'X'));
+		} else {
+			switch (place) {
+				case STAT_PARENT:
+					parent = i32(number);
+				case STAT_GROUP:
+					group = i32(number);
+				case STAT_SESSION:
+					session = i32(number);
+				case STAT_STARTED:
+					return ProcessFacts(pid, parent, group, session, number, hasEnded);
+				default:
+			}
+			place += 1;
+			number = 0;
+		}
+	}
+	return null;
 }
 
 /// Every process that this program can see.
 Vector<ProcessFacts> readProcessTable() {
 	Vector<ProcessFacts> table = [];
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(STAT_BYTES);
 	for item in posixListFolder("/proc") {
 		i64? pid = item.name.parseI64();
-		ProcessFacts? facts = pid != null ? readProcessFacts(i32(pid)) : null;
+		ProcessFacts? facts = pid != null ? readStat(i32(pid), text) : null;
 		if (facts != null) {
 			table.push(facts);
 		}
 	}
 	return table;
+}
+
+/// Whether the child `pid` of this program belongs to another run, or `null` if that can't be read. The other children are processes
+/// that have lost their parent and that this program has adopted, as process 1 does.
+///
+/// Such a child matters only while it holds the pipes of other runs, and that ends with the call that makes it its own program. Until
+/// then it's a copy of this one, with the same file and the same arguments.
+bool? belongsToAnotherRun(i32 pid) {
+	try {
+		return File.readLink(f"/proc/{pid}/exe") == File.readLink("/proc/self/exe") && File.readBytes(f"/proc/{pid}/cmdline") == File.readBytes("/proc/self/cmdline");
+	} catch (SystemError hidden) {
+		return null;
+	}
 }
 
 /// What a process that holds the pipe of `reader` shows for it.
@@ -75,26 +130,23 @@ bool holdsPipe(i32 pid, Vector<string> names) {
 	return false;
 }
 
-/// Ends the process `seen` if it's still the same. Returns `false` if it has changed meanwhile and has to be looked at again.
+/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
 bool endProcess(ProcessFacts seen) {
 	FileDescriptor? process = openProcess(seen.pid);
 	try {
 		ProcessFacts? now = readProcessFacts(seen.pid);
-		if (now == null) {
+		if (now == null || !seen.isUnchanged(now)) {
 			return true;
-		}
-		if (!seen.isUnchanged(now)) {
-			return false;
 		}
 		if (process != null) {
 			syscall(i64(SYS_pidfd_send_signal()), i64(process.raw()), i64(SIGKILL()), 0, 0);
 		} else {
 			sendSignal(seen.pid, i32(SIGKILL()));
 		}
-	} catch (PlatformError ignored) {
-		// It has ended, or it belongs to another user.
+		return true;
+	} catch (PlatformError e) {
+		return e.code != i32(EPERM());
 	} finally {
 		process?.close();
 	}
-	return true;
 }

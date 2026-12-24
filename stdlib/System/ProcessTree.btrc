@@ -17,6 +17,8 @@ class ProcessTree {
 	private ProcessFacts own;
 	private ProcessFacts child;
 	private Vector<string> pipes;
+	/// Whether the last look at the table left open whose child a process is.
+	private bool isUnsure = false;
 
 	ProcessTree(ProcessFacts own, ProcessFacts child, Vector<string> pipes) {
 		self.own = own;
@@ -26,9 +28,21 @@ class ProcessTree {
 
 	/// Whether `one` was left behind by the run. Holding its output isn't enough, because a program can hand a descriptor to one that
 	/// was there before, as `ssh` does with its connection to a computer. So it must have started after the child and still be in the
-	/// group and session that the child started in, which a daemon leaves. A child of this program belongs to another run.
+	/// group and session that the child started in, which a daemon leaves.
 	private bool isLeftBehind(ProcessFacts one) {
-		return one.isLaterThan(self.child) && one.group == self.own.group && one.session == self.own.session && one.parent != self.own.pid && one.pid != self.own.pid && holdsPipe(one.pid, self.pipes);
+		if (one.hasEnded || one.pid == self.own.pid || !one.isLaterThan(self.child) || one.group != self.own.group || one.session != self.own.session) {
+			return false;
+		}
+		// The child of another run holds this pipe too, until it has become its own program. So whose it is comes first: if it becomes
+		// that between the two questions, the second one finds no pipe.
+		if (one.parent == self.own.pid) {
+			bool? isNeighbour = belongsToAnotherRun(one.pid);
+			self.isUnsure = self.isUnsure || isNeighbour == null;
+			if (isNeighbour == null || isNeighbour) {
+				return false;
+			}
+		}
+		return holdsPipe(one.pid, self.pipes);
 	}
 
 	/// The processes of the run in `table`, parents before their children.
@@ -50,20 +64,28 @@ class ProcessTree {
 		return found;
 	}
 
-	/// Ends them all. What one of them starts in the meantime shows up in the next round.
+	/// Ends them all, and looks again until each has really ended: until then it can still start another, even with `SIGKILL` on its way.
 	void end() {
-		Vector<ProcessFacts> ended = [];
+		Vector<ProcessFacts> notOurs = [];
 		i64 deadline = Clock.monotonicNanos() + TREE_SEARCH_NANOS;
 		bool isSearching = true;
-		while (isSearching && Clock.monotonicNanos() < deadline) {
-			isSearching = false;
-			for one in self.findIn(readProcessTable()) {
-				if (!ended.contains(one)) {
-					isSearching = true;
-					if (endProcess(one)) {
-						ended.push(one);
-					}
+		while (isSearching) {
+			self.isUnsure = false;
+			Vector<ProcessFacts> found = self.findIn(readProcessTable());
+			isSearching = self.isUnsure;
+			for one in found {
+				if (one.hasEnded || notOurs.contains(one)) {
+					continue;
 				}
+				if (endProcess(one)) {
+					isSearching = true;
+				} else {
+					notOurs.push(one);
+				}
+			}
+			isSearching = isSearching && Clock.monotonicNanos() < deadline;
+			if (isSearching) {
+				Clock.sleepMillis(1);
 			}
 		}
 	}

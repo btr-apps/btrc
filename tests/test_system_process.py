@@ -67,8 +67,35 @@ void run(string command, string a, string b) {
 	if (command == "shell") {
 		ProcessOutput out = Process.run("/bin/sh", ["-c", a], timeoutMs = b.isEmpty ? null : i32(b.parseI64() || 0));
 		Console.print(f"{out.exitCode} {out.stdout.length} {out.stdout.trim()}");
+	} else if (command == "late") {
+		// Five runs that reach a limit: 300 ms, or `b` bytes of output. Prints the errors and the milliseconds of the quickest, and
+		// then waits for input, so that others can look.
+		i64 quickest = I64_MAX;
+		for (i32 i = 0; i < 5; i += 1) {
+			i64 start = Clock.monotonicNanos();
+			try {
+				if (b.isEmpty) {
+					Process.run("/bin/sh", ["-c", a], timeoutMs = 300);
+				} else {
+					Process.run("/bin/sh", ["-c", a], timeoutMs = 60000, maxOutputBytes = b.parseI64() || 0);
+				}
+			} catch (SystemError e) {
+				Console.print(kindName(e.kind));
+			}
+			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
+		}
+		Console.print(quickest / 1000000);
+		Stdio.writeStdout("");
+		Stdio.readStdin(1);
 	} else if (command == "flood") {
 		Console.print(Process.run("/bin/sh", ["-c", a]).stdout.length);
+	} else if (command == "spawn") {
+		ChildProcess child = Process.spawn("/bin/sh", ["-c", a]);
+		try {
+			Console.print(child.wait());
+		} finally {
+			child.close();
+		}
 	} else if (command == "share") {
 		Console.print(Process.run("cat", shareStdin = true).stdout);
 	} else if (command == "feed") {
@@ -89,6 +116,20 @@ void run(string command, string a, string b) {
 		} catch (SystemError e) {
 			Console.print(f"{kindName(e.kind)} and {other.join()}");
 		}
+	} else if (command == "beside") {
+		Task<i64> other = spawn(() => {
+			i64 wrong = 0;
+			for (i32 i = 0; i < 12; i += 1) {
+				wrong += Process.runStatus("true") == 0 ? 0 : 1;
+			}
+			return wrong;
+		});
+		for (i32 i = 0; i < 3; i += 1) {
+			try {
+				Process.run("/bin/sh", ["-c", a], timeoutMs = 1000);
+			} catch (SystemError e) {}
+		}
+		Console.print(f"{other.join()} wrong");
 	} else if (command == "neighbours") {
 		Vector<Task<i64>> quick = [];
 		for (i32 i = 0; i < 6; i += 1) {
@@ -266,8 +307,9 @@ class TestSystemProcess(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
 
-    def start(self, *args, **options) -> subprocess.Popen:
-        child = subprocess.Popen([self.tool, *map(str, args)], cwd=self.dir, stdout=subprocess.PIPE,
+    def start(self, *args, through: tuple[str, ...] = (), **options) -> subprocess.Popen:
+        """Starts the tool, by the program `through` if there is one."""
+        child = subprocess.Popen([*through, self.tool, *map(str, args)], cwd=self.dir, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, **options)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
@@ -296,6 +338,58 @@ class TestSystemProcess(unittest.TestCase):
         self.assertIsNone(child.poll(), "the machine is too slow for this test")
         os.kill(int(number.read_text()), 0)
         self.assertEqual(child.communicate(timeout=60)[0], "error TimedOut {}\n".format(60 if sys.platform == "darwin" else 110))
+
+    def processes(self) -> list[tuple[int, int, str, str]]:
+        """Parent, process id, state and command of every process."""
+        shown = subprocess.run(["ps", "-A", "-o", "ppid=,pid=,stat=,args="], capture_output=True, text=True, check=True).stdout
+        return [(int(parent), int(number), state, " ".join(command)) for parent, number, state, *command in map(str.split, shown.splitlines())]
+
+    def check_late_runs(self, kind: str, script: str, *limit: str, through: tuple[str, ...] = ()) -> int:
+        """Five runs of `script`, in which `@` is a sleep, end soon after their limit and leave no sleep behind. Returns the tool's number."""
+        asleep = f"sleep {1000000 + os.getpid()}"
+        child = self.start("late", script.replace("@", asleep), *limit, through=through, stdin=subprocess.PIPE)
+        self.addCleanup(child.stdin.close)
+        lines = [child.stdout.readline().strip() for _ in range(6)]
+        for _, number, _, command in self.processes():
+            if command == asleep:
+                self.addCleanup(self.end, number)
+        self.assertEqual(lines[:5], [kind] * 5)
+        self.assertLess(int(lines[5]), 1200)
+        for _ in range(100):
+            left = [each for each in self.processes() if each[3] == asleep and "Z" not in each[2]]
+            if not left:
+                break
+            time.sleep(0.01)
+        self.assertEqual(left, [])
+        return child.pid
+
+    # Python that becomes the program in its arguments, which then adopts processes that have lost their parent, as process 1 does.
+    ADOPTER = "import ctypes, os, sys; ctypes.CDLL(None).prctl(36, 1); os.execv(sys.argv[1], sys.argv[1:])"
+
+    def test_a_limit_after_the_child_has_ended(self):
+        for kind, script, *limit in (("TimedOut", "@ & exit 3"),
+                                     ("TooMuchOutput", "(sleep 0.2; head -c 5000 /dev/zero; @) & exit 3", "1000")):
+            with self.subTest(kind):
+                number = self.check_late_runs(kind, script, *limit)
+                self.assertEqual([each for each in self.processes() if each[0] == number], [])
+
+    @unittest.skipUnless(sys.platform == "linux", "elsewhere process 1 adopts every process that has lost its parent")
+    def test_a_deadline_ends_what_this_program_has_adopted(self):
+        first = ("unshare", "-Urpf", "--mount-proc")
+        for name, through in (("adopter", (sys.executable, "-c", self.ADOPTER)), ("process 1", first)):
+            with self.subTest(name):
+                if through == first and subprocess.run([*first, "true"], capture_output=True).returncode:
+                    self.skipTest("this system lets nobody but root make a process 1")
+                self.check_late_runs("TimedOut", "(@ &); @", through=through)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may run every program")
+    def test_a_program_that_this_user_may_not_run_is_passed_over(self):
+        for name, mode in (("first", 0o611), ("second", 0o755)):
+            (self.dir / name).mkdir()
+            (self.dir / name / "tt").write_text(f"#!/bin/sh\necho {name}\n")
+            (self.dir / name / "tt").chmod(mode)
+        self.assertEqual(self.run_tool("program", "tt", env={"PATH": "first:second"}), "second\n")
+        self.assertEqual(self.run_tool("program", "tt", env={"PATH": "first"}), "error NotFound 2")
 
     def test_more_output_than_the_limit_is_an_error(self):
         self.assertEqual(self.run_tool("flood", "head -c 500000000 /dev/zero"), "error TooMuchOutput 0")
@@ -414,6 +508,18 @@ class TestSystemProcess(unittest.TestCase):
         self.addCleanup(self.end, in_own_session)
         self.assertTrue(self.is_running(in_own_session, 1))
         self.assertIsNone(helper.poll())
+
+    @unittest.skipUnless(sys.platform == "linux", "elsewhere process 1 adopts every process that has lost its parent")
+    def test_a_deadline_leaves_a_child_alone_that_is_not_its_own_program_yet(self):
+        if not shutil.which("strace"):
+            real_headers.not_tested(f"{self.id()}: it needs strace, which makes the start of a program slow")
+            self.skipTest("no strace")
+        # Until then the child of another run is a copy of the tool and holds every pipe that the tool has. As one that adopts
+        # processes, the tool has to tell it from what its own run has left behind.
+        slow = ("strace", "-f", "-qq", "-o", "/dev/null", "-e", "trace=execve", "-e", "inject=execve:delay_enter=300000")
+        done = subprocess.run([*slow, sys.executable, "-c", self.ADOPTER, self.tool, "beside", "(sleep 60 &); sleep 60"], cwd=self.dir,
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.stdout, "0 wrong\n", done.stderr)
 
     def test_a_deadline_ends_only_its_own_run(self):
         self.assertEqual(self.run_tool("both", "sleep 60 & wait", "(sleep 3; echo late) & sleep 2; echo now"), "TimedOut and now\nlate")
