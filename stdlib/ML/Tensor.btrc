@@ -1,13 +1,10 @@
-//! Tensor: overflow-checked dense `f32` tensors, matrix multiplication, activations, norms, and RoPE.
+//! Tensor: arrays of `f32` with any number of dimensions, and the functions that models are made of.
 
 import Library.Core.Math.Random;
-import Library.ML.DTypeTables;
+import Library.ML.{Activations, DTypeTables};
 
 /// Maximum single tensor element count (`17179869184` floats = 64 GiB), above the largest tensors of published models.
 public const i64 TENSOR_MAX_ELEMENTS = 17179869184;
-
-/// Saturation threshold for `SiLU` forward/backward asymptotic clamping.
-const f64 SILU_SATURATION_THRESHOLD = 60.0;
 
 /// The part of a matrix that `matMul` uses at a time: 128 KB.
 const i64 BLOCK_ROWS = 64;
@@ -30,14 +27,15 @@ public i64 dtypeStorageBytes(DType dt, i64 numElements) {
 	return blocks * blkBytes;
 }
 
-/// Dense row-major `f32` N-dimensional tensor backed by `MemoryRange<f32>`.
+/// Numbers in one to eight dimensions, one row after the other in `data`. The shape stays the same, the numbers can change.
 public class Tensor implements IFormattable {
-	Vector<i64> shapeDims;
-	Vector<i64> strideDims;
-	MemoryRange<f32> elemData;
-	i64 elemCount;
+	private const Vector<i64> dimensions;
+	private const Vector<i64> steps;
 
-	/// Creates a validated dense row-major tensor, verifying shape, strides, element count, and backing length.
+	/// The numbers. The last index of `at` is the one that goes from one to the next.
+	public const MemoryRange<f32> data;
+
+	/// A tensor with these numbers, which it doesn't copy. `strides` and `elementCount` have to be those of `checkedLayout`.
 	public Tensor(Vector<i64> shape, Vector<i64> strides, MemoryRange<f32> data, i64 elementCount) {
 		var (n, expectedStrides) = Tensor.checkedLayout(shape);
 		if (elementCount != n) {
@@ -54,10 +52,9 @@ public class Tensor implements IFormattable {
 				throw InvalidArgumentError("Tensor strides must match contiguous row-major layout");
 			}
 		}
-		self.shapeDims = shape.clone();
-		self.strideDims = expectedStrides;
-		self.elemData = data;
-		self.elemCount = n;
+		self.dimensions = shape.clone();
+		self.steps = expectedStrides;
+		self.data = data;
 	}
 
 	/// Convenience helper building a 1D shape `[n]`.
@@ -152,37 +149,34 @@ public class Tensor implements IFormattable {
 		return Tensor(shape, st, buf, n);
 	}
 
-	/// Defensive copy of tensor dimensions.
-	public Vector<i64> shape { get => self.shapeDims.clone(); }
+	/// A new list of the dimensions.
+	public Vector<i64> shape { get => self.dimensions.clone(); }
 
-	/// Defensive copy of row-major element strides.
-	public Vector<i64> strides { get => self.strideDims.clone(); }
+	/// A new list of how far apart two elements are whose index in a dimension differs by 1.
+	public Vector<i64> strides { get => self.steps.clone(); }
 
-	/// Backing dense `f32` buffer (`length == elementCount`).
-	@inline @realtime public MemoryRange<f32> data { get => self.elemData; }
+	/// How many numbers there are.
+	@inline @realtime @range(min = 0) public i64 elementCount { get => self.data.length; }
 
-	/// Total number of scalar elements (`product(shape)`).
-	@inline @realtime @range(min = 0) public i64 elementCount { get {
-		i64 v = self.elemCount;
-		return v >= 0 ? v : 0;
-	} }
+	/// How many dimensions there are.
+	@inline @realtime @range(min = 0) public i64 rank { get => self.dimensions.length; }
 
-	/// Tensor rank (number of dimensions).
-	@inline @realtime @range(min = 0) public i64 rank { get => self.shapeDims.length; }
+	/// How many numbers a row has, which is the last dimension.
+	@inline i64 rowLength { get => self.dimensions[self.dimensions.length - 1]; }
 
 	/// Size along `axis`.
 	@inline public i64 dim(i64 axis) {
-		return self.shapeDims[axis];
+		return self.dimensions[axis];
 	}
 
 	/// Flat element indexing getter.
 	@inline public f32 operator [](i64 index) {
-		return self.elemData[index];
+		return self.data[index];
 	}
 
 	/// Flat element indexing setter.
 	@inline public void operator []=(i64 index, f32 value) {
-		self.elemData[index] = value;
+		self.data[index] = value;
 	}
 
 	/// Element-wise addition operator.
@@ -202,30 +196,30 @@ public class Tensor implements IFormattable {
 
 	/// Exact shape and element-wise value equality (`IEquatable`).
 	public bool operator ==(Tensor other) {
-		return self.sameShape(other) && self.elemData == other.elemData;
+		return self.sameShape(other) && self.data == other.data;
 	}
 
 	/// Human-readable tensor summary (`IFormattable`).
 	public string toString() {
 		StringBuilder sb = StringBuilder();
 		sb.append("Tensor(shape=[");
-		for (i64 i = 0; i < self.shapeDims.length; i += 1) {
+		for (i64 i = 0; i < self.dimensions.length; i += 1) {
 			if (i > 0) {
 				sb.append(", ");
 			}
-			sb.append(f"{self.shapeDims[i]}");
+			sb.append(f"{self.dimensions[i]}");
 		}
-		sb.append(f"], elementCount={self.elemCount})");
+		sb.append(f"], elementCount={self.elementCount})");
 		return sb.toString();
 	}
 
 	/// Whether `self` and `other` have identical shapes.
 	public bool sameShape(Tensor other) {
-		if (self.shapeDims.length != other.shapeDims.length) {
+		if (self.dimensions.length != other.dimensions.length) {
 			return false;
 		}
-		for (i64 i = 0; i < self.shapeDims.length; i += 1) {
-			if (self.shapeDims[i] != other.shapeDims[i]) {
+		for (i64 i = 0; i < self.dimensions.length; i += 1) {
+			if (self.dimensions[i] != other.dimensions[i]) {
 				return false;
 			}
 		}
@@ -233,171 +227,151 @@ public class Tensor implements IFormattable {
 	}
 
 	private i64 flatIndex(Vector<i64> indices) {
-		if (indices.length != self.shapeDims.length) {
+		if (indices.length != self.dimensions.length) {
 			throw InvalidArgumentError("index rank mismatch");
 		}
 		i64 off = 0;
 		for (i64 i = 0; i < indices.length; i += 1) {
 			i64 idx = indices[i];
-			i64 d = self.shapeDims[i];
+			i64 d = self.dimensions[i];
 			if (idx < 0 || idx >= d) {
 				throw IndexError(idx, d);
 			}
-			off += idx * self.strideDims[i];
+			off += idx * self.steps[i];
 		}
 		return off;
 	}
 
 	/// Reads element at multi-dimensional `indices`.
 	public f32 at(Vector<i64> indices) {
-		return self.elemData[self.flatIndex(indices)];
+		return self.data[self.flatIndex(indices)];
 	}
 
 	/// Writes `value` at multi-dimensional `indices`.
 	public void setAt(Vector<i64> indices, f32 value) {
-		self.elemData[self.flatIndex(indices)] = value;
+		self.data[self.flatIndex(indices)] = value;
 	}
 
-	/// Fast 2D element getter (throws `InvalidArgumentError` if rank != 2, `IndexError` on OOB).
+	private i64 flatIndex2D(i64 row, i64 col, string name) {
+		if (self.dimensions.length != 2) {
+			throw InvalidArgumentError(f"{name} requires a rank-2 tensor");
+		}
+		i64 rows = self.dimensions[0];
+		i64 columns = self.dimensions[1];
+		if (row < 0 || row >= rows) {
+			throw IndexError(row, rows);
+		}
+		if (col < 0 || col >= columns) {
+			throw IndexError(col, columns);
+		}
+		return row * columns + col;
+	}
+
+	/// The number in a matrix, or `InvalidArgumentError` if this has more or fewer than two dimensions.
 	public f32 at2D(i64 row, i64 col) {
-		if (self.shapeDims.length != 2) {
-			throw InvalidArgumentError("at2D requires a rank-2 tensor");
-		}
-		if (row < 0 || row >= self.shapeDims[0]) {
-			throw IndexError(row, self.shapeDims[0]);
-		}
-		if (col < 0 || col >= self.shapeDims[1]) {
-			throw IndexError(col, self.shapeDims[1]);
-		}
-		return self.elemData[row * self.strideDims[0] + col];
+		return self.data[self.flatIndex2D(row, col, "at2D")];
 	}
 
-	/// Fast 2D element setter (throws `InvalidArgumentError` if rank != 2, `IndexError` on OOB).
+	/// Sets a number in a matrix, or throws `InvalidArgumentError` if this has more or fewer than two dimensions.
 	public void setAt2D(i64 row, i64 col, f32 value) {
-		if (self.shapeDims.length != 2) {
-			throw InvalidArgumentError("setAt2D requires a rank-2 tensor");
-		}
-		if (row < 0 || row >= self.shapeDims[0]) {
-			throw IndexError(row, self.shapeDims[0]);
-		}
-		if (col < 0 || col >= self.shapeDims[1]) {
-			throw IndexError(col, self.shapeDims[1]);
-		}
-		self.elemData[row * self.strideDims[0] + col] = value;
+		self.data[self.flatIndex2D(row, col, "setAt2D")] = value;
 	}
 
 	/// Deep copies this tensor.
 	public Tensor clone() {
-		MemoryRange<f32> copy = MemoryRange.allocate<f32>(self.elemCount);
-		copy.copyFrom(self.elemData);
-		return Tensor(self.shapeDims, self.strideDims, copy, self.elemCount);
+		MemoryRange<f32> copy = MemoryRange.allocate<f32>(self.elementCount);
+		copy.copyFrom(self.data);
+		return Tensor(self.dimensions, self.steps, copy, self.elementCount);
 	}
 
 	/// Reshapes to `newShape` (total element count must match).
 	public Tensor reshape(Vector<i64> newShape) {
 		var (n, st) = Tensor.checkedLayout(newShape);
-		if (n != self.elemCount) {
+		if (n != self.elementCount) {
 			throw InvalidArgumentError("reshape element count mismatch");
 		}
 		MemoryRange<f32> copy = MemoryRange.allocate<f32>(n);
-		copy.copyFrom(self.elemData);
+		copy.copyFrom(self.data);
 		return Tensor(newShape, st, copy, n);
 	}
 
 	/// Transposes a 2D tensor `[M, N]` -> `[N, M]`.
 	public Tensor transpose() {
-		if (self.shapeDims.length != 2) {
+		if (self.dimensions.length != 2) {
 			throw InvalidArgumentError("transpose requires a rank-2 tensor");
 		}
-		i64 rows = self.shapeDims[0];
-		i64 cols = self.shapeDims[1];
+		i64 rows = self.dimensions[0];
+		i64 cols = self.dimensions[1];
 		Tensor out = Tensor.zeros([cols, rows]);
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 srcRow = r * cols;
 			for (i64 c = 0; c < cols; c += 1) {
-				out.elemData[c * rows + r] = self.elemData[srcRow + c];
+				out.data[c * rows + r] = self.data[srcRow + c];
 			}
 		}
 		return out;
 	}
 
-	/// Element-wise addition (supports identical shapes or rank >= 2 `[..., N]` + 1D `[N]` last-axis broadcast).
+	/// How many numbers `other` has for each step through this: all of them if the shapes are the same, or one row.
+	@range(min = 1) private i64 columnsWith(Tensor other, string name) {
+		bool isRow = self.rank >= 2 && other.rank == 1 && other.data.length == self.rowLength;
+		i64 columns = other.data.length;
+		if (columns < 1 || !(isRow || self.sameShape(other))) {
+			throw InvalidArgumentError(f"{name}: incompatible tensor shapes");
+		}
+		return columns;
+	}
+
+	/// This plus `other`, which has the same shape or is one row that is used for every row of this.
 	public Tensor add(Tensor other) {
-		if (self.sameShape(other)) {
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 i = 0; i < self.elemCount; i += 1) {
-				out.elemData[i] = self.elemData[i] + other.elemData[i];
+		i64 columns = self.columnsWith(other, "add");
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> left = self.data;
+		MemoryRange<f32> right = other.data;
+		for (i64 row = 0; row < left.length; row += columns) {
+			for (i64 c = 0; c < columns; c += 1) {
+				to[row + c] = left[row + c] + right[c];
 			}
-			return out;
 		}
-		if (self.shapeDims.length >= 2 && other.shapeDims.length == 1 && self.shapeDims[self.shapeDims.length - 1] == other.shapeDims[0]) {
-			i64 cols = other.shapeDims[0];
-			i64 rows = self.elemCount / cols;
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 r = 0; r < rows; r += 1) {
-				i64 base = r * cols;
-				for (i64 c = 0; c < cols; c += 1) {
-					out.elemData[base + c] = self.elemData[base + c] + other.elemData[c];
-				}
-			}
-			return out;
-		}
-		throw InvalidArgumentError("add: incompatible tensor shapes");
+		return out;
 	}
 
-	/// Element-wise subtraction (supports identical shapes or rank >= 2 `[..., N]` - 1D `[N]` last-axis broadcast).
+	/// This minus `other`, which has the same shape or is one row that is used for every row of this.
 	public Tensor sub(Tensor other) {
-		if (self.sameShape(other)) {
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 i = 0; i < self.elemCount; i += 1) {
-				out.elemData[i] = self.elemData[i] - other.elemData[i];
+		i64 columns = self.columnsWith(other, "sub");
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> left = self.data;
+		MemoryRange<f32> right = other.data;
+		for (i64 row = 0; row < left.length; row += columns) {
+			for (i64 c = 0; c < columns; c += 1) {
+				to[row + c] = left[row + c] - right[c];
 			}
-			return out;
 		}
-		if (self.shapeDims.length >= 2 && other.shapeDims.length == 1 && self.shapeDims[self.shapeDims.length - 1] == other.shapeDims[0]) {
-			i64 cols = other.shapeDims[0];
-			i64 rows = self.elemCount / cols;
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 r = 0; r < rows; r += 1) {
-				i64 base = r * cols;
-				for (i64 c = 0; c < cols; c += 1) {
-					out.elemData[base + c] = self.elemData[base + c] - other.elemData[c];
-				}
-			}
-			return out;
-		}
-		throw InvalidArgumentError("sub: incompatible tensor shapes");
+		return out;
 	}
 
-	/// Element-wise multiplication (supports identical shapes or rank >= 2 `[..., N]` * 1D `[N]` last-axis broadcast).
+	/// Each number times that of `other`, which has the same shape or is one row that is used for every row of this.
 	public Tensor mul(Tensor other) {
-		if (self.sameShape(other)) {
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 i = 0; i < self.elemCount; i += 1) {
-				out.elemData[i] = self.elemData[i] * other.elemData[i];
+		i64 columns = self.columnsWith(other, "mul");
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> left = self.data;
+		MemoryRange<f32> right = other.data;
+		for (i64 row = 0; row < left.length; row += columns) {
+			for (i64 c = 0; c < columns; c += 1) {
+				to[row + c] = left[row + c] * right[c];
 			}
-			return out;
 		}
-		if (self.shapeDims.length >= 2 && other.shapeDims.length == 1 && self.shapeDims[self.shapeDims.length - 1] == other.shapeDims[0]) {
-			i64 cols = other.shapeDims[0];
-			i64 rows = self.elemCount / cols;
-			Tensor out = Tensor.zeros(self.shapeDims);
-			for (i64 r = 0; r < rows; r += 1) {
-				i64 base = r * cols;
-				for (i64 c = 0; c < cols; c += 1) {
-					out.elemData[base + c] = self.elemData[base + c] * other.elemData[c];
-				}
-			}
-			return out;
-		}
-		throw InvalidArgumentError("mul: incompatible tensor shapes");
+		return out;
 	}
 
 	/// Multiplies every element by scalar `s`.
 	public Tensor scale(f32 s) {
-		Tensor out = Tensor.zeros(self.shapeDims);
-		for (i64 i = 0; i < self.elemCount; i += 1) {
-			out.elemData[i] = self.elemData[i] * s;
+		Tensor out = Tensor.zeros(self.dimensions);
+		for (i64 i = 0; i < self.elementCount; i += 1) {
+			out.data[i] = self.data[i] * s;
 		}
 		return out;
 	}
@@ -406,17 +380,17 @@ public class Tensor implements IFormattable {
 	/// element of this tensor, and is added up in the order of these rows. A block of `other` that fits into the processor's
 	/// cache is used for all rows of the result before the next one is read.
 	public Tensor matMul(Tensor other) {
-		if (self.shapeDims.length != 2 || other.shapeDims.length != 2) {
+		if (self.dimensions.length != 2 || other.dimensions.length != 2) {
 			throw InvalidArgumentError("matMul requires rank-2 tensors");
 		}
-		i64 m = self.shapeDims[0];
-		i64 k = self.shapeDims[1];
-		if (other.shapeDims[0] != k) {
+		i64 m = self.dimensions[0];
+		i64 k = self.dimensions[1];
+		if (other.dimensions[0] != k) {
 			throw InvalidArgumentError("matMul inner dimension mismatch");
 		}
-		i64 n = other.shapeDims[1];
+		i64 n = other.dimensions[1];
 		Tensor out = Tensor.zeros([m, n]);
-		MemoryRange<f32> factors = self.elemData;
+		MemoryRange<f32> factors = self.data;
 		for (i64 top = 0; top < k; top += BLOCK_ROWS) {
 			i64 bottom = Math.min(top + BLOCK_ROWS, k);
 			for (i64 left = 0; left < n; left += BLOCK_COLUMNS) {
@@ -427,12 +401,12 @@ public class Tensor implements IFormattable {
 					i64 row = top;
 					while (row + 4 <= bottom) {
 						f32x4 four = f32x4(factors[factor], factors[factor + 1], factors[factor + 2], factors[factor + 3]);
-						Tensor.addFourRows(out.elemData, to, other.elemData, row * n + left, n, count, four);
+						Tensor.addFourRows(out.data, to, other.data, row * n + left, n, count, four);
 						row += 4;
 						factor += 4;
 					}
 					while (row < bottom) {
-						Tensor.addRow(out.elemData, to, other.elemData, row * n + left, count, factors[factor]);
+						Tensor.addRow(out.data, to, other.data, row * n + left, count, factors[factor]);
 						row += 1;
 						factor += 1;
 					}
@@ -473,67 +447,52 @@ public class Tensor implements IFormattable {
 		}
 	}
 
-	/// Element-wise ReLU activation `max(0, x)`. NaN stays NaN.
+	/// Each number, or 0 if it is below 0. NaN stays NaN.
 	public Tensor relu() {
-		Tensor out = Tensor.zeros(self.shapeDims);
-		for (i64 i = 0; i < self.elemCount; i += 1) {
-			f32 v = self.elemData[i];
-			out.elemData[i] = v <= 0.0 ? 0.0 : v;
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> from = self.data;
+		for (i64 i = 0; i < from.length && i < to.length; i += 1) {
+			to[i] = relu(from[i]);
 		}
 		return out;
 	}
 
-	/// Element-wise GELU activation (Hendrycks & Gimpel tanh approximation).
+	/// The GELU activation, with the approximation through tanh that GPT-2 uses.
 	public Tensor gelu() {
-		Tensor out = Tensor.zeros(self.shapeDims);
-		f64 c0 = Math.sqrt(2.0 / Math.pi());
-		for (i64 i = 0; i < self.elemCount; i += 1) {
-			f64 x = f64(self.elemData[i]);
-			f64 inner = c0 * (x + 0.044715 * x * x * x);
-			f64 th = 0.0;
-			if (inner > 20.0) {
-				th = 1.0;
-			} else if (inner < -20.0) {
-				th = -1.0;
-			} else {
-				f64 e2 = Math.exp(2.0 * inner);
-				th = (e2 - 1.0) / (e2 + 1.0);
-			}
-			out.elemData[i] = f32(0.5 * x * (1.0 + th));
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> from = self.data;
+		for (i64 i = 0; i < from.length && i < to.length; i += 1) {
+			to[i] = f32(gelu(f64(from[i])));
 		}
 		return out;
 	}
 
-	/// Element-wise SiLU / Swish activation `x / (1 + exp(-x))` with exact asymptotic clamping.
+	/// The SiLU activation `x / (1 + exp(-x))`, also called Swish.
 	public Tensor silu() {
-		Tensor out = Tensor.zeros(self.shapeDims);
-		for (i64 i = 0; i < self.elemCount; i += 1) {
-			f64 x = f64(self.elemData[i]);
-			if (x < -SILU_SATURATION_THRESHOLD) {
-				out.elemData[i] = 0.0;
-			} else if (x > SILU_SATURATION_THRESHOLD) {
-				out.elemData[i] = f32(x);
-			} else {
-				f64 sig = 1.0 / (1.0 + Math.exp(-x));
-				out.elemData[i] = f32(x * sig);
-			}
+		Tensor out = Tensor.zeros(self.dimensions);
+		MemoryRange<f32> to = out.data;
+		MemoryRange<f32> from = self.data;
+		for (i64 i = 0; i < from.length && i < to.length; i += 1) {
+			to[i] = f32(silu(f64(from[i])));
 		}
 		return out;
 	}
 
 	/// Numerically stable `f64` max-shifted softmax along the last dimension (handles extreme & infinite rows).
 	public Tensor softmax() {
-		i64 cols = self.shapeDims[self.shapeDims.length - 1];
-		i64 rows = self.elemCount / cols;
-		Tensor out = Tensor.zeros(self.shapeDims);
+		i64 cols = self.rowLength;
+		i64 rows = self.elementCount / cols;
+		Tensor out = Tensor.zeros(self.dimensions);
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 base = r * cols;
-			f64 mx = f64(self.elemData[base]);
+			f64 mx = f64(self.data[base]);
 			if (Math.isNaN(mx)) {
 				throw InvalidArgumentError("softmax input contains NaN");
 			}
 			for (i64 c = 1; c < cols; c += 1) {
-				f64 v = f64(self.elemData[base + c]);
+				f64 v = f64(self.data[base + c]);
 				if (Math.isNaN(v)) {
 					throw InvalidArgumentError("softmax input contains NaN");
 				}
@@ -545,33 +504,33 @@ public class Tensor implements IFormattable {
 				if (mx < 0.0) {
 					f32 uni = f32(1.0 / f64(cols));
 					for (i64 c = 0; c < cols; c += 1) {
-						out.elemData[base + c] = uni;
+						out.data[base + c] = uni;
 					}
 				} else {
 					i64 infCount = 0;
 					for (i64 c = 0; c < cols; c += 1) {
-						f64 v = f64(self.elemData[base + c]);
+						f64 v = f64(self.data[base + c]);
 						if (!Math.isFinite(v) && v > 0.0) {
 							infCount += 1;
 						}
 					}
 					f32 share = f32(1.0 / f64(infCount));
 					for (i64 c = 0; c < cols; c += 1) {
-						f64 v = f64(self.elemData[base + c]);
-						out.elemData[base + c] = (!Math.isFinite(v) && v > 0.0) ? share : 0.0;
+						f64 v = f64(self.data[base + c]);
+						out.data[base + c] = (!Math.isFinite(v) && v > 0.0) ? share : 0.0;
 					}
 				}
 				continue;
 			}
 			f64 sumExp = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 e = Math.exp(f64(self.elemData[base + c]) - mx);
-				out.elemData[base + c] = f32(e);
+				f64 e = Math.exp(f64(self.data[base + c]) - mx);
+				out.data[base + c] = f32(e);
 				sumExp += e;
 			}
 			f64 inv = 1.0 / sumExp;
 			for (i64 c = 0; c < cols; c += 1) {
-				out.elemData[base + c] = f32(f64(out.elemData[base + c]) * inv);
+				out.data[base + c] = f32(f64(out.data[base + c]) * inv);
 			}
 		}
 		return out;
@@ -582,33 +541,33 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
 			throw InvalidArgumentError("layerNorm eps must be finite and positive");
 		}
-		i64 cols = self.shapeDims[self.shapeDims.length - 1];
-		i64 rows = self.elemCount / cols;
-		if (gamma != null && gamma.elemCount != cols) {
+		i64 cols = self.rowLength;
+		i64 rows = self.elementCount / cols;
+		if (gamma != null && gamma.elementCount != cols) {
 			throw InvalidArgumentError("layerNorm gamma length mismatch");
 		}
-		if (beta != null && beta.elemCount != cols) {
+		if (beta != null && beta.elementCount != cols) {
 			throw InvalidArgumentError("layerNorm beta length mismatch");
 		}
-		Tensor out = Tensor.zeros(self.shapeDims);
+		Tensor out = Tensor.zeros(self.dimensions);
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 base = r * cols;
 			f64 mu = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
-				mu += f64(self.elemData[base + c]);
+				mu += f64(self.data[base + c]);
 			}
 			mu /= f64(cols);
 			f64 varSum = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 d = f64(self.elemData[base + c]) - mu;
+				f64 d = f64(self.data[base + c]) - mu;
 				varSum += d * d;
 			}
 			f64 invStd = 1.0 / Math.sqrt(varSum / f64(cols) + f64(eps));
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 norm = (f64(self.elemData[base + c]) - mu) * invStd;
-				f64 g = gamma != null ? f64(gamma.elemData[c]) : 1.0;
-				f64 b = beta != null ? f64(beta.elemData[c]) : 0.0;
-				out.elemData[base + c] = f32(norm * g + b);
+				f64 norm = (f64(self.data[base + c]) - mu) * invStd;
+				f64 g = gamma != null ? f64(gamma.data[c]) : 1.0;
+				f64 b = beta != null ? f64(beta.data[c]) : 0.0;
+				out.data[base + c] = f32(norm * g + b);
 			}
 		}
 		return out;
@@ -619,23 +578,23 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
 			throw InvalidArgumentError("rmsNorm eps must be finite and positive");
 		}
-		i64 cols = self.shapeDims[self.shapeDims.length - 1];
-		i64 rows = self.elemCount / cols;
-		if (weight != null && weight.elemCount != cols) {
+		i64 cols = self.rowLength;
+		i64 rows = self.elementCount / cols;
+		if (weight != null && weight.elementCount != cols) {
 			throw InvalidArgumentError("rmsNorm weight length mismatch");
 		}
-		Tensor out = Tensor.zeros(self.shapeDims);
+		Tensor out = Tensor.zeros(self.dimensions);
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 base = r * cols;
 			f64 sq = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 v = f64(self.elemData[base + c]);
+				f64 v = f64(self.data[base + c]);
 				sq += v * v;
 			}
 			f64 invRms = 1.0 / Math.sqrt(sq / f64(cols) + f64(eps));
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 w = weight != null ? f64(weight.elemData[c]) : 1.0;
-				out.elemData[base + c] = f32(f64(self.elemData[base + c]) * invRms * w);
+				f64 w = weight != null ? f64(weight.data[c]) : 1.0;
+				out.data[base + c] = f32(f64(self.data[base + c]) * invRms * w);
 			}
 		}
 		return out;
@@ -646,15 +605,15 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(theta)) || theta <= 0.0) {
 			throw InvalidArgumentError("rope theta must be finite and positive");
 		}
-		if (self.shapeDims.length != 2) {
+		if (self.dimensions.length != 2) {
 			throw InvalidArgumentError("rope requires a rank-2 [seqLen, headDim] tensor");
 		}
-		i64 seqLen = self.shapeDims[0];
-		i64 headDim = self.shapeDims[1];
+		i64 seqLen = self.dimensions[0];
+		i64 headDim = self.dimensions[1];
 		if ((headDim & 1) != 0) {
 			throw InvalidArgumentError("rope requires an even headDim");
 		}
-		Tensor out = Tensor.zeros(self.shapeDims);
+		Tensor out = Tensor.zeros(self.dimensions);
 		i64 half = headDim / 2;
 		for (i64 s = 0; s < seqLen; s += 1) {
 			f64 pos = f64(posOffset + s);
@@ -664,10 +623,10 @@ public class Tensor implements IFormattable {
 				f64 ang = pos * freq;
 				f64 cs = Math.cos(ang);
 				f64 sn = Math.sin(ang);
-				f64 x0 = f64(self.elemData[base + 2 * i]);
-				f64 x1 = f64(self.elemData[base + 2 * i + 1]);
-				out.elemData[base + 2 * i] = f32(x0 * cs - x1 * sn);
-				out.elemData[base + 2 * i + 1] = f32(x0 * sn + x1 * cs);
+				f64 x0 = f64(self.data[base + 2 * i]);
+				f64 x1 = f64(self.data[base + 2 * i + 1]);
+				out.data[base + 2 * i] = f32(x0 * cs - x1 * sn);
+				out.data[base + 2 * i + 1] = f32(x0 * sn + x1 * cs);
 			}
 		}
 		return out;
@@ -676,23 +635,23 @@ public class Tensor implements IFormattable {
 	/// Sum of all elements.
 	public f32 sum() {
 		f64 acc = 0.0;
-		for (i64 i = 0; i < self.elemCount; i += 1) {
-			acc += f64(self.elemData[i]);
+		for (i64 i = 0; i < self.elementCount; i += 1) {
+			acc += f64(self.data[i]);
 		}
 		return f32(acc);
 	}
 
 	/// Arithmetic mean of all elements.
 	public f32 mean() {
-		return self.sum() / f32(self.elemCount);
+		return self.sum() / f32(self.elementCount);
 	}
 
 	/// Flat index of the maximum element. If there are NaNs, that of the first one.
 	public i64 argmax() {
 		i64 bestIdx = 0;
-		f32 bestVal = self.elemData[0];
-		for (i64 i = 1; i < self.elemCount; i += 1) {
-			f32 v = self.elemData[i];
+		f32 bestVal = self.data[0];
+		for (i64 i = 1; i < self.elementCount; i += 1) {
+			f32 v = self.data[i];
 			if (Math.isNaN(f64(bestVal))) {
 				break;
 			}

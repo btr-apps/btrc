@@ -173,7 +173,7 @@ void main() {
 
     def test_a_turned_camera2d_stays_inside_its_world_bounds(self):
         lines = _run_game_prog("""import Library.Core.Math;
-import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Geometry.{Bounds, Camera2D};
 
 void main() {
 	Camera2D cam = Camera2D(800.0, 600.0, 1.0);
@@ -183,13 +183,13 @@ void main() {
 	for turn in turns {
 		cam.rotation = turn;
 		cam.position = f32x2(0.0, 5000.0);
-		var (lo, hi) = cam.visibleWorldMinMax();
-		Console.print(lo.x > -0.01 && lo.x < 0.01 && hi.y < 2000.01 && hi.y > 1999.99);
+		Bounds2D seen = cam.visibleWorld;
+		Console.print(seen.min.x > -0.01 && seen.min.x < 0.01 && seen.max.y < 2000.01 && seen.max.y > 1999.99);
 	}
 	cam.rotation = 0.0;
 	cam.position = f32x2(0.0, 0.0);
 	cam.rotation = 0.785398;
-	var (after, _) = cam.visibleWorldMinMax();
+	f32x2 after = cam.visibleWorld.min;
 	Console.print(after.x > -0.01 && after.y > -0.01);
 }
 """)
@@ -299,28 +299,28 @@ class LateBackend implements IGpuBackend {
 	@realtime public i64 executedDispatches { get => self.software.executedDispatches; }
 	@realtime public i64 executedCopies { get => self.software.executedCopies; }
 	@realtime public i64 executedBarriers { get => self.software.executedBarriers; }
-	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) { return self.software.createBuffer(byteLength, alignedByteLength, usage, label); }
-	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) { self.software.writeBufferBytes(bufferId, dstOffset, src); }
-	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) { self.software.readBufferInto(bufferId, srcOffset, dst, dstOffset, byteCount); }
-	@noThrow public void destroyBuffer(i64 bufferId) { self.software.destroyBuffer(bufferId); }
-	public GpuResourceState? bufferState(i64 bufferId) { return self.software.bufferState(bufferId); }
-	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) { return self.software.createTexture(width, height, arrayLayers, mipLevels, format, usage, rowPitchAlignment, maxMemoryBytes, label); }
-	public (i64, i64) createTextureWithDesc(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) { return self.software.createTextureWithDesc(desc, rowPitchAlignment, maxMemoryBytes); }
-	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) { return self.software.textureMipRowPitch(textureId, mipLevel); }
-	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) { return self.software.textureMipByteSize(textureId, mipLevel); }
-	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) { return self.software.readTextureMipBytes(textureId, mipLevel, layer); }
-	@noThrow public void destroyTexture(i64 textureId) { self.software.destroyTexture(textureId); }
-	public GpuResourceState? textureState(i64 textureId) { return self.software.textureState(textureId); }
-	public i64 createSampler(SamplerDesc desc) { return self.software.createSampler(desc); }
-	@noThrow public void destroySampler(i64 samplerId) { self.software.destroySampler(samplerId); }
-	public i64 createRenderPipeline(RenderPipelineDesc desc) { return self.software.createRenderPipeline(desc); }
-	@noThrow public void destroyRenderPipeline(i64 pipelineId) { self.software.destroyRenderPipeline(pipelineId); }
-	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
-	public i64 createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
-	@noThrow public void destroyComputePipeline(i64 pipelineId) { self.software.destroyComputePipeline(pipelineId); }
+	public GpuLimits limits { get => self.software.limits; }
+	public GpuFormatSupport formatSupport(GpuFormat format) { return self.software.formatSupport(format); }
+	public GpuResourceTable resources { get => self.software.resources; }
+	public Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) { return self.software.createBuffer(byteLength, alignedByteLength, usage, label); }
+	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) { self.software.writeBufferBytes(bufferId, dstOffset, src, srcOffset, byteCount); }
+	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) { self.software.readBufferInto(bufferId, srcOffset, dst, dstOffset, byteCount); }
+	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) { self.software.destroyBuffer(bufferId); }
+	public (Handle<GpuTexture>, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) { return self.software.createTexture(desc, rowPitchAlignment, maxMemoryBytes); }
+	public i64 textureMipRowPitch(Handle<GpuTexture> textureId, i32 mipLevel) { return self.software.textureMipRowPitch(textureId, mipLevel); }
+	public i64 textureMipByteSize(Handle<GpuTexture> textureId, i32 mipLevel) { return self.software.textureMipByteSize(textureId, mipLevel); }
+	public MemoryRange<u8> readTextureMipBytes(Handle<GpuTexture> textureId, i32 mipLevel, i32 layer) { return self.software.readTextureMipBytes(textureId, mipLevel, layer); }
+	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) { self.software.destroyTexture(textureId); }
+	public Handle<GpuSampler> createSampler(SamplerDesc desc) { return self.software.createSampler(desc); }
+	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) { self.software.destroySampler(samplerId); }
+	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) { return self.software.createRenderPipeline(desc); }
+	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) { self.software.destroyRenderPipeline(pipelineId); }
+	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) { return self.software.createComputePipeline(entryPoint, workgroupX, workgroupY, workgroupZ, label); }
+	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) { return self.software.createComputePipelineFromShader(shader, label, specializationConstants); }
+	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) { self.software.destroyComputePipeline(pipelineId); }
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) { return self.software.createSwapchain(desc, nativeSurfaceHandle); }
-	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket = 0) { self.software.submitCommandBuffer(cmdBuf, maxBindGroups, maxVertexBuffers, fenceTicket); }
-	public void submitAndPresent(GpuCommandBuffer cmdBuf, IGpuSwapchain swapchain, SwapchainFrame frame, i32 maxBindGroups, i32 maxVertexBuffers, i64 fenceTicket, i64? nowNs) { self.software.submitAndPresent(cmdBuf, swapchain, frame, maxBindGroups, maxVertexBuffers, fenceTicket, nowNs); }
+	public i64 finishedNs(i64 ticket) { return ticket <= self.done ? self.software.finishedNs(ticket) : 0; }
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) { self.software.submitCommandBuffer(cmdBuf, fenceTicket, frame); }
 	@noThrow public void closeBackend() { self.software.closeBackend(); }
 }
 """

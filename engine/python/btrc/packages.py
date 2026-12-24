@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 
 from .build import executable_on_path, folder_of, stamp_of
-from .manifest import LOCK, MANIFEST, declared, errors
+from .manifest import LOCK, MANIFEST, declared, errors, line_of
 from .reader import LanguageError
 from .run import BuildError
 from .store import digest, key
@@ -24,19 +24,21 @@ from .store import digest, key
 PART = re.compile(r"(?!\.git$|(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$))[\w+@.()=~#%&'!, -]*[\w+@()=~#%&'!-]",
                   re.A | re.I)  # a name that every system can have for a file
 FILES = (b"100644", b"100755")  # what git calls a file. The others are links and submodules.
+VERSION = r"v?\d+(?:\.\d+)*"  # a tag that says how new it is
 SETTINGS = ("GIT_SSH", "GIT_ASKPASS", "GIT_CONFIG", "GIT_SSL", "GIT_PROXY")
 
 
 class Graph:
     """The folder of every package of a build. Whoever uses a package gets the same one."""
 
-    def __init__(self, run):
+    def __init__(self, run, again: tuple = ()):  # `again` names those that the lock doesn't hold on to
         self.run, self.store = run, os.path.join(run.store.root, "packages")
         self.uses: dict[str, list[str]] = {}  # a package's folder -> the folders of the packages it uses
         self.chosen: dict[str, tuple] = {}  # a package's name -> what is wanted, by whom, and its folder
         self.lock, self.used = self.read_lock(), {}
+        self.held = [each for each in self.lock.get("packages", ()) if each["name"] not in again]
         self.walk(run.package)
-        if list(self.used.values()) != self.lock.get("packages", []):
+        if [self.used[name] for name in sorted(self.used)] != self.lock.get("packages", []):
             self.write_lock()
         run.reads = 0  # a build says how many sources it read, and these are none
 
@@ -83,7 +85,7 @@ class Graph:
 
     def fetched(self, name: str, url: str, version: str) -> str:
         """The folder of a package from a repository, with the files that the lock says, or fetched now."""
-        entry = next((each for each in self.lock.get("packages", ())
+        entry = next((each for each in self.held
                       if (each["name"], each["git"], each["version"]) == (name, url, version)), {})
         if entry and os.path.isdir(self.place(entry)):
             if self.content(self.place(entry)) != entry["sha256"]:
@@ -95,8 +97,8 @@ class Graph:
                     "sha256": hashed({path: digest(data) for path, data in files.items()})}
             for part in entry:
                 if entry[part] != made[part]:
-                    raise BuildError("E0004", f"{version} of {url} isn't what it was: its {part} is {made[part]}, and "
-                                              f"{LOCK} says {entry[part]}")
+                    raise BuildError("E0004", f"{name} isn't what it was: the {part} of {version} of {url} is "
+                                              f"{made[part]}, and {LOCK} says {entry[part]}")
             entry = made
             keep(self.place(entry), files)
         self.used[name] = entry
@@ -192,3 +194,70 @@ def keep(place: str, files: dict[str, bytes]) -> None:
                 out.write(data)
         if not os.path.isdir(place):  # another build can have been faster
             os.rename(os.path.join(folder, "made"), place)
+
+
+def newest(name: str, url: str) -> str:
+    """The version of a repository with the highest numbers, among the tags like v1.2.3 and 1.2."""
+    with tempfile.TemporaryDirectory(prefix="btrc-") as folder:
+        said = git(name, folder, "ls-remote", "--tags", "--refs", "--", url).decode(errors="replace")
+    if not (found := re.findall(rf"\trefs/tags/({VERSION})$", said, re.A | re.M)):
+        raise BuildError("E0004", f"{url} has no tag like v1.2.3, so say which tag or commit to use")
+    return max(found, key=lambda tag: [*map(int, re.findall(r"\d+", tag))])
+
+
+def change(run, text: str, wants: dict[str, dict], again: tuple) -> list[str]:
+    """Writes `text` as the package's btrc.toml, if it says what it said before and that these dependencies are wanted.
+    It finds the packages first, so a version that isn't there changes nothing. `again` names those that can have
+    another commit now. Returns what the lock says of each package that is new in it."""
+    path = os.path.join(run.package, MANIFEST)
+    before = tomllib.loads(run.read(path))
+    if tomllib.loads(text) != {**before, "dependencies": {**before.get("dependencies", {}), **wants}}:
+        raise BuildError("E0004", f"{MANIFEST} says this in a way that only you can change: {json.dumps(wants)}")
+    for line, why in errors(text, tomllib.loads(text), run.language, run.inputs.language):
+        raise BuildError("E0144", f"{MANIFEST}:{line}: {why}")
+    run.loaded[path] = text.encode()
+    graph = Graph(run, again)
+    with open(path, "w") as file:
+        file.write(text)
+    return [f"{each['name']} {each['version']}, commit {each['commit']}" for each in graph.used.values()
+            if each not in graph.lock.get("packages", ())]
+
+
+def add(run, address: str, version: str = "") -> list[str]:
+    """Adds a dependency: the package in a folder, or in a repository, there with the version or else the newest."""
+    text, mine = run.read(os.path.join(run.package, MANIFEST)), os.path.isdir(address)
+    if mine:
+        wants = {"path": os.path.relpath(os.path.realpath(address), run.package).replace(os.sep, "/")}
+        said = run.read(os.path.join(address, MANIFEST))
+    else:
+        if errors("", {"dependencies": {"new": {"git": address}}}, run.language, run.inputs.language):
+            raise BuildError("E0004", f"'{address}' isn't a folder or the address of a git repository")
+        wants = {"git": address, "version": version or newest(address, address)}
+        said = fetch(address, address, wants["version"])[1].get(MANIFEST, b"").decode(errors="replace")
+    if (new := declared(run, said, f"{address}/{MANIFEST}")) is None or mine and version:
+        raise BuildError("E0004", "a folder has no versions" if new else f"{address} has a {MANIFEST} with mistakes")
+    name, head = new["name"], re.search(r"^[ \t]*\[dependencies\][^\n]*\n?", text, re.M)
+    row = (f"{json.dumps(name) if '.' in name else name} = {{ "
+           f"{', '.join(f'{key} = {json.dumps(part)}' for key, part in wants.items())} }}\n")
+    if name in tomllib.loads(text).get("dependencies", {}):
+        raise BuildError("E0004", f"{MANIFEST} has '{name}' already, and `update` gives it another version")
+    text = (f"{text[:head.end()].rstrip()}\n{row}{text[head.end():]}" if head
+            else f"{text.rstrip()}\n\n[dependencies]\n{row}")
+    made = change(run, text, {name: wants}, (name,))
+    return [f"{name} in {wants['path']}", *made] if mine else made or [f"{name} {wants['version']}"]
+
+
+def update(run, name: str = "", version: str = "") -> list[str]:
+    """Gives a dependency from a repository another version: this one, or else the newest. Without a name it's the newest
+    for each that has a version with numbers, and what wants another tag or a commit stays."""
+    text, wants = run.read(os.path.join(run.package, MANIFEST)), {}
+    said = {each: said for each, said in tomllib.loads(text).get("dependencies", {}).items() if "git" in said}
+    if name and name not in said:
+        raise BuildError("E0004", f"{MANIFEST} has no '{name}' from a repository")
+    for each in [name] if name else [each for each in said if re.fullmatch(VERSION, said[each]["version"], re.A)]:
+        wants[each] = {**said[each], "version": version or newest(each, said[each]["git"])}
+        lines, at = text.split("\n"), line_of(text, ("dependencies", each, "version")) - 1
+        old, new = re.escape(said[each]["version"]), f"version = {json.dumps(wants[each]['version'])}"
+        lines[at] = re.sub(rf"\bversion\s*=\s*([\"']){old}\1", lambda _, new=new: new, lines[at], count=1)
+        text = "\n".join(lines)
+    return change(run, text, wants, (*wants,)) or ["nothing new"]

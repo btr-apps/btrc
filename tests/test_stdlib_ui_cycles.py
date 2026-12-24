@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-UI_DEPS = ("Library.Core", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
 
 
 class TestStdlibUiCycles(unittest.TestCase):
@@ -47,7 +47,7 @@ class TestStdlibUiCycles(unittest.TestCase):
 
     def test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps(self):
         """Verifies all 6 widgets collect without unmount, ~ViewTree closes subs, scrolled TreeView toggles, and grid caps."""
-        lines = self._run_prog("""import Library.Core.Commands.Commands;
+        lines = self._run_prog("""import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Bindings;
@@ -73,7 +73,7 @@ class BoxI64 {
 	public i64 count = 0;
 }
 
-WeakRef<ControlHost> mountAllSixWidgetsAndDrop(CommandDispatcher cmds) {
+WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
 	WeakRef<ControlHost> weakHost = WeakRef<ControlHost>(host);
@@ -127,8 +127,8 @@ void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 
 void main() {
 	// (a) All 6 widgets + ControlHost collect immediately on scope exit without unmount() or collectCycles().
-	CommandDispatcher cmds = CommandDispatcher();
-	cmds.register(CommandSpec("app.ping", "Ping"), (JSONValue _a) => CommandOutcome(JSONValue.Bool(true)));
+	Commands cmds = Commands();
+	cmds.action("app.ping", "Ping", () => {});
 	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);
 	bool arcFreedImmediately = weakHost.value == null;
 
@@ -215,7 +215,6 @@ import Library.UI.PixelSurface;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.CommandPalette;
 import Library.UI.Widgets.LogView;
 
 void main() {
@@ -260,9 +259,7 @@ void main() {
 	}
 
 	bool eqOk = LogEntry(LogLevel.Info, "hi", 10, 1) == LogEntry(LogLevel.Info, "hi", 10, 1)
-		&& LogEntry(LogLevel.Info, "hi", 10, 1) != LogEntry(LogLevel.Warn, "hi", 10, 1)
-		&& PaletteCommandItem("open", "Open file") == PaletteCommandItem("open", "Open file")
-		&& PaletteCommandItem("open", "Open file") != PaletteCommandItem("save", "Open file");
+		&& LogEntry(LogLevel.Info, "hi", 10, 1) != LogEntry(LogLevel.Warn, "hi", 10, 1);
 
 	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && imgRecycleOk}:{lodOk && eqOk}");
 }

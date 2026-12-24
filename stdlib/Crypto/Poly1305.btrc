@@ -92,29 +92,20 @@ public class Poly1305 {
 
 	/// Absorbs `data` into the Poly1305 accumulator.
 	public void update(MemoryRange<u8> data) {
-		self.updateRange(data, 0, data.length);
-	}
-
-	/// Absorbs `length` bytes of `data` from `at` on.
-	void updateRange(MemoryRange<u8> data, i64 at, i64 length) {
 		self.requireUnfinished();
-		if (at < 0 || length < 0 || at > data.length - length) {
-			throw InvalidArgumentError("Poly1305 data is outside its buffer");
-		}
-		i64 pos = at;
-		i64 end = at + length;
-		while (self.partLength > 0 && pos < end) {
+		i64 pos = 0;
+		while (self.partLength > 0 && pos < data.length) {
 			self.updateByte(data[pos]);
 			pos += 1;
 		}
 		u64[5] h = self.h;
 		u64[5] r = self.r;
-		while (pos <= end - 16) {
+		while (pos <= data.length - 16) {
 			h = Poly1305.added(h, r, Bytes.readU64LE(data, pos), Bytes.readU64LE(data, pos + 8), POLY1305_TOP);
 			pos += 16;
 		}
 		self.h = h;
-		while (pos < end) {
+		while (pos < data.length) {
 			self.updateByte(data[pos]);
 			pos += 1;
 		}

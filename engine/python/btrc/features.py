@@ -124,8 +124,9 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @coercion feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
     if feature.annotation("native") and feature.kind != VALUE and ("Function" not in declares or any(
-            each.has("body") for each in feature.parameters)):
-        raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
+            each.has("body") for each in feature.parameters)) and [
+            each.kind for each in feature.parameters] != [feature.kind]:
+        raise LanguageError(f"{where}: a @native feature declares a function, and has no @body, or wraps a declaration")
     takes = [each.takes for each in feature.parameters]
     access = [name for name in ACCESS if ann(name) is not None]
     if len(access) > 1 or (access and not declares and "code" not in takes):

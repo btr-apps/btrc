@@ -9,7 +9,7 @@ import Library.UI.View.View;
 
 /// Responsive 12-column layout grid with configurable breakpoints and gutter spacing.
 public class ColumnGrid implements IUiWidget {
-	Handle<View> rootH;
+	Handle<View> rootH = Handle();
 	string prefix;
 	f64 gutter;
 	i64 desktopCols;
@@ -23,21 +23,22 @@ public class ColumnGrid implements IUiWidget {
 		self.prefix = tagPrefix;
 		self.gutter = gutterPx;
 		self.desktopCols = columns;
-		Handle<View> g = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		self.rootH = g;
-		host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
-		host.tree.setGap(g, gutterPx);
-		host.tree.setFlexGrow(g, 1.0);
-		host.tree.setGridColumns(g, columns);
+		Handle<View> g = host.createChild(parentHandle, ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		try {
+			self.rootH = g;
+			host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
+			host.tree.setGap(g, gutterPx);
+			host.tree.setFlexGrow(g, 1.0);
+			host.tree.setGridColumns(g, columns);
 
-		Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
-		bps.push(GridBreakpoint(0.0, Math.min(4, columns), gutterPx));
-		bps.push(GridBreakpoint(640.0, Math.min(8, columns), gutterPx));
-		bps.push(GridBreakpoint(1024.0, columns, gutterPx));
-		host.tree.setGridBreakpoints(g, bps);
-
-		if (!parentHandle.isNone) {
-			host.appendChild(parentHandle, g);
+			Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
+			bps.push(GridBreakpoint(0.0, Math.min(4, columns), gutterPx));
+			bps.push(GridBreakpoint(640.0, Math.min(8, columns), gutterPx));
+			bps.push(GridBreakpoint(1024.0, columns, gutterPx));
+			host.tree.setGridBreakpoints(g, bps);
+		} catch (IError error) {
+			host.discard(g);
+			throw error;
 		}
 	}
 

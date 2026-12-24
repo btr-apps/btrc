@@ -106,24 +106,6 @@ void platformClipboardClear(string? boardName) {
 	NSPasteboard_clearContents(pb);
 }
 
-class MenuTargetNode {
-	UiMenuTarget target;
-	MenuTargetNode? next;
-
-	MenuTargetNode(@closes UiMenuTarget target, MenuTargetNode? next) {
-		self.target = target;
-		self.next = next;
-	}
-
-	@noThrow void closeAll() {
-		MenuTargetNode? cur = self;
-		while (cur != null) {
-			cur.target.close();
-			cur = cur.next;
-		}
-	}
-}
-
 @noThrow (string, u64) parseMenuShortcut(string shortcut) {
 	if (shortcut.isEmpty) {
 		return ("", 0);
@@ -152,6 +134,15 @@ class MenuTargetNode {
 	}
 }
 
+/// What AppKit calls when an item is chosen. The items close it when no menu shows them any more.
+struct ItemTarget {
+	const UiMenuTarget target;
+
+	@noThrow ItemTarget(@closes UiMenuTarget target) {
+		self.target = target;
+	}
+}
+
 /// Where an item with an id is in its menu.
 struct MenuPlace {
 	i64 index;
@@ -164,7 +155,7 @@ class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
 	Vector<SvcObj> objs;
 	Map<string, MenuPlace> places;
-	MenuTargetNode? targets = null;
+	Vector<ItemTarget> targets = [];
 
 	PlatformMenuItems(Function<void(string)>? onInvoke) {
 		self.invokeCb = onInvoke;
@@ -200,31 +191,31 @@ class PlatformMenuItems {
 		NSMenuItem_setState(item, checkedState ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
 		if (submenu != null) {
 			NSMenuItem_setSubmenu(item, submenu.nativeMenuObject);
-		} else {
-			string idCopy = id;
-			Function<void(string)>? cb = self.invokeCb;
-			UiMenuTarget target = UiMenuTarget((u64 _sender) => {
-				try {
-					if (cb != null) {
-						cb(idCopy);
-					}
-				} catch (IError ignored) {}
-			});
-			SvcObj? bridged = null;
+			self.objs.push(item);
+			return;
+		}
+		Function<void(string)>? cb = self.invokeCb;
+		UiMenuTarget target = UiMenuTarget((u64 _sender) => {
 			try {
-				bridged = NSObject_valueForKey(target, makeSvcString("self"));
-			} catch (IError err) {
-				target.close();
-				throw err;
-			}
-			self.targets = MenuTargetNode(target, self.targets);
-			if (bridged != null) {
-				NSMenuItem_setTarget(item, bridged);
-				NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
-			}
-			if (!id.isEmpty) {
-				self.places[id] = MenuPlace(self.objs.length, enabled);
-			}
+				if (cb != null) {
+					cb(id);
+				}
+			} catch (IError ignored) {}
+		});
+		SvcObj? bridged = null;
+		try {
+			bridged = NSObject_valueForKey(target, makeSvcString("self"));
+		} catch (IError error) {
+			target.close();
+			throw error;
+		}
+		self.targets.push(ItemTarget(target));
+		if (bridged != null) {
+			NSMenuItem_setTarget(item, bridged);
+			NSMenuItem_setAction(item, sel_registerName("onMenuAction:"));
+		}
+		if (!id.isEmpty) {
+			self.places[id] = MenuPlace(self.objs.length, enabled);
 		}
 		self.objs.push(item);
 	}
@@ -239,10 +230,8 @@ class PlatformMenuItems {
 			self.objs.clear();
 			self.places.clear();
 		} catch (IError ignored) {}
-		MenuTargetNode? t = self.targets;
-		self.targets = null;
-		if (t != null) {
-			t.closeAll();
+		for each in self.targets {
+			each.target.close();
 		}
 	}
 

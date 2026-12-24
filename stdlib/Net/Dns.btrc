@@ -243,12 +243,8 @@ public class Dns {
 			return [SocketAddr(literal, port)];
 		}
 		try {
-			Vector<SocketAddr> endpoints = Vector<SocketAddr>();
-			HostAddresses found = lookUpHost(bare, deadlineNs);
-			for (i64 i = 0; i < found.length; i += 1) {
-				endpoints.push(found.at(i, port));
-			}
-			return endpoints;
+			// A resolver knows nothing of ports.
+			return lookUpHost(bare, deadlineNs).map((found) => SocketAddr(found.addr, port, found.scopeId));
 		} catch (PlatformError e) {
 			if (bare.toLowerAscii() != "localhost") {
 				throw e;
