@@ -92,7 +92,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.built_by(checkout), built)
 
     # The object file of one is the object file of the other, so it has a path that is right for both.
-    @unittest.expectedFailure
     def test_a_header_has_its_path_in_the_package(self):
         (self.package / "place.h").write_text(
             "static inline int place_length(void) {\n\treturn (int)sizeof __FILE__ - 1;\n}\n")
@@ -103,7 +102,7 @@ class SharedStore(unittest.TestCase):
         other = self.root / "A folder with a longer name"
         shutil.copytree(self.package, other)
         for package in (self.package, other):
-            self.assertEqual(self.prints(package), str(len("./place.h")))
+            self.assertIn(self.prints(package), (str(len("place.h")), str(len("./place.h"))))  # clang, gcc
 
     # The copy has the first folder's build folder, with the first folder's paths.
     def test_a_copy_of_a_package_is_a_package_of_its_own(self):
@@ -162,7 +161,6 @@ class SharedStore(unittest.TestCase):
         return [step.name for step in result.steps if step.ran and step.stage == "compile"]
 
     # The path as written is what tells: the folder that the link led to is as it was.
-    @unittest.expectedFailure
     def test_a_link_to_a_package_leads_to_another_one(self):
         for name, value in (("first", 1), ("second", 2)):
             made = self.root / name
@@ -181,7 +179,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(self.prints(), "2")
 
     # A package that was built before sees what a new one does.
-    @unittest.expectedFailure
     def test_another_folder_of_the_stdlib_takes_a_name(self):
         checkout = self.checkout("btrc")
         (self.package / "package.btrd").write_text(
@@ -198,7 +195,6 @@ class SharedStore(unittest.TestCase):
         self.assertEqual(said, ["1\n", "2\n"])
 
     # Only `cc` can say so: every file of the old compiler is as it was.
-    @unittest.expectedFailure
     def test_a_compiler_that_runs_another_one_while_the_old_one_is_there(self):
         self.header("static inline int which(void) {\n\treturn WHICH;\n}\n")
         chosen = self.root / "chosen"
@@ -215,7 +211,6 @@ class SharedStore(unittest.TestCase):
                 self.assertEqual(self.prints(copy), each)
 
     # A key has what the compiler is and not where.
-    @unittest.expectedFailure
     def test_one_compiler_in_two_folders_compiles_once(self):
         with mock.patch.dict(os.environ, self.compiler(self.root / "tools", str(self.root / "tools"))):
             self.assertIn("Hello.Program", self.compiled())
@@ -226,7 +221,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.compiled(), [])
 
     # A C compiler looks for headers in folders that these variables name.
-    @unittest.expectedFailure
     def test_the_environment_says_where_a_header_is(self):
         self.header("#include <depth.h>\n\nstatic inline int which(void) {\n\treturn DEPTH;\n}\n")
         for name in ("CPATH", "C_INCLUDE_PATH"):
@@ -238,7 +232,6 @@ class SharedStore(unittest.TestCase):
                     self.assertEqual(self.prints(), each)
 
     # The graph and the record that a build saves are always of the same build.
-    @unittest.expectedFailure
     def test_builds_of_one_package_at_the_same_moment(self):
         checkouts = [ROOT, self.checkout("other")]
         for turn in range(4):
@@ -251,7 +244,6 @@ class SharedStore(unittest.TestCase):
             self.assertEqual(self.prints(), f"turn {turn}")
 
     # Neither the folder of the package's headers nor the temporary one that the compiler ran in.
-    @unittest.expectedFailure
     def test_a_program_has_no_folder_of_this_computer_in_it(self):
         self.header("static inline int which(void) {\n\treturn (int)sizeof __FILE__;\n}\n")
         other = self.root / "A folder with a longer name"
@@ -265,7 +257,6 @@ class SharedStore(unittest.TestCase):
                 self.assertFalse([each for each in objects if str(self.root).encode() in each or b"/btrc-" in each])
 
     # What the last build made has other paths now.
-    @unittest.expectedFailure
     def test_a_moved_package_keeps_nothing_of_a_deleted_file(self):
         (self.package / "Extra.btrc").write_text("public i64 extra() {\n\treturn 1;\n}\n")
         self.assertEqual(self.prints(), "hello")

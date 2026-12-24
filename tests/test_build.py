@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import Result, build  # noqa: E402
+from btrc.build import Result, build, read_state, state_path  # noqa: E402
 from btrc.store import Store  # noqa: E402
 from benchmark import write_package  # noqa: E402
 
@@ -209,9 +209,8 @@ class Incremental(unittest.TestCase):
         third = self.workspace.build()
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
-        # Valid cross-module builds record zero `has private` edges in build/graph.
-        import marshal
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
+        # Valid cross-module builds record zero `has private` edges in the graph.
+        graph, _ = read_state(state_path(str(self.workspace.package), "c", ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
@@ -224,7 +223,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
+        graph, _ = read_state(state_path(str(self.workspace.package), "c", ""), True)[1]
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")

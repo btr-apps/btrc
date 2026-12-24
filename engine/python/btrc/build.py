@@ -13,10 +13,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
 META = os.path.join(ROOT, "spec", "schema.btrd")
 LANGUAGE = os.path.join(ROOT, "spec")
 
-# Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
-# these, so they're part of the compiler's identity.
-COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING",
-                        "SDKROOT", "MACOSX_DEPLOYMENT_TARGET")
+# Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from some of
+# these, and others say where headers, libraries and programs are, so they're part of the compiler's identity.
+COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", "SDKROOT", "DEVELOPER_DIR",
+                        "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")
 
 
 class Step:
@@ -47,8 +47,8 @@ class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
     def __init__(self, package: str, language: str, target: str = "", profile: str = "", check_only: bool = False):
-        self.language, self.roots, self.target, self.profile, self.check_only = (
-            language, (package,), target, profile, check_only)
+        self.package, self.language, self.roots, self.target, self.profile, self.check_only = (
+            package, language, (package,), target, profile, check_only)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
@@ -94,7 +94,7 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     resolved = target or read_default_target(package)
-    last = None if check_only else (read_record(package, resolved, profile) if resolved else None)
+    last = read_state(state_path(package, resolved, profile))[0] if resolved and not check_only else None
     inputs = Inputs(package, language, target, profile, check_only)
     # The extension of a package's source files comes from the language, which this module doesn't
     # read: the last build recorded it, and a build that has work to do reads it again.
@@ -116,13 +116,14 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     compiles = last.get("compiles", True)
     cur_env = (inputs.environment if compiles else
                ({"SDKROOT": os.environ.get("SDKROOT", "")} if last.get("environment") else {}))
-    if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
+    if (last["roots"][-1] != inputs.package  # a copy of a package can have the build folder of another
+            or last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
             or last.get("environment") != cur_env
             or any(os.path.exists(p) for p in last.get("absent_inputs", ()))):
         return False
     saved = last["saved"]
-    for stamps in (last["inputs"], last["outputs"]):
+    for stamps in (last["inputs"], last["outputs"], last["watched"], last["tools"][0]):
         for path, stamp in stamps.items():
             try:
                 status = os.stat(path)
@@ -142,41 +143,33 @@ def read_default_target(package: str) -> str:
         return ""
 
 
-def write_default_target(package: str, target: str) -> None:
-    path = os.path.join(package, "build", "default-target")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}"
-    with open(tmp, "wb") as file:
-        file.write(target.encode("ascii"))
-    os.replace(tmp, path)
-
-
 def tagged(*parts: str) -> str:
     return ".".join(filter(None, parts))
 
 
-def record_path(package: str, target: str = "", profile: str = "") -> str:
-    return os.path.join(package, "build", tagged("last-build", target, profile))
+def state_path(package: str, target: str = "", profile: str = "") -> str:
+    return os.path.join(package, "build", tagged("state", target, profile))
 
 
-def read_record(package: str, target: str = "", profile: str = "") -> dict | None:
-    """What the last build saved, if it built this folder: a copy of a package can have the build folder of another."""
+def read_state(path: str, whole: bool = False) -> tuple:
+    """What the last build of a folder saved: the record of what it read, wrote and reported, and with `whole` its
+    graph. They're one file, the length of the record, the record and the graph, so they're always of one build when
+    several run at once."""
     try:
-        with open(record_path(package, target, profile), "rb") as file:
-            record = marshal.loads(file.read())
+        with open(path, "rb") as file:
+            record = marshal.loads(file.read(int.from_bytes(file.read(8), "little")))
+            return record, marshal.loads(file.read()) if whole else None
     except (OSError, EOFError, ValueError, TypeError):
+        return None, None
+
+
+def stamp_of(file: str | int) -> list | None:
+    """What shows that a file or a folder is another one now, or was written."""
+    try:
+        status = os.stat(file)
+    except OSError:
         return None
-    return record if isinstance(record, dict) and record.get("roots", [""])[-1] == package else None
-
-
-def write_record(package: str, record: dict, target: str = "", profile: str = "") -> None:
-    """Saves what this build read, wrote and reported, in the package's build directory."""
-    path = record_path(package, target, profile)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temporary = f"{path}.{os.getpid()}"
-    with open(temporary, "wb") as file:
-        marshal.dump(record, file)
-    os.replace(temporary, path)
+    return [status.st_size, status.st_mtime_ns, status.st_ino]
 
 
 def engine_files(directory: str):
@@ -196,6 +189,15 @@ def sources(directory: str, root: str, suffixes: tuple):
                 yield from sources(entry.path, root, suffixes)
         elif entry.name.endswith(suffixes):
             yield entry.path
+
+
+def stdlib_files(folder: str = os.path.join(ROOT, "stdlib")) -> list[str]:
+    """Each package file under `stdlib/`, and each folder on the way there, where there can be more of them."""
+    file = os.path.join(folder, "package.btrd")
+    if os.path.isfile(file) or not os.path.isdir(folder):
+        return [file]
+    inside = sorted(each.path for each in os.scandir(folder) if each.is_dir(follow_symlinks=False))
+    return [folder, *(path for each in inside for path in stdlib_files(each) if os.path.basename(each) != "build")]
 
 
 def executable_on_path(name: str) -> str | None:

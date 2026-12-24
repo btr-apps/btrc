@@ -17,19 +17,45 @@ import tempfile
 import threading
 from pathlib import Path
 
+from .store import digest
+
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
+
+
+def ask(cc: str) -> tuple[list, list]:
+    """What `cc` says it would run to compile and link a program (`-###`), with what is in `cc` and in each file and
+    folder that it names in place of the path, and those paths. So a `cc` that runs another compiler now, or has
+    another SDK, is another compiler, and the same one in another folder isn't. With `-save-temps`, the files between
+    the steps have the same names each time."""
+    process = subprocess.run([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], capture_output=True,
+                             text=True, cwd=os.sep, timeout=120)
+    lines = process.stderr.splitlines()
+    names, paths = [line for line in lines if " version " in line], []
+    for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
+        if not os.path.isabs(word) or not os.path.exists(word):
+            names.append(word)
+            continue
+        paths.append(word)
+        names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
+                     if os.path.isdir(word) else content(word))
+    return names, paths
+
+
+def content(path: str) -> list:
+    """A file's name, its size and the hash of its first megabyte, where a program has the ID of its build."""
+    with open(path, "rb") as file:
+        return [os.path.basename(path), os.stat(path).st_size, digest(file.read(1 << 20))]
 
 
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
-    probe program with the target's compile and link flags. `files` are the files and folders that
-    the commands name: the answer holds while they are there."""
+    probe program with the target's compile and link flags."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
     ext = job.get("ext") or ""
     sfx = f".{ext}" if ext else ""
-    found = {"compile": None, "link": None, "ok": False, "files": []}
+    found = {"compile": None, "link": None, "ok": False}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
@@ -60,8 +86,6 @@ def probe(job: dict) -> bytes:
                 found["link"] = link
                 break
             prog2.unlink(missing_ok=True)
-    words = (*(found["compile"] or ()), *(found["link"] or ()))
-    found["files"] = [word for word in words if os.path.isabs(word) and os.path.exists(word)]
     return json.dumps(found).encode()
 
 
@@ -94,10 +118,11 @@ def compile_c(job: dict) -> bytes:
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "module.o"
         command = fill(job["command"] or [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", OUTPUT], output)
-        text = job["text"] if job["text"] is not None else Path(job["path"]).read_text()
+        text = job["text"] if job["text"] is not None else Path(*job["digests"]).read_text()
         process = start(command, text, cwd=directory)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
+        check(job["digests"] if job["text"] is None else {})
         return output.read_bytes()
 
 
@@ -113,16 +138,22 @@ def link(job: dict) -> bytes:
         ext = job.get("ext") or ""
         output = Path(directory) / (f"program.{ext}" if ext else "program")
         extra_flags, target_flags = job.get("link_flags") or [], job.get("target_link_flags") or []
-        if extra_flags:
-            command = [job["cc"], *job["objects"], *target_flags, *extra_flags, "-o", str(output)]
-        elif job["command"]:
-            command = fill(job["command"], output, job["objects"])
+        if job["command"] and not extra_flags:
+            command = fill(job["command"], output, job["digests"])
         else:
-            command = [job["cc"], *job["objects"], *target_flags, "-o", str(output)]
+            command = [job["cc"], *job["digests"], *target_flags, *extra_flags, "-o", str(output)]
         process = start(command)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
+        check(job["digests"])
         return output.read_bytes()
+
+
+def check(digests: dict[str, str]) -> None:
+    """After a job read files: another build of the package, by another checkout, can have written them meanwhile."""
+    for path, expected in digests.items():
+        if digest(Path(path).read_bytes()) != expected:
+            raise RuntimeError(f"another build wrote {path} while this one read it")
 
 
 def start(command: list[str], stdin: str | None = None,

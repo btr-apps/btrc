@@ -32,7 +32,7 @@ import json
 import os
 
 from . import bind_lazy, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
-from .build import ENGINE
+from .build import ENGINE, stamp_of
 from .lexer import NAMED, lex, location
 from .loader import split
 from .queries import Untracked
@@ -67,6 +67,7 @@ class Stages(Run):
         except (OSError, reader.LanguageError):
             uses = []
         self.uses[root] = [os.path.realpath(os.path.join(root, path)) for _, path, _ in uses]
+        self.watched.update((p, stamp_of(p)) for p in (os.path.join(root, path) for _, path, _ in uses))  # as written
         for other in self.uses[root]:
             if other not in found:
                 found.append(other)

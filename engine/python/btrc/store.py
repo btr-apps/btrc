@@ -19,12 +19,13 @@ looked up at all.
 
 import hashlib
 import json
-import marshal
 import os
 import queue
 import threading
 import time
 from pathlib import Path
+
+from .build import read_state, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITERS = 4  # background store writer threads, started on demand as the queue grows
@@ -140,12 +141,8 @@ class Store:
             entry = read_json(path)
             if entry is None or path.stat().st_mtime_ns < cutoff:
                 continue
-            try:
-                with open(entry["graph"], "rb") as file:
-                    graph, _ = marshal.loads(file.read())
-                live.update(action for node in graph.values() for action in node[3])
-            except (OSError, EOFError, ValueError, TypeError):
-                continue
+            graph, _ = read_state(entry["graph"], True)[1] or ({}, [])
+            live.update(action for node in graph.values() for action in node[3])
         deleted, pointed = 0, set()
         for path in (self.root / "actions").glob("*/*"):
             if path.name not in live and path.stat().st_mtime_ns < cutoff:
@@ -167,7 +164,9 @@ class Store:
         self.save()
         return deleted
 
-    def write(self, path: Path | str, data: bytes, replace: bool) -> None:
+    def write(self, path: Path | str, data: bytes, replace: bool) -> list | None:
+        """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
+        already be another build's when this returns."""
         path = os.fspath(path)
         if not replace and os.path.exists(path):
             return
@@ -184,6 +183,8 @@ class Store:
             view = memoryview(data)
             while view:
                 view = view[os.write(descriptor, view):]
+            stamp = stamp_of(descriptor)
         finally:
             os.close(descriptor)
         os.replace(temporary, path)
+        return stamp
