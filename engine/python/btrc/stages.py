@@ -33,6 +33,7 @@ import os
 
 from . import bind_lazy, effect_graph, gen_btrd, interface as decls, jobs, layout, loader, ownership, reader, releases
 from .build import ENGINE
+from .constant_rules import Constants
 from .fields import mark
 from .lexer import NAMED, lex, location
 from .loader import TYPE, split
@@ -45,7 +46,7 @@ from .symbol_table import full, members, named, qualified, usable
 DECLARED = "package.btrd"  # the file that names a package
 
 
-class Stages(Run):
+class Stages(Constants, Run):
     failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
@@ -80,8 +81,7 @@ class Stages(Run):
                 "exported types": self.exported_types, "module variables": self.module_variables,
                 "function signature": self.function_signature, "type raw": self.type_raw,
                 "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "const value": self.const_value, "const init": self.const_static,
-                "shape": self.shape,
+                "variables": self.variables, "shape": self.shape,
                 "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
@@ -179,9 +179,11 @@ class Stages(Run):
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
-                variables[name] = {"access": each["access"], "type": interface["result"],
-                                   "length": interface.get("const_value")}
+                variables[name] = {"access": each["access"], "type": interface["result"], "whole": interface["whole"]}
                 continue
+            for field, (type, access, whole) in interface.get("wholes", {}).items():  # `Filter.TAPS`
+                variables[f"{name}.{field}"] = {
+                    "access": access if access == each["access"] else "", "type": type, "whole": whole}
             if interface["kind"] == "TypeName":
                 var_fns = {
                     vf["name"]: [{"name": f"{name}.{vf['name']}", "n": 0, "access": each["access"],
@@ -219,7 +221,10 @@ class Stages(Run):
         """What a module declares that a type can name: its types, and its constants that are a whole
         number, which can be the length of one."""
         [sig] = yield [("signatures", path)]
-        lengths = {word: each for word, each in sig["variables"].items() if each["length"] is not None}
+        words = [word for word, each in sig["variables"].items() if each["whole"]]
+        values = yield [("const value", path, word) for word in words]
+        lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
+                   for word, value in zip(words, values) if value is not None}
         return {**lengths, **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):
@@ -281,40 +286,6 @@ class Stages(Run):
                     found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
 
-    def const_value(self, path: str, word: str, seen: tuple = ()):
-        """The integer that a module's constant is, if it is written as a number or as another constant."""
-        [decl] = yield [("declaration", path, word, 0)]
-        if decl is None:
-            return None
-        iface = decl["declares"]
-        if "const_value" in iface:
-            return iface["const_value"]
-        if "const_alias" in iface and (path, word) not in seen:
-            alias = iface["const_alias"]
-            vars_map, table = yield [("variables", path), ("table",)]
-            if alias in vars_map:
-                other = table["names"][vars_map[alias]["module"]]
-                [val] = yield [("const value", other, alias, (*seen, (path, word)))]
-                return val
-        return None
-
-    def const_static(self, path: str, word: str, seen: tuple = ()):
-        """Whether a module constant emits as a target compile-time static initializer."""
-        if (path, word) in seen:
-            return False
-        [decl] = yield [("declaration", path, word, 0)]
-        if decl is None or decl["declares"].get("kind") != "Variable":
-            return False
-        [made] = yield [("check", path, word, 0)]
-        if not made or made["diagnostics"] or not made.get("static_ok"):
-            return False
-        if not (refs := made.get("const_refs")):
-            return True
-        vars_map, table = yield [("variables", path), ("table",)]
-        asked = [(table["names"][vars_map[r]["module"]], r) for r in refs if r in vars_map]
-        oks = yield [("const init", other, r, (*seen, (path, word))) for other, r in asked]
-        return all(oks)
-
     def private_members(self, path: str, word: str):
         """Names of private fields and methods declared on one type, for E0115/E0127 diagnostics."""
         [[type, _]] = yield [("type raw", path, word)]
@@ -372,9 +343,9 @@ class Stages(Run):
                          for (word, info), val in zip(variables.items(), cvals)}
         # What is stored in the program before it runs: static fields, and a constant array. Another
         # constant array that it reads is stored too, so only the others are asked about.
-        stored = "<" in (interface.get("result") or "") and interface["kind"] == "Variable"
+        stored = interface.get("kind") == "Variable" and self.stored(interface["result"])
         asked = [("const init", table["names"][info["module"]], word) for word, info in variables.items()
-                 if interface.get("static_fields") or (stored and "<" not in info["type"])]
+                 if interface.get("static_fields") or (stored and not self.stored(info["type"]))]
         found = yield asked
         variables |= {word: {**variables[word], "static_ok": False} for (*_, word), ok in zip(asked, found) if not ok}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],

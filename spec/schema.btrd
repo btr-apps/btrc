@@ -527,6 +527,11 @@ annotation variant;
 @on(Number)
 annotation virtual;
 
+/// A number that a program can write as an expression, of numbers, of constants and of the steps between
+/// them that @bounds names: `TAPS / 2 + 1`. It is known when the program is compiled.
+@on(Number)
+annotation constant;
+
 /// A number that no program writes: how many values the program wrote for the named parameter
 /// that repeats, how many UTF-8 bytes the named `String` has, or how many elements the named
 /// expression has, whose type has that number as a type argument.
@@ -660,8 +665,10 @@ annotation constraint;
 
 /// Declares a feature's role for static interval and bounds proofs: comparison (`lt`, `le`, `gt`,
 /// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`), or range wrapper
-/// (`min`, `range`).
-@on(feature) @takes(1) @words(lt, le, gt, ge, eq, ne, plus, minus, times, bitAnd, min, range)
+/// (`min`, `range`). What a @constant number can be made of is `plus`, `minus`, `times`, `dividedBy` and
+/// `shiftLeft`, and an expression that is the `same` as its operand, which parentheses are.
+@on(feature) @takes(1)
+@words(lt, le, gt, ge, eq, ne, plus, minus, times, dividedBy, shiftLeft, same, bitAnd, min, range)
 annotation bounds;
 
 /// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,

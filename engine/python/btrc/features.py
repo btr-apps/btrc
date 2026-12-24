@@ -351,8 +351,9 @@ def resolve(language, feature: Feature, split, a) -> None:
             if takes.count("Number") != need[0] or "code" not in takes:
                 msg = f"{where}: @bounds({feature.bounds}) wraps code with {need[0]} `Number` parameter(s)"
                 raise LanguageError(msg)
-        elif feature.kind != VALUE or takes != ["value", "value"]:
-            raise LanguageError(f"{where}: @bounds({feature.bounds}) goes on a two-operand expression")
+        elif feature.kind != VALUE or takes != ["value"] * (1 if feature.bounds == "same" else 2):
+            raise LanguageError(f"{where}: @bounds({feature.bounds}) goes on a "
+                                f"{'one' if feature.bounds == 'same' else 'two'}-operand expression")
     if (prv := ann("proven")) is not None:
         feature.proven = next(iter(prv.words()))
         need_n = 2 if feature.proven == "index" else 1

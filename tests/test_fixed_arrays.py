@@ -57,6 +57,7 @@ public void step(ReadBuffer<Scene> src, ReadWriteBuffer<Scene> state, WriteBuffe
 
 STORED = ("E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or "
           "structs and arrays of them")
+LENGTH = "E0102: a length is a whole number, or a constant of a module that is one"
 
 
 class Programs(unittest.TestCase):
@@ -285,16 +286,16 @@ void main() {}
       "Main.btrc:7:25: E0142: index 2 is out of range for length 2",
       "Main.btrc:8:46: E0103: expected u8[4], found u8[2]",
       "Main.btrc:9:15: E0102: a length is a whole number from 1, not 0",
-      "Main.btrc:10:15: E0102: a length is a whole number from 1, not 2.5",
-      "Main.btrc:11:16: E0102: unknown type 'COUNT'",
-      "Main.btrc:12:16: E0102: 'PAIR' isn't a constant that is set to a whole number, so it can't be a length",
+      f"Main.btrc:10:15: {LENGTH}",
+      f"Main.btrc:11:15: {LENGTH}, not 'COUNT'",
+      f"Main.btrc:12:15: {LENGTH}, not 'PAIR'",
       "Main.btrc:13:50: E0101: 'i32[2]' has no member 'size'",
       "Main.btrc:14:23: E0103: expected i32[2], found a number",
       "Main.btrc:15:47: E0103: expected i32[2], found Vector<i32>",
       "Main.btrc:16:47: E0103: expected Vector<i32>, found i32[2]",
       "Main.btrc:17:38: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
       "'@checkedIndex'",
-      "Main.btrc:18:15: E0102: 'i32[i32]' is no type: it takes a number, not i32",
+      f"Main.btrc:18:15: {LENGTH}, not 'i32'",
       "Main.btrc:20:20: E0103: 3 elements given, 2 needed",
       "Main.btrc:21:33: E0142: index -1 is out of range for length 2",
       "Main.btrc:22:59: E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of "
@@ -391,7 +392,7 @@ void main() {
         self.reports("""void other() { i32[4] made = [0; 5]; }
 void text() { i32[4] made = ["s"; 4]; }
 void main() {}
-""", ["Main.btrc:1:30: E0103: expected i32[4], found T[5]", "Main.btrc:2:29: E0103: expected i32[4], found string[4]"])
+""", ["Main.btrc:1:30: E0103: 5 elements given, 4 needed", "Main.btrc:2:29: E0103: expected i32[4], found string[4]"])
 
     def test_a_constant_with_one_value_for_each_element(self):
         self.prints("""const i32 COUNT = 3;
@@ -520,6 +521,133 @@ void main() { Holder.KEYS[0] = 1; }
                 ("const i32[5] CODES = [\n1,2, 3,\n    4,5];\n", table),
                 ("const i32[3] CODES = [1,\n\t2, 3];\n", "const i32[3] CODES = [1, 2, 3];\n")):
             self.assertEqual(format_source(source, language), expected)
+
+
+class Lengths(Programs):
+    """A length is worked out from numbers, constants and the steps between them."""
+
+    def test_a_length_is_worked_out(self):
+        files = {"Sizes.btrc": """public const i32 HALF = 16;
+public const i64 FULL = HALF * 2;
+""", "Main.btrc": """import Arrays1.Sizes;
+
+const i32 BIG = (1 << 4) - 4 * (HALF - 15);
+const f32[HALF * 2] WINDOW = [0.5; FULL];
+class Filter { public static const i32 TAPS = HALF - 12; public f32[Filter.TAPS * 2] taps = [1; Filter.TAPS * 2]; }
+struct Page { public u8[4 * 1024] bytes = [7; 4 * 1024]; }
+class Ring<T, N : Number> {
+	public T[N + 1] items;
+	public Ring(T zero) { self.items = [zero; N + 1]; }
+	public i64 room { get => self.items.length; }
+}
+
+f32[FULL] window() { return WINDOW; }
+
+T[N * 2] twice<T : number, N : Number>(T[N] once) {
+	T[N * 2] made = [once[0]; N * 2];
+	for (i64 i = 0; i < once.length; i += 1) { made[i] = once[i]; made[i + once.length] = once[i]; }
+	return made;
+}
+
+void main() {
+	f32[HALF / 2 + 1] bins = [0; 9];
+	i32[Filter.TAPS] taps = [1, 2, 3, 4];
+	i32[8] both = twice(taps);
+	var ring = Ring<i32, HALF>(3);
+	Ring<Ring<i32, 2>, 0x3> rings = Ring<Ring<i32, 2>, 3>(Ring<i32, 2>(8));
+	u8['a' - 'A'] letters = [1; 32];
+	Console.print(f"{bins.length} {window().length} {Filter().taps.length} {Page().bytes.length} {BIG}");
+	Console.print(f"{both[7]} {ring.room} {ring.items[HALF]} {rings.items[3].items[2]} {letters.length}");
+}
+"""}
+        name = self.prints(files, ["9 32 8 4096 12", "4 17 3 8 32"])
+        files["Sizes.btrc"] = files["Sizes.btrc"].replace("16", "20")  # what uses it is made again
+        for file, text in files.items():
+            (self.folder / name / file).write_text(text.replace("return WINDOW", "return WINDOW "))
+        result = build(self.folder / name, self.folder / "store")
+        self.assertEqual(result.diagnostics, ["Main.btrc:22:27: error E0103: 9 elements given, 11 needed"])
+
+    def test_the_length_of_a_list(self):
+        self.prints("""T sum<T : number, N : Number>(T[N] values) { T total = 0; for each in values { total += each; } return total; }
+i64 rows<N : Number, M : Number>(i32[N][M] table) { return table.length * 10 + table[0].length; }
+i64 same<N : Number>(i32[N] a, i32[N] b) { return a.length; }
+class Ring<T, N : Number> { public T[N] items; public Ring(T[N] items) { self.items = items; } }
+
+void main() {
+	i32[3] three = [1, 2, 3];
+	u8 small = sum([u8(1), 2]);
+	Console.print(f"{sum([i32(1), 2, 3])} {sum([f64(1.5), 2.0])} {sum([i32(4); 5])} {small}");
+	Console.print(f"{rows([[1, 2], [3, 4], [5, 6]])} {same([1, 2], [3, 4])} {same(three, [4, 5, 6])}");
+	Console.print(f"{Ring([i32(1), 2, 3, 4]).items.length}");
+}
+""", ["6 3.5 20 3", "32 2 3", "4"])
+        self.reports("""T sum<T : number, N : Number>(T[N] values) { return values[0]; }
+i64 same<N : Number>(i32[N] a, i32[N] b) { return a.length; }
+void main() { same([1, 2], [3]); }
+void a() { sum([]); }
+void b() { sum(["a"]); }
+void c() { i32[2] x = [1, 2]; same(x, [3]); }
+void d() { Vector<i32> v = [1]; sum(v); }
+""", ["Main.btrc:3:28: E0103: 1 element given, 2 needed",
+      "Main.btrc:4:12: E0104: can't infer which type this is",
+      "Main.btrc:5:16: E0103: expected a number, found string",
+      "Main.btrc:6:39: E0103: 1 element given, 2 needed",
+      "Main.btrc:7:37: E0103: expected an array, found Vector<i32>"])
+
+    def test_what_is_no_length(self):
+        self.reports("""const u8 SMALL = 200;
+const u8 WRAPS = SMALL + SMALL;
+const f32 GAIN = 2.0;
+const i32 LOOP = POOL;
+const i32 POOL = LOOP;
+i32 four() { return 4; }
+class Ring<T, N : Number> { public T[N] items; public Ring(T zero) { self.items = [zero; N]; } }
+void a() { i32 count = 3; f32[count] n = [0; 3]; }
+void b() { const i32 count = 3; f32[count + 1] n = [0; 4]; }
+void c() { f32[GAIN] n = [0; 2]; }
+void d() { f32[LOOP] n = [0; 2]; }
+void e() { f32[four()] n = [0; 4]; }
+void f() { f32[4 / 0] n = [0; 4]; }
+void g() { f32[3 - 3] n = [0; 4]; }
+void h() { f32[-4] n = [0; 4]; }
+void i() { f32[WRAPS] n = [0; 144]; }
+void j() { f32[Nope.X] n = [0; 4]; }
+void k() { i32 n = 4; f32[4] m = [0; n]; }
+void l() { f32[8] n = [0; 4]; }
+void m() { Ring<i32, 0> n = Ring<i32, 0>(1); }
+void n() { Ring<i32, 2> n = Ring<i32, 3>(1); }
+void o() { Ring<i32, i32> n = Ring<i32, 2>(1); }
+void p() { Vector<4> n = []; }
+T[N * 2 + 1] q<T, N : Number>(T[N] n) { return n; }
+void main() {}
+""", [f"Main.btrc:8:30: {LENGTH}, not 'count'",
+      f"Main.btrc:9:36: {LENGTH}, not 'count'",
+      f"Main.btrc:10:16: {LENGTH}, not 'GAIN'",
+      f"Main.btrc:11:16: {LENGTH}, not 'LOOP'",
+      f"Main.btrc:12:15: {LENGTH}",
+      "Main.btrc:13:15: E0102: a length is a whole number from 1, not 4 / 0",
+      "Main.btrc:14:15: E0102: a length is a whole number from 1, not 0",
+      "Main.btrc:15:15: E0102: a length is a whole number from 1, not -4",
+      f"Main.btrc:16:16: {LENGTH}, not 'WRAPS'",
+      f"Main.btrc:17:15: {LENGTH}, not 'X'",
+      f"Main.btrc:18:38: {LENGTH}, not 'n'",
+      "Main.btrc:19:23: E0103: 4 elements given, 8 needed",
+      "Main.btrc:20:12: E0102: a length is a whole number from 1, not 0",
+      "Main.btrc:21:29: E0103: expected Ring<i32, 2>, found Ring<i32, 3>",
+      f"Main.btrc:22:12: {LENGTH}, not 'i32'",
+      "Main.btrc:23:12: E0102: 'Vector<4>' is no type: it takes a type, not 4",
+      "Main.btrc:24:48: E0103: expected T[(N * 2) + 1], found T[N]"])
+
+    def test_an_index_and_a_length_from_the_same_constants(self):
+        name = self.prints("""const i32[8] TABLE = [1, 2, 3, 4, 5, 6, 7, 8];
+const i32 HALF = 4;
+const i32 MASK = HALF * 2 - 1;
+
+@realtime i32 at(i32 scan) { return TABLE[MASK] + TABLE[scan & MASK] + TABLE[scan & (HALF * 2 - 1)]; }
+
+void main() { Console.print(at(100)); }
+""", ["18"])
+        self.assertNotIn("checkedIndex", self.code(name))
 
 
 class Checks(Programs):
@@ -971,6 +1099,18 @@ void main() {
                 ("o.list.clear();", "o.list[0].p = P(5);", ["index 0 out of range for length 0", "none", "acts done"])):
             with self.subTest(act=act, change=change):
                 self.prints(LOST % (act, change), expected or ["1 0", ""])
+
+    # Today a task is refused only a method or a setter of an object that another thread has, and no assignment.
+    @unittest.expectedFailure
+    def test_a_task_cannot_change_an_element_that_another_thread_has(self):
+        for change in ("all[0] = Slot(2)", "all[0].id = 2", "all[0].add()", "box.slots[0] = Slot(2)", "box.slots[0].add()"):
+            with self.subTest(change):
+                source = """struct Slot { public i64 id; @mut public void add() { self.id += 1; } }
+class Box { public Slot[1] slots = [Slot(1)]; }
+void main() { Vector<Slot> all = [Slot(1)]; Box box = Box(); spawn(() => { CHANGE; }).join(); Console.print(all[0].id + box.slots[0].id); }
+""".replace("CHANGE", change)
+                told = build(self.package(source), self.folder / "store", check_only=True).diagnostics
+                self.assertTrue(told and all("E0136" in each for each in told), told)
 
     def test_a_changed_element_leaves_what_is_known_about_other_lists(self):
         self.prints("""class Biquad {

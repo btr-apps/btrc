@@ -15,12 +15,13 @@ expressions give one type parameter different types, the parameter takes the typ
 converts to.
 """
 
-from .interface import written
+from .constants import given
 from .lexer import number
 from .loader import TYPE_NAME, Language, Type, a, split
 from .parser import MANY, PARAMETER
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word
+from .type_names import written
 
 
 class Core:
@@ -170,6 +171,7 @@ class Inference:
                 fine, core.category = narrower is not None or found is None, narrower or core.category
             elif found is not None and (cat := self.category(core, type)) is not None:
                 fine = (self.narrower(cat, found) is not None
+                        or any(split(each.result)[0] == split(type)[0] for each, *_ in value.others)
                         or (cat in self.language.wraps and found in self.language.wraps))
             if not fine:
                 expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
@@ -195,10 +197,12 @@ class Inference:
         features convert it, which nothing does to one that is `assigned` to. Otherwise the type
         parameter takes this expression's type, if an expression gave it the type it has and that
         type converts to this one."""
+        if value.others:
+            self.measure(core, wanted, value)
+        known, type = core.resolve(wanted)
         if value.pending is not None:
             deferred.append((wanted, value))
             return
-        known, type = core.resolve(wanted)
         if value.closure and value.closure.get("no_box") and type:
             add, (vf, vb) = qualifiers(type)[0] & self.language.box_effects, qualifiers(value.type)
             if not add <= vf:
@@ -458,6 +462,9 @@ class Inference:
 
     def unexpected(self, value: Core, type: str) -> CheckError:
         """The error for a deferred expression that can't have the type its context expects."""
+        (head, wanted), (found, had) = split(type), split(value.pending or "")
+        if head == found and had and had[-1].isdecimal() and had[-1] != wanted[-1]:  # arrays of different lengths
+            return CheckError(value.word, "E0103", given(had[-1], wanted[-1]))
         return CheckError(value.word, "E0103", f"expected {self.language.spell(type)}, found "
                                                f"{value.described(self.language.spell)}")
 
@@ -483,7 +490,11 @@ class Inference:
 
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
+        return self.named(Word(written(self.language, node, self.leaf, expansion, self.length), node[2], expansion))
+
+    def length(self, child: list, expansion: Expansion) -> str:
+        """The number of a constant in type code, or the name of a type parameter that stands for a number."""
+        return expansion.arguments[child[1]].text if child[0] == PARAMETER else self.qualified_type(child[2], expansion)
 
     def leaf(self, child: list, expansion: Expansion) -> str:
         """A name in type code: a type, or a generic type. In a shorthand's body it can be the

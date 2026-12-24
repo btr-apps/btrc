@@ -5,6 +5,7 @@ declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from . import layout, sizes
+from .constants import no_length
 from .inference import Core, Inference
 from .lexer import number
 from .loader import TYPE, a, split
@@ -49,7 +50,10 @@ class Members(Inference):
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
             raise CheckError(value, "E0102", f"unknown category '{value.text}'")
         elif parameter.takes == "Number" and core.generics.get(parameter.of) == LENGTH:
-            self.bind(core, parameter.of, str(number(value.text)), value)
+            text = str(number(value.text)) if value.text.isdecimal() else value.text
+            if (found := self.types.get(text)) is None or LENGTH not in found.categories:
+                raise CheckError(value, "E0102", no_length(text, self.language.spell(text)))
+            self.bind(core, parameter.of, text, value)
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 

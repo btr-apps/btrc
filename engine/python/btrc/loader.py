@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from .constants import steps_spelled, worked_out
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        collect_variant_categories, part_literals, part_parameters, resolve)
 from .lexer import ALONE
@@ -155,7 +156,7 @@ class Language:
 
     def flat(self, type: str) -> str:
         """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""
-        if "<" not in type or not self.flattens or not any(f in type for f in self.flattens):
+        if "<" not in (type := worked_out(type)) or not any(f in type for f in self.flattens):
             return type
         head, arguments = split(type)
         arguments = [self.flat(each) for each in arguments]
@@ -165,7 +166,7 @@ class Language:
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
         for a generic class of the program. A name is written without its module, unless `full`."""
-        forbids, type = qualifiers(type)
+        forbids, type = qualifiers(steps_spelled(type, self.features))
         prefix = self.spell_forbids(forbids)
         if type in self.alias_names:
             return prefix + self.alias_names[type]

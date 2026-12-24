@@ -76,13 +76,13 @@ i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
 type FixedArray<T, N : Number>;
 
 /// The type of a fixed array: `f32[8]`. In an array of arrays the first length is the first index, so
-/// `f32[2][3]` is two arrays of three.
+/// `f32[2][3]` is two arrays of three. A length can be worked out from constants: `f32[TAPS / 2 + 1]`.
 @irreducible("element[length]", precedence = 1, right)
-Type<FixedArray<T, N>> arrayType<T, N : Number>(Type<T> element, Number<N> length);
+Type<FixedArray<T, N>> arrayType<T, N : Number>(Type<T> element, @constant Number<N> length);
 
-/// The type of a fixed array whose length is a constant of a module: `f32[TAPS]`.
-@irreducible("element[length]", precedence = 1, right)
-Type<FixedArray<T, N>> namedArrayType<T, N : Number>(Type<T> element, Type<N> length);
+/// A number as a type argument, for a type parameter that stands for a length: `Ring<i32, 64>`.
+@irreducible("length")
+Type<N> lengthArgument<N : Number>(Number<N> length);
 
 /// A fixed array written out: `i32[3] sizes = [1, 2, 3];`. The same brackets make a `Vector` wherever no
 /// fixed array is expected.
@@ -91,11 +91,7 @@ FixedArray<T, N> arrayLiteral<T, N : Number>(@retains T items, @count(items) Num
 
 /// A fixed array whose elements all have one value: `f32[8] taps = [0.0; 8];`. The value is evaluated once.
 @irreducible("[value; length]") @retains
-FixedArray<T, N> arrayFill<T, N : Number>(@retains T value, Number<N> length);
-
-/// The same with a constant as the length: `f32[TAPS] taps = [0.0; TAPS];`.
-@irreducible("[value; length]") @retains
-FixedArray<T, N> namedArrayFill<T, N : Number>(@retains T value, Type<N> length);
+FixedArray<T, N> arrayFill<T, N : Number>(@retains T value, @constant Number<N> length);
 
 /// An element of a fixed array, to read or to assign to: `taps[3]`. An index that isn't proven to be in
 /// range is checked, and one that never is in range is an error.

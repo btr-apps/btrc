@@ -12,6 +12,7 @@ shorthand's body and a variable of the program never collide, whatever they are 
 
 from collections.abc import Callable
 
+from .constants import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, split
 from .meta import resolve_derived
 from .reader import LENGTH, Feature, qualifiers
@@ -199,11 +200,10 @@ class Types(dict):
             made.forbids, made.base_type = forbids, inner.base_type or inner.name
             made.word = made.described = self.language.spell(name)
             return made
-        if name and (name[0].isdecimal() or name[0] == "-"):  # a length, which is a type argument too
-            if not name.isdecimal() or not int(name):
-                return f"a length is a whole number from 1, not {name}"
-            made = self[name] = Type(name, frozenset({LENGTH}))
-            return made
+        if name and (name[0].isdecimal() or name[0] in "-@"):  # a length, which is a type argument too
+            unknown = next((n for n in TYPE_NAME.findall(name) if not n[0].isdecimal() and n not in self), name)
+            return no_length(unknown, self.language.spell(unknown)) or self.setdefault(
+                name, Type(name, frozenset({LENGTH})))
         head, arguments = split(name or "")
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
@@ -217,6 +217,8 @@ class Types(dict):
         for index, each in enumerate(arguments):
             parameter, category = params[min(index, split_at)]
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
+            if category == LENGTH and (argument is None or LENGTH not in argument.categories):
+                return no_length(each, inner) or self.instance(each)
             if argument is None:
                 return self.instance(each)
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
@@ -320,7 +322,7 @@ class Types(dict):
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
-        if found is None and name is not None and ("<" in name or "!" in name or name.isdecimal()):
+        if found is None and name is not None and ("<" in name or "!" in name or name.isdecimal() or name[:1] == "@"):
             try:
                 return self[name]
             except LookupError:
@@ -478,7 +480,7 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
         return f"{module}.{written}" if length is None else str(length)
     if written is None or ("<" not in written and "!" not in written):
         return written
-    return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
+    return worked_out(TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written))
 
 
 def qualified(module: str, visible: dict, signature: dict, named: bool = False) -> dict:

@@ -2,6 +2,7 @@
 value whose type has its length, which is proven to be in range or checked."""
 
 from . import intervals
+from .constants import given
 from .inequalities import Env, number, only, plus
 from .inference import Core
 from .lexer import unescape
@@ -24,9 +25,26 @@ def count_of(core: Core, parameter: Parameter) -> Word:
         text = str(len(unescape(value.text).encode("utf-8")) if core.feature.parameters[other].takes == "String" else (
             len(value[0][1]) if value[0][0] == MANY else 1) if isinstance(value, tuple) else len(value))
     if core.generics.get(parameter.of) == LENGTH and core.types.setdefault(parameter.of, text) != text:
-        raise CheckError(core.word, "E0103", f"{text} element{'s' * (text != '1')} given, {core.types[parameter.of]} "
-                                             f"needed")
+        raise CheckError(core.word, "E0103", given(text, core.types[parameter.of]))
     return Word(text, core.word.token, core.word.expansion)
+
+
+def measure(checker, core: Core, wanted: str, value: Core) -> None:
+    """Gives the type parameters of an array that is expected what a list has for them: the N of `sum` is 3 in
+    `sum([1, 2, 3])`, and the T is the type of the elements, if they have one."""
+    known, type = core.resolve(wanted)
+    for feature, order, parts in () if known or type is None or type in core.generics else value.others:
+        made = Core(feature, [], value.word)
+        if checker.binds(made, feature.result, type, value.word):
+            unknown = {own: each for own, each in made.types.items() if core.unbound(each)}
+            made.types = {own: each for own, each in made.types.items() if own not in unknown}
+            [found] = checker.fit(feature, order, parts, value.word, [], made.types)
+            for own, each in unknown.items() if isinstance(found, Core) else ():
+                if own in found.types and each in core.generics:
+                    checker.bind(core, each, found.types[own], value.word)
+                elif own not in found.types:  # an array of arrays: the first one has the length of all
+                    for first in [item for items in found.values if isinstance(items, list) for item in items][:1]:
+                        measure(checker, core, each, first)
 
 
 def check_index(checker, node: Core, env: Env) -> None:

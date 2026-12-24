@@ -21,6 +21,7 @@ from .loader import TYPE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, Word
+from .type_names import constant
 
 
 class Flow(Members):
@@ -294,6 +295,8 @@ class Flow(Members):
             return [word for each in found for word in (each if isinstance(each, list) else [each])]
         if takes == TYPE or (takes == "TypeArguments" and child[0] != PARAMETER):
             return self.written(child, expansion)
+        if child[0] == NODE:
+            return Word(constant(self.language, child, self.length, expansion), child[2], expansion)
         return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
 
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:

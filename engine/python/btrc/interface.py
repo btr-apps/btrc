@@ -8,78 +8,11 @@ uses from other declarations.
 from collections.abc import Callable
 
 from . import fields
-from .lexer import number, unescape
-from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
+from .lexer import number
+from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
-from .reader import LanguageError, qualifiers, qualify_type
-
-
-def children(language: Language, node: list) -> list[tuple]:
-    """A node's children, each with the parameter it was written for. Overloads differ only in the
-    types of their parameters and in the parts they leave out, and the first overload of the node's
-    pattern is the one that the children are for."""
-    feature = language.grammar.patterns[node[1]][0]
-    return [(feature.parameters[index], child) for index, child in zip(feature.order, node[4])]
-
-
-def nodes(child: list) -> list:
-    return child[1] if child[0] == MANY else [child]
-
-
-def written(language: Language, node: list, leaf: Callable = lambda child, context: child[2], context=None) -> str:
-    """The type that type code writes. The result of each feature of that kind says which type it
-    writes, from the types that its own parameters write. `leaf` gives the type of a name: the
-    name itself, unless the caller knows better."""
-    if node[0] == MANY:  # each of several, as the arguments of a generic type are written
-        return ",".join(written(language, each, leaf, context) for each in node[1])
-    if node[0] != NODE:
-        res = str(number(node[2])) if node[0] == LEAF and node[2][0].isdecimal() else leaf(node, context)
-        return language.aliases.get(res, res)
-    feature = language.grammar.patterns[node[1]][0]
-    if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
-        return next(written(language, child, leaf, context) for index, child in zip(feature.order, node[4])
-                    if feature.parameters[index].kind == TYPE)
-    if feature.right:  # `f32[2][3]` is two arrays of three: the last length that is written is the innermost
-        lengths = []
-        while node[0] == NODE and language.grammar.patterns[node[1]][0].right:
-            lengths.append(written(language, node[4][1], leaf, context))
-            node = node[4][0]
-        made = written(language, node, leaf, context)
-        for each in lengths:
-            made = f"{split(feature.of)[0]}<{made},{each}>"
-        return made
-    forbids, bad_eff, found = [], False, {}
-    for index, child in zip(feature.order, node[4]):
-        param = feature.parameters[index]
-        if param.kind in language.effect_kinds:
-            for each in nodes(child):
-                if each[0] == NODE:
-                    one_forbids: list[str] = []
-                    collect_effects(language, each, [], one_forbids)
-                    if not one_forbids:
-                        bad_eff = True
-                    else:
-                        forbids.extend(e for e in one_forbids if e not in forbids)
-        else:
-            found[param.of] = written(language, child, leaf, context)
-    if feature.of in found:
-        made = found[feature.of]
-    else:
-        head, args = split(feature.of)
-        if args:
-            head = found.get(head, head)
-            expanded = [part for arg in args for part in (
-                [found[arg]] if arg in found
-                else [TYPE_NAME.sub(lambda n: found.get(n.group(), n.group()), arg)]) if part]
-            made = language.flat(f"{head}<{','.join(expanded)}>")
-        else:
-            made = language.flat(TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
-    if bad_eff:
-        return f"@!{qualifiers(made)[1]}"
-    if forbids:
-        prev, base = qualifiers(made)
-        return qualify_type(prev | set(forbids), base)
-    return made
+from .reader import LanguageError
+from .type_names import children, collect_effects, constant, nodes, written
 
 
 def by_itself(language: Language, node: list) -> list | None:
@@ -149,18 +82,6 @@ def operator_arity(language: Language, owner: str | None, declared: dict) -> int
     return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
 
 
-def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
-    """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
-    feat = language.grammar.patterns[node[1]][0]
-    forbids_out += [f for f in feat.forbids if f not in forbids_out]
-    if feat.effects:
-        sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
-               if p.takes == "code" for e in nodes(c) if e[0] == NODE and language.grammar.patterns[e[1]][0].effects]
-        for eff in feat.effects:
-            effects_out += [t for t in ([f"{eff}:{lbl}" for lbl in sub] if sub else [eff]) if t not in effects_out]
-    return feat.label
-
-
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
               accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None,
               mut: bool = False, align: int = 0) -> dict:
@@ -196,6 +117,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
     before, before_params = len(found["errors"]), len(found["parameters"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
+    value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), "")
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
@@ -252,15 +174,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                         if "zeroCategory" in p.annotation("variant").named:
                             found["zero_category"] = str(p.annotation("variant").named["zeroCategory"])
             if parameter.kind == "Variable":
-                val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
-                if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
-                    [vp, *_], text = language.grammar.patterns[val_node[1]][0].parameters, val_node[4][0][2]
-                    if vp.kind == "Number" and isinstance(parsed := number(text), int):
-                        found["const_value"] = -parsed if vp.has("negative") else parsed
-                    elif vp.kind == "Character":
-                        found["const_value"] = ord(unescape(text, "'"))
-                    elif vp.kind == "Variable":
-                        found["const_alias"] = text
+                found["whole"] = value
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append(
@@ -268,6 +182,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         elif parameter.has("declares") and parameter.kind == "Variable" and found.get("kind") == "TypeName":
             found.setdefault("static_fields", []).append(
                 [child[2], types.get(parameter.of, parameter.of), access, parameter.has("immutable"), child[1]])
+            if parameter.has("immutable") and value:
+                found.setdefault("wholes", {})[child[2]] = types.get(parameter.of), access, value
         elif parameter.has("trace"):
             found.setdefault("traced", []).append(child[2])
         elif parameter.has("declares"):
@@ -454,6 +370,9 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         for each in nodes(child):
             if each[0] == NODE:
                 mentions(language, each, found, modules, scopes)
+            if param.has("constant"):
+                for kind in ("TypeName", TYPE):
+                    found.setdefault(kind, set()).update(TYPE_NAME.findall(constant(language, each)))
         if inner_scope:
             scopes.pop()
     if pending_vars:

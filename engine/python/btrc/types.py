@@ -54,6 +54,8 @@ class Checker(Flow):
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
+    measure = lengths.measure
+
     def declaration(self, tree: list) -> Core:
         self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
         return self.node(tree, self.root_exp)
