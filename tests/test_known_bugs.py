@@ -9,7 +9,6 @@ import subprocess
 import sys
 import unittest
 
-from test_bindings_tags import Bindings, binding
 from test_build import ROOT, Workspace
 from test_language import Case
 
@@ -30,22 +29,6 @@ class KnownBugs(Case):
                                  capture_output=True, text=True, timeout=20)
         self.assertEqual(process.returncode, 1)
         self.assertIn("error E0132: ", process.stderr)
-
-
-class KnownReaderBugs(Bindings):
-    @unittest.expectedFailure  # "cannot locate sdk-header 'stdio.h'", though the mistake is in the conventions
-    def test_a_mistake_in_the_conventions_is_the_error(self):
-        def errors(name: str, convention: str, extra: str = "") -> list[str]:
-            toml = binding(f"{name}.Raw", ["getchar"], convention, extra)
-            res, _ = self.bind(name, "", toml.replace('header = ["t.h"]', 'sdk-header = ["stdio.h"]'),
-                               "void main() {}\n")
-            return [d for d in res.diagnostics if "E0144" in d]
-
-        self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
-            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `pattern` and valid "
-            "`ownership`"])
-        self.assertEqual(errors("NoName", "nothing"), [
-            "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
 
 
 if __name__ == "__main__":

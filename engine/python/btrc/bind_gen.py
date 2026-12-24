@@ -175,9 +175,10 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     conv = None
     try:
         all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in convs])
-        conv = all_convs.get(entry.get("conventions", ""))
-    except reader.LanguageError:
-        pass
+        if (conv := all_convs.get(name := entry.get("conventions", ""))) is None and not diags:
+            diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: unknown convention '{name}'"])
+    except reader.LanguageError as err:
+        diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: {err}"])
     if conv is not None:
         allowed = (("sdk-header", "header") if conv.reader == "c"
                    else (("jar", "sdk-jar") if conv.reader == "java" else ("idl",)))

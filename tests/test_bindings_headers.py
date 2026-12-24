@@ -38,6 +38,19 @@ class Headers(Bindings):
                 'fields = [{ name = "port", type = "i32" }]\n')),
             "void main() {\n\tAddr a = Addr();\n\ta.setPort(7);\n\tConsole.print(port_of(a));\n}\n")
 
+    def test_a_mistake_in_the_conventions_is_the_error(self):
+        def errors(name: str, convention: str, extra: str = "") -> list[str]:
+            toml = binding(f"{name}.Raw", ["getchar"], convention, extra)
+            res, _ = self.bind(name, "", toml.replace('header = ["t.h"]', 'sdk-header = ["stdio.h"]'),
+                               "void main() {}\n")
+            return [d for d in res.diagnostics if "E0144" in d]
+
+        self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
+            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `pattern` and valid "
+            "`ownership`"])
+        self.assertEqual(errors("NoName", "nothing"), [
+            "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
+
     def test_constants_built_by_function_like_macros(self):
         unit = self.read("windows", (
             "#define CTL_CODE(DeviceType, Function, Method, Access) \\\n"
