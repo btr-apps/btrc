@@ -399,8 +399,6 @@ void main() {
 }
 """)
 
-    # Today the older call copies what a newer one made larger into arrays that are too small.
-    @unittest.expectedFailure
     def test_a_layout_that_grows(self):
         self.none_wrong("UI", "UI.Geometry UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
 void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
