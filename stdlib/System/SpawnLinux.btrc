@@ -1,0 +1,39 @@
+//! What starting a child takes on Linux.
+
+import Library.System.OpenDescriptors;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// None: Linux has no flag that keeps the other descriptors from the child.
+@inline i16 spawnFlags() {
+	return 0;
+}
+
+/// Nothing to do: the child gets what isn't marked.
+@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+
+void startInFolder(SpawnFileActions actions, string cwd) {
+	posix_spawn_file_actions_addchdir_np(actions, cwd);
+}
+
+/// Closes every other descriptor in the child.
+///
+/// glibc refuses one that is above the limit this program has now, which can have been higher when it was opened. Such a one is
+/// marked in this program instead, and stays so. Nothing that starts a program through the C library could have handed it on either.
+void closeOthers(SpawnFileActions actions) {
+	for fd in inheritedDescriptors() {
+		try {
+			posix_spawn_file_actions_addclose(actions, fd);
+		} catch (PlatformError e) {
+			if (e.code != i32(EBADF())) {
+				throw e;
+			}
+			keepFromChildren(fd);
+		}
+	}
+}
+
+/// Asks whether a program may be run by the user that this program acts as, not the one who started it.
+@inline i32 accessFlag() {
+	return i32(AT_EACCESS());
+}

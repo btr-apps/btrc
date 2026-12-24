@@ -13,6 +13,15 @@ from btrc import bind_c, bind_classify, bind_emit, bind_eval, bind_foreign, bind
 from native_macos import live_macos  # noqa: E402
 
 
+def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None) -> conventions.RawUnit:
+    """What the C reader finds in these headers; each is its name and whether it belongs to the system."""
+    reader = bind_c.CReader(convention, folders, type_ranges)
+    for name, system in headers:
+        path = bind_scan.resolve_header(name, system, reader.search_dirs, None, convention)
+        reader.read_header(name, path, bind_scan.sdk_depth(convention) if system else 8, system)
+    return reader.unit
+
+
 def build_synthetic_classfile() -> bytes:
     """Synthesizes a valid JVMS §4 `.class` binary for `android/os/PowerManager` with annotations."""
     pool: list[bytes] = []
@@ -916,12 +925,12 @@ class BindingReaderTests(unittest.TestCase):
 
     @live_macos
     def test_c_reader_reads_live_macos_sdk_headers(self):
-        u_posix = bind_c.read_c_headers(self.convs["posix"], [("unistd.h", True)])
+        u_posix = read_c_headers(self.convs["posix"], [("unistd.h", True)])
         for sym in ("getpid", "pipe", "read", "write", "close"):
             self.assertIn(sym, u_posix.functions)
         self.assertEqual(u_posix.functions["pipe"].params[0].type.array_len, 2)
         self.assertEqual(len(u_posix.functions["read"].params), 3)
-        u_apple = bind_c.read_c_headers(self.convs["apple"], [
+        u_apple = read_c_headers(self.convs["apple"], [
             ("CoreFoundation/CFBase.h", True),
             ("CoreFoundation/CFString.h", True),
             ("IOKit/pwr_mgt/IOPMLib.h", True),
@@ -940,14 +949,14 @@ class BindingReaderTests(unittest.TestCase):
         surf = conventions.load_surface(self.loaded)
         reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
                              | set(self.loaded.prelude) | set(self.loaded.generic))
-        u_nsa = bind_c.read_c_headers(self.convs["apple"], [("Foundation/NSArray.h", True)], type_ranges=tr_full)
+        u_nsa = read_c_headers(self.convs["apple"], [("Foundation/NSArray.h", True)], type_ranges=tr_full)
         m_nsa = bind_classify.Classifier(
             "Mod.LiveLP64", self.convs["apple"], surf, u_nsa, reserved, {},
             frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255),
             frozenset(tr_full), frozenset(n for n, (lo, _) in tr_full.items() if lo < 0), tr_full,
         ).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
         self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
-        u_proto = bind_c.read_c_headers(self.convs["apple"], [("objc/Protocol.h", True)], type_ranges=tr_full)
+        u_proto = read_c_headers(self.convs["apple"], [("objc/Protocol.h", True)], type_ranges=tr_full)
         self.assertEqual(u_proto.objc_paths, set())
 
 

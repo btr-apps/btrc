@@ -3,6 +3,7 @@
 
 @extends(c)
 @flags("-llog", "-ldl", stage = link)
+@flags("-Wl,--gc-sections", stage = link, profile = release)
 @probe("#if !defined(__ANDROID__)\n#error not Android\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target android;
 

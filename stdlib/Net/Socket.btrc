@@ -1,36 +1,59 @@
-//! `SocketAddr`, `ShutdownMode`, and package-private `@closes` POSIX `RawSocket` primitives.
+//! Portable `SocketAddr` value struct and `ShutdownMode` enum (available on all 7 OS targets).
 
-import Interop.Posix.Fd;
+import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.CodecOps;
 import Library.Net.IpAddr;
-import Library.Net.RawNet;
-import Library.Net.SocketProbe;
-import Library.System.Error;
 
-const i64 SOCKADDR_DATA_BYTES = 14;
-const u32 SOCKADDR_IN_SIZE = 16;
+const u64 SOCKADDR_HASH_GAMMA = 0x9E3779B97F4A7C15;
+const u64 SOCKADDR_SPLITMIX_MUL1 = 0xBF58476D1CE4E5B9;
+const u64 SOCKADDR_SPLITMIX_MUL2 = 0x94D049BB133111EB;
+
+const i64 MAX_SCOPE_ID_DIGITS = 9;
+const i64 SOCKADDR_PORT_BYTES = 2;
+const i64 SOCKADDR_IPV4_BYTES = 4;
+const i64 SOCKADDR_IPV6_BYTES = 16;
+
+/// The number after the `%` of an IPv6 address, or null if it isn't one.
+u32? tryParseScopeId(string text) {
+	if (text.isEmpty || text.length > MAX_SCOPE_ID_DIGITS) {
+		return null;
+	}
+	u32 id = 0;
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 digit = text.byteAt(i);
+		if (!Ascii.isDigit(digit)) {
+			return null;
+		}
+		id = id * 10 + u32(digit - '0');
+	}
+	return id;
+}
 
 /// Direction to shut down on a connected socket.
 public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
 
-/// IP endpoint address pairing an IPv4 or IPv6 host address (`IPAddr`) with a 16-bit port number.
-public class SocketAddr implements IFormattable {
+/// IP endpoint value struct pairing an IPv4 or IPv6 host address (`IPAddr`) with a 16-bit port number.
+///
+/// `scopeId` says which network interface an IPv6 address such as `fe80::1` belongs to, as the system numbers them; 0 for none.
+public struct SocketAddr implements IFormattable, IHashable {
 	public IPAddr addr;
 	public u16 port;
+	public u32 scopeId;
 
-	public SocketAddr(IPAddr addr, u16 port) {
+	@inline @noThrow public SocketAddr(IPAddr addr, u16 port, u32 scopeId = 0) {
 		self.addr = addr;
 		self.port = port;
+		self.scopeId = scopeId;
 	}
 
 	/// Creates an IPv4 socket endpoint.
-	public static SocketAddr v4(IPv4Addr ip, u16 port) {
+	@inline @realtime public static SocketAddr v4(IPv4Addr ip, u16 port) {
 		return SocketAddr(IPAddr.V4(ip), port);
 	}
 
 	/// Creates an IPv6 socket endpoint.
-	public static SocketAddr v6(IPv6Addr ip, u16 port) {
-		return SocketAddr(IPAddr.V6(ip), port);
+	@inline @realtime public static SocketAddr v6(IPv6Addr ip, u16 port, u32 scopeId = 0) {
+		return SocketAddr(IPAddr.V6(ip), port, scopeId);
 	}
 
 	/// Returns the IPv4 address if this endpoint is IPv4, or `null` otherwise.
@@ -53,7 +76,34 @@ public class SocketAddr implements IFormattable {
 		}
 	} }
 
-	/// Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, returning `null` on invalid input.
+	/// The address of a `struct sockaddr_in` or `struct sockaddr_in6`, whose 4 or 16 bytes of `address` and 2 of `port` start with the highest.
+	static SocketAddr fromBytes(MemoryRange<u8> address, MemoryRange<u8> port, u32 scopeId = 0) {
+		u16 number = CodecOps.readU16BE(port, 0);
+		return address.length == SOCKADDR_IPV4_BYTES ? SocketAddr.v4(IPv4Addr.fromBytes(address), number) : SocketAddr.v6(IPv6Addr.fromBytes(address), number, scopeId);
+	}
+
+	/// The 4 or 16 bytes of the address, the highest first.
+	MemoryRange<u8> addressBytes() {
+		switch (self.addr) {
+			case IPAddr.V4(ip):
+				MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV4_BYTES);
+				ip.writeTo(bytes);
+				return bytes;
+			case IPAddr.V6(ip):
+				MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_IPV6_BYTES);
+				ip.writeTo(bytes);
+				return bytes;
+		}
+	}
+
+	/// The 2 bytes of the port, the highest first.
+	MemoryRange<u8> portBytes() {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SOCKADDR_PORT_BYTES);
+		CodecOps.writeU16BE(bytes, 0, self.port);
+		return bytes;
+	}
+
+	/// Parses `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`, returning `null` on invalid input.
 	public static SocketAddr? tryParse(string text) {
 		if (text.startsWith("[")) {
 			i64 close = text.indexOf("]:");
@@ -62,12 +112,14 @@ public class SocketAddr implements IFormattable {
 			}
 			string hostStr = text.slice(1, close);
 			string portStr = text.slice(close + 2, text.length);
-			IPv6Addr? ip6 = IPv6Addr.tryParse(hostStr);
+			i64 percent = hostStr.indexOf("%");
+			u32? scope = percent < 0 ? 0 : tryParseScopeId(hostStr.slice(percent + 1, hostStr.length));
+			IPv6Addr? ip6 = IPv6Addr.tryParse(percent < 0 ? hostStr : hostStr.slice(0, percent));
 			u16? pNum = tryParsePortStrict(portStr);
-			if (ip6 == null || pNum == null) {
+			if (ip6 == null || pNum == null || scope == null) {
 				return null;
 			}
-			return SocketAddr.v6(ip6, pNum);
+			return SocketAddr.v6(ip6, pNum, scope);
 		}
 		i64 colon = text.lastIndexOf(":");
 		if (colon <= 0) {
@@ -83,7 +135,7 @@ public class SocketAddr implements IFormattable {
 		return SocketAddr.v4(ip4, pNum);
 	}
 
-	/// Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, throwing `FormatError` on invalid input.
+	/// Parses `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`, throwing `FormatError` on invalid input.
 	public static SocketAddr parse(string text) {
 		SocketAddr? parsed = SocketAddr.tryParse(text);
 		if (parsed == null) {
@@ -92,18 +144,18 @@ public class SocketAddr implements IFormattable {
 		return parsed;
 	}
 
-	/// Serializes this endpoint as `"a.b.c.d:port"` or `"[ipv6]:port"`.
+	/// Serializes this endpoint as `"a.b.c.d:port"`, `"[ipv6]:port"` or `"[ipv6%scopeId]:port"`.
 	public string toString() {
 		switch (self.addr) {
 			case IPAddr.V4(ip):
 				return f"{ip}:{self.port}";
 			case IPAddr.V6(ip):
-				return f"[{ip}]:{self.port}";
+				return self.scopeId == 0 ? f"[{ip}]:{self.port}" : f"[{ip}%{self.scopeId}]:{self.port}";
 		}
 	}
 
-	public bool operator ==(SocketAddr other) {
-		if (self.port != other.port) {
+	@inline @realtime public bool operator ==(SocketAddr other) {
+		if (self.port != other.port || self.scopeId != other.scopeId) {
 			return false;
 		}
 		switch (self.addr) {
@@ -116,214 +168,18 @@ public class SocketAddr implements IFormattable {
 		}
 	}
 
-	/// Encodes an IPv4 `SocketAddr` into a POSIX `struct sockaddr` record.
-	SockAddr toPosixSockAddr() {
-		IPv4Addr? ip = self.ipv4;
-		if (ip == null) {
-			throw InvalidArgumentError("POSIX struct sockaddr encoding requires an IPv4 SocketAddr");
+	/// Zero-allocation hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		u64 addrHash = 0;
+		switch (self.addr) {
+			case IPAddr.V4(a4):
+				addrHash = a4.hashCode() ^ 0x1;
+			case IPAddr.V6(a6):
+				addrHash = a6.hashCode() ^ 0x2;
 		}
-		SockAddr sa = SockAddr();
-		sa.setFamily(u16(AF_INET()));
-		MemoryRange<u8> data = MemoryRange.allocate<u8>(SOCKADDR_DATA_BYTES);
-		CodecOps.writeU16BE(data, 0, self.port);
-		data[2] = ip.a;
-		data[3] = ip.b;
-		data[4] = ip.c;
-		data[5] = ip.d;
-		sa.setData(data);
-		return sa;
-	}
-
-	/// Decodes a POSIX `struct sockaddr` record into an IPv4 `SocketAddr`, rejecting non-`AF_INET` families.
-	static SocketAddr fromPosixSockAddr(SockAddr raw) {
-		u16 fam = raw.family();
-		if (fam != u16(AF_INET())) {
-			throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"unsupported address family {fam} (expected AF_INET)");
-		}
-		MemoryRange<u8> data = raw.data();
-		u16 port = CodecOps.readU16BE(data, 0);
-		IPv4Addr ip = IPv4Addr(data[2], data[3], data[4], data[5]);
-		return SocketAddr.v4(ip, port);
-	}
-}
-
-/// Package-private owned, deterministically closed POSIX socket descriptor (`@closes`).
-class RawSocket {
-	private FileDescriptor fd;
-	private SockLen? cachedIpv4Len = null;
-
-	RawSocket(@closes FileDescriptor fd) {
-		self.fd = fd;
-	}
-
-	~RawSocket() {
-		self.fd.close();
-	}
-
-	/// Opens a new POSIX socket with `(domain, sockType, protocol)` and `FD_CLOEXEC`.
-	static RawSocket open(i32 domain, i32 sockType, i32 protocol = 0) {
-		try {
-			i32 raw = socket(domain, sockType, protocol);
-			try {
-				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(raw);
-			return RawSocket(fd);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Wraps an already-accepted non-negative POSIX socket file descriptor with `FD_CLOEXEC`.
-	static RawSocket adopt(i32 rawFd) {
-		try {
-			try {
-				fcntl(rawFd, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(rawFd);
-			return RawSocket(fd);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Underlying file descriptor number; throws if already closed.
-	i32 rawFd() {
-		try {
-			return self.fd.raw();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Whether this socket has already been closed.
-	@inline @realtime bool isClosed { get => self.fd.isClosed; }
-
-	/// Enables or disables `SO_REUSEADDR`.
-	void setReuseAddr(bool enabled) {
-		Vector<i32> flag = [enabled ? 1 : 0];
-		MemoryRange<i32> view = flag.memoryRange();
-		try {
-			setsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_REUSEADDR()), view.asBytes());
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Enables or disables `SO_KEEPALIVE`.
-	void setKeepAlive(bool enabled) {
-		Vector<i32> flag = [enabled ? 1 : 0];
-		MemoryRange<i32> view = flag.memoryRange();
-		try {
-			setsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_KEEPALIVE()), view.asBytes());
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Shuts down reading, writing, or both halves of the socket.
-	void shutdown(ShutdownMode mode = ShutdownMode.Both) {
-		i32 how = i32(SHUT_RDWR());
-		switch (mode) {
-			case ShutdownMode.Read:
-				how = i32(SHUT_RD());
-			case ShutdownMode.Write:
-				how = i32(SHUT_WR());
-			case ShutdownMode.Both:
-				how = i32(SHUT_RDWR());
-		}
-		try {
-			shutdown(self.rawFd(), how);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Queries the local or remote IPv4 `SocketAddr` and caches a primed `SockLen` (= 16).
-	/// Only caches `SockLen` after `SocketAddr.fromPosixSockAddr` confirms `sa_family == AF_INET`,
-	/// preventing non-IPv4 sockets whose address size happens to be 16 bytes (such as `AF_UNIX`)
-	/// from poisoning `cachedIpv4Len`.
-	(SockLen, SocketAddr) queryIpv4WithLen(bool forPeer, string op) {
-		i32 fd = self.rawFd();
-		SockLen? existing = self.cachedIpv4Len;
-		if (existing != null) {
-			SockAddr sa = SockAddr();
-			try {
-				if (forPeer) {
-					getpeername(fd, sa, existing);
-				} else {
-					getsockname(fd, sa, existing);
-				}
-				return (existing, SocketAddr.fromPosixSockAddr(sa));
-			} catch (PlatformError e) {
-				self.cachedIpv4Len = null;
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		u32 needed = forPeer ? probePeerSockAddrLen(fd) : probeLocalSockAddrLen(fd);
-		if (needed != SOCKADDR_IN_SIZE) {
-			throw SystemError(SystemErrorKind.Unsupported, 0, op, "", f"unsupported socket address size {needed} (IPv4 requires {SOCKADDR_IN_SIZE} bytes)");
-		}
-		SockAddr sa = SockAddr();
-		SockLen slen = SockLen();
-		try {
-			// First call with zeroed *slen primes *slen to 16 without writing sa; second populates sa.
-			if (forPeer) {
-				getpeername(fd, sa, slen);
-				getpeername(fd, sa, slen);
-			} else {
-				getsockname(fd, sa, slen);
-				getsockname(fd, sa, slen);
-			}
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-		SocketAddr parsed = SocketAddr.fromPosixSockAddr(sa);
-		self.cachedIpv4Len = slen;
-		return (slen, parsed);
-	}
-
-	/// Verifies the socket address family is IPv4 (`16` bytes, `AF_INET`) and returns a cached primed `SockLen` (= 16).
-	SockLen ipv4SockLen(bool forPeer, string op) {
-		SockLen? existing = self.cachedIpv4Len;
-		if (existing != null) {
-			return existing;
-		}
-		var (slen, _) = self.queryIpv4WithLen(forPeer, op);
-		return slen;
-	}
-
-	/// Queries the local bound IPv4 address and assigned port via `getsockname`.
-	SocketAddr localAddr() {
-		var (_, addr) = self.queryIpv4WithLen(false, "localAddr");
-		return addr;
-	}
-
-	/// Queries the connected remote IPv4 peer address and port via `getpeername`.
-	SocketAddr peerAddr() {
-		var (_, addr) = self.queryIpv4WithLen(true, "peerAddr");
-		return addr;
-	}
-
-	/// Polls this socket for readiness matching `events` up to `timeoutMs` milliseconds.
-	bool pollEvent(i16 events, i32 timeoutMs) {
-		NetPollFd pfd = NetPollFd();
-		pfd.setFd(self.rawFd());
-		pfd.setEvents(events);
-		try {
-			i32 ready = poll(pfd, 1, timeoutMs);
-			i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
-			return ready > 0 && (pfd.revents() & mask) != 0;
-		} catch (PlatformError e) {
-			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-				return false;
-			}
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
-	/// Closes the socket descriptor. Safe to call more than once.
-	@closes @noThrow void close() {
-		self.fd.close();
+		u64 h = addrHash ^ ((u64(self.port) + (u64(self.scopeId) << 16) + SOCKADDR_HASH_GAMMA) + (addrHash << 6) + (addrHash >> 2));
+		h = (h ^ (h >> 30)) * SOCKADDR_SPLITMIX_MUL1;
+		h = (h ^ (h >> 27)) * SOCKADDR_SPLITMIX_MUL2;
+		return h ^ (h >> 31);
 	}
 }

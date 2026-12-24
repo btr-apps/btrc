@@ -11,6 +11,34 @@ public class Runtime {
 	/// Runs the cycle collector now and returns how many objects it freed. By itself it starts only where the program
 	/// makes an object, or a function value that keeps one, once enough objects may be in a cycle that nothing refers to.
 	/// So a program that makes neither any more keeps its last such cycles until it calls this, however many they are.
+	///
+	/// The collector runs the destructors of what it frees, and a destructor can use any object. So code that makes an
+	/// object may find everything changed afterwards, and it may also run out of memory there. Code that has more than one
+	/// thing to change therefore makes all it needs first, then looks again, and only then changes them:
+	///
+	/// ```btrc
+	/// class Names {
+	/// 	private Vector<string> names = Vector<string>(1);
+	/// 	private Vector<i64> ages = Vector<i64>(1);
+	///
+	/// 	public void add(string name, i64 age) {
+	/// 		i64 count = self.names.length;
+	/// 		self.names.reserve(count + 1);
+	/// 		self.ages.reserve(count + 1);
+	/// 		// Both have room, so from here on a name is there with its age or not at all.
+	/// 		self.names.push(name);
+	/// 		self.ages.push(age);
+	/// 	}
+	///
+	/// 	public i64 length { get => self.names.length; }
+	/// }
+	///
+	/// void main() {
+	/// 	Names names = Names();
+	/// 	names.add("Ada", 36);
+	/// 	Console.print(names.length); // => 1
+	/// }
+	/// ```
 	@blocking(compute) public static i64 collectCycles() {
 		return Memory.collectCycles();
 	}

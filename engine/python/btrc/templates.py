@@ -247,6 +247,9 @@ class Target:
             self.helpers[helper] = emits
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         if not lazy:
+            for each in (each for written in self.natives.values() for each in written if each.all("emit")):
+                for text in (each.only("emit").text(), *each.only("emit").named.values()):
+                    Template(text, self)  # reserves its names now, not when a program first calls the function
             for declared, tpls in (({**language.types, **language.generic}, types),
                                    (cores, file.templates["irreducible"])):
                 if not self.partial:
@@ -477,16 +480,12 @@ def load(language: Language, name: str = "", lazy: bool = False, identifiers: se
     unique `@default` target."""
     if not language.targets:
         raise LanguageError(f"{language.name}: no target declared")
-    if name:
-        if name not in language.targets:
-            raise LanguageError(f"{language.name}: unknown target '{name}'")
-        return Target(language, name, language.targets[name], lazy, identifiers)
-    if len(language.targets) == 1:
-        [(only, file)] = language.targets.items()
-        return Target(language, only, file, lazy, identifiers)
+    if name and name not in language.targets:
+        raise LanguageError(f"{language.name}: unknown target '{name}'")
     defaults = [each for each, file in language.targets.items() if file.target.all("default")]
-    if len(defaults) == 1:
-        return Target(language, defaults[0], language.targets[defaults[0]], lazy, identifiers)
-    if len(defaults) > 1:
+    if not name and len(defaults) > 1:
         raise LanguageError(f"{language.name}: more than one target has @default")
-    raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
+    if not name and not defaults and len(language.targets) > 1:
+        raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
+    chosen = name or [*defaults, *language.targets][0]
+    return Target(language, chosen, language.targets[chosen], lazy, identifiers)

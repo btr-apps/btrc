@@ -1,0 +1,37 @@
+//! WebAssembly directory provider honestly reporting unsupported synchronous host directory calls.
+
+import Library.System.Directory;
+import Library.System.Error;
+
+Vector<DirEntry> platformListDirectory(string path, bool followLink) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.list", path, "host directories are not supported on WebAssembly");
+}
+
+void platformCreateDirectory(string path, u32 mode) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.create", path, "host directories are not supported on WebAssembly");
+}
+
+void platformRemoveDirectory(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.remove", path, "host directories are not supported on WebAssembly");
+}
+
+string platformCurrentDirectory() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.current", "", "host directories are not supported on WebAssembly");
+}
+
+string platformTempDirectory() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.tempDir", "", "host directories are not supported on WebAssembly");
+}
+
+void platformSetCurrentDirectory(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.setCurrent", path, "host directories are not supported on WebAssembly");
+}
+
+/// Fills the process-ID part of a temporary directory name; creating that directory then throws `Unsupported`.
+@inline @realtime i32 platformDirCurrentPid() {
+	return 0;
+}
+
+i64 platformFreeBytes(string path) {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Directory.freeBytes", path, "host filesystem is not supported on WebAssembly");
+}

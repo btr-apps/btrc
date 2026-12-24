@@ -226,6 +226,21 @@ class Soundness(Case):
         }
         """)
 
+    def test_a_later_operand_ends_what_an_earlier_one_relies_on(self):
+        types = """
+        class P { public i64 id; public P(i64 id) { self.id = id; } }
+        class Plain { public i64 n = 0; }
+        i64 cut(Vector<P> v) { v.clear(); return 0; }
+        i64 made() { Plain one = Plain(); Runtime.collectCycles(); return one.n; }
+        i64 last(Vector<P> v, i64 i) { if (i >= 0 && i < v.length) { return v[i].id + cut(v); } return -1; }
+        """
+        self.prints(["3"], "Vector<P> v = [P(1), P(2), P(3)];", 'Console.print(f"{last(v, 2)}");', before=types)
+        for use in ("return v[i].id + made();", "i64 s = 0; s += v[i].id + made(); return s;", "return Math.max(v[i].id, made());",
+                    "(i64, i64) two = (v[i].id, made()); return 0;", "return v[i].id + (i > 1 ? made() : 0);"):
+            with self.subTest(use):
+                self.assertIn("throws", self.reports_code("E0136", "Console.print(f([P(1), P(2), P(3)]));", before=types + (
+                    f"@noThrow i64 f(Vector<P> v) {{ i64 i = 2; if (i < v.length) {{ {use} }} return -1; }}\n")))
+
     def test_a_release_that_runs_no_code_keeps_what_is_proven(self):
         self.prints(["33"], "Vector<i64> v = [11, 22, 33];", "Console.print(third(v));", before="""
         @noThrow i64 third(Vector<i64> v) {
@@ -254,7 +269,7 @@ class Soundness(Case):
             self.assertIn(via, self.reports_code("E0136", before=f"import Library.Core.Vector;\n{LOUD}\n{function}"))
 
         refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
-        refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
                 "Vector.operator []= > Memory.write > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")

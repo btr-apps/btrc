@@ -422,13 +422,17 @@ class Elision(Case):
             public WeakBox() {}
             @inline @realtime public i64 weakRead() { return self.wref != null ? 1 : 0; }
         }
-        @inline @realtime bool hasNext(Box b) {
-            switch (b) { case Box.Hold(n): return n.next != null; case Box.Empty: return false; }
+        class Reads {  // what an object's table has for each raises the realtime depth, since it can release something
+            public Reads() {}
+            @inline @realtime public bool hasNext(Box b) {
+                switch (b) { case Box.Hold(n): return n.next != null; case Box.Empty: return false; }
+            }
+            @inline @realtime public i64 castCheck(Node n) { return (n as SubNode?) != null ? 1 : 0; }
+            @inline @realtime
+            @requires((n as SubNode?) != null)
+            public i64 preCastCheck(Node n) { return 1; }
+            @inline @realtime public i64 twice(i64 n) { return n * 2; }
         }
-        @inline @realtime i64 castCheck(Node n) { return (n as SubNode?) != null ? 1 : 0; }
-        @inline @realtime
-        @requires((n as SubNode?) != null)
-        i64 preCastCheck(Node n) { return 1; }
         @noThrow i64 switchTryFinallyBranch(i64 tag) {
             i64 d = 2;
             switch (tag) { case 0: try { d = 1; break; } finally { d = 0; } default: d = 3; }
@@ -444,20 +448,19 @@ class Elision(Case):
             "var wb = WeakBox();",
             'Console.print(f"{wb.weakRead()}");',
             "var nd = SubNode();",
-            'Console.print(f"{hasNext(Box.Hold(nd))}");',
-            'Console.print(f"{castCheck(nd)}");',
-            'Console.print(f"{preCastCheck(nd)}");',
+            "var reads = Reads();",
+            'Console.print(f"{reads.hasNext(Box.Hold(nd))}");',
+            'Console.print(f"{reads.castCheck(nd)}");',
+            'Console.print(f"{reads.preCastCheck(nd)}");',
             'Console.print(f"{switchTryFinallyBranch(0)}");',
             before=extra_before,
         )
         c2 = ws2.c("Gallery.Program")
-        for fn_n in ("Gallery__Program__WeakBox__weakRead__direct__",
-                     "Gallery__Program__hasNext",
-                     "Gallery__Program__castCheck",
-                     "Gallery__Program__preCastCheck"):
-            m = re.search(rf"{fn_n}\([^)]*\) \{{.*?\n\}}\n", c2, re.S)
+        for fn_n, enters in (("WeakBox__weakRead", True), ("Reads__hasNext", True), ("Reads__castCheck", True),
+                             ("Reads__preCastCheck", True), ("Reads__twice", False)):
+            m = re.search(rf"Gallery__Program__{fn_n}__direct__\([^)]*\) \{{.*?\n\}}\n", c2, re.S)
             self.assertIsNotNone(m, f"missing {fn_n}")
-            self.assertIn("btrc__rt_enter__", m.group(0))
+            self.assertEqual("btrc__rt_enter__" in m.group(0), enters, fn_n)
 
 
 if __name__ == "__main__":
