@@ -91,7 +91,7 @@ sdk-header = [
 symbols = [
 	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription",
 	"NSMethodSignature.signatureWithObjCTypes:", "NSInvocation.invocationWithMethodSignature:", "NSInvocation.target", "NSInvocation.setTarget:", "NSInvocation.setSelector:", "NSInvocation.setArgument:atIndex:", "NSInvocation.getReturnValue:", "NSInvocation.invoke",
-	"MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
+	"MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.supportsTextureSampleCount:", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
 	"MTLDevice.newLibraryWithSource:options:error:", "MTLDevice.newLibraryWithURL:error:", "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:", "MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:", "MTLDevice.newDepthStencilStateWithDescriptor:",
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
 	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
@@ -576,6 +576,8 @@ com-calls = [
 	{ name = "D3D12Device_createGraphicsPso", handle = "ID3D12Device", slot = 10, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12GraphicsPsoDesc", c-type = "const D3D12_GRAPHICS_PIPELINE_STATE_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outPso", role = "out_handle", handle = "ID3D12PipelineState", c-type = "void **" }] },
 	{ name = "D3D12Device_createComputePso", handle = "ID3D12Device", slot = 11, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12ComputePsoDesc", c-type = "const D3D12_COMPUTE_PIPELINE_STATE_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outPso", role = "out_handle", handle = "ID3D12PipelineState", c-type = "void **" }] },
 	{ name = "D3D12Device_checkFeatureSupport", handle = "ID3D12Device", slot = 13, c-result = "HRESULT", status = "negative", params = [{ name = "feature", role = "value", c-type = "D3D12_FEATURE", type = "u32" }, { name = "data", role = "handle", handle = "D3d12ArchitectureData", c-type = "void *" }, { name = "size", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12Device_checkFormatSupport", handle = "ID3D12Device", slot = 13, c-result = "HRESULT", result = "i32", params = [{ name = "feature", role = "value", c-type = "D3D12_FEATURE", type = "u32" }, { name = "data", role = "handle", handle = "D3d12FormatSupport", c-type = "void *" }, { name = "size", role = "value", c-type = "UINT", type = "u32" }] },
+	{ name = "D3D12Device_checkSampleLevels", handle = "ID3D12Device", slot = 13, c-result = "HRESULT", result = "i32", params = [{ name = "feature", role = "value", c-type = "D3D12_FEATURE", type = "u32" }, { name = "data", role = "handle", handle = "D3d12SampleLevels", c-type = "void *" }, { name = "size", role = "value", c-type = "UINT", type = "u32" }] },
 	{ name = "D3D12Device_getRemovedReason", handle = "ID3D12Device", slot = 37, c-result = "HRESULT", result = "i32", params = [] },
 	{ name = "D3D12Device_createQueryHeap", handle = "ID3D12Device", slot = 39, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12QueryHeapDesc", c-type = "const D3D12_QUERY_HEAP_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outHeap", role = "out_handle", handle = "ID3D12QueryHeap", c-type = "void **" }] },
 	{ name = "D3D12Device_getAdapterLuid", handle = "ID3D12Device", slot = 43, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "LUID *", type = "D3d12Luid" }] },
@@ -804,6 +806,14 @@ fields = [{ name = "LowPart", type = "u32", c-type = "DWORD" }, { name = "HighPa
 name = "D3d12ArchitectureData"
 c-type = "D3D12_FEATURE_DATA_ARCHITECTURE"
 fields = [{ name = "UMA", btrc = "unified", type = "i32", read-only = true }]
+[[native.bindings.records]]
+name = "D3d12FormatSupport"
+c-type = "D3D12_FEATURE_DATA_FORMAT_SUPPORT"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "Support1", btrc = "support", type = "u32", read-only = true }]
+[[native.bindings.records]]
+name = "D3d12SampleLevels"
+c-type = "D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS"
+fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleCount", type = "u32", c-type = "UINT" }, { name = "NumQualityLevels", btrc = "levels", type = "u32", read-only = true }]
 [[native.bindings.records]]
 name = "D3d12QueryHeapDesc"
 c-type = "D3D12_QUERY_HEAP_DESC"

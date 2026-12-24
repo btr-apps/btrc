@@ -7,6 +7,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
 import Library.GPU.FrameRing;
@@ -175,6 +176,9 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
 	@inline public GpuLimits limits { get => self.limitsVal; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return everyFormatSupport(format);
+	}
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
 	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
 	@inline @realtime public i64 executedCopies { get => self.copiesCount; }

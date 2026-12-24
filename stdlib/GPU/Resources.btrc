@@ -4,6 +4,7 @@
 //! what a command may do with a resource, so that `GpuCommandCheck` can refuse it before a backend sees it.
 
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -41,6 +42,9 @@ struct GpuTextureFacts {
 	/// Whether a swapchain shows it. Such a texture can only be used between acquiring and presenting its frame.
 	bool presentable = false;
 	bool acquired = false;
+	/// What `GpuFormatSupport` says of the format. A swapchain's formats can do both.
+	bool canFilter = true;
+	bool canResolve = true;
 
 	@noThrow GpuTextureFacts(GpuTextureDesc desc) {
 		self.width = desc.width;
@@ -301,6 +305,17 @@ class GpuResourceTable {
 	GpuResourceState? textureState(GpuTextureId id) {
 		i64 slot = self.textureIds.find(id.bits);
 		return slot < 0 ? null : self.textures[slot].state;
+	}
+
+	/// Notes what the device can do with the format of the new texture `id`.
+	void noteSupport(GpuTextureId id, GpuFormatSupport can) {
+		i64 slot = self.textureIds.find(id.bits);
+		if (slot >= 0) {
+			GpuTextureFacts facts = self.textures[slot];
+			facts.canFilter = can.canFilter;
+			facts.canResolve = can.canResolve;
+			self.textures[slot] = facts;
+		}
 	}
 
 	/// Notes that the swapchain texture `id` has a new size.

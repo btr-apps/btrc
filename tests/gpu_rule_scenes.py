@@ -6,6 +6,7 @@ RULES_SRC = """import Library.Core.Bytes.CodecOps;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -450,6 +451,62 @@ void resolveIntegers(GpuDevice dev) {
 	} finally { one.close(); } } finally { several.close(); }
 }
 
+Vector<GpuFormat> everyFormat() {
+	return [
+		GpuFormat.R8Unorm, GpuFormat.RG8Unorm, GpuFormat.RGBA8Unorm, GpuFormat.RGBA8UnormSrgb, GpuFormat.BGRA8Unorm, GpuFormat.BGRA8UnormSrgb,
+		GpuFormat.R16Float, GpuFormat.RG16Float, GpuFormat.RGBA16Float, GpuFormat.R32Float, GpuFormat.RG32Float, GpuFormat.RGBA32Float,
+		GpuFormat.R32Uint, GpuFormat.RG32Uint, GpuFormat.RGBA32Uint, GpuFormat.RGB10A2Unorm, GpuFormat.D32Float, GpuFormat.D24PlusStencil8,
+		GpuFormat.D32FloatStencil8, GpuFormat.R16Unorm, GpuFormat.RGBA16Unorm, GpuFormat.R16Uint, GpuFormat.R32Sint
+	];
+}
+
+bool makes(GpuDevice dev, GpuFormat format, u32 usage, i32 samples) {
+	try {
+		dev.createTextureWithDesc(GpuTextureDesc(N, N, format, usage, GpuTextureDimension.D2, 1, 1, samples)).close();
+		return true;
+	} catch (InvalidArgumentError e) {
+		return false;
+	}
+}
+
+/// Every format with every usage and sample count: the device makes what `formatSupport` says, and refuses the rest.
+void promisedFormats(GpuDevice dev) {
+	for format in everyFormat() {
+		GpuFormatSupport can = dev.formatSupport(format);
+		for (u32 usage = 1; usage <= TEXTURE_USAGE_RENDER_TARGET; usage *= 2) {
+			if (makes(dev, format, usage, 1) != ((can.usages & usage) != 0)) {
+				Console.print(f"{webgpuFormatName(format)} isn't as promised with the usage {usage}");
+			}
+		}
+		for (i32 samples = 2; samples <= 8; samples += 1) {
+			if (makes(dev, format, TEXTURE_USAGE_RENDER_TARGET, samples) != can.hasSamples(samples)) {
+				Console.print(f"{webgpuFormatName(format)} isn't as promised with {samples} samples");
+			}
+		}
+	}
+	GpuFormatSupport plain = dev.formatSupport(GpuFormat.RGBA8Unorm);
+	Console.print(f"RGBA8 draws, stores, filters, blends and resolves: {(plain.usages & (TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_STORAGE)) == 24}, {plain.canFilter}, {plain.canBlend}, {plain.canResolve && plain.hasSamples(4)}");
+}
+
+/// Clears each format that can be resolved in 4 samples, and compares its first texel with a pass of one sample.
+void resolves(GpuDevice dev) {
+	for format in everyFormat() {
+		GpuFormatSupport can = dev.formatSupport(format);
+		if (!can.canResolve || !can.hasSamples(4)) {
+			continue;
+		}
+		GpuTexture several = dev.createTextureWithDesc(GpuTextureDesc(N, N, format, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {
+		GpuTexture resolved = dev.createTexture(N, N, format, DRAWN); try {
+		GpuTexture once = dev.createTexture(N, N, format, DRAWN); try {
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(several.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.25, 1.0, 1.0, 0, 0, resolved.id)]));
+			emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(once.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.25, 1.0, 1.0)]));
+			if (hex(resolved.readMipBytes().slice(0, bytesPerPixel(format))) != hex(once.readMipBytes().slice(0, bytesPerPixel(format)))) {
+				Console.print(f"{webgpuFormatName(format)} resolves to another color");
+			}
+		} finally { once.close(); } } finally { resolved.close(); } } finally { several.close(); }
+	}
+}
+
 /// A frame whose commands are refused, and frames after it.
 void refusedFrame(GpuDevice dev) {
 	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
@@ -686,6 +743,9 @@ void runRules(GpuDevice dev, GpuDevice other, Kernels k) {
 		oddCopies(dev);
 		layersAndMips(dev);
 		wrong("resolve of integers", () => resolveIntegers(dev));
+		wrong("blend with integers", () => pulledPipeline(dev, k, GpuTopology.TriangleList, 1, ColorTargetState(GpuFormat.R32Uint, true)).close());
+		promisedFormats(dev);
+		resolves(dev);
 		refusedFrame(dev);
 		ownLimits(dev, other);
 		wrongBuffers(dev, other, k);
@@ -803,18 +863,20 @@ Shaded main(uint id : SV_VertexID, uint copy : SV_InstanceID) {
     "shaded": ("ps_5_0", "float4 main(float shade : SHADE) : SV_Target { return float4(shade, 0, 0, 0.6); }"),
     "placed": ("vs_5_0", """
 #ifdef VULKAN
-[[vk::push_constant]]
-#endif
+[[vk::push_constant]] cbuffer Place { float column; };
+#else
 cbuffer Place : register(b0) { float column; };
+#endif
 float4 main(uint id : SV_VertexID) : SV_Position {
     float x = id == 1 || id == 4 || id == 5 ? 1 : 0;
     return float4((x + column) / 4 - 1, id == 2 || id == 3 || id == 5 ? 1 : -1, 0.5, 1);
 }"""),
     "tinted": ("ps_5_0", """
 #ifdef VULKAN
-[[vk::push_constant]]
-#endif
+[[vk::push_constant]] cbuffer Tint { float shade; };
+#else
 cbuffer Tint : register(b0) { float shade; };
+#endif
 float4 main() : SV_Target { return float4(shade, 0, 0, 1); }"""),
     "copyWords": ("cs_5_0", """
 ByteAddressBuffer src : register(t0);

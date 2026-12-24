@@ -131,6 +131,8 @@ EXPECTED = [
     "mipmaps: 0, 68, 34, 170",
     "mipmaps: no error",
     "resolve of integers: InvalidArgumentError",
+    "blend with integers: InvalidArgumentError",
+    "RGBA8 draws, stores, filters, blends and resolves: true, true, true, true",
     "frame without a pipeline: StateError",
     "frames after it: 6",
     "buffer over the program's limit: InvalidArgumentError",

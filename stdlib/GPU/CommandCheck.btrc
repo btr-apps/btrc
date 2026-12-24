@@ -380,6 +380,9 @@ class GpuCommandCheck {
 		if (isInteger(source.format)) {
 			throw InvalidArgumentError("integer formats can't be resolved: their samples have no average");
 		}
+		if (!source.canResolve) {
+			throw InvalidArgumentError(f"this device can't resolve {webgpuFormatName(source.format)}");
+		}
 		i32 width = textureMipExtent(facts.width, color.resolveMipLevel);
 		i32 height = textureMipExtent(facts.height, color.resolveMipLevel);
 		if (width != self.passWidth || height != self.passHeight) {
@@ -678,8 +681,8 @@ class GpuCommandCheck {
 	private void generateMipmaps(GpuTextureId id) {
 		string what = "the texture for mipmaps";
 		GpuTextureFacts facts = self.textureFacts(id, what);
-		if (isDepth(facts.format) || isInteger(facts.format) || facts.sampleCount != 1 || facts.dimension == GpuTextureDimension.D1) {
-			throw InvalidArgumentError("mipmaps need a color format that can be filtered, one sample, and more than one dimension");
+		if (isDepth(facts.format) || !facts.canFilter || facts.sampleCount != 1 || facts.dimension == GpuTextureDimension.D1) {
+			throw InvalidArgumentError("mipmaps need a color format that the device can filter, one sample, and more than one dimension");
 		}
 	}
 

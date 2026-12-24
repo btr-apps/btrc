@@ -3,6 +3,7 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -229,6 +230,32 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GpuTextureDimension d
 		throw StateError("vkCreateImageView returned null");
 	}
 	return view;
+}
+
+/// What `physical` can do with images of `format`.
+GpuFormatSupport vkFormatSupport(VkPhysicalDevice physical, GpuFormat format) {
+	u32 vkFormat = u32(vulkanFormat(format));
+	VkFormatProperties told = VkFormatProperties();
+	vkGetPhysicalDeviceFormatProperties(physical, vkFormat, told);
+	u32 features = told.optimalTilingFeatures();
+	bool deep = isDepth(format);
+	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_SRC : 0;
+	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? GPU_TEXTURE_USAGE_COPY_DST : 0;
+	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_SAMPLED : 0;
+	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? GPU_TEXTURE_USAGE_STORAGE : 0;
+	u32 samples = 0;
+	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
+		usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
+		VkImageFormatProperties drawn = VkImageFormatProperties();
+		u32 attachment = deep ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+		if (vkGetPhysicalDeviceImageFormatProperties(physical, vkFormat, toVkImageType(GpuTextureDimension.D2), VK_IMAGE_TILING_OPTIMAL, attachment, 0, drawn) == VK_SUCCESS) {
+			samples = drawn.sampleCounts() & EVERY_SAMPLE_COUNT;
+		}
+	}
+	bool filters = (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+	bool blends = (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+	// Vulkan averages the samples of every color attachment that doesn't have whole numbers.
+	return GpuFormatSupport(usages, samples, filters, blends, samples > 1);
 }
 
 /// Creates a device-local image for `desc` after asking the device whether it supports the format,

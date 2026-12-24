@@ -9,6 +9,8 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Commands;
 import Library.GPU.CudaMemory;
 import Library.GPU.Device;
+import Library.GPU.FormatSupport;
+import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -321,6 +323,11 @@ public class CudaGpuBackend implements IGpuBackend {
 	}
 
 	@noThrow public void destroyRenderPipeline(GpuRenderPipelineId pipelineId) {}
+
+	/// Nothing, since CUDA has no textures.
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return GpuFormatSupport(0, 0, false, false, false);
+	}
 
 	public GpuComputePipelineId createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
 		throw StateError("a CUDA pipeline needs a shader: use createComputePipelineFromShader");

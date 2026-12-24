@@ -4,6 +4,8 @@ import Library.Core.Text.UTF8;
 import Library.GPU.Backend;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.Device;
+import Library.GPU.FormatSupport;
+import Library.GPU.Formats;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 
@@ -44,6 +46,44 @@ class D3d12OpenDevice {
 	}
 
 	GpuLimits limits { get => GpuLimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(D3D12_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D); }
+
+	/// The `D3D12_FORMAT_SUPPORT1` flags of `format`, or none if the device doesn't know it.
+	private u32 supportOf(u32 format) {
+		D3d12FormatSupport told = D3d12FormatSupport();
+		told.setFormat(format);
+		i32 status = D3D12Device_checkFormatSupport(self.device, D3D12_FEATURE_FORMAT_SUPPORT, told, u32(D3d12FormatSupport.byteSize()));
+		return status < 0 ? 0 : told.support();
+	}
+
+	private bool hasSamples(u32 format, u32 count) {
+		D3d12SampleLevels told = D3d12SampleLevels();
+		told.setFormat(format);
+		told.setSampleCount(count);
+		i32 status = D3D12Device_checkSampleLevels(self.device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, told, u32(D3d12SampleLevels.byteSize()));
+		return status >= 0 && told.levels() > 0;
+	}
+
+	/// What the device can do with textures of `format`.
+	GpuFormatSupport formatSupport(GpuFormat format) {
+		bool deep = isDepth(format);
+		u32 own = self.supportOf(dxgiFormat(format));
+		u32 read = deep ? self.supportOf(d3d12SampledFormat(format)) : own;
+		if ((own & D3D12_FORMAT_SUPPORT1_TEXTURE2D) == 0) {
+			return GpuFormatSupport(0, 0, false, false, false);
+		}
+		u32 usages = COPY_USAGES;
+		usages |= (read & (D3D12_FORMAT_SUPPORT1_SHADER_LOAD | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE)) != 0 ? GPU_TEXTURE_USAGE_SAMPLED : 0;
+		usages |= !deep && (own & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0 ? GPU_TEXTURE_USAGE_STORAGE : 0;
+		u32 samples = 0;
+		if ((own & (deep ? D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL : D3D12_FORMAT_SUPPORT1_RENDER_TARGET)) != 0) {
+			usages |= GPU_TEXTURE_USAGE_RENDER_TARGET;
+			for (u32 count = 1; count <= EVERY_SAMPLE_COUNT; count *= 2) {
+				samples |= self.hasSamples(dxgiFormat(format), count) ? count : 0;
+			}
+		}
+		bool filters = (read & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0;
+		return GpuFormatSupport(usages, samples, filters, (own & D3D12_FORMAT_SUPPORT1_BLENDABLE) != 0, (own & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE) != 0);
+	}
 }
 
 /// Opens a device of feature level 11.0, the lowest that Direct3D 12 has: nothing in the backend needs more.

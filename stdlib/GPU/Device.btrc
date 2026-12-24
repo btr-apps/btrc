@@ -4,6 +4,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
@@ -533,6 +534,8 @@ public class GpuDevice {
 	GpuBackend gpuBackend;
 	GpuLimits deviceLimits;
 	GpuQueue mainQueue;
+	// The backend's answers so far, by the code of the format.
+	Vector<GpuFormatSupport?> formats;
 	bool closedFlag = false;
 
 	GpuDevice(IGpuBackend backendImpl, GpuAdapterInfo adapterInfo, GpuBackend backendDesc, GpuLimits limits, GpuQueue queue) {
@@ -541,6 +544,7 @@ public class GpuDevice {
 		self.gpuBackend = backendDesc;
 		self.deviceLimits = limits;
 		self.mainQueue = queue;
+		self.formats = Vector<GpuFormatSupport?>();
 	}
 
 	@inline @realtime public GpuAdapterInfo adapterInfo { get => self.adapter; }
@@ -585,6 +589,37 @@ public class GpuDevice {
 	@inline @realtime public i64 executedCopies { get => self.gpuImpl.executedCopies; }
 	@inline @realtime public i64 executedBarriers { get => self.gpuImpl.executedBarriers; }
 
+	/// What this device can do with textures of `format`.
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		if (self.isClosed) {
+			throw StateError("cannot ask a closed GpuDevice for a format");
+		}
+		i64 at = i64(format);
+		while (self.formats.length <= at) {
+			self.formats.push(null);
+		}
+		GpuFormatSupport? known = self.formats[at];
+		if (known != null) {
+			return known;
+		}
+		GpuFormatSupport asked = self.gpuImpl.formatSupport(format).within(everyFormatSupport(format));
+		self.formats[at] = asked;
+		return asked;
+	}
+
+	/// Checks that textures of `format` can have `usage` and `sampleCount`. `what` begins the error.
+	private GpuFormatSupport requireFormat(string what, GpuFormat format, u32 usage, i32 sampleCount) {
+		GpuFormatSupport can = self.formatSupport(format);
+		u32 missing = usage & ~can.usages;
+		if (missing != 0) {
+			throw InvalidArgumentError(f"{what} needs {webgpuFormatName(format)} with the usage {usageName(missing)}, which this device doesn't have");
+		}
+		if (sampleCount > 1 && !can.hasSamples(sampleCount)) {
+			throw InvalidArgumentError(f"{what} needs {webgpuFormatName(format)} with {sampleCount} samples, which this device doesn't have");
+		}
+		return can;
+	}
+
 	public GpuBuffer createBuffer(i64 byteLength, u32 usage, i64 alignment = 256, string label = "") {
 		if (self.isClosed) {
 			throw StateError("cannot create buffer on closed GpuDevice");
@@ -620,8 +655,10 @@ public class GpuDevice {
 		if (desc.mipLevels > maxMips) {
 			throw InvalidArgumentError(f"the texture has {desc.mipLevels} mip levels, and its size allows {maxMips}");
 		}
+		GpuFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
 		self.gpuImpl.resources.textureIds.reserve();
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
+		self.gpuImpl.resources.noteSupport(id, can);
 		return GpuTexture(self.gpuImpl, id, desc, totalBytes);
 	}
 
@@ -649,6 +686,16 @@ public class GpuDevice {
 			if (layout.bufferSlot >= self.limits.maxVertexBuffers) {
 				throw InvalidArgumentError(f"vertex buffer slot {layout.bufferSlot} is beyond the device's {self.limits.maxVertexBuffers}");
 			}
+		}
+		for target in desc.colorTargets {
+			GpuFormatSupport can = self.requireFormat("the pipeline's color target", target.format, GPU_TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
+			if (target.blendEnabled && !can.canBlend) {
+				throw InvalidArgumentError(f"the pipeline blends into {webgpuFormatName(target.format)}, which this device can't");
+			}
+		}
+		GpuFormat? depth = desc.depthFormat;
+		if (depth != null) {
+			self.requireFormat("the pipeline's depth", depth, GPU_TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 		}
 		self.gpuImpl.resources.renderIds.reserve();
 		GpuRenderPipelineId id = self.gpuImpl.createRenderPipeline(desc);
@@ -704,6 +751,9 @@ public class GpuDevice {
 		}
 		if (desc.width > self.limits.maxTextureDimension2D || desc.height > self.limits.maxTextureDimension2D) {
 			throw InvalidArgumentError("swapchain dimensions exceed device maxTextureDimension2D");
+		}
+		if (self.gpuBackend.supportsGraphics) {
+			self.requireFormat("the swapchain", desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET, 1);
 		}
 		return self.gpuImpl.createSwapchain(desc, nativeSurfaceHandle);
 	}
